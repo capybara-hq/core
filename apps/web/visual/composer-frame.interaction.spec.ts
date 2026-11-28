@@ -5,7 +5,8 @@ import { openInteractive } from "./reference-page";
  * The composer frame's even inset and the place tray (spec §6.16.2, maintainer review
  * 2026-11-28), measured in the browser on the `/dev/ui/reference/composer` blocks: every corner
  * object sits space.2 (8) from both edges of the field it touches, the text starts 16 in, the
- * tray shows above the field, which overlaps it by radius.md (8), and on a phone send is 6 from
+ * tray shows 32 above the field, which overlaps it by radius.md (8), its pickers' text 16 in like
+ * the field's, and on a phone send is 6 from
  * the pill's end and bottom edges (concentric with its round end).
  */
 const block = (page: Page, id: string) => page.locator(`[data-ref-block="composer-${id}"]`);
@@ -41,7 +42,7 @@ test("1280: the corner controls sit 8 from the field's edges and the text starts
   expect(editor.top - field.top).toBeCloseTo(12, 0);
 });
 
-test("1280: the tray sits above the field, overlapped by 8, its device picker 8 in", async ({
+test("1280: the tray shows 32 above the field, overlapped by 8, its pickers' text 16 in", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -49,17 +50,41 @@ test("1280: the tray sits above the field, overlapped by 8, its device picker 8 
   const b = block(page, "place");
   const tray = await box(b.locator('[data-part="composer-place"]'));
   const field = await box(b.locator('[data-part="composer-field"]'));
-  const device = await box(
-    b.locator('[data-part="composer-place-full"]').getByRole("button").first(),
-  );
-  // a sibling as wide as the field, above it; the field covers its lower 8
+  const editor = await box(b.locator('[data-part="composer-editor"]'));
+  const deviceButton = b.locator('[data-part="composer-place-full"]').getByRole("button").first();
+  const device = await box(deviceButton);
+  const text = await box(deviceButton.locator('[data-part="picker-value"]'));
+  // a sibling as wide as the field, above it; the field covers its lower 8, 32 show (maintainer
+  // decision 2026-11-29)
   expect(tray.left).toBeCloseTo(field.left, 0);
   expect(tray.right).toBeCloseTo(field.right, 0);
   expect(tray.bottom - field.top).toBeCloseTo(8, 0);
-  // the device picker: 8 from the tray's start and top, and from the field's top edge
-  expect(device.left - tray.left).toBeCloseTo(8, 0);
-  expect(device.top - tray.top).toBeCloseTo(8, 0);
-  expect(field.top - device.bottom).toBeCloseTo(8, 0);
+  expect(field.top - tray.top).toBeCloseTo(32, 0);
+  // the device picker's pill: control.dense (24), 4 from the tray's start and top and from the
+  // field's top edge
+  expect(device.bottom - device.top).toBeCloseTo(24, 0);
+  expect(device.left - tray.left).toBeCloseTo(4, 0);
+  expect(device.top - tray.top).toBeCloseTo(4, 0);
+  expect(field.top - device.bottom).toBeCloseTo(4, 0);
+  // its text starts 16 in (insets count from the field's inner border edge, 1 in from the frame's
+  // outer edge; the picker's own 1px border matches it), where the field's text starts
+  expect(text.left - (tray.left + 1)).toBeCloseTo(16, 0);
+  expect(text.left).toBeCloseTo(editor.left, 0);
+  // the hover pill is the selected ground over the whole 24 high box
+  await deviceButton.hover();
+  await expect(deviceButton).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+});
+
+test("1280: a locked tray keeps the text 16 in", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openInteractive(page, "/dev/ui/reference/composer");
+  const b = block(page, "place-locked");
+  const tray = await box(b.locator('[data-part="composer-place"]'));
+  const field = await box(b.locator('[data-part="composer-field"]'));
+  const editor = await box(b.locator('[data-part="composer-editor"]'));
+  const text = await box(b.locator('[data-part="composer-place-full"] .cb-picker-value').first());
+  expect(field.top - tray.top).toBeCloseTo(32, 0);
+  expect(text.left).toBeCloseTo(editor.left, 0);
 });
 
 test("1280: the attachment strip takes the field's top start corner", async ({ page }) => {

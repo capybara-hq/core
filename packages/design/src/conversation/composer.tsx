@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { Button, IconButton } from "../controls/button";
+import type { Density } from "../controls/density";
 import { Callout } from "../display/callout";
 import { Icon } from "../icons/icon";
 import type { IconName } from "../icons/paths";
@@ -179,8 +180,14 @@ export function Picker({
   referenceOpen,
   searchable,
   titled,
+  density,
 }: PickerProps & {
   searchable?: boolean;
+  /**
+   * The tray's pickers (§6.16.2): `dense` (control.dense high) so the tray shows 32 above the
+   * field; elsewhere the surrounding density (the control row's `default`).
+   */
+  density?: Density;
   /**
    * The top strip's pickers (§6.16.2): a locked one's tooltip leads with its whole value, which a
    * long project name cuts with an ellipsis.
@@ -281,6 +288,7 @@ export function Picker({
       trigger={
         <Button
           variant="ghost"
+          {...(density ? { density } : {})}
           className="cb-picker"
           part="picker"
           aria-label={`${label}: ${value}`}

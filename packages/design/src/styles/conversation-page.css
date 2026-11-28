@@ -661,14 +661,20 @@ span.cb-title-btn {
   min-width: 0;
 }
 /* From 600 with a fine pointer the strip is the tray above the field, outside its box: the
- * `hover` ground, no border or shadow, radius md at the top, space.2 around the pickers and
- * space.2 + radius md under them, the field overlapping its lower radius md (the touch form below
- * puts it back on the chip row). */
+ * `hover` ground, no border or shadow, radius md at the top, space.1 around the control.dense
+ * pickers and space.1 + radius md under them, the field overlapping its lower radius md, so it
+ * shows 32 (maintainer decision 2026-11-29; the touch form below puts it back on the chip row). */
 .cb-composer > .cb-composer-place {
   margin: 0 0 calc(-1 * var(--cb-radius-md));
-  padding: var(--cb-space-2) var(--cb-space-2) calc(var(--cb-space-2) + var(--cb-radius-md));
+  padding: var(--cb-space-1) var(--cb-space-1) calc(var(--cb-space-1) + var(--cb-radius-md));
   border-radius: var(--cb-radius-md) var(--cb-radius-md) 0 0;
   background: var(--cb-hover);
+}
+/* The tray's pickers pad space.3 inline, so their text (a locked one's too) starts space.1 +
+ * space.3 = 16 from the frame's edge, where the field's text starts. */
+.cb-composer:not([data-frame="bare"]) > .cb-composer-place .cb-picker.cb-btn,
+.cb-composer:not([data-frame="bare"]) > .cb-composer-place .cb-picker[data-locked="true"] {
+  padding: 0 var(--cb-space-3);
 }
 /* Without the box (`ComposerFrame bare`, a plugin's frame around the composer) there is no tray:
  * the strip draws no ground, radius or overlap, space.1 above the inputs. */
@@ -688,8 +694,12 @@ span.cb-title-btn {
   flex: 0 1 auto;
   min-width: 0;
 }
+/* A locked one keeps the button's box (control.dense, its 1px edge), so its text stands where an
+ * open picker's does. */
 .cb-composer-place-full > .cb-picker[data-locked="true"] {
   overflow: hidden;
+  height: var(--cb-control-dense);
+  border: 1px solid transparent;
 }
 .cb-composer-place-full > .cb-picker + .cb-picker {
   flex-shrink: 100;
@@ -2435,6 +2445,11 @@ button.cb-property-row {
     padding: 0;
     border-radius: 0;
     background: transparent;
+  }
+  /* the strip's pickers keep the composer pickers' padding on the chip row */
+  .cb-composer:not([data-frame="bare"]) > .cb-composer-place .cb-picker.cb-btn,
+  .cb-composer:not([data-frame="bare"]) > .cb-composer-place .cb-picker[data-locked="true"] {
+    padding: 0 var(--cb-space-2);
   }
   /* bare: the chip row's own gap under the strip, not the bare frame's space.1 */
   .cb-composer[data-frame="bare"] > .cb-composer-place {

@@ -21,6 +21,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "../../i18n/navigation";
 import { avatarValue } from "../../lib/agents";
 import { COMPACTION_DEFAULTS } from "../../lib/compaction";
+import { connectorIconUrl } from "../../lib/connectors";
 import { compactConversation, type ModelRef, type ProjectState } from "../../lib/conversations";
 import { canEditAgent } from "../../lib/org-settings";
 import { groupProcess } from "../../lib/process";
@@ -316,8 +317,10 @@ export function useConversationPage(
         whoWaits,
         ...(tree ?? {}),
         ...(backgroundTasks ? { backgroundTasks } : {}),
+        // a bubble's connector token leads with the connector's icon, as in the composer
+        connectorIcon: (connectorId) => connectorIconUrl(orgId, connectorId),
       }),
-    [conv.events, info, locale, conv.state.progress, views, whoWaits, tree, backgroundTasks],
+    [conv.events, info, locale, conv.state.progress, views, whoWaits, tree, backgroundTasks, orgId],
   );
   const entries = useMemo(() => withDrafts(base, conv.state.drafts), [base, conv.state.drafts]);
   // the thread draws a run's process as one block (process blocks spec §1); the right area reads

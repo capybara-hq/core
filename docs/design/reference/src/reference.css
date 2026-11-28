@@ -8765,26 +8765,39 @@ span.r-scal-daynum {
 }
 
 /* ── Composer top strip (spec §6.16.2 "Top strip") ── */
-/* Device / project above the text, pulled left by space.2 like the control row; the project gives
-   way first. */
+/* Device then project, no separator; the project gives way first. From 600 with a fine pointer
+   the strip is the tray above the field (maintainer decision 2026-11-29): the hover ground, radius
+   md on top, space.1 around control.dense pickers padded space.3 (text 16 in, as the field's), the
+   field overlapping its lower radius md, so it shows 32. */
 .r-composer-place {
   display: flex;
   align-items: center;
+  gap: var(--cb-space-1);
   min-width: 0;
-  margin: 0 0 var(--cb-space-1) calc(-1 * var(--cb-space-2));
 }
-.r-composer-place > .r-picker {
+.r-cframe {
+  display: flex;
+  flex-direction: column;
+}
+.r-cframe > .r-composer-place {
+  margin: 0 0 calc(-1 * var(--cb-radius-md));
+  padding: var(--cb-space-1) var(--cb-space-1) calc(var(--cb-space-1) + var(--cb-radius-md));
+  border-radius: var(--cb-radius-md) var(--cb-radius-md) 0 0;
+  background: var(--cb-hover);
+}
+.r-cframe > .r-composer-place > .r-picker {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
+  height: var(--cb-control-dense);
+  padding: 0 var(--cb-space-3);
+  border-radius: var(--cb-radius-pill);
 }
-.r-place-sep + .r-picker {
+.r-cframe > .r-composer-place > .r-btn.r-picker {
+  color: var(--cb-ink);
+}
+.r-cframe > .r-composer-place > .r-picker + .r-picker {
   flex-shrink: 100;
-}
-.r-place-sep {
-  flex: none;
-  padding: 0 var(--cb-space-1);
-  color: var(--cb-muted);
 }
 /* Compact (touch form): the row above the pill (the place chip, the mode icon button, the settings
    chip), then the pill with ＋, the text and send. No frame box. */
@@ -8839,7 +8852,7 @@ span.r-scal-daynum {
   max-width: none;
 }
 .r-place-chip .r-place-sep {
-  padding: 0;
+  flex: none;
   color: var(--cb-faint);
 }
 .r-touch-icon {

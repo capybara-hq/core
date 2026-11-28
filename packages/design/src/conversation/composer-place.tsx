@@ -33,8 +33,8 @@ export function ComposerPlaceStrip({ device, project }: ComposerPlace): JSX.Elem
       aria-label={t("composer.place")}
     >
       <span className="cb-composer-place-full" data-part="composer-place-full">
-        <Picker {...device} titled />
-        {project ? <Picker {...project} titled /> : null}
+        <Picker {...device} titled density="dense" />
+        {project ? <Picker {...project} titled density="dense" /> : null}
       </span>
       <ComposerPlaceChip device={device} {...(project ? { project } : {})} />
     </div>
