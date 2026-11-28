@@ -636,6 +636,7 @@ export const ContentBlockSchema = z.discriminatedUnion("type", [
     source: RefMediaSourceSchema,
     name: MediaNameSchema.optional(),
     size: MediaBlockSizeSchema,
+    readByFileId: z.literal(true).optional(),
   }),
   z.object({
     type: z.literal("file"),
@@ -643,6 +644,7 @@ export const ContentBlockSchema = z.discriminatedUnion("type", [
     source: RefMediaSourceSchema,
     name: MediaNameSchema.optional(),
     size: MediaBlockSizeSchema,
+    readByFileId: z.literal(true).optional(),
   }),
 ]);
 
@@ -655,7 +657,9 @@ export type LogContentBlock =
   | Exclude<ContentBlock, MediaBlock>
   | (MediaBlock extends infer B
       ? B extends MediaBlock
-        ? Omit<B, "source"> & { source: Extract<MediaSource, { kind: "ref" }> }
+        ? Omit<B, "source"> & {
+            source: Extract<MediaSource, { kind: "ref" }>;
+          } & (B["type"] extends "image" ? unknown : { readByFileId?: true })
         : never
       : never);
 

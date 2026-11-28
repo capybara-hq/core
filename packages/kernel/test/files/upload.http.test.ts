@@ -659,6 +659,7 @@ describe("attaching files to a message", () => {
         source: { kind: "ref", fileId: txt },
         name: "notes.txt",
         size: TEXT.length,
+        readByFileId: true,
       },
     ]);
     expect(await fileRow(img)).toMatchObject({
