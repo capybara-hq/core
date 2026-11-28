@@ -1,0 +1,173 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openUiStream, type UiRefresh } from "../src/lib/ui";
+
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  readyState = 1;
+  closed = false;
+  private listeners = new Map<string, Set<(e: Event) => void>>();
+
+  constructor(public readonly url: string) {
+    FakeEventSource.instances.push(this);
+  }
+
+  addEventListener(type: string, fn: (e: Event) => void) {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+
+  emit(type: string, data?: unknown) {
+    const ev =
+      data === undefined
+        ? new Event(type)
+        : new MessageEvent(type, { data: typeof data === "string" ? data : JSON.stringify(data) });
+    for (const fn of this.listeners.get(type) ?? []) fn(ev);
+  }
+
+  close() {
+    this.closed = true;
+    this.readyState = 2;
+  }
+}
+
+const activeClosers: (() => void)[] = [];
+
+function subscribe(orgId: string | null, handlers: Parameters<typeof openUiStream>[1]): () => void {
+  const close = openUiStream(orgId, handlers);
+  activeClosers.push(close);
+  return close;
+}
+
+describe("openUiStream (shared ref-counted stream)", () => {
+  beforeEach(() => {
+    FakeEventSource.instances = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
+  });
+
+  afterEach(() => {
+    while (activeClosers.length > 0) activeClosers.pop()?.();
+    vi.unstubAllGlobals();
+  });
+
+  it("shares one EventSource across subscribers of the same org and closes when the last unsubscribes", () => {
+    const a: UiRefresh[] = [];
+    const b: UiRefresh[] = [];
+    const closeA = subscribe("org-1", { onUi: (r) => a.push(r) });
+    const closeB = subscribe("org-1", { onUi: (r) => b.push(r) });
+
+    expect(FakeEventSource.instances).toHaveLength(1);
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    expect(es.url).toBe("/api/v1/orgs/org-1/ui/stream");
+
+    es.emit("ui", { plugin: "collab", contribution: "board", queries: true });
+    expect(a).toEqual([{ plugin: "collab", contribution: "board", queries: true }]);
+    expect(b).toEqual([{ plugin: "collab", contribution: "board", queries: true }]);
+
+    // Unsubscribing the first keeps the shared EventSource open for the second.
+    closeA();
+    expect(es.closed).toBe(false);
+    es.emit("ui", { plugin: "collab", contribution: "list" });
+    expect(a).toHaveLength(1);
+    expect(b).toHaveLength(2);
+
+    // Unsubscribing the last closes the EventSource; a later subscriber opens a fresh one.
+    closeB();
+    expect(es.closed).toBe(true);
+
+    const c: UiRefresh[] = [];
+    subscribe("org-1", { onUi: (r) => c.push(r) });
+    expect(FakeEventSource.instances).toHaveLength(2);
+    expect(FakeEventSource.instances[1]?.closed).toBe(false);
+  });
+
+  it("keeps different orgs and the platform stream separate", () => {
+    subscribe("org-1", { onUi: vi.fn() });
+    subscribe("org-2", { onUi: vi.fn() });
+    subscribe(null, { onUi: vi.fn() });
+
+    expect(FakeEventSource.instances.map((s) => s.url)).toEqual([
+      "/api/v1/orgs/org-1/ui/stream",
+      "/api/v1/orgs/org-2/ui/stream",
+      "/api/v1/admin/ui/stream",
+    ]);
+  });
+
+  it("delivers onOpen on first open, onOpen via microtask for late joiners, and onReconnect to all", async () => {
+    const onOpenA = vi.fn();
+    const onReconnectA = vi.fn();
+    subscribe("org-1", { onUi: vi.fn(), onOpen: onOpenA, onReconnect: onReconnectA });
+
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    es.emit("open");
+    expect(onOpenA).toHaveBeenCalledTimes(1);
+    expect(onReconnectA).not.toHaveBeenCalled();
+
+    const onOpenB = vi.fn();
+    const onReconnectB = vi.fn();
+    subscribe("org-1", { onUi: vi.fn(), onOpen: onOpenB, onReconnect: onReconnectB });
+    expect(onOpenB).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(onOpenB).toHaveBeenCalledTimes(1);
+    expect(onReconnectB).not.toHaveBeenCalled();
+
+    // Reconnect notifies every active subscriber.
+    es.emit("open");
+    expect(onReconnectA).toHaveBeenCalledTimes(1);
+    expect(onReconnectB).toHaveBeenCalledTimes(1);
+    expect(onOpenA).toHaveBeenCalledTimes(1);
+    expect(onOpenB).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not fire late-joiner onOpen if unsubscribed before the microtask runs", async () => {
+    subscribe("org-1", { onUi: vi.fn() });
+    (FakeEventSource.instances[0] as FakeEventSource).emit("open");
+
+    const onOpenB = vi.fn();
+    const closeB = subscribe("org-1", { onUi: vi.fn(), onOpen: onOpenB });
+    closeB();
+    await Promise.resolve();
+    expect(onOpenB).not.toHaveBeenCalled();
+  });
+
+  it("fans out terminal server error frames to all subscribers and removes the closed stream", () => {
+    const onErrorA = vi.fn();
+    const onErrorB = vi.fn();
+    subscribe("org-1", { onUi: vi.fn(), onError: onErrorA });
+    subscribe("org-1", { onUi: vi.fn(), onError: onErrorB });
+
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    es.emit("error", { code: "auth.session_revoked" });
+
+    expect(es.closed).toBe(true);
+    expect(onErrorA).toHaveBeenCalledWith({ code: "auth.session_revoked" });
+    expect(onErrorB).toHaveBeenCalledWith({ code: "auth.session_revoked" });
+
+    // A subsequent subscriber opens a new EventSource rather than reusing the dead one.
+    subscribe("org-1", { onUi: vi.fn() });
+    expect(FakeEventSource.instances).toHaveLength(2);
+  });
+
+  it("fans out transport CLOSED errors and ignores CONNECTING errors", () => {
+    const onErrorA = vi.fn();
+    const onErrorB = vi.fn();
+    subscribe("org-1", { onUi: vi.fn(), onError: onErrorA });
+    subscribe("org-1", { onUi: vi.fn(), onError: onErrorB });
+
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    es.readyState = 0;
+    es.emit("error");
+    expect(onErrorA).not.toHaveBeenCalled();
+    expect(onErrorB).not.toHaveBeenCalled();
+    expect(es.closed).toBe(false);
+
+    es.readyState = 2;
+    es.emit("error");
+    expect(es.closed).toBe(true);
+    expect(onErrorA).toHaveBeenCalledWith({});
+    expect(onErrorB).toHaveBeenCalledWith({});
+  });
+});

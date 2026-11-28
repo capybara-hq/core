@@ -5730,8 +5730,15 @@ textarea {
   margin-top: 4px;
 }
 .r-callout[data-framed="false"] > .r-btn {
-  align-self: center;
+  align-self: flex-start;
   margin-left: var(--cb-space-2);
+}
+/* with an action, the first line is centred on the action's height */
+.r-callout[data-framed="false"]:has(> .r-btn) > .r-callout-text {
+  padding-block: calc((var(--cb-control-dense) - var(--cb-type-prose-small-line)) / 2);
+}
+.r-callout[data-framed="false"]:has(> .r-btn) > i {
+  margin-top: calc((var(--cb-control-dense) - 12px) / 2);
 }
 
 /* CardGrid and ObjectCard (spec §6.34, ruling P4-15): cards on the page ground, one box each. */
@@ -8330,9 +8337,19 @@ span.r-scal-daynum {
   flex: none;
   align-items: center;
   justify-content: center;
-  width: var(--cb-space-6);
+  width: var(--cb-space-7);
   height: var(--cb-space-6);
   color: var(--cb-muted);
+}
+.r-cmm-lead > .r-ftype {
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+/* the active row's mark keeps a ground of its own: `line` on the `selected` row */
+.r-cmm-item[aria-selected="true"] .r-cmm-mark {
+  background: var(--cb-line);
 }
 .r-cmm-item[data-disabled] .r-cmm-lead,
 .r-cmm-item[data-disabled] .r-cmm-desc,
@@ -8381,6 +8398,21 @@ span.r-scal-daynum {
 .r-cmm-badge {
   flex: none;
   color: var(--cb-warn);
+}
+/* the drill → on a row with a second level (a connector's resources) */
+.r-cmm-drill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--cb-row-default);
+  height: var(--cb-row-default);
+  margin: calc(var(--cb-space-1) * -1) calc(var(--cb-space-1) * -1) calc(var(--cb-space-1) * -1) 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--cb-radius-sm);
+  background: transparent;
+  color: var(--cb-muted);
 }
 .r-cmm-empty,
 .r-cmm-loading {
@@ -8511,7 +8543,7 @@ span.r-scal-daynum {
   position: absolute;
   top: 0;
   right: 0;
-  left: calc(var(--cb-space-4) + var(--cb-space-6) + var(--cb-space-3));
+  left: calc(var(--cb-space-4) + var(--cb-space-7) + var(--cb-space-3));
   border-top: 1px solid var(--cb-line-soft);
 }
 

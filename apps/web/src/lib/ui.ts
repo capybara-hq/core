@@ -378,64 +378,139 @@ export function parseUiRefresh(data: unknown): UiRefresh | undefined {
     : undefined;
 }
 
-/**
- * 打开组织级刷新流（组织页面视图用）：收到 `event: ui` 交给 `onUi`；断线由浏览器自动重连，
- * 每次重连成功后调用 `onReconnect`（期间可能漏掉刷新，调用方重取一次）。
- * 流终止、不会再重连时调用 `onError`：`code` 为服务端 `event: error` 帧的错误码（如会话被吊销），
- * 没有 `code` 表示浏览器放弃了重连。返回关闭函数。
- */
-export function openUiStream(
-  orgId: string | null,
-  handlers: {
-    onUi(r: UiRefresh): void;
-    /** The first successful open (a caller that read before subscribing reads once more). */
-    onOpen?(): void;
-    onReconnect?(): void;
-    onError?(e: { code?: string }): void;
-  },
-): () => void {
-  const es = new EventSource(uiStreamUrl(orgId));
-  let closed = false;
-  let opened = false;
-  es.addEventListener("open", () => {
-    if (closed) return;
-    if (opened) handlers.onReconnect?.();
-    else handlers.onOpen?.();
-    opened = true;
-  });
-  es.addEventListener("ui", (e) => {
-    if (closed || !(e instanceof MessageEvent) || typeof e.data !== "string") return;
-    try {
-      const r = parseUiRefresh(JSON.parse(e.data));
-      if (r) handlers.onUi(r);
-    } catch {
-      // 非 JSON：忽略
-    }
-  });
-  const close = () => {
-    closed = true;
+export interface UiStreamHandlers {
+  onUi(r: UiRefresh): void;
+  /** The first successful open (a caller that read before subscribing reads once more). */
+  onOpen?(): void;
+  onReconnect?(): void;
+  onError?(e: { code?: string }): void;
+}
+
+interface UiStreamSubscriber {
+  handlers: UiStreamHandlers;
+  closed: boolean;
+}
+
+interface SharedUiStream {
+  url: string;
+  es: EventSource;
+  opened: boolean;
+  closed: boolean;
+  subscribers: Set<UiStreamSubscriber>;
+}
+
+/** Ref-counted org/platform UI event streams keyed by stream URL (one EventSource per origin scope). */
+const sharedUiStreams = new Map<string, SharedUiStream>();
+
+function createSharedUiStream(url: string): SharedUiStream {
+  const es = new EventSource(url);
+  const entry: SharedUiStream = {
+    url,
+    es,
+    opened: false,
+    closed: false,
+    subscribers: new Set(),
+  };
+
+  const teardown = () => {
+    if (entry.closed) return;
+    entry.closed = true;
+    if (sharedUiStreams.get(url) === entry) sharedUiStreams.delete(url);
     es.close();
   };
-  // 「error」既是服务端错误帧（MessageEvent，带 data），也是 EventSource 自身的连接错误（普通 Event）
+
+  es.addEventListener("open", () => {
+    if (entry.closed) return;
+    const reconnect = entry.opened;
+    entry.opened = true;
+    for (const sub of [...entry.subscribers]) {
+      if (sub.closed) continue;
+      if (reconnect) sub.handlers.onReconnect?.();
+      else sub.handlers.onOpen?.();
+    }
+  });
+
+  es.addEventListener("ui", (e) => {
+    if (entry.closed || !(e instanceof MessageEvent) || typeof e.data !== "string") return;
+    let r: UiRefresh | undefined;
+    try {
+      r = parseUiRefresh(JSON.parse(e.data));
+    } catch {
+      // Non-JSON frame: ignore.
+      return;
+    }
+    if (!r) return;
+    for (const sub of [...entry.subscribers]) {
+      if (!sub.closed) sub.handlers.onUi(r);
+    }
+  });
+
+  // `error` is both a server error frame (MessageEvent with data) and an EventSource transport error.
   es.addEventListener("error", (e) => {
-    if (closed) return;
+    if (entry.closed) return;
     if (e instanceof MessageEvent && typeof e.data === "string") {
       let code: string | undefined;
       try {
         const d = JSON.parse(e.data) as { code?: unknown };
         if (typeof d.code === "string") code = d.code;
       } catch {
-        // 非 JSON：按没有错误码处理
+        // Non-JSON error frame: report without a code.
       }
-      close();
-      handlers.onError?.(code === undefined ? {} : { code });
+      const subs = [...entry.subscribers];
+      entry.subscribers.clear();
+      teardown();
+      const err = code === undefined ? {} : { code };
+      for (const sub of subs) {
+        if (!sub.closed) sub.handlers.onError?.(err);
+      }
       return;
     }
-    // 仍在 CONNECTING：浏览器会自动重连
+    // Still CONNECTING: the browser will reconnect on its own.
     if (es.readyState === 2) {
-      close();
-      handlers.onError?.({});
+      const subs = [...entry.subscribers];
+      entry.subscribers.clear();
+      teardown();
+      for (const sub of subs) {
+        if (!sub.closed) sub.handlers.onError?.({});
+      }
     }
   });
-  return close;
+
+  sharedUiStreams.set(url, entry);
+  return entry;
+}
+
+/**
+ * Subscribes to the shared org (or platform, when `orgId` is null) UI refresh SSE stream.
+ * Multiple views and component queries in the same scope share one ref-counted `EventSource`;
+ * the underlying connection closes when the last subscriber unsubscribes or the stream ends.
+ * - `onUi`: receives parsed `event: ui` frames.
+ * - `onOpen`: fires once when the stream first opens (or on a microtask if already open).
+ * - `onReconnect`: fires after the browser reconnects (callers refetch in case frames were missed).
+ * - `onError`: fires when the stream terminates (`code` from server `event: error`, empty if the
+ *   browser gave up reconnecting).
+ */
+export function openUiStream(orgId: string | null, handlers: UiStreamHandlers): () => void {
+  const url = uiStreamUrl(orgId);
+  const existing = sharedUiStreams.get(url);
+  const entry = existing && !existing.closed ? existing : createSharedUiStream(url);
+  const sub: UiStreamSubscriber = { handlers, closed: false };
+  entry.subscribers.add(sub);
+
+  if (entry.opened && handlers.onOpen) {
+    queueMicrotask(() => {
+      if (!sub.closed && !entry.closed) handlers.onOpen?.();
+    });
+  }
+
+  return () => {
+    if (sub.closed) return;
+    sub.closed = true;
+    entry.subscribers.delete(sub);
+    if (entry.subscribers.size === 0 && !entry.closed) {
+      entry.closed = true;
+      if (sharedUiStreams.get(url) === entry) sharedUiStreams.delete(url);
+      entry.es.close();
+    }
+  };
 }

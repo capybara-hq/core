@@ -1248,9 +1248,16 @@ a.cb-object-name:hover {
 .cb-callout[data-framed="false"] > svg {
   margin-top: calc((var(--cb-type-prose-small-line) - 12px) / 2);
 }
-.cb-callout[data-framed="false"] > .cb-btn,
-.cb-callout[data-framed="false"] > a {
-  align-self: center;
+/* With an action the first line is centred on the action's height (control.dense): the sentence
+   and its icon start lower by half the difference, the action stands at the top. */
+.cb-callout[data-framed="false"] > .cb-btn {
+  align-self: flex-start;
+}
+.cb-callout[data-framed="false"]:has(> .cb-btn) > .cb-callout-text {
+  padding-block: calc((var(--cb-control-dense) - var(--cb-type-prose-small-line)) / 2);
+}
+.cb-callout[data-framed="false"]:has(> .cb-btn) > svg {
+  margin-top: calc((var(--cb-control-dense) - 12px) / 2);
 }
 .cb-callout[data-framed="false"][data-tone="warn"] {
   color: var(--cb-warn);

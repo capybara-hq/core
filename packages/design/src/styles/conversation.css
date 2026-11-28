@@ -2249,6 +2249,11 @@ button.cb-file-card:focus-visible {
   align-items: center;
   gap: var(--cb-space-2);
 }
+/* In a pane without padding: the padded right panel body's inset, centred like a failed body. */
+.cb-load-failed[data-inset="pane"] {
+  margin: auto;
+  padding: var(--cb-space-4);
+}
 .cb-load-failed > .cb-link-btn {
   margin-left: auto;
 }
@@ -2343,6 +2348,13 @@ button.cb-file-card:focus-visible {
 @media not all and (min-width: 600px) {
   .cb-composer-field > .cb-callout > .cb-callout-text {
     flex-basis: calc(100% - 12px - var(--cb-space-1));
+  }
+  /* the buttons stand under the sentence: nothing to centre the first line on */
+  .cb-composer-field > .cb-callout[data-framed="false"]:has(> .cb-btn) > .cb-callout-text {
+    padding-block: 0;
+  }
+  .cb-composer-field > .cb-callout[data-framed="false"]:has(> .cb-btn) > svg {
+    margin-top: calc((var(--cb-type-prose-small-line) - 12px) / 2);
   }
 }
 

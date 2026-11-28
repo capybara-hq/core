@@ -881,7 +881,8 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const hint = it.hint ? `<span class="r-cmm-hint" data-part="composer-menu-hint">${esc(it.hint)}</span>` : "";
     const desc = it.description ? `<span class="r-cmm-desc" data-part="composer-menu-desc">${esc(it.description)}</span>` : "";
     const badge = it.badge ? `<span class="r-cmm-badge" data-part="composer-menu-badge">${esc(it.badge)}</span>` : "";
-    return `<div class="r-cmm-item" data-part="composer-menu-item" role="option" aria-selected="${active}"${it.description ? " data-described" : ""}${it.disabled ? ' aria-disabled="true" data-disabled' : ""}><span class="r-cmm-lead" data-part="composer-menu-lead" aria-hidden="true">${lead}</span><span class="r-cmm-body"><span class="r-cmm-head"><span class="r-ellipsis">${esc(it.label)}</span>${hint}</span>${desc}</span>${badge}</div>`;
+    const drill = it.drill && !it.disabled ? `<button class="r-cmm-drill" data-part="composer-menu-drill" aria-label="${esc(it.drill)}" tabindex="-1">${icon("chevron-right", 16)}</button>` : "";
+    return `<div class="r-cmm-item" data-part="composer-menu-item" role="option" aria-selected="${active}"${it.description ? " data-described" : ""}${it.disabled ? ' aria-disabled="true" data-disabled' : ""}><span class="r-cmm-lead" data-part="composer-menu-lead" aria-hidden="true">${lead}</span><span class="r-cmm-body"><span class="r-cmm-head"><span class="r-ellipsis">${esc(it.label)}</span>${hint}</span>${desc}</span>${badge}${drill}</div>`;
   }
 
   /** The groups (the first choosable row active), then the loading row or the empty line. */
@@ -921,7 +922,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const key = (k, label) => `<span class="r-cmm-key">${esc(k)}</span> ${esc(label)}`;
     const sw = (k, label, on) => `<button class="r-cmm-switch" data-part="composer-menu-switch" aria-pressed="${on}">${key(k, label)}</button>`;
     const dot = '<span aria-hidden="true">·</span>';
-    const foot = `<div class="r-cmm-foot" data-part="composer-menu-foot">${sw("@", "文件与资源", kind === "at")}${dot}${sw("/", "技能与命令", kind === "slash")}${dot}<span>${key("↑↓", "选择")}</span>${dot}<span>${key("↵", "使用")}</span>${dot}<span>${key("esc", "关闭")}</span><span class="r-grow"></span>${kind === "plus" ? "" : '<span class="r-cmm-type" data-part="composer-menu-type">输入以搜索</span>'}</div>`;
+    const foot = `<div class="r-cmm-foot" data-part="composer-menu-foot">${sw("@", "连接器、文件与会话", kind === "at")}${dot}${sw("/", "技能与命令", kind === "slash")}${dot}<span>${key("↑↓", "选择")}</span>${dot}<span>${key("↵", "使用")}</span>${dot}<span>${key("esc", "关闭")}</span><span class="r-grow"></span>${kind === "plus" ? "" : '<span class="r-cmm-type" data-part="composer-menu-type">输入以搜索</span>'}</div>`;
     const menu = `<div class="r-cmm" data-part="composer-menu"><div class="r-cmm-scroll">${cmmList(groups, { loading: o.state === "loading", empty: M.empty.at })}</div>${foot}</div>`;
     const bar = composer({ state: "idle", value, plusOpen: kind === "plus" });
     return `<div class="r-cmm-stage"${groups.length === 0 ? " data-short" : ""}><div class="r-cmm-anchor">${menu}${bar}</div></div>`;
