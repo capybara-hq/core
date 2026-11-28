@@ -38,12 +38,14 @@ import {
   FAKE_PERMISSION_SUPPORT,
   readFakeServiceLoopbackPorts,
 } from "../fixtures/plugins/device-fake/index.js";
+import { scriptRules } from "../fixtures/plugins/model-script/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
+  createAgent,
   createConv,
   createOrgWithProviders,
   enableExtensions,
@@ -98,6 +100,7 @@ beforeAll(async () => {
         roles: ["api", "worker"],
         extensions: [
           MODEL_FAKE,
+          fileURLToPath(new URL("../fixtures/plugins/model-script/index.ts", import.meta.url)),
           fileURLToPath(new URL("../fixtures/plugins/device-fake/index.ts", import.meta.url)),
           FAKE_DEVICE_ACCESS,
         ],
@@ -197,6 +200,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  scriptRules([]);
   // no service process outlives the test
   await k.app
     .get(DeviceServices)
@@ -457,6 +461,73 @@ describe("site action asks", () => {
     expect(await asks()).toEqual([]);
     expect(invocations()).toEqual([1]);
     expect((await results())[0]?.content).toContain("an unattended run cannot get");
+  });
+
+  it("uses the personal root review profile for a trial automation run", async () => {
+    s.agentId = await createAgent(s.req, orgId, { provider: "model-script", model: "script-1" });
+    s.conversationId = await createConv(s.req, orgId, s.agentId);
+    await db
+      .updateTable("conversations")
+      .set({ device_id: s.deviceId })
+      .where("id", "=", s.conversationId)
+      .execute();
+    await profile("approve-for-me");
+    scriptRules([
+      { when: { lastToolResultIncludes: "approved by review-model" }, reply: { text: "Done." } },
+      {
+        when: { lastUserIncludes: "Run the site trial." },
+        reply: {
+          toolCalls: [{ name: "plugin__fake-device-access__site", input: { moved: false } }],
+        },
+      },
+    ]);
+    const task = await new AutomationStore().insertTask(db, {
+      id: randomUUID(),
+      orgId,
+      accountId: s.accountId,
+      agentId: s.agentId,
+      name: "Site trial",
+      prompt: "Run the site trial.",
+      trigger: { kind: "cron", expr: "*/5 * * * *", timeZone: "UTC" },
+      mode: "conversation",
+      conversationId: s.conversationId,
+      chat: null,
+      model: null,
+      effort: null,
+      deviceId: null,
+      status: "active",
+      nextRunAt: null,
+      jitterSeconds: 0,
+      expiresAt: null,
+    } satisfies AutomationInsert);
+    const review = vi.spyOn(k.app.get(CommandReviewService), "reviewSiteAccess").mockResolvedValue({
+      decision: "allow",
+      by: "classifier",
+      rule: null,
+      reason: "The requested operation was approved.",
+      approver: "review-model",
+    });
+    const trial = await s.req({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/automations/${task.id}/run`,
+      payload: { trial: true },
+    });
+    expect(trial.statusCode, trial.body).toBe(202);
+    await waitForTerminal(db, s.conversationId, 1, 30_000);
+    expect(
+      review,
+      JSON.stringify(
+        (await eventsOf(db, s.conversationId))
+          .filter((e) =>
+            ["run_failed", "assistant_message", "tool_result", "run_finished"].includes(e.type),
+          )
+          .map((e) => [e.type, e.payload]),
+      ),
+    ).toHaveBeenCalledOnce();
+    expect(review.mock.calls[0]?.[0]).toMatchObject({ profile: "approve-for-me", attended: true });
+    expect(await asks()).toEqual([]);
+    expect((await results())[0]?.content).toContain("approved by review-model");
+    expect(await k.app.get(DeviceSiteGrants).liveForRoot(grantScope())).toEqual([]);
   });
 
   it("records an approve-for-me denial without running the operation again", async () => {

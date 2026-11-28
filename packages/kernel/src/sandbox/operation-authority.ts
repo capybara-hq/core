@@ -12,6 +12,7 @@ import {
 import type { DeviceExecGrants } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import { taskGrantsRunOf } from "../automations/unattended.js";
 import {
   ACTOR_DEVICE_ACCESS_REASON,
   ACTOR_NOT_DEVICE_OWNER_REASON,
@@ -310,11 +311,12 @@ export class SandboxOperationAuthority {
     ctx: SandboxUseContext,
     call: PermissionCallRef,
     signal: AbortSignal,
+    crossing?: "site-access",
   ): Promise<PermissionReviewSnapshot> {
     const subject = await this.subjectFor(ctx);
     return withTransactionFencePrelude(
       () => this.locks.acquire(subject, { kind: "admit" }),
-      () => this.previewLocked(ctx, call, signal),
+      () => this.previewLocked(ctx, call, signal, crossing),
     );
   }
   @Transactional()
@@ -322,8 +324,9 @@ export class SandboxOperationAuthority {
     ctx: SandboxUseContext,
     call: PermissionCallRef,
     signal: AbortSignal,
+    crossing?: "site-access",
   ): Promise<PermissionReviewSnapshot> {
-    const snapshot = await this.snapshot(ctx, call, signal);
+    const snapshot = await this.snapshot(ctx, call, signal, undefined, { crossing });
     const messages = await this.db
       .selectFrom("conversation_events")
       .select("payload")
@@ -663,7 +666,7 @@ export class SandboxOperationAuthority {
     call: PermissionCallRef,
     signal: AbortSignal,
     captureGrant?: (grant: DeviceExecGrants | undefined) => void,
-    opts: { projectUsable?: true } = {},
+    opts: { projectUsable?: true; crossing?: "site-access" } = {},
   ): Promise<PermissionReviewSnapshot> {
     signal.throwIfAborted();
     if (ctx.actor.runId && call.runId !== ctx.actor.runId)
@@ -706,12 +709,19 @@ export class SandboxOperationAuthority {
       root.project_name ?? undefined,
     );
     let unattended = root.automation_id !== null;
-    if (ctx.actor.runId)
-      unattended ||= await this.runScheduledLocked(
+    if (ctx.actor.runId && !unattended) {
+      const scheduled = await this.runScheduledLocked(
         ctx.holderConversationId,
         ctx.actor.accountId,
         ctx.actor.runId,
       );
+      // Attended site actions use the root's profile even after a person joins a scheduled run.
+      // Sandbox operation admission keeps its stricter scheduled-run policy.
+      unattended =
+        scheduled &&
+        (opts.crossing !== "site-access" ||
+          (await taskGrantsRunOf(this.db, ctx.actor.runId)) !== null);
+    }
     const base = await this.baseScopeLocked({
       orgId: ctx.orgId,
       deviceId: ctx.deviceId,

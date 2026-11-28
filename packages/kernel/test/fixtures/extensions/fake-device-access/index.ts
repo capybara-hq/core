@@ -129,7 +129,7 @@ export default defineExtension({
         },
       },
       async (input, call) => {
-        fakeDeviceAccessCalls().push(call.idempotencyKey);
+        fakeDeviceAccessCalls().push(call.idempotencyKey ?? call.callId);
         const origin = "https://browser.example.test";
         const moved = (input as { moved?: boolean }).moved === true;
         await echo(call, "site");

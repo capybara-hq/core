@@ -4106,7 +4106,7 @@ export class ToolPipeline {
     if (
       tool.source.kind !== "plugin" ||
       ctx.ownerAccountId !== ctx.accountId ||
-      (await this.siteUnattended(ctx))
+      unattendedRules(ctx.unattended)
     )
       return false;
     const plugin = tool.source.plugin;
@@ -4122,29 +4122,18 @@ export class ToolPipeline {
       ctx.conversationId,
     );
     if (device?.deviceId !== site.deviceId || device.ownerAccountId !== ctx.accountId) return false;
+    const facts = await this.siteReviewFacts(ctx, callId, site.deviceId);
+    if (facts === null || facts.unattended) return false;
     const binding = site.binding;
     if (binding === undefined) return site.approval.source === "human";
-    if (binding.resolvedInputHash !== permissionScopeHash(input)) return false;
-    const facts = await this.siteReviewFacts(ctx, callId, site.deviceId);
     return (
-      facts !== null &&
+      binding.resolvedInputHash === permissionScopeHash(input) &&
       facts.rootConversationId === binding.rootConversationId &&
       facts.profile === binding.profile &&
       facts.profileRevision === binding.profileRevision &&
       facts.scopeRevision === binding.scopeRevision &&
       facts.authorityRevision === binding.authorityRevision
     );
-  }
-
-  private async siteUnattended(ctx: ToolStepContext): Promise<boolean> {
-    if (unattendedRules(ctx.unattended)) return true;
-    const root = await this.deps.db
-      .selectFrom("conversations")
-      .select("automation_id")
-      .where("org_id", "=", ctx.orgId)
-      .where("id", "=", ctx.parent?.rootConversationId ?? ctx.conversationId)
-      .executeTakeFirst();
-    return root === undefined || root.automation_id !== null;
   }
 
   private async siteReviewFacts(ctx: ToolStepContext, callId: string, deviceId: string) {
@@ -4160,6 +4149,7 @@ export class ToolPipeline {
         },
         { runId: ctx.runId, callId },
         ctx.signal,
+        "site-access",
       )
       .catch((err: unknown) => {
         ctx.signal.throwIfAborted();
@@ -4226,13 +4216,13 @@ export class ToolPipeline {
     ) {
       return write("Site access is available only to the conversation's owner on their device.");
     }
-    if (await this.siteUnattended(ctx)) {
+    const facts = await this.siteReviewFacts(ctx, call.id, report.deviceId);
+    if (facts === null) return write("Site access could not be verified. It did not run.");
+    if (facts.unattended) {
       return write(
         "This site action needs the user's approval, which an unattended run cannot get. It did not run. Use browser_snapshot or browser_network to read the page.",
       );
     }
-    const facts = await this.siteReviewFacts(ctx, call.id, report.deviceId);
-    if (facts === null) return write("Site access could not be verified. It did not run.");
     const verdict = await this.deps.review?.reviewSiteAccess?.({
       orgId: ctx.orgId,
       conversationId: ctx.conversationId,
