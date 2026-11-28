@@ -60,7 +60,10 @@ test("MCP 连接器 → agent 引用 → destructive 工具触发审批 → 批�
   await signIn(page);
 
   // 1. 安装连接器（MCP，无需认证）→ 详情页的工具页签列出 destructive 工具，默认策略为「需审批」
-  await (await mainNavLink(page, zh.nav.connectors)).click();
+  // Skills · Connectors is one entry (option B); its head's Connectors tab opens /connectors
+  await (await mainNavLink(page, zh.nav.skillsConnectors)).click();
+  await expect(page).toHaveURL(/\/skills$/);
+  await page.getByRole("link", { name: zh.nav.connectors, exact: true }).click();
   await expect(page).toHaveURL(/\/connectors$/);
   await page.getByRole("link", { name: zh.connectors.new }).click();
   await expect(page).toHaveURL(/\/connectors\/install$/);

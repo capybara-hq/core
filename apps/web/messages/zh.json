@@ -2145,6 +2145,7 @@
     "devices": "设备",
     "channels": "渠道",
     "skills": "技能",
+    "skillsConnectors": "技能 · 连接器",
     "evals": "评测与运行",
     "settings": "组织设置",
     "admin": "管理后台",
@@ -2877,7 +2878,8 @@
     },
     "tabs": {
       "all": "全部",
-      "disabled": "已停用"
+      "disabled": "已停用",
+      "label": "状态"
     },
     "cards": {
       "permissions": "权限"
