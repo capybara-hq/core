@@ -10,6 +10,7 @@ import type { AutomationEventMarker, ScheduleMarker } from "../automations/types
 import { unbindConversation } from "../channels/threads.js";
 import type { ConversationSubject, TitleSource } from "../db/kernel-schema.js";
 import { oweConversationDeletedNotice } from "../device-access/conversation-notices.js";
+import { revokeSiteGrantsOfConversation } from "../device-access/site-grants.js";
 import {
   ConversationDevices,
   type NewConversationDevice,
@@ -1243,6 +1244,7 @@ export class ConversationsService {
       orgId,
       rootConversationId: conversationId,
     });
+    await revokeSiteGrantsOfConversation(this.db.db, { orgId, rootConversationId: conversationId });
   }
 
   /** 读会话：非所有者、或 agent 已对所有者不可用 → `conversation.not_found`。 */

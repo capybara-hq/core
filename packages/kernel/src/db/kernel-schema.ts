@@ -10,6 +10,7 @@ import type {
   SandboxOperationScope,
   SandboxPermissionSupport,
   SandboxRoots,
+  SiteAccessAction,
   SkillInvocation,
   TriggerFactValue,
   TriggerSubject,
@@ -1534,6 +1535,22 @@ export interface DeviceLoopbackGrantsTable {
   >;
 }
 
+/** Durable, human-approved consent for one origin and action in a conversation tree. */
+export interface DeviceSiteGrantsTable {
+  id: string;
+  org_id: string;
+  device_id: string;
+  service_id: string;
+  /** The root conversation. */
+  conversation_id: string;
+  origin: string;
+  action: SiteAccessAction;
+  approval_id: ColumnType<string | null, string, string | null>;
+  created_at: Ts;
+  expires_at: ColumnType<Date, Date | string, Date | string>;
+  revoked_at: TsNullable;
+}
+
 /** 0088_environments.sql, renamed in 0105: the device a member's new conversations use by default. */
 export interface DeviceDefaultsTable {
   org_id: string;
@@ -2366,6 +2383,7 @@ export interface KernelDatabase {
   device_projects: DeviceProjectsTable;
   device_conversation_notices: DeviceConversationNoticesTable;
   device_loopback_grants: DeviceLoopbackGrantsTable;
+  device_site_grants: DeviceSiteGrantsTable;
   background_tasks: BackgroundTasksTable;
   automations: AutomationsTable;
   automation_runs: AutomationRunsTable;
