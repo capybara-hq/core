@@ -21,6 +21,7 @@ import {
   ConversationNoticeSweepJob,
   ConversationNoticesModule,
 } from "../device-access/conversation-notice-delivery.js";
+import { DeviceSiteGrantsModule } from "../device-access/site-grants.module.js";
 import { LegacySandboxCleanupJob } from "../devices/legacy-cleanup.job.js";
 import { EvalWorkersModule } from "../evals/evals.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
@@ -75,6 +76,7 @@ export class WorkerModule {
     return {
       module: WorkerModule,
       imports: [
+        DeviceSiteGrantsModule,
         KernelScheduleModule,
         // the outbox relay (`@LockedInterval`): delivers what the fast path did not
         OutboxRelayModule,

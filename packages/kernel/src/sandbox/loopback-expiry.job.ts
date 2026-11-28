@@ -1,4 +1,5 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
+import { DeviceSiteGrants } from "../device-access/site-grants.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { LockedInterval } from "../infra/schedule/locked-interval.js";
@@ -23,10 +24,12 @@ export class LoopbackExpiryJob {
     @Inject(KernelConfigService) readonly config: KernelConfigService,
     @Inject(LockService) readonly lockService: LockService,
     @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
+    @Optional() @Inject(DeviceSiteGrants) private readonly site?: DeviceSiteGrants,
   ) {}
 
   @LockedInterval(LOOPBACK_EXPIRY_JOB, () => LOOPBACK_EXPIRY_MS)
   async expire(): Promise<void> {
     await this.grants.expireDue();
+    await this.site?.purgeEnded();
   }
 }

@@ -5,6 +5,7 @@ import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { ToolsModule } from "../tools/tools.module.js";
 import { DeviceAccessService } from "./device-access.service.js";
+import { DeviceSiteGrantsModule } from "./site-grants.module.js";
 import { DEVICE_ACCESS_BACKEND } from "./token.js";
 
 /**
@@ -22,6 +23,7 @@ import { DEVICE_ACCESS_BACKEND } from "./token.js";
     DevicesModule,
     ToolsModule,
     ExtensionRegistryModule,
+    DeviceSiteGrantsModule,
   ],
   providers: [
     DeviceAccessService,

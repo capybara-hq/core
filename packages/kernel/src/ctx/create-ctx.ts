@@ -184,6 +184,9 @@ export type DeviceAccessBackend = Pick<
   | "ensureService"
   | "request"
   | "reportBlockedHosts"
+  | "requestSiteAccess"
+  | "siteGrants"
+  | "revokeSiteGrant"
   | "streamTicket"
   | "addNetworkHosts"
   | "answerHandoff"
@@ -763,6 +766,7 @@ export function createExtensionContext(
           superseded: () => disposing || lifecycle.signal.aborted,
           // read from the approved manifest: an upgrade adding it waits for approval again
           loopbackPorts: perms.deviceAccess?.loopbackPorts === true,
+          siteAccess: perms.deviceAccess?.siteAccess === true,
         };
         const backend = (): DeviceAccessBackend => {
           const b = deps.deviceAccess?.();
@@ -784,6 +788,9 @@ export function createExtensionContext(
           grantLoopbackPort: async (scope) => backend().grantLoopbackPort(caller, scope),
           revokeLoopbackPort: async (scope) => backend().revokeLoopbackPort(caller, scope),
           loopbackPorts: async (scope) => backend().loopbackPorts(caller, scope),
+          requestSiteAccess: (call, ask) => backend().requestSiteAccess(caller, call, ask),
+          siteGrants: async (scope) => backend().siteGrants(caller, scope),
+          revokeSiteGrant: async (scope) => backend().revokeSiteGrant(caller, scope),
         } satisfies DeviceAccessCtx;
       })()
     : undefined;

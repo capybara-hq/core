@@ -6,6 +6,7 @@ import { itemRemovedError } from "../catalog/ownership.js";
 import { oweDeployedExtensionSync } from "../catalog/scope-jobs.js";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { revokeSiteGrantsOfExtensionEverywhere } from "../device-access/site-grants.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
@@ -205,7 +206,7 @@ export class ExtensionAdminOps {
       source: "npm" | "file" | "catalog" | "bootstrap";
       section: unknown;
     },
-    target: { migrationSql: { file: string; sql: string }[] },
+    target: { migrationSql: { file: string; sql: string }[]; section: PluginExtensionSection },
     actor: string | null,
     actorTokenId: string | undefined,
     opts: { catalogItemId?: string; liveItem?: true; owner?: ExtensionOpsOwner },
@@ -353,6 +354,12 @@ export class ExtensionAdminOps {
         }),
       )
       .execute();
+    if (
+      leftDisabled !== undefined ||
+      target.section.manifest.permissions?.deviceAccess?.siteAccess !== true
+    ) {
+      await revokeSiteGrantsOfExtensionEverywhere(db, name);
+    }
     await this.audit(actor, actorTokenId, "extension.installed", name, pkg.version, sha256, {
       catalogItemId,
       ...ownerDetail(opts.owner),
@@ -521,6 +528,7 @@ export class ExtensionAdminOps {
       })
       .where("name", "=", name)
       .execute();
+    if (state === "disabled") await revokeSiteGrantsOfExtensionEverywhere(db, name);
     await this.audit(
       actor,
       actorTokenId,

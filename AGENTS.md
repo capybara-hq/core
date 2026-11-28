@@ -167,8 +167,11 @@ Each line is the rule you must not miss; the skill has the rest.
 - **Device access (`ctx.deviceAccess`):** only the conversation's owner on their own personal
   device; a device service launch passes the command review as it runs and fails closed; a loopback
   grant is per conversation and per port, owner-only, and expires with the conversation or after 24
-  hours; viewer
-  tickets are single use; a viewer stream starts with the kernel's viewer context message (the
+  hours. Viewer tickets are single use. Remote site actions use the owner's device and a declared
+  `permissions.deviceAccess.siteAccess` capability. The kernel binds a one-time approval to the
+  exact action, canonical origin and tool call. Explicit web approval may remember one action for
+  that origin and root conversation for up to 24 hours. Unattended runs never use these approvals
+  or grants. A viewer stream starts with the kernel's viewer context message (the
   ticket's conversation and its root), never one from the panel; stream frames never pass through
   Redis or PG; a deleted conversation is refused, and only the kernel's conversation-deleted
   notice (owed in the deleting transaction, kept owed until the device's services ack it or the

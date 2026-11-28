@@ -76,6 +76,26 @@ export function revokeSiteGrantsOfExtension(
   return revokeGrants(db, { ...scope, reason: "extension-unavailable" });
 }
 
+/** Revoke an extension's grants when deployment state or its approved capability changes. */
+export async function revokeSiteGrantsOfExtensionEverywhere(
+  db: KernelSchemaDb,
+  extensionName: string,
+): Promise<void> {
+  await asPlatform("revoke site grants for a deployment extension change", async () => {
+    // org-filter: deployment-wide extension changes affect its grants in every organization
+    const orgs = await db
+      .selectFrom("device_site_grants")
+      .select("org_id")
+      .distinct()
+      .where(sql<boolean>`starts_with(service_id, ${`${extensionName}.`})`)
+      .where("revoked_at", "is", null)
+      .execute();
+    for (const { org_id: orgId } of orgs) {
+      await revokeSiteGrantsOfExtension(db, { orgId, extensionName });
+    }
+  });
+}
+
 async function revokeGrants(
   db: KernelSchemaDb,
   change: { orgId: string } & (

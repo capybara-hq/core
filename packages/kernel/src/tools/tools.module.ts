@@ -7,6 +7,7 @@ import { ConversationApprovalProfileModule } from "../conversations/approval-pro
 import { AttachmentsModule } from "../conversations/attachments.module.js";
 import { EventLogModule } from "../conversations/event-log.js";
 import { ConversationLeakCheckModule } from "../conversations/leak-check.js";
+import { DeviceSiteGrantsModule } from "../device-access/site-grants.module.js";
 import { DevicesModule } from "../devices/devices.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { FileDeliveriesModule } from "../files/deliveries.module.js";
@@ -84,6 +85,7 @@ import { WatchedWaitsLock } from "./watched-waits-lock.js";
     FileDeliveriesModule,
     SkillsModule,
     OrgLockModule,
+    DeviceSiteGrantsModule,
     // the `Agent` tool's dispatch
     SubagentsModule,
     // the builtin sandbox and skill tools run in the conversation's device

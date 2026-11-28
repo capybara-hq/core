@@ -15,6 +15,7 @@ import {
   type MediaSource,
   type ModelUsage,
   type PermissionProfile,
+  SITE_ACCESS_ACTIONS,
   type StopReason,
   validateAllowHost,
   validateSandboxPathShape,
@@ -537,7 +538,7 @@ export const ReviewRecordSchema = z
      * Not model-visible, so it needs no DriftReason.
      */
     crossing: z
-      .enum(["directory", "host", "outside-sandbox", "sensitive", "loopback-port"])
+      .enum(["directory", "host", "outside-sandbox", "sensitive", "loopback-port", "site-access"])
       .optional(),
   })
   .strict();
@@ -999,7 +1000,12 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       binding: PermissionCallBindingSchema,
       permissionScope: PermissionExpansionSchema,
       targetPath: z.string().max(4096).optional(),
-      scopeKind: z.enum(["directories-and-hosts", "sandbox-escalation", "loopback-port"]),
+      scopeKind: z.enum([
+        "directories-and-hosts",
+        "sandbox-escalation",
+        "loopback-port",
+        "site-access",
+      ]),
       /** A per-call sandbox escalation: the model's justification (its scope is empty). */
       escalation: PermissionEscalationSchema.optional(),
       candidateHash: z.string(),
@@ -1011,13 +1017,24 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
        */
       decisionSource: z.enum(["review-model", "rule", "full-access"]),
       /** The crossing reviewed (approval-only profiles design); not model-visible. */
-      crossing: z.enum(["directory", "host", "outside-sandbox", "loopback-port"]).optional(),
+      crossing: z
+        .enum(["directory", "host", "outside-sandbox", "loopback-port", "site-access"])
+        .optional(),
       /** The sensitive-command consents (rule ids) a Full access auto-grant skipped; not model-visible. */
       sensitive: z.array(z.string()).optional(),
       /**
        * A loopback port grant's review (`scopeKind: "loopback-port"`): the device service and the
        * port it asked to reach on the person's own device. Not model-visible.
        */
+      site: z
+        .object({
+          service: z.string(),
+          action: z.enum(SITE_ACCESS_ACTIONS),
+          origin: z.string().max(300),
+          detailSha256: z.string().regex(/^[a-f0-9]{64}$/),
+          attempt: z.number().int().positive(),
+        })
+        .optional(),
       loopback: z
         .object({
           service: z.string(),
@@ -1750,6 +1767,13 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
        * to reach on the person's own device and whether it is a well-known database port. Display
        * only, never model-visible, as `network`.
        */
+      site: z
+        .object({
+          service: z.string(),
+          action: z.enum(SITE_ACCESS_ACTIONS),
+          origin: z.string().max(300),
+        })
+        .optional(),
       loopback: z
         .object({
           service: z.string(),

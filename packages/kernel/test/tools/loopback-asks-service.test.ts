@@ -13,6 +13,7 @@ import { PermissionProfilesService } from "../../src/conversations/permission-pr
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DeviceAccessService } from "../../src/device-access/device-access.service.js";
+import { DeviceSiteGrants } from "../../src/device-access/site-grants.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { ExecutionRevoked } from "../../src/runtime/run-execution.js";
@@ -337,6 +338,131 @@ async function unattended() {
     .where("id", "=", s.conversationId)
     .execute();
 }
+
+describe("site action asks", () => {
+  const callSite = (moved = false) =>
+    postMessage(
+      s.req,
+      orgId,
+      s.conversationId,
+      `tool:plugin__fake-device-access__site:${JSON.stringify({ moved })}`,
+    );
+  const grantScope = () => ({
+    orgId,
+    deviceId: s.deviceId,
+    rootConversationId: s.conversationId,
+    serviceId: SERVICE_ID,
+  });
+
+  it("allows the owner to approve exactly once, and never writes a grant for once", async () => {
+    await profile("request-approval");
+    await callSite();
+    const ask = await nextAsk();
+    expect(ask.scopes).toEqual(["once", "session"]);
+    expect(ask.detail).toMatchObject({
+      kind: "site",
+      origin: "https://browser.example.test",
+      action: "evaluate",
+    });
+    const decision = await decide(ask.id, { decision: "approve", scope: "once" });
+    expect(decision.statusCode, decision.body).toBe(200);
+    await waitForTerminal(db, s.conversationId, 1, 30_000);
+    const [r] = await results();
+    expect(r?.content).toMatch(/Performed, approved by human, hash [a-f0-9]{64}/);
+    expect(await k.app.get(DeviceSiteGrants).liveForRoot(grantScope())).toEqual([]);
+    const log = await eventsOf(db, s.conversationId);
+    expect(log.filter((e) => e.type === "tool_call_started")).toHaveLength(2);
+  });
+
+  it("writes a person-approved session grant and uses it on a later logical call", async () => {
+    await profile("request-approval");
+    await callSite();
+    const ask = await nextAsk();
+    const decision = await decide(ask.id, { decision: "approve", scope: "session" });
+    expect(decision.statusCode, decision.body).toBe(200);
+    await waitForTerminal(db, s.conversationId, 1, 30_000);
+    const rows = await k.app.get(DeviceSiteGrants).liveForRoot(grantScope());
+    expect(rows).toMatchObject([
+      { action: "evaluate", origin: "https://browser.example.test", source: "human" },
+    ]);
+    await callSite();
+    await waitForTerminal(db, s.conversationId, 2, 30_000);
+    expect(await asks()).toHaveLength(1);
+    expect((await results()).map((r) => r.content)).toEqual([
+      "Performed under the site's session grant.",
+      "Performed under the site's session grant.",
+    ]);
+  });
+
+  it("denies once for the changed origin and never creates a second ask", async () => {
+    await profile("request-approval");
+    await callSite(true);
+    const ask = await nextAsk();
+    expect((await decide(ask.id, { decision: "approve", scope: "once" })).statusCode).toBe(200);
+    await waitForTerminal(db, s.conversationId, 1, 30_000);
+    const [r] = await results();
+    expect(r?.content).toContain("no longer matches the active page");
+    expect(await asks()).toHaveLength(1);
+  });
+
+  it("runs one retry after an approve-for-me allowance without remembering the site", async () => {
+    await profile("approve-for-me");
+    const review = vi.spyOn(k.app.get(CommandReviewService), "reviewSiteAccess").mockResolvedValue({
+      decision: "allow",
+      by: "classifier",
+      rule: null,
+      reason: "The requested operation was approved.",
+      approver: "review-model",
+    });
+    await callSite();
+    await waitForTerminal(db, s.conversationId, 1, 30_000);
+    expect(review).toHaveBeenCalledOnce();
+    expect(await asks()).toEqual([]);
+    expect(await startedAttempts()).toEqual([1, 2]);
+    expect((await results())[0]?.content).toContain("approved by review-model");
+    expect(await k.app.get(DeviceSiteGrants).liveForRoot(grantScope())).toEqual([]);
+  });
+
+  it("records an approve-for-me denial without running the operation again", async () => {
+    await profile("approve-for-me");
+    const review = vi.spyOn(k.app.get(CommandReviewService), "reviewSiteAccess").mockResolvedValue({
+      decision: "deny",
+      by: "classifier",
+      rule: null,
+      reason: "The requested operation was denied.",
+      approver: "review-model",
+    });
+    await callSite();
+    await waitForTerminal(db, s.conversationId, 1, 30_000);
+    expect(review).toHaveBeenCalledOnce();
+    expect(await asks()).toEqual([]);
+    expect(await startedAttempts()).toEqual([1]);
+    expect((await results())[0]?.content).toContain("was denied");
+    expect(await k.app.get(DeviceSiteGrants).liveForRoot(grantScope())).toEqual([]);
+  });
+
+  it("returns the kept result when the owner denies the human ask", async () => {
+    await profile("request-approval");
+    await callSite();
+    const ask = await nextAsk();
+    const decision = await decide(ask.id, { decision: "deny" });
+    expect(decision.statusCode, decision.body).toBe(200);
+    await waitForTerminal(db, s.conversationId, 1, 30_000);
+    expect(await startedAttempts()).toEqual([1]);
+    expect((await results())[0]?.content).toContain("The site action did not run.");
+    expect((await results())[0]?.content).toContain("was not approved");
+    expect(await k.app.get(DeviceSiteGrants).liveForRoot(grantScope())).toEqual([]);
+  });
+
+  it("allows one Full access retry without persisting a session grant", async () => {
+    await profile("full-access");
+    await callSite();
+    await waitForTerminal(db, s.conversationId, 1, 30_000);
+    expect(await asks()).toHaveLength(0);
+    expect((await results())[0]?.content).toContain("approved by full-access");
+    expect(await k.app.get(DeviceSiteGrants).liveForRoot(grantScope())).toEqual([]);
+  });
+});
 
 describe("loopback port asks", () => {
   it("full access grants the port with no person and reruns the call", async () => {
