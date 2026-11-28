@@ -503,6 +503,7 @@ const rec = (over: Partial<ApprovalRecord>): ApprovalRecord =>
     status: "pending",
     denyReason: null,
     detail: {
+      kind: "command",
       deviceId: "d",
       hosts: [
         { host: "a.com", port: 443 },
@@ -520,7 +521,7 @@ describe("settledNetworkNotes", () => {
   it("pending → null; each outcome's note", () => {
     expect(settledNetworkNotes(rec({}), 24)).toBeNull();
     const d = rec({}).detail;
-    if (d === null || d.kind === "loopback") throw new Error("detail");
+    if (d?.kind !== "command") throw new Error("missing command detail");
     expect(
       settledNetworkNotes(
         rec({ status: "approved", detail: { ...d, grantedHosts: ["a.com"], outcome: "once" } }),

@@ -7,9 +7,9 @@ import {
   type SiteAccessAsk,
 } from "@capybara-hq/plugin-sdk";
 
-/** The request reported from a particular device service, bound to the call that sent it. */
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 
+/** The request reported from a particular device service, bound to the call that sent it. */
 export interface ReportedSiteAccess extends SiteAccessAsk {
   extension: string;
   serviceId: string;

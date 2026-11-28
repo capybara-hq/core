@@ -178,7 +178,10 @@ export interface PipelineTestDeps {
      * pipeline has no loopback grants, so it never asks about a loopback port.
      */
     Partial<
-      Pick<ApprovalsService, "requestSecureInput" | "secureInputForCall" | "requestLoopback">
+      Pick<
+        ApprovalsService,
+        "requestSecureInput" | "secureInputForCall" | "requestLoopback" | "requestSiteAccess"
+      >
     >;
   questions: Pick<QuestionsService, "ask" | "forCall">;
   config: () => unknown;
@@ -208,14 +211,15 @@ export interface PipelineTestDeps {
 /** Approvals for a pipeline: a double without secure inputs gets "none" and a failing request. */
 type Filled = Pick<
   ApprovalsService,
-  "requestSecureInput" | "secureInputForCall" | "requestLoopback"
+  "requestSecureInput" | "secureInputForCall" | "requestLoopback" | "requestSiteAccess"
 >;
 
 function withSecureInputs(a: PipelineTestDeps["approvals"]): Filled & typeof a {
   if (
     a.requestSecureInput !== undefined &&
     a.secureInputForCall !== undefined &&
-    a.requestLoopback !== undefined
+    a.requestLoopback !== undefined &&
+    a.requestSiteAccess !== undefined
   ) {
     return a as Filled & typeof a;
   }
@@ -230,6 +234,11 @@ function withSecureInputs(a: PipelineTestDeps["approvals"]): Filled & typeof a {
     ...(a.requestLoopback === undefined && {
       requestLoopback: async (): Promise<never> => {
         throw new Error("this test pipeline has no loopback port asks");
+      },
+    }),
+    ...(a.requestSiteAccess === undefined && {
+      requestSiteAccess: async (): Promise<never> => {
+        throw new Error("this test pipeline has no site access asks");
       },
     }),
   }) as Filled & typeof a;

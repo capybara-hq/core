@@ -56,6 +56,7 @@ import { ConversationDevices } from "../devices/conversation-devices.js";
 import { pathAgainstWorkingRoot } from "../devices/working-root.js";
 import { ApiError } from "../errors.js";
 import { EffectiveConfigs, NEEDS_CONFIG_REASON } from "../extensions/effective-config.js";
+import { isExtensionEnabled } from "../extensions/enabled.js";
 import { clipText } from "../extensions/hooks.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { ExtensionUnloadedError, PLUGIN_UNLOADED_TOOL_ERROR } from "../extensions/inflight.js";
@@ -2279,6 +2280,15 @@ export class ToolPipeline {
       return undefined;
     }
 
+    if (
+      rerun.site !== undefined &&
+      (rerun.site.toolSpecHash !== tool.specHash ||
+        rerun.site.callInputHash !== permissionScopeHash(call.input) ||
+        !(await this.siteRetryAllowed(ctx, call.id, tool, input, rerun.site)))
+    ) {
+      return fail("This site approval is no longer valid. The action did not run.", outKey);
+    }
+
     await this.deps.eventLog.append(ctx.conversationId, [
       {
         type: "tool_call_started",
@@ -2321,12 +2331,7 @@ export class ToolPipeline {
           },
       // and the submitted secure input holding the person's values
       secureInputId,
-      rerun.site !== undefined &&
-        rerun.site.toolSpecHash === tool.specHash &&
-        rerun.site.callInputHash === permissionScopeHash(call.input) &&
-        (await this.siteRetryAllowed(ctx, call.id, tool, input, rerun.site))
-        ? rerun.site.approval
-        : undefined,
+      rerun.site?.approval,
     );
     const durationMs = Date.now() - t0;
     await this.deps.hooks?.afterExecute?.(ctx.runId, call.id);
@@ -4101,7 +4106,7 @@ export class ToolPipeline {
     if (
       tool.source.kind !== "plugin" ||
       ctx.ownerAccountId !== ctx.accountId ||
-      (ctx.unattended != null && !ctx.unattended.trial)
+      (await this.siteUnattended(ctx))
     )
       return false;
     const plugin = tool.source.plugin;
@@ -4123,13 +4128,23 @@ export class ToolPipeline {
     const facts = await this.siteReviewFacts(ctx, callId, site.deviceId);
     return (
       facts !== null &&
-      !facts.unattended &&
       facts.rootConversationId === binding.rootConversationId &&
       facts.profile === binding.profile &&
       facts.profileRevision === binding.profileRevision &&
       facts.scopeRevision === binding.scopeRevision &&
       facts.authorityRevision === binding.authorityRevision
     );
+  }
+
+  private async siteUnattended(ctx: ToolStepContext): Promise<boolean> {
+    if (unattendedRules(ctx.unattended)) return true;
+    const root = await this.deps.db
+      .selectFrom("conversations")
+      .select("automation_id")
+      .where("org_id", "=", ctx.orgId)
+      .where("id", "=", ctx.parent?.rootConversationId ?? ctx.conversationId)
+      .executeTakeFirst();
+    return root === undefined || root.automation_id !== null;
   }
 
   private async siteReviewFacts(ctx: ToolStepContext, callId: string, deviceId: string) {
@@ -4211,13 +4226,13 @@ export class ToolPipeline {
     ) {
       return write("Site access is available only to the conversation's owner on their device.");
     }
-    const facts = await this.siteReviewFacts(ctx, call.id, report.deviceId);
-    if (facts === null) return write("Site access could not be verified. It did not run.");
-    if (facts.unattended) {
+    if (await this.siteUnattended(ctx)) {
       return write(
         "This site action needs the user's approval, which an unattended run cannot get. It did not run. Use browser_snapshot or browser_network to read the page.",
       );
     }
+    const facts = await this.siteReviewFacts(ctx, call.id, report.deviceId);
+    if (facts === null) return write("Site access could not be verified. It did not run.");
     const verdict = await this.deps.review?.reviewSiteAccess?.({
       orgId: ctx.orgId,
       conversationId: ctx.conversationId,
@@ -4730,6 +4745,17 @@ export class ToolPipeline {
     }
     const handler = this.deps.registry.handler(tool.source);
     if (!handler) return { kind: "error", message: `Tool ${tool.key} is no longer available.` };
+    if (
+      siteAccess !== undefined &&
+      (tool.source.kind !== "plugin" ||
+        this.extensions?.current(tool.source.plugin)?.manifest.permissions?.deviceAccess
+          ?.siteAccess !== true)
+    ) {
+      return {
+        kind: "error",
+        message: "This site approval is no longer valid. The action did not run.",
+      };
+    }
     // an extension handler gets only the SDK ToolCallContext; a builtin also gets the step's resolved
     // tools (ToolSearch)
     // the tree root the person looks at; every sub-agent run carries it from its start
@@ -4748,12 +4774,7 @@ export class ToolPipeline {
         role: ctx.role,
       }),
       ...(resume !== undefined && { resume }),
-      ...(siteAccess !== undefined &&
-        tool.source.kind === "plugin" &&
-        ctx.ownerAccountId === ctx.accountId &&
-        this.extensions?.current(tool.source.plugin)?.manifest.permissions?.deviceAccess
-          ?.siteAccess === true &&
-        (ctx.unattended == null || ctx.unattended.trial) && { siteAccess }),
+      ...(siteAccess !== undefined && { siteAccess }),
       ...(tool.source.kind === "builtin" && stepTools !== undefined && { tools: stepTools }),
       ...(tool.source.kind === "builtin" && {
         runId: ctx.runId,
@@ -4811,7 +4832,11 @@ export class ToolPipeline {
       let config: { config?: unknown } = {};
       if (tool.source.kind === "plugin") {
         // the step resolved its tools with the org's enablement; the rest is checked per call
-        const gate = await extensionCallGate(this.deps, ctx.orgId, tool.key, tool.source);
+        const gate = await extensionCallGate(this.deps, ctx.orgId, tool.key, tool.source, {
+          ...(siteAccess !== undefined && {
+            checkEnabled: (orgId, plugin) => isExtensionEnabled(this.deps.db, orgId, plugin),
+          }),
+        });
         if (!gate.ok) return { kind: "error", message: gate.message };
         config = { config: gate.config };
       }

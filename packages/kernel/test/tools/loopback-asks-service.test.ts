@@ -423,6 +423,42 @@ describe("site action asks", () => {
     expect(await k.app.get(DeviceSiteGrants).liveForRoot(grantScope())).toEqual([]);
   });
 
+  it("does not invoke the handler again when the approval profile changes during review", async () => {
+    await profile("approve-for-me");
+    const reason = "The requested operation was approved.";
+    const review = vi
+      .spyOn(k.app.get(CommandReviewService), "reviewSiteAccess")
+      .mockImplementation(async () => {
+        await profile("request-approval");
+        return {
+          decision: "allow",
+          by: "classifier",
+          rule: null,
+          reason,
+          approver: "review-model",
+        };
+      });
+    await callSite();
+    await waitForTerminal(db, s.conversationId, 1, 30_000);
+    expect(review).toHaveBeenCalledOnce();
+    expect(await asks()).toEqual([]);
+    expect(invocations()).toEqual([1]);
+    expect((await results())[0]?.content).toContain("site approval is no longer valid");
+    expect(await k.app.get(DeviceSiteGrants).liveForRoot(grantScope())).toEqual([]);
+  });
+
+  it("does not ask or use a site grant in an automation-owned conversation", async () => {
+    await profile("request-approval");
+    await unattended();
+    const review = vi.spyOn(k.app.get(CommandReviewService), "reviewSiteAccess");
+    await callSite();
+    await waitForTerminal(db, s.conversationId, 1, 30_000);
+    expect(review).not.toHaveBeenCalled();
+    expect(await asks()).toEqual([]);
+    expect(invocations()).toEqual([1]);
+    expect((await results())[0]?.content).toContain("an unattended run cannot get");
+  });
+
   it("records an approve-for-me denial without running the operation again", async () => {
     await profile("approve-for-me");
     const review = vi.spyOn(k.app.get(CommandReviewService), "reviewSiteAccess").mockResolvedValue({
