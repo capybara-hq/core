@@ -143,6 +143,9 @@ export interface OrgCatalogTemplate {
   icon: string | null;
 }
 
+/** A connector reference or described need for the org's plugin review. */
+export type OrgCatalogAgentConnectorNeed = { template: string } | { label: string; host?: string };
+
 /** `GET /orgs/:orgId/catalog/:itemId`: the item and what the install wizard needs (latest version). */
 export interface OrgCatalogDetail {
   item: OrgCatalogItem;
@@ -160,6 +163,8 @@ export interface OrgCatalogDetail {
   skills: string[];
   /** The agent template files (`agents/<name>.md`, sub-agents spec §16). */
   agents: string[];
+  /** Display details for agent templates with connector references, keyed by their paths in `agents`. */
+  agentConnectorNeeds?: Record<string, OrgCatalogAgentConnectorNeed[]>;
 }
 
 /**

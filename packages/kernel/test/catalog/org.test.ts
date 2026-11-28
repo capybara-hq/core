@@ -313,6 +313,69 @@ describe("组织从目录安装：三档策略", () => {
     expect(d.json().item).toMatchObject({ descriptionZh: "中文描述" });
   });
 
+  it("projects agent connector needs in the org detail of an off plugin", async () => {
+    await importPlugin(env, await templatePlugin("directory", mcpTemplate(), { name: "shared" }));
+    const analystPath = "agents/analyst.md";
+    const writerPath = "agents/writer.md";
+    const itemId = await importPlugin(
+      env,
+      await pluginTgz({
+        manifest: {
+          name: "agent-needs",
+          agents: [analystPath, writerPath].map((path) => ({ path: `./${path}` })),
+        },
+        files: {
+          ...templateFiles("search"),
+          [analystPath]: [
+            "---",
+            "name: analyst",
+            "description: Reviews reports",
+            "connectors:",
+            "  - template: search",
+            "    tools: [find-report]",
+            "    policies: {find-report: ask}",
+            "  - template: shared:directory",
+            "  - needs:",
+            "      protocol: mcp",
+            "      label: Reporting",
+            '      endpoint: "https://example.com:8443/mcp?view=all"',
+            "      tools: [read-report]",
+            "  - needs:",
+            "      protocol: mcp",
+            "      label: Secure reporting",
+            '      endpoint: "https://reader:sample-password@example.com/mcp#section"',
+            "      tools: []",
+            "  - needs:",
+            "      protocol: mcp",
+            "      label: Local reports",
+            '      endpoint: "unconfigured"',
+            "      tools: []",
+            "---",
+            "Private analyst instructions.",
+          ].join("\n"),
+          [writerPath]: "---\nname: writer\ndescription: Writes reports\n---\nWrite a report.\n",
+        },
+      }),
+    );
+    const detail = await env.boss({
+      method: "GET",
+      url: `/api/v1/orgs/${env.orgId}/catalog/${itemId}`,
+    });
+    expect(detail.statusCode, detail.body).toBe(200);
+    const body = detail.json();
+    expect(body.item).toMatchObject({ state: "off", installed: null });
+    expect(body.agents).toEqual([analystPath, writerPath]);
+    expect(body.agentConnectorNeeds).toEqual({
+      [analystPath]: [
+        { template: "search" },
+        { template: "shared:directory" },
+        { label: "Reporting", host: "example.com:8443" },
+        { label: "Secure reporting", host: "example.com" },
+        { label: "Local reports" },
+      ],
+    });
+  });
+
   it("插件条目：在本组织启用受条目 disabled 约束", async () => {
     const itemId = await seedPluginItem(env, "fake-tools-ui");
     const ok = await install(env.boss, env, itemId);

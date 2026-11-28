@@ -21,12 +21,14 @@ import {
   type CatalogVersionFiles,
   catalogHasIcon,
   findConnectorIn,
+  type OrgCatalogAgentConnectorNeed,
   type OrgCatalogDetail,
   type OrgCatalogItem,
   type OrgInstallInput,
   type OrgInstallResult,
   orgTemplateView,
   type PluginUnavailableReason,
+  readCatalogAgentTemplates,
   readCatalogIcon,
   readCatalogTemplates,
   type TemplateDeps,
@@ -311,7 +313,19 @@ export class OrgCatalogService {
       .executeTakeFirst();
     if (!v) throw itemNotFound();
     const m = v.manifest as PluginManifest;
-    const templates = await readCatalogTemplates(this.storage, v);
+    const [templates, agentTemplates] = await Promise.all([
+      readCatalogTemplates(this.storage, v),
+      readCatalogAgentTemplates(this.storage, v),
+    ]);
+    const agentConnectorNeeds: Record<string, OrgCatalogAgentConnectorNeed[]> = {};
+    for (const { path, template } of agentTemplates) {
+      if (!template.connectors?.length) continue;
+      agentConnectorNeeds[path] = template.connectors.map((connector) => {
+        if ("template" in connector) return { template: connector.template };
+        const host = URL.parse(connector.needs.endpoint)?.host;
+        return { label: connector.needs.label, ...(host && { host }) };
+      });
+    }
     // Which templates are on in this org now: the install makes connectors of those, a
     // default-off one an admin switched on included
     const on = await connectorTemplatesOn(
@@ -359,6 +373,7 @@ export class OrgCatalogService {
       ],
       skills: (m.skills ?? []).map((s) => packagePath(s.path)),
       agents: (m.agents ?? []).map((a) => packagePath(a.path)),
+      ...(Object.keys(agentConnectorNeeds).length > 0 && { agentConnectorNeeds }),
     };
   }
 
