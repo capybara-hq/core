@@ -173,7 +173,7 @@ const CONNECTION_FENCED = new Set(["backgroundReadOutput"]);
 const REFUSED_WHILE_DRAINING = new Set(["create", "bindInstance"]);
 
 /** Controls served while no generation is bound: binding and the machine lifecycle. */
-const CONTROLS = new Set(["bindInstance", "create", "stop"]);
+const CONTROLS = new Set(["bindInstance", "attestRetired", "create", "stop"]);
 
 /**
  * The machine lifecycle of a staged program (`start` supplies it): `create` reports the roots of

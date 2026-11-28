@@ -16,6 +16,7 @@ import type {
   DeviceRuntimeIdentity,
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { MacOperationBackend } from "./mac-operation-backend.js";
+import { hasRetirement, recordRetirement } from "./retirement-journal.js";
 import type { VerifiedRuntime } from "./runtime-manifest.js";
 
 /** The durable device side of one bound instance generation, one file per device. */
@@ -187,6 +188,28 @@ export class InstanceBinder {
     });
   }
 
+  /** Read-only evidence for an earlier binding of this authenticated device and credential. */
+  attestRetired(deviceId: string, generation: string, signal: AbortSignal): Promise<boolean> {
+    return this.serial(async () => {
+      signal.throwIfAborted();
+      if (deviceId !== this.options.deviceId) return false;
+      const stored = await this.stored();
+      if (
+        !stored ||
+        stored.credentialIdentity !== this.options.credentialIdentity ||
+        stored.instanceId !== deviceId
+      )
+        return false;
+      const retired = await hasRetirement(
+        this.options.stateDir,
+        { deviceId, credentialIdentity: this.options.credentialIdentity, generation },
+        { generation: stored.instanceGeneration, bindingId: stored.bindingId },
+      );
+      signal.throwIfAborted();
+      return retired;
+    });
+  }
+
   /** A drop is bounded: a cancel that never settles stays owned (cancel-pending) and blocks. */
   private dropOptions(signal?: AbortSignal) {
     const bound = AbortSignal.timeout(this.options.dropTimeoutMs ?? DROP_TIMEOUT_MS);
@@ -303,9 +326,11 @@ export class InstanceBinder {
         if (previous && previous !== next) await writeStored(this.options.stateDir, previous);
         throw refuse(pending);
       }
+      const proof = this.retirementCheckpoint(old.backend, previous, next);
       old.backend.lifecycle.dispose();
       this.bound = undefined;
-      return this.enable(next);
+      await this.publishRetirement(previous, next, proof);
+      return this.enable(next, previous !== next);
     }
     const candidate = await this.options.createBackend(next.instanceGeneration, next);
     await candidate.lifecycle.settleOrphans();
@@ -320,13 +345,61 @@ export class InstanceBinder {
       candidate.lifecycle.dispose();
       throw e;
     }
+    const proof = this.retirementCheckpoint(candidate, previous, next);
+    await this.publishRetirement(previous, next, proof);
+    if (previous !== next) await this.beginRetirementCoverage(candidate, next);
     this.bound = { binding: next, backend: candidate, handle: { id: this.options.deviceId } };
     return this.bound;
   }
 
-  private async enable(binding: StoredBinding): Promise<BoundInstance> {
+  private retirementCheckpoint(
+    backend: MacOperationBackend,
+    previous: StoredBinding | undefined,
+    next: StoredBinding,
+  ): string | undefined {
+    if (
+      !previous ||
+      previous.credentialIdentity !== next.credentialIdentity ||
+      previous.instanceGeneration === next.instanceGeneration ||
+      ownedTotal(backend) > 0
+    )
+      return undefined;
+    return backend.lifecycle.retirementCheckpoint(previous.instanceGeneration, previous.bindingId);
+  }
+
+  private async publishRetirement(
+    previous: StoredBinding | undefined,
+    next: StoredBinding,
+    checkpoint: string | undefined,
+  ): Promise<void> {
+    if (!previous || !checkpoint) return;
+    await recordRetirement(this.options.stateDir, {
+      version: 1,
+      deviceId: previous.deviceId,
+      credentialIdentity: previous.credentialIdentity,
+      generation: previous.instanceGeneration,
+      bindingId: previous.bindingId,
+      successorGeneration: next.instanceGeneration,
+      successorBindingId: next.bindingId,
+      checkpoint,
+    }).catch(() => {
+      // The binding is already durable. A partial receipt cannot substitute for its proof.
+    });
+  }
+
+  private async beginRetirementCoverage(
+    backend: MacOperationBackend,
+    binding: StoredBinding,
+  ): Promise<void> {
+    await backend.lifecycle.beginRetirementCoverage(binding.bindingId).catch(() => {
+      // The supervisor continues to enforce ordinary journal admission rules.
+    });
+  }
+
+  private async enable(binding: StoredBinding, fresh = false): Promise<BoundInstance> {
     if (this.bound) throw new Error("A supervisor already owns this device's journal");
     const backend = await this.options.createBackend(binding.instanceGeneration, binding);
+    if (fresh) await this.beginRetirementCoverage(backend, binding);
     this.bound = { binding, backend, handle: { id: this.options.deviceId } };
     return this.bound;
   }
