@@ -1,5 +1,29 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.57
+
+### Patch Changes
+
+- 3ef0b3d: The composer's place tray shows 32 above the field (maintainer decision 2026-11-29): space.1 around
+  control.dense pickers padded space.3, so their text (a locked one's too) stays aligned with the
+  field's. A sent bubble's connector and resource tokens lead with the connector's icon, built from
+  the logged connector id, falling back to the initial (#1109).
+- 2006bc7: Composer menu rows share one 32 px lead column (a file's type badge no longer sticks out), the
+  active row's connector mark keeps its tile, and an in-box Callout's sentence is centred on its
+  button.
+- a33157e: Add `ConfirmDialog` for lighter confirmations without typing a confirmation name.
+- 9a65708: Workspace navigation (option B): the sidebar reads 新会话 · 智能体 · 技能 · 连接器 · 自动化 · the
+  org's primary plugin pages · 更多. Skills and Connectors are one entry opening a page with the two
+  as header tabs; Files moves into More, which now lists the org's plugin pages first, then one
+  separator, then Files, Devices, Channels, Plugins, Extensions, Evals & runs and Organization
+  settings. The compact drawer and the rail follow the same order.
+- 6528bb1: Page heads: the path row now follows navigation. Every page the sidebar reaches directly (its
+  items, the 更多 menu, 个人设置, the admin console's nav, extension pages it opens), their tabs and
+  their settings sub-pages draw no path row; pages opened from inside a page keep it
+  (`PageLevelContext`). An extension page's path starts with its own name instead of 扩展页, a project
+  opened from 项目 reads `capybara / 项目 / <project>`, and personal pages are named 个人设置
+  instead of `~`.
+
 ## 0.2.0-rc.56
 
 ### Patch Changes

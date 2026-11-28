@@ -1,5 +1,37 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.144
+
+### Patch Changes
+
+- 2006bc7: Composer menu rows share one 32 px lead column (a file's type badge no longer sticks out), the
+  active row's connector mark keeps its tile, and an in-box Callout's sentence is centred on its
+  button.
+- 67a4c60: Devices: an instance its provider reports gone is now destroyed with confirmation, and that
+  destruction recorded, before it is rebuilt (a limits recreate records its destroy too). A revoked
+  background start on the old instance then settles instead of quarantining the device with
+  `device.recreate_required`. A device that a retirement obligation blocks now says so in the device
+  view (`retirement`), on the web ("Needs attention" with what helps) and in the Platform tool. The
+  tool text of that refusal also says that attachments can still be read with Read and file_id.
+- 9a65708: Workspace navigation (option B): the sidebar reads 新会话 · 智能体 · 技能 · 连接器 · 自动化 · the
+  org's primary plugin pages · 更多. Skills and Connectors are one entry opening a page with the two
+  as header tabs; Files moves into More, which now lists the org's plugin pages first, then one
+  separator, then Files, Devices, Channels, Plugins, Extensions, Evals & runs and Organization
+  settings. The compact drawer and the rail follow the same order.
+- 6528bb1: Page heads: the path row now follows navigation. Every page the sidebar reaches directly (its
+  items, the 更多 menu, 个人设置, the admin console's nav, extension pages it opens), their tabs and
+  their settings sub-pages draw no path row; pages opened from inside a page keep it
+  (`PageLevelContext`). An extension page's path starts with its own name instead of 扩展页, a project
+  opened from 项目 reads `capybara / 项目 / <project>`, and personal pages are named 个人设置
+  instead of `~`.
+- Updated dependencies [a32cd64]
+- Updated dependencies [8f54d57]
+- Updated dependencies [67a4c60]
+- Updated dependencies [216d868]
+- Updated dependencies [9480909]
+- Updated dependencies [a8604f0]
+  - @capybara-hq/kernel@0.1.0-rc.117
+
 ## 0.1.0-rc.143
 
 ### Patch Changes

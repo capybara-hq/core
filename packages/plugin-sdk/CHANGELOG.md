@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.92
+
+### Patch Changes
+
+- a8604f0: Support `ctx.ui.query` for `platform.page` contributions (`POST /api/v1/admin/ui/query/:plugin/:id`) with `UiPlatformQueryArgs`.
+
 ## 0.1.0-rc.91
 
 ### Patch Changes
