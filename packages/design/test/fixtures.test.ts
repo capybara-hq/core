@@ -93,6 +93,7 @@ describe("@capybara-hq/design/fixtures", () => {
     expect(fixtures.NAV_FIXTURE.filter((n) => n.place === "primary").map((n) => n.id)).toEqual([
       "agents",
       "skills-connectors",
+      "automations",
     ]);
     // the inbox is a brand-row icon button (acceptance round 2, B2)
     expect(fixtures.NAV_FIXTURE.filter((n) => n.place === "brand").map((n) => n.id)).toEqual([

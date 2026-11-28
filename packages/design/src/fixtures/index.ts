@@ -57,6 +57,14 @@ export const NAV_FIXTURE: FixtureNavItem[] = [
     place: "primary",
   },
   {
+    id: "automations",
+    label: "自动化",
+    href: "/automations",
+    icon: "clock",
+    audience: "member",
+    place: "primary",
+  },
+  {
     id: "files",
     label: "文件",
     href: "/files",

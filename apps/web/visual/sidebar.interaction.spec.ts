@@ -27,12 +27,16 @@ test("keyboard: Tab enters the nav at the current item, ↓ moves, Enter follows
   await b.getByRole("link", { name: /^收件箱/ }).focus();
   await page.keyboard.press("Tab");
   await expect(b.getByRole("link", { name: "智能体" })).toBeFocused();
-  // Nav order (option B, 2026-11-29): New conversation, Agents, Skills · Connectors, then More.
+  // Nav order (option B, 2026-11-29): New conversation, Agents, Skills · Connectors, Automations,
+  // then More.
   await page.keyboard.press("ArrowDown");
   await expect(b.getByRole("link", { name: "技能 · 连接器" })).toBeFocused();
   await page.keyboard.press("ArrowDown");
+  await expect(b.getByRole("link", { name: "自动化" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
   await expect(b.getByRole("button", { name: "更多", exact: true })).toBeFocused();
   await expect(b.getByRole("link", { name: "首页" })).toHaveCount(0);
+  await page.keyboard.press("ArrowUp");
   await page.keyboard.press("ArrowUp");
   await expect(b.getByRole("link", { name: "技能 · 连接器" })).toBeFocused();
   await page.keyboard.press("Enter");
