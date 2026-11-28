@@ -21,12 +21,14 @@ import {
   type CatalogVersionFiles,
   catalogHasIcon,
   findConnectorIn,
+  type OrgCatalogAgentConnectorNeed,
   type OrgCatalogDetail,
   type OrgCatalogItem,
   type OrgInstallInput,
   type OrgInstallResult,
   orgTemplateView,
   type PluginUnavailableReason,
+  readCatalogAgentTemplates,
   readCatalogIcon,
   readCatalogTemplates,
   type TemplateDeps,
@@ -57,6 +59,17 @@ const pluginDisabled = () =>
     "plugin.disabled",
     "This plugin is disabled by the super admin and cannot be switched on",
   );
+
+function connectorNeedHost(endpoint: string): string | undefined {
+  const url = URL.parse(endpoint);
+  if (!url?.hostname) return undefined;
+  if (url.port) return url.host;
+  // Parse the same authority with a different default port so an explicit default stays visible.
+  const scheme = url.protocol === "http:" || url.protocol === "ws:" ? "https" : "http";
+  const alternate = URL.parse(scheme + endpoint.slice(endpoint.indexOf(":")));
+  const port = alternate?.hostname === url.hostname ? alternate.port : undefined;
+  return port ? `${url.hostname}:${port}` : url.host;
+}
 
 /** The result of a switch: the item, or (switching off without `confirm`) the uninstall preview. */
 export type SwitchResult =
@@ -311,7 +324,19 @@ export class OrgCatalogService {
       .executeTakeFirst();
     if (!v) throw itemNotFound();
     const m = v.manifest as PluginManifest;
-    const templates = await readCatalogTemplates(this.storage, v);
+    const [templates, agentTemplates] = await Promise.all([
+      readCatalogTemplates(this.storage, v),
+      readCatalogAgentTemplates(this.storage, v),
+    ]);
+    const agentConnectorNeeds: Record<string, OrgCatalogAgentConnectorNeed[]> = {};
+    for (const { path, template } of agentTemplates) {
+      if (!template.connectors?.length) continue;
+      agentConnectorNeeds[path] = template.connectors.map((connector) => {
+        if ("template" in connector) return { template: connector.template };
+        const host = connectorNeedHost(connector.needs.endpoint);
+        return { label: connector.needs.label, ...(host && { host }) };
+      });
+    }
     // Which templates are on in this org now: the install makes connectors of those, a
     // default-off one an admin switched on included
     const on = await connectorTemplatesOn(
@@ -359,6 +384,7 @@ export class OrgCatalogService {
       ],
       skills: (m.skills ?? []).map((s) => packagePath(s.path)),
       agents: (m.agents ?? []).map((a) => packagePath(a.path)),
+      ...(Object.keys(agentConnectorNeeds).length > 0 && { agentConnectorNeeds }),
     };
   }
 

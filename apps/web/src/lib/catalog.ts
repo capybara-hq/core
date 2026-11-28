@@ -937,6 +937,9 @@ export interface OrgCatalogTemplate {
  */
 export const chosenByDefault = (c: OrgCatalogTemplate): boolean => !c.defaultOff || c.on === true;
 
+/** A connector reference or described need for the org's plugin review. */
+export type OrgCatalogAgentConnectorNeed = { template: string } | { label: string; host?: string };
+
 /** `GET /orgs/:orgId/catalog/:itemId` (kernel `OrgCatalogDetail`, latest version). */
 export interface OrgCatalogDetail {
   item: OrgCatalogItem;
@@ -949,6 +952,8 @@ export interface OrgCatalogDetail {
   skills: string[];
   /** The agent template files (`agents/<name>.md`). */
   agents: string[];
+  /** Display details for agent templates with connector references, keyed by their paths in `agents`. */
+  agentConnectorNeeds?: Record<string, OrgCatalogAgentConnectorNeed[]>;
 }
 
 /** What switching a plugin off in an org takes away (kernel `UninstallPreview`). */

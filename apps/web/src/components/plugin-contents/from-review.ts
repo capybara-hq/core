@@ -12,7 +12,7 @@ import type {
   PluginContentsModel,
   TemplateRow,
 } from "./model";
-import { hostOf, licenseFrom, nameIn } from "./model";
+import { hostOf, licenseFrom, nameIn, templateNeedLabel } from "./model";
 
 /** The top-level name of a config field path (`deployment:sandbox.apiKey` -> `sandbox`). */
 const topLevelField = (item: string): string =>
@@ -184,11 +184,7 @@ export function fromReview(
       const host = hostOf({ url: c.needs.endpoint });
       return host === "" ? { label: c.needs.label } : { label: c.needs.label, host };
     }
-    const [plugin, id] = c.template.includes(":")
-      ? (c.template.split(":", 2) as [string, string])
-      : [review.name, c.template];
-    const own = plugin === review.name ? templates.find((x) => x.id === id) : undefined;
-    return { label: own === undefined ? c.template : own.name };
+    return { label: templateNeedLabel(c.template, review.name, templates) };
   };
   return {
     head: {

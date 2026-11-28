@@ -2624,7 +2624,9 @@
       "configure": "Set up",
       "guideNotRecorded": "The setup guide was not recorded as confirmed; the next save records it again.",
       "noConnector": "No connector",
-      "noConnectorHint": "On, but this organization has no connector from it yet."
+      "noConnectorHint": "On, but this organization has no connector from it yet.",
+      "unavailable": "Unavailable",
+      "unavailableHint": "This built-in template cannot create a connector."
     },
     "auth": {
       "none": "None",

@@ -2179,6 +2179,7 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
     );
     expect(within(reviewer as HTMLElement).getByText("reviewer")).toBeTruthy();
     expect(within(reviewer as HTMLElement).getByText("Reviews pull requests.")).toBeTruthy();
+    expect(within(reviewer as HTMLElement).queryByText(r.agentNeeds)).toBeNull();
     // the org has no tool data: the agent template claims nothing about its tools
     expect(screen.queryByText(c.agentToolsInherit)).toBeNull();
     // the extension: what it provides and, since it needs config, the note
@@ -2243,6 +2244,37 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
     expect(within(list).getByText(t.state.needs_credential)).toBeTruthy();
     expect(screen.getByRole("button", { name: "启用" })).toBeTruthy();
     expect(t.submit).toBe("启用");
+  });
+
+  it("the enable review shows agent connector needs with localized own-template names", async () => {
+    params.current = { itemId: ID };
+    stubReview([reviewTpl("gh"), reviewTpl("drive")], {
+      agents: ["agents/reviewer.md"],
+      agentConnectorNeeds: {
+        "agents/reviewer.md": [
+          { template: "gh" },
+          { template: "github:drive" },
+          { template: "other:gh" },
+          { label: "Reporting", host: "example.com:8443" },
+          { label: "Internal reports" },
+        ],
+      },
+    });
+    await renderInstall({ locale: "zh" });
+    const c = zh.catalog.components;
+    const agents = await screen.findByRole("region", { name: c.agentTemplates });
+    const reviewer = within(within(agents).getByRole("group", { name: "reviewer" }));
+    const r = zh.catalog.admin.review;
+    expect(reviewer.getByText(r.agentNeeds)).toBeTruthy();
+    expect(reviewer.getByText("gh-zh")).toBeTruthy();
+    expect(reviewer.getByText("drive-zh")).toBeTruthy();
+    expect(reviewer.getByText("other:gh")).toBeTruthy();
+    expect(
+      reviewer.getByText(
+        fill(r.agentNeedsDescribed, { label: "Reporting", host: "example.com:8443" }),
+      ),
+    ).toBeTruthy();
+    expect(reviewer.getByText("Internal reports")).toBeTruthy();
   });
 
   it("a dependency failure names it and says it was rolled back", async () => {

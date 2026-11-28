@@ -83,7 +83,7 @@ export function useComponentSwitch({ orgId, admin }: { orgId: string; admin: boo
   /**
    * Makes the connector of a connector template that is on but has none in the org (one an admin
    * deleted is never made again by the kernel, ruling R31): the switch-on again, which creates it
-   * as an install would. Undefined for members and for anything else.
+   * as an install would. Available to org admins for unlocked templates.
    */
   createConnectorOf(c: OrgComponent): ComponentAction | undefined;
   dialog: ReactNode;
@@ -222,7 +222,7 @@ export function useComponentSwitch({ orgId, admin }: { orgId: string; admin: boo
   };
 
   const createConnectorOf = (c: OrgComponent): ComponentAction | undefined =>
-    admin && c.kind === "connector_template" && c.on && c.pluginOn
+    admin && !c.locked && c.kind === "connector_template" && c.on && c.pluginOn
       ? {
           id: "createConnector",
           label: t("action.createConnector"),

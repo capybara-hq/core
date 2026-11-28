@@ -402,6 +402,29 @@ describe("/connectors: a card per connector and per template of a plugin on in t
     expect(imageOf(gh)).toBe(ICON);
   });
 
+  it.each(LOCALES)(
+    "shows an unavailable notice for a built-in template without a connector (%s)",
+    async (locale) => {
+      const m = msgs[locale];
+      await renderRouteWithCache(
+        "/connectors",
+        {
+          "GET /api/v1/orgs/o1/connectors": () => json(200, { connectors: [] }),
+          [COMPONENTS]: () =>
+            json(200, { components: [template({ on: true, locked: true, switchable: false })] }),
+        },
+        { locale },
+      );
+      const name = locale === "zh" ? "Slack 工作区" : "Slack workspace";
+      const card = await cardOf(name, m.connectors.title);
+      expect(
+        within(card).queryByRole("button", { name: m.orgComponents.action.createConnector }),
+      ).toBeNull();
+      expect(within(card).getByText(m.connectors.setup.unavailable)).toBeTruthy();
+      expect(within(card).getByText(m.connectors.setup.unavailableHint)).toBeTruthy();
+    },
+  );
+
   it("members read the template cards without actions", async () => {
     stubApi({
       "GET /api/v1/orgs/o1/connectors": () => json(200, { connectors: [] }),

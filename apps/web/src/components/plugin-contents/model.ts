@@ -60,6 +60,17 @@ export interface TemplateRow extends RowBase {
 
 export type AgentTier = "inherit" | "fast" | "standard" | "capable";
 
+/** An own template reference uses its localized name. External references appear verbatim. */
+export function templateNeedLabel(
+  ref: string,
+  pluginName: string,
+  templates: TemplateRow[],
+): string {
+  const [plugin, id] = ref.includes(":") ? ref.split(":", 2) : [pluginName, ref];
+  const own = plugin === pluginName ? templates.find((template) => template.id === id) : undefined;
+  return own?.name ?? ref;
+}
+
 /** One connector an agent template needs: a template's name, or a described need and its host. */
 export interface AgentNeed {
   label: string;

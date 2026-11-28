@@ -248,6 +248,16 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
         ...(c.name !== c.plugin ? [c.name] : []),
       ],
     };
+    if (c.on && c.locked) {
+      return (
+        <ObjectCard
+          key={`template:${c.id}`}
+          {...base}
+          description={t("setup.unavailableHint")}
+          state={{ label: t("setup.unavailable"), tone: "warn" }}
+        />
+      );
+    }
     const switches = actionsOf(c);
     const off = switches.find((a) => a.id === "disable");
     const menu: MenuItem[] =
