@@ -307,7 +307,7 @@ export class ConversationsOperations implements OnModuleInit {
       defineOperation({
         id: "conversations.usage",
         description:
-          "Read the token usage of one of your conversations, its sub-agents included: input, output, cache read and cache write tokens. Takes the id from conversations.list.",
+          "Read the token usage of one of your conversations, its sub-agents included: input, output, cache read and cache write tokens, with a breakdown of classified cache writes by TTL when available. Takes the id from conversations.list.",
         input: Id,
         example: { conversationId: "3f2b8a40-6c1d-4e0b-9a77-5d1e2c8b9f10" },
         authz: { orgAction: "agents.use" },

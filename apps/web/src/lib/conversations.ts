@@ -785,6 +785,8 @@ export interface ConversationUsage {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  /** Classified writes only. Older events can contribute to the total alone. */
+  cacheWriteByTtl?: { ttl: number; tokens: number }[];
 }
 
 /**

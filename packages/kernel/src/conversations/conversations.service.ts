@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ConversationSource, TriggerSubject } from "@capybara-hq/plugin-sdk";
+import type { CacheWriteByTtl, ConversationSource, TriggerSubject } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { AgentLookup, visibleTo } from "../agents/agent-lookup.js";
@@ -30,6 +30,7 @@ import {
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { cacheWriteTierRows } from "../models/cache-write-usage.js";
 import { projectSkillOf } from "../runtime/context/project-root.js";
 import { ProviderRegistry } from "../runtime/providers.js";
 import { RunControl as RunControlService } from "../runtime/run-control.js";
@@ -234,12 +235,14 @@ export interface ConversationGroup {
   more: boolean;
 }
 
-/** Token usage, the four fields of a `usage` event. */
+/** Token usage summed across conversation events. */
 export interface UsageTotals {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  /** Classified writes only, sorted by TTL. Older events can contribute to the total alone. */
+  cacheWriteByTtl?: CacheWriteByTtl[];
 }
 
 /**
@@ -655,17 +658,29 @@ interface UsageRow {
   output_tokens: string;
   cache_read_tokens: string;
   cache_write_tokens: string;
+  cache_write_by_ttl: CacheWriteByTtl[] | null;
 }
 
 /** The sums of the `usage` events matching `where` (over `conversation_events e`), one row. */
 const usageSums = (where: ReturnType<typeof sql>) => sql`
+  WITH usage_events AS (
+    SELECT e.payload
+    FROM capybara.conversation_events e
+    WHERE e.type = 'usage' AND ${where}
+  ), write_tiers AS (
+    SELECT tier.ttl, sum(tier.tokens) AS tokens
+    FROM usage_events e
+    CROSS JOIN LATERAL (${cacheWriteTierRows(sql`e.payload`)}) tier
+    GROUP BY tier.ttl
+  )
   SELECT
     coalesce(sum((e.payload->>'inputTokens')::bigint), 0) AS input_tokens,
     coalesce(sum((e.payload->>'outputTokens')::bigint), 0) AS output_tokens,
     coalesce(sum((e.payload->>'cacheReadTokens')::bigint), 0) AS cache_read_tokens,
-    coalesce(sum((e.payload->>'cacheWriteTokens')::bigint), 0) AS cache_write_tokens
-  FROM capybara.conversation_events e
-  WHERE e.type = 'usage' AND ${where}
+    coalesce(sum((e.payload->>'cacheWriteTokens')::bigint), 0) AS cache_write_tokens,
+    (SELECT jsonb_agg(jsonb_build_object('ttl', ttl, 'tokens', tokens) ORDER BY ttl)
+     FROM write_tiers) AS cache_write_by_ttl
+  FROM usage_events e
 `;
 
 const toUsage = (r: UsageRow): UsageTotals => ({
@@ -673,6 +688,7 @@ const toUsage = (r: UsageRow): UsageTotals => ({
   outputTokens: Number(r.output_tokens),
   cacheReadTokens: Number(r.cache_read_tokens),
   cacheWriteTokens: Number(r.cache_write_tokens),
+  ...(r.cache_write_by_ttl !== null && { cacheWriteByTtl: r.cache_write_by_ttl }),
 });
 
 /**
@@ -1559,6 +1575,7 @@ export class ConversationsService {
       output_tokens: string;
       cache_read_tokens: string;
       cache_write_tokens: string;
+      cache_write_by_ttl: CacheWriteByTtl[] | null;
       approval_ids: string[];
       question_ids: string[];
       watched_question_ids: string[];
@@ -1591,6 +1608,7 @@ export class ConversationsService {
           WHERE e.conversation_id = c.id AND e.run_id = r.id AND e.type = 'tool_result'
         ) AS tool_calls,
         u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens,
+        u.cache_write_by_ttl,
         ARRAY(SELECT a.id FROM capybara.approvals a
           WHERE a.conversation_id = c.id AND a.status = 'pending' AND a.expires_at > now()
           ORDER BY a.created_at, a.id) AS approval_ids,

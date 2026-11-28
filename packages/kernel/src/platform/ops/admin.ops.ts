@@ -594,7 +594,7 @@ export class AdminOperations implements OnModuleInit {
       defineOperation({
         id: "models.prices",
         description:
-          "The model price table (super admin): price per million tokens for input, output, cache read and cache write, by provider and model, in the deployment's currency. Pages by 50: pass the returned next as params.cursor.",
+          "The model price table (super admin): price per million tokens for input, output, cache read and cache write (including configured TTL tiers), by provider and model, in the deployment's currency. Pages by 50: pass the returned next as params.cursor.",
         input: z.object({ cursor: Cursor.optional() }).strict(),
         example: {},
         authz: { superAdmin: true },
@@ -609,7 +609,7 @@ export class AdminOperations implements OnModuleInit {
       defineOperation({
         id: "models.set-price",
         description:
-          "Set the price of one model per million tokens (super admin): provider, model, inputPerMTok, outputPerMTok, cacheReadPerMTok and cacheWritePerMTok (null when the model has none); or provider, model and price: null to remove its price. Prices only estimate costs in the deployment's currency.",
+          "Set the price of one model per million tokens (super admin): provider, model, inputPerMTok, outputPerMTok, cacheReadPerMTok and cacheWritePerMTok (null to use the input price). Optional cacheWritePerMTokByTtl maps TTL seconds to prices; omit to keep saved tiers, or pass {} to clear them. Or pass provider, model and price: null to remove its price. Prices only estimate costs in the deployment's currency.",
         input: MODEL_PRICE_PUT,
         example: {
           provider: "model-fake",

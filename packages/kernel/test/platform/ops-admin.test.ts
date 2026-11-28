@@ -642,6 +642,7 @@ describe("admin and models", () => {
       outputPerMTok: 15,
       cacheReadPerMTok: null,
       cacheWritePerMTok: null,
+      cacheWritePerMTokByTtl: { 300: 0, 3600: 6 },
     };
     expect(await run("models.set-price", price)).toMatchObject({ price, currency: "USD" });
     const list = (await run("models.prices", {})) as { items: unknown[] };

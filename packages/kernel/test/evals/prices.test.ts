@@ -115,6 +115,42 @@ describe("/api/v1/admin/model-prices", () => {
     expect(table.get(priceKey("anthropic", "claude-x"))).toBeUndefined();
   });
 
+  it("round-trips tier prices, preserves them on omission, and clears them with an empty map", async () => {
+    const url = "/api/v1/admin/model-prices";
+    const cacheWritePerMTokByTtl = { 300: 0, 3600: 7.25 };
+    const put = await admin({ method: "PUT", url, payload: { ...M1, cacheWritePerMTokByTtl } });
+    expect(put.statusCode, put.body).toBe(200);
+    expect(put.json().prices).toEqual([{ ...M1, cacheWritePerMTokByTtl }]);
+
+    const edited = { ...M1, cacheWritePerMTok: 4 };
+    const update = await admin({ method: "PUT", url, payload: edited });
+    expect(update.json().prices).toEqual([{ ...edited, cacheWritePerMTokByTtl }]);
+    const clear = await admin({
+      method: "PUT",
+      url,
+      payload: { ...edited, cacheWritePerMTokByTtl: {} },
+    });
+    expect(clear.json().prices).toEqual([edited]);
+
+    for (const map of [
+      { 0: 1 },
+      { "0300": 1 },
+      { "3.5": 1 },
+      { 9007199254740992: 1 },
+      { 300: -1 },
+      { 300: "1" },
+      { 300: 1000001 },
+      [],
+    ]) {
+      const invalid = await admin({
+        method: "PUT",
+        url,
+        payload: { ...M1, cacheWritePerMTokByTtl: map },
+      });
+      expect(invalid.statusCode, invalid.body).toBe(400);
+    }
+  });
+
   it("非超级管理员 403；未登录 401", async () => {
     for (const req of [
       () => user({ method: "GET", url: "/api/v1/admin/model-prices" }),

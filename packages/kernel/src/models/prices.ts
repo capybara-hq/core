@@ -1,4 +1,8 @@
-import type { ModelUsage } from "@capybara-hq/plugin-sdk";
+import {
+  type CacheWriteByTtl,
+  type ModelUsage,
+  validateCacheWriteByTtl,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { z } from "zod";
 import { ApiError } from "../errors.js";
@@ -8,10 +12,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 
-/**
- * 一个模型的价格（C2）：每百万 token，币种为部署设置 `priceCurrency`。由超级管理员录入，插件不声明价格。
- * 缓存读 / 写价为 null 时按输入价计。
- */
+/** Administrator-set prices per million tokens in the deployment's currency. */
 export interface ModelPrice {
   provider: string;
   model: string;
@@ -19,6 +20,8 @@ export interface ModelPrice {
   outputPerMTok: number;
   cacheReadPerMTok: number | null;
   cacheWritePerMTok: number | null;
+  /** Keys are TTLs in seconds. An absent rate inherits the generic cache-write price. */
+  cacheWritePerMTokByTtl?: Record<string, number>;
 }
 
 /** 价格表：键为 {@link priceKey}（`${provider}\n${model}`）。 */
@@ -27,22 +30,44 @@ export type PriceTable = ReadonlyMap<string, ModelPrice>;
 /** 价格表的键。供应商名与模型 id 不含换行，拼接不会撞键。 */
 export const priceKey = (provider: string, model: string): string => `${provider}\n${model}`;
 
-/** 一次调用的估算成本；没有价格 → null。用量的四项互不重叠（见 plugin-sdk `ModelUsage`）。 */
+/** Estimates a call's cost from its validated write breakdown, or the generic rates. */
 export function costOf(usage: ModelUsage, price: ModelPrice | undefined): number | null {
+  const classifiedWrites =
+    validateCacheWriteByTtl(usage) === null ? usage.cacheWriteByTtl : undefined;
+  return costOfUsageTotals(usage, price, classifiedWrites);
+}
+
+/** Group totals can include both classified and unclassified writes. */
+export function costOfUsageTotals(
+  usage: ModelUsage,
+  price: ModelPrice | undefined,
+  classifiedWrites: readonly CacheWriteByTtl[] = [],
+): number | null {
   if (price === undefined) return null;
   const cacheRead = price.cacheReadPerMTok ?? price.inputPerMTok;
   const cacheWrite = price.cacheWritePerMTok ?? price.inputPerMTok;
+  let unclassified = usage.cacheWriteTokens;
+  let writeCost = 0;
+  for (const { ttl, tokens } of classifiedWrites) {
+    writeCost += tokens * (price.cacheWritePerMTokByTtl?.[ttl] ?? cacheWrite);
+    unclassified -= tokens;
+  }
   return (
     (usage.inputTokens * price.inputPerMTok +
       usage.outputTokens * price.outputPerMTok +
       usage.cacheReadTokens * cacheRead +
-      usage.cacheWriteTokens * cacheWrite) /
+      writeCost +
+      unclassified * cacheWrite) /
     1_000_000
   );
 }
 
-/** 单价：≥ 0 且 ≤ 1e6（有限数）。 */
+/** Price per million tokens, between zero and one million inclusive. */
 const PerMTok = z.number().min(0).max(1_000_000);
+const TtlSeconds = z
+  .string()
+  .regex(/^[1-9][0-9]*$/)
+  .refine((key) => Number.isSafeInteger(Number(key)));
 const Name = z.string().min(1).max(200);
 
 /** `PUT /api/v1/admin/model-prices` 的 body：设一个价格，或 `price: null` 删除。 */
@@ -55,6 +80,7 @@ export const MODEL_PRICE_PUT = z.union([
       outputPerMTok: PerMTok,
       cacheReadPerMTok: PerMTok.nullable(),
       cacheWritePerMTok: PerMTok.nullable(),
+      cacheWritePerMTokByTtl: z.record(TtlSeconds, PerMTok).exactOptional(),
     })
     .strict(),
   z.object({ provider: Name, model: Name, price: z.null() }).strict(),
@@ -84,6 +110,7 @@ export class PricesService {
         "output_per_mtok",
         "cache_read_per_mtok",
         "cache_write_per_mtok",
+        "cache_write_per_mtok_by_ttl",
       ])
       .orderBy("provider")
       .orderBy("model")
@@ -95,6 +122,9 @@ export class PricesService {
       outputPerMTok: num(r.output_per_mtok),
       cacheReadPerMTok: numOrNull(r.cache_read_per_mtok),
       cacheWritePerMTok: numOrNull(r.cache_write_per_mtok),
+      ...(Object.keys(r.cache_write_per_mtok_by_ttl).length > 0 && {
+        cacheWritePerMTokByTtl: r.cache_write_per_mtok_by_ttl,
+      }),
     }));
   }
 
@@ -155,6 +185,9 @@ export class PricesService {
       output_per_mtok: v.outputPerMTok,
       cache_read_per_mtok: v.cacheReadPerMTok,
       cache_write_per_mtok: v.cacheWritePerMTok,
+      ...(v.cacheWritePerMTokByTtl !== undefined && {
+        cache_write_per_mtok_by_ttl: JSON.stringify(v.cacheWritePerMTokByTtl),
+      }),
       updated_by: actorAccountId,
     };
     await this.db

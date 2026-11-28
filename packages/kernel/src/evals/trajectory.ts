@@ -171,6 +171,7 @@ const usageOf = (p: EventPayload<"usage">): ModelUsage => ({
   outputTokens: p.outputTokens,
   cacheReadTokens: p.cacheReadTokens,
   cacheWriteTokens: p.cacheWriteTokens,
+  ...(p.cacheWriteByTtl !== undefined && { cacheWriteByTtl: p.cacheWriteByTtl }),
 });
 
 /** 一次运行的事件，按 seq 升序。 */

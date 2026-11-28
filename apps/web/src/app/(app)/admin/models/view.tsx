@@ -375,6 +375,7 @@ function ProviderModels({
     // Narrow: the mono figures fit, so the table fits the content width
     width: 80,
     align: "right",
+    ...(k === "cacheWrite" && { wrap: true }),
     ...(k === "cacheRead" || k === "cacheWrite" ? { tone: "muted" as const } : {}),
     cell: (m) => {
       const pr = priceOf(m);
@@ -382,7 +383,23 @@ function ProviderModels({
       if (k === "input") return num(pr.inputPerMTok);
       if (k === "output") return num(pr.outputPerMTok);
       const v = k === "cacheRead" ? pr.cacheReadPerMTok : pr.cacheWritePerMTok;
-      return v === null ? t("admin.sameAsInput") : num(v);
+      const fallback = v === null ? t("admin.sameAsInput") : num(v);
+      const tiers = k === "cacheWrite" ? Object.entries(pr.cacheWritePerMTokByTtl ?? {}) : [];
+      if (tiers.length === 0) return fallback;
+      return (
+        <Stack gap={0}>
+          <Text variant="small" tone="muted">
+            {fallback}
+          </Text>
+          {tiers
+            .sort(([a], [b]) => Number(a) - Number(b))
+            .map(([ttl, price]) => (
+              <Text key={ttl} variant="small" tone="muted">
+                {t("admin.price.cacheTierRate", { ttl, price: num(price) })}
+              </Text>
+            ))}
+        </Stack>
+      );
     },
   });
 
@@ -471,11 +488,7 @@ const PRICED: Partial<Record<ModelKind, readonly PriceField[]>> = {
   embedding: ["input"],
 };
 
-/**
- * 行内的价格编辑（`fields`：这一类模型的价格项）：输入 / 输出必填，缓存读 / 写留空按输入价计；单价
- * 0..1e6。An embedding model edits only its input price: its output price stays what it was (0 when
- * new) and its cache prices follow the input.
- */
+/** Inline editing for the billed token kinds and any declared or saved cache-write tiers. */
 function PriceEditor({
   provider,
   model,
@@ -503,13 +516,32 @@ function PriceEditor({
     cacheRead: initial(price?.cacheReadPerMTok),
     cacheWrite: initial(price?.cacheWritePerMTok),
   });
+  const [tierDraft, setTierDraft] = useState(() => {
+    if (!fields.includes("cacheWrite")) return {};
+    const options = model.cache?.ttlOptions;
+    const declared = Array.isArray(options)
+      ? options.filter((ttl) => Number.isSafeInteger(ttl) && ttl > 0).map(String)
+      : [];
+    const all = new Set([...declared, ...Object.keys(price?.cacheWritePerMTokByTtl ?? {})]);
+    return Object.fromEntries(
+      [...all]
+        .sort((a, b) => Number(a) - Number(b))
+        .map((ttl) => [ttl, initial(price?.cacheWritePerMTokByTtl?.[ttl])]),
+    );
+  });
+  const tiers = Object.entries(tierDraft).map(([ttl, value]) => ({
+    ttl,
+    value,
+    price: parsePrice(value),
+  }));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const parsed = Object.fromEntries(PRICE_FIELDS.map((f) => [f, parsePrice(draft[f])])) as Record<
     PriceField,
     number | null | "invalid"
   >;
-  const invalid = fields.some((f) => parsed[f] === "invalid");
+  const invalid =
+    fields.some((f) => parsed[f] === "invalid") || tiers.some((tier) => tier.price === "invalid");
   const input = parsed.input;
   const output = fields.includes("output") ? parsed.output : (price?.outputPerMTok ?? 0);
   const canSave = !invalid && typeof input === "number" && typeof output === "number";
@@ -527,6 +559,11 @@ function PriceEditor({
         outputPerMTok: output,
         cacheReadPerMTok: fields.includes("cacheRead") ? cache(parsed.cacheRead) : null,
         cacheWritePerMTok: fields.includes("cacheWrite") ? cache(parsed.cacheWrite) : null,
+        ...(tiers.length > 0 && {
+          cacheWritePerMTokByTtl: Object.fromEntries(
+            tiers.flatMap(({ ttl, price }) => (typeof price === "number" ? [[ttl, price]] : [])),
+          ),
+        }),
       });
       toast.success(t("saved", { model: model.displayName }));
       onSaved();
@@ -556,6 +593,25 @@ function PriceEditor({
           </Field>
         ))}
       </Stack>
+      {tiers.length > 0 ? (
+        <Stack direction="row" gap={12} wrap>
+          {tiers.map(({ ttl, value, price }) => (
+            <Field
+              key={ttl}
+              label={t("cacheTier", { ttl })}
+              help={t("cacheTierHint")}
+              {...(price === "invalid" ? { error: t("invalid") } : {})}
+            >
+              <Input
+                inputMode="decimal"
+                value={value}
+                disabled={pending}
+                onChange={(e) => setTierDraft((d) => ({ ...d, [ttl]: e.target.value }))}
+              />
+            </Field>
+          ))}
+        </Stack>
+      ) : null}
       {error !== undefined ? <FormError message={error} /> : null}
       <Stack direction="row" gap={8}>
         <Button

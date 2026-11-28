@@ -393,6 +393,7 @@ describe("ctx.models.generateImage: calls and usage", () => {
       outputTokens: 30,
       cacheReadTokens: 3,
       cacheWriteTokens: 4,
+      cacheWriteByTtl: [{ ttl: 300, tokens: 4 }],
       outputImages: 1,
     });
     await ctx().models.generateImage({ orgId, purpose: ART, prompt: PROMPT, n: 2 });
@@ -418,6 +419,7 @@ describe("ctx.models.generateImage: calls and usage", () => {
       outputTokens: 30,
       cacheReadTokens: 3,
       cacheWriteTokens: 4,
+      cacheWriteByTtl: [{ ttl: 300, tokens: 4 }],
       outputImages: 1,
     });
   });

@@ -70,6 +70,33 @@ const user = (text: string) => ({
 });
 
 describe("case plans", () => {
+  it("retains classified cache writes alongside historical untiered writes", () => {
+    const write = (step: number, tokens: number, ttl?: number) => ({
+      type: "usage",
+      payload: {
+        ...stepUsage(step).payload,
+        cacheWriteTokens: tokens,
+        ...(ttl !== undefined && { cacheWriteByTtl: [{ ttl, tokens }] }),
+      },
+    });
+    const s = snapshot("r1", [
+      call(1, 0),
+      reply(1, "one"),
+      write(1, 10, 3600),
+      call(2, 3),
+      reply(2, "two"),
+      write(2, 20),
+      call(3, 6),
+      reply(3, "three"),
+      write(3, 30, 3600),
+    ]);
+    for (const mode of ["step", "run"] as const) {
+      const plan = casePlan(s, mode);
+      expect(plan.usage.cacheWriteTokens).toBe(60);
+      expect(plan.cacheWriteByTtl).toEqual([{ ttl: 3600, tokens: 40 }]);
+    }
+  });
+
   it("a compact run has no plan in either mode: no step, nothing to replay", () => {
     const s = snapshot("r1", [
       user("hello"),

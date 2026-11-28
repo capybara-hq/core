@@ -1,4 +1,9 @@
-import type { ContentBlock, ModelUsage } from "@capybara-hq/plugin-sdk";
+import {
+  type CacheWriteByTtl,
+  type ContentBlock,
+  type ModelUsage,
+  validateCacheWriteByTtl,
+} from "@capybara-hq/plugin-sdk";
 import type { ModelRef } from "../agents/definition.js";
 import { estimateTokens } from "../runtime/context/tokens.js";
 import { addUsage } from "./budget.js";
@@ -19,6 +24,8 @@ export interface CasePlan {
   modelRequests: number;
   /** Those requests' usage in the original run (summed per field). */
   usage: ModelUsage;
+  /** Classified cache writes for pricing. Historical or untiered writes count in the total alone. */
+  cacheWriteByTtl?: CacheWriteByTtl[];
   /**
    * The judge's context estimate: each result's "user request" tokens plus both replies (the
    * baseline's output tokens × 2; the candidate is estimated at the same amount). The judge's system
@@ -49,6 +56,7 @@ const asUsage = (p: unknown): ModelUsage => {
     outputTokens: x.outputTokens ?? 0,
     cacheReadTokens: x.cacheReadTokens ?? 0,
     cacheWriteTokens: x.cacheWriteTokens ?? 0,
+    ...(x.cacheWriteByTtl !== undefined && { cacheWriteByTtl: x.cacheWriteByTtl }),
   };
 };
 
@@ -98,12 +106,31 @@ const NO_PLAN: CasePlan = {
 export function casePlan(s: CaseSnapshot, mode: "step" | "run"): CasePlan {
   if (compactRun(s)) return { ...NO_PLAN, results: [], usage: { ...ZERO } };
   const own = s.events.filter((e) => e.runId === s.runId);
+  let usage = ZERO;
+  const writeTokensByTtl = new Map<number, number>();
+  const addRecordedUsage = (payload: unknown): ModelUsage => {
+    const recorded = asUsage(payload);
+    usage = addUsage(usage, recorded);
+    if (validateCacheWriteByTtl(recorded) === null) {
+      for (const { ttl, tokens } of recorded.cacheWriteByTtl ?? []) {
+        writeTokensByTtl.set(ttl, (writeTokensByTtl.get(ttl) ?? 0) + tokens);
+      }
+    }
+    return recorded;
+  };
+  const breakdown = () =>
+    writeTokensByTtl.size === 0
+      ? {}
+      : {
+          cacheWriteByTtl: [...writeTokensByTtl]
+            .sort(([a], [b]) => a - b)
+            .map(([ttl, tokens]) => ({ ttl, tokens })),
+        };
   if (mode === "run") {
-    let usage = ZERO;
     let calls = 0;
     for (const e of own) {
       if (e.type === "model_call") calls++;
-      else if (e.type === "usage") usage = addUsage(usage, asUsage(e.payload));
+      else if (e.type === "usage") addRecordedUsage(e.payload);
     }
     const start = own.find((e) => e.type === "run_started");
     const request = userRequestOf(s, start?.seq ?? Number.POSITIVE_INFINITY);
@@ -111,11 +138,11 @@ export function casePlan(s: CaseSnapshot, mode: "step" | "run"): CasePlan {
       results: [{ step: null, modelCallSeq: null }],
       modelRequests: calls,
       usage,
+      ...breakdown(),
       judgeContextTokens: textTokens(request) + 2 * usage.outputTokens,
     };
   }
   const calls = replayableCalls(s);
-  let usage = ZERO;
   let judgeContextTokens = 0;
   for (const c of calls) {
     const u = own.find(
@@ -125,14 +152,14 @@ export function casePlan(s: CaseSnapshot, mode: "step" | "run"): CasePlan {
         (e.payload as { step: number; purpose?: string }).step === c.step &&
         (e.payload as { purpose?: string }).purpose === undefined,
     );
-    const callUsage = u ? asUsage(u.payload) : ZERO;
-    usage = addUsage(usage, callUsage);
+    const callUsage = u ? addRecordedUsage(u.payload) : ZERO;
     judgeContextTokens += textTokens(userRequestOf(s, c.seq)) + 2 * callUsage.outputTokens;
   }
   return {
     results: calls.map((c) => ({ step: c.step, modelCallSeq: c.seq })),
     modelRequests: calls.length,
     usage,
+    ...breakdown(),
     judgeContextTokens,
   };
 }
