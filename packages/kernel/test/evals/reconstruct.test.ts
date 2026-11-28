@@ -2162,7 +2162,8 @@ describe("reconstructRequest：基线零漂移", () => {
       { attachmentId: id, outcome: "reference" },
       { attachmentId: binary, outcome: "reference" },
     ]);
-    const blocks = sent[0]?.messages.flatMap((m) => m.content) ?? [];
+    const blocks =
+      sent[0]?.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])) ?? [];
     const text = blocks.filter((b) => b.type === "text").map((b) => b.text);
     expect(text.find((part) => part.startsWith('[Attached file "big.txt"'))).toContain(
       `Read with file_id "${id}"`,
