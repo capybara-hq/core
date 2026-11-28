@@ -201,6 +201,42 @@ describe("ensureTemplateConnectorsIn", () => {
     await waitFor(async () => (await templateConnectors(itemId)).length === 1);
   });
 
+  it.each([
+    [{ pluginVersion: ">=999.0.0" }, 409, "catalog.not_deployed"],
+    [{ endpoint: {} }, 400, "validation_failed"],
+  ] as const)(
+    "validates the template before deferring a disabled provider (%j)",
+    async (template, status, code) => {
+      const itemId = await seedPlugin(env, {
+        name: "crm",
+        skills: [],
+        templates: { gh: template },
+        defaultOff: ["gh"],
+      });
+      expect((await install(env.boss, env, itemId)).statusCode).toBe(201);
+      const { id } = await env.db
+        .selectFrom("platform_connector_templates")
+        .select("id")
+        .where("catalog_item_id", "=", itemId)
+        .executeTakeFirstOrThrow();
+      await connectorExtensionOff();
+      const response = await env.boss({
+        method: "PUT",
+        url: `/api/v1/orgs/${env.orgId}/components/connector_template/${id}/switch`,
+        payload: { enabled: true },
+      });
+      expect(response.statusCode, response.body).toBe(status);
+      expect(response.json().error.code).toBe(code);
+      const saved = await env.db
+        .selectFrom("component_org_switches")
+        .select("enabled")
+        .where("org_id", "=", env.orgId)
+        .where("component_id", "=", id)
+        .executeTakeFirst();
+      expect(saved?.enabled ?? false).toBe(false);
+    },
+  );
+
   it("creates the dependent plugin's connector when the scope sync installs the dependency that provides its kind", async () => {
     // the dependency's own extension is the template's connector extension
     await seedPlugin(env, {

@@ -36,6 +36,7 @@ import { OrgLock } from "../orgs/org-lock.js";
 import { firstOrgOwner } from "../orgs/org-owner.js";
 import type { OrgRole } from "../orgs/roles.js";
 import { UUID_RE } from "../ui/registry.js";
+import { canonicalJson } from "./canonical-json.js";
 import { type ConnectorSetup, connectorSetup, connectorSetups } from "./connector-setup.js";
 import {
   CONNECTOR_TOOLS_JOB,
@@ -2031,6 +2032,7 @@ export class ConnectorsService {
     connectorId: string,
     itemId: string,
   ): Promise<boolean> {
+    await this.orgLock.lock(orgId);
     const app = await this.db
       .selectFrom("connectors")
       .select(["id", "auth", "platform_template_id"])
@@ -2192,7 +2194,16 @@ export class ConnectorsService {
     );
     const { rows, issues } = snapshot(app.slug, specs, resources);
 
-    return this.refreshIn(orgId, connectorId, actorAccountId, actorTokenId, opts, rows, issues);
+    return this.refreshIn(
+      orgId,
+      connectorId,
+      actorAccountId,
+      actorTokenId,
+      opts,
+      app.endpoint,
+      rows,
+      issues,
+    );
   }
 
   /** The org-locked compare-and-write of {@link refresh} (the tool list was fetched before). */
@@ -2203,6 +2214,7 @@ export class ConnectorsService {
     actorAccountId: string,
     actorTokenId: string | undefined,
     opts: { trigger?: "first_connect"; auditDetail?: Record<string, unknown> },
+    listedEndpoint: unknown,
     rows: SnapshotRow[],
     issues: ToolIssue[],
   ): Promise<{ connector: ConnectorDetail; issues: ToolIssue[]; changes: DriftChanges }> {
@@ -2212,7 +2224,14 @@ export class ConnectorsService {
       actorAccountId,
       opts.trigger === "first_connect" ? "connectors.use" : "connectors.manage",
     );
-    const changes = await this.drift.apply(await this.row(t, orgId, connectorId, true), rows);
+    const app = await this.row(t, orgId, connectorId, true);
+    if (canonicalJson(app.endpoint) !== canonicalJson(listedEndpoint)) {
+      throw new ApiError(
+        "conflict",
+        "The connector endpoint changed during the refresh. Retry the refresh.",
+      );
+    }
+    const changes = await this.drift.apply(app, rows);
     await audit(t, {
       actorAccountId,
       ...(actorTokenId !== undefined && { actorTokenId }),
@@ -2271,17 +2290,20 @@ export class ConnectorsService {
       throw e;
     }
     const { rows } = snapshot(app.slug, listed.specs, listed.resources);
-    return (await this.storeListedIn(orgId, connectorId, rows, accountId)) ? "listed" : "skipped";
+    return (await this.storeListedIn(orgId, connectorId, app.endpoint, rows, accountId))
+      ? "listed"
+      : "skipped";
   }
 
   /**
    * The org-locked write of {@link listToolsForJob}; false (nothing written) when the org or the
-   * connector is gone, disabled or `needs_config` by now.
+   * connector is gone, disabled, `needs_config`, or the endpoint changed.
    */
   @Transactional()
   private async storeListedIn(
     orgId: string,
     connectorId: string,
+    listedEndpoint: unknown,
     rows: SnapshotRow[],
     accountId: string | undefined,
   ): Promise<boolean> {
@@ -2297,6 +2319,7 @@ export class ConnectorsService {
       .executeTakeFirst();
     // switched off or lost its input since the listing: write nothing (a later save owes a job)
     if (locked?.status !== "active") return false;
+    if (canonicalJson(locked.endpoint) !== canonicalJson(listedEndpoint)) return false;
     if ((await this.setupOf(orgId, locked)) !== "ready") return false;
     const changes = await this.drift.apply(locked, rows);
     await audit(t, {
