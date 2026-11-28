@@ -210,6 +210,17 @@ async function personJoined(db: KernelSchemaDb, runId: string): Promise<boolean>
   return row?.joined === true;
 }
 
+async function taskRunWithAttendance(db: KernelSchemaDb, runId: string) {
+  const run = await unattendedTaskRunOf(db, runId);
+  return run !== null && !run.trial && (await personJoined(db, runId)) ? null : run;
+}
+
+/** An automation invocation with no person present, regardless of grant eligibility. */
+export async function hasUnattendedTaskRun(db: KernelSchemaDb, runId: string): Promise<boolean> {
+  const run = await taskRunWithAttendance(db, runId);
+  return run !== null && !run.trial;
+}
+
 /**
  * The automation context of a run's tool calls (`PolicyContext.unattended`), or null when the
  * run is attended: it serves no task run, or a person's message joined it ({@link personJoined}).
@@ -223,9 +234,8 @@ export async function unattendedRunOf(
   orgId: string,
   runId: string,
 ): Promise<UnattendedRun | null> {
-  const run = await unattendedTaskRunOf(db, runId);
+  const run = await taskRunWithAttendance(db, runId);
   if (run === null) return null;
-  if (!run.trial && (await personJoined(db, runId))) return null;
   const s = await readAutomationSettings(db, config, orgId);
   // org-filter: the task id is read from the kernel run's own automation_run_id, never input
   const own = await db

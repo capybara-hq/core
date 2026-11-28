@@ -12,7 +12,7 @@ import {
 import type { DeviceExecGrants } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import { taskGrantsRunOf } from "../automations/unattended.js";
+import { hasUnattendedTaskRun } from "../automations/unattended.js";
 import {
   ACTOR_DEVICE_ACCESS_REASON,
   ACTOR_NOT_DEVICE_OWNER_REASON,
@@ -326,7 +326,13 @@ export class SandboxOperationAuthority {
     signal: AbortSignal,
     crossing?: "site-access",
   ): Promise<PermissionReviewSnapshot> {
-    const snapshot = await this.snapshot(ctx, call, signal, undefined, { crossing });
+    const snapshot = await this.snapshot(
+      ctx,
+      call,
+      signal,
+      undefined,
+      crossing === undefined ? {} : { crossing },
+    );
     const messages = await this.db
       .selectFrom("conversation_events")
       .select("payload")
@@ -720,7 +726,7 @@ export class SandboxOperationAuthority {
       unattended =
         scheduled &&
         (opts.crossing !== "site-access" ||
-          (await taskGrantsRunOf(this.db, ctx.actor.runId)) !== null);
+          (await hasUnattendedTaskRun(this.db.db, ctx.actor.runId)));
     }
     const base = await this.baseScopeLocked({
       orgId: ctx.orgId,
