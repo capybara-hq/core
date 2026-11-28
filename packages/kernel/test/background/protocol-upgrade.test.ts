@@ -777,6 +777,188 @@ describe("revoked managed starts on an incarnation that no longer runs (8.4 hand
         FROM capybara.sandbox_operation_intents WHERE operation_id = ${op}`.execute(raw)
     ).rows[0]?.revoke_acknowledged;
 
+  it.each(["legacy", "divergent"] as const)(
+    "the owner can resolve exact proof, but a later %s member remains quarantined",
+    async (lateKind) => {
+      await db
+        .insertInto("memberships")
+        .values({ org_id: seed.orgId, account_id: seed.accountId, role: "member" })
+        .execute();
+      const provider = "device-local";
+      const dev = await seedDevice(raw, seed.orgId, seed.accountId, provider);
+      const kernelGeneration = "1700000000000";
+      const providerGeneration = "1800000000000";
+      const currentProviderGeneration = "1800000000001";
+      await db
+        .insertInto("device_instances")
+        .values({
+          device_id: dev,
+          org_id: seed.orgId,
+          provider,
+          created_at: new Date(Number(kernelGeneration) + 2),
+          had_instance: true,
+          status: "running",
+          handle: JSON.stringify({ id: dev, generation: currentProviderGeneration }),
+        })
+        .execute();
+      await db
+        .insertInto("device_machines")
+        .values({
+          device_id: dev,
+          org_id: seed.orgId,
+          account_id: seed.accountId,
+          credential_hash: "test-retirement-credential",
+          name: "workstation",
+          os: "darwin",
+          arch: "arm64",
+        })
+        .execute();
+      const op = await revokedStart(dev, provider, kernelGeneration);
+      const attestRetired = vi.fn(async () => false);
+      const impl = {
+        ...cloud,
+        dialIn: { onHello: async () => ({ ok: true as const }) },
+        retirement: {
+          generation: () => currentProviderGeneration,
+          attestRetired,
+        },
+      };
+      const s = sandboxServiceFor({
+        db,
+        redis,
+        providers: () => [{ plugin: provider, version: "1.0.0", impl }],
+        config: () => config,
+        log: {},
+        retirement,
+      });
+
+      expect(await s.retireLegacy(dev)).toBe("unavailable");
+      expect(attestRetired).not.toHaveBeenCalled();
+      const owner = { orgId: seed.orgId, accountId: seed.accountId, deviceId: dev };
+      // An exact kernel obligation still needs a trusted pairing to the machine's generation.
+      expect(await s.checkLocalRetirement(owner, signal())).toBe("blocked");
+      expect(attestRetired).not.toHaveBeenCalled();
+      const referenceFromMachine = (operationId: string, generation: string) =>
+        db
+          .updateTable("sandbox_operation_intents")
+          .set({
+            execution_ref: JSON.stringify({
+              operationId,
+              executionId: randomUUID(),
+              instanceId: dev,
+              instanceGeneration: generation,
+            }),
+          })
+          .where("operation_id", "=", operationId)
+          .execute();
+      await referenceFromMachine(op, providerGeneration);
+
+      // Another retained intent claims the same provider generation under a different kernel key.
+      // Exercise the alias on each side of the intended kernel generation, before it is enumerated.
+      const otherGeneration = String(Number(kernelGeneration) + (lateKind === "legacy" ? -1 : 1));
+      const conflictingOp = await revokedStart(dev, provider, otherGeneration);
+      await referenceFromMachine(conflictingOp, providerGeneration);
+      const [original] = await retirement.unresolved(dev);
+      if (!original) throw new Error("Expected quarantine");
+      expect(await retirement.localProviderGeneration(original)).toBeUndefined();
+      expect(
+        await retirement.localProviderGeneration({
+          ...original,
+          id: randomUUID(),
+          instanceGeneration: otherGeneration,
+        }),
+      ).toBeUndefined();
+      expect(await s.checkLocalRetirement(owner, signal())).toBe("blocked");
+      expect(attestRetired).not.toHaveBeenCalled();
+      await db
+        .deleteFrom("sandbox_operation_intents")
+        .where("operation_id", "=", conflictingOp)
+        .execute();
+
+      expect(await s.checkLocalRetirement(owner, signal())).toBe("blocked");
+      expect(await obligations(dev)).toMatchObject([{ state: "quarantined" }]);
+
+      const addUnverifiedWork = async () => {
+        if (lateKind === "legacy") {
+          const id = await legacyRow(dev, {
+            status: "lost",
+            createdAt: new Date(Number(kernelGeneration)),
+            killPending: true,
+          });
+          await db
+            .updateTable("background_tasks")
+            .set({ legacy_dispatch_provider: provider })
+            .where("id", "=", id)
+            .execute();
+          return id;
+        }
+        const id = await revokedStart(dev, provider, kernelGeneration);
+        await referenceFromMachine(id, String(Number(providerGeneration) - 1));
+        return id;
+      };
+      let arrived = "";
+      attestRetired.mockImplementationOnce(async () => {
+        arrived = await addUnverifiedWork();
+        return true;
+      });
+      // A concurrent writer publishes an unenumerated row while the machine is answering.
+      expect(await s.checkLocalRetirement(owner, signal())).toBe("blocked");
+      expect(await obligations(dev)).toMatchObject([{ state: "quarantined" }]);
+      if (lateKind === "legacy")
+        await db.deleteFrom("background_tasks").where("id", "=", arrived).execute();
+      else
+        await db
+          .deleteFrom("sandbox_operation_intents")
+          .where("operation_id", "=", arrived)
+          .execute();
+
+      attestRetired.mockResolvedValueOnce(true);
+      expect(await s.checkLocalRetirement(owner, signal())).toBe("clear");
+      expect(attestRetired.mock.calls).toEqual([
+        [dev, providerGeneration, expect.any(AbortSignal)],
+        [dev, providerGeneration, expect.any(AbortSignal)],
+        [dev, providerGeneration, expect.any(AbortSignal)],
+      ]);
+      expect(await retirement.destructionRecorded(dev, provider, kernelGeneration)).toBe(false);
+      expect(await retirement.destructionRecorded(dev, provider, providerGeneration)).toBe(false);
+      expect(
+        await db
+          .selectFrom("device_instance_retirement_identities")
+          .select(["instance_generation", "provider_generation", "attested_at"])
+          .where("device_id", "=", dev)
+          .execute(),
+      ).toEqual([
+        {
+          instance_generation: kernelGeneration,
+          provider_generation: providerGeneration,
+          attested_at: expect.any(Date),
+        },
+      ]);
+      expect(await obligations(dev)).toMatchObject([
+        { state: "resolved", resolution: "provider-destroyed" },
+      ]);
+      expect((await job(s).runOnce()).settled).toBe(1);
+      expect(await acknowledged(op)).toBe(true);
+      expect((await job(s).runOnce()).settled).toBe(0);
+
+      const late = await addUnverifiedWork();
+      if (lateKind === "legacy") {
+        await retirement.freeze("test");
+        expect((await job(s).runOnce()).settled).toBe(0);
+        expect((await tasks.get(late))?.killPending).toBe(true);
+      } else {
+        await retirement.scanUntilStable(5, dev);
+        expect((await job(s).runOnce()).settled).toBe(0);
+        expect(await acknowledged(late)).toBe(false);
+      }
+      expect(await obligations(dev)).toMatchObject([{ state: "quarantined" }]);
+      attestRetired.mockResolvedValueOnce(true);
+      expect(await s.checkLocalRetirement(owner, signal())).toBe("blocked");
+      expect(attestRetired).toHaveBeenCalledTimes(3);
+      expect(calls).toEqual([]);
+    },
+  );
+
   it("a new generation alone never clears it; a confirmed destroy of exactly it does", async () => {
     const s = service();
     const dev = await seedDevice(raw, seed.orgId, seed.accountId);

@@ -93,7 +93,10 @@ beforeEach(async () => {
 });
 
 /** One replica: its own pool, Redis connection, sandbox service and retirement store. */
-function replica(): { s: SandboxService; store: LegacyRetirementStore } {
+function replica(
+  plugin = "device-fake",
+  impl = provider,
+): { s: SandboxService; store: LegacyRetirementStore } {
   const pool = createDb(pgc.url, 4);
   const redis = new Redis(rdc.url);
   pools.push(pool);
@@ -102,7 +105,7 @@ function replica(): { s: SandboxService; store: LegacyRetirementStore } {
   const s = sandboxServiceFor({
     db: kernelDb(pool),
     redis,
-    providers: () => [{ plugin: "device-fake", version: "1.0.0", impl: provider }],
+    providers: () => [{ plugin, version: "1.0.0", impl }],
     config: () => config,
     log: {},
     lockPollMs: 20,
@@ -112,6 +115,13 @@ function replica(): { s: SandboxService; store: LegacyRetirementStore } {
 }
 
 const signal = () => AbortSignal.timeout(50_000);
+function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 /** One ordinary use on the managed route (as a tool call does): the instance it ran on. */
 const use = (s: SandboxService, deviceId: string) =>
   managedUse(
@@ -201,4 +211,97 @@ it("a failing destroy keeps both replicas out: no acquisition reuses or replaces
     expect(r.status === "fulfilled" && ["unavailable", "busy"].includes(r.value)).toBe(true);
   expect(calls.every((c) => c === `destroy ${old}`)).toBe(true);
   expect(calls.length).toBeGreaterThan(0);
+});
+
+it("a second replica cannot check concurrently and a replaced machine's late proof cannot commit", async () => {
+  const name = "device-local";
+  const deviceId = await seedDevice(raw, seed.orgId, seed.accountId, name);
+  const db = kernelDb(raw);
+  const oldKernelGeneration = "1700000000000";
+  const oldProviderGeneration = "1800000000000";
+  const currentProviderGeneration = "1800000000001";
+  await db
+    .insertInto("memberships")
+    .values({ org_id: seed.orgId, account_id: seed.accountId, role: "member" })
+    .execute();
+  await db
+    .insertInto("device_instances")
+    .values({
+      device_id: deviceId,
+      org_id: seed.orgId,
+      provider: name,
+      created_at: new Date(Number(oldKernelGeneration) + 1),
+      had_instance: true,
+      status: "running",
+      handle: JSON.stringify({ id: deviceId, generation: currentProviderGeneration }),
+    })
+    .execute();
+  const machine = await db
+    .insertInto("device_machines")
+    .values({
+      org_id: seed.orgId,
+      device_id: deviceId,
+      account_id: seed.accountId,
+      credential_hash: "fixture-original-machine",
+      name: "original workstation",
+      os: "darwin",
+      arch: "arm64",
+    })
+    .returning("id")
+    .executeTakeFirstOrThrow();
+  await db
+    .insertInto("device_instance_retirement_identities")
+    .values({
+      org_id: seed.orgId,
+      device_id: deviceId,
+      provider: name,
+      instance_generation: oldKernelGeneration,
+      provider_generation: oldProviderGeneration,
+    })
+    .execute();
+  await db
+    .insertInto("device_retirement_obligations")
+    .values({
+      org_id: seed.orgId,
+      device_id: deviceId,
+      provider: name,
+      instance_generation: oldKernelGeneration,
+      state: "quarantined",
+    })
+    .execute();
+
+  const sawQuery = deferred<void>();
+  const reply = deferred<boolean>();
+  const attest = vi.fn(async () => {
+    sawQuery.resolve();
+    return reply.promise;
+  });
+  const impl: DeviceProvider = {
+    ...createFakeSandbox(root),
+    dialIn: { onHello: async () => ({ ok: true }) },
+    retirement: { generation: () => currentProviderGeneration, attestRetired: attest },
+  };
+  const a = replica(name, impl);
+  const b = replica(name, impl);
+  const owner = { orgId: seed.orgId, accountId: seed.accountId, deviceId };
+  const first = a.s.checkLocalRetirement(owner, signal());
+  try {
+    await sawQuery.promise;
+    expect(await b.s.checkLocalRetirement(owner, signal())).toBe("busy");
+    await db
+      .updateTable("device_machines")
+      .set({ revoked_at: new Date() })
+      .where("id", "=", machine.id)
+      .execute();
+  } finally {
+    reply.resolve(true);
+  }
+  expect(await first).toBe("blocked");
+  expect(attest).toHaveBeenCalledExactlyOnceWith(
+    deviceId,
+    oldProviderGeneration,
+    expect.any(AbortSignal),
+  );
+  expect(await b.store.destructionRecorded(deviceId, name, oldKernelGeneration)).toBe(false);
+  expect(await b.store.unresolved(deviceId)).toMatchObject([{ state: "quarantined" }]);
 });

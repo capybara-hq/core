@@ -28,6 +28,7 @@ import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useDeviceName } from "../../../../components/use-device-name";
 import { useRouter } from "../../../../i18n/navigation";
 import {
+  checkDeviceRetirement,
   type Device,
   deleteDevice,
   deviceCeilingMark,
@@ -143,6 +144,7 @@ function Detail({
   const t = useTranslations("devices");
   const router = useRouter();
   const toast = useToast();
+  const errorMessage = useErrorMessage();
   const [open, setOpen] = useState<Dialogs>(null);
   const [tab, setTab] = useState<Tab>("overview");
   const lang = labelLocale(useLocale());
@@ -154,6 +156,17 @@ function Detail({
     invalidates,
   });
   const reset = useAppMutation({ fn: () => resetDeviceFiles(orgId, e.id), invalidates });
+  const checkRetirement = useAppMutation({
+    fn: () => checkDeviceRetirement(orgId, e.id),
+    invalidates,
+    onError: (error) => toast.error(errorMessage(error)),
+  });
+  const canCheckRetirement =
+    e.available &&
+    !e.filesLost &&
+    e.dialIn &&
+    e.provider === "device-local" &&
+    e.retirement === "recreateRequired";
   // A delete invalidates the list this page goes back to and forgets the device once the page
   // is left.
   const remove = useAppMutation({
@@ -185,6 +198,16 @@ function Detail({
           titleHidden: true,
           actions: [
             { label: t("detail.rename"), variant: "default", onSelect: () => setOpen("rename") },
+            ...(canCheckRetirement
+              ? [
+                  {
+                    label: t("detail.checkRetirement"),
+                    variant: "default" as const,
+                    loading: checkRetirement.isPending,
+                    onSelect: () => checkRetirement.mutate(),
+                  },
+                ]
+              : []),
             ...(canReset
               ? [
                   {
@@ -227,9 +250,15 @@ function Detail({
         {e.available && !e.filesLost && e.retirement !== null && (
           <Callout tone="warn">
             {t(
-              e.retirement === "recreateRequired"
-                ? "detail.recreateRequiredNote"
-                : "detail.retirementPendingNote",
+              canCheckRetirement
+                ? checkRetirement.data?.status === "blocked"
+                  ? "detail.localRetirementBlocked"
+                  : checkRetirement.data?.status === "busy"
+                    ? "detail.localRetirementBusy"
+                    : "detail.localRetirementNote"
+                : e.retirement === "recreateRequired"
+                  ? "detail.recreateRequiredNote"
+                  : "detail.retirementPendingNote",
             )}
           </Callout>
         )}

@@ -15,6 +15,7 @@ import {
 import { deviceLabel } from "../../devices/label.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { rootConversationOf } from "../../runtime/subagents/child.js";
+import { LOCAL_RETIREMENT_PROVIDER } from "../../sandbox/providers.js";
 import { defineOperation, type OperationContext, type PrecheckResult } from "../operation.js";
 import { PlatformOperations } from "../registry.js";
 import { precheckBy, viaAgent } from "./errors.js";
@@ -54,6 +55,12 @@ function stateOf(e: DeviceView): { state: string; reason?: string; next?: string
     };
   }
   if (e.retirement === "recreateRequired") {
+    if (e.provider === LOCAL_RETIREMENT_PROVIDER && e.dialIn)
+      return {
+        state: "recreate_required",
+        reason: "Earlier background work on the connected machine has not been confirmed stopped.",
+        next: "Ask the device owner to open the device page and choose Check again.",
+      };
     return {
       state: "recreate_required",
       reason:

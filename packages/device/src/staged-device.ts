@@ -98,6 +98,8 @@ const IDLE_LIFECYCLE: MacOperationBackend["lifecycle"] = {
   ownership: () => ({ workers: 0, cancellations: 0, collectors: 0, persistence: 0 }),
   settle: async () => {},
   retirementObligations: () => 0,
+  beginRetirementCoverage: async () => {},
+  retirementCheckpoint: () => undefined,
   settleOrphans: async () => {},
   stopOwned: async () => [],
   blockersBesidesLiveBackground: () => 0,
@@ -450,6 +452,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       const features: DeviceFeature[] = [
         "networkReport",
         "projects",
+        "retirementProof",
         ...(mode === "os" && platform === "darwin" ? (["loopbackPorts"] as const) : []),
       ];
       return {

@@ -1,5 +1,6 @@
 import type { SandboxExecutionRef, SandboxHandle, SandboxLimits } from "@capybara-hq/plugin-sdk";
 import type {
+  AttestRetiredRequest,
   BindInstanceRequest,
   DeviceExecGrants,
   DeviceLocalPolicySummary,
@@ -126,7 +127,7 @@ export async function serveOperationV3(
   handle: SandboxHandle,
   request: KernelRequest,
   signal: AbortSignal,
-  binder?: Pick<InstanceBinder, "bind">,
+  binder?: Partial<Pick<InstanceBinder, "bind" | "attestRetired">>,
   owner?: StagedOwnerPolicy,
 ): Promise<DeviceResponse> {
   const sdk = await import("@capybara-hq/plugin-sdk");
@@ -139,7 +140,7 @@ export async function serveOperationV3(
     let result: unknown;
     if (parsed.op === "bindInstance") {
       // the private post-commit lifecycle binding (B4); never an implicit side effect of an operation
-      if (!binder)
+      if (!binder?.bind)
         throw new sdk.SandboxPermissionUnsupportedError(
           "This program cannot bind instances; update capybara-device",
         );
@@ -149,6 +150,21 @@ export async function serveOperationV3(
         id: request.id,
         ok: true,
         result: proto.parseOperationResult("bindInstance", await binder.bind(bind, signal), bind),
+      };
+    }
+    if (parsed.op === "attestRetired") {
+      if (!binder?.attestRetired)
+        throw new sdk.SandboxPermissionUnsupportedError(
+          "This program cannot check retirement evidence; update capybara-device",
+        );
+      const query = a as unknown as AttestRetiredRequest;
+      const retired = await binder.attestRetired(query.deviceId, query.generation, signal);
+      signal.throwIfAborted();
+      return {
+        type: "res",
+        id: request.id,
+        ok: true,
+        result: proto.parseOperationResult("attestRetired", { ...query, retired }, query),
       };
     }
     if (parsed.op === "revokeOperation") {

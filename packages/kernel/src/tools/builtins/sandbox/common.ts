@@ -511,10 +511,13 @@ const READ_BY_ID_HINT =
   "Attachments and artifacts of this conversation can still be read without the device: if Read is available to you, Read with file_id.";
 export const RETIREMENT_PENDING_TOOL_TEXT = `This device is unavailable: background work started by an earlier version may still run on its previous instance, which has not been confirmed destroyed yet, so nothing ran. Retry later (a cloud device becomes usable once its provider confirms the old instance destroyed), continue without the device, or ask the user to start a new conversation on another device. ${READ_BY_ID_HINT}`;
 export const RETIREMENT_RECREATE_TOOL_TEXT = `Background work started by an earlier version may still be running on an earlier instance of this device, which can no longer be verified as destroyed, so nothing ran. Ask the device's owner to delete the device and create it again, or ask the user to start a new conversation on another device. ${READ_BY_ID_HINT}`;
-/** The model-facing text of a retirement refusal's code (`device.unavailable` for any other). */
-function retirementToolText(code: string): string {
-  if (code === "device.recreate_required") return RETIREMENT_RECREATE_TOOL_TEXT;
-  return RETIREMENT_PENDING_TOOL_TEXT;
+const RETIREMENT_LOCAL_TOOL_TEXT = `Earlier background work on this device's connected machine has not been confirmed stopped, so nothing ran. Ask the device's owner to open the device page and choose Check again, or use another device. ${READ_BY_ID_HINT}`;
+/** The model-facing text of a retirement refusal. */
+function retirementToolText(error: RetirementPendingError): string {
+  if (error.code !== "device.recreate_required") return RETIREMENT_PENDING_TOOL_TEXT;
+  const reason = (error.details?.[0] as { reason?: unknown } | undefined)?.reason;
+  if (reason === "local_retirement") return RETIREMENT_LOCAL_TOOL_TEXT;
+  return RETIREMENT_RECREATE_TOOL_TEXT;
 }
 /**
  * A managed operation outside the admitted scope (`SandboxScopeDeniedError`): fixed text, never
@@ -660,7 +663,7 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
     return new ToolError(SANDBOX_CONNECTION_DROPPED_TEXT, { kind: "unavailable" });
   }
   if (e instanceof RetirementPendingError) {
-    return new ToolError(retirementToolText(e.code));
+    return new ToolError(retirementToolText(e));
   }
   if (e instanceof ApiError) {
     if (e.code === "sandbox.busy") return new ToolError(BUSY_TEXT);

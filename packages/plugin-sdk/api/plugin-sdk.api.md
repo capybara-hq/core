@@ -1224,6 +1224,10 @@ export interface DeviceProvider {
     } | null>;
     report(device: DeviceRef, signal: AbortSignal): Promise<DeviceReport>;
     resume(h: SandboxHandle, signal: AbortSignal): Promise<"resumed" | "gone">;
+    readonly retirement?: {
+        generation(handle: SandboxHandle): string | null;
+        attestRetired(deviceId: string, generation: string, signal: AbortSignal): Promise<boolean>;
+    };
     revokeOperation?(h: SandboxHandle, ref: SandboxOperationRef, signal: AbortSignal): Promise<void>;
     scan?(h: SandboxHandle, base: string, opts: {
         signal: AbortSignal;

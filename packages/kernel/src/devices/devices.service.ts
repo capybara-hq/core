@@ -282,7 +282,10 @@ export class DevicesService {
       "onInOrg" | "isOnInOrg" | "defaultFor"
     >,
     @Inject(SandboxService)
-    private readonly sandbox: Pick<SandboxService, "devicePolicy" | "deviceLimits" | "limitsState">,
+    private readonly sandbox: Pick<
+      SandboxService,
+      "devicePolicy" | "deviceLimits" | "limitsState" | "checkLocalRetirement"
+    >,
     @Inject(SandboxJobs) private readonly sandboxJobs: Pick<SandboxJobs, "resetFiles">,
     /** Owes a deleted device's destruction in the delete's transaction. */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
@@ -384,6 +387,11 @@ export class DevicesService {
     const [view] = await this.views(orgId, accountId, id);
     if (!view) throw deviceNotFound();
     return view;
+  }
+
+  /** The owner's web action; the retirement gate rechecks ownership under its lifecycle lease. */
+  checkRetirement(orgId: string, accountId: string, deviceId: string, signal: AbortSignal) {
+    return this.sandbox.checkLocalRetirement({ orgId, accountId, deviceId }, signal);
   }
 
   /**

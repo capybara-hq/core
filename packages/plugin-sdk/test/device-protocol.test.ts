@@ -282,6 +282,12 @@ describe("device protocol value guards", () => {
       );
     });
 
+    it("keeps the exact retirement proof hello feature", () => {
+      expect(parseHello({ ...hello, features: ["retirementProof", "bogus"] }).features).toEqual([
+        "retirementProof",
+      ]);
+    });
+
     it("keeps the loopbackPorts hello feature", () => {
       expect(parseHello({ ...hello, features: ["loopbackPorts", "bogus"] }).features).toEqual([
         "loopbackPorts",
