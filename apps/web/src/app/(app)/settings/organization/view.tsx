@@ -6,6 +6,7 @@ import {
   DangerZoneItem,
   Field,
   FormSection,
+  formatBytes,
   RadioGroup,
   Select,
   SettingsPage,
@@ -190,12 +191,19 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
             ],
           }}
         />
+        {manage ? (
+          <FormSection
+            id="file-library-storage"
+            title={t("fileLibraryStorage")}
+            loading={{ fields: [{ control: "text" }] }}
+          />
+        ) : null}
         {myRole(me) === "owner" ? <DeleteOrg orgId={orgId} /> : null}
       </SettingsPage>
     );
   }
 
-  const saved = read.data.settings;
+  const { fileLibraryBytes, settings: saved } = read.data;
   const toolSearch = draft.toolSearch ?? saved.toolSearch ?? "on";
   const locale = draft.locale ?? saved.locale ?? "en";
   const platformTool = draft.platformTool ?? saved.platformTool;
@@ -445,6 +453,11 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
         }}
         onChange={(next) => setDraft((d) => ({ ...d, promptCache: { longTtl: next } }))}
       />
+      {manage && fileLibraryBytes !== undefined ? (
+        <FormSection id="file-library-storage" title={t("fileLibraryStorage")}>
+          <Text>{formatBytes(fileLibraryBytes)}</Text>
+        </FormSection>
+      ) : null}
       {manage ? <OrgNetworkSection orgId={orgId} /> : null}
       {manage ? <ExtensionSlot slot="org.settings.section" args={{ orgId }} /> : null}
       {myRole(me) === "owner" ? <DeleteOrg orgId={orgId} /> : null}

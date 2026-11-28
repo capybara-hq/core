@@ -2991,6 +2991,7 @@
     "save": "保存",
     "saved": "组织设置已保存。",
     "readonly": "只有组织管理员可以修改组织设置。",
+    "fileLibraryStorage": "文件库存储用量",
     "toolSearch": {
       "title": "工具搜索",
       "description": "智能体可用的工具很多时，只给模型一份工具目录，由模型用 ToolSearch 按需加载工具定义。",

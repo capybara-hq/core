@@ -1,7 +1,7 @@
 import type { ObjectHead } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
-import { type ExpressionBuilder, sql } from "kysely";
-import type { BlobStatus, KernelDatabase } from "../db/kernel-schema.js";
+import { sql } from "kysely";
+import type { BlobStatus } from "../db/kernel-schema.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
@@ -15,6 +15,7 @@ import type { KernelLogger } from "../log.js";
 import { revokeSharesIn } from "../shares/revoke.js";
 import { StorageService } from "../storage/storage.service.js";
 import { oweBlobDelete } from "./blob-objects.js";
+import { blobUnreferenced } from "./blob-references.js";
 import { blobContentMatches } from "./blobs.service.js";
 import { FileLibraryBackfill } from "./library-backfill.js";
 
@@ -71,35 +72,6 @@ const UNREFERENCED: ReleaseKind = {
   olderThanHours: UNREFERENCED_AFTER_HOURS,
 };
 const ABANDONED: ReleaseKind = { statuses: ["pending"], olderThanHours: PENDING_AFTER_HOURS };
-
-/**
- * No file row (any status: a `deleted` one within the retention keeps its bytes, and the rows past
- * it are deleted first by the same sweep) and no share (`file_shares.blob_id`: the share sweep
- * clears it on shares long expired or revoked) refers to the blob.
- */
-function unreferenced(orgId: string) {
-  return (eb: ExpressionBuilder<KernelDatabase, "blobs">) =>
-    eb.and([
-      eb.not(
-        eb.exists(
-          eb
-            .selectFrom("files")
-            .select("files.id")
-            .where("files.org_id", "=", orgId)
-            .whereRef("files.blob_id", "=", "blobs.id"),
-        ),
-      ),
-      eb.not(
-        eb.exists(
-          eb
-            .selectFrom("file_shares")
-            .select("file_shares.id")
-            .where("file_shares.org_id", "=", orgId)
-            .whereRef("file_shares.blob_id", "=", "blobs.id"),
-        ),
-      ),
-    ]);
-}
 
 /**
  * The daily blob sweep (file library spec §7), a `@LockedCron` (once per tick across replicas,
@@ -286,7 +258,7 @@ export class BlobSweepJob {
       .where("org_id", "=", orgId)
       .where("status", "in", [...kind.statuses])
       .where("created_at", "<", old)
-      .where(unreferenced(orgId))
+      .where(blobUnreferenced(orgId))
       .$if(kind.hashedOnly === true, (q) => q.where("sha256", "is not", null))
       .$if(after !== null, (q) => q.where("id", ">", after as string))
       .orderBy("id")
@@ -307,7 +279,7 @@ export class BlobSweepJob {
         candidates.map((c) => c.id),
       )
       .where("status", "in", [...kind.statuses])
-      .where(unreferenced(orgId))
+      .where(blobUnreferenced(orgId))
       .$if(kind.hashedOnly === true, (q) => q.where("sha256", "is not", null))
       .returning("id")
       .execute();
@@ -332,7 +304,7 @@ export class BlobSweepJob {
     const rows = await this.db
       .selectFrom("blobs")
       .select(["id", "object_key", "size", "etag"])
-      .select((eb) => eb.not(unreferenced(orgId)(eb)).as("referenced"))
+      .select((eb) => eb.not(blobUnreferenced(orgId)(eb)).as("referenced"))
       .where("org_id", "=", orgId)
       .where("status", "=", "deleting")
       .where("created_at", "<", old)
@@ -398,7 +370,7 @@ export class BlobSweepJob {
         "in",
         locked.map((b) => b.id),
       )
-      .where(unreferenced(orgId))
+      .where(blobUnreferenced(orgId))
       .execute();
     const freeIds = new Set(free.map((b) => b.id));
     for (const id of freeIds) await oweBlobDelete(this.outbox, orgId, id);

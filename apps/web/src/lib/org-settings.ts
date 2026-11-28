@@ -184,6 +184,8 @@ export interface OrgSettingsResponse {
   settings: OrgSettings;
   deployment?: OrgSettingsDeployment;
   sandboxLimits?: OrgSandboxLimits;
+  /** The org's ready file library blobs, returned by GET for org admins. */
+  fileLibraryBytes?: number;
   /** The org's effective device network (the kernel always sends it; optional for the cache merge). */
   effectiveNetwork?: OrgEffectiveNetwork;
 }
