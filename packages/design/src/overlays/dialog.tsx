@@ -216,6 +216,103 @@ function DialogSheet({
   );
 }
 
+export type ConfirmDialogProps = {
+  open: boolean;
+  onOpenChange(open: boolean): void;
+  title: string;
+  description: ReactNode;
+  confirmLabel: string;
+  /**
+   * Marks the action as dangerous: focus starts on Cancel, the confirm button is `danger-solid`,
+   * and confirming plays the `warning` haptic. Unlike {@link DangerConfirm}, it does not ask the
+   * person to type a confirmation name.
+   */
+  danger?: boolean;
+  /** Keeps the confirm button disabled while the caller is not ready to confirm yet. */
+  confirmDisabled?: boolean;
+  onConfirm(): void | Promise<void>;
+};
+
+/**
+ * A lighter confirmation dialog (no typed name): Cancel + confirm action, with loading and inline
+ * error handling. With `danger`, focus starts on Cancel and the confirm button is red.
+ */
+export function ConfirmDialog({
+  open,
+  onOpenChange,
+  title,
+  description,
+  confirmLabel,
+  danger = false,
+  confirmDisabled = false,
+  onConfirm,
+}: ConfirmDialogProps) {
+  const t = useDesignT();
+  const descId = useId();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const session = useRef(0);
+  useEffect(() => {
+    session.current += 1;
+    if (open) return;
+    setBusy(false);
+    setError(null);
+  }, [open]);
+  const haptics = useHaptics();
+  const disabled = confirmDisabled || busy;
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={title}
+      danger={danger}
+      initialFocus={danger ? "cancel" : "primary"}
+      describedBy={descId}
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            {t("overlay.cancel")}
+          </Button>
+          <Button
+            variant={danger ? "danger-solid" : "primary"}
+            disabled={disabled}
+            loading={busy}
+            onClick={async () => {
+              const current = session.current;
+              if (danger) haptics("warning");
+              setBusy(true);
+              setError(null);
+              try {
+                await onConfirm();
+              } catch (err) {
+                if (session.current === current) {
+                  setError(
+                    err instanceof Error && err.message ? err.message : t("overlay.actionFailed"),
+                  );
+                }
+              } finally {
+                if (session.current === current) setBusy(false);
+              }
+            }}
+          >
+            {confirmLabel}
+          </Button>
+        </>
+      }
+    >
+      <div className="cb-dialog-desc" id={descId}>
+        {description}
+      </div>
+      {error ? (
+        <div className="cb-dialog-error" role="alert">
+          <Icon name="circle-x" size={14} />
+          {error}
+        </div>
+      ) : null}
+    </Dialog>
+  );
+}
+
 export type DangerConfirmProps = {
   open: boolean;
   onOpenChange(open: boolean): void;

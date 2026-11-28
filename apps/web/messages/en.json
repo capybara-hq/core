@@ -2587,7 +2587,7 @@
         }
       },
       "confirmTitle": "{action}?",
-      "confirmHint": "This runs “{action}” for “{title}” as you. Type the button’s name to confirm."
+      "confirmHint": "This runs “{action}” for “{title}” as you."
     },
     "offer": {
       "label": "Work offered",

@@ -1796,7 +1796,7 @@ describe("a danger button of a personal item", () => {
     await user.click(stop);
     const dialog = await screen.findByRole("dialog");
     expect(calls.filter((c) => c.method === "POST")).toEqual([]);
-    await user.type(within(dialog).getByRole("textbox"), "Stop");
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
     await user.click(within(dialog).getByRole("button", { name: "Stop" }));
     await waitFor(() =>
       expect(calls.map((c) => `${c.method} ${c.url}`)).toContain(

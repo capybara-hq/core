@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   Button,
   CommandPalette,
+  ConfirmDialog,
   DangerConfirm,
   DesignProvider,
   Dialog,
@@ -139,6 +140,76 @@ describe("Dialog: focus and danger", () => {
       </Dialog>,
     );
     expect(document.activeElement).toBe(screen.getByRole("link", { name: "新建评测集" }));
+  });
+});
+
+describe("ConfirmDialog", () => {
+  it("confirms danger actions directly without a typed name, starting focus on Cancel", async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn();
+    zh(
+      <ConfirmDialog
+        open
+        danger
+        onOpenChange={() => {}}
+        title="确认撤回？"
+        description="将以你的身份撤回该条目。"
+        confirmLabel="撤回"
+        onConfirm={onConfirm}
+      />,
+    );
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "取消" }));
+    const confirm = screen.getByRole("button", { name: "撤回" }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(false);
+    expect(confirm.getAttribute("data-variant")).toBe("danger-solid");
+    await user.click(confirm);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses primary variant and focuses confirm when danger is false", () => {
+    zh(
+      <ConfirmDialog
+        open
+        onOpenChange={() => {}}
+        title="继续操作"
+        description="确认提交当前内容。"
+        confirmLabel="继续"
+        onConfirm={() => {}}
+      />,
+    );
+    const confirm = screen.getByRole("button", { name: "继续" }) as HTMLButtonElement;
+    expect(confirm.getAttribute("data-variant")).toBe("primary");
+    expect(document.activeElement).toBe(confirm);
+  });
+
+  it("shows an error alert when onConfirm rejects and clears it after closing", async () => {
+    const user = userEvent.setup();
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            reopen
+          </button>
+          <ConfirmDialog
+            open={open}
+            danger
+            onOpenChange={setOpen}
+            title="确认删除？"
+            description="删除此项。"
+            confirmLabel="删除"
+            onConfirm={() => Promise.reject(new Error("request failed"))}
+          />
+        </>
+      );
+    }
+    zh(<Harness />);
+    await user.click(screen.getByRole("button", { name: "删除" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("request failed");
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    act(() => screen.getByRole("button", { name: "reopen", hidden: true }).click());
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

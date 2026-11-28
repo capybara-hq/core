@@ -2575,7 +2575,7 @@
         }
       },
       "confirmTitle": "确认{action}？",
-      "confirmHint": "将以你的身份对「{title}」执行「{action}」。输入按钮名称以确认。"
+      "confirmHint": "将以你的身份对「{title}」执行「{action}」。"
     },
     "offer": {
       "label": "待接受的工作",

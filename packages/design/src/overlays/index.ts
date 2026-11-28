@@ -14,7 +14,14 @@ export {
   type SheetOption,
   SheetOptionList,
 } from "./bottom-sheet";
-export { DangerConfirm, type DangerConfirmProps, Dialog, type DialogProps } from "./dialog";
+export {
+  ConfirmDialog,
+  type ConfirmDialogProps,
+  DangerConfirm,
+  type DangerConfirmProps,
+  Dialog,
+  type DialogProps,
+} from "./dialog";
 export {
   DRAG_DISMISS_SHARE,
   DRAG_DISMISS_VELOCITY,
