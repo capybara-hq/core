@@ -253,7 +253,10 @@ describe("/admin/extensions (ListPage + DataTable by capability, details in a Sh
       const s3 = tableRow("object-store-s3");
       expect(within(s3).getByText(p.status.pending_config)).toBeTruthy();
       expect(within(tableRow("demo")).queryByRole("button", { name: p.configure })).toBeNull();
-      await userEvent.setup().click(within(s3).getByRole("button", { name: p.configure }));
+      const configure = within(s3).getByRole("button", { name: p.configure });
+      expect(configure.getAttribute("data-no-open")).toBe("true");
+      configure.focus();
+      await userEvent.setup().keyboard("{Enter}");
       expect(await screen.findByRole("dialog", { name: "object-store-s3" })).toBeTruthy();
     },
   );

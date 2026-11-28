@@ -151,6 +151,33 @@ describe("组织从目录安装：三档策略", () => {
     expect(again.statusCode, again.body).toBe(201);
   });
 
+  it("returns schema titles only for editable endpoint fields", async () => {
+    const itemId = await importTemplate(env, {
+      template: mcpTemplate({
+        endpoint: {
+          url: env.mcp.url,
+          apiUrl: "https://api.example.com",
+          headers: { "X-Team": "test" },
+        },
+        editableEndpoint: ["apiUrl", "headers.X-Team"],
+      }),
+    });
+    const detail = await env.boss({
+      method: "GET",
+      url: `/api/v1/orgs/${env.orgId}/catalog/${itemId}`,
+    });
+    expect(detail.statusCode, detail.body).toBe(200);
+    expect(detail.json().templates).toMatchObject([
+      {
+        editableEndpoint: ["apiUrl", "headers.X-Team"],
+        editableEndpointTitles: { apiUrl: "Service base address" },
+      },
+    ]);
+    expect(detail.json().templates[0].editableEndpointTitles).toEqual({
+      apiUrl: "Service base address",
+    });
+  });
+
   it("connector templates: the install makes the connector without input; its configured credential goes to secrets and the first listing applies the template policies; disabled 409", async () => {
     const itemId = await importTemplate(env);
     const ok = await install(env.boss, env, itemId);

@@ -905,6 +905,7 @@ export interface OrgCatalogTemplate {
   connector: string;
   endpoint: Record<string, unknown>;
   editableEndpoint: string[];
+  editableEndpointTitles?: Record<string, string>;
   auth: Record<string, unknown>;
   ownership: "org" | "personal" | null;
   /** The template starts switched off in every org: enabling the plugin creates no connector. */

@@ -1,4 +1,4 @@
-import type { PluginManifest } from "@capybara-hq/plugin-sdk";
+import type { ConnectorTemplateSpec, PluginManifest } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
@@ -43,6 +43,7 @@ import {
   uninstallPreviewHash,
   upsertOrgSwitch,
 } from "./plugin-install.js";
+import { schemaPathTitle } from "./schema-path.js";
 import { type OrgPluginState, requestable, switchable, visibleTo, wantedOn } from "./scope.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -299,6 +300,22 @@ export class OrgCatalogService {
     return m !== undefined && roleAtLeast(m.role, "admin");
   }
 
+  private endpointTitles(template: ConnectorTemplateSpec): Record<string, string> | undefined {
+    const paths = template.editableEndpoint;
+    if (!paths?.length) return undefined;
+    const schema = findConnectorIn(
+      this.registry,
+      template.plugin,
+      template.connector,
+    )?.endpointSchema;
+    if (!schema) return undefined;
+    const entries = paths.flatMap((path) => {
+      const title = schemaPathTitle(schema, path.split("."));
+      return title ? [[path, title] as const] : [];
+    });
+    return entries.length ? Object.fromEntries(entries) : undefined;
+  }
+
   async detail(orgId: string, accountId: string, itemId: string): Promise<OrgCatalogDetail> {
     if (!UUID_RE.test(itemId)) throw itemNotFound();
     const [item] = await this.list(orgId, accountId, itemId);
@@ -351,6 +368,7 @@ export class OrgCatalogService {
           on: on.has(t.id),
           connected: connected.has(t.id),
           icon: iconOf(t.id),
+          editableEndpointTitles: this.endpointTitles(t.file.template),
         }),
       ),
       dependencies: [

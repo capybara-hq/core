@@ -82,7 +82,7 @@ export function ConnectorEndpointCard({
   blocked = false,
 }: {
   app: ConnectorDetail;
-  template: Pick<OrgCatalogTemplate, "editableEndpoint">;
+  template: Pick<OrgCatalogTemplate, "editableEndpoint" | "editableEndpointTitles">;
   update(input: UpdateConnectorInput): Promise<ConnectorDetail>;
   onSaved?(): Promise<void>;
   /** Saving waits (the configure form: until the guide shown can be recorded). */
@@ -96,6 +96,17 @@ export function ConnectorEndpointCard({
     endpoint: app.endpoint,
     editableEndpoint: template.editableEndpoint,
   }).filter((f) => f.editable);
+  function label(path: string): string {
+    const titles = template.editableEndpointTitles;
+    if (titles && Object.hasOwn(titles, path)) return titles[path] ?? path;
+    if (path === "url" || path === "endpointUrl" || path === "apiUrl") return t("url");
+    if (path === "headers") return t("headers");
+    if (path.startsWith("headers.")) return t("header", { name: path.slice("headers.".length) });
+    return (path.split(".").at(-1) ?? path)
+      .replace(/[_-]/g, " ")
+      .replace(/([a-z])([A-Z])/g, "$1 $2");
+  }
+
   const initial = Object.fromEntries(fields.map((f) => [f.path, showValue(f.preset)]));
   const [values, setValues] = useState<Record<string, string>>(initial);
   const [pending, setPending] = useState(false);
@@ -124,7 +135,7 @@ export function ConnectorEndpointCard({
           {t("hint")}
         </Text>
         {fields.map((f) => (
-          <Field key={f.path} label={f.path}>
+          <Field key={f.path} label={label(f.path)}>
             <Input
               value={values[f.path] ?? ""}
               onChange={(e) => setValues((v) => ({ ...v, [f.path]: e.target.value }))}

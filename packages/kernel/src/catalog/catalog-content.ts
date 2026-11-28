@@ -112,6 +112,7 @@ export interface OrgCatalogTemplate {
   connector: string;
   endpoint: Record<string, unknown>;
   editableEndpoint: string[];
+  editableEndpointTitles?: Record<string, string>;
   auth: Record<string, unknown>;
   ownership: "org" | "personal" | null;
   /**
@@ -174,6 +175,7 @@ export function orgTemplateView(
     on?: boolean;
     connected?: boolean;
     icon?: string | null;
+    editableEndpointTitles?: Record<string, string> | undefined;
   } = {},
 ): OrgCatalogTemplate {
   const t = file.template;
@@ -185,6 +187,7 @@ export function orgTemplateView(
     connector: t.connector,
     endpoint: t.endpoint,
     editableEndpoint: t.editableEndpoint ?? [],
+    ...(o.editableEndpointTitles && { editableEndpointTitles: o.editableEndpointTitles }),
     auth: t.auth as unknown as Record<string, unknown>,
     ownership:
       t.ownership ??

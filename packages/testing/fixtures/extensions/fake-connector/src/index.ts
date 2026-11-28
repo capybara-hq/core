@@ -113,12 +113,16 @@ export function fakeEndpointSchema() {
         message: "URL must use http or https",
       }),
       /** Free-form text the connector ignores (large-endpoint tests). */
-      notesText: z.string().optional(),
+      notesText: z.string().optional().meta({ title: "Connector notes" }),
       /**
        * A second URL the connector ignores: a destination field other than `url` (as an OpenAPI
        * base URL), for tests of endpoint edits that move where requests go.
        */
-      apiUrl: z.url().refine(urlAllowed, { message: "URL must use http or https" }).optional(),
+      apiUrl: z
+        .url()
+        .refine(urlAllowed, { message: "URL must use http or https" })
+        .optional()
+        .meta({ title: "Service base address" }),
       headers: z
         .record(z.string(), z.string())
         .default({})

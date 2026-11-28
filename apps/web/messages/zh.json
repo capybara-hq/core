@@ -2734,6 +2734,9 @@
       "callbackHint": "在授权服务器（如 Slack 应用的 OAuth 设置）里登记这个地址，必须一字不差。"
     },
     "endpointEdit": {
+      "url": "端点 URL",
+      "headers": "请求头",
+      "header": "{name} 请求头",
       "title": "端点",
       "hint": "模板允许组织修改的字段。",
       "save": "保存端点",

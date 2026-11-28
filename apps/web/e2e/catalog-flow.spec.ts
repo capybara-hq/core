@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
-import { OBJECT_ROW_MENU } from "./support/chat";
+import { createAgent, OBJECT_ROW_MENU } from "./support/chat";
+import { hydrated } from "./support/nav";
 import { signIn } from "./support/sign-in";
 
 /** UI copy comes from the zh messages file, so it is not hard-coded twice. */
@@ -32,8 +34,14 @@ async function importEntry(page: Page, pkg: string): Promise<void> {
   await expect(page.locator('[data-template="WizardPage"]')).toBeVisible();
 }
 
+const connectorCard = (page: Page) =>
+  page.locator('[data-part="object-card"]').filter({
+    has: page.getByRole("link", { name: "GitHub", exact: true }),
+  });
+
 test("catalog: refresh the official marketplace -> import a dependency plugin with its extension and a plugin that depends on it, each in one review -> the org 插件 page turns it on through its review page, installing the dependency too -> turning it off previews the kept components", async ({
   page,
+  browser,
 }) => {
   await signIn(page);
 
@@ -138,6 +146,62 @@ test("catalog: refresh the official marketplace -> import a dependency plugin wi
   const coreRow = card.getByRole("listitem").filter({ hasText: "crm-core" });
   await expect(coreRow).toContainText(D.plugins.componentKind.plugin);
   await expect(coreRow).toContainText(D.plugins.existing);
+  const pluginUrl = page.url();
+
+  // The plugin creates a pending connector. A real member can see it but cannot configure it.
+  const invite = await page.request.post(`/api/v1/orgs/${orgId}/invitations`, {
+    headers: CSRF,
+    data: { role: "member" },
+  });
+  expect(invite.ok()).toBe(true);
+  const { token } = (await invite.json()) as { token: string };
+  const member = await browser.newContext({ baseURL: new URL(pluginUrl).origin, locale: "zh-CN" });
+  try {
+    const joined = await member.request.post(`/api/v1/invitations/${token}/accept`, {
+      headers: CSRF,
+      data: {
+        login: `catalog-${randomUUID().slice(0, 12)}`,
+        password: "catalog-member-password-123",
+        displayName: "Catalog member",
+      },
+    });
+    expect(joined.ok()).toBe(true);
+    expect((await joined.json()).role).toBe("member");
+    const memberPage = await member.newPage();
+    await createAgent(memberPage, orgId, "Catalog member agent");
+    await memberPage.goto("/connectors");
+    const pending = connectorCard(memberPage);
+    await expect(pending.getByText(zh.connectors.setup.needsAdmin)).toBeVisible();
+    await expect(pending.getByRole("link", { name: zh.connectors.setup.configure })).toHaveCount(0);
+  } finally {
+    await member.close();
+  }
+
+  await page.goto("/connectors");
+  const pending = connectorCard(page);
+  await expect(pending.getByText(zh.connectors.setup.needsConfig)).toBeVisible();
+  await pending.getByRole("link", { name: zh.connectors.setup.configure }).click();
+  await expect(page).toHaveURL(/\/connectors\/[^/?]+\?tab=credentials$/);
+  await hydrated(page);
+  await page.getByLabel(zh.connectors.form.tokenLabel).fill("e2e-fake-connector-token");
+  await page.getByRole("button", { name: zh.connectors.credential.save }).click();
+  await expect(page.getByText(zh.connectors.credential.saved, { exact: true })).toBeVisible();
+  await page.goto("/connectors");
+  await expect(
+    connectorCard(page).getByText(zh.connectors.status.active, { exact: true }),
+  ).toBeVisible();
+  await expect
+    .poll(async () => {
+      const result = await page.request.get(`/api/v1/orgs/${orgId}/connectors`);
+      if (!result.ok()) return undefined;
+      const { connectors } = (await result.json()) as {
+        connectors: { name: string; setup: string }[];
+      };
+      return connectors.find((connector) => connector.name === "GitHub")?.setup;
+    })
+    .toBe("ready");
+  await page.goto(pluginUrl);
+
   // 停用 is in the head's ⋯ menu (destructive items)
   await page.getByRole("button", { name: OBJECT_ROW_MENU }).first().click();
   await page.getByRole("menuitem", { name: P.action.disable, exact: true }).click();
