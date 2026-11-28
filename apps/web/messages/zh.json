@@ -2611,7 +2611,9 @@
       "configure": "配置",
       "guideNotRecorded": "接入指南没有记录为已确认，下次保存时会再记录。",
       "noConnector": "没有连接器",
-      "noConnectorHint": "已启用，但本组织还没有它的连接器。"
+      "noConnectorHint": "已启用，但本组织还没有它的连接器。",
+      "unavailable": "不可用",
+      "unavailableHint": "无法从此内置模板创建连接器。"
     },
     "auth": {
       "none": "无需认证",
