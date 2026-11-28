@@ -2120,6 +2120,7 @@
     },
     "actions": {
       "openConversation": "打开会话",
+      "newConversation": "在新对话中使用",
       "share": "分享",
       "download": "下载",
       "delete": "删除"

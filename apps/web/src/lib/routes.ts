@@ -43,6 +43,23 @@ export const HOME_PATH = "/";
 export const newConversationPath = (agentId?: string): string =>
   agentId === undefined ? HOME_PATH : `${HOME_PATH}?agent=${encodeURIComponent(agentId)}`;
 
+/** The new conversation with an existing library file in its composer. */
+export const fileConversationPath = (fileId: string): string =>
+  `${HOME_PATH}?${new URLSearchParams({ files: fileId })}`;
+
+/** The home route's unique, ordered library file IDs, bounded by the kernel's attachment cap. */
+export function libraryDraftFileIds(values: string | string[] | undefined): string[] {
+  const ids = new Set<string>();
+  for (const value of [values ?? []].flat()) {
+    for (const input of value.split(",")) {
+      const id = input.trim();
+      if (id !== "" && id !== "." && id !== ".." && id.length <= 100) ids.add(id);
+      if (ids.size === 100) return [...ids];
+    }
+  }
+  return [...ids];
+}
+
 /** The longest `?draft=` the new conversation reads into its composer; the rest is dropped. */
 export const MAX_DRAFT_PARAM = 4000;
 

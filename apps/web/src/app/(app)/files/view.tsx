@@ -65,6 +65,7 @@ import { libraryFileQuery, libraryFilesQuery, libraryUsageQuery } from "../../..
 import { useDeleteLibraryFile, useUploadLibraryFile } from "../../../lib/query/library-mutations";
 import { usePageQuery } from "../../../lib/query/page-query";
 import { useWorkspace } from "../../../lib/query/workspace";
+import { fileConversationPath } from "../../../lib/routes";
 import { uiLocale } from "../../../lib/ui";
 import { useUrlParam } from "../../../lib/url-tab";
 import { useErrorMessage } from "../../../lib/use-error-message";
@@ -368,6 +369,13 @@ function Files({ orgId, initial }: { orgId: string; initial: FilesUrl }) {
             icon: "download",
             onSelect: () =>
               openDownload(sourceUrls({ kind: "library", orgId, file: shown }).download),
+          },
+          {
+            id: "newConversation",
+            label: t("actions.newConversation"),
+            icon: "chats",
+            href: fileConversationPath(shown.id),
+            menu: true,
           },
           {
             id: "delete",

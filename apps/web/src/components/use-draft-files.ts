@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiClientError, clientError } from "../lib/api";
+import type { LibraryFileView } from "../lib/library-files";
 import { retryOnMountOf } from "../lib/query/client";
 import { attachmentLimitsQuery } from "../lib/query/conversation";
 import { useAppMutation } from "../lib/query/mutation";
@@ -207,45 +208,51 @@ export function useDraftFiles(orgId: string, initial: readonly DraftFile[] = [])
    * Appends files to the draft; the first time their total passes the request's media budget a
    * toast says so (the earlier files are left out once sent).
    */
-  const append = (added: DraftFile[]) => {
-    const total = (list: DraftFile[]) =>
-      list.reduce((n, f) => n + (f.status === "error" ? 0 : f.size), 0);
-    const before = total(filesRef.current);
-    update((list) => [...list, ...added]);
-    const after = total(filesRef.current);
-    if (before <= limits.requestMediaBytes && after > limits.requestMediaBytes) {
-      toast.error(t("filesOverBudget", { max: formatBytes(limits.requestMediaBytes) }));
-    }
-  };
+  const append = useCallback(
+    (added: DraftFile[]) => {
+      const total = (list: DraftFile[]) =>
+        list.reduce((n, f) => n + (f.status === "error" ? 0 : f.size), 0);
+      const before = total(filesRef.current);
+      update((list) => [...list, ...added]);
+      const after = total(filesRef.current);
+      if (before <= limits.requestMediaBytes && after > limits.requestMediaBytes) {
+        toast.error(t("filesOverBudget", { max: formatBytes(limits.requestMediaBytes) }));
+      }
+    },
+    [limits.requestMediaBytes, t, toast, update],
+  );
 
-  /**
-   * Adds a file of the person's library (composer menus §4): ready at once with its id, no upload.
-   * One already in the draft is not added twice; the per-message count applies as for uploads.
-   */
-  const addLibrary = (file: { id: string; name: string; size: number; contentType?: string }) => {
-    if (filesRef.current.some((f) => f.id === file.id)) return;
-    if (!limits.available) {
-      toast.error(t("filesUnavailable"));
-      return;
-    }
-    if (filesRef.current.filter(counts).length >= limits.maxPerMessage) {
-      toast.error(t("filesLimit", { max: limits.maxPerMessage }));
-      return;
-    }
-    seq.current += 1;
-    append([
-      {
-        key: `f${seq.current}`,
-        name: file.name,
-        size: file.size,
-        status: "ready",
-        progress: 1,
-        id: file.id,
-        library: true,
-        ...(file.contentType !== undefined ? { contentType: file.contentType } : {}),
-      },
-    ]);
-  };
+  /** Adds ready library references to the strip, sharing room with inline file tokens. */
+  const addLibrary = useCallback(
+    (picked: readonly LibraryFileView[], reserved: number) => {
+      const attached = new Set(filesRef.current.map((f) => f.id));
+      const fresh = picked.filter((f) => !attached.has(f.id));
+      if (fresh.length === 0) return;
+      if (!limits.available) {
+        toast.error(t("filesUnavailable"));
+        return;
+      }
+      const room = Math.max(
+        0,
+        limits.maxPerMessage - reserved - filesRef.current.filter(counts).length,
+      );
+      if (fresh.length > room) toast.error(t("filesLimit", { max: limits.maxPerMessage }));
+      if (room === 0) return;
+      append(
+        fresh.slice(0, room).map((file) => ({
+          key: `f${++seq.current}`,
+          name: file.name,
+          size: file.size,
+          status: "ready",
+          progress: 1,
+          id: file.id,
+          library: true,
+          contentType: file.contentType,
+        })),
+      );
+    },
+    [append, limits.available, limits.maxPerMessage, t, toast],
+  );
 
   const remove = (key: string) => {
     uploads.current.get(key)?.abort();

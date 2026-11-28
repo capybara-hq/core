@@ -33,6 +33,7 @@ import { filesUrlOf, libraryFilterOf } from "../files-url";
 import type { InboxItem } from "../inbox";
 import { myRole, type OrgRole, roleAtLeast } from "../members";
 import { canEditAgent } from "../org-settings";
+import { libraryDraftFileIds } from "../routes";
 import type { Me } from "../session";
 import {
   parseSkillAddress,
@@ -128,7 +129,7 @@ import {
 } from "./evals";
 import { setupRequestQuery } from "./from-template";
 import { inboxQuery, skillChangeQuery } from "./inbox";
-import { libraryFilesQuery, libraryUsageQuery } from "./library";
+import { libraryFileQuery, libraryFilesQuery, libraryUsageQuery } from "./library";
 import { membersQuery } from "./members";
 import { permissionPreviewQuery } from "./permissions";
 import { pushPreferencesQuery, pushRegistrationsQuery } from "./push";
@@ -813,7 +814,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     // Until the org can run, the frame draws the setup home here: the composer's reads wait for
     // readiness (the shell's read of it, shared) and are made only for a ready org.
     // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
-    then: async ({ orgId }, qc) => {
+    then: async ({ orgId, search }, qc) => {
       if (orgId === null) return;
       const readiness = await qc.fetchQuery({ ...readinessQuery(orgId), retry: false });
       if (!setupReady(readiness)) return;
@@ -823,6 +824,9 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
           q(modelsQuery(orgId)),
           q(attachmentLimitsQuery(orgId)),
           q(devicesQuery(orgId)),
+          ...libraryDraftFileIds(search.getAll("files")).map((id) =>
+            q(libraryFileQuery(orgId, id)),
+          ),
         ].map((o) => qc.prefetchQuery({ ...o, retry: false })),
       );
       // the projects of the device the composer starts on (its device picker binds one)
