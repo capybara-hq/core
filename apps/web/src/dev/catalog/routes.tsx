@@ -63,6 +63,10 @@ export const PAGE_ROUTES = [
   "pages/platform-agent-templates",
   "pages/platform-agent-template",
   "pages/platform-settings",
+  // the collab plugin redesign prototype (`collab-prototype.tsx`), no visual spec
+  "pages/collab-projects",
+  "pages/collab-project",
+  "pages/collab-item",
 ] as const;
 
 /** The member pages drawn at `pages/member-<page>` (`member-pages.tsx`). */
@@ -201,6 +205,8 @@ export const REFERENCE_COMPONENTS = [
   "agents-chip",
   // agent avatars (agent profile design §2.3)
   "avatar",
+  // people and agents on something (spec §6.71)
+  "avatar-stack",
   "person-name",
   // object rows naming a person in their meta (account profile, spec §6.17)
   "object-list",

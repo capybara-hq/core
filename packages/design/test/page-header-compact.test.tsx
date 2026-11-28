@@ -352,3 +352,19 @@ describe("compact queries (one complement of min-width 600)", () => {
     expect(window.matchMedia("(min-width: 600px)").matches).toBe(true);
   });
 });
+
+describe("the compact detail title (spec §5.2 Classes)", () => {
+  it("a DetailPage's title may take two lines below 600; other heads keep one", async () => {
+    const { css, parseCss } = await import("./css-rules");
+    const rules = parseCss(css("shell.css"));
+    const detail = rules.find(
+      (r) =>
+        r.at === "not all and (min-width: 600px)" &&
+        r.selector === '[data-template="DetailPage"] .cb-pageheader-title',
+    )?.decls;
+    expect(detail?.["-webkit-line-clamp"]).toBe("2");
+    expect(detail?.["white-space"]).toBe("normal");
+    const base = rules.find((r) => r.at === null && r.selector === ".cb-pageheader-title")?.decls;
+    expect(base?.["white-space"]).toBe("nowrap");
+  });
+});

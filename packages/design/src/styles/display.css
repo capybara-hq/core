@@ -1708,6 +1708,51 @@ a.cb-attachment:hover {
   object-fit: cover;
 }
 
+/* AvatarStack (spec §6.70): people circles and agent squares overlapping by a quarter of their
+   size, each ringed with the ground it sits on (`--cb-avatar-stack-ground`, `panel` by default:
+   cards and board cards), then the `+N` tile in the avatar's box. */
+.cb-avatar-stack {
+  --cb-avatar-stack-ground: var(--cb-panel);
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  vertical-align: middle;
+}
+.cb-avatar-stack > .cb-avatar,
+.cb-avatar-stack-more {
+  box-shadow: 0 0 0 1px var(--cb-avatar-stack-ground);
+}
+.cb-avatar-stack[data-size="16"] > :not(:first-child) {
+  margin-left: calc(var(--cb-space-1) * -1);
+}
+.cb-avatar-stack[data-size="24"] > :not(:first-child) {
+  margin-left: calc(var(--cb-space-2) * -1 + 2px);
+}
+.cb-avatar-stack-more {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--cb-radius-pill);
+  background: var(--cb-selected);
+  color: var(--cb-muted);
+  font-family: var(--cb-font-code);
+  font-weight: 600;
+  line-height: 1;
+}
+.cb-avatar-stack[data-size="16"] > .cb-avatar-stack-more {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 var(--cb-space-1);
+  font-size: var(--cb-type-micro-size);
+}
+.cb-avatar-stack[data-size="24"] > .cb-avatar-stack-more {
+  min-width: 24px;
+  height: 24px;
+  padding: 0 var(--cb-space-1);
+  font-size: var(--cb-type-small-size);
+}
+
 /* PersonName (spec §6.50): avatar, the name ellipsized on one line, the secondary text muted. */
 .cb-person-name {
   display: inline-flex;

@@ -4,6 +4,13 @@
 import type {
   ActionRowProps,
   AvatarProps,
+  AvatarStackProps,
+  CardGridProps,
+  CardProps,
+  DisclosureProps,
+  ObjectCardProps,
+  StatusMarkProps,
+  TextLinkProps,
   BadgeProps,
   BoardProps,
   ButtonProps,
@@ -46,7 +53,14 @@ import type {
 import type {
   ActionRow,
   Avatar,
+  AvatarStack,
   Badge,
+  Card,
+  CardGrid,
+  Disclosure,
+  ObjectCard,
+  StatusMark,
+  TextLink,
   Board,
   Button,
   CellTitle,
@@ -139,6 +153,13 @@ accepts<Narrow<TabsProps, DP<typeof Tabs>>, DP<typeof Tabs>>(true);
 accepts<Narrow<TextProps, DP<typeof Text>>, DP<typeof Text>>(true);
 accepts<Narrow<TextareaProps, DP<typeof Textarea>>, DP<typeof Textarea>>(true);
 accepts<Narrow<TooltipProps, DP<typeof Tooltip>>, DP<typeof Tooltip>>(true);
+accepts<Narrow<AvatarStackProps, DP<typeof AvatarStack>>, DP<typeof AvatarStack>>(true);
+accepts<Narrow<CardProps, DP<typeof Card>>, DP<typeof Card>>(true);
+accepts<Narrow<CardGridProps, DP<typeof CardGrid>>, DP<typeof CardGrid>>(true);
+accepts<Narrow<DisclosureProps, DP<typeof Disclosure>>, DP<typeof Disclosure>>(true);
+accepts<Narrow<ObjectCardProps, DP<typeof ObjectCard>>, DP<typeof ObjectCard>>(true);
+accepts<Narrow<StatusMarkProps, DP<typeof StatusMark>>, DP<typeof StatusMark>>(true);
+accepts<Narrow<TextLinkProps, DP<typeof TextLink>>, DP<typeof TextLink>>(true);
 
 known<ActionRowProps, DP<typeof ActionRow>>(true);
 known<AvatarProps, DP<typeof Avatar>>(true);
@@ -180,3 +201,11 @@ known<TabsProps, DP<typeof Tabs>>(true);
 known<TextProps, DP<typeof Text>>(true);
 known<TextareaProps, DP<typeof Textarea>>(true);
 known<TooltipProps, DP<typeof Tooltip>>(true);
+known<AvatarStackProps, DP<typeof AvatarStack>>(true);
+known<CardProps, DP<typeof Card>>(true);
+known<CardGridProps, DP<typeof CardGrid>>(true);
+known<DisclosureProps, DP<typeof Disclosure>>(true);
+// a loaded card (the skeleton form `{ loading: true }` is the design's own)
+known<ObjectCardProps, Extract<DP<typeof ObjectCard>, { title: string }>>(true);
+known<StatusMarkProps, DP<typeof StatusMark>>(true);
+known<TextLinkProps, DP<typeof TextLink>>(true);

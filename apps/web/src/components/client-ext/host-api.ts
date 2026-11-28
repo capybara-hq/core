@@ -8,14 +8,18 @@
 import {
   ActionRow,
   Avatar,
+  AvatarStack,
   Badge,
   Board,
   Button,
+  Card,
+  CardGrid,
   CellTitle,
   DangerConfirm,
   DataTable,
   DetailPage,
   Dialog,
+  Disclosure,
   EmptyState,
   Field,
   FilterChip,
@@ -31,6 +35,7 @@ import {
   Logo,
   Markdown,
   Menu,
+  ObjectCard,
   PageLevelContext,
   PersonName,
   Popover,
@@ -42,10 +47,12 @@ import {
   Sheet,
   Spinner,
   Stack,
+  StatusMark,
   Switch,
   Tabs,
   Text,
   Textarea,
+  TextLink,
   Tooltip,
   useSizeClass,
   useViewportSegments,
@@ -57,6 +64,7 @@ import {
   type ComponentType,
   createContext,
   createElement,
+  type ReactNode,
   useContext,
   useEffect,
   useMemo,
@@ -516,13 +524,35 @@ function hostTemplate(Template: ComponentType<never>, name: string): ComponentTy
   return Hosted;
 }
 
+/**
+ * A plugin's TextLink with its link checked: a link the host refuses (not a same-origin path or
+ * an http(s) URL) is dropped, and the words stay as plain text.
+ */
+function HostTextLink(props: { href?: unknown; children?: ReactNode }) {
+  const checked = linkOf(props, "TextLink");
+  return typeof checked.href === "string"
+    ? createElement(
+        TextLink as ComponentType<{ href: string; children?: ReactNode }>,
+        { href: checked.href },
+        props.children,
+      )
+    : createElement("span", null, props.children);
+}
+
 /** The design components a client bundle may use (`DESIGN_SUBSET`; their props are frozen per API). */
 export const HOST_DESIGN: Record<string, ComponentType<never>> = {
   ActionRow,
   Avatar,
+  AvatarStack,
   Badge,
   Board,
   Button,
+  Card,
+  CardGrid: withLinks<{ empty?: unknown }>(
+    CardGrid as unknown as ComponentType<never>,
+    "CardGrid",
+    (p) => (p.empty === undefined ? p : { ...p, empty: emptyLinks(p.empty, "CardGrid") }),
+  ),
   CellTitle,
   DangerConfirm,
   DataTable: withLinks<{ rowMenu?: (row: unknown) => unknown }>(
@@ -535,6 +565,7 @@ export const HOST_DESIGN: Record<string, ComponentType<never>> = {
   ),
   DetailPage: hostTemplate(DetailPage as unknown as ComponentType<never>, "DetailPage"),
   Dialog,
+  Disclosure,
   EmptyState: withLinks<{ action?: unknown }>(
     EmptyState as unknown as ComponentType<never>,
     "EmptyState",
@@ -570,6 +601,15 @@ export const HOST_DESIGN: Record<string, ComponentType<never>> = {
     ...p,
     items: menuLinks(p.items, "Menu"),
   })),
+  ObjectCard: withLinks<{ href?: unknown; primary?: unknown; menu?: unknown }>(
+    ObjectCard as unknown as ComponentType<never>,
+    "ObjectCard",
+    (p) => ({
+      ...linkOf(p, "ObjectCard"),
+      ...(p.primary !== undefined && { primary: linkOf(p.primary, "ObjectCard") }),
+      ...(p.menu !== undefined && { menu: menuLinks(p.menu, "ObjectCard") }),
+    }),
+  ),
   PersonName,
   Popover,
   PrincipalPicker,
@@ -580,11 +620,13 @@ export const HOST_DESIGN: Record<string, ComponentType<never>> = {
   Sheet,
   Spinner,
   Stack,
+  StatusMark,
   Switch,
   Tabs: withLinks<{ items?: unknown[] }>(Tabs as unknown as ComponentType<never>, "Tabs", (p) =>
     Array.isArray(p.items) ? { ...p, items: p.items.map((i) => linkOf(i, "Tabs")) } : p,
   ),
   Text,
+  TextLink: HostTextLink,
   Textarea,
   Tooltip,
   ViewBlocks,

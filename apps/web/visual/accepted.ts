@@ -177,6 +177,9 @@ export const ACCEPTED: string[] = [
   // are in place; the reference PNGs and the side-by-side review wait for the reference-update
   // and visual-update workflows
   "card-grid",
+  // people and agents on something (spec §6.71, maintainer decision 2026-11-29): blocks and size
+  // table in place; the reference PNGs wait for the reference-update and visual-update workflows
+  "avatar-stack",
   // tools with their policy next to them (the agent page's 工具 section, 2026-11-08): blocks and
   // size table in place; the reference PNGs and the side-by-side review wait for the
   // reference-update and visual-update workflows

@@ -172,6 +172,87 @@ const TOGGLE_CARDS: ObjectCardProps[] = [
   },
 ];
 
+const PROJECT_MENU = [
+  { label: "项目设置", onSelect: noop },
+  { label: "归档", onSelect: noop },
+];
+
+/** Project cards (spec §6.34 "Progress and members"): the key, chips, progress, members. */
+const PROJECT_CARDS: ObjectCardProps[] = [
+  {
+    avatar: { text: "ACC" },
+    title: "验收工作台",
+    href: "#p-acc",
+    chips: [{ label: "所有者" }, { label: "待我确认 2", tone: "warn" }],
+    description:
+      "持续验收的事项、产物与决策集中在这里：智能体执行任务，负责人在待验收列确认后关闭；每个事项都能回到产出它的会话。",
+    progress: { done: 18, total: 31 },
+    members: [
+      { kind: "person", name: "Grant" },
+      { kind: "person", name: "林岚" },
+      { kind: "person", name: "周牧" },
+      { kind: "agent", name: "构建助手", avatar: { kind: "preset", id: "capybara" } },
+      { kind: "agent", name: "评审员", avatar: { kind: "preset", id: "owl" } },
+      { kind: "agent", name: "测试员", avatar: { kind: "preset", id: "fox" } },
+    ],
+    meta: ["需求 3", "任务 6", "缺陷 4"],
+    menu: PROJECT_MENU,
+    oneButton: true,
+  },
+  {
+    avatar: { text: "WEB" },
+    title: "官网改版",
+    href: "#p-web",
+    chips: [{ label: "负责人" }],
+    description: "capybarahq.com 的信息架构、文案与落地页重做，含中英双语与移动端适配。",
+    progress: { done: 7, total: 12 },
+    members: [
+      { kind: "person", name: "Grant" },
+      { kind: "person", name: "林岚" },
+      { kind: "agent", name: "评审员", avatar: { kind: "preset", id: "owl" } },
+    ],
+    meta: ["需求 2", "任务 3"],
+    menu: PROJECT_MENU,
+    oneButton: true,
+  },
+  {
+    avatar: { text: "MOB" },
+    title: "移动端",
+    href: "#p-mob",
+    chips: [{ label: "所有者" }],
+    progress: { done: 0, total: 0 },
+    members: [
+      { kind: "person", name: "周牧" },
+      { kind: "agent", name: "测试员", avatar: { kind: "preset", id: "fox" } },
+    ],
+    meta: "还没有事项",
+    menu: PROJECT_MENU,
+    oneButton: true,
+  },
+];
+
+/** Phone rows with an attention chip and a state trailing the text column. */
+const ATTENTION_ROWS: ObjectCardProps[] = [
+  {
+    avatar: { text: "ACC" },
+    title: "验收工作台",
+    href: "#p-acc",
+    chips: [{ label: "所有者" }, { label: "待我确认 2", tone: "warn" }],
+    description: "持续验收的事项、产物与决策集中在这里。",
+    state: { label: "进行中", tone: "muted" },
+    menu: PROJECT_MENU,
+  },
+  {
+    avatar: { text: "WEB" },
+    title: "官网改版",
+    href: "#p-web",
+    chips: [{ label: "负责人" }],
+    description: "capybarahq.com 的信息架构、文案与落地页重做。",
+    state: { label: "已归档", tone: "muted" },
+    menu: PROJECT_MENU,
+  },
+];
+
 function grid(label: string, cards: ObjectCardProps[]) {
   return (
     <CardGrid label={label}>
@@ -206,6 +287,10 @@ function cardGridBlocks(): ReactNode {
       <RefBlock id="card-grid-row-facts" width={W} pad>
         {grid("插件", FACT_CARDS)}
       </RefBlock>
+      {/* Project cards: the key as the mark, chips, the progress line and the members. */}
+      <RefBlock id="card-grid-project" width={W} pad>
+        {grid("项目", PROJECT_CARDS)}
+      </RefBlock>
       <RefBlock id="card-grid-loading" width={W} pad>
         <CardGrid label="智能体" loading />
       </RefBlock>
@@ -222,6 +307,10 @@ function cardGridBlocks(): ReactNode {
       {/* A phone window: one column, the primary and the menu are 40 px tap targets. */}
       <RefBlock id="card-grid-narrow" width={390} pad>
         {grid("智能体", AGENT_CARDS.slice(0, 2))}
+      </RefBlock>
+      {/* A phone row keeps its attention chip and its whole state after the text column. */}
+      <RefBlock id="card-grid-narrow-attention" width={390} pad>
+        {grid("项目", ATTENTION_ROWS)}
       </RefBlock>
     </>
   );

@@ -31,6 +31,7 @@ export {
   type PresetId,
   visibleAvatarChoices,
 } from "./avatar";
+export { AvatarStack, type AvatarStackItem, type AvatarStackSize } from "./avatar-stack";
 export { Badge, Kbd, Metric, type MetricProps, StatusMark } from "./basic";
 export {
   Board,

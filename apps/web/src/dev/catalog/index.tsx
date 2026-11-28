@@ -5,6 +5,7 @@ import { lazy, Suspense } from "react";
 import { AdminPageCatalog } from "./admin-pages";
 import { AutomationsPageCatalog } from "./automations-page";
 import { BrandFixtureCatalog } from "./brand-blocks";
+import { CollabPrototypeCatalog, type CollabPrototypeView } from "./collab-prototype";
 import { ComponentsCatalog } from "./components";
 import { MemberPageCatalog } from "./member-pages";
 import { OverlayCatalog } from "./overlays";
@@ -47,6 +48,10 @@ export function Catalog({ route }: { route: string }) {
     return <AutomationsPageCatalog variant="month" />;
   if (route === "pages/automations-calendar-admin")
     return <AutomationsPageCatalog variant="admin" />;
+  if (route.startsWith("pages/collab-") && isPageRoute(route))
+    return (
+      <CollabPrototypeCatalog view={route.slice("pages/collab-".length) as CollabPrototypeView} />
+    );
   if (route.startsWith("pages/member-") && isPageRoute(route))
     return <MemberPageCatalog page={route.slice("pages/member-".length) as MemberPage} />;
   if (route.startsWith("pages/org-") && isPageRoute(route))

@@ -62,8 +62,18 @@
   font-weight: 600;
   line-height: 1;
 }
+/* A short code (a project's key): drawn whole, mono, on the same tile. */
+.cb-object-card-avatar[data-kind="text"] {
+  overflow: hidden;
+  font-family: var(--cb-font-code);
+  font-size: var(--cb-type-small-size);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
 .cb-object-card-avatar[data-kind="icon"],
-.cb-object-card-avatar[data-kind="image"] {
+.cb-object-card-avatar[data-kind="image"],
+.cb-object-card-avatar[data-kind="text"] {
   border-radius: var(--cb-radius-sm);
   background: var(--cb-selected);
   color: var(--cb-ink);
@@ -167,6 +177,44 @@
   font-size: var(--cb-type-small-size);
   line-height: var(--cb-type-small-line);
 }
+/* Who works on it: the AvatarStack at the foot's start, above the stretched link like the buttons. */
+.cb-object-card-members {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  flex: none;
+}
+/* The progress line (the foot's first line): a space.1 bar on the `line` track filled in `ink`,
+   then the mono done/total. */
+.cb-object-card-progress {
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-2);
+  min-width: 0;
+  margin-top: auto;
+}
+.cb-object-card-progress + .cb-object-card-foot {
+  margin-top: 0;
+}
+.cb-object-card-progress-bar {
+  flex: 1;
+  height: var(--cb-space-1);
+  overflow: hidden;
+  border-radius: var(--cb-radius-sm);
+  background: var(--cb-line);
+}
+.cb-object-card-progress-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--cb-ink);
+}
+.cb-object-card-progress-label {
+  flex: none;
+  color: var(--cb-muted);
+  font-family: var(--cb-font-code);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+}
 .cb-object-card-meta-person {
   display: inline-flex;
   max-width: 100%;
@@ -267,8 +315,27 @@
   :is(.cb-object-card-link, .cb-object-card-head > .cb-object-card-name) {
     grid-row: 1 / span 2;
   }
-  /* The grouped row has no room for neutral chips beside the name; attention chips stay. */
+  /* The grouped row has no room for neutral chips beside the name; attention chips stay, as a
+     trailing part after the text column (never in the lead's column), on one line. */
   .cb-object-card-chips > .cb-object-chip:not([data-tone="warn"]) {
+    display: none;
+  }
+  .cb-object-card-chips {
+    grid-row: 1 / span 2;
+    flex-wrap: nowrap;
+    max-width: none;
+  }
+  .cb-object-card-chips:not(:has(> .cb-object-chip[data-tone="warn"])) {
+    display: none;
+  }
+  /* A trailing state sits in its own auto track: a percentage cap has nothing to resolve against
+     there and would cut a short word, so the row keeps the whole word. */
+  .cb-object-card-state {
+    max-width: none;
+  }
+  /* The row has no foot line: the progress and the members stay on the wide card. */
+  .cb-object-card-progress,
+  .cb-object-card-members {
     display: none;
   }
   /* The trailing parts, in DOM order after the text column: the state, a card without a link's

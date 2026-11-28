@@ -80,6 +80,7 @@ const PAGES = [
   "quick-actions",
   // agent avatars: the ten pixel animals, the sizes, the initial and the picker
   "avatar",
+  "avatar-stack",
   // config forms: arrays of objects, compact rows, records
   "repeater",
   "field-row",
