@@ -164,6 +164,43 @@ describe("ensureTemplateConnectorsIn", () => {
     expect(recorded).toEqual([{ template_id: "gh", created: true }]);
   });
 
+  it("persists a template switch and owes an ensure when its provider is unavailable", async () => {
+    const itemId = await seedPlugin(env, {
+      name: "crm",
+      skills: [],
+      templates: { gh: {} },
+      defaultOff: ["gh"],
+    });
+    expect((await install(env.boss, env, itemId)).statusCode).toBe(201);
+    await drainOutbox(env.k.app, { queue: TEMPLATE_CONNECTORS_QUEUE });
+    const id = (
+      await env.db
+        .selectFrom("platform_connector_templates")
+        .select("id")
+        .where("catalog_item_id", "=", itemId)
+        .executeTakeFirstOrThrow()
+    ).id;
+    await connectorExtensionOff();
+    const response = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/components/connector_template/${id}/switch`,
+      payload: { enabled: true },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json().component).toMatchObject({ switch: true, on: true });
+    await drainOutbox(env.k.app, { queue: TEMPLATE_CONNECTORS_QUEUE });
+    expect(await templateConnectors(itemId)).toEqual([]);
+
+    const provider = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/extensions/fake-connector`,
+      payload: { enabled: true },
+    });
+    expect(provider.statusCode, provider.body).toBe(200);
+    await drainOutbox(env.k.app, { queue: TEMPLATE_CONNECTORS_QUEUE });
+    await waitFor(async () => (await templateConnectors(itemId)).length === 1);
+  });
+
   it("creates the dependent plugin's connector when the scope sync installs the dependency that provides its kind", async () => {
     // the dependency's own extension is the template's connector extension
     await seedPlugin(env, {

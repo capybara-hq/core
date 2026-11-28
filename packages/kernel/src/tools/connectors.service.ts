@@ -956,6 +956,7 @@ export class ConnectorsService {
         name,
         connector: input.connector,
         endpoint: JSON.stringify(endpoint),
+        endpoint_changed_at: sql<Date>`now()`,
         auth: JSON.stringify(auth),
         git_hosts: input.git !== undefined ? JSON.stringify(input.git.hosts) : null,
         description: ownDescription(input.description),
@@ -1103,6 +1104,8 @@ export class ConnectorsService {
       .updateTable("connectors")
       .set({
         endpoint: JSON.stringify(p.endpoint),
+        endpoint_changed_at: sql<Date | null>`case when endpoint is distinct from ${JSON.stringify(p.endpoint)}::jsonb
+          then clock_timestamp() else endpoint_changed_at end`,
         auth: JSON.stringify(input.auth),
         git_hosts: input.git !== undefined ? JSON.stringify(input.git.hosts) : null,
         // "use for git" needs org ownership and git hosts: a template that drops either clears it
@@ -1720,6 +1723,10 @@ export class ConnectorsService {
     const ep =
       patch.endpoint !== undefined ? await this.endpointChange(t, app, patch.endpoint) : undefined;
 
+    if (patch.status === "active" && app.status === "disabled" && ep === undefined) {
+      await this.oweStaleEndpointList(orgId, app);
+    }
+
     const gitChanged = patch.useForGit !== undefined && patch.useForGit !== app.use_for_git;
     const description =
       patch.description !== undefined ? ownDescription(patch.description) : undefined;
@@ -1743,7 +1750,10 @@ export class ConnectorsService {
           }),
           ...(gitChanged && { use_for_git: patch.useForGit === true }),
           ...(descriptionChanged && { description }),
-          ...(ep !== undefined && { endpoint: JSON.stringify(ep.endpoint) }),
+          ...(ep !== undefined && {
+            endpoint: JSON.stringify(ep.endpoint),
+            endpoint_changed_at: sql<Date>`clock_timestamp()`,
+          }),
           updated_at: sql`now()`,
         })
         .where("id", "=", connectorId)
@@ -1980,6 +1990,35 @@ export class ConnectorsService {
       .execute();
   }
 
+  /** Owe a listing before changing the row's status and legacy last-update timestamp. */
+  private async oweStaleEndpointList(
+    orgId: string,
+    app: { id: string; auth: unknown; platform_template_id: string | null },
+  ): Promise<void> {
+    const auth = app.auth as ConnectorAuth;
+    if (
+      app.platform_template_id === null ||
+      (auth.type !== "none" && auth.ownership === "personal")
+    ) {
+      return;
+    }
+    const stale = await this.db
+      .selectFrom("connectors")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("id", "=", app.id)
+      .where((eb) =>
+        eb.or([
+          eb("tools_synced_at", "is", null),
+          eb("tools_synced_at", "<", sql<Date>`coalesce(endpoint_changed_at, updated_at)`),
+        ]),
+      )
+      .executeTakeFirst();
+    if (stale && (await this.setupOf(orgId, app)) === "ready") {
+      await this.oweToolList(orgId, app.id, "reactivated");
+    }
+  }
+
   /**
    * Re-enables a connector the given plugin's switch-off disabled
    * ({@link disableWithPluginIn}) when the plugin is switched back on and its install takes the
@@ -1992,17 +2031,25 @@ export class ConnectorsService {
     connectorId: string,
     itemId: string,
   ): Promise<boolean> {
-    const r = await this.db
-      .updateTable("connectors")
-      .set({ status: "active", disabled_by_plugin_id: null, updated_at: sql`now()` })
+    const app = await this.db
+      .selectFrom("connectors")
+      .select(["id", "auth", "platform_template_id"])
       .where("id", "=", connectorId)
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
       .where("status", "=", "disabled")
       .where("disabled_by_plugin_id", "=", itemId)
-      .returning("id")
+      .forUpdate()
       .executeTakeFirst();
-    return r !== undefined;
+    if (!app) return false;
+    await this.oweStaleEndpointList(orgId, app);
+    await this.db
+      .updateTable("connectors")
+      .set({ status: "active", disabled_by_plugin_id: null, updated_at: sql`now()` })
+      .where("id", "=", connectorId)
+      .where("org_id", "=", orgId)
+      .execute();
+    return true;
   }
 
   /**
@@ -2022,6 +2069,9 @@ export class ConnectorsService {
     const orgId = await this.liveOrgOf(connectorId);
     await this.orgLock.lock(orgId);
     const app = await this.row(t, orgId, connectorId, true);
+    if (status === "active" && app.status === "disabled") {
+      await this.oweStaleEndpointList(orgId, app);
+    }
     await t
       .updateTable("connectors")
       // The platform's explicit choice replaces a plugin switch-off's: a later plugin switch-on

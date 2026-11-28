@@ -18,7 +18,8 @@ export const CONNECTOR_TOOLS_JOB = "connector-tools-list";
  * What owed the listing: the connector was `created` ready, it turned ready when an org admin
  * saved its missing input (`configured`), a member saved the first credential of a personal
  * connector with no tool list yet (`connected`), an org admin changed an editable endpoint
- * field of a ready template connector (`endpoint_changed`), or a platform update cleared the
+ * field of a ready template connector (`endpoint_changed`), a ready template connector with
+ * a stale list was enabled (`reactivated`), or a platform update cleared the
  * credentials of a template connector whose new auth leaves it ready (`template_updated`).
  */
 export type ConnectorToolsTrigger =
@@ -26,6 +27,7 @@ export type ConnectorToolsTrigger =
   | "configured"
   | "connected"
   | "endpoint_changed"
+  | "reactivated"
   | "template_updated";
 
 /** Data of a {@link CONNECTOR_TOOLS_JOB}; `accountId` is the member whose credential lists. */
