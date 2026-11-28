@@ -146,3 +146,9 @@ describe("the loopback-port crossing", () => {
     });
   });
 });
+
+it("routes a sub-agent's site access request to the review model under Full access", () => {
+  expect(
+    approverForCrossing({ profile: "full-access", crossing: "site-access", subAgent: true }),
+  ).toBe("review-model");
+});
