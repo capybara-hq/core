@@ -663,9 +663,9 @@ export interface DisclosureProps {
   children: ReactNode;
 }
 export interface StatusMarkProps {
-  /** Icon, colour and the default word: 运行中 / 成功 / 失败 / 等待 / 排队 / 已取消 / 已封顶. */
+  /** Icon, colour and the default word: running / success / failed / waiting / queued / cancelled / capped. */
   status: "running" | "success" | "failed" | "waiting" | "queued" | "cancelled" | "capped";
-  /** The word instead of the default (进行中 for a running item). */
+  /** The word instead of the default (e.g. "In progress" for a running item). */
   label?: string;
 }
 export interface TextLinkProps {
