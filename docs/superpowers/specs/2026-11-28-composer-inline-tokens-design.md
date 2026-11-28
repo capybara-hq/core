@@ -434,6 +434,7 @@ connector or resource tokens.
 | `@` menu | bottom sheet with search; second level as in-sheet drill-in; → is the whole row's trailing button `touch.hit` | anchored; → button on the row | anchored; → button, key hints with `→ 资源` |
 | Attachment strip | uploads only, thumbnails and cards as today; a file card beside a thumbnail keeps its own height, centred | same | same |
 | Refusal | Callout line above the editor, buttons under the sentence | line, buttons at the end | line, buttons at the end |
+| Place tray | none: the place chip on the row above the pill | the tray above the field shows 32 (`space.1` around `control.dense` pickers padded `space.3`, text 16 in like the field's; maintainer decision 2026-11-29, design spec §6.16.2) | same |
 
 **Attachment strip** (§6.16.21, maintainer review 2026-11-28): the strip's items are centred on
 its cross axis (`align-items: center`), so a file card next to an image thumbnail keeps its own

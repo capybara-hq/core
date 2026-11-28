@@ -270,6 +270,10 @@ const base = (orgId: string) => `/api/v1/orgs/${encodeURIComponent(orgId)}/conne
 const one = (orgId: string, connectorId: string) =>
   `${base(orgId)}/${encodeURIComponent(connectorId)}`;
 
+/** A connector's icon (its template's or plugin's; 404 when it shows none, or is gone). */
+export const connectorIconUrl = (orgId: string, connectorId: string) =>
+  `${one(orgId, connectorId)}/icon`;
+
 export const listConnectors = (orgId: string) =>
   apiFetch<{ connectors: ConnectorSummary[] }>(base(orgId));
 

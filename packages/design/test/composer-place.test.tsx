@@ -625,7 +625,7 @@ describe("the place tray and the even inset", () => {
     expect(decl(".cb-composer > .cb-composer-place")).toMatchObject({
       background: "var(--cb-hover)",
       "border-radius": "var(--cb-radius-md) var(--cb-radius-md) 0 0",
-      padding: "var(--cb-space-2) var(--cb-space-2) calc(var(--cb-space-2) + var(--cb-radius-md))",
+      padding: "var(--cb-space-1) var(--cb-space-1) calc(var(--cb-space-1) + var(--cb-radius-md))",
       margin: "0 0 calc(-1 * var(--cb-radius-md))",
     });
     const tray = decl(".cb-composer > .cb-composer-place");
@@ -648,6 +648,25 @@ describe("the place tray and the even inset", () => {
     // the separator is gone; the project still gives way first
     expect(rules.some((r) => r.selector.includes("composer-place-sep"))).toBe(false);
     expect(decl(".cb-composer-place-full > .cb-picker + .cb-picker")["flex-shrink"]).toBe("100");
+  });
+
+  it("draws the tray's pickers dense, padded space.3 inline (text 16 in), touch unchanged", () => {
+    wrap(<ComposerBox {...props()} />);
+    for (const b of within(full()).getAllByRole("button")) {
+      expect(b.getAttribute("data-density")).toBe("dense");
+    }
+    for (const tray of [
+      '.cb-composer:not([data-frame="bare"]) > .cb-composer-place .cb-picker.cb-btn',
+      '.cb-composer:not([data-frame="bare"]) > .cb-composer-place .cb-picker[data-locked="true"]',
+    ]) {
+      expect(decl(tray).padding).toBe("0 var(--cb-space-3)");
+      expect(decl(tray, MOBILE_SIZE_QUERY).padding).toBe("0 var(--cb-space-2)");
+    }
+    // a locked one keeps the same box: control.dense high
+    expect(decl('.cb-composer-place-full > .cb-picker[data-locked="true"]')).toMatchObject({
+      height: "var(--cb-control-dense)",
+      border: "1px solid transparent",
+    });
   });
 
   it("anchors the open menu to the frame's edges, space.2 above the tray", () => {

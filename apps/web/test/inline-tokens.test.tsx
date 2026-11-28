@@ -1,4 +1,4 @@
-import { cleanup, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -682,6 +682,37 @@ describe("the bubble", () => {
     expect(bubble.textContent).toContain("给 ");
     expect(bubble.textContent).toContain(" 发消息");
     expect(bubble.textContent).not.toContain("[connector:");
+  });
+
+  it("leads a bubble's connector and resource tokens with the connector's icon (#1109)", async () => {
+    const text = "给 [connector: Slack] 看 [resource: 周报]";
+    const resource = {
+      kind: "resource",
+      start: 23,
+      end: 37,
+      label: "周报",
+      ref: { connectorId: SLACK, uri: "file:///weekly.md" },
+    };
+    expect(text.slice(resource.start, resource.end)).toBe("[resource: 周报]");
+    chatApi({
+      [`GET ${BASE}/events`]: () =>
+        json(200, { events: [userMsg(1, text, { inline: [inline(2, 20), resource] })] }),
+    });
+    await renderChatRoute();
+    const token = await screen.findByRole("img", { name: "Connector: Slack" });
+    const bubble = token.closest('[data-part="bubble"]') as HTMLElement;
+    const icons = [...bubble.querySelectorAll('[data-part="inline-token-mark"] img')];
+    // built from the logged connector id, so it needs no connectors read
+    expect(icons.map((i) => i.getAttribute("src"))).toEqual([
+      `${ORG}/connectors/${SLACK}/icon`,
+      `${ORG}/connectors/${SLACK}/icon`,
+    ]);
+    // a connector without an icon (or deleted) falls back to the initial
+    const first = icons[0] as HTMLImageElement;
+    fireEvent.error(first);
+    const mark = token.querySelector('[data-part="inline-token-mark"]') as HTMLElement;
+    expect(mark.querySelector("img")).toBeNull();
+    expect(mark.textContent).toBe("S");
   });
 
   it("bubble draws skill chip then argument tokens", async () => {

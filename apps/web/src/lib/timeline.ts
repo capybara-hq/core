@@ -169,6 +169,12 @@ export interface SubagentLive {
    * without `starting`) or ended it, before or without its finish in the log.
    */
   backgroundTasks?: ReadonlyMap<string, BackgroundTaskLive>;
+  /**
+   * A connector's icon URL (the kernel's `GET …/connectors/:id/icon`): a user bubble's connector
+   * and resource tokens lead with it, falling back to the initial when the image fails (a deleted
+   * connector, one without an icon). Absent: the initial alone.
+   */
+  connectorIcon?: (connectorId: string) => string;
 }
 
 /** What the timeline reads of a background task from the list. */
@@ -772,14 +778,37 @@ function placedEntries(base: string, inline: readonly InlineEntry[]): InlineEntr
 /**
  * A message's text runs and tokens (composer inline tokens spec §3.5): each `inline` entry's
  * placeholder in `base` (`content[0]`, or an invocation's arguments) becomes its token, labelled
- * as logged. A file token's lead is its type mark from the name.
+ * as logged. A file token's lead is its type mark from the name; a connector or resource token's
+ * is its connector's icon (`connectorIcon`, from the logged connector id) over its initial, as in
+ * the composer.
  */
-export function inlineSegments(base: string, inline: readonly InlineEntry[]): ComposerSegment[] {
+export function inlineSegments(
+  base: string,
+  inline: readonly InlineEntry[],
+  connectorIcon?: (connectorId: string) => string,
+): ComposerSegment[] {
   const out: ComposerSegment[] = [];
   let at = 0;
   for (const e of placedEntries(base, inline)) {
     if (e.start > at) out.push(base.slice(at, e.start));
-    out.push({ kind: e.kind, id: inlineTokenId(e), label: e.label });
+    const ref = e.ref;
+    const connectorId =
+      (e.kind === "connector" || e.kind === "resource") && "connectorId" in ref
+        ? ref.connectorId
+        : undefined;
+    out.push({
+      kind: e.kind,
+      id: inlineTokenId(e),
+      label: e.label,
+      ...(connectorId !== undefined
+        ? {
+            icon: {
+              initial: e.label,
+              ...(connectorIcon ? { src: connectorIcon(connectorId) } : {}),
+            },
+          }
+        : {}),
+    });
     at = e.end;
   }
   if (at < base.length) out.push(base.slice(at));
@@ -1589,7 +1618,7 @@ export function buildEventTimeline(
             authorAccountId: e.payload.authorAccountId,
           };
           if (inline.length > 0) {
-            entry.segments = inlineSegments(text, inline);
+            entry.segments = inlineSegments(text, inline, live.connectorIcon);
           } else {
             const projectFiles = e.payload.projectFiles ?? [];
             if (projectFiles.length > 0) entry.projectFiles = projectFiles.map((f) => f.path);
