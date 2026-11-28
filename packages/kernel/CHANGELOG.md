@@ -1,5 +1,19 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.118
+
+### Patch Changes
+
+- deb5324: When a newly attached text file is shown as a reference, tell the model how to read it by file ID
+  without a device. Existing conversation history retains its original wording.
+- 17deb8e: Let super admins set per-lifetime prompt cache write prices and use them in usage estimates.
+- 8aa8cb2: Let the owner of a quarantined local device check for durable proof that its earlier instance ended and recover the existing device when the machine confirms it.
+- acf56b7: Show organization admins the total storage used by the org's file library and shared snapshots.
+- d99b8e5: Refresh a template connector's stale tools when it is re-enabled. Keep a template switch
+  on while its connector provider is unavailable and let reconciliation create the connector.
+- Updated dependencies [b68a913]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.93
+
 ## 0.1.0-rc.117
 
 ### Patch Changes

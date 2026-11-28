@@ -1,5 +1,11 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.50
+
+### Patch Changes
+
+- b68a913: Add exact retirement receipts for earlier local device bindings and an optional dial-in provider proof query.
+
 ## 0.1.0-rc.49
 
 ### Patch Changes
