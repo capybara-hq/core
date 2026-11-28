@@ -1930,6 +1930,7 @@
       "suspended": "Suspended",
       "notStarted": "Not started",
       "filesLost": "Files lost",
+      "blocked": "Needs attention",
       "unavailable": "Unavailable",
       "online": "Online",
       "offline": "Offline"
@@ -1956,6 +1957,8 @@
       "providerOffNote": "This device's provider ({provider}) is not on in this organization; its files are kept.",
       "filesLostNote": "The files of this device are gone at the provider. Rebuild the files to use it again.",
       "reconcileNote": "This device's sandbox limits must be established again before it runs anything. Rebuild its files to apply them; the workspace is wiped.",
+      "recreateRequiredNote": "Background work an earlier instance of this device started may still be running and can no longer be confirmed stopped, so nothing runs on this device. Delete it and add it again to use it.",
+      "retirementPendingNote": "An earlier instance of this device has not been confirmed stopped yet, so nothing runs on it for now. This is retried automatically.",
       "rename": "Rename",
       "renameTitle": "Rename device",
       "renameSubmit": "Save",

@@ -94,6 +94,14 @@ export interface DeviceView {
   reconcileRequired: boolean;
   /** Its file system is gone at the provider; reset the files to use it again. */
   filesLost: boolean;
+  /**
+   * A retirement obligation refuses every use (permission runtime cutover 8.5): `recreateRequired`
+   * when an earlier instance may still run background work no evidence can cover (quarantined:
+   * `device.recreate_required`), `pending` while a try to confirm an earlier instance destroyed
+   * failed and is retried (`device.unavailable`); null when nothing blocks it (an obligation not
+   * tried yet clears at the next use).
+   */
+  retirement: "pending" | "recreateRequired" | null;
   instance: { status: "running" | "suspended"; lastUsedAt: string } | null;
   /** Its sandbox limits: the resources and network its instance is created with. */
   limits: SandboxLimits;
@@ -1280,6 +1288,24 @@ export class DevicesService {
         }),
       ),
     );
+    // the devices a retirement obligation blocks: a quarantined one for good, an open one whose
+    // last try failed until a retry succeeds
+    const retirement = new Map<string, "pending" | "recreateRequired">();
+    for (const o of await this.db
+      .selectFrom("device_retirement_obligations")
+      .select(["device_id", "state", "attempts"])
+      .where("org_id", "=", orgId)
+      .where(
+        "device_id",
+        "in",
+        rows.map((r) => r.id),
+      )
+      .where("state", "in", ["open", "quarantined"])
+      .execute()) {
+      if (o.state === "quarantined") retirement.set(o.device_id, "recreateRequired");
+      else if (o.attempts > 0 && !retirement.has(o.device_id))
+        retirement.set(o.device_id, "pending");
+    }
     // a dial-in device is online while a replica holds its machine's connection
     const dialIn = new Set(rows.filter((r) => this.isDialIn(r.provider)).map((r) => r.id));
     const online = new Map(
@@ -1326,6 +1352,7 @@ export class DevicesService {
         }),
         reconcileRequired: r.permission_reconcile_required,
         filesLost: r.fs_status === "lost",
+        retirement: retirement.get(r.id) ?? null,
         instance: live
           ? {
               status: r.status as "running" | "suspended",

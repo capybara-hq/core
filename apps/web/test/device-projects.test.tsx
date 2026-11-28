@@ -52,6 +52,7 @@ const cloud = (over: Record<string, unknown> = {}) => ({
   machine: null,
   network: null,
   filesLost: false,
+  retirement: null,
   instance: null,
   limits: {
     cpu: 2,

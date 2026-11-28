@@ -1287,6 +1287,7 @@ it("instance recreation preserves consent for the same roots and resets it befor
   let workspace = "/work";
   const f = await operationFixture({
     resume: async () => "gone",
+    destroy: async () => {},
     createFileSystem: async () => ({ id: "fs" }),
     create: async () => ({ id: "replacement", roots: { ...DEFAULT_SANDBOX_ROOTS, workspace } }),
     killAll: async () => {},

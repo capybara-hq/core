@@ -112,6 +112,7 @@ const DEVICE = {
   available: true,
   sessionIsolation: false,
   filesLost: false,
+  retirement: null,
   instance: null,
   limits: { cpu: 2, memoryMb: 2048, diskMb: 10240, network: { kind: "open-public", hosts: [] } },
   report: null,

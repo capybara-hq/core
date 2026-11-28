@@ -53,6 +53,22 @@ function stateOf(e: DeviceView): { state: string; reason?: string; next?: string
       next: "Rebuild its files with devices.reset-files (the workspace is wiped), or ask the person to do it on its device page.",
     };
   }
+  if (e.retirement === "recreateRequired") {
+    return {
+      state: "recreate_required",
+      reason:
+        "Background work an earlier instance of it started may still run and can no longer be confirmed stopped; nothing runs on it.",
+      next: "Ask the person to delete the device and create it again (a device served by their own machine: sign the machine in again); use another device meanwhile.",
+    };
+  }
+  if (e.retirement === "pending") {
+    return {
+      state: "retirement_pending",
+      reason:
+        "An earlier instance of it has not been confirmed destroyed yet; nothing runs on it until its provider confirms it.",
+      next: "It is retried on its own; use another device meanwhile.",
+    };
+  }
   return { state: e.instance?.status ?? "ready" };
 }
 

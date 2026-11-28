@@ -136,6 +136,7 @@ Every provider must follow these; the kernel's behaviour below assumes them. How
   `{ exitCode: null, timedOut: false }` (with the output collected so far) and does not reject. A timeout resolves `timedOut: true, exitCode: null`.
 - **gone versus ordinary errors**: when the instance is **definitely** no longer there on the provider's side (container deleted, E2B sandbox expired), `exec` / `readFile` /
   `writeFile` / `stat` / `killAll` throw `SandboxGoneError` and `resume` returns `"gone"`. The kernel then recreates the instance on the same file system and retries once; the model sees a recreated notice (processes are gone, files are kept).
+  Before that rebuild, under the exclusive lease, the kernel destroys the gone incarnation through its provider with its fence token (`destroyGone` in `sandbox.service.ts`; a no-op where it is really gone, and it ends what is left on a provider whose `gone` means "never served again", such as `device-local` after its program restarted) and records the confirmed destruction in `device_instance_destructions`, so the incarnation's revoked starts and owed revokes settle once the new one runs instead of quarantining the device (incident 2026-11-28). A destroy that fails fails the use with nothing rebuilt: the row still names the gone incarnation, so the next use is told gone again and retries (never `device.recreate_required`).
   In a managed operation the kernel records a dispatched operation that ends in `SandboxGoneError` as an **unknown outcome** (never retried under a new identity) and still rebuilds the instance.
   A provider that knows the instance is gone **before** the request reached the machine (#643: e.g. the machine's runtime changed) throws `DeviceRequestNotSentError` with the `SandboxGoneError` as its
   `cause`: the operation is a definite `not_sent` failure (the model is told nothing ran and may retry), and the instance is rebuilt at once (`goneBeforeSent` in `sandbox.service.ts`; tests
@@ -246,7 +247,8 @@ Every provider must follow these; the kernel's behaviour below assumes them. How
     enumerated, never takes the shared path.
     `RetireLegacyTasksJob` is retryable and bounded; the gate never depends on it.
   - **Retirement.** The current cloud incarnation is destroyed whole by its provider (never resumed or `killAll`ed; files kept),
-    and the confirmed destruction is recorded in `device_instance_destructions`. `retire()` and `destroyRow` record theirs too.
+    and the confirmed destruction is recorded in `device_instance_destructions`. `retire()` and `destroyRow` record theirs too,
+    and so do the rebuild of a gone instance (`destroyGone`) and the destroy before a limits recreate (`applyLimits`).
     B-22: a **suspended** current cloud incarnation whose members are all revoked managed starts is not destroyed (its other
     tasks would be lost): each revoked ref's exact `background.stop` is sent while suspended (the provider persists the
     cancel), the instance is resumed, each stop is confirmed (`stopped` / `already-exited`) and the obligation resolves
@@ -264,7 +266,9 @@ Every provider must follow these; the kernel's behaviour below assumes them. How
     name and records that as the destruction of the row's incarnation; a failure keeps the obligation open. Any other
     non-current cloud incarnation without a recorded destruction is quarantined for good (`device.recreate_required`), even
     with a known provider and generation (kept fail-closed). A failed or impossible destroy stays retryable
-    (`device.unavailable`).
+    (`device.unavailable`). The device view says so (`DeviceView.retirement`: `recreateRequired` for a quarantined
+    obligation, `pending` for an open one whose last try failed; the web shows "needs attention" with what helps, the
+    Platform tool `recreate_required` / `retirement_pending`).
   - **Same-name replacement carries the barrier.** The `unknown` rule holds only because every rebuild on one provider goes
     through `create`, which first removes the old `cap-device-<id>` instance: a provider `gone` answer (E2B's token-failure
     `gone` included) or `applyLimits`' swallowed destroy failure leaves nothing behind, and E2B's incarnations are one sandbox.

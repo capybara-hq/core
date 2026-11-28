@@ -506,10 +506,11 @@ export const OUTSIDE_SANDBOX_CEILING_TOOL_TEXT =
  * 8.5): the device's earlier instance may still run background work an earlier version started.
  * Each says what clears it; the generic `device.unavailable` text would name an inactive provider.
  */
-export const RETIREMENT_PENDING_TOOL_TEXT =
-  "This device is unavailable: background work started by an earlier version may still run on its previous instance, which has not been confirmed destroyed yet, so nothing ran. Retry later (a cloud device becomes usable once its provider confirms the old instance destroyed), continue without the device, or ask the user to start a new conversation on another device.";
-export const RETIREMENT_RECREATE_TOOL_TEXT =
-  "Background work started by an earlier version may still be running on an earlier instance of this device, which can no longer be verified as destroyed, so nothing ran. Ask the device's owner to delete the device and create it again, or ask the user to start a new conversation on another device.";
+/** What still works without the device: attachments and artifacts are read from file storage. */
+const READ_BY_ID_HINT =
+  "Attachments and artifacts of this conversation can still be read without the device: if Read is available to you, Read with file_id.";
+export const RETIREMENT_PENDING_TOOL_TEXT = `This device is unavailable: background work started by an earlier version may still run on its previous instance, which has not been confirmed destroyed yet, so nothing ran. Retry later (a cloud device becomes usable once its provider confirms the old instance destroyed), continue without the device, or ask the user to start a new conversation on another device. ${READ_BY_ID_HINT}`;
+export const RETIREMENT_RECREATE_TOOL_TEXT = `Background work started by an earlier version may still be running on an earlier instance of this device, which can no longer be verified as destroyed, so nothing ran. Ask the device's owner to delete the device and create it again, or ask the user to start a new conversation on another device. ${READ_BY_ID_HINT}`;
 /** The model-facing text of a retirement refusal's code (`device.unavailable` for any other). */
 function retirementToolText(code: string): string {
   if (code === "device.recreate_required") return RETIREMENT_RECREATE_TOOL_TEXT;

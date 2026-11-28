@@ -117,6 +117,11 @@ export interface Device {
   reconcileRequired: boolean;
   /** Its file system is gone at the provider; resetting the files makes it usable again. */
   filesLost: boolean;
+  /**
+   * Nothing runs on it until an earlier instance is confirmed stopped: `recreateRequired` when that
+   * can no longer be confirmed (delete and add the device again), `pending` while it is retried.
+   */
+  retirement: "pending" | "recreateRequired" | null;
   instance: { status: "running" | "suspended"; lastUsedAt: string } | null;
   limits: DeviceLimits;
   createdAt: string;
@@ -163,12 +168,14 @@ export interface DeviceList {
 }
 
 /**
- * What a device is doing, in the order the page decides: a missing provider wins; a dial-in
- * device is online or offline (its machine's connection).
+ * What a device is doing, in the order the page decides: a missing provider wins, then lost files,
+ * then an earlier instance not confirmed stopped (`blocked`); a dial-in device is online or
+ * offline (its machine's connection).
  */
 export type DeviceState =
   | "unavailable"
   | "filesLost"
+  | "blocked"
   | "running"
   | "suspended"
   | "notStarted"
@@ -178,6 +185,7 @@ export type DeviceState =
 export function deviceState(e: Device): DeviceState {
   if (!e.available) return "unavailable";
   if (e.filesLost) return "filesLost";
+  if (e.retirement !== null) return "blocked";
   if (e.online !== null) return e.online ? "online" : "offline";
   return e.instance?.status ?? "notStarted";
 }
@@ -227,12 +235,13 @@ export const deviceCeilingMark = (e: Pick<Device, "sandbox">): "outside" | "sand
 
 /**
  * Whether a new conversation can be bound to it now: its provider is there, its files are not
- * lost and, for a dial-in device, its machine is online.
+ * lost, nothing blocks it and, for a dial-in device, its machine is online.
  */
-export const devicePickable = (e: Device): boolean => {
-  const state = deviceState(e);
-  return state !== "unavailable" && state !== "filesLost" && state !== "offline";
-};
+export const devicePickable = (e: Device): boolean => !deviceStateBlocksUse(deviceState(e));
+
+/** The states in which nothing can run on a device now (shown with a warning tone). */
+export const deviceStateBlocksUse = (state: DeviceState): boolean =>
+  state === "unavailable" || state === "filesLost" || state === "blocked" || state === "offline";
 
 /**
  * Whether the person may create a device: a device provider is on in the org (creating needs the

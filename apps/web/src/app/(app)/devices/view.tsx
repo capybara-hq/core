@@ -114,7 +114,7 @@ function DeviceCard({ device: e }: { device: Device }) {
       href={`/devices/${encodeURIComponent(e.id)}`}
       description={e.provider === null ? t("none") : providerLabel(e, locale)}
       meta={[
-        state === "filesLost" || state === "unavailable"
+        state === "filesLost" || state === "unavailable" || state === "blocked"
           ? { label: t(`state.${state}`), tone: "warn" as const }
           : t(`state.${state}`),
         // whether a call may run outside the sandbox there, neutral (no daily mode, no warn tone)
