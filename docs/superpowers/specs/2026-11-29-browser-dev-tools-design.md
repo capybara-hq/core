@@ -35,9 +35,10 @@ Goals:
 2. On a page whose document comes from a loopback origin (the canonical rule of the loopback
    spec, `loopbackGrantHostOf`), scripts and site data are free.
 3. On any other origin, running a script, reading site data, clearing a remote site's data and
-   granting it the clipboard each need a **per-call** approval decided by the conversation's
-   permission profile, exactly like an outside-sandbox escalation (person, review model, or Full
-   access), and are refused in unattended runs (§5).
+   granting it the clipboard each need an approval decided by the conversation's permission
+   profile, exactly like an outside-sandbox escalation (person, review model, or Full access), and
+   are refused in unattended runs (§5). The person may approve "only this call" or "this site for
+   this conversation, 24 hours" (a site grant, §5.5; maintainer, 2026-11-29).
 4. Bounded output everywhere: every list has a count cap and a character cap, below the daemon's
    reply limit and the kernel's spill threshold.
 
@@ -47,7 +48,7 @@ Non-goals:
   request interception or mocking; CPU or memory profiling; a DevTools front end in the panel.
 - Arbitrary user agents, network throttling, timezone or locale emulation (later, if asked).
 - Real camera, microphone, location or system clipboard of the person's machine.
-- Remembered approvals ("always on this site"): every remote call is decided on its own.
+- Grants wider than one site, one action class and one conversation tree, or longer than 24 hours.
 
 Anti-goals: an HttpOnly cookie value reaching the model, the kernel log or a tool result; a
 script approved for one origin running on another (the tab navigated in between); an approval
@@ -298,15 +299,18 @@ browser_permissions { action: "list" | "grant" | "revoke", origin?: string (defa
    (`loopbackBlocked` in `tools/pipeline.ts`): refused at once if the run is unattended (an
    automation's conversation, or an automation run with no person joined) or the trigger is not the
    conversation's owner; otherwise `approverForCrossing({ crossing: "site-access", … })`.
-4. Person: an approval card (detail kind `site`), owner decides, scope **once** only. Review model:
-   a `site-access` review (§5.3). Full access: allowed, recorded, except for a sub-agent, which
-   goes to the review model (the same rule `outside-sandbox` and `loopback-port` follow).
+4. Person: an approval card (detail kind `site`), owner decides, scopes `once` (only this call)
+   and `session` (this site and action class for this conversation tree, 24 hours: §5.5). Review
+   model: a `site-access` review (§5.3), per call only. Full access: allowed per call, recorded,
+   except for a sub-agent, which goes to the review model (the same rule `outside-sandbox` and
+   `loopback-port` follow).
 5. Approved: the pipeline runs the call again as `attempt + 1` with
    `ToolCallContext.siteAccess = { action, origin, detailSha256, source }`. The plugin passes it in
    the daemon request; the daemon runs only if the tab's origin, the action and the SHA-256 of the
    detail it would send match, else replies `site_access` again with `The page moved to
    https://y.example since the approval; call the tool again.` (no second ask in the same call).
-   Denied or expired: the kept result gets the note, as for loopback.
+   Denied or expired: the kept result gets the note, as for loopback. A `session` approval also
+   writes the site grant in the decision's transaction (§5.5), so later calls skip steps 1–4.
 
 Not bounded by the device's outside-sandbox setting (decided): nothing leaves the sandbox; the
 risk is the person's session in the profile, and an org admin who wants none of it switches off
@@ -327,6 +331,10 @@ SDK (`packages/plugin-sdk`, public API: `pnpm gen:sdk-api` + changeset):
   `DeviceAccessError("site_access_not_declared")`.
 - `ToolCallContext.siteAccess?: { action; origin; detailSha256: string; source: "human" |
   "review-model" | "full-access" }`, set only on the re-run after an approval, never from input.
+- Site grants (§5.5): `siteGrants(scope & { service }): Promise<SiteGrantView[]>` (owner only;
+  empty while the tree is unattended), `revokeSiteGrant(scope & { service, origin, action })`
+  (owner only, succeeds when there is none). `SiteGrantView = { origin; action; source: "human";
+  expiresAt }`. No owner-panel grant: a site grant comes only from a person's approval card.
 
 Kernel:
 
@@ -335,13 +343,13 @@ Kernel:
 - `ServiceBlocked` / `CallScope` carry the call's site ask; `rerunPoints` gains an approved `site`
   ask; the per-run ask cap counts it.
 - Approval detail `SiteAccessAskDetail { kind: "site"; service; action; origin; detail; attempt;
-  outcome?: "once" }`, scopes `["once"]`. Records: `permission_reviewed` with `scopeKind:
+  outcome?: "once" | "session" }`, scopes `["once", "session"]`. Records: `permission_reviewed` with `scopeKind:
   "site-access"`, `approval_requested` / `approval_decided`, audit `device.site_access_decided`
   (origin, action, source; the detail's hash, not the script).
-- No table: a decision lives one call; nothing is kept in kernel memory.
+- Table `capybara.device_site_grants` and its RLS policy (§5.5); nothing kept in kernel memory.
 - Web (`apps/web`): the approval card for `site` (§6), zh and en.
 
-### 5.3 Review model
+### 5.3 Review model (per call)
 
 New classifier kind `site-access` with its fixed system prompt start: the agent's browser asks to
 run a script / read / clear site data / grant clipboard read on `<origin>` using the person's
@@ -361,6 +369,51 @@ action, the detail clipped to 8,000 characters (marked when cut).
 - Denied: `The user did not approve running this script on https://x.example.` plus the reason.
 - Loopback pages never mention approval.
 
+### 5.5 Site grants ("this site for this conversation, 24 hours")
+
+- **Tuple:** `(org, device, service id, root conversation, origin, action class)`. The device is
+  the root's personal device (a grant never follows the person to another device); the service id
+  is `<extension>.<name>` (`browser.browser`); the origin is the exact serialized origin (scheme,
+  host, port: `https://app.example.com` does not cover `https://example.com`); the action class is
+  one of `evaluate`, `storage-read`, `storage-clear`, `permission-grant`, so approving scripts
+  never approves clearing the site's data. Sub-agents share their root's grants, as they share
+  its tabs and loopback ports.
+- **Who creates one:** only the person, by choosing the `session` scope on the card. The review
+  model and Full access decide per call and never write a grant (decided): the review model judges
+  the script in front of it, and the next script on the same site may be different; Full access
+  already runs every call, so a grant would add nothing but a record that outlives the profile
+  setting. A sub-agent's asks go to the review model, so they never create grants either.
+- **Storage (decided): a new kernel table**, not the loopback table (its port, unique key and
+  device-network refresh do not fit). Migration `NNNN_device_site_grants.sql` in schema
+  `capybara`: `id`, `org_id`, `device_id`, `service_id`, `conversation_id` (the root), `origin`,
+  `action`, `approval_id`, `created_at`, `expires_at` (created + 24 h), `revoked_at`; a unique
+  live row per `(device_id, service_id, conversation_id, origin, action)` (granting again
+  extends nothing: it answers the live row); RLS `org_scope` through `rls_admits(org_id)` in the
+  same migration; written in the approval decision's `@Transactional()` method.
+- **Lifetime and revocation:** ends at `expires_at`, on explicit remove (panel), when the root
+  conversation is deleted (rows revoked in the deleting transaction; no device work is owed,
+  unlike loopback, because the device holds no copy beyond the current request), at org
+  offboarding, and when the extension is disabled in the org or loses `siteAccess`. Reads filter
+  `revoked_at IS NULL AND expires_at > now()`, so expiry needs no job; old rows are purged by the
+  existing runtime maintenance sweep. Cap: 20 live grants per root (an approval past it offers
+  only `once`).
+- **Checked at call time without a check-then-act gap:** the plugin server reads the root's live
+  grants (`ctx.deviceAccess.siteGrants`) and sends them whole with each daemon request
+  (`siteGrants: { origin, action }[]`, like `loopbackPorts`). The daemon makes the decision at the
+  moment it acts: it reads the tab's frame-tree origin and runs only when that origin and the
+  action are in the request's set (or match `ToolCallContext.siteAccess`), all inside the one
+  serialized action of the conversation's queue; a navigation racing the action is caught because
+  the origin is read again right before `Runtime.evaluate` / the storage call, and an evaluate
+  pins its `contextId` to that document. The kernel's read and the daemon's use are one request
+  apart: a grant removed during a request in flight stops at the next request (stated, bounded
+  by one call). The daemon keeps no grant across requests.
+- **Unattended runs never use a grant:** `siteGrants` returns an empty list while the tree is
+  unattended (an automation's conversation, or an automation run with no person joined), as
+  `loopbackPorts` does, and the pipeline refuses the ask before any approver (§5.1 step 3).
+- **Records:** audit `device.site_granted` / `device.site_revoked`; a call that ran under a grant
+  says so in its result (`Ran under this conversation's approval for scripts on
+  https://x.example (until 14:02).`), so the log shows every use.
+
 ## 6. Panel and UI
 
 Approval card (web, kernel-rendered, owner decides):
@@ -373,7 +426,9 @@ Approval card (web, kernel-rendered, owner decides):
 | permission-grant | 允许 x.example 读取浏览器剪贴板？ | Allow x.example to read the browser's clipboard? |
 
 The card shows the script in a code block (first 40 lines, the rest behind 展开 / Show all) and
-the kinds or permission; buttons 允许本次 / Allow once, 拒绝 / Deny.
+the kinds or permission; buttons 仅本次允许 / Only this call, 本会话内允许此网站（24 小时） /
+This site for this conversation (24 hours), 拒绝 / Deny. The second button is absent for a
+sub-agent's or review model's ask and past the grant cap.
 
 Browser panel (plugin embed page, zh and en through its i18n):
 
@@ -382,6 +437,11 @@ Browser panel (plugin embed page, zh and en through its i18n):
   viewport.
 - The person's takeover buttons 手机宽度 / 桌面宽度 stay; hand back restores the conversation's
   viewport (`已恢复智能体的视口` / `Restored the agent's viewport` in the status line).
+- A 网站授权 / Site approvals list in the panel's settings area, beside the loopback port grants:
+  one row per live grant (`x.example · 运行脚本 · 14:02 到期` / `x.example · Run scripts · expires
+  14:02`; action labels 运行脚本 / Run scripts, 查看网站数据 / View site data, 清除网站数据 / Clear
+  site data, 读取剪贴板 / Read clipboard) with 移除 / Remove. Remove goes to a plugin route, then
+  `ctx.deviceAccess.revokeSiteGrant` (owner only).
 - No console or network view in the panel (the model reads them; the person has the takeover).
 
 ## 7. Data and limits
@@ -409,7 +469,8 @@ archive as usual. Rings live in daemon memory only (never in the profile or the 
 - The kernel keeps nothing in memory: an ask is an approval row and events in PG, the re-run is
   the existing durable call path; a replica dying between approval and re-run resumes like a
   loopback re-run.
-- No new queue, timer, Redis key or table.
+- Site grants are rows in PG (§5.5), sent whole with every daemon request; the daemon keeps no
+  copy between requests, so replicas never disagree. No new queue, timer or Redis key.
 
 ## 9. Replay
 
@@ -423,7 +484,10 @@ extension tools. The `site-access` review is a `permission_reviewed` record, not
 - Kernel integration (fake extension in `@capybara-hq/testing` `fixtures/extensions` calling
   `requestSiteAccess`, device-fake): approver per profile; sub-agent under Full access goes to the
   review model; unattended refusal; deny and expiry notes; re-run carries `siteAccess` with the
-  right hash; one ask per call; audit row. Dual-replica: one approval, one re-run.
+  right hash; one ask per call; audit row. Site grants: only a person's `session` choice writes
+  one (review model and Full access do not); unique live row; expiry by time; revoked on
+  conversation deletion and on remove; empty list for an unattended tree; RLS policy present
+  (`check:org-filter`). Dual-replica: one approval, one re-run, one grant row.
 - Daemon (real Chromium, plugins test style): loopback detection from the frame tree (a page
   that sets `document.domain` or `history.pushState` cannot pass); origin change between ask and
   re-run refused; HttpOnly values absent from every reply; rings and caps; viewport per
@@ -446,27 +510,41 @@ extension tools. The `site-access` review is a `permission_reviewed` record, not
 ## AGENTS.md rules touched
 
 - **Device access (`ctx.deviceAccess`)**: add "a device service's action inside a non-loopback
-  website (a script, reading or clearing site data, a clipboard-read grant) is a per-call
-  `site-access` crossing decided like an outside-sandbox escalation and refused in unattended
-  runs; HttpOnly cookie values never leave the browser daemon".
+  website (a script, reading or clearing site data, a clipboard-read grant) is a `site-access`
+  crossing decided like an outside-sandbox escalation (not bounded by the outside-sandbox setting)
+  and refused in unattended runs; only the person may remember it as a site grant (root
+  conversation, origin, action class, 24 hours, owner-only remove, never used unattended);
+  HttpOnly cookie values never leave the browser daemon".
+- **Migrations**: no rule change; `device_site_grants` ships its RLS policy in its migration.
 - **Extensions**: `permissions.deviceAccess.siteAccess` joins `loopbackPorts` as a reviewed
   device access permission.
 - **Public API reports**: no rule change; the SDK change follows it.
 
-## 12. Calls made here (the maintainer can overturn them)
+## 12. Calls made here
+
+Maintainer decisions (2026-11-29):
+
+- M1 `site-access` is **not** bounded by the device's outside-sandbox setting.
+- M2 HttpOnly cookie values are hidden everywhere, loopback included and with approval.
+- M3 Approvals offer two scopes: only this call, and this site for this conversation for 24 hours
+  (a site grant, §5.5).
+
+Designer's calls (the maintainer can overturn them):
 
 1. Approval mechanism: a new generic kernel crossing `site-access` raised by the service during
-   the call (approach 4), not tool-level `ask` or split tools; per call, no remembered scope.
+   the call (approach 4), not tool-level `ask` or split tools.
 2. `site-access` follows the outside-sandbox approver rules (sub-agent → review model under Full
-   access) but is **not** bounded by the device's outside-sandbox setting.
-3. HttpOnly cookie values are hidden everywhere, loopback included and with approval.
-4. Viewport and geolocation are per conversation, not per tab; hand back restores the owner's
+   access).
+3. Only a person's choice creates a site grant; the review model and Full access decide per call.
+4. Site grants live in a new kernel table with RLS, keyed by device, service, root, origin and
+   action class; 20 live per root; no expiry job (time-filtered reads).
+5. Viewport and geolocation are per conversation, not per tab; hand back restores the owner's
    viewport.
-5. Console and network logs are free on every origin; URLs keep their query strings.
-6. Fill form never submits; drag and fill form are `ask` like other actions.
-7. Permission set: geolocation (emulated only), notifications, clipboard read/write, camera and
+6. Console and network logs are free on every origin; URLs keep their query strings.
+7. Fill form never submits; drag and fill form are `ask` like other actions.
+8. Permission set: geolocation (emulated only), notifications, clipboard read/write, camera and
    microphone (fake devices only); only remote clipboard read needs approval; grants are
    device-wide for the daemon's life.
-8. PDF goes only into `<workspace>/downloads/`, `allow`.
-9. Site data on a non-active origin is reachable only for loopback origins.
-10. Wave 1 ships in plugins before the core change.
+9. PDF goes only into `<workspace>/downloads/`, `allow`.
+10. Site data on a non-active origin is reachable only for loopback origins.
+11. Wave 1 ships in plugins before the core change.
