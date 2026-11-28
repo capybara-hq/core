@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "marketplace": {
     "url": "https://github.com/capybara-hq/plugins.git",
-    "commit": "994dfd8cff41b1bc6c43149a9b9e98887c362d67"
+    "commit": "a2883f98b7b7d207d9ffafddd486f365dfb9c08c"
   },
   "plugins": [
     {
@@ -66,8 +66,8 @@
       "name": "connector-mcp",
       "source": "npm",
       "npm": "@capybara-hq/plugin-connector-mcp",
-      "version": "0.1.0-rc.12",
-      "integrity": "sha512-AMUljGAoaFN8NZo5A6vkAz+PYF0QooqBPCz+OThLHjFZhej1qhYkwNqDkQU8DQKpVLhQ/Z0dUg8OprSnGMtGsw==",
+      "version": "0.1.0-rc.13",
+      "integrity": "sha512-buU17l5BhnfEnoe5m4uYIOTb25SodN1YrejLBZrWm/dgFCz4LowFSiE18gsTgInoUt02+Noo6E13mdzFURQRsg==",
       "required": false
     },
     {
@@ -98,8 +98,8 @@
       "name": "device-local",
       "source": "npm",
       "npm": "@capybara-hq/plugin-device-local",
-      "version": "0.1.0-rc.13",
-      "integrity": "sha512-gZOI8bmP5sfADZkEbB1nuPf+32qVFNJm92RyiFuLhiNNluLWN5ABy4DJehvjFy6bgs+J5Jhu88byfDt0EIrlww==",
+      "version": "0.1.0-rc.15",
+      "integrity": "sha512-Na+G/nd53xoKLI8gYYasIjUgnEjXTtky9tv7JvFAEoOqwPp5EJD0Wri9nQd3QREuJkL3ZO7XdaBZ0XmgaMFS8w==",
       "required": false,
       "scope": "all"
     },
