@@ -1611,7 +1611,7 @@ export type FixtureComposerMenuGroup = {
 
 /**
  * The composer's +, / and @ menus (§6.16.30): the + groups (Add and Capabilities as one-line rows, one
- * described row per connector, one waiting for setup), the / groups (skills by source, a connector's prompts, the command last)
+ * described row per connector with its resources drill, one waiting for setup), the / groups (skills by source, a connector's prompts, the command last)
  * and the @ results for the query "quarter" (matching files, then resources by connector); the empty and
  * loading states search the @ menu.
  */
@@ -1621,7 +1621,10 @@ export const COMPOSER_MENU_FIXTURE: {
   at: FixtureComposerMenuGroup[];
   /** The @ menu's Conversations group for the same query, drawn after the files (state `conversations`). */
   conversations: FixtureComposerMenuGroup;
-  /** The @ menu's first level with connectors first (inline tokens §4): rows, a connector waiting for setup. */
+  /**
+   * The @ menu's first level (inline tokens §4): connectors first (one waiting for setup), then
+   * files, then conversations.
+   */
   atConnectors: FixtureComposerMenuGroup[];
   /** The @ menu's second level: one connector's resources, under the head "‹ title". */
   resources: { title: string; groups: FixtureComposerMenuGroup[] };
@@ -1639,7 +1642,6 @@ export const COMPOSER_MENU_FIXTURE: {
         { id: "upload", label: "上传文件", icon: "upload" },
         { id: "library", label: "文件库", icon: "file-text" },
         { id: "project", label: "项目文件", icon: "folder" },
-        { id: "resources", label: "连接器资源", icon: "connector" },
       ],
     },
     {
@@ -1656,12 +1658,14 @@ export const COMPOSER_MENU_FIXTURE: {
           label: "GitHub",
           mark: { text: "GitHub" },
           description: "仓库、issue 和拉取请求",
+          drill: "查看 GitHub 的资源",
         },
         {
           id: "docs",
           label: "飞书文档",
           mark: { text: "飞书文档" },
           description: "团队的文档和知识库",
+          drill: "查看 飞书文档 的资源",
         },
         {
           id: "jira",
@@ -1833,6 +1837,18 @@ export const COMPOSER_MENU_FIXTURE: {
           label: "2026年第三季度报告.xlsx",
           file: { name: "2026年第三季度报告.xlsx" },
           description: "2026-11-24 上传",
+        },
+      ],
+    },
+    {
+      id: "conversations",
+      label: "会话",
+      items: [
+        {
+          id: "c_q3",
+          label: "第三季度差异核对",
+          icon: "chats",
+          description: "财务对账 · 2 小时前",
         },
       ],
     },

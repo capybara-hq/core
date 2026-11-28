@@ -69,14 +69,28 @@
   color: var(--cb-disabled);
   cursor: not-allowed;
 }
+/* The lead column: one space.7 wide column on every row, its icon, mark or type badge centred in
+   it, so the names start at one x whatever the lead (a 4-letter type badge is 32 wide). */
 .cb-cmm-lead {
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  width: var(--cb-space-6);
+  width: var(--cb-space-7);
   height: var(--cb-space-6);
   color: var(--cb-muted);
+}
+/* a longer type (5 letters) stays inside the column */
+.cb-cmm-lead > .cb-type-badge {
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+/* On the active row's `selected` ground the mark's own `selected` tile would vanish (it is opaque
+   in dark): the tile takes `line` there. */
+.cb-cmm-item[aria-selected="true"] .cb-mark {
+  background: var(--cb-line);
 }
 .cb-cmm-item[data-disabled="true"] .cb-cmm-lead {
   color: var(--cb-disabled);
@@ -310,7 +324,7 @@
   position: absolute;
   top: 0;
   right: 0;
-  left: calc(var(--cb-space-4) + var(--cb-space-6) + var(--cb-space-3));
+  left: calc(var(--cb-space-4) + var(--cb-space-7) + var(--cb-space-3));
   border-top: 1px solid var(--cb-line-soft);
 }
 .cb-cmm[data-form="sheet"] .cb-cmm-empty,
