@@ -1,4 +1,4 @@
-import type { UiActionResult, UiView } from "@capybara-hq/plugin-sdk";
+import type { JsonValue, UiActionResult, UiView } from "@capybara-hq/plugin-sdk";
 import { Controller, Get, HttpCode, Inject, Post, Req, Res } from "@nestjs/common";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { z } from "zod";
@@ -14,7 +14,12 @@ import { SessionService } from "../identity/sessions.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import { EMBED_TOKEN_TTL_SECONDS, EmbedTokens } from "./embed-token.js";
-import { ContributionParams, PlatformActionBody, PlatformViewQuery } from "./ui.schemas.js";
+import {
+  ContributionParams,
+  PlatformActionBody,
+  PlatformQueryBody,
+  PlatformViewQuery,
+} from "./ui.schemas.js";
 import { OrgUiStreams } from "./ui-stream.js";
 import { BEARER_RE, embedSrc } from "./views.controller.js";
 import { type UiArrangementSlot, type UiContributionItem, UiViews } from "./views.js";
@@ -25,6 +30,7 @@ class AdminUiContributionParamsDto extends createZodDto(
 ) {}
 class AdminUiViewQueryDto extends createZodDto(PlatformViewQuery, "AdminUiViewQuery") {}
 class AdminUiActionBodyDto extends createZodDto(PlatformActionBody, "AdminUiActionBody") {}
+class AdminUiQueryBodyDto extends createZodDto(PlatformQueryBody, "AdminUiQueryBody") {}
 
 /**
  * Extension UI in the admin console (UI slots spec §7, platform scope): the `platform.page`
@@ -105,6 +111,20 @@ export class AdminUiController {
         ...(body.payload !== undefined && { payload: body.payload }),
         ...(body.answer !== undefined && { answer: body.answer }),
       },
+    );
+  }
+
+  @Post("query/:plugin/:id")
+  @HttpCode(200)
+  async query(
+    @CurrentPrincipal() principal: Principal,
+    @ZParam(AdminUiContributionParamsDto) { plugin, id }: z.infer<typeof ContributionParams>,
+    @ZBody(AdminUiQueryBodyDto) body: z.infer<typeof PlatformQueryBody>,
+  ): Promise<{ data: JsonValue }> {
+    const p = requireUser(principal);
+    return this.views.query(
+      { scope: "platform", accountId: p.account.id, plugin, id, locale: body.locale },
+      { query: body.query, ...(body.params !== undefined && { params: body.params }) },
     );
   }
 

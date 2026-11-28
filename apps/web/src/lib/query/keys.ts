@@ -828,6 +828,22 @@ export const keys = {
         contribution,
         rest,
       ],
+      /** Platform page component queries: all of one contribution, or one query name (prefixes). */
+      pluginQueries: (plugin: string, contribution: string, query?: string): readonly unknown[] => [
+        ...all,
+        "plugin-query",
+        plugin,
+        contribution,
+        ...(query === undefined ? [] : [query]),
+      ],
+      /** One platform page component query read (`params` and `rest`: JSON of params and locale). */
+      pluginQuery: (
+        plugin: string,
+        contribution: string,
+        query: string,
+        params: string,
+        rest: string,
+      ): readonly unknown[] => [...all, "plugin-query", plugin, contribution, query, params, rest],
       /** One extension (the detail page's poll while it converges). */
       extension: (name: string): readonly unknown[] => [...all, "extension", name],
       /** Every extension's deployment config (an invalidation prefix). */

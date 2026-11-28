@@ -297,12 +297,12 @@ export const postUiAction = (
   });
 
 /**
- * Runs a component's named query (`POST /api/v1/orgs/:orgId/ui/query/:plugin/:id`, plugin full
- * pages spec §4.1; org scope only): `{ data }`, the handler's JSON. The kernel times it out at
- * 10 s (`ui.query_timeout`).
+ * Runs a component's named query (`POST .../ui/query/:plugin/:id`, plugin full pages spec §4.1;
+ * org or platform scope): `{ data }`, the handler's JSON. The kernel times it out at 10 s
+ * (`ui.query_timeout`).
  */
 export const postUiQuery = (
-  orgId: string,
+  orgId: string | null,
   plugin: string,
   id: string,
   body: {
@@ -313,8 +313,19 @@ export const postUiQuery = (
     locale: UiLocale;
   },
   signal?: AbortSignal,
-) =>
-  apiFetch<{ data: unknown }>(
+) => {
+  if (orgId === null) {
+    return apiFetch<{ data: unknown }>(`/api/v1/admin/ui/query/${target(plugin, id)}`, {
+      method: "POST",
+      body: JSON.stringify({
+        query: body.query,
+        ...(body.params !== undefined && { params: body.params }),
+        locale: body.locale,
+      }),
+      ...(signal !== undefined && { signal }),
+    });
+  }
+  return apiFetch<{ data: unknown }>(
     `/api/v1/orgs/${encodeURIComponent(orgId)}/ui/query/${target(plugin, id)}`,
     {
       method: "POST",
@@ -322,6 +333,7 @@ export const postUiQuery = (
       ...(signal !== undefined && { signal }),
     },
   );
+};
 
 /**
  * Mints an embed token: a conversation's embed carries `conversationId` (and `fileId` for a file

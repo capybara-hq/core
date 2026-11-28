@@ -42,21 +42,29 @@ export default defineExtension({
       frame: "page",
       nav: "primary",
     },
+    {
+      id: "platform-board",
+      title: t("平台看板", "Platform board"),
+      slot: "platform.page",
+      kind: "component",
+    },
     { id: "summary", title: t("概要", "Summary"), slot: "org.page", kind: "view" },
   ],
   permissions: {
     client: true,
-    ui: { components: ["board"], views: ["summary"] },
+    ui: { components: ["board", "platform-board"], views: ["summary"] },
   },
   setup(ctx) {
-    ctx.ui.query("board", async (a) => {
+    const handleQuery = async (
+      a: Parameters<Parameters<typeof ctx.ui.query>[1]>[0],
+    ): Promise<JsonValue> => {
       switch (a.query) {
         case "items":
           return {
             items: items(),
             params: a.params,
             caller: {
-              orgId: a.orgId,
+              ...(a.scope === "platform" ? { scope: "platform" } : { orgId: a.orgId }),
               accountId: a.accountId,
               role: a.role,
               slot: a.slot,
@@ -77,7 +85,9 @@ export default defineExtension({
         default:
           throw new Error(`fake-client-page: unknown query ${a.query}`);
       }
-    });
+    };
+    ctx.ui.query("board", handleQuery);
+    ctx.ui.query("platform-board", handleQuery);
     ctx.ui.action("board", async (a) => {
       if (a.actionId !== "move") throw new Error(`fake-client-page: unknown action ${a.actionId}`);
       if (a.scope !== "platform") {

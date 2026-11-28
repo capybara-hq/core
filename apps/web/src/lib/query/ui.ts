@@ -64,22 +64,19 @@ export const uiViewQuery = (
  * contribution is invalidated (`event: ui` with `queries`) or an action names the query.
  */
 export const pluginQueryQuery = (
-  orgId: string,
+  orgId: string | null,
   t: { plugin: string; id: string },
   query: string,
   params: unknown,
   opts: { conversationId?: string; agentId?: string; locale: UiLocale },
-) =>
-  defineQuery({
-    key: keys
-      .org(orgId)
-      .pluginQuery(
-        t.plugin,
-        t.id,
-        query,
-        JSON.stringify(params ?? null),
-        JSON.stringify([opts.locale, opts.conversationId ?? null, opts.agentId ?? null]),
-      ),
+) => {
+  const serializedParams = JSON.stringify(params ?? null);
+  const rest = JSON.stringify([opts.locale, opts.conversationId ?? null, opts.agentId ?? null]);
+  return defineQuery({
+    key:
+      orgId === null
+        ? keys.deployment().pluginQuery(t.plugin, t.id, query, serializedParams, rest)
+        : keys.org(orgId).pluginQuery(t.plugin, t.id, query, serializedParams, rest),
     fn: ({ signal }) =>
       postUiQuery(
         orgId,
@@ -88,14 +85,16 @@ export const pluginQueryQuery = (
         {
           query,
           ...(params !== undefined && params !== null && { params }),
-          ...(opts.conversationId !== undefined && { conversationId: opts.conversationId }),
-          ...(opts.agentId !== undefined && { agentId: opts.agentId }),
+          ...(orgId !== null &&
+            opts.conversationId !== undefined && { conversationId: opts.conversationId }),
+          ...(orgId !== null && opts.agentId !== undefined && { agentId: opts.agentId }),
           locale: opts.locale,
         },
         signal,
       ).then((r) => r.data),
     freshness: "live",
   });
+};
 
 /** The platform's page contributions (`platform.page`, super admins): the admin 扩展 group. */
 export const adminUiContributionsQuery = () =>

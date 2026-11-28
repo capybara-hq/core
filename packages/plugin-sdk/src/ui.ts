@@ -573,16 +573,23 @@ export interface UiPlatformActionArgs extends UiPlatformRenderArgs, UiActionInpu
  */
 export type UiActionArgs = UiOrgActionArgs | UiPlatformActionArgs;
 
-/**
- * The args of a `ctx.ui.query` handler: the org position of the call, the query id and its params
- * (JSON of at most `UI_LIMITS.componentQueryParamsBytes` bytes). `signal` aborts when the caller
- * goes away.
- */
-export interface UiQueryArgs extends UiOrgRenderArgs {
+/** What a component query adds to the render args. */
+export interface UiQueryInput {
   query: string;
   params: JsonValue;
   signal: AbortSignal;
 }
+
+/** A query of an org-scope component. */
+export interface UiOrgQueryArgs extends UiOrgRenderArgs, UiQueryInput {}
+/** A query of a `platform.page` component. */
+export interface UiPlatformQueryArgs extends UiPlatformRenderArgs, UiQueryInput {}
+/**
+ * The args of a `ctx.ui.query` handler: the org or platform position of the call (narrow on
+ * `scope`), the query id and its params (JSON of at most `UI_LIMITS.componentQueryParamsBytes`
+ * bytes). `signal` aborts when the caller goes away.
+ */
+export type UiQueryArgs = UiOrgQueryArgs | UiPlatformQueryArgs;
 
 /**
  * An action result: a notice, or a new view. `invalidate` names queries the host refetches

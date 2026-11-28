@@ -86,8 +86,8 @@ const QueryScopeContext = createContext<QueryScope | null>(null);
  * One component query (`usePluginQuery` through the host api; plugin full pages spec §4.1): the
  * TanStack read of `pluginQueryQuery`, served `staleMs` (default 0) fresh, not retried (the
  * component's retry is `refetch`, which invalidates the read). A failure is `status: "error"`
- * with the localized message; a platform page has no queries (the route is org-scoped). It is
- * the host api's `query` itself, so it reads its component from the host's context.
+ * with the localized message. It is the host api's `query` itself, so it reads its component from
+ * the host's context.
  */
 function useComponentQuery<T>(
   query: string,
@@ -100,21 +100,20 @@ function useComponentQuery<T>(
   const qc = useQueryClient();
   const messageOf = useErrorMessage();
   const { orgId, plugin, id, conversationId, agentId, locale } = scope;
-  const q = pluginQueryQuery(orgId ?? "", { plugin, id }, query, params, {
+  const q = pluginQueryQuery(orgId, { plugin, id }, query, params, {
     ...(conversationId !== undefined && { conversationId }),
     ...(agentId !== undefined && { agentId }),
     locale,
   });
   const r = useQuery({
     ...q,
-    enabled: orgId !== null,
     staleTime: opts.staleMs ?? 0,
     retry: false,
   });
   const queried = scope.queried;
   useEffect(() => {
-    if (orgId !== null) queried();
-  }, [orgId, queried]);
+    queried();
+  }, [queried]);
   const queryKey = q.queryKey;
   const hash = JSON.stringify(queryKey);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the key's hash stands for the key
@@ -123,9 +122,6 @@ function useComponentQuery<T>(
   }, [qc, hash]);
   const error = r.error;
   return useMemo<QueryState<T>>(() => {
-    if (orgId === null) {
-      return { data: undefined, status: "error", error: "no queries on a platform page", refetch };
-    }
     if (r.status === "error") {
       return { data: r.data as T | undefined, status: "error", error: messageOf(error), refetch };
     }
@@ -134,7 +130,7 @@ function useComponentQuery<T>(
       status: r.status === "success" ? "ready" : "loading",
       refetch,
     };
-  }, [orgId, r.status, r.data, error, messageOf, refetch]);
+  }, [r.status, r.data, error, messageOf, refetch]);
 }
 
 type Render = ComponentType<Record<string, unknown>>;
@@ -359,9 +355,13 @@ export function ComponentHost({
         locale,
       }),
     invalidates: (_v, r) =>
-      orgId === null || r?.invalidate === undefined
+      r?.invalidate === undefined
         ? []
-        : r.invalidate.map((name) => keys.org(orgId).pluginQueries(plugin, id, name)),
+        : r.invalidate.map((name) =>
+            orgId === null
+              ? keys.deployment().pluginQueries(plugin, id, name)
+              : keys.org(orgId).pluginQueries(plugin, id, name),
+          ),
   });
   const latest = useRef({ mutateAsync, toast, errorMessage });
   latest.current = { mutateAsync, toast, errorMessage };
@@ -404,9 +404,12 @@ export function ComponentHost({
   const queried = useCallback(() => setListening(true), []);
   // ssr-exempt: live updates after first paint (the UI stream)
   useEffect(() => {
-    if (!listening || orgId === null) return;
+    if (!listening) return;
     setLiveLost(false);
-    const queryKey = keys.org(orgId).pluginQueries(plugin, id);
+    const queryKey =
+      orgId === null
+        ? keys.deployment().pluginQueries(plugin, id)
+        : keys.org(orgId).pluginQueries(plugin, id);
     const all = () => void qc.invalidateQueries({ queryKey });
     // the first open reads only what was read before the subscription started: a query answered
     // after that (a page load's first read) is not fetched a second time, nor is one still in

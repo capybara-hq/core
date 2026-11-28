@@ -458,13 +458,14 @@ export interface ExtensionContext {
     /**
      * Registers the data source of `usePluginQuery` for a component (only during `setup`). `id`
      * must be a component id declared in `permissions.ui.components`; the kernel refuses any other
-     * id. Queries work in any org-scoped component slot (`org.page`, conversation and agent slots
-     * alike). The result is JSON of at most `UI_LIMITS.componentQueryBytes` bytes and the call's
-     * params at most `UI_LIMITS.componentQueryParamsBytes`. Push refresh reaches queries only
-     * through org-stream invalidations (`invalidate({ orgId, contribution })` without a
-     * `conversationId`): a conversation-scoped invalidation does not refetch them, so a component
-     * in a conversation slot refetches through an action result's `invalidate` query names (or
-     * its own `refetch`).
+     * id. Queries work in org-scoped component slots (`org.page`, conversation and agent slots)
+     * and in `platform.page` (narrow on `args.scope`). The result is JSON of at most
+     * `UI_LIMITS.componentQueryBytes` bytes and the call's params at most
+     * `UI_LIMITS.componentQueryParamsBytes`. Push refresh reaches queries through stream
+     * invalidations (`invalidate({ orgId, contribution })` without a `conversationId`, or
+     * `invalidate({ contribution })` for `platform.page`): a conversation-scoped invalidation does
+     * not refetch them, so a component in a conversation slot refetches through an action result's
+     * `invalidate` query names (or its own `refetch`).
      */
     query(id: string, handler: (args: UiQueryArgs) => Promise<JsonValue>): void;
     invalidate(target: {

@@ -30,7 +30,21 @@ const Board = () => {
   );
 };
 
+const PlatformBoard = () => {
+  const q = usePluginQuery<Items>("items");
+  return (
+    <section data-testid="fake-client-page-platform-board" data-status={q.status}>
+      {(q.data?.items ?? []).map((i) => (
+        <span key={i.id}>{i.title}</span>
+      ))}
+    </section>
+  );
+};
+
 export default defineClientExtension({
   name: "fake-client-page",
-  components: { board: defineComponent("org.page", Board) },
+  components: {
+    board: defineComponent("org.page", Board),
+    "platform-board": defineComponent("platform.page", PlatformBoard),
+  },
 });
