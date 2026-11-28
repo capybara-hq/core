@@ -2344,6 +2344,13 @@ button.cb-file-card:focus-visible {
   .cb-composer-field > .cb-callout > .cb-callout-text {
     flex-basis: calc(100% - 12px - var(--cb-space-1));
   }
+  /* the buttons stand under the sentence: nothing to centre the first line on */
+  .cb-composer-field > .cb-callout[data-framed="false"]:has(> .cb-btn) > .cb-callout-text {
+    padding-block: 0;
+  }
+  .cb-composer-field > .cb-callout[data-framed="false"]:has(> .cb-btn) > svg {
+    margin-top: calc((var(--cb-type-prose-small-line) - 12px) / 2);
+  }
 }
 
 /* ── Greeting (§6.16.25) ── */
