@@ -269,6 +269,15 @@ Every provider must follow these; the kernel's behaviour below assumes them. How
     (`device.unavailable`). The device view says so (`DeviceView.retirement`: `recreateRequired` for a quarantined
     obligation, `pending` for an open one whose last try failed; the web shows "needs attention" with what helps, the
     Platform tool `recreate_required` / `retirement_pending`).
+  - The owner of a quarantined `device-local` device may select **Check again** from its device
+    page. That Web-session action checks the exact older local binding under the device's lifecycle
+    lease. The optional `DeviceProvider.retirement` capability correlates the provider generation
+    with the kernel incarnation and asks the authenticated machine for durable journal proof.
+    The action records confirmed destruction and resolves only the matching quarantine. Missing,
+    conflicting, or failed evidence leaves it blocked. Readiness reports and newer generation
+    numbers are insufficient. The worker settles the existing members after resolution. The
+    design and release order are in
+    [local retirement proof](../../../docs/superpowers/specs/2026-11-29-local-device-retirement-proof-design.md).
   - **Same-name replacement carries the barrier.** The `unknown` rule holds only because every rebuild on one provider goes
     through `create`, which first removes the old `cap-device-<id>` instance: a provider `gone` answer (E2B's token-failure
     `gone` included) or `applyLimits`' swallowed destroy failure leaves nothing behind, and E2B's incarnations are one sandbox.

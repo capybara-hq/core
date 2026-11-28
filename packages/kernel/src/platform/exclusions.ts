@@ -114,6 +114,12 @@ export const PLATFORM_EXCLUSIONS: readonly {
     category: "transport",
     reason: "Redirects to the avatar image for <img>; no agent use",
   },
+  // devices
+  {
+    route: "POST /api/v1/orgs/:orgId/devices/:id/retirement/check",
+    category: "human-only",
+    reason: "An owner initiates the machine proof check from their authenticated device page",
+  },
   // background
   {
     route: "GET /api/v1/orgs/:orgId/conversations/:id/background-tasks/:taskId/output",

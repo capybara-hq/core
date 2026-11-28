@@ -2250,6 +2250,15 @@ export interface DeviceRetirementMembersTable {
   created_at: Generated<Date>;
 }
 
+/** 0204: the exact local provider identity of a committed kernel incarnation. */
+export interface DeviceInstanceRetirementIdentitiesTable {
+  org_id: string;
+  device_id: string;
+  provider: string;
+  instance_generation: string;
+  provider_generation: string;
+}
+
 export interface DeviceInstanceDestructionsTable {
   device_id: string;
   provider: string;
@@ -2286,6 +2295,7 @@ export interface KernelDatabase {
   device_retirement_members: DeviceRetirementMembersTable;
   /** Migration 0157: provider-confirmed destruction of a cloud instance incarnation. */
   device_instance_destructions: DeviceInstanceDestructionsTable;
+  device_instance_retirement_identities: DeviceInstanceRetirementIdentitiesTable;
   sandbox_operation_intents: SandboxOperationIntentsTable;
   sandbox_operation_payload_chunks: SandboxOperationPayloadChunksTable;
   permission_config_publication: PermissionConfigPublicationTable;

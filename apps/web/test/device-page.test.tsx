@@ -458,12 +458,71 @@ describe("重建文件", () => {
 
   it("a device a retirement blocks says it needs attention and what helps, without a reset", async () => {
     await renderDevice(dev({ provider: "device-local", retirement: "recreateRequired" }));
-    expect(await screen.findByText(E.detail.recreateRequiredNote)).toBeTruthy();
+    expect(await screen.findByText(E.detail.localRetirementNote)).toBeTruthy();
+    expect(screen.getByRole("button", { name: E.detail.checkRetirement })).toBeTruthy();
     expect(screen.getAllByText(E.state.blocked).length).toBeGreaterThan(0);
     expect(screen.queryByRole("button", { name: E.detail.resetFiles })).toBeNull();
     cleanup();
     await renderDevice(dev({ provider: "device-local", retirement: "pending" }));
     expect(await screen.findByText(E.detail.retirementPendingNote)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: E.detail.checkRetirement })).toBeNull();
+  });
+
+  it("checks retirement on the owner's device and refreshes it after proof arrives", async () => {
+    const blocked = dev({
+      provider: "device-local",
+      retirement: "recreateRequired",
+      online: false,
+    });
+    const key = `POST ${BASE}/e1/retirement/check`;
+    let current = blocked;
+    let reply!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      reply = resolve;
+    });
+    const { client } = await renderDevice(blocked, {
+      routes: {
+        [`GET ${BASE}/e1`]: () => json(200, { device: current }),
+        [key]: () => pending,
+      },
+    });
+    client.setQueryData(keys.org("o1").devices(), { items: [blocked] });
+    const user = userEvent.setup();
+    const button = await screen.findByRole("button", { name: E.detail.checkRetirement });
+    await user.click(button);
+    await vi.waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(true));
+    expect(lastCall(key)).toBeDefined();
+    current = dev({ provider: "device-local" });
+    reply(json(200, { status: "clear" }));
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("button", { name: E.detail.checkRetirement })).toBeNull();
+      expect(screen.queryByText(E.detail.localRetirementNote)).toBeNull();
+      expect(client.getQueryState(keys.org("o1").devices())?.isInvalidated).toBe(true);
+    });
+  });
+
+  it.each(["blocked", "busy"] as const)("keeps the action available after %s", async (status) => {
+    const device = dev({ provider: "device-local", retirement: "recreateRequired" });
+    await renderDevice(device, {
+      routes: { [`POST ${BASE}/e1/retirement/check`]: () => json(200, { status }) },
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: E.detail.checkRetirement }));
+    expect(
+      await screen.findByText(
+        status === "blocked" ? E.detail.localRetirementBlocked : E.detail.localRetirementBusy,
+      ),
+    ).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: E.detail.checkRetirement }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+
+  it("leaves a cloud quarantine on its existing recovery instructions", async () => {
+    await renderDevice(dev({ retirement: "recreateRequired" }));
+    expect(await screen.findByText(E.detail.recreateRequiredNote)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: E.detail.checkRetirement })).toBeNull();
   });
 
   it("never without a report, nor while the provider is off", async () => {

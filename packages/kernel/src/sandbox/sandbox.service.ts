@@ -131,6 +131,7 @@ import type { KernelLogger } from "../log.js";
 import { effectiveSandboxLimits, readOrgSettings } from "../orgs/settings.service.js";
 import { isStorageError } from "../runtime/permission-context-errors.js";
 import { canonicalJson } from "../tools/canonical-json.js";
+import { untilAborted } from "../until-aborted.js";
 import { attachmentsDir } from "./attachments-path.js";
 import {
   CloudPermissionSnapshots,
@@ -152,7 +153,11 @@ import {
   type SandboxPathLease,
   sandboxBusy,
 } from "./leases.js";
-import { isKnownProvider, LegacyRetirementStore } from "./legacy-retirement.js";
+import {
+  isKnownProvider,
+  LegacyRetirementStore,
+  type LocalRetirementCheck,
+} from "./legacy-retirement.js";
 import { ManagedDeviceContextFailed } from "./managed-device-context.js";
 import {
   type AppliedLimits,
@@ -177,6 +182,9 @@ import {
   type DeviceProviderEntry,
   DeviceProviders,
   isInProcessName,
+  LOCAL_RETIREMENT_PROVIDER,
+  localRetirementGeneration,
+  RETIREMENT_GENERATION,
   servesDialIn,
 } from "./providers.js";
 import { isDeviceRequestNotSent } from "./request-not-sent.js";
@@ -198,6 +206,7 @@ const HOLDER_TTL_MARGIN_MS = 10 * 60_000;
 const PATH_LEASE_WAIT_MS = 30_000;
 /** Time limit of one provider call in maintenance (suspend, destroy). */
 const SWEEP_OP_TIMEOUT_MS = 120_000;
+const RETIREMENT_CHECK_TIMEOUT_MS = 15_000;
 /** How long a cloud device's lifecycle reconcile waits before the sweep tries it again (B-12). */
 const RECONCILE_RETRY_SECONDS = 600;
 /**
@@ -627,10 +636,13 @@ export const retirementPending = (): ApiError =>
  * will ever cover it (an incarnation replaced without a recorded confirmed destruction, or an
  * unknown one it cannot clear) (503, 8.5): the owner deletes the device and creates it again.
  */
-export const recreateRequired = (): ApiError =>
+export const recreateRequired = (local = false): ApiError =>
   new RetirementPendingError(
     "device.recreate_required",
-    "Background work started by an earlier version may still be running on an earlier instance of this device, and that instance can no longer be verified as destroyed. Delete this device and create it again.",
+    local
+      ? "Earlier background work on the connected machine has not been confirmed stopped. If you own this device, open its device page and choose Check again."
+      : "Background work started by an earlier version may still be running on an earlier instance of this device, and that instance can no longer be verified as destroyed. Delete this device and create it again.",
+    local ? [{ reason: "local_retirement" }] : undefined,
   );
 const isRetirementPending = (err: unknown): boolean => err instanceof RetirementPendingError;
 
@@ -804,6 +816,9 @@ export class SandboxService {
       | "membersOf"
       | "recordDestruction"
       | "destructionRecorded"
+      | "quarantinedLocal"
+      | "localProviderGeneration"
+      | "resolveLocalProof"
     >,
     /** The cloud snapshot writer's reconcile, for the lifecycle reconcile of marked devices (B-12). */
     @Inject(CloudPermissionSnapshots)
@@ -3276,6 +3291,112 @@ export class SandboxService {
     }
   }
 
+  /** The owner's proof-only pass of the retirement gate, with no provider lifecycle mutation. */
+  async checkLocalRetirement(
+    owner: Pick<LocalRetirementCheck, "orgId" | "deviceId" | "accountId">,
+    requested: AbortSignal,
+  ): Promise<"clear" | "blocked" | "busy"> {
+    const { orgId, deviceId, accountId } = owner;
+    if (!(await this.ownerLocalProvider(owner))) return "blocked";
+    const lease = await this.leases.tryExclusive(deviceId, { unlessStreams: true });
+    if (!lease) return "busy";
+    const signal = AbortSignal.any([
+      requested,
+      lease.signal,
+      AbortSignal.timeout(RETIREMENT_CHECK_TIMEOUT_MS),
+    ]);
+    try {
+      const p = await this.ownerLocalProvider(owner);
+      const attest = p?.impl.retirement;
+      if (!p || !attest || signal.aborted) return "blocked";
+      if (!(await this.retirement.hasUnresolved(deviceId))) return "clear";
+      const row = await this.readRow(owner);
+      if (
+        !row?.handle ||
+        row.handle.id !== deviceId ||
+        row.provider !== p.plugin ||
+        !row.had_instance ||
+        (row.status !== "running" && row.status !== "suspended")
+      )
+        return "blocked";
+      const currentGeneration = String(row.created_at.getTime());
+      const currentProviderGeneration = localRetirementGeneration(p, row.handle, deviceId);
+      if (!RETIREMENT_GENERATION.test(currentGeneration) || currentProviderGeneration === undefined)
+        return "blocked";
+      const machine = await this.db
+        .selectFrom("device_machines")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("account_id", "=", accountId)
+        .where("revoked_at", "is", null)
+        .executeTakeFirst();
+      if (!machine || signal.aborted) return "blocked";
+      const fence = { gen: row.generation };
+      await this.fenced(lease, deviceId, fence, {});
+      const check: LocalRetirementCheck = {
+        ...owner,
+        machineId: machine.id,
+        currentGeneration,
+        fence: fence.gen,
+      };
+      for (const o of await this.retirement.quarantinedLocal(check)) {
+        if (signal.aborted) break;
+        const recorded = await this.retirement.destructionRecorded(
+          deviceId,
+          o.provider,
+          o.instanceGeneration,
+        );
+        const providerGeneration = recorded
+          ? undefined
+          : await this.retirement.localProviderGeneration(o);
+        if (!recorded) {
+          if (
+            providerGeneration === undefined ||
+            BigInt(providerGeneration) >= BigInt(currentProviderGeneration)
+          )
+            continue;
+          const confirmed = await untilAborted(
+            Promise.resolve().then(() =>
+              attest.attestRetired(deviceId, providerGeneration, signal),
+            ),
+            signal,
+          ).catch(() => false);
+          if (confirmed !== true) continue;
+        }
+        if (signal.aborted || !(await lease.renew())) break;
+        if (!(await this.selection.isOnInOrg(orgId, p.plugin))) break;
+        await this.retirement.resolveLocalProof(check, o, providerGeneration, signal);
+      }
+      return (await this.retirement.hasUnresolved(deviceId)) ? "blocked" : "clear";
+    } catch (err) {
+      if (signal.aborted || err instanceof SandboxLockLostError) return "blocked";
+      throw err;
+    } finally {
+      await lease.release();
+    }
+  }
+
+  private async ownerLocalProvider(
+    owner: Pick<LocalRetirementCheck, "orgId" | "deviceId" | "accountId">,
+  ): Promise<DeviceProviderEntry | undefined> {
+    const row = await this.db
+      .selectFrom("devices")
+      .select("provider")
+      .where("org_id", "=", owner.orgId)
+      .where("id", "=", owner.deviceId)
+      .where("owner_kind", "=", "personal")
+      .where("owner_account_id", "=", owner.accountId)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    if (!row) throw deviceNotFound();
+    if (row.provider !== LOCAL_RETIREMENT_PROVIDER) return undefined;
+    const p = this.providers.forDevice(row.provider);
+    return p && servesDialIn(p) && (await this.selection.isOnInOrg(owner.orgId, p.plugin))
+      ? p
+      : undefined;
+  }
+
   /**
    * The worker's retirement of a device's old incarnations (8.5, `RetireLegacyTasksJob`): one try
    * at the exclusive lifecycle lease, then the same gate as every acquisition. `busy`: a holder
@@ -3915,7 +4036,10 @@ export class SandboxService {
         still.impl.suspend(still.handle, s),
       );
     } else if (still !== null && resumed !== undefined) resumed.resumed = true;
-    if (pending) throw failed ? retirementPending() : recreateRequired();
+    if (pending)
+      throw failed
+        ? retirementPending()
+        : recreateRequired(now?.provider === LOCAL_RETIREMENT_PROVIDER);
     return now;
   }
 
@@ -4337,6 +4461,20 @@ export class SandboxService {
     // instance has none yet (NULL): its first commit is no roots change (no consent reset, no
     // revoke)
     const committedRoots = row.permission_roots ?? (row.handle ? rootsOf(row.handle) : null);
+    const previousGeneration =
+      row.handle && row.had_instance && row.provider === p.plugin
+        ? localRetirementGeneration(p, row.handle, id)
+        : undefined;
+    if (previousGeneration !== undefined)
+      await runOutsideTransaction(() =>
+        this.instanceWrites.preserveRetirementIdentity(
+          ctx.orgId,
+          id,
+          fence.gen,
+          previousGeneration,
+          held.signal,
+        ),
+      );
     await this.fenced(held, id, fence, {
       org_id: ctx.orgId,
       provider: p.plugin,
@@ -4445,6 +4583,7 @@ export class SandboxService {
           },
           held.signal,
           support,
+          localRetirementGeneration(p, handle, id),
         ),
       );
       fence.gen++;

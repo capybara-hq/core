@@ -304,6 +304,11 @@ export const renameDevice = (orgId: string, id: string, name: string) =>
 export const deleteDevice = (orgId: string, id: string) =>
   apiFetch<void>(`${org(orgId)}/${enc(id)}`, { method: "DELETE" });
 
+export const checkDeviceRetirement = (orgId: string, id: string) =>
+  apiFetch<{ status: "clear" | "blocked" | "busy" }>(`${org(orgId)}/${enc(id)}/retirement/check`, {
+    method: "POST",
+  });
+
 export const resetDeviceFiles = (orgId: string, id: string) =>
   apiFetch<void>(`${org(orgId)}/${enc(id)}/files/reset`, { method: "POST" });
 

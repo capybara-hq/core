@@ -777,6 +777,104 @@ describe("revoked managed starts on an incarnation that no longer runs (8.4 hand
         FROM capybara.sandbox_operation_intents WHERE operation_id = ${op}`.execute(raw)
     ).rows[0]?.revoke_acknowledged;
 
+  it("the owner can resolve quarantine only with proof for the exact older local generation", async () => {
+    await db
+      .insertInto("memberships")
+      .values({ org_id: seed.orgId, account_id: seed.accountId, role: "member" })
+      .execute();
+    const provider = "device-local";
+    const dev = await seedDevice(raw, seed.orgId, seed.accountId, provider);
+    const kernelGeneration = "1700000000000";
+    const providerGeneration = "1800000000000";
+    const currentProviderGeneration = "1800000000001";
+    await db
+      .insertInto("device_instances")
+      .values({
+        device_id: dev,
+        org_id: seed.orgId,
+        provider,
+        created_at: new Date(Number(kernelGeneration) + 1),
+        had_instance: true,
+        status: "running",
+        handle: JSON.stringify({ id: dev, generation: currentProviderGeneration }),
+      })
+      .execute();
+    await db
+      .insertInto("device_machines")
+      .values({
+        device_id: dev,
+        org_id: seed.orgId,
+        account_id: seed.accountId,
+        credential_hash: "test-retirement-credential",
+        name: "workstation",
+        os: "darwin",
+        arch: "arm64",
+      })
+      .execute();
+    const op = await revokedStart(dev, provider, kernelGeneration);
+    const attestRetired = vi.fn(async () => false);
+    const impl = {
+      ...cloud,
+      dialIn: { onHello: async () => ({ ok: true as const }) },
+      retirement: {
+        generation: () => currentProviderGeneration,
+        attestRetired,
+      },
+    };
+    const s = sandboxServiceFor({
+      db,
+      redis,
+      providers: () => [{ plugin: provider, version: "1.0.0", impl }],
+      config: () => config,
+      log: {},
+      retirement,
+    });
+
+    expect(await s.retireLegacy(dev)).toBe("unavailable");
+    expect(attestRetired).not.toHaveBeenCalled();
+    const owner = { orgId: seed.orgId, accountId: seed.accountId, deviceId: dev };
+    // An exact kernel obligation still needs a trusted pairing to the machine's generation.
+    expect(await s.checkLocalRetirement(owner, signal())).toBe("blocked");
+    expect(attestRetired).not.toHaveBeenCalled();
+    await db
+      .updateTable("sandbox_operation_intents")
+      .set({
+        execution_ref: JSON.stringify({
+          operationId: op,
+          executionId: randomUUID(),
+          instanceId: dev,
+          instanceGeneration: providerGeneration,
+        }),
+      })
+      .where("operation_id", "=", op)
+      .execute();
+    expect(await s.checkLocalRetirement(owner, signal())).toBe("blocked");
+    expect(await obligations(dev)).toMatchObject([{ state: "quarantined" }]);
+
+    attestRetired.mockResolvedValueOnce(true);
+    expect(await s.checkLocalRetirement(owner, signal())).toBe("clear");
+    expect(attestRetired.mock.calls).toEqual([
+      [dev, providerGeneration, expect.any(AbortSignal)],
+      [dev, providerGeneration, expect.any(AbortSignal)],
+    ]);
+    expect(await retirement.destructionRecorded(dev, provider, kernelGeneration)).toBe(true);
+    expect(await retirement.destructionRecorded(dev, provider, providerGeneration)).toBe(false);
+    expect(
+      await db
+        .selectFrom("device_instance_retirement_identities")
+        .select(["instance_generation", "provider_generation"])
+        .where("device_id", "=", dev)
+        .execute(),
+    ).toEqual([{ instance_generation: kernelGeneration, provider_generation: providerGeneration }]);
+    expect(await obligations(dev)).toMatchObject([
+      { state: "resolved", resolution: "provider-destroyed" },
+    ]);
+    expect((await job(s).runOnce()).settled).toBe(1);
+    expect(await acknowledged(op)).toBe(true);
+    expect((await job(s).runOnce()).settled).toBe(0);
+    expect(calls).toEqual([]);
+  });
+
   it("a new generation alone never clears it; a confirmed destroy of exactly it does", async () => {
     const s = service();
     const dev = await seedDevice(raw, seed.orgId, seed.accountId);

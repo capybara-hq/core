@@ -199,6 +199,12 @@ describe("sandbox tool errors", () => {
     expect(message(mapped)).toBe(text);
   });
 
+  it("a local quarantine tells the owner how to check retirement", () => {
+    const mapped = mapSandboxError(recreateRequired(true), undefined);
+    expect(message(mapped)).toContain("Ask the device's owner");
+    expect(message(mapped)).toContain("Check again");
+  });
+
   it("a scope the device refuses as invalid is a kernel invariant break: fixed text, logged", () => {
     const warned: unknown[][] = [];
     const mapped = mapSandboxError(

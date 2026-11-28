@@ -299,6 +299,46 @@ describe("devices API", () => {
     }
   });
 
+  it("only a device owner's web session can initiate a retirement check", async () => {
+    const me = await member();
+    const env = await create(me.req, "Retirement check");
+    const url = `${base()}/${env.id}/retirement/check`;
+    const req = { method: "POST" as const, url };
+    const csrf = { "x-capybara-csrf": "1" };
+    const { token: pat } = await apiTokensFor(db).createPersonal(me.id, { name: "cli" });
+    const { token: service } = await apiTokensFor(db).createService(orgId, {
+      name: "retirement-check",
+      role: "admin",
+      createdBy: ownerId,
+    });
+
+    expect((await k.http.inject({ ...req, headers: csrf })).statusCode).toBe(401);
+    expect(
+      errCode(
+        await k.http.inject({ ...req, headers: { ...csrf, authorization: `Bearer ${pat}` } }),
+      ),
+    ).toBe("auth.session_required");
+    expect(
+      errCode(
+        await k.http.inject({ ...req, headers: { ...csrf, authorization: `Bearer ${service}` } }),
+      ),
+    ).toBe("forbidden");
+    expect(errCode(await owner(req))).toBe("device.not_found");
+    const anotherOrg = await createOrg(me.req, "another-organization");
+    expect(
+      errCode(
+        await me.req({
+          method: "POST",
+          url: `/api/v1/orgs/${anotherOrg}/devices/${env.id}/retirement/check`,
+        }),
+      ),
+    ).toBe("device.not_found");
+
+    const cloud = await me.req(req);
+    expect(cloud.statusCode).toBe(200);
+    expect(cloud.json()).toEqual({ status: "blocked" });
+  });
+
   it("another member gets not_found for my device", async () => {
     const me = await member();
     const other = await member();

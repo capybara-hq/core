@@ -1,3 +1,4 @@
+import { parseSandboxExecutionRef } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -5,6 +6,7 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { PermissionAuthorityLock } from "./permission-authority-lock.js";
+import { LOCAL_RETIREMENT_PROVIDER, RETIREMENT_GENERATION } from "./providers.js";
 
 /**
  * Legacy retirement (permission runtime cutover phase 8.5): the durable legacy-launch freeze and
@@ -51,6 +53,16 @@ export interface RetirementObligation {
   attempts: number;
   /** When it was recorded (a cloud `unknown` one resolves only if recorded after the freeze). */
   createdAt: Date;
+}
+
+/** An owner-initiated proof check, fenced to the machine and current kernel incarnation it read. */
+export interface LocalRetirementCheck {
+  orgId: string;
+  deviceId: string;
+  accountId: string;
+  machineId: string;
+  currentGeneration: string;
+  fence: number;
 }
 
 /** {@link LegacyRetirementStore.freeze}'s answer: the freeze is published and enumerated. */
@@ -871,6 +883,216 @@ export class LegacyRetirementStore {
           ),
         ]),
       );
+  }
+
+  /** The exact old obligations the owner may check, within their guarded org. */
+  async quarantinedLocal(check: LocalRetirementCheck): Promise<RetirementObligation[]> {
+    const rows = await this.db
+      .selectFrom("device_retirement_obligations")
+      .selectAll()
+      .where("org_id", "=", check.orgId)
+      .where("device_id", "=", check.deviceId)
+      .where("provider", "=", LOCAL_RETIREMENT_PROVIDER)
+      .where("state", "=", "quarantined")
+      .orderBy("id", "asc")
+      .execute();
+    return rows
+      .map(toObligation)
+      .filter(
+        (row) =>
+          RETIREMENT_GENERATION.test(row.instanceGeneration) &&
+          BigInt(row.instanceGeneration) < BigInt(check.currentGeneration),
+      );
+  }
+
+  /** Correlate the kernel incarnation to a single exact generation of the local provider. */
+  async localProviderGeneration(o: RetirementObligation): Promise<string | undefined> {
+    if (
+      o.provider !== LOCAL_RETIREMENT_PROVIDER ||
+      !RETIREMENT_GENERATION.test(o.instanceGeneration)
+    )
+      return undefined;
+    const identity = await this.db
+      .selectFrom("device_instance_retirement_identities")
+      .select("provider_generation")
+      .where("org_id", "=", o.orgId)
+      .where("device_id", "=", o.deviceId)
+      .where("provider", "=", o.provider)
+      .where("instance_generation", "=", o.instanceGeneration)
+      .executeTakeFirst();
+    const members = await this.db
+      .selectFrom("device_retirement_members as m")
+      .leftJoin("sandbox_operation_intents as i", (join) =>
+        join.onRef("i.operation_id", "=", "m.ref_id").on("i.org_id", "=", o.orgId),
+      )
+      .select([
+        "m.kind",
+        "m.ref_id",
+        "i.device_id",
+        "i.provider",
+        "i.method",
+        "i.state",
+        "i.instance_generation",
+        "i.execution_ref",
+      ])
+      .where("m.obligation_id", "=", o.id)
+      .execute();
+    let generation = identity?.provider_generation;
+    for (const member of members) {
+      if (
+        member.kind !== "revoked-start" ||
+        member.device_id !== o.deviceId ||
+        member.provider !== o.provider ||
+        member.method !== "backgroundStart" ||
+        member.state !== "revoked" ||
+        member.instance_generation !== o.instanceGeneration
+      )
+        return undefined;
+      try {
+        const ref = parseSandboxExecutionRef(member.execution_ref);
+        if (
+          ref.instanceId !== o.deviceId ||
+          ref.operationId !== member.ref_id ||
+          !RETIREMENT_GENERATION.test(ref.instanceGeneration) ||
+          (generation !== undefined && generation !== ref.instanceGeneration)
+        )
+          return undefined;
+        generation = ref.instanceGeneration;
+      } catch {
+        return undefined;
+      }
+    }
+    if (generation === undefined || identity !== undefined) return generation;
+    const conflicting = await this.db
+      .selectFrom("device_instance_retirement_identities")
+      .select("instance_generation")
+      .where("org_id", "=", o.orgId)
+      .where("device_id", "=", o.deviceId)
+      .where("provider", "=", o.provider)
+      .where("provider_generation", "=", generation)
+      .where("instance_generation", "!=", o.instanceGeneration)
+      .executeTakeFirst();
+    return conflicting === undefined ? generation : undefined;
+  }
+
+  /** Commit exact evidence only while all identities seen by the owner check still hold. */
+  @Transactional({ propagation: "requires_new" })
+  async resolveLocalProof(
+    check: LocalRetirementCheck,
+    o: RetirementObligation,
+    providerGeneration: string | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    signal.throwIfAborted();
+    if (
+      o.orgId !== check.orgId ||
+      o.deviceId !== check.deviceId ||
+      o.provider !== LOCAL_RETIREMENT_PROVIDER ||
+      !RETIREMENT_GENERATION.test(o.instanceGeneration) ||
+      BigInt(o.instanceGeneration) >= BigInt(check.currentGeneration)
+    )
+      return;
+    const org = await this.db
+      .selectFrom("orgs")
+      .select("id")
+      .where("id", "=", check.orgId)
+      .where("deleted_at", "is", null)
+      .forShare()
+      .executeTakeFirst();
+    const member =
+      org &&
+      (await this.db
+        .selectFrom("memberships")
+        .select("account_id")
+        .where("org_id", "=", check.orgId)
+        .where("account_id", "=", check.accountId)
+        .forShare()
+        .executeTakeFirst());
+    if (!member) return;
+    const owner = await this.db
+      .selectFrom("devices")
+      .select("id")
+      .where("org_id", "=", check.orgId)
+      .where("id", "=", check.deviceId)
+      .where("owner_kind", "=", "personal")
+      .where("owner_account_id", "=", check.accountId)
+      .where("provider", "=", LOCAL_RETIREMENT_PROVIDER)
+      .where("deleted_at", "is", null)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (!owner) return;
+    const machine = await this.db
+      .selectFrom("device_machines")
+      .select("id")
+      .where("org_id", "=", check.orgId)
+      .where("device_id", "=", check.deviceId)
+      .where("account_id", "=", check.accountId)
+      .where("id", "=", check.machineId)
+      .where("revoked_at", "is", null)
+      .forShare()
+      .executeTakeFirst();
+    if (!machine) return;
+    const instance = await this.db
+      .selectFrom("device_instances")
+      .select("created_at")
+      .where("org_id", "=", check.orgId)
+      .where("device_id", "=", check.deviceId)
+      .where("provider", "=", LOCAL_RETIREMENT_PROVIDER)
+      .where("generation", "=", check.fence)
+      .where("status", "in", ["running", "suspended"])
+      .where("handle", "is not", null)
+      .where("had_instance", "=", true)
+      .forUpdate()
+      .executeTakeFirst();
+    if (String(instance?.created_at.getTime()) !== check.currentGeneration) return;
+    // Same row lock as addMember. A conflicting member that arrived during the RPC defeats proof.
+    const obligation = await this.db
+      .selectFrom("device_retirement_obligations")
+      .select("id")
+      .where("org_id", "=", check.orgId)
+      .where("device_id", "=", check.deviceId)
+      .where("provider", "=", o.provider)
+      .where("instance_generation", "=", o.instanceGeneration)
+      .where("id", "=", o.id)
+      .where("state", "=", "quarantined")
+      .forUpdate()
+      .executeTakeFirst();
+    if (!obligation) return;
+    const recorded = await this.destructionRecorded(o.deviceId, o.provider, o.instanceGeneration);
+    if (
+      !recorded &&
+      (providerGeneration === undefined ||
+        (await this.localProviderGeneration(o)) !== providerGeneration)
+    )
+      return;
+    signal.throwIfAborted();
+    if (!recorded && providerGeneration !== undefined)
+      await this.db
+        .insertInto("device_instance_retirement_identities")
+        .values({
+          org_id: o.orgId,
+          device_id: o.deviceId,
+          provider: o.provider,
+          instance_generation: o.instanceGeneration,
+          provider_generation: providerGeneration,
+        })
+        .onConflict((oc) =>
+          oc.columns(["org_id", "device_id", "provider", "instance_generation"]).doNothing(),
+        )
+        .execute();
+    await this.recordDestruction(o.deviceId, o.provider, o.instanceGeneration);
+    await this.db
+      .updateTable("device_retirement_obligations")
+      .set({
+        state: "resolved",
+        resolution: "provider-destroyed",
+        resolved_at: sql<Date>`now()`,
+        last_error: null,
+      })
+      .where("org_id", "=", check.orgId)
+      .where("id", "=", o.id)
+      .execute();
+    signal.throwIfAborted();
   }
 
   /** The members of one obligation, oldest first. */
