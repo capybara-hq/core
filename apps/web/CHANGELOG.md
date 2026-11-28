@@ -1,5 +1,25 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.144
+
+### Patch Changes
+
+- 3ef0b3d: The composer's place tray shows 32 above the field (maintainer decision 2026-11-29): space.1 around
+  control.dense pickers padded space.3, so their text (a locked one's too) stays aligned with the
+  field's. A sent bubble's connector and resource tokens lead with the connector's icon, built from
+  the logged connector id, falling back to the initial (#1109).
+- 8f54d57: Keep extension configuration buttons from triggering the row action, and show the endpoint
+  schema's field titles in the connector editor.
+- 9480909: Show the connectors that agent templates need in the org plugin enable review and plugin detail. Show an unavailable state for built-in connector templates without a connector.
+- fec8aed: The right panel's loading skeleton and failure line for an embedded extension tab (the browser
+  panel) no longer run against the panel's edges: both take the padded body's inset.
+- Updated dependencies [3ef0b3d]
+- Updated dependencies [2006bc7]
+- Updated dependencies [a33157e]
+- Updated dependencies [9a65708]
+- Updated dependencies [6528bb1]
+  - @capybara-hq/design@0.2.0-rc.57
+
 ## 0.1.0-rc.143
 
 ### Patch Changes

@@ -1,5 +1,25 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.117
+
+### Patch Changes
+
+- a32cd64: Channels: a delivery failure recorded on a connection is no longer cleared when the connection has
+  held for a lease period; only the connect failures it recovered from are.
+- 8f54d57: Keep extension configuration buttons from triggering the row action, and show the endpoint
+  schema's field titles in the connector editor.
+- 67a4c60: Devices: an instance its provider reports gone is now destroyed with confirmation, and that
+  destruction recorded, before it is rebuilt (a limits recreate records its destroy too). A revoked
+  background start on the old instance then settles instead of quarantining the device with
+  `device.recreate_required`. A device that a retirement obligation blocks now says so in the device
+  view (`retirement`), on the web ("Needs attention" with what helps) and in the Platform tool. The
+  tool text of that refusal also says that attachments can still be read with Read and file_id.
+- 216d868: Record the rerun point on `permission_reviewed` when a browser tool call reruns under an existing loopback port grant, so a crash before attempt 2 resumes the rerun instead of ending as `Result unknown`.
+- 9480909: Show the connectors that agent templates need in the org plugin enable review and plugin detail. Show an unavailable state for built-in connector templates without a connector.
+- a8604f0: Support `ctx.ui.query` for `platform.page` contributions (`POST /api/v1/admin/ui/query/:plugin/:id`) with `UiPlatformQueryArgs`.
+- Updated dependencies [a8604f0]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.92
+
 ## 0.1.0-rc.116
 
 ### Patch Changes
