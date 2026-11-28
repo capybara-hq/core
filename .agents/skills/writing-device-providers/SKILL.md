@@ -273,9 +273,10 @@ Every provider must follow these; the kernel's behaviour below assumes them. How
     page. That Web-session action checks the exact older local binding under the device's lifecycle
     lease. The optional `DeviceProvider.retirement` capability correlates the provider generation
     with the kernel incarnation and asks the authenticated machine for durable journal proof.
-    The action records confirmed destruction and resolves only the matching quarantine. Missing,
-    conflicting, or failed evidence leaves it blocked. Readiness reports and newer generation
-    numbers are insufficient. The worker settles the existing members after resolution. The
+    The action records its attestation separately from physical destruction and resolves only the
+    matching quarantine. Missing, conflicting, or failed evidence leaves it blocked. Readiness
+    reports and newer generation numbers are insufficient. The worker settles validated members
+    after resolution, and a new member reopens the proof-based resolution. The
     design and release order are in
     [local retirement proof](../../../docs/superpowers/specs/2026-11-29-local-device-retirement-proof-design.md).
   - **Same-name replacement carries the barrier.** The `unknown` rule holds only because every rebuild on one provider goes

@@ -115,6 +115,13 @@ function replica(
 }
 
 const signal = () => AbortSignal.timeout(50_000);
+function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 /** One ordinary use on the managed route (as a tool call does): the instance it ran on. */
 const use = (s: SandboxService, deviceId: string) =>
   managedUse(
@@ -263,8 +270,8 @@ it("a second replica cannot check concurrently and a replaced machine's late pro
     })
     .execute();
 
-  const sawQuery = Promise.withResolvers<void>();
-  const reply = Promise.withResolvers<boolean>();
+  const sawQuery = deferred<void>();
+  const reply = deferred<boolean>();
   const attest = vi.fn(async () => {
     sawQuery.resolve();
     return reply.promise;

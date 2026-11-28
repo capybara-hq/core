@@ -31,7 +31,9 @@ import { LOCAL_RETIREMENT_PROVIDER, RETIREMENT_GENERATION } from "./providers.js
  *   (`SandboxService` gate), the same for every provider: an incarnation is destroyed whole by its
  *   provider (confirmed destruction, the file system kept) or found destroyed by a recorded
  *   confirmed destruction; a replaced one without recorded destruction and an unknown one are
- *   quarantined. Nothing here resolves on a new generation, a timeout or a process scan.
+ *   quarantined. The owner can resolve exact local retirement through verified machine proof.
+ *   That path records its provenance and reopens when a newly discovered member needs checking.
+ *   Nothing here resolves on a new generation, a timeout or a process scan.
  */
 
 /** The freeze's single row id. */
@@ -248,6 +250,23 @@ function legacyKey(r: {
     r.legacy_dispatch_provider ??
     (current && r.instance_provider ? r.instance_provider : "unknown");
   return { provider, generation };
+}
+
+function localGenerationOf(
+  refValue: unknown,
+  deviceId: string,
+  operationId: string,
+): string | undefined {
+  try {
+    const ref = parseSandboxExecutionRef(refValue);
+    return ref.instanceId === deviceId &&
+      ref.operationId === operationId &&
+      RETIREMENT_GENERATION.test(ref.instanceGeneration)
+      ? ref.instanceGeneration
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const toObligation = (r: {
@@ -500,8 +519,8 @@ export class LegacyRetirementStore {
    * all). The `(status = 'running' OR kill_pending OR sid IS NULL)` conjunct is the partial index's
    * predicate (0157), stated as is so the planner can use it.
    */
-  // org-filter: a query fragment, not run here: its callers (the retirement sweep's methods)
-  // execute it inside their asPlatform
+  // org-filter: callers execute this fragment inside the platform sweep or add the owner check's
+  // exact org to it before it runs
   private legacyCandidates(deviceId?: string) {
     let q = this.db
       .selectFrom("background_tasks as t")
@@ -937,32 +956,68 @@ export class LegacyRetirementStore {
       ])
       .where("m.obligation_id", "=", o.id)
       .execute();
-    let generation = identity?.provider_generation;
-    for (const member of members) {
-      if (
-        member.kind !== "revoked-start" ||
-        member.device_id !== o.deviceId ||
-        member.provider !== o.provider ||
-        member.method !== "backgroundStart" ||
-        member.state !== "revoked" ||
-        member.instance_generation !== o.instanceGeneration
+    if (
+      members.some(
+        (member) =>
+          member.kind !== "revoked-start" ||
+          member.device_id !== o.deviceId ||
+          member.provider !== o.provider ||
+          member.method !== "backgroundStart" ||
+          member.state !== "revoked" ||
+          member.instance_generation !== o.instanceGeneration,
       )
+    )
+      return undefined;
+    // The scanner may not have attached an earlier launch yet. A relevant legacy launch or a
+    // divergent retained managed ref defeats proof even before it becomes a member.
+    const legacy = await this.legacyCandidates(o.deviceId)
+      .where("t.org_id", "=", o.orgId)
+      .execute();
+    if (
+      legacy.some((candidate) => {
+        const origin = legacyKey(candidate);
+        return (
+          origin.generation === o.instanceGeneration &&
+          (origin.provider === o.provider || origin.provider === "unknown")
+        );
+      })
+    )
+      return undefined;
+    const references = this.db
+      .selectFrom("sandbox_operation_intents")
+      .select(["operation_id", "execution_ref"])
+      .where("org_id", "=", o.orgId)
+      .where("device_id", "=", o.deviceId)
+      .where("provider", "=", o.provider)
+      .where("method", "=", "backgroundStart")
+      .where("execution_ref", "is not", null);
+    const retained = await references
+      .where("instance_generation", "=", o.instanceGeneration)
+      .execute();
+    let generation = identity?.provider_generation;
+    for (const row of [
+      ...members.map((member) => ({
+        operation_id: member.ref_id,
+        execution_ref: member.execution_ref,
+      })),
+      ...retained,
+    ]) {
+      const claimed = localGenerationOf(row.execution_ref, o.deviceId, row.operation_id);
+      if (claimed === undefined || (generation !== undefined && generation !== claimed))
         return undefined;
-      try {
-        const ref = parseSandboxExecutionRef(member.execution_ref);
-        if (
-          ref.instanceId !== o.deviceId ||
-          ref.operationId !== member.ref_id ||
-          !RETIREMENT_GENERATION.test(ref.instanceGeneration) ||
-          (generation !== undefined && generation !== ref.instanceGeneration)
-        )
-          return undefined;
-        generation = ref.instanceGeneration;
-      } catch {
-        return undefined;
-      }
+      generation = claimed;
     }
-    if (generation === undefined || identity !== undefined) return generation;
+    if (generation === undefined) return undefined;
+    const reverse = await references
+      .where("instance_generation", "!=", o.instanceGeneration)
+      .where(sql<string>`execution_ref ->> 'instanceGeneration'`, "=", generation)
+      .execute();
+    if (
+      reverse.some(
+        (r) => localGenerationOf(r.execution_ref, o.deviceId, r.operation_id) !== undefined,
+      )
+    )
+      return undefined;
     const conflicting = await this.db
       .selectFrom("device_instance_retirement_identities")
       .select("instance_generation")
@@ -1075,12 +1130,16 @@ export class LegacyRetirementStore {
           provider: o.provider,
           instance_generation: o.instanceGeneration,
           provider_generation: providerGeneration,
+          attested_at: sql<Date>`now()`,
         })
         .onConflict((oc) =>
-          oc.columns(["org_id", "device_id", "provider", "instance_generation"]).doNothing(),
+          oc
+            .columns(["org_id", "device_id", "provider", "instance_generation"])
+            .doUpdateSet({ attested_at: sql<Date>`now()` }),
         )
         .execute();
-    await this.recordDestruction(o.deviceId, o.provider, o.instanceGeneration);
+    // Unconditional destruction readers, including older replicas and operation reconciliation,
+    // must never consume machine proof without checking the whole obligation's provenance.
     await this.db
       .updateTable("device_retirement_obligations")
       .set({

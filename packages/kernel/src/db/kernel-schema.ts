@@ -2257,6 +2257,7 @@ export interface DeviceInstanceRetirementIdentitiesTable {
   provider: string;
   instance_generation: string;
   provider_generation: string;
+  attested_at: TsNullable;
 }
 
 export interface DeviceInstanceDestructionsTable {
