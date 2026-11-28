@@ -120,16 +120,20 @@ export function fileContentBlock(f: {
       size: f.size,
     };
   }
+  const metadata = {
+    source,
+    name: f.name,
+    size: f.size,
+    ...(f.contentType.startsWith("text/") && { readByFileId: true as const }),
+  };
   if (isMediaContentType(f.contentType)) {
     return {
       type: "document",
       mediaType: f.contentType as DocumentBlock["mediaType"],
-      source,
-      name: f.name,
-      size: f.size,
+      ...metadata,
     };
   }
-  return { type: "file", mediaType: f.contentType, source, name: f.name, size: f.size };
+  return { type: "file", mediaType: f.contentType, ...metadata };
 }
 
 const notFound = () => new ApiError("file.not_found", "File not found");

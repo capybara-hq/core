@@ -2133,17 +2133,43 @@ describe("reconstructRequest：基线零漂移", () => {
     expect(again.request).toEqual(sent.at(-1));
   });
 
-  it("a text attachment over the inline cap is logged and rebuilt as a reference line, zero drift", async () => {
+  it("large text attachments name Read by file ID and replay without drift", async () => {
     reset();
     const agentId = await createAgent({ provider: "model-fake", model: "fake-v" });
     const conv = await createConv(owner, orgId, agentId);
     const big = Buffer.from("a".repeat(TEXT_INLINE_MAX_CHARS + 1), "utf8");
     const id = await attach("big.txt", big, "text/plain");
-    await postWithFiles(conv, "echo:read this", [id]);
+    const binary = await attach(
+      "bytes.zip",
+      Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+      "application/zip",
+    );
+    await postWithFiles(conv, "echo:read this", [id, binary]);
     await waitForTerminal(db, conv, 1, 30_000);
     const snap = await snapshotOf(conv);
-    const call = modelCalls(toEvents(snap))[0] as ModelCallEvent;
-    expect(call.payload.request.media).toEqual([{ attachmentId: id, outcome: "reference" }]);
+    const events = toEvents(snap);
+    const message = events.find((event) => event.type === "user_message");
+    const media = message?.payload.content.filter(
+      (block) => block.type === "document" || block.type === "file",
+    );
+    expect(media).toMatchObject([
+      { type: "document", readByFileId: true },
+      { type: "file", mediaType: "application/zip" },
+    ]);
+    expect(media?.[1]).not.toHaveProperty("readByFileId");
+    const call = modelCalls(events)[0] as ModelCallEvent;
+    expect(call.payload.request.media).toEqual([
+      { attachmentId: id, outcome: "reference" },
+      { attachmentId: binary, outcome: "reference" },
+    ]);
+    const blocks = sent[0]?.messages.flatMap((m) => m.content) ?? [];
+    const text = blocks.filter((b) => b.type === "text").map((b) => b.text);
+    expect(text.find((part) => part.startsWith('[Attached file "big.txt"'))).toContain(
+      `Read with file_id "${id}"`,
+    );
+    const binaryReference = text.find((part) => part.startsWith('[Attached file "bytes.zip"'));
+    expect(binaryReference).toContain("FetchAttachment");
+    expect(binaryReference).not.toContain("Read with file_id");
     await expectZeroDrift(conv, snap);
   });
 

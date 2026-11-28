@@ -612,11 +612,17 @@ export const attachmentReferenceText = (input: {
   uri: string;
   /** The content is text the model could read: it was not inlined because it is too long. */
   text?: boolean;
+  /** Set only for a text attachment whose log block carries the Read hint marker. */
+  readFileId?: string;
 }): string => {
   const why = input.text
     ? `${input.size} bytes of text; not sent inline. The file is available in the device on request.`
     : `${input.size} bytes — this model cannot read its content.`;
-  return `[Attached file ${quoted(input.name)} (${input.mediaType}), ${why} Unsigned object reference: ${input.uri}. Use FetchAttachment with the file name or this reference to copy it into the device.]`;
+  const readHint =
+    input.readFileId === undefined
+      ? ""
+      : ` If Read is available, use Read with file_id ${quoted(input.readFileId)} to read the text without a device.`;
+  return `[Attached file ${quoted(input.name)} (${input.mediaType}), ${why} Unsigned object reference: ${input.uri}. Use FetchAttachment with the file name or this reference to copy it into the device.${readHint}]`;
 };
 
 function placeholder(b: LogMedia, name: string): string {
@@ -721,6 +727,11 @@ export function resolveMedia(
         size: row.size,
         uri: row.uri,
         text: asText,
+        ...("readByFileId" in b &&
+          b.readByFileId === true &&
+          isText(b.mediaType) && {
+            readFileId: id,
+          }),
       });
     const mode = mediaMode(b, model);
     if (b.type === "file") {
