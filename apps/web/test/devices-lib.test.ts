@@ -4,6 +4,7 @@ import {
   type DeviceList,
   type DeviceProviderOption,
   deviceChoiceShown,
+  devicePickable,
   deviceState,
   projectBasePrefix,
   providerLabel,
@@ -14,6 +15,7 @@ const dev = (o: Partial<Device>): Device =>
     id: "d1",
     available: true,
     filesLost: false,
+    retirement: null,
     online: null,
     instance: null,
     provider: "device-e2b",
@@ -47,6 +49,15 @@ describe("devices model", () => {
     ).toBe("running");
     expect(deviceState(dev({ available: false, online: true }))).toBe("unavailable");
     expect(deviceState(dev({ filesLost: true, online: true }))).toBe("filesLost");
+  });
+  it("deviceState: a device a retirement blocks needs attention and cannot be picked", () => {
+    for (const retirement of ["pending", "recreateRequired"] as const) {
+      const blocked = dev({ retirement, online: true });
+      expect(deviceState(blocked)).toBe("blocked");
+      expect(devicePickable(blocked)).toBe(false);
+    }
+    expect(deviceState(dev({ retirement: "recreateRequired", filesLost: true }))).toBe("filesLost");
+    expect(devicePickable(dev({ online: true }))).toBe(true);
   });
   it("providerLabel uses the display name in the UI language, the plugin name without one", () => {
     const name = { zh: "E2B 云端", en: "E2B cloud" };

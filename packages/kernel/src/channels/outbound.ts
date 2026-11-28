@@ -154,6 +154,12 @@ const BACKOFF_BASE_MS = 1000;
 const BACKOFF_MAX_MS = 60_000;
 /** 补读事件的分页大小。 */
 const PAGE = 200;
+/**
+ * How a delivery failure starts in a connection's `last_error`: the connection holding again does
+ * not clear it (the supervisor clears only the connect failures it recovered from).
+ */
+export const DELIVERY_ERROR_PREFIX = "delivery failed: ";
+
 /** `last_error` 的最大长度（同渠道选主）。 */
 const MAX_ERROR_CHARS = 1000;
 
@@ -546,7 +552,7 @@ export class ChannelOutbound {
 
   /** A non-retryable (or finally failed) send: the connection's `last_error` (already redacted). */
   async recordError(connectionId: string, message: string): Promise<void> {
-    const text = `delivery failed: ${message}`.slice(0, MAX_ERROR_CHARS);
+    const text = `${DELIVERY_ERROR_PREFIX}${message}`.slice(0, MAX_ERROR_CHARS);
     this.log.warn("channel delivery failed", { connectionId, error: text });
     // org-filter: connectionId is the delivery's own connection (kernel-written job / row)
     await this.kdb

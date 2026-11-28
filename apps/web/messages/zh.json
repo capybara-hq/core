@@ -1918,6 +1918,7 @@
       "suspended": "已暂停",
       "notStarted": "未启动",
       "filesLost": "文件已丢失",
+      "blocked": "需要处理",
       "unavailable": "不可用",
       "online": "在线",
       "offline": "离线"
@@ -1944,6 +1945,8 @@
       "providerOffNote": "这台设备的设备类型（{provider}）在这个组织里没有启用，文件保留着。",
       "filesLostNote": "该设备的文件已在提供方丢失。重建文件后才能再次使用。",
       "reconcileNote": "该设备的沙箱限制需要重新确立，确立之前不会运行任何命令。重建文件即可应用它们，工作区会被清空。",
+      "recreateRequiredNote": "这台设备之前的实例启动的后台任务可能仍在运行，且已无法确认它们已停止，因此这台设备上不会再运行任何操作。删除这台设备并重新添加后即可使用。",
+      "retirementPendingNote": "这台设备之前的实例尚未确认已停止，在此之前设备上不会运行任何操作。系统会自动重试。",
       "rename": "重命名",
       "renameTitle": "重命名设备",
       "renameSubmit": "保存",

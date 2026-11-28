@@ -82,6 +82,7 @@ const dev = (over: Record<string, unknown> = {}) => {
     sandbox: sandbox(),
     reconcileRequired: false,
     filesLost: false,
+    retirement: null,
     instance: null,
     limits: { cpu: 2, memoryMb: 2048, diskMb: 10240, network: { kind: "open-public", hosts: [] } },
     createdAt: T,
@@ -453,6 +454,16 @@ describe("重建文件", () => {
     await renderDevice(dev({ provider: "device-local", reconcileRequired: true }));
     expect(await screen.findByRole("button", { name: E.detail.resetFiles })).toBeTruthy();
     expect(screen.getByText(E.detail.reconcileNote)).toBeTruthy();
+  });
+
+  it("a device a retirement blocks says it needs attention and what helps, without a reset", async () => {
+    await renderDevice(dev({ provider: "device-local", retirement: "recreateRequired" }));
+    expect(await screen.findByText(E.detail.recreateRequiredNote)).toBeTruthy();
+    expect(screen.getAllByText(E.state.blocked).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: E.detail.resetFiles })).toBeNull();
+    cleanup();
+    await renderDevice(dev({ provider: "device-local", retirement: "pending" }));
+    expect(await screen.findByText(E.detail.retirementPendingNote)).toBeTruthy();
   });
 
   it("never without a report, nor while the provider is off", async () => {

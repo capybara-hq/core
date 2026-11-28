@@ -361,6 +361,39 @@ describe("devices", () => {
     expect(got.device.next).toMatch(/devices\.reset-files/);
   });
 
+  it("a device an unresolved retirement blocks says why and what helps", async () => {
+    const ctx = ctxOf(ownerId);
+    const created = (await run("devices.create", { name: "Retired" }, ctx)) as {
+      device: { id: string };
+    };
+    await db
+      .insertInto("device_retirement_obligations")
+      .values({
+        device_id: created.device.id,
+        org_id: orgId,
+        provider: "device-fake",
+        instance_generation: "1000",
+        state: "open",
+        attempts: 1,
+      })
+      .execute();
+    const state = async () =>
+      (
+        (await run("devices.get", { deviceId: created.device.id }, ctx)) as {
+          device: { state: string; next?: string };
+        }
+      ).device;
+    expect(await state()).toMatchObject({ state: "retirement_pending" });
+    await db
+      .updateTable("device_retirement_obligations")
+      .set({ state: "quarantined" })
+      .where("device_id", "=", created.device.id)
+      .execute();
+    const got = await state();
+    expect(got).toMatchObject({ state: "recreate_required" });
+    expect(got.next).toMatch(/delete the device and create it again/);
+  });
+
   it("denies known failures before the card: taken name, the limit, another person's device", async () => {
     const ctx = ctxOf(ownerId);
     // listing makes the default device, which counts against the limit

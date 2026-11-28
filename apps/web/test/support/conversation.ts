@@ -197,6 +197,7 @@ export const envView = (id: string, name: string | null, over: Record<string, un
   online: null,
   machine: null,
   filesLost: false,
+  retirement: null,
   instance: null,
   limits: ENV_LIMITS,
   sandbox: ENV_SANDBOX,

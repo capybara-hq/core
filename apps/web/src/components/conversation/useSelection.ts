@@ -19,6 +19,7 @@ import {
   type DeviceList,
   deviceChoiceShown,
   deviceState,
+  deviceStateBlocksUse,
 } from "../../lib/devices";
 import { extensionLabel } from "../../lib/extension-label";
 import { retryOnMountOf } from "../../lib/query/client";
@@ -312,8 +313,7 @@ export function useDeviceChoice(orgId: string, list: DeviceList | undefined): De
       : undefined;
   const tagOf = (e: Device) => {
     const state = deviceState(e);
-    if (state === "unavailable" || state === "filesLost" || state === "offline")
-      return { disabled: true, tag: te(`state.${state}`) };
+    if (deviceStateBlocksUse(state)) return { disabled: true, tag: te(`state.${state}`) };
     if (state === "online") return { tag: te("state.online") };
     return {};
   };

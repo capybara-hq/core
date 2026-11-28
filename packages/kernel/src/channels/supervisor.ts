@@ -26,6 +26,7 @@ import {
 } from "./connections.service.js";
 import { ChannelInbound } from "./inbound.js";
 import { GATEWAY_CHECK_JOB } from "./job-ids.js";
+import { DELIVERY_ERROR_PREFIX } from "./outbound.js";
 
 /** 长连接租约键（内核锁）：值为持有方的随机 token。 */
 export const channelLeaseKey = (connectionId: string) => `capk:channel-lease:${connectionId}`;
@@ -401,6 +402,8 @@ export class ChannelSupervisor {
           .set({ last_error: null })
           .where("id", "=", id)
           .where("last_error", "is not", null)
+          // a delivery failure is not a connect failure the connection recovered from
+          .where("last_error", "not like", `${DELIVERY_ERROR_PREFIX}%`)
           .execute();
       } catch (e) {
         this.log.warn("cannot clear channel error", { connectionId: id, err: e });

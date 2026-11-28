@@ -328,7 +328,8 @@ describe("concurrent commands (fake sandbox)", () => {
       // the first to rebuild made the new instance; the other two found it already rebuilt (by the
       // instance's creation time, not its handle, which a named provider keeps)
       expect(await ops("create")).toHaveLength(2);
-      expect(await ops("destroy")).toHaveLength(0);
+      // only the gone instance is destroyed (confirmed and recorded), once, before the rebuild
+      expect(await ops("destroy")).toEqual([["destroy", id]]);
       const next = await managedUse(s, ctx(), async (h, _p, info) => ({ h, info }), signal());
       if (byName) expect(next.h).toEqual(before);
       else expect(next.h.id).not.toBe(id);
@@ -378,7 +379,8 @@ describe("concurrent commands (fake sandbox)", () => {
     for (const info of out)
       expect(info).toEqual({ fresh: true, restarted: true, roots: DEFAULT_SANDBOX_ROOTS });
     expect(await ops("create")).toHaveLength(2);
-    expect(await ops("destroy")).toHaveLength(0);
+    // only the gone instance is destroyed (confirmed and recorded), once, before the rebuild
+    expect(await ops("destroy")).toEqual([["destroy", id]]);
     // no holder's file was wiped by a second rebuild, and a later use is not "restarted"
     const after = await managedUse(
       s,

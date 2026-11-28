@@ -203,6 +203,7 @@ describe("devices API", () => {
       online: null,
       machine: null,
       filesLost: false,
+      retirement: null,
       instance: null,
       limits: { network: { kind: expect.any(String), hosts: expect.any(Array) } },
       sandbox: {
@@ -526,6 +527,34 @@ describe("devices API", () => {
         .where("job_id", "=", deviceDestroyJobId(id))
         .execute(),
     ).toEqual([]);
+  });
+
+  it("a device a retirement obligation blocks says so: quarantined needs a recreate, a failed try is pending", async () => {
+    const me = await member();
+    const env = await create(me.req, "Blocked");
+    const view = async () =>
+      (
+        (await me.req({ method: "GET", url: `${base()}/${env.id}` })).json() as {
+          device: DeviceView;
+        }
+      ).device.retirement;
+    const obligation = (generation: string, state: "open" | "quarantined", attempts: number) =>
+      sql`INSERT INTO capybara.device_retirement_obligations (device_id, org_id, provider,
+          instance_generation, state, attempts)
+        VALUES (${env.id}, ${orgId}, 'device-fake', ${generation}, ${state}, ${attempts})`.execute(
+        raw,
+      );
+    // an obligation not tried yet clears at the next use: nothing to show
+    await obligation("1000", "open", 0);
+    expect(await view()).toBeNull();
+    await sql`UPDATE capybara.device_retirement_obligations SET attempts = 1
+      WHERE device_id = ${env.id}`.execute(raw);
+    expect(await view()).toBe("pending");
+    await obligation("2000", "quarantined", 1);
+    expect(await view()).toBe("recreateRequired");
+    // the list says the same
+    const l = await list(me.req);
+    expect(l.items.find((d) => d.id === env.id)?.retirement).toBe("recreateRequired");
   });
 
   it("reset files after files_lost", async () => {

@@ -3,7 +3,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { DeviceProvider, SandboxExecutionRef, SandboxHandle } from "@capybara-hq/plugin-sdk";
+import {
+  type DeviceProvider,
+  type SandboxExecutionRef,
+  SandboxGoneError,
+  type SandboxHandle,
+} from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -21,7 +26,7 @@ import type { LegacyRetirementStore } from "../../src/sandbox/legacy-retirement.
 import { appliedOf } from "../../src/sandbox/modes.js";
 import type { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import { RetirementPendingError, type SandboxService } from "../../src/sandbox/sandbox.service.js";
-import { createFakeSandbox } from "../fixtures/plugins/device-fake/index.js";
+import { createFakeSandbox, removeFakeSandbox } from "../fixtures/plugins/device-fake/index.js";
 import { truncateTables } from "../helpers/db.js";
 import { handlesFor, retirementFor } from "../helpers/identity.js";
 import { managedUse, sandboxServiceFor, seedDevice } from "../helpers/sandbox.js";
@@ -798,6 +803,75 @@ describe("revoked managed starts on an incarnation that no longer runs (8.4 hand
       ]),
     );
     await expect(use(s, dev)).rejects.toMatchObject(recreate);
+  });
+
+  /**
+   * One use that finds its instance gone at the provider (as attachment sync did in the incident
+   * of 2026-11-28): the provider removed it, the first attempt answers `SandboxGoneError`, the
+   * kernel rebuilds on the kept files and the retry runs on the new instance.
+   */
+  const useFindingGone = (s: SandboxService, deviceId: string) => {
+    let tries = 0;
+    return managedUse(
+      s,
+      ctxFor(deviceId),
+      async (h) => {
+        tries++;
+        if (tries === 1) {
+          await removeFakeSandbox(join(root, "cloud"), h.id);
+          throw new SandboxGoneError(`fake sandbox ${h.id} is gone`);
+        }
+        return { id: h.id, tries };
+      },
+      signal(),
+    );
+  };
+
+  it("an instance the provider reports gone is destroyed with confirmation before its rebuild: its revoked start never quarantines the device", async () => {
+    const s = service();
+    const dev = await seedDevice(raw, seed.orgId, seed.accountId);
+    const old = await use(s, dev);
+    const g1 = String((await instance(dev)).created_at.getTime());
+    // a background start on the running instance, revoked, its exact cancel still owed
+    const op = await revokedStart(dev, "device-fake", g1);
+    calls = [];
+    const rebuilt = await useFindingGone(s, dev);
+    expect(rebuilt.id).not.toBe(old.id);
+    // the next call: the revoked start's incarnation is covered by a recorded destruction
+    await expect(use(s, dev)).resolves.toEqual({ id: rebuilt.id, fresh: false });
+    // the gone instance was destroyed (a no-op at the provider) before the new one was created
+    expect(calls).toEqual([`cloud destroy ${old.id}`, `cloud create ${rebuilt.id}`]);
+    expect(await retirement.destructionRecorded(dev, "device-fake", g1)).toBe(true);
+    expect((await obligations(dev)).map((o) => [o.instance_generation, o.state])).toEqual([
+      [g1, "resolved"],
+    ]);
+    // the worker settles the member: the owed cancel is acknowledged
+    const r = await job(s).runOnce();
+    expect(r.settled).toBe(1);
+    expect(await acknowledged(op)).toBe(true);
+    await expect(use(s, dev)).resolves.toEqual({ id: rebuilt.id, fresh: false });
+  });
+
+  it("a gone instance whose destroy fails is not rebuilt yet: the device answers a retryable error, never recreate_required", async () => {
+    const s = service();
+    const dev = await seedDevice(raw, seed.orgId, seed.accountId);
+    const old = await use(s, dev);
+    const g1 = String((await instance(dev)).created_at.getTime());
+    await revokedStart(dev, "device-fake", g1);
+    destroyFails = true;
+    calls = [];
+    const err = await useFindingGone(s, dev).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toMatchObject(recreate);
+    expect(calls).toEqual([`cloud destroy ${old.id}`]);
+    expect(await retirement.destructionRecorded(dev, "device-fake", g1)).toBe(false);
+    expect((await instance(dev)).created_at.getTime()).toBe(Number(g1));
+    // the provider recovers: the next use confirms the destroy, rebuilds and runs
+    destroyFails = false;
+    const again = await useFindingGone(s, dev);
+    expect(again.id).not.toBe(old.id);
+    await expect(use(s, dev)).resolves.toEqual({ id: again.id, fresh: false });
+    expect((await obligations(dev)).map((o) => o.state)).toEqual(["resolved"]);
   });
 
   it("the worker destroys a cloud incarnation with legacy work, then settles its members", async () => {

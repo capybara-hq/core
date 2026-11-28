@@ -4096,6 +4096,7 @@ export class SandboxService {
       const createdAt = row.created_at.getTime();
       const fsResets = row.fs_resets;
       if (handle && isInstance(row, gone) && row.status === "running") {
+        await this.destroyGone(id, p, held, row, handle, fence, signal);
         const created = await this.createSettled(ctx, p, held, row, fence, signal, want);
         return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };
       }
@@ -4208,6 +4209,7 @@ export class SandboxService {
         this.log.info("sandbox instance is gone at the provider; recreating", {
           deviceId: id,
         });
+        await this.destroyGone(id, p, held, row, handle, fence, signal);
       }
       const created = await this.createSettled(ctx, p, held, row, fence, signal, want);
       // had_instance only ever becomes true: any earlier instance (even if a rebuild failed since)
@@ -4228,6 +4230,46 @@ export class SandboxService {
         );
       throw err;
     }
+  }
+
+  /**
+   * Under the exclusive lease, before the rebuild of an instance its provider answered gone
+   * (`SandboxGoneError` during a use, or `resume` answering `gone`): the row's incarnation is
+   * destroyed through its provider with this holder's fence token (a no-op where it is really
+   * gone; on a provider whose `gone` means "never served again", such as a local machine whose
+   * program restarted, it ends what the generation left) and that confirmed destruction is
+   * recorded (8.5 evidence) before anything new is created. Its revoked starts and owed revokes
+   * then settle against the record once a new incarnation runs, instead of quarantining the
+   * device for an incarnation replaced without a recorded destruction. A destroy that fails fails
+   * the use with nothing rebuilt: the row still names the gone incarnation, so the next use is
+   * told gone again and retries (unavailable for now, never `device.recreate_required`).
+   */
+  private async destroyGone(
+    id: string,
+    p: DeviceProviderEntry,
+    held: SandboxLease,
+    row: Row,
+    handle: SandboxHandle,
+    fence: Fence,
+    signal: AbortSignal,
+  ): Promise<void> {
+    assertOwnRow(row, p);
+    // still the holder (a fenced write), so the destroy's token is this holder's latest
+    await this.fenced(held, id, fence, {});
+    try {
+      await p.impl.destroy(handle, signal, { token: fence.gen });
+    } catch (err) {
+      if (isStaleFenceError(err))
+        throw await this.staleHolder(held, id, p.plugin, fence, "destroy", err);
+      if (!signal.aborted)
+        this.log.warn("cannot destroy the gone sandbox instance; it is rebuilt on a later use", {
+          deviceId: id,
+          err,
+        });
+      throw err;
+    }
+    if (!(await held.renew())) throw new SandboxLockLostError(id);
+    await this.retirement.recordDestruction(id, p.plugin, String(row.created_at.getTime()));
   }
 
   /**
@@ -4529,12 +4571,16 @@ export class SandboxService {
       return null;
     }
     this.log.info("sandbox limits changed; recreating the instance on the kept files", facts);
-    // still the holder (a fenced write), so a holder whose lease ended meanwhile never destroys
-    // what a newer one uses; the destroy's token is then this holder's latest
-    await this.fenced(held, id, fence, {});
-    if (!gone) {
+    // the provider answered gone: destroyed with confirmation and recorded before the rebuild
+    if (gone) await this.destroyGone(id, p, held, row, handle, fence, signal);
+    else {
+      // still the holder (a fenced write), so a holder whose lease ended meanwhile never destroys
+      // what a newer one uses; the destroy's token is then this holder's latest
+      await this.fenced(held, id, fence, {});
+      let destroyed = false;
       try {
         await p.impl.destroy(handle, signal, { token: fence.gen });
+        destroyed = true;
       } catch (err) {
         if (isStaleFenceError(err))
           throw await this.staleHolder(held, id, p.plugin, fence, "destroy", err);
@@ -4544,6 +4590,12 @@ export class SandboxService {
           deviceId: id,
           err,
         });
+      }
+      // the provider's destroy resolved: confirmed destruction of exactly this incarnation (8.5
+      // evidence, as in destroyRow), so its owed revokes settle once the new one runs
+      if (destroyed) {
+        if (!(await held.renew())) throw new SandboxLockLostError(id);
+        await this.retirement.recordDestruction(id, p.plugin, String(row.created_at.getTime()));
       }
     }
     return await this.lifecycleStep("recreate", id, p, signal, () =>

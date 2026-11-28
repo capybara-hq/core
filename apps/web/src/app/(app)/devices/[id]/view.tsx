@@ -224,6 +224,15 @@ function Detail({
         {e.available && e.reconcileRequired && !e.filesLost && (
           <Callout tone="warn">{t("detail.reconcileNote")}</Callout>
         )}
+        {e.available && !e.filesLost && e.retirement !== null && (
+          <Callout tone="warn">
+            {t(
+              e.retirement === "recreateRequired"
+                ? "detail.recreateRequiredNote"
+                : "detail.retirementPendingNote",
+            )}
+          </Callout>
+        )}
         {tab === "overview" ? (
           <Stack gap={12}>
             <DeviceOverviewSection orgId={orgId} device={e} />
