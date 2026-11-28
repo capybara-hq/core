@@ -1,5 +1,13 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.119
+
+### Patch Changes
+
+- 084aad8: Add owner-approved browser site actions with exact-call approvals and revocable, origin-scoped session grants.
+- Updated dependencies [084aad8]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.94
+
 ## 0.1.0-rc.118
 
 ### Patch Changes
