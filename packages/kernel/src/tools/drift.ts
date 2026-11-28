@@ -75,7 +75,13 @@ export type DriftCheckResult =
   | { status: "checked"; changes: DriftChanges }
   | {
       status: "skipped";
-      reason: "not_found" | "inactive" | "no_connector" | "no_credential" | "connect_failed";
+      reason:
+        | "not_found"
+        | "inactive"
+        | "endpoint_changed"
+        | "no_connector"
+        | "no_credential"
+        | "connect_failed";
     };
 
 type ToolSource = "connector" | "resources";
@@ -600,9 +606,7 @@ export class ToolDrift {
     }
     const { rows } = snapshot(app.slug, listed.specs, listed.resources);
 
-    const changes = await this.applyChecked(orgId, connectorId, trigger, rows);
-    if (!changes) return { status: "skipped", reason: "inactive" };
-    return { status: "checked", changes };
+    return this.applyChecked(orgId, connectorId, trigger, app.endpoint, rows);
   }
 
   /** The locked compare-and-write of {@link check}, audited when something changed. */
@@ -611,34 +615,38 @@ export class ToolDrift {
     orgId: string,
     connectorId: string,
     trigger: DriftTrigger,
+    listedEndpoint: unknown,
     rows: SnapshotRow[],
-  ): Promise<DriftChanges | null> {
+  ): Promise<DriftCheckResult> {
     const t = this.db.db;
     const locked = await t
       .selectFrom("connectors")
-      .select(["id", "tools_synced_at", "template_tool_policies"])
+      .select(["id", "endpoint", "tools_synced_at", "template_tool_policies"])
       .where("id", "=", connectorId)
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
       .where("status", "=", "active")
       .forUpdate()
       .executeTakeFirst();
-    if (!locked) return null;
-    const c = await this.apply(locked, rows);
-    if (c.added.length + c.changed.length + c.removed.length > 0) {
+    if (!locked) return { status: "skipped", reason: "inactive" };
+    if (canonicalJson(locked.endpoint) !== canonicalJson(listedEndpoint)) {
+      return { status: "skipped", reason: "endpoint_changed" };
+    }
+    const changes = await this.apply(locked, rows);
+    if (changes.added.length + changes.changed.length + changes.removed.length > 0) {
       await audit(t, {
         orgId,
         action: "connector.tools_drifted",
         target: connectorId,
         detail: {
-          added: c.added.length,
-          changed: c.changed.length,
-          removed: c.removed.length,
+          added: changes.added.length,
+          changed: changes.changed.length,
+          removed: changes.removed.length,
           trigger,
         },
       });
     }
-    return c;
+    return { status: "checked", changes };
   }
 
   /**

@@ -12,13 +12,15 @@ import { InstallFailure, PluginInstaller, planActions } from "../../src/catalog/
 import { ApiError } from "../../src/errors.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { runOutsideTransaction } from "../../src/infra/database/transaction-host.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { SkillsService } from "../../src/skills/skills.service.js";
 import { usableSkills } from "../../src/skills/usable.js";
 import { ConnectorsService } from "../../src/tools/connectors.service.js";
 import { Credentials } from "../../src/tools/credentials.js";
+import { ToolDrift } from "../../src/tools/drift.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
-import { waitFor } from "../helpers/runs.js";
+import { gate, waitFor } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
 import {
   auditActions,
@@ -412,6 +414,14 @@ describe("org plugin uninstall", () => {
         .where("id", "=", conn?.id as string)
         .executeTakeFirstOrThrow();
     expect(await statusOf()).toEqual({ status: "disabled", disabled_by_plugin_id: a });
+    const cid = conn?.id as string;
+    const edit = await env.boss({
+      method: "PATCH",
+      url: `/api/v1/orgs/${env.orgId}/connectors/${cid}`,
+      payload: { endpoint: { url: `${env.mcp.url}?reused=1` } },
+    });
+    expect(edit.statusCode, edit.body).toBe(200);
+    const outbox = vi.spyOn(env.k.app.get(OutboxService), "add");
     // switching back on: the disabled connector is taken back (not duplicated; its slug would
     // clash) and switched back on
     const on = await env.boss({
@@ -422,6 +432,9 @@ describe("org plugin uninstall", () => {
     expect(on.statusCode, on.body).toBe(200);
     expect((await liveConnectors()).map((c) => c.id)).toEqual([conn?.id]);
     expect(await statusOf()).toEqual({ status: "active", disabled_by_plugin_id: null });
+    expect(outbox).toHaveBeenCalledWith(
+      expect.objectContaining({ jobId: expect.stringContaining(`${cid}-reactivated`) }),
+    );
   });
 
   it("switching back on leaves a connector an org admin disabled by hand off", async () => {
@@ -1423,6 +1436,116 @@ describe("a template connector's editable endpoint after install", () => {
     expect(custom.statusCode).toBe(400);
     expect(custom.json().error.details[0].path).toBe("endpoint");
   });
+
+  it.each([
+    ["manual", "conflict"],
+    ["queued", "skipped"],
+    ["scheduled", { status: "skipped", reason: "endpoint_changed" }],
+  ] as const)(
+    "discards the %s listing when its endpoint changes in flight",
+    async (source, expected) => {
+      const id = await seedPlugin(env, {
+        name: "github",
+        skills: [],
+        templates: { gh: { endpoint: { url: `${env.mcp.url}?v=1` } } },
+      });
+      expect((await install(env.boss, env, id)).statusCode).toBe(201);
+      const [c] = await templateConnectors(env, { itemId: id });
+      const cid = c?.id as string;
+      await configureConnector(env, cid);
+      const listedBefore = await refreshes(cid);
+
+      const drift = env.k.app.get(ToolDrift);
+      const fetched = gate();
+      const release = gate();
+      const realList = drift.listTools.bind(drift);
+      vi.spyOn(drift, "listTools").mockImplementationOnce(async (...args) => {
+        const listed = await realList(...args);
+        fetched.open();
+        await release.promise;
+        return listed;
+      });
+      const list = () => {
+        switch (source) {
+          case "manual":
+            return env
+              .boss({
+                method: "POST",
+                url: `/api/v1/orgs/${env.orgId}/connectors/${cid}/refresh`,
+              })
+              .then((r) => (r.statusCode === 409 ? r.json().error.code : r.statusCode));
+          case "queued":
+            return env.k.app
+              .get(ConnectorsService)
+              .listToolsForJob({ orgId: env.orgId, connectorId: cid });
+          case "scheduled":
+            return drift.check(env.orgId, cid, "schedule");
+        }
+      };
+      const listing = list();
+      const syncedAt = async () =>
+        (
+          await env.db
+            .selectFrom("connectors")
+            .select(sql<string>`tools_synced_at::text`.as("synced_at"))
+            .where("id", "=", cid)
+            .executeTakeFirstOrThrow()
+        ).synced_at;
+      let fresh: string;
+      try {
+        await Promise.race([fetched.promise, listing]);
+        const change = await patch(cid, { endpoint: { url: `${env.mcp.url}?v=2` } });
+        expect(change.statusCode, change.body).toBe(200);
+        await waitFor(async () => (await refreshes(cid)) > listedBefore);
+        fresh = await syncedAt();
+      } finally {
+        release.open();
+        await listing;
+      }
+      expect(await listing).toEqual(expected);
+      expect(await syncedAt()).toEqual(fresh);
+    },
+  );
+
+  it.each(["org", "platform"] as const)(
+    "re-lists the edited endpoint after a disabled connector is enabled through %s",
+    async (actor) => {
+      const id = await seedPlugin(env, {
+        name: "github",
+        skills: [],
+        templates: { gh: { endpoint: { url: `${env.mcp.url}?v=1` } } },
+      });
+      expect((await install(env.boss, env, id)).statusCode).toBe(201);
+      const [c] = await templateConnectors(env, { itemId: id });
+      const cid = c?.id as string;
+      await configureConnector(env, cid);
+      const listedBefore = await refreshes(cid);
+      expect((await patch(cid, { status: "disabled" })).statusCode).toBe(200);
+      const job = vi.spyOn(env.k.app.get(ConnectorsService), "listToolsForJob");
+      const edit = await patch(cid, { endpoint: { url: `${env.mcp.url}?v=2` } });
+      expect(edit.statusCode, edit.body).toBe(200);
+      await waitFor(async () => job.mock.results.some((r) => r.type === "return"));
+      await Promise.all(job.mock.results.map((r) => r.value));
+      expect(await refreshes(cid)).toBe(listedBefore);
+      const setStatus = (status: "disabled" | "active") =>
+        actor === "org"
+          ? patch(cid, { status })
+          : env.root({
+              method: "PATCH",
+              url: `/api/v1/admin/connectors/${cid}`,
+              payload: { status },
+            });
+      const enable = await setStatus("active");
+      expect(enable.statusCode, enable.body).toBe(200);
+      await waitFor(async () => (await refreshes(cid)) > listedBefore);
+      const outbox = vi.spyOn(env.k.app.get(OutboxService), "add");
+      expect((await setStatus("disabled")).statusCode).toBe(200);
+      expect((await setStatus("active")).statusCode).toBe(200);
+      expect(outbox).not.toHaveBeenCalledWith(
+        expect.objectContaining({ jobId: expect.stringContaining(`${cid}-reactivated`) }),
+      );
+    },
+  );
 
   it("changing a personal static connector's url clears the members' own credentials; an org credential stays", async () => {
     const id = await seedPlugin(env, {

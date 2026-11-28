@@ -2346,7 +2346,7 @@ export class PluginInstaller {
     orgId: string,
     actor: string | null,
     platformTemplateId: string,
-    opts: { actorTokenId?: string; auditDetail?: AuditDetail } = {},
+    opts: { actorTokenId?: string; auditDetail?: AuditDetail; deferUnavailable?: boolean } = {},
   ): Promise<string | undefined> {
     const row = await this.db
       .selectFrom("platform_connector_templates as t")
@@ -2366,7 +2366,20 @@ export class PluginInstaller {
       return undefined;
     }
     const ct = { id: row.template_id, file: row.file as ConnectorTemplateFile };
-    const ci = this.planConnector(actor, { itemId, version: row.version }, ct, "", undefined);
+    const { plugin, connector } = ct.file.template;
+    // Only a missing provider prevents validation. A loaded one still checks the preset
+    // and version before an org switch can defer creation.
+    const ci =
+      opts.deferUnavailable && !findConnectorIn(this.registry, plugin, connector)
+        ? undefined
+        : this.planConnector(actor, { itemId, version: row.version }, ct, "", undefined);
+    if (
+      ci === undefined ||
+      (opts.deferUnavailable && !(await this.connectors.kindAvailable(orgId, connector)))
+    ) {
+      await oweTemplateConnectors(this.outbox, this.db, orgId);
+      return undefined;
+    }
     const connectorId = await this.connectors.createDeferredIn(orgId, actor, ci, opts);
     await this.recordTemplateConnectorIn(orgId, itemId, connectorId, ct.id, ["installed"]);
     return connectorId;

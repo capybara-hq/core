@@ -36,6 +36,7 @@ import { OrgLock } from "../orgs/org-lock.js";
 import { firstOrgOwner } from "../orgs/org-owner.js";
 import type { OrgRole } from "../orgs/roles.js";
 import { UUID_RE } from "../ui/registry.js";
+import { canonicalJson } from "./canonical-json.js";
 import { type ConnectorSetup, connectorSetup, connectorSetups } from "./connector-setup.js";
 import {
   CONNECTOR_TOOLS_JOB,
@@ -956,6 +957,7 @@ export class ConnectorsService {
         name,
         connector: input.connector,
         endpoint: JSON.stringify(endpoint),
+        endpoint_changed_at: sql<Date>`now()`,
         auth: JSON.stringify(auth),
         git_hosts: input.git !== undefined ? JSON.stringify(input.git.hosts) : null,
         description: ownDescription(input.description),
@@ -1103,6 +1105,8 @@ export class ConnectorsService {
       .updateTable("connectors")
       .set({
         endpoint: JSON.stringify(p.endpoint),
+        endpoint_changed_at: sql<Date | null>`case when endpoint is distinct from ${JSON.stringify(p.endpoint)}::jsonb
+          then clock_timestamp() else endpoint_changed_at end`,
         auth: JSON.stringify(input.auth),
         git_hosts: input.git !== undefined ? JSON.stringify(input.git.hosts) : null,
         // "use for git" needs org ownership and git hosts: a template that drops either clears it
@@ -1720,6 +1724,10 @@ export class ConnectorsService {
     const ep =
       patch.endpoint !== undefined ? await this.endpointChange(t, app, patch.endpoint) : undefined;
 
+    if (patch.status === "active" && app.status === "disabled" && ep === undefined) {
+      await this.oweStaleEndpointList(orgId, app);
+    }
+
     const gitChanged = patch.useForGit !== undefined && patch.useForGit !== app.use_for_git;
     const description =
       patch.description !== undefined ? ownDescription(patch.description) : undefined;
@@ -1743,7 +1751,10 @@ export class ConnectorsService {
           }),
           ...(gitChanged && { use_for_git: patch.useForGit === true }),
           ...(descriptionChanged && { description }),
-          ...(ep !== undefined && { endpoint: JSON.stringify(ep.endpoint) }),
+          ...(ep !== undefined && {
+            endpoint: JSON.stringify(ep.endpoint),
+            endpoint_changed_at: sql<Date>`clock_timestamp()`,
+          }),
           updated_at: sql`now()`,
         })
         .where("id", "=", connectorId)
@@ -1980,6 +1991,35 @@ export class ConnectorsService {
       .execute();
   }
 
+  /** Owe a listing before changing the row's status and legacy last-update timestamp. */
+  private async oweStaleEndpointList(
+    orgId: string,
+    app: { id: string; auth: unknown; platform_template_id: string | null },
+  ): Promise<void> {
+    const auth = app.auth as ConnectorAuth;
+    if (
+      app.platform_template_id === null ||
+      (auth.type !== "none" && auth.ownership === "personal")
+    ) {
+      return;
+    }
+    const stale = await this.db
+      .selectFrom("connectors")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("id", "=", app.id)
+      .where((eb) =>
+        eb.or([
+          eb("tools_synced_at", "is", null),
+          eb("tools_synced_at", "<", sql<Date>`coalesce(endpoint_changed_at, updated_at)`),
+        ]),
+      )
+      .executeTakeFirst();
+    if (stale && (await this.setupOf(orgId, app)) === "ready") {
+      await this.oweToolList(orgId, app.id, "reactivated");
+    }
+  }
+
   /**
    * Re-enables a connector the given plugin's switch-off disabled
    * ({@link disableWithPluginIn}) when the plugin is switched back on and its install takes the
@@ -1992,17 +2032,26 @@ export class ConnectorsService {
     connectorId: string,
     itemId: string,
   ): Promise<boolean> {
-    const r = await this.db
-      .updateTable("connectors")
-      .set({ status: "active", disabled_by_plugin_id: null, updated_at: sql`now()` })
+    await this.orgLock.lock(orgId);
+    const app = await this.db
+      .selectFrom("connectors")
+      .select(["id", "auth", "platform_template_id"])
       .where("id", "=", connectorId)
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
       .where("status", "=", "disabled")
       .where("disabled_by_plugin_id", "=", itemId)
-      .returning("id")
+      .forUpdate()
       .executeTakeFirst();
-    return r !== undefined;
+    if (!app) return false;
+    await this.oweStaleEndpointList(orgId, app);
+    await this.db
+      .updateTable("connectors")
+      .set({ status: "active", disabled_by_plugin_id: null, updated_at: sql`now()` })
+      .where("id", "=", connectorId)
+      .where("org_id", "=", orgId)
+      .execute();
+    return true;
   }
 
   /**
@@ -2022,6 +2071,9 @@ export class ConnectorsService {
     const orgId = await this.liveOrgOf(connectorId);
     await this.orgLock.lock(orgId);
     const app = await this.row(t, orgId, connectorId, true);
+    if (status === "active" && app.status === "disabled") {
+      await this.oweStaleEndpointList(orgId, app);
+    }
     await t
       .updateTable("connectors")
       // The platform's explicit choice replaces a plugin switch-off's: a later plugin switch-on
@@ -2142,7 +2194,16 @@ export class ConnectorsService {
     );
     const { rows, issues } = snapshot(app.slug, specs, resources);
 
-    return this.refreshIn(orgId, connectorId, actorAccountId, actorTokenId, opts, rows, issues);
+    return this.refreshIn(
+      orgId,
+      connectorId,
+      actorAccountId,
+      actorTokenId,
+      opts,
+      app.endpoint,
+      rows,
+      issues,
+    );
   }
 
   /** The org-locked compare-and-write of {@link refresh} (the tool list was fetched before). */
@@ -2153,6 +2214,7 @@ export class ConnectorsService {
     actorAccountId: string,
     actorTokenId: string | undefined,
     opts: { trigger?: "first_connect"; auditDetail?: Record<string, unknown> },
+    listedEndpoint: unknown,
     rows: SnapshotRow[],
     issues: ToolIssue[],
   ): Promise<{ connector: ConnectorDetail; issues: ToolIssue[]; changes: DriftChanges }> {
@@ -2162,7 +2224,14 @@ export class ConnectorsService {
       actorAccountId,
       opts.trigger === "first_connect" ? "connectors.use" : "connectors.manage",
     );
-    const changes = await this.drift.apply(await this.row(t, orgId, connectorId, true), rows);
+    const app = await this.row(t, orgId, connectorId, true);
+    if (canonicalJson(app.endpoint) !== canonicalJson(listedEndpoint)) {
+      throw new ApiError(
+        "conflict",
+        "The connector endpoint changed during the refresh. Retry the refresh.",
+      );
+    }
+    const changes = await this.drift.apply(app, rows);
     await audit(t, {
       actorAccountId,
       ...(actorTokenId !== undefined && { actorTokenId }),
@@ -2221,17 +2290,20 @@ export class ConnectorsService {
       throw e;
     }
     const { rows } = snapshot(app.slug, listed.specs, listed.resources);
-    return (await this.storeListedIn(orgId, connectorId, rows, accountId)) ? "listed" : "skipped";
+    return (await this.storeListedIn(orgId, connectorId, app.endpoint, rows, accountId))
+      ? "listed"
+      : "skipped";
   }
 
   /**
    * The org-locked write of {@link listToolsForJob}; false (nothing written) when the org or the
-   * connector is gone, disabled or `needs_config` by now.
+   * connector is gone, disabled, `needs_config`, or the endpoint changed.
    */
   @Transactional()
   private async storeListedIn(
     orgId: string,
     connectorId: string,
+    listedEndpoint: unknown,
     rows: SnapshotRow[],
     accountId: string | undefined,
   ): Promise<boolean> {
@@ -2247,6 +2319,7 @@ export class ConnectorsService {
       .executeTakeFirst();
     // switched off or lost its input since the listing: write nothing (a later save owes a job)
     if (locked?.status !== "active") return false;
+    if (canonicalJson(locked.endpoint) !== canonicalJson(listedEndpoint)) return false;
     if ((await this.setupOf(orgId, locked)) !== "ready") return false;
     const changes = await this.drift.apply(locked, rows);
     await audit(t, {

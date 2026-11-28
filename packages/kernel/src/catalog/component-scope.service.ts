@@ -959,9 +959,10 @@ export class ComponentScopeService {
       });
     }
     // A connector template switched on where its plugin is installed: its connector now, as an
-    // install would make it (plugin pages spec §5.2.2), in this transaction
+    // install would make it (plugin pages spec §5.2.2), or an ensure once its provider is available
     if (kind === "connector_template" && body.enabled && componentOn(c, p, listed, true)) {
       await this.installer.createSwitchedOnTemplateConnectorIn(orgId, actor, c.id, {
+        deferUnavailable: true,
         ...(actorTokenId !== undefined && { actorTokenId }),
         ...(auditDetail !== undefined && { auditDetail }),
       });

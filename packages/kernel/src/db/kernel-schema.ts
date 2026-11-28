@@ -755,6 +755,8 @@ export interface ConnectorsTable {
   deleted_at: TsNullable;
   /** 0015：最近一次成功拿到工具清单的时间；为空 = 从未拍过快照（首个快照按安装处理）。 */
   tools_synced_at: TsNullable;
+  /** When the current endpoint was first written. Null for rows from before migration 0202. */
+  endpoint_changed_at: TsNullable;
   /**
    * 0037, renamed in 0042: the source item (an app's template records the app item) and version
    * when installed from a catalog template.
