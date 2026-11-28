@@ -563,7 +563,8 @@ describe("progress and usage", () => {
             inputTokens: tokens,
             outputTokens: 1,
             cacheReadTokens: 0,
-            cacheWriteTokens: 0,
+            cacheWriteTokens: tokens,
+            ...(depth === 3 && { cacheWriteByTtl: [{ ttl: 3600, tokens }] }),
           },
         },
       ]);
@@ -572,8 +573,15 @@ describe("progress and usage", () => {
     }
     const r = await owner({ method: "GET", url: `${base()}/${conv}/usage` });
     expect(r.statusCode, r.body).toBe(200);
-    expect(r.json()).toEqual({ usage: await usageOf(conv, child, ...below) });
+    expect(r.json()).toEqual({
+      usage: {
+        ...(await usageOf(conv, child, ...below)),
+        cacheWriteByTtl: [{ ttl: 3600, tokens: 900 }],
+      },
+    });
     const cr = await owner({ method: "GET", url: `${base()}/${child}/usage` });
-    expect(cr.json()).toEqual({ usage: await usageOf(child, ...below) });
+    expect(cr.json()).toEqual({
+      usage: { ...(await usageOf(child, ...below)), cacheWriteByTtl: [{ ttl: 3600, tokens: 900 }] },
+    });
   });
 });

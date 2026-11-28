@@ -27,7 +27,13 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
-import { costOf, type ModelPrice, PricesService, priceKey } from "../models/prices.js";
+import {
+  costOf,
+  costOfUsageTotals,
+  type ModelPrice,
+  PricesService,
+  priceKey,
+} from "../models/prices.js";
 import { ModelPurposesService } from "../models/purposes.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { ProviderListError, ProviderRegistry } from "../runtime/providers.js";
@@ -535,7 +541,8 @@ export class EvalRunsService {
           }
         }
       }
-      out.push({ ...p, caseId: row.id, cost: problem ? 0 : costOf(p.usage, price), problem });
+      const cost = problem ? 0 : costOfUsageTotals(p.usage, price, p.cacheWriteByTtl);
+      out.push({ ...p, caseId: row.id, cost, problem });
     }
     return out;
   }

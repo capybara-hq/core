@@ -564,7 +564,7 @@ export class ConversationsController {
 
   /**
    * The conversation's token usage, its sub-agents' included (sub-agents spec §8.3):
-   * `{ usage: { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } }`. Owner only.
+   * Includes the cache write breakdown by TTL when available. Owner only.
    */
   @Get(":id/usage")
   @Header("cache-control", "private, no-store")

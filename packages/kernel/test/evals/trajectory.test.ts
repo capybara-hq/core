@@ -216,6 +216,22 @@ function scenario() {
 }
 
 describe("costOf", () => {
+  it("applies TTL prices, including zero, and falls back for missing rates and breakdowns", () => {
+    const price = { ...PRICE_M1, cacheWritePerMTokByTtl: { 300: 0, 3600: 7 } };
+    const tiered = {
+      ...usage(0, 0, 0, 100),
+      cacheWriteByTtl: [
+        { ttl: 300, tokens: 10 },
+        { ttl: 3600, tokens: 25 },
+        { ttl: 43200, tokens: 65 },
+      ],
+    };
+    expect(costOf(tiered, price)).toBe((25 * 7 + 65 * 3.75) / 1e6);
+    expect(costOf(tiered, { ...price, cacheWritePerMTok: null })).toBe((25 * 7 + 65 * 3) / 1e6);
+    expect(costOf(usage(0, 0, 0, 100), price)).toBe((100 * 3.75) / 1e6);
+    expect(costOf({ ...tiered, cacheWriteTokens: 101 }, price)).toBe((101 * 3.75) / 1e6);
+  });
+
   it("按每百万 token 计价；没有价格 → null", () => {
     expect(costOf(U1, PRICE_M1)).toBeCloseTo((2000 * 3 + 50 * 15) / 1e6, 12);
     expect(costOf(U0, PRICE_M1)).toBeCloseTo(
@@ -322,6 +338,23 @@ describe("buildTrajectory", () => {
     expect(run.totals.durationMs).toBe(5690);
     const expected = (costOf(U0, PRICE_M2) ?? 0) + (costOf(U1, PRICE_M1) ?? 0);
     expect(run.totals.cost).toBeCloseTo(expected, 12);
+  });
+
+  it("prices a trajectory's recorded write tiers", () => {
+    const events = scenario().map((e) =>
+      e.type === "usage" && e.payload.model === "m2"
+        ? { ...e, payload: { ...e.payload, cacheWriteByTtl: [{ ttl: 3600, tokens: 100 }] } }
+        : e,
+    );
+    const price = { ...PRICE_M2, cacheWritePerMTokByTtl: { 3600: 8 } };
+    const [run] = buildTrajectory(events, table(PRICE_M1, price));
+    expect(run?.steps[0]?.modelCalls[1]?.cost).toBeCloseTo(
+      (1000 + 200 * 5 + 500 + 100 * 8) / 1e6,
+      12,
+    );
+    expect(run?.steps[0]?.modelCalls[1]?.usage?.cacheWriteByTtl).toEqual([
+      { ttl: 3600, tokens: 100 },
+    ]);
   });
 
   it("没有价格：每次调用与合计的 cost 都是 null；部分有价也算不出合计", () => {

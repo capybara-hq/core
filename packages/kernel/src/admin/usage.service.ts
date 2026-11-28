@@ -1,3 +1,4 @@
+import type { CacheWriteByTtl } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import { ApiError } from "../errors.js";
@@ -7,7 +8,14 @@ import { Cacheable } from "../infra/cache/cacheable.decorator.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { runOutsideTransaction, TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import { costOf, PricesService, type PriceTable, priceKey } from "../models/prices.js";
+import { cacheWriteTierRows } from "../models/cache-write-usage.js";
+import {
+  costOf,
+  costOfUsageTotals,
+  PricesService,
+  type PriceTable,
+  priceKey,
+} from "../models/prices.js";
 
 /** Seam token of the kernel's own tests: a shorter statement timeout and a fixed clock. */
 export const ADMIN_USAGE_TIMINGS = Symbol("ADMIN_USAGE_TIMINGS");
@@ -120,7 +128,9 @@ interface TokenRow {
   output: string;
   cache_read: string;
   cache_write: string;
+  cache_write_by_ttl: CacheWriteByTtl[] | null;
 }
+
 interface RunRow {
   day: string;
   org_id: string;
@@ -269,8 +279,8 @@ export class AdminUsageService {
 /**
  * The three grouped queries over `[from, to)` (spec §5.4), each on its time index:
  * `conversation_events_usage_idx`, `runs_created_idx`, `model_usage_time_idx`. Rows are bounded by
- * days × orgs (× models), not by events. Days are calendar days in `tz` (`YYYY-MM-DD` text, so no
- * driver turns them into local-time dates).
+ * days × orgs (× models), with cache writes grouped by tier within each row. Days are calendar
+ * days in `tz` (`YYYY-MM-DD` text, so no driver turns them into local-time dates).
  */
 export function usageQueries(tz: string, from: Date, to: Date) {
   // a malformed payload value (a string, null) counts 0 and a fraction is rounded, so one bad
@@ -283,17 +293,36 @@ export function usageQueries(tz: string, from: Date, to: Date) {
   return {
     // chat tokens: every `usage` event (steps, compaction, titles, web fetch), by day × org × model
     tokens: sql<TokenRow>`
-      SELECT ${day("e.created_at")} AS day, c.org_id,
-             coalesce(e.payload->>'provider', '') AS provider,
-             coalesce(e.payload->>'model', '') AS model,
-             ${tokenSum("inputTokens")} AS input,
-             ${tokenSum("outputTokens")} AS output,
-             ${tokenSum("cacheReadTokens")} AS cache_read,
-             ${tokenSum("cacheWriteTokens")} AS cache_write
-      FROM capybara.conversation_events e
-      JOIN capybara.conversations c ON c.id = e.conversation_id
-      WHERE e.type = 'usage' AND e.created_at >= ${from} AND e.created_at < ${to}
-      GROUP BY 1, 2, 3, 4
+      WITH usage_events AS NOT MATERIALIZED (
+        SELECT ${day("e.created_at")} AS day, c.org_id,
+               coalesce(e.payload->>'provider', '') AS provider,
+               coalesce(e.payload->>'model', '') AS model,
+               e.payload
+        FROM capybara.conversation_events e
+        JOIN capybara.conversations c ON c.id = e.conversation_id
+        WHERE e.type = 'usage' AND e.created_at >= ${from} AND e.created_at < ${to}
+      ), write_tiers AS (
+        SELECT e.day, e.org_id, e.provider, e.model, tier.ttl, sum(tier.tokens) AS tokens
+        FROM usage_events e
+        CROSS JOIN LATERAL (${cacheWriteTierRows(sql`e.payload`)}) tier
+        WHERE e.payload ? 'cacheWriteByTtl'
+        GROUP BY 1, 2, 3, 4, 5
+      ), breakdowns AS (
+        SELECT day, org_id, provider, model,
+               jsonb_agg(jsonb_build_object('ttl', ttl, 'tokens', tokens) ORDER BY ttl) AS tiers
+        FROM write_tiers
+        GROUP BY 1, 2, 3, 4
+      ), totals AS (
+        SELECT day, org_id, provider, model,
+               ${tokenSum("inputTokens")} AS input,
+               ${tokenSum("outputTokens")} AS output,
+               ${tokenSum("cacheReadTokens")} AS cache_read,
+               ${tokenSum("cacheWriteTokens")} AS cache_write
+        FROM usage_events e
+        GROUP BY 1, 2, 3, 4
+      )
+      SELECT totals.*, breakdowns.tiers AS cache_write_by_ttl
+      FROM totals LEFT JOIN breakdowns USING (day, org_id, provider, model)
     `,
     // runs: every run (sub-agent and eval replay runs included, D6), by day × org
     runs: sql<RunRow>`
@@ -366,7 +395,11 @@ function summarize(input: {
     };
     const total =
       usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
-    const cost = costOf(usage, price(r.provider, r.model));
+    const cost = costOfUsageTotals(
+      usage,
+      price(r.provider, r.model),
+      r.cache_write_by_ttl ?? undefined,
+    );
     if (cost === null && total > 0) costPartial = true;
     d.day.tokens.input += usage.inputTokens;
     d.day.tokens.output += usage.outputTokens;

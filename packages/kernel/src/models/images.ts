@@ -38,7 +38,7 @@ import {
   type HookRunner,
   imageDeniedAudit,
 } from "../runtime/hook-calls.js";
-import { modelDeniedText } from "../runtime/model-call.js";
+import { modelDeniedText, trustedUsage } from "../runtime/model-call.js";
 import { ProviderRegistry } from "../runtime/providers.js";
 import { UsageReportJobs } from "../runtime/usage-report-jobs.js";
 import type { DeclaredModelPurposes } from "./embeddings.js";
@@ -265,6 +265,9 @@ export class ModelImages {
         output_tokens: res.usage.outputTokens,
         cache_read_tokens: res.usage.cacheReadTokens,
         cache_write_tokens: res.usage.cacheWriteTokens,
+        ...(res.usage.cacheWriteByTtl !== undefined && {
+          cache_write_by_ttl: JSON.stringify(res.usage.cacheWriteByTtl),
+        }),
         output_images: billedImages(res),
       })
       .returning("id")
@@ -428,6 +431,7 @@ export class ModelImages {
       throw err;
     }
     const latencyMs = Date.now() - sentAt;
+    res = { ...res, usage: trustedUsage(res.usage, ref.model, this.log) };
     respond(
       {
         outcome: "ok",

@@ -26,7 +26,7 @@ export interface AdminModelInfo extends ModelInfo {
   maxOutputTokens?: number;
   capabilities: ModelCapabilities;
   /** The model's prompt cache (plugin-sdk `ModelInfo.cache`); absent = no caching. */
-  cache?: { mechanism: "explicit" | "implicit" | "none" };
+  cache?: { mechanism: "explicit" | "implicit" | "none"; ttlOptions?: number[] };
 }
 
 /** 后台的一个供应商：供应商名即插件名；列模型失败时 `status: "error"`、`models` 为空，不影响其他供应商。 */
@@ -54,6 +54,7 @@ export interface ModelPrice {
   outputPerMTok: number;
   cacheReadPerMTok: number | null;
   cacheWritePerMTok: number | null;
+  cacheWritePerMTokByTtl?: Record<string, number>;
 }
 
 export interface PriceTable {

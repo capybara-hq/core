@@ -58,6 +58,7 @@ const ALPHA = {
     {
       id: "alpha-small",
       displayName: "Alpha Small",
+      cache: { mechanism: "explicit", ttlOptions: [300, 3600] },
       contextWindow: 32_000,
       maxOutputTokens: 4_000,
       capabilities: caps(),
@@ -258,7 +259,7 @@ describe("/admin/models（ListPage）", () => {
   });
 
   it.each(LOCALES)(
-    "行内编辑价格 → PUT /admin/model-prices，行内显示新价格（%s）",
+    "edits a declared cache-write tier and shows its saved price (%s)",
     async (locale) => {
       const m = msgs[locale];
       const p = m.models.admin.price;
@@ -269,6 +270,7 @@ describe("/admin/models（ListPage）", () => {
         outputPerMTok: 1.25,
         cacheReadPerMTok: null,
         cacheWritePerMTok: null,
+        cacheWritePerMTokByTtl: { 3600: 2.5 },
       };
       const calls = adminRoutes({
         "PUT /api/v1/admin/model-prices": () =>
@@ -284,6 +286,18 @@ describe("/admin/models（ListPage）", () => {
       );
       await user.type(await screen.findByRole("textbox", { name: p.input }), "0.25");
       await user.type(screen.getByRole("textbox", { name: p.output }), "1.25");
+      const tierLabel =
+        locale === "en"
+          ? "Cache write, 3600 s (per million tokens)"
+          : "缓存写，3600 秒（每百万 token）";
+      const tier = screen.getByRole("textbox", { name: tierLabel });
+      await user.type(tier, "-1");
+      const save = screen.getByRole("button", {
+        name: fill(p.saveLabel, { model: "Alpha Small" }),
+      });
+      expect((save as HTMLButtonElement).disabled).toBe(true);
+      await user.clear(tier);
+      await user.type(tier, "2.5");
       await user.click(
         screen.getByRole("button", { name: fill(p.saveLabel, { model: "Alpha Small" }) }),
       );
@@ -292,8 +306,41 @@ describe("/admin/models（ListPage）", () => {
       await vi.waitFor(() => expect(screen.queryByRole("textbox", { name: p.input })).toBeNull());
       expect(within(row()).getByText("0.25")).toBeTruthy();
       expect(within(row()).getByText("1.25")).toBeTruthy();
+      expect(
+        within(row()).getByText(locale === "en" ? "3600 s · 2.5" : "3600 秒 · 2.5"),
+      ).toBeTruthy();
     },
   );
+
+  it("clears a saved tier that the provider no longer declares", async () => {
+    const p = en.models.admin.price;
+    const calls = adminRoutes({
+      "GET /api/v1/admin/models": () =>
+        json(200, { ...ADMIN_MODELS, prices: [{ ...PRICE, cacheWritePerMTokByTtl: { 300: 0 } }] }),
+      "PUT /api/v1/admin/model-prices": () => json(200, { prices: [PRICE], currency: "EUR" }),
+    });
+    await renderRouteWithCache("/admin/models", lastStubRoutes());
+    const table = await screen.findByRole("table", { name: "alpha" });
+    const row = within(table).getByText("Alpha Large").closest("tr") as HTMLElement;
+    expect(within(row).getByText("300 s · 0")).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(within(row).getByRole("button", { name: ROW_ACTIONS.en }));
+    await user.click(await screen.findByRole("menuitem", { name: en.models.admin.menu.editPrice }));
+    const tier = screen.getByRole("textbox", {
+      name: fill(p.cacheTier, { ttl: 300 }),
+    }) as HTMLInputElement;
+    expect(tier.value).toBe("0");
+    await user.clear(tier);
+    await user.click(
+      screen.getByRole("button", { name: fill(p.saveLabel, { model: "Alpha Large" }) }),
+    );
+    await vi.waitFor(() =>
+      expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
+        ...PRICE,
+        cacheWritePerMTokByTtl: {},
+      }),
+    );
+  });
 
   it("价格不合法：保存不可用、不发请求；留空输出价也不行", async () => {
     const p = en.models.admin.price;

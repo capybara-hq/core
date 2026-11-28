@@ -109,7 +109,12 @@ const sum = (u: typeof U0) =>
  * 直接写日志的一次两步运行：第 0 步先有一次失败的尝试，再成功（回复带工具调用）、工具结果；第 1 步文本回复。
  * 可单步回放的调用 = 2（每步最后一次尝试），原运行的模型调用 = 3。
  */
-async function seedTwoStepRun(convId: string, runId: string, version = 1): Promise<void> {
+async function seedTwoStepRun(
+  convId: string,
+  runId: string,
+  version = 1,
+  cacheWriteTtl?: number,
+): Promise<void> {
   const [msg] = await eventLog.append(convId, [
     {
       type: "user_message",
@@ -177,7 +182,19 @@ async function seedTwoStepRun(convId: string, runId: string, version = 1): Promi
         stopReason: "tool_use",
       },
     },
-    { type: "usage", runId, payload: { step: 0, provider: "model-fake", model: "fake-1", ...U0 } },
+    {
+      type: "usage",
+      runId,
+      payload: {
+        step: 0,
+        provider: "model-fake",
+        model: "fake-1",
+        ...U0,
+        ...(cacheWriteTtl !== undefined && {
+          cacheWriteByTtl: [{ ttl: cacheWriteTtl, tokens: U0.cacheWriteTokens }],
+        }),
+      },
+    },
     {
       type: "tool_call_started",
       runId,
@@ -245,11 +262,11 @@ async function addCase(setId: string, conversationId: string, runId: string): Pr
 }
 
 /** n 个两步用例（各自一个对话）。 */
-async function seededSet(n: number): Promise<string> {
+async function seededSet(n: number, cacheWriteTtl?: number): Promise<string> {
   const setId = await createSet();
   for (let i = 0; i < n; i++) {
     const conv = await createConv(alice, orgId, agentId);
-    await seedTwoStepRun(conv, `run-${i}`);
+    await seedTwoStepRun(conv, `run-${i}`, 1, cacheWriteTtl);
     await addCase(setId, conv, `run-${i}`);
   }
   return setId;
@@ -285,8 +302,8 @@ const settled = (runId: string, timeoutMs = 20_000) =>
   );
 
 describe("估算", () => {
-  it("step / run 两种模式的请求数、token、评委请求与成本", async () => {
-    const setId = await seededSet(2);
+  it("estimates request counts, tokens, judge costs and tier-priced cache writes", async () => {
+    const setId = await seededSet(2, 3600);
     await db
       .insertInto("model_prices")
       .values({
@@ -296,6 +313,7 @@ describe("估算", () => {
         output_per_mtok: "4",
         cache_read_per_mtok: null,
         cache_write_per_mtok: null,
+        cache_write_per_mtok_by_ttl: JSON.stringify({ 3600: 6 }),
       })
       .execute();
     const estimate = async (body: Record<string, unknown>) => {
@@ -308,9 +326,10 @@ describe("估算", () => {
       return (res.json() as { estimate: EvalEstimate }).estimate;
     };
     const tokens = 2 * (sum(U0) + sum(U1));
-    // 价格按 MTok：输入与缓存读写按输入价（缓存价为 null）、输出按输出价
+    // Cache reads use the input fallback. Cache writes use the saved tier price.
     const cost =
-      (2 * (U0.inputTokens + U0.cacheReadTokens + U0.cacheWriteTokens + U1.inputTokens) * 2 +
+      (2 * (U0.inputTokens + U0.cacheReadTokens + U1.inputTokens) * 2 +
+        2 * U0.cacheWriteTokens * 6 +
         2 * (U0.outputTokens + U1.outputTokens) * 4) /
       1_000_000;
 

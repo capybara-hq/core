@@ -1,4 +1,5 @@
 import type {
+  CacheWriteByTtl,
   ConversationSource,
   FileSystemHandle,
   GitHostEntry,
@@ -1553,6 +1554,7 @@ export interface ModelPricesTable {
   output_per_mtok: Numeric;
   cache_read_per_mtok: NumericNullable;
   cache_write_per_mtok: NumericNullable;
+  cache_write_per_mtok_by_ttl: Json<Record<string, number>>;
   updated_by: string | null;
   updated_at: Ts;
 }
@@ -1799,6 +1801,7 @@ export interface ModelUsageTable {
   cache_read_tokens: Generated<number>;
   /** 0160: the answer's cache write tokens (0 for an embedding call). */
   cache_write_tokens: Generated<number>;
+  cache_write_by_ttl: Json<CacheWriteByTtl[] | null>;
   occurred_at: Ts;
   reported_at: TsNullable;
   /** Set when the row's `usage.report` job gave up after its last attempt. */

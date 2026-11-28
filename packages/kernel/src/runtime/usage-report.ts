@@ -1,4 +1,9 @@
-import type { HookHandler, Logger, UsageReportPayload } from "@capybara-hq/plugin-sdk";
+import type {
+  CacheWriteByTtl,
+  HookHandler,
+  Logger,
+  UsageReportPayload,
+} from "@capybara-hq/plugin-sdk";
 import { getQueueToken } from "@nestjs/bullmq";
 import { Inject, Injectable, Module } from "@nestjs/common";
 import { DelayedError, Job, type Queue, UnrecoverableError, type Worker } from "bullmq";
@@ -282,6 +287,7 @@ export class UsageReporter {
         "output_tokens",
         "cache_read_tokens",
         "cache_write_tokens",
+        "cache_write_by_ttl",
         "output_images",
         "occurred_at",
       ])
@@ -301,6 +307,7 @@ export class UsageReporter {
         outputTokens: row.output_tokens,
         cacheReadTokens: row.cache_read_tokens,
         cacheWriteTokens: row.cache_write_tokens,
+        ...(row.cache_write_by_ttl !== null && { cacheWriteByTtl: row.cache_write_by_ttl }),
         ...(row.output_images > 0 && { outputImages: row.output_images }),
       },
       occurredAt: new Date(row.occurred_at).toISOString(),
@@ -364,6 +371,7 @@ export class UsageReporter {
       outputTokens: number;
       cacheReadTokens: number;
       cacheWriteTokens: number;
+      cacheWriteByTtl?: CacheWriteByTtl[];
       /** A `GenerateImage` call's images (image generation spec §7). */
       outputImages?: number;
     };
@@ -397,6 +405,7 @@ export class UsageReporter {
         outputTokens: p.outputTokens,
         cacheReadTokens: p.cacheReadTokens,
         cacheWriteTokens: p.cacheWriteTokens,
+        ...(p.cacheWriteByTtl !== undefined && { cacheWriteByTtl: p.cacheWriteByTtl }),
         ...(typeof p.outputImages === "number" && { outputImages: p.outputImages }),
       },
       occurredAt: new Date(row.created_at).toISOString(),

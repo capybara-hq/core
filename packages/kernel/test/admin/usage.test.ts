@@ -113,7 +113,14 @@ async function seedRun(conv: string, at: string): Promise<void> {
 async function seedUsage(
   conv: string,
   at: string,
-  u: { model?: string; input?: number; output?: number; cacheRead?: number; cacheWrite?: number },
+  u: {
+    model?: string;
+    input?: number;
+    output?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+    cacheWriteByTtl?: unknown;
+  },
 ): Promise<void> {
   const payload = {
     step: 1,
@@ -123,6 +130,7 @@ async function seedUsage(
     outputTokens: u.output ?? 0,
     cacheReadTokens: u.cacheRead ?? 0,
     cacheWriteTokens: u.cacheWrite ?? 0,
+    cacheWriteByTtl: u.cacheWriteByTtl,
   };
   await sql`INSERT INTO capybara.conversation_events (conversation_id, seq, type, payload, created_at)
     VALUES (${conv}, ${++seq}, 'usage', ${JSON.stringify(payload)}::jsonb, ${at})`.execute(raw);
@@ -273,6 +281,45 @@ describe("AdminUsageService.week", () => {
     const all = await replica().week("Europe/London");
     expect(all.costPartial).toBe(false);
     expect(all.days.every((d) => d.cost !== null)).toBe(true);
+  });
+
+  it("prices distinct write tiers and the unclassified remainder in a model group", async () => {
+    const { conv } = await seedOrg("org-a", "Alpha");
+    const at = "2026-11-11T11:00:00Z";
+    await seedPrice("m1", 2, 10);
+    await sql`UPDATE capybara.model_prices
+      SET cache_write_per_mtok_by_ttl = '{"300": 1, "3600": 6}'`.execute(raw);
+    await seedUsage(conv, at, {
+      input: 5,
+      cacheWrite: 100,
+      cacheWriteByTtl: [
+        { ttl: 300, tokens: 40 },
+        { ttl: 3600, tokens: 60 },
+      ],
+    });
+    await seedUsage(conv, at, {
+      output: 1,
+      cacheWrite: 30,
+      cacheWriteByTtl: [
+        { ttl: 3600, tokens: 20 },
+        { ttl: 43200, tokens: 10 },
+      ],
+    });
+    await seedUsage(conv, at, { cacheWrite: 25 });
+    await seedUsage(conv, at, { cacheWrite: 5, cacheWriteByTtl: [{ ttl: 3600, tokens: "5" }] });
+    await seedUsage(conv, at, {
+      cacheWrite: 10,
+      cacheWriteByTtl: [
+        { ttl: 3600, tokens: 5 },
+        { ttl: 3600, tokens: 5 },
+      ],
+    });
+
+    const week = await replica().week("UTC");
+    const today = week.days.at(-1);
+    expect(today?.tokens).toEqual(tok({ input: 5, output: 1, cacheWrite: 170 }));
+    expect(today?.cost).toBe((5 * 2 + 1 * 10 + 40 * 1 + 80 * 6 + 50 * 4) / 1e6);
+    expect(week.orgs[0]?.cost).toBe(today?.cost);
   });
 
   it("lists the 10 orgs with the most tokens and sums the rest", async () => {
