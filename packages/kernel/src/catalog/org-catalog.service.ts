@@ -60,6 +60,17 @@ const pluginDisabled = () =>
     "This plugin is disabled by the super admin and cannot be switched on",
   );
 
+function connectorNeedHost(endpoint: string): string | undefined {
+  const url = URL.parse(endpoint);
+  if (!url?.hostname) return undefined;
+  if (url.port) return url.host;
+  // Parse the same authority with a different default port so an explicit default stays visible.
+  const scheme = url.protocol === "http:" || url.protocol === "ws:" ? "https" : "http";
+  const alternate = URL.parse(scheme + endpoint.slice(endpoint.indexOf(":")));
+  const port = alternate?.hostname === url.hostname ? alternate.port : undefined;
+  return port ? `${url.hostname}:${port}` : url.host;
+}
+
 /** The result of a switch: the item, or (switching off without `confirm`) the uninstall preview. */
 export type SwitchResult =
   | { kind: "done"; item: OrgCatalogItem }
@@ -322,7 +333,7 @@ export class OrgCatalogService {
       if (!template.connectors?.length) continue;
       agentConnectorNeeds[path] = template.connectors.map((connector) => {
         if ("template" in connector) return { template: connector.template };
-        const host = URL.parse(connector.needs.endpoint)?.host;
+        const host = connectorNeedHost(connector.needs.endpoint);
         return { label: connector.needs.label, ...(host && { host }) };
       });
     }
