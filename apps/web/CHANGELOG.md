@@ -1,5 +1,11 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.146
+
+### Patch Changes
+
+- 084aad8: Add owner-approved browser site actions with exact-call approvals and revocable, origin-scoped session grants.
+
 ## 0.1.0-rc.145
 
 ### Minor Changes
