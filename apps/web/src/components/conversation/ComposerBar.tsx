@@ -492,7 +492,7 @@ export type ComposerDraft = {
   refused?: RefusedToken[];
 };
 
-/** What a page may do to its composer from outside (the new conversation's quick actions). */
+/** What a page may do to its composer from outside. */
 export type ComposerControl = {
   /**
    * Replaces the draft with `text` and focuses the input (not on a touch device: the keyboard
@@ -501,6 +501,8 @@ export type ComposerControl = {
   fill(text: string): void;
   /** Focuses the input (a new conversation's agent was picked). */
   focus(): void;
+  /** Adds existing library references to the ready attachment strip. */
+  addLibraryFiles(files: readonly LibraryFileView[]): void;
 };
 
 /** The `/` menu's skill headings, in order (project root §4.6). */
@@ -715,7 +717,7 @@ export function ComposerBar({
     invalidates: () => [],
   });
   const drafts = useDraftFiles(orgId, initialDraft?.files);
-  const files = drafts.files;
+  const { files, addLibrary } = drafts;
   const previews = useObjectUrls(files);
   const fileInput = useRef<HTMLInputElement>(null);
   /** The run whose suggestion was dismissed (Esc, Tab, an edit, a file): it sticks for that run. */
@@ -1035,6 +1037,9 @@ export function ComposerBar({
   function insert(token: ComposerTokenData) {
     const cur = segmentsNow.current.filter(isToken);
     const already = cur.some((x) => x.kind === token.kind && x.id === token.id);
+    // An inline pick of a file in the strip moves that reference into the text.
+    const attached =
+      token.kind === "file" ? files.find((f) => f.library && f.id === token.id) : undefined;
     // the kernel caps the tokens array itself (one marker each): a repeat counts too
     if (token.kind !== "skill" && tokenCount(segmentsNow.current) >= MAX_TOKENS) {
       toast.error(t("tokenTotalLimit", { max: MAX_TOKENS }));
@@ -1049,7 +1054,7 @@ export function ComposerBar({
       }
       // file tokens and uploads share the per-message file cap
       const max = drafts.limits.maxPerMessage;
-      if (token.kind === "file" && ofKind + files.length >= max) {
+      if (token.kind === "file" && attached === undefined && ofKind + files.length >= max) {
         toast.error(t("filesLimit", { max }));
         return;
       }
@@ -1061,6 +1066,7 @@ export function ComposerBar({
       token,
       m?.trigger ? { trigger: m.kind === "at" ? "@" : "/", length: m.q.length + 1 } : undefined,
     );
+    if (attached !== undefined) drafts.remove(attached.key);
     refocus();
   }
 
@@ -1758,8 +1764,17 @@ export function ComposerBar({
       focus() {
         focusText();
       },
+      addLibraryFiles(entries) {
+        const inline = new Set(
+          segmentsNow.current.flatMap((s) => (isToken(s) && s.kind === "file" ? [s.id] : [])),
+        );
+        addLibrary(
+          entries.filter((file) => !inline.has(file.id)),
+          inline.size,
+        );
+      },
     }),
-    [focusText, dismissSuggestion],
+    [focusText, dismissSuggestion, addLibrary],
   );
 
   // The built-in composer: framed, the frame slot's default; bare (`frame={false}`), the inputs a

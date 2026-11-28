@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import { useConversationGroups } from "../src/components/shell/conversations";
 import type { AgentProfile } from "../src/lib/agents";
+import type { LibraryFileView } from "../src/lib/library-files";
 import { agentsQuery } from "../src/lib/query/agents";
 import { keys } from "../src/lib/query/keys";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
@@ -405,6 +406,152 @@ describe("?draft= (a setup guide's 让智能体协助)", () => {
   it("a blank draft leaves the composer empty", async () => {
     await renderRouteWithCache("/?draft=%20%20", routes());
     await vi.waitFor(() => expect(draftText()).toBe(""));
+  });
+});
+
+describe("?files= (the Files detail action)", () => {
+  const file = (id: string, name: string): LibraryFileView => ({
+    id,
+    name,
+    contentType: "application/pdf",
+    size: 2048,
+    origin: "upload",
+    agentId: null,
+    sourceConversation: null,
+    versions: 1,
+    createdAt: "2026-11-01T00:00:00.000Z",
+    previewable: null,
+  });
+  const report = file("f1", "report.pdf");
+  const notes = file("f2", "notes.pdf");
+  const details = (entry: LibraryFileView) =>
+    json(200, { file: entry, conversations: [], versions: [] });
+  const firstMessage = `${ORG}/conversations/first-message`;
+  const sendResult = () =>
+    json(201, {
+      ...CONV("c9", { agentId: "ag2" }),
+      event: userMsg(1, "Summarize"),
+      events: [userMsg(1, "Summarize")],
+    });
+  const remove = (name: string) => screen.queryByRole("button", { name: `Remove ${name}` });
+
+  it("resolves unique owned files and sends their IDs with the person's draft", async () => {
+    const api = {
+      ...routes(),
+      [`GET ${ORG}/files/f1`]: () => details(report),
+      [`GET ${ORG}/files/f2`]: () => details(notes),
+      [`GET ${ORG}/files/denied`]: () => json(404, { code: "file.not_found" }),
+      [`POST ${firstMessage}`]: sendResult,
+    };
+    const browser = stubApi(api);
+    const { calls } = await renderRouteWithCache("/?files=f2,denied,f1,f2&draft=Summarize", api, {
+      strict: true,
+    });
+    const strip = await screen.findByRole("group", { name: en.chat.files });
+    expect(
+      within(strip)
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label")),
+    ).toEqual(["Remove notes.pdf", "Remove report.pdf"]);
+    expect(calls.filter((c) => c.url === `${ORG}/files/f2`)).toHaveLength(1);
+    expect(browser.filter((c) => c.method === "POST")).toEqual([]);
+    sendComposer();
+    await vi.waitFor(() => {
+      expect(browser.filter((c) => c.method === "POST").map((c) => c.url)).toEqual([firstMessage]);
+    });
+    expect(bodyOf(browser.find((c) => c.url === firstMessage))).toMatchObject({
+      message: { text: "Summarize", files: ["f2", "f1"] },
+    });
+  });
+
+  it("keeps edits and ignores a pending answer after the URL changes", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const calls = stubApi({
+      ...routes(),
+      [`GET ${ORG}/files/f1`]: async () => {
+        await held;
+        return details(report);
+      },
+      [`GET ${ORG}/files/f2`]: () => details(notes),
+    });
+    const { navigate, client } = await renderRouteWithCache("/", routes());
+    await navigate("/?files=f1");
+    await vi.waitFor(() => expect(calls.some((c) => c.url === `${ORG}/files/f1`)).toBe(true));
+    sendComposer("my edit");
+    expect(calls.some((c) => c.url === firstMessage)).toBe(false);
+    await navigate("/?files=f2");
+    expect(await screen.findByRole("button", { name: "Remove notes.pdf" })).toBeTruthy();
+    await act(async () => release());
+    await vi.waitFor(() =>
+      expect(client.getQueryData(keys.org("o1").file("f1"))).toMatchObject({ file: report }),
+    );
+    expect(remove("report.pdf")).toBeNull();
+    expect(draftText()).toBe("my edit");
+  });
+
+  it("keeps the @ selection inline when it names the same attachment", async () => {
+    const api = {
+      ...routes(),
+      [`GET ${ORG}/files/limits`]: () => json(200, { ...LIMITS, maxPerMessage: 1 }),
+      [`GET ${ORG}/files/f1`]: () => details(report),
+      [`GET ${ORG}/files`]: () => json(200, { files: [report], next: null }),
+      [`POST ${firstMessage}`]: sendResult,
+    };
+    const calls = stubApi(api);
+    await renderRouteWithCache("/?files=f1", api);
+    expect(await screen.findByRole("button", { name: "Remove report.pdf" })).toBeTruthy();
+    typeComposer("see @");
+    await userEvent.setup().click(await screen.findByRole("option", { name: /report\.pdf/ }));
+    expect(draftText()).toBe("see @report.pdf ");
+    expect(remove("report.pdf")).toBeNull();
+    sendComposer();
+    await vi.waitFor(() => expect(calls.some((c) => c.url === firstMessage)).toBe(true));
+    const sent = bodyOf(calls.find((c) => c.url === firstMessage));
+    expect(sent).toMatchObject({ message: { tokens: [{ type: "file", id: "f1" }] } });
+    expect(sent).not.toHaveProperty("message.files");
+  });
+
+  it("applies a new URL seed to the draft restored after an in-flight send", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const calls = stubApi({
+      ...routes(),
+      [`GET ${ORG}/files/f1`]: () => details(report),
+      [`POST ${firstMessage}`]: async () => {
+        await held;
+        return json(403, { code: "permission.denied" });
+      },
+    });
+    const { navigate, client } = await renderRouteWithCache("/", routes());
+    sendComposer("Summarize");
+    await vi.waitFor(() => expect(calls.some((c) => c.url === firstMessage)).toBe(true));
+    await navigate("/?files=f1");
+    await vi.waitFor(() =>
+      expect(client.getQueryData(keys.org("o1").file("f1"))).toMatchObject({ file: report }),
+    );
+    await act(async () => release());
+    expect(await screen.findByRole("button", { name: "Remove report.pdf" })).toBeTruthy();
+    expect(draftText()).toBe("Summarize");
+  });
+
+  it("keeps a removed library file out of a draft restored after a failed send", async () => {
+    const api = {
+      ...routes(),
+      [`GET ${ORG}/files/f1`]: () => details(report),
+      [`POST ${firstMessage}`]: () => json(403, { code: "permission.denied" }),
+    };
+    const calls = stubApi(api);
+    await renderRouteWithCache("/?files=f1", api);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Remove report.pdf" }));
+    sendComposer("Summarize");
+    await vi.waitFor(() => expect(draftText()).toBe("Summarize"));
+    expect(remove("report.pdf")).toBeNull();
+    expect(calls.filter((c) => c.method !== "GET").map((c) => c.url)).toEqual([firstMessage]);
   });
 });
 

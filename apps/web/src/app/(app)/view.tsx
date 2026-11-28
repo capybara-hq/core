@@ -9,19 +9,16 @@ import { readinessQuery } from "../../lib/query/shell";
 import { useWorkspace } from "../../lib/query/workspace";
 
 /**
- * `/` (`?agent=<id>`, `?draft=<text>`): a new conversation, the workspace home. Only the composer:
- * the agent can be picked here, and the conversation is created on the first send (spec §5.2),
- * never before. A `draft` is the composer's first text, read once and never sent on its own. Until
- * a model and an agent exist the app frame draws the setup home here instead (web-order spec
- * §3.8), so the view renders nothing then.
+ * The workspace home shows the new conversation composer once the org can run. The person
+ * can edit any text draft or attached library files before the first send creates the conversation.
  */
-type Props = { preferredAgent: string | null; draft?: string | null };
+type Props = { preferredAgent: string | null; draft: string | null; fileIds: readonly string[] };
 
-export default function NewChatView({ preferredAgent, draft = null }: Props) {
+export default function NewChatView(props: Props) {
   const ws = useWorkspace({ setup: "home" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <NewChat orgId={ws.orgId} preferredAgent={preferredAgent} draft={draft} />;
+  return <NewChat key={ws.orgId} orgId={ws.orgId} {...props} />;
 }
 
 function NewChat({ orgId, ...props }: Props & { orgId: string }) {
@@ -30,6 +27,6 @@ function NewChat({ orgId, ...props }: Props & { orgId: string }) {
   return <Composer orgId={orgId} {...props} />;
 }
 
-function Composer({ orgId, preferredAgent, draft = null }: Props & { orgId: string }) {
-  return <ConversationPage {...useNewConversationPage(orgId, preferredAgent, draft)} />;
+function Composer({ orgId, preferredAgent, draft, fileIds }: Props & { orgId: string }) {
+  return <ConversationPage {...useNewConversationPage(orgId, preferredAgent, draft, fileIds)} />;
 }

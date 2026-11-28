@@ -13,8 +13,9 @@ import {
   Stack,
   Text,
   untitledLabel,
+  useToast,
 } from "@capybara-hq/design";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "../../i18n/navigation";
@@ -28,9 +29,14 @@ import { type GreetingLines, greetingBucket, pickGreeting } from "../../lib/gree
 import { canEditAgent } from "../../lib/org-settings";
 import { agentsQuery } from "../../lib/query/agents";
 import { retryOnMountOf } from "../../lib/query/client";
-import { modelsQuery, seedNewConversation } from "../../lib/query/conversation";
+import {
+  attachmentLimitsQuery,
+  modelsQuery,
+  seedNewConversation,
+} from "../../lib/query/conversation";
 import { devicesQuery } from "../../lib/query/devices";
 import { keys } from "../../lib/query/keys";
+import { libraryFileQuery } from "../../lib/query/library";
 import { useAppMutation } from "../../lib/query/mutation";
 import { conversationGroupsQuery } from "../../lib/query/shell";
 import { useErrorMessage } from "../../lib/use-error-message";
@@ -123,13 +129,15 @@ export function orderAgents(
 export function useNewConversationPage(
   orgId: string,
   preferredAgent: string | null,
-  draft: string | null = null,
+  draft: string | null,
+  fileIds: readonly string[],
 ): ConversationPageProps {
   const t = useTranslations("chat");
   const locale = useLocale() === "zh" ? "zh" : "en";
   const router = useRouter();
   const qc = useQueryClient();
   const errorMessage = useErrorMessage();
+  const toast = useToast();
   const session = useSession();
   const agentsQ = agentsQuery(orgId);
   const agentsRead = useQuery({ ...agentsQ, retryOnMount: retryOnMountOf(agentsQ.queryKey) });
@@ -152,6 +160,40 @@ export function useNewConversationPage(
     usable.find((a) => a.id === preferredAgent) ??
     (recentKnown ? (usable.find((a) => a.id === recent) ?? usable[0]) : undefined);
   const composer = useRef<ComposerControl>(null);
+  const pending = usePendingSends(undefined);
+  // Sent: the conversation layout, the pending bubble then the working line (spec §2.1).
+  const sent = pending.shown.length > 0;
+  const limitsQ = attachmentLimitsQuery(orgId);
+  const limits = useQuery({
+    ...limitsQ,
+    enabled: fileIds.length > 0,
+    retryOnMount: retryOnMountOf(limitsQ.queryKey),
+  });
+  const fileReads = useQueries({
+    queries: fileIds.map((id) => {
+      const query = libraryFileQuery(orgId, id);
+      return { ...query, retryOnMount: retryOnMountOf(query.queryKey) };
+    }),
+  });
+  const fileScope = JSON.stringify(fileIds);
+  const seeded = useRef<string | null>(null);
+  const [appliedFileScope, setAppliedFileScope] = useState<string | null>(null);
+  const waitingForFiles = fileIds.length > 0 && appliedFileScope !== fileScope;
+  // Only the current URL can seed the editable composer. Remember the batch after removal or a
+  // failed send restores the draft. While sending, leave new seeds for that editable composer.
+  useEffect(() => {
+    if (sent || seeded.current === fileScope || composer.current === null) return;
+    if (fileIds.length > 0 && (limits.isPending || fileReads.some((read) => read.isPending)))
+      return;
+    seeded.current = fileScope;
+    setAppliedFileScope(fileScope);
+    const files = fileReads.flatMap((read, i) =>
+      read.isSuccess && read.data.file?.id === fileIds[i] ? [read.data.file] : [],
+    );
+    composer.current.addLibraryFiles(files);
+    const failure = fileReads.find((read) => read.isError);
+    if (failure !== undefined) toast.error(errorMessage(failure.error));
+  }, [sent, limits.isPending, fileScope, fileIds, fileReads, toast, errorMessage]);
   /** The greeting line, picked in the browser after mount (null: the placeholder). */
   const [greeting, setGreeting] = useState<string | null>(null);
   const displayName = session.me.account.displayName;
@@ -183,7 +225,6 @@ export function useNewConversationPage(
   const nameOf = useDeviceName();
   const chosenDevice = devices?.items.find((e) => e.id === device.deviceId);
   const selection = useSelection(providers, agent, undefined, { newConversation: true });
-  const pending = usePendingSends(undefined);
   // The profile the first message carries; Auto only through its confirmation, for the
   // device and scope on display (none without a device: no preview is read).
   const permission = usePermissionChoice({
@@ -356,8 +397,6 @@ export function useNewConversationPage(
     // the composer takes the focus, except on a touch device: switching agents never pops the keyboard
     if (!isTouchPointer()) composer.current?.focus();
   };
-  // Sent: the conversation layout, the pending bubble then the working line (spec §2.1).
-  const sent = pending.shown.length > 0;
   /** An attempt is on its way (also a Retry original, which keeps the new layout). */
   const sending = attempts.some((a) => a.state === "sending");
   return {
@@ -482,7 +521,7 @@ export function useNewConversationPage(
           running={false}
           // one message at a time until the conversation exists (it has no queue yet); with
           // every local device offline the first send goes without one (Auto needs a device)
-          sendDisabled={!agent || sent || sending}
+          sendDisabled={!agent || sent || sending || waitingForFiles}
           onBlocked={() => {
             if (sent) setBlocked(true);
           }}

@@ -185,6 +185,28 @@ describe("/files", () => {
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 
+  it("offers a new conversation with a file that has no source conversation", async () => {
+    const ownedFile = { ...UPLOAD, id: "f+2" };
+    const library = routesOf(() => [ownedFile]);
+    stubApi({
+      ...library,
+      [`GET ${FILES}/f%2B2`]: ok({ file: ownedFile, conversations: [], versions: [] }),
+      [`GET ${FILES}/f%2B2/previewers`]: ok({ previewers: [] }),
+    });
+    await renderRouteWithCache("/files", library);
+    const user = userEvent.setup();
+    await user.click(screen.getByText("notes.pdf"));
+    const head = document.querySelector<HTMLElement>('[data-part="library-detail-head"]');
+    if (head === null) throw new Error("no detail head");
+    const more = within(head).getAllByRole("button", { name: en.common.moreActions });
+    await user.click(more[more.length - 1] as HTMLElement);
+    expect(
+      (await screen.findByRole("menuitem", { name: "Use in a new conversation" })).getAttribute(
+        "href",
+      ),
+    ).toBe("/?files=f%2B2");
+  });
+
   it("Share opens the share dialog for the library file", async () => {
     const calls = stubApi({
       ...routes,
