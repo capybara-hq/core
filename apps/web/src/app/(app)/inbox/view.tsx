@@ -5,8 +5,8 @@ import {
   ApprovalFileRow,
   Button,
   CodeBlock,
+  ConfirmDialog,
   clipCommand,
-  DangerConfirm,
   DateTime,
   Field,
   formatDateTime,
@@ -522,8 +522,9 @@ function Inbox({
   return (
     <>
       {dangerAction !== null && (
-        <DangerConfirm
+        <ConfirmDialog
           open
+          danger
           onOpenChange={(o) => {
             if (!o) setDangerAction(null);
           }}
@@ -531,14 +532,13 @@ function Inbox({
             action: dangerAction.action.label[locale === "zh" ? "zh" : "en"],
           })}
           description={
-            <Text>
+            <Text variant="prose">
               {ti("confirmHint", {
                 title: localizedText(dangerAction.item.title, locale),
                 action: dangerAction.action.label[locale === "zh" ? "zh" : "en"],
               })}
             </Text>
           }
-          confirmName={dangerAction.action.label[locale === "zh" ? "zh" : "en"]}
           confirmLabel={dangerAction.action.label[locale === "zh" ? "zh" : "en"]}
           onConfirm={async () => {
             const { item, action } = dangerAction;
