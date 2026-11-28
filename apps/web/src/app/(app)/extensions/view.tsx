@@ -243,13 +243,12 @@ function ExtensionList({
       fit: true,
       // One trailing cell only: an org admin's is the switch, so the state drops to the meta line
       compact: canEdit ? "meta" : "trailing",
-      // needs-configuration with configure for an org admin (plugin pages spec §5.2.4): it opens the extension's
-      // Sheet, as the row does, so the cell stays part of the row (and of the compact meta line)
+      // Configure opens the same sheet without triggering the row action.
       cell: (r) =>
         canEdit && r.needsConfig ? (
           <Stack direction="row" gap={8} align="center">
             <Text tone={r.state.tone}>{r.state.label}</Text>
-            <Button density="dense" onClick={() => setOpen(r.ext.plugin)}>
+            <Button density="dense" data-no-open="true" onClick={() => setOpen(r.ext.plugin)}>
               {t("configure")}
             </Button>
           </Stack>

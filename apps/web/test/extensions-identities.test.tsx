@@ -586,7 +586,10 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
       expect(within(core).queryByRole("button", { name: m.configure })).toBeNull();
       if (admin) {
         expect(within(row).getByText(m.needsConfig)).toBeTruthy();
-        await userEvent.setup().click(within(row).getByRole("button", { name: m.configure }));
+        const configure = within(row).getByRole("button", { name: m.configure });
+        expect(configure.getAttribute("data-no-open")).toBe("true");
+        configure.focus();
+        await userEvent.setup().keyboard("{Enter}");
         expect(await screen.findByRole("dialog", { name: "fake-im" })).toBeTruthy();
       } else {
         expect(within(row).getByText(m.needsAdmin)).toBeTruthy();

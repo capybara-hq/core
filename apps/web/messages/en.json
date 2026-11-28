@@ -2748,6 +2748,9 @@
       "callbackHint": "Register this exact URL at the authorization server (e.g. the Slack app's OAuth settings)."
     },
     "endpointEdit": {
+      "url": "Endpoint URL",
+      "headers": "Request headers",
+      "header": "{name} header",
       "title": "Endpoint",
       "hint": "The fields the template lets the organization change.",
       "save": "Save endpoint",

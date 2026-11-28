@@ -353,7 +353,7 @@ type StartFakeMarketplace = (opts: {
 /**
  * Fixtures of the catalog cases: the plugin `crm-core` (`@test/plugin-crm-core`, an extension only)
  * and the plugin `crm` (`@acme/plugin-crm`: the connector template `docs` (fake-connector, endpoint
- * at the fake MCP, url editable, no auth), the skill `crm-notes`, an icon, and a dependency on
+ * at the fake MCP, editable URL, org bearer auth), the skill `crm-notes`, an icon, and a dependency on
  * `crm-core ^1.0.0`) go into a fake npm registry; the fake marketplace's `marketplace.json` lists
  * both by their packages' sha512, plus a git entry `crm-next` on github.com (listed, not importable:
  * `marketplaces.allowedHosts` only has 127.0.0.1). The catalog cases refresh the official
@@ -419,7 +419,7 @@ async function startCatalogFixtures(mcpUrl: string): Promise<{
         connector: "mcp",
         endpoint: { url: mcpUrl },
         editableEndpoint: ["url"],
-        auth: { type: "none" },
+        auth: { type: "bearer", ownership: "org" },
       },
     },
   });

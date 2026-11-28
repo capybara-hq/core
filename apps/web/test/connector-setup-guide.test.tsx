@@ -250,7 +250,8 @@ describe("配置: a needs_config template connector's form shows the admin guide
         {
           ...TEMPLATE,
           endpoint: { url: "https://slack.example.test/mcp", headers: { "X-Team": "t1" } },
-          editableEndpoint: ["url"],
+          editableEndpoint: ["url", "headers.X-Team"],
+          editableEndpointTitles: { url: "Service endpoint" },
           auth: { type: "bearer", ownership: "org" },
           ownership: "org",
         },
@@ -259,9 +260,11 @@ describe("配置: a needs_config template connector's form shows the admin guide
     await renderRouteWithCache("/connectors/app1?tab=credentials", lastStubRoutes(), {
       locale: "zh",
     });
-    const url = (await screen.findByRole("textbox", { name: "url" })) as HTMLInputElement;
+    const url = (await screen.findByRole("textbox", {
+      name: "Service endpoint",
+    })) as HTMLInputElement;
     expect(url.value).toBe("https://slack.example.test/mcp");
-    // a path the template does not open to the org is not offered
+    expect(screen.getByRole("textbox", { name: "X-Team 请求头" })).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: "headers.X-Team" })).toBeNull();
     const user = userEvent.setup();
     await user.clear(url);
@@ -302,7 +305,7 @@ describe("配置: a needs_config template connector's form shows the admin guide
       locale: "en",
     });
     await screen.findByText("Create the Slack OAuth app");
-    const url = (await screen.findByRole("textbox", { name: "url" })) as HTMLInputElement;
+    const url = (await screen.findByRole("textbox", { name: "Endpoint URL" })) as HTMLInputElement;
     const user = userEvent.setup();
     await user.clear(url);
     await user.type(url, "https://bad.test/mcp");

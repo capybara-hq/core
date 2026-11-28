@@ -182,13 +182,13 @@ function useColumns(
       key: "status",
       header: t("columns.status"),
       fit: true,
-      // configure opens the Sheet, as the row does: the cell stays part of the row
+      // Configure opens the same sheet without triggering the row action.
       cell: (p) => (
         <Stack direction="row" gap={8} align="center">
           <ExtensionStatusMark status={p.status} orgsNeedingConfig={p.orgsNeedingConfig} />
           {p.sensitive && <Badge tone="warn">{t("sensitive")}</Badge>}
           {p.status === "pending_config" && onConfigure !== undefined && (
-            <Button density="dense" onClick={() => onConfigure(p.name)}>
+            <Button density="dense" data-no-open="true" onClick={() => onConfigure(p.name)}>
               {t("configure")}
             </Button>
           )}
