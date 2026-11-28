@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_SANDBOX_ALLOW_HOSTS } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { readOrgSettings } from "../../src/orgs/settings.service.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
 import { availability } from "../../src/platform/availability.js";
@@ -249,8 +250,122 @@ describe("org settings", () => {
       settings: { platformTool: string };
     };
     expect(r.settings.platformTool).toBe("on");
+    expect(r).not.toHaveProperty("fileLibraryBytes");
     expect(availability(op("org-settings.get"), await facts("member")).ok).toBe(true);
     expect(availability(op("org-settings.update"), await facts("member")).ok).toBe(false);
+  });
+
+  it("reports zero file library bytes for an empty org", async () => {
+    const res = await owner({ method: "GET", url: `/api/v1/orgs/${orgId}/settings` });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toHaveProperty("fileLibraryBytes", 0);
+  });
+
+  it("reports ready blobs once to org admins while a file or share references them", async () => {
+    const member = await session(k, "member");
+    const foreignOrgId = await createOrgWithProviders(k, member, "Other storage org");
+    const adminAccount = await accountsFor(db).createLocal({
+      login: "storage-admin",
+      password: PW,
+      displayName: "Storage admin",
+    });
+    await testMembers(db).add(orgId, adminAccount.id, "admin", ownerId);
+    const admin = await session(k, "storage-admin");
+
+    const blobs = {
+      shared: { id: randomUUID(), size: 2048, status: "ready", org_id: orgId },
+      shareOnly: { id: randomUUID(), size: 2048, status: "ready", org_id: orgId },
+      deletedFile: { id: randomUUID(), size: 128, status: "ready", org_id: orgId },
+      draft: { id: randomUUID(), size: 64, status: "ready", org_id: orgId },
+      orphan: { id: randomUUID(), size: 50, status: "ready", org_id: orgId },
+      pending: { id: randomUUID(), size: 10, status: "pending", org_id: orgId },
+      gone: { id: randomUUID(), size: 20, status: "gone", org_id: orgId },
+      deleting: { id: randomUUID(), size: 30, status: "deleting", org_id: orgId },
+      foreign: { id: randomUUID(), size: 100, status: "ready", org_id: foreignOrgId },
+      referencedElsewhere: { id: randomUUID(), size: 40, status: "ready", org_id: orgId },
+    } as const;
+    await db
+      .insertInto("blobs")
+      .values(Object.values(blobs).map((blob) => ({ ...blob, object_key: `blobs/${blob.id}` })))
+      .execute();
+
+    const file = (
+      blob: (typeof blobs)[keyof typeof blobs],
+      accountId: string,
+      status: "ready" | "draft" | "deleted" = "ready",
+      fileOrg = blob.org_id,
+    ) => ({
+      id: randomUUID(),
+      org_id: fileOrg,
+      account_id: accountId,
+      blob_id: blob.id,
+      name: "test.txt",
+      content_type: "text/plain",
+      size: blob.size,
+      origin: "upload" as const,
+      status,
+      deleted_at: status === "deleted" ? new Date() : null,
+    });
+    await db
+      .insertInto("files")
+      .values([
+        file(blobs.shared, ownerId),
+        file(blobs.shared, memberId),
+        file(blobs.deletedFile, memberId, "deleted"),
+        file(blobs.draft, memberId, "draft"),
+        file(blobs.foreign, memberId),
+        file(blobs.foreign, memberId, "ready", orgId),
+        file(blobs.referencedElsewhere, memberId, "ready", foreignOrgId),
+      ])
+      .execute();
+
+    await db
+      .insertInto("file_shares")
+      .values(
+        [blobs.shared, blobs.shareOnly, blobs.pending, blobs.gone, blobs.deleting].map((blob) => ({
+          id: randomUUID(),
+          org_id: orgId,
+          code: randomUUID(),
+          file_id: randomUUID(),
+          created_by: ownerId,
+          audience: "internal" as const,
+          name: "snapshot.txt",
+          content_type: "text/plain",
+          size: blob.size,
+          blob_id: blob.id,
+          revoked_at: blob === blobs.shareOnly ? new Date() : null,
+        })),
+      )
+      .execute();
+
+    const url = `/api/v1/orgs/${orgId}/settings`;
+    const expected = 2048 + 2048 + 128 + 64;
+    for (const req of [owner, admin]) {
+      const res = await req({ method: "GET", url });
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.json()).toHaveProperty("fileLibraryBytes", expected);
+    }
+    expect(await run("org-settings.get", {}, adminAccount.id)).toHaveProperty(
+      "fileLibraryBytes",
+      expected,
+    );
+    expect(await run("org-settings.get", {}, memberId)).not.toHaveProperty("fileLibraryBytes");
+
+    const { token } = await k.app.get(ApiTokenService).createService(orgId, {
+      name: "admin-service",
+      role: "admin",
+      createdBy: ownerId,
+    });
+    const [memberResponse, serviceResponse, nonMemberResponse] = await Promise.all([
+      member({ method: "GET", url }),
+      k.http.inject({ method: "GET", url, headers: { authorization: `Bearer ${token}` } }),
+      admin({ method: "GET", url: `/api/v1/orgs/${foreignOrgId}/settings` }),
+    ]);
+    for (const res of [memberResponse, serviceResponse]) {
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.json()).not.toHaveProperty("fileLibraryBytes");
+    }
+    expect(nonMemberResponse.statusCode, nonMemberResponse.body).toBe(404);
   });
 
   it("writes with the agent audit detail", async () => {

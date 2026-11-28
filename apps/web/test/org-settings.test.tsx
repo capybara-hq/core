@@ -33,6 +33,51 @@ afterEach(() => {
 
 describe("组织设置（SettingsPage）", () => {
   it.each(LOCALES)(
+    "shows the org's storage usage after an admin saves settings (%s)",
+    async (locale) => {
+      const o = msgs[locale].orgSettings;
+      const label = locale === "en" ? "File library storage" : "文件库存储用量";
+      stubApi({
+        [`GET ${SETTINGS}`]: () =>
+          json(200, { settings: { toolSearch: "on" }, fileLibraryBytes: 1536 }),
+        [`GET ${CONTRIBUTIONS}`]: () => json(200, { items: [] }),
+        [`GET ${NETWORK}`]: () => json(200, { allowances: [] }),
+        [`PATCH ${SETTINGS}`]: (c) => json(200, { settings: bodyOf(c) }),
+      });
+      await renderRouteWithCache("/settings/organization", lastStubRoutes(), { locale });
+      expect(await screen.findByText(label)).toBeTruthy();
+      expect(screen.getByText("1.5 KB")).toBeTruthy();
+
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("radio", { name: new RegExp(`^${o.toolSearch.off}`) }));
+      await user.click(screen.getByRole("button", { name: o.save }));
+      expect(await screen.findByText(o.saved)).toBeTruthy();
+      expect(screen.getByText("1.5 KB")).toBeTruthy();
+    },
+  );
+
+  it("shows zero storage to an admin", async () => {
+    stubApi({
+      [`GET ${SETTINGS}`]: () => json(200, { settings: { toolSearch: "on" }, fileLibraryBytes: 0 }),
+      [`GET ${CONTRIBUTIONS}`]: () => json(200, { items: [] }),
+      [`GET ${NETWORK}`]: () => json(200, { allowances: [] }),
+    });
+    await renderRouteWithCache("/settings/organization", lastStubRoutes());
+    expect(await screen.findByText("0 B")).toBeTruthy();
+  });
+
+  it("hides storage usage from members even if the settings response includes it", async () => {
+    stubApi({
+      [`GET ${SETTINGS}`]: () =>
+        json(200, { settings: { toolSearch: "on" }, fileLibraryBytes: 1536 }),
+    });
+    await renderRouteWithCache("/settings/organization", lastStubRoutes(), { me: MEMBER });
+    await screen.findByText(en.orgSettings.readonly);
+    expect(screen.queryByText("File library storage")).toBeNull();
+    expect(screen.queryByText("1.5 KB")).toBeNull();
+  });
+
+  it.each(LOCALES)(
     "管理员：关闭工具搜索 → 出现 ActionRow → 保存 PATCH settings（%s）",
     async (locale) => {
       const m = msgs[locale];

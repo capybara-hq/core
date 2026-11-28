@@ -10,6 +10,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { DeviceProviderName } from "../devices/default-provider-setting.js";
 import { ApiError } from "../errors.js";
 import type { ExtensionPointDefaults } from "../extensions/point-defaults.js";
+import { blobUnreferenced } from "../files/blob-references.js";
 import { audit } from "../identity/audit.js";
 import {
   COMPACTION_SETTINGS_PARTIAL,
@@ -75,6 +76,7 @@ import {
   invalidDeviceNetwork,
 } from "./device-network-setting.js";
 import { OrgLock, OrgLockModule } from "./org-lock.js";
+import { can, type OrgRole } from "./roles.js";
 
 /**
  * Org settings (`capybara.orgs.settings` jsonb). Read leniently: a missing or invalid field reads
@@ -491,6 +493,16 @@ export interface OrgSettingsDeployment {
   promptSuggestions: "on" | "off";
 }
 
+/** The settings read and the effective values displayed in the org's settings pages. */
+export interface OrgSettingsResponse {
+  settings: OrgSettingsView;
+  deployment: OrgSettingsDeployment;
+  effectiveNetwork: OrgEffectiveNetwork;
+  sandboxLimits: OrgSandboxLimits;
+  /** Distinct ready blobs referenced by an org file or share, for user admins only. */
+  fileLibraryBytes?: number;
+}
+
 /** Compare by value (`deviceNetwork` is an object); the schema fixes the key order. */
 const sameSettings = (a: OrgSettings, b: OrgSettings): boolean =>
   JSON.stringify(OrgSettingsSchema.parse(a)) === JSON.stringify(OrgSettingsSchema.parse(b));
@@ -817,6 +829,30 @@ export class OrgSettingsService {
       memoryMb: override?.memoryMb ?? lim.memoryMb,
       source: override === undefined ? "deployment" : "override",
     };
+  }
+
+  async view(orgId: string, role: OrgRole | null): Promise<OrgSettingsResponse> {
+    const settings = await this.get(orgId);
+    return {
+      settings,
+      deployment: await this.deployment(),
+      effectiveNetwork: this.effectiveNetwork(settings),
+      sandboxLimits: await this.sandboxLimits(orgId),
+      ...(role !== null && can(role, "org.update")
+        ? { fileLibraryBytes: await this.fileLibraryBytes(orgId) }
+        : {}),
+    };
+  }
+
+  private async fileLibraryBytes(orgId: string): Promise<number> {
+    const row = await this.db.db
+      .selectFrom("blobs")
+      .select(({ fn }) => fn.sum<string | null>("size").as("bytes"))
+      .where("org_id", "=", orgId)
+      .where("status", "=", "ready")
+      .where((eb) => eb.not(blobUnreferenced(orgId)(eb)))
+      .executeTakeFirstOrThrow();
+    return Number(row.bytes ?? 0);
   }
 
   async get(orgId: string): Promise<OrgSettingsView> {

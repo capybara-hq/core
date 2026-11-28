@@ -3012,6 +3012,7 @@
     "save": "Save",
     "saved": "Organization settings saved.",
     "readonly": "Only org admins can change organization settings.",
+    "fileLibraryStorage": "File library storage",
     "toolSearch": {
       "title": "Tool search",
       "description": "When an agent has many tools, the model gets a tool catalog and loads definitions on demand with ToolSearch.",

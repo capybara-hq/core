@@ -96,6 +96,7 @@ const ROUTES: Routes = {
         },
       },
       sandboxLimits: { cpu: 2, memoryMb: 4096, source: "deployment" },
+      fileLibraryBytes: 1536,
       effectiveNetwork: { mode: "open", hosts: [] },
     }),
   [`GET ${O}/ui/contributions`]: () => json(200, { items: [] }),
@@ -189,6 +190,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(
       screen.getByRole("radio", { name: new RegExp(`^${en.orgSettings.toolSearch.off}`) }),
     ).toHaveProperty("checked", true);
+    expect(screen.getByText("1.5 KB")).toBeTruthy();
     await settle();
     cleanup();
     await renderRouteWithCache("/settings/sandbox", ROUTES);
@@ -214,11 +216,11 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
   it.each([
     // the radio cards of tool search, and the compaction section's follow checkbox, its switch
     // and the idle compaction switch (its numbers are plain fields), the external sharing and prompt suggestion switches,
-    // the prompt cache section's follow checkbox and switch; the read-only note only for a member
+    // the prompt cache section's follow checkbox and switch, and the storage usage text for admins
     [
       "/settings/organization",
       `GET ${O}/settings`,
-      { radios: 1, kv: 0, items: 0, switches: 5, groups: 0, hints: 0 },
+      { radios: 1, kv: 0, items: 0, switches: 5, groups: 0, hints: 1 },
     ],
     // the tool policy, outside-sandbox and the device network's ceiling and default radios, the
     // resources' key-value
@@ -293,6 +295,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     };
     const r1 = await held(as("member"));
     expect(card()?.getAttribute("data-size")).toBe("small");
+    expect(screen.queryByRole("heading", { name: en.orgSettings.fileLibraryStorage })).toBeNull();
     await r1();
     cleanup();
     const r2 = await held();
@@ -300,7 +303,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     await r2();
   });
 
-  it("/settings/organization: the loading page keeps its eight sections and an owner's danger zone (the role is the session's)", async () => {
+  it("/settings/organization: the loading page shows file storage for admins and the danger zone for owners", async () => {
     const loading = async (me: ReturnType<typeof as>) => {
       await renderRouteEmptyCache(
         "/settings/organization",
@@ -312,13 +315,14 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       });
     };
     await loading(as("owner"));
-    expect(document.querySelectorAll('[data-part="form-section"]')).toHaveLength(8);
+    expect(document.querySelectorAll('[data-part="form-section"]')).toHaveLength(9);
     expect(screen.getByRole("heading", { name: en.orgSettings.toolSearch.title })).toBeTruthy();
     expect(screen.getByRole("heading", { name: en.orgSettings.timeZone.title })).toBeTruthy();
     expect(screen.getByRole("heading", { name: en.orgSettings.platformTool.title })).toBeTruthy();
     expect(screen.getByRole("heading", { name: en.compaction.title })).toBeTruthy();
     expect(screen.getByRole("heading", { name: en.promptSuggestions.title })).toBeTruthy();
     expect(screen.getByRole("heading", { name: en.promptCache.title })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: en.orgSettings.fileLibraryStorage })).toBeTruthy();
     expect(document.querySelectorAll('[data-part="danger-zone"]')).toHaveLength(1);
     expect(screen.getByRole("button", { name: en.orgLifecycle.delete.action })).toBeTruthy();
     // one busy announcement for the page (the sections do not announce)
@@ -326,6 +330,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(page.querySelectorAll('[role="status"]')).toHaveLength(1);
     cleanup();
     await loading(as("admin"));
+    expect(screen.getByRole("heading", { name: en.orgSettings.fileLibraryStorage })).toBeTruthy();
     expect(document.querySelectorAll('[data-part="danger-zone"]')).toHaveLength(0);
   });
 
