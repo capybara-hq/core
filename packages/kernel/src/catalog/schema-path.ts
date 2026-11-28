@@ -27,9 +27,14 @@ interface Def {
 
 const defOf = (s: ZodTypeAny) => (s as unknown as { _zod: { def: Def } })._zod.def;
 
-function unwrap(s: ZodTypeAny, depth: number): ZodTypeAny | undefined {
+function unwrap(
+  s: ZodTypeAny,
+  depth: number,
+  visit?: (node: ZodTypeAny) => void,
+): ZodTypeAny | undefined {
   let node = s;
   for (let i = 0; i < 50; i++) {
+    visit?.(node);
     const d = defOf(node);
     if (WRAPPERS.has(d.type) && d.innerType) node = d.innerType;
     else if (d.type === "pipe" && d.in) node = d.in;
@@ -48,8 +53,12 @@ export function schemaHasPath(schema: ZodTypeAny, segs: string[]): boolean {
 export function schemaPathTitle(schema: ZodTypeAny, segs: string[]): string | undefined {
   let title: string | undefined;
   for (const field of schemaFields(schema, segs, 0)) {
-    const metadata = field.meta()?.title ?? unwrap(field, 0)?.meta()?.title;
-    const name = typeof metadata === "string" ? metadata.trim() : "";
+    let name: string | undefined;
+    unwrap(field, 0, (node) => {
+      if (name) return;
+      const metadata = node.meta()?.title;
+      if (typeof metadata === "string") name = metadata.trim();
+    });
     if (!name) continue;
     if (title !== undefined && title !== name) return undefined;
     title = name;
