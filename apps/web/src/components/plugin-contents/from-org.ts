@@ -11,7 +11,7 @@ import {
 import type { OrgComponent } from "../../lib/components";
 import type { OrgExtension } from "../../lib/extensions";
 import type { ContentsExtension, PluginContentsModel, TemplateRow } from "./model";
-import { nameIn } from "./model";
+import { nameIn, templateNeedLabel } from "./model";
 
 /** What enabling the plugin does with a connector template, as the org enable page states it. */
 export type EnableState = "ready" | "needs_client" | "needs_credential" | "kept" | "off";
@@ -105,7 +105,11 @@ export function fromOrgDetail(
         key: path,
         name,
         description: describe("agent_template", name),
-        needs: [],
+        needs: (detail.agentConnectorNeeds?.[path] ?? []).map((need) =>
+          "template" in need
+            ? { label: templateNeedLabel(need.template, item.name, templates) }
+            : need,
+        ),
       };
     }),
     themes: [],
