@@ -5,6 +5,7 @@ import type {
   DeviceServiceStatus,
   ServiceBlockedHost,
 } from "./device-provider.js";
+import type { SiteAccessAction, SiteAccessAsk, SiteGrantView } from "./device-site-access.js";
 import type { DevicesCtx, DialInChannel } from "./dial-in.js";
 import type { ExtensionPointRef } from "./extension-point.js";
 import type { AvailableHook, HookHandler, HookOptions } from "./hooks.js";
@@ -287,6 +288,17 @@ export interface DeviceAccessCtx {
    */
   loopbackPorts(scope: DeviceAccessScope & { service: string }): Promise<LoopbackGrantView[]>;
   /**
+   * Asks the kernel for a profile decision on one action on a non-loopback origin. A later report
+   * in the same call replaces the earlier one. Requires the approved siteAccess permission.
+   */
+  requestSiteAccess(call: ToolCallContext, ask: SiteAccessAsk): void;
+  /** Lists the owner-approved grants held by this conversation's root. Empty when unattended. */
+  siteGrants(scope: DeviceAccessScope & { service: string }): Promise<SiteGrantView[]>;
+  /** Removes the matching root grant. Only the owner can remove it. */
+  revokeSiteGrant(
+    scope: DeviceAccessScope & { service: string; origin: string; action: SiteAccessAction },
+  ): Promise<void>;
+  /**
    * Answers the handoff question of this extension's tool call `callId` from the panel.
    * `handoffConversationId` is the conversation whose tool call raised the handoff (the extension
    * learns it from `ToolCallContext.conversationId`; the panel may echo it back, so it is
@@ -328,6 +340,8 @@ export type DeviceAccessErrorCode =
   | "not_running"
   /** A loopback port call from an extension without `permissions.deviceAccess.loopbackPorts`. */
   | "loopback_not_declared"
+  /** A site call from an extension without the approved site access permission. */
+  | "site_access_not_declared"
   /**
    * A loopback port cannot be granted here: running outside the sandbox is off (platform, org,
    * device or owner setting), the run is unattended, or the provider has no loopback support.

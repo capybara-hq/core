@@ -1101,10 +1101,19 @@ export interface DeviceAccessCtx {
         timeoutMs: number;
         ifRunning?: boolean;
     }): Promise<Uint8Array>;
+    requestSiteAccess(call: ToolCallContext, ask: SiteAccessAsk): void;
     revokeLoopbackPort(scope: DeviceAccessScope & {
         service: string;
         port: number;
     }): Promise<void>;
+    revokeSiteGrant(scope: DeviceAccessScope & {
+        service: string;
+        origin: string;
+        action: SiteAccessAction;
+    }): Promise<void>;
+    siteGrants(scope: DeviceAccessScope & {
+        service: string;
+    }): Promise<SiteGrantView[]>;
     streamTicket(scope: DeviceAccessScope & {
         service: string;
     }): Promise<{
@@ -1127,6 +1136,8 @@ export type DeviceAccessErrorCode = "no_device" | "provider_unavailable" | "capa
 | "not_running"
 /** A loopback port call from an extension without `permissions.deviceAccess.loopbackPorts`. */
 | "loopback_not_declared"
+/** A site call from an extension without the approved site access permission. */
+| "site_access_not_declared"
 /**
 * A loopback port cannot be granted here: running outside the sandbox is off (platform, org,
 * device or owner setting), the run is unattended, or the provider has no loopback support.
@@ -1983,6 +1994,7 @@ export interface ExtensionPermissions {
     deviceAccess?: {
         services: string[];
         loopbackPorts?: boolean;
+        siteAccess?: boolean;
     };
     dialIn?: {
         protocol: string;
@@ -4693,6 +4705,36 @@ export interface SignInCapabilityV1 {
 }
 
 // @public
+export const SITE_ACCESS_ACTIONS: readonly ["evaluate", "storage-read", "storage-clear", "permission-grant"];
+
+// @public
+export type SiteAccessAction = (typeof SITE_ACCESS_ACTIONS)[number];
+
+// @public
+export interface SiteAccessApproval {
+    action: SiteAccessAction;
+    detailSha256: string;
+    origin: string;
+    source: "human" | "review-model" | "full-access";
+}
+
+// @public
+export interface SiteAccessAsk {
+    action: SiteAccessAction;
+    detail: string;
+    origin: string;
+    service: string;
+}
+
+// @public
+export interface SiteGrantView {
+    action: SiteAccessAction;
+    expiresAt: string;
+    origin: string;
+    source: "human";
+}
+
+// @public
 export const SKILL_ENTRY_FILE = "SKILL.md";
 
 // @public
@@ -5254,6 +5296,7 @@ export interface ToolCallContext {
     role?: "owner" | "admin" | "member" | "guest";
     rootConversationId: string;
     signal: AbortSignal;
+    siteAccess?: SiteAccessApproval;
     source?: ConversationSource;
 }
 

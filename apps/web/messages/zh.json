@@ -3454,6 +3454,7 @@
       "network": "声明，平台不拦截",
       "clientItem": "在浏览器中运行插件代码",
       "loopbackItem": "设备上的本地端口（回环）",
+      "siteAccessItem": "经批准的网站操作",
       "added": "新增的权限",
       "removed": "减少的权限",
       "none": "没有声明任何权限。",
@@ -3475,7 +3476,8 @@
         "migration_warnings": "迁移警告变了（见下方迁移警告），须重新批准",
         "push_provider": "用平台的凭据发送推送通知",
         "device_access": "在会话的设备里运行自己的常驻服务",
-        "device_loopback_ports": "其设备服务可被授权访问本人设备上的本地端口"
+        "device_loopback_ports": "其设备服务可被授权访问本人设备上的本地端口",
+        "device_site_access": "其设备服务可请求运行脚本或读写网站数据，由对话的权限配置决定是否批准"
       },
       "warnings": "迁移警告",
       "warningsHint": "扩展迁移只能做增量变更：新旧版本会在不同副本上同时运行，破坏性迁移可能让旧版本出错或丢数据。",

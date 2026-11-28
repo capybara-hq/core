@@ -24,6 +24,7 @@ export type SensitiveReason =
   | "push_provider"
   | "device_access"
   | "device_loopback_ports"
+  | "device_site_access"
   | "context"
   | "migration_warnings";
 
