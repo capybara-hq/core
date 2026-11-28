@@ -70,3 +70,17 @@ describe("personFieldsCard", () => {
     expect(await personFieldsCard(deps(null), "a1", "https://cap.example", "en")).toBeUndefined();
   });
 });
+
+it("sends a site approval to the web without including its script or decision buttons", async () => {
+  const v = {
+    ...view(),
+    kind: "network",
+    detail: { kind: "site", detail: "PRIVATE_BROWSER_SCRIPT" },
+  };
+  expect(await personFieldsCard(deps(v), "a1", "https://cap.example", "en")).toEqual({
+    kind: "bind",
+    text: "Review this site action on the web",
+    url: "https://cap.example/chat/c1",
+  });
+  expect(await approvalCard(deps(v), "a1", "https://cap.example", "en")).toBeUndefined();
+});

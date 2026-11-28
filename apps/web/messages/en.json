@@ -2379,6 +2379,22 @@
       "loopbackAllow": "Allow for this conversation",
       "loopbackOtherApprover": "Only the device's owner can open local port {port}."
     },
+    "site": {
+      "title": {
+        "evaluate": "Allow the agent to run a script on {origin}?",
+        "storage-read": "Allow the agent to view cookies and site data on {origin}?",
+        "storage-clear": "Allow the agent to clear cookies and site data on {origin}?",
+        "permission-grant": "Allow {origin} to read the browser's clipboard?"
+      },
+      "clearWarning": "Every conversation on this device is signed out of it.",
+      "showAll": "Show all",
+      "showPreview": "Show preview",
+      "scope": {
+        "once": "Only this call",
+        "session": "This site for this conversation (24 hours)"
+      },
+      "otherApprover": "Waiting for the conversation owner to approve the site action on {origin}."
+    },
     "permissionScope": {
       "intro": "Approving grants this access for this operation only. Each directory includes everything inside it.",
       "write": "Read and write",

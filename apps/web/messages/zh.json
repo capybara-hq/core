@@ -2367,6 +2367,22 @@
       "loopbackAllow": "允许本会话访问",
       "loopbackOtherApprover": "只有设备所有者可以开放本机端口 {port}。"
     },
+    "site": {
+      "title": {
+        "evaluate": "允许智能体在 {origin} 上运行脚本？",
+        "storage-read": "允许智能体查看 {origin} 的 Cookie 和网站数据？",
+        "storage-clear": "允许智能体清除 {origin} 的 Cookie 和网站数据？",
+        "permission-grant": "允许 {origin} 读取浏览器剪贴板？"
+      },
+      "clearWarning": "本设备所有会话都会退出该网站。",
+      "showAll": "展开",
+      "showPreview": "收起",
+      "scope": {
+        "once": "仅本次允许",
+        "session": "本会话内允许此网站（24 小时）"
+      },
+      "otherApprover": "正在等待会话所有者审批 {origin} 上的网站操作。"
+    },
     "permissionScope": {
       "intro": "批准后仅本次操作获得以下访问范围，每个目录包含其中的全部内容。",
       "write": "读写",

@@ -431,10 +431,8 @@ export function commandCardText(
 }
 
 /**
- * The `bind` card of a secure input request (or an approval whose Platform call needs the person
- * to type secrets): the values pass only through the web, never an IM vendor, so IM gets a link to
- * the conversation instead of an approval card. Undefined when the approval does not exist or has
- * no person fields.
+ * The web handoff for approvals with person fields and for site approvals. The channel gets a
+ * link to the conversation and the sensitive request stays on the web.
  */
 export async function personFieldsCard(
   d: CardDeps,
@@ -443,6 +441,13 @@ export async function personFieldsCard(
   locale: ChannelLocale,
 ): Promise<Extract<ChannelCard, { kind: "bind" }> | undefined> {
   const v = await d.approvals.describe(approvalId);
+  if (v?.kind === "network" && v.detail?.kind === "site") {
+    return {
+      kind: "bind",
+      text: phrase("siteApprovalOnWeb", locale),
+      url: `${base}${v.conversationPath}`,
+    };
+  }
   const n = v?.personFields?.length ?? 0;
   if (!v || n === 0) return undefined;
   return {
@@ -470,8 +475,8 @@ export async function approvalCard(
   redact?: (s: string) => string,
 ): Promise<Extract<ChannelCard, { kind: "approval" }> | undefined> {
   const v = await d.approvals.describe(approvalId);
-  // a secure input is web-only: never an approval card, only the bind link (personFieldsCard)
-  if (!v || v.kind === "secure_input") return undefined;
+  // Web-only approvals use the bind link from personFieldsCard.
+  if (!v || v.kind === "secure_input" || v.detail?.kind === "site") return undefined;
   const decidedBy = await displayName(d.db, v.decidedBy);
   // a network, git or command ask names what it asks about instead of a tool call (same shape)
   const network =

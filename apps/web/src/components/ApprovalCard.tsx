@@ -5,7 +5,9 @@ import {
   type ApprovalBlockProps,
   type ApprovalFact,
   type ApprovalState,
+  Button,
   type CommandAsk as CommandAskBlock,
+  InlineCard,
   type NetworkAsk,
   type PersonLike,
   RadioGroup,
@@ -27,6 +29,8 @@ import {
   formatInput,
   type PersonField,
   scopesFor,
+  siteApprovalOf,
+  siteApprovalScopes,
 } from "../lib/approvals";
 import type { PermissionScope, SandboxEscalation, ToolInfo } from "../lib/conversations";
 import { withNode } from "../lib/node-slot";
@@ -42,6 +46,7 @@ import type { ApprovalDecision, ApprovalItem } from "../lib/timeline";
 import { lang, PLATFORM_PREFIX, toolLabel, toolLabelOfKey, toolLabelText } from "../lib/tool-label";
 import { useErrorMessage } from "../lib/use-error-message";
 import { Person } from "./Person";
+import { SiteApprovalBody } from "./SiteApprovalBody";
 import { useSession } from "./shell/session";
 
 /**
@@ -418,7 +423,9 @@ export function ApprovalCard({
   // The crossing's details live inside the pending card (design spec §6.16.11, maintainer
   // decision 2026-11-21); decided or superseded, only its one line remains.
   const details = useCardDetails(scope, escalation, command?.path);
-  const detail = view?.kind === "network" ? (view.detail ?? null) : null;
+  const siteDetail = siteApprovalOf(view);
+  const site = siteDetail ?? item.site;
+  const detail = view?.kind === "network" && view.detail?.kind !== "site" ? view.detail : undefined;
   // the scopes exactly as the view lists them: a network ask may offer "always" (add the hosts to
   // the device's own list)
   // a loopback ask offers one choice, for this conversation
@@ -452,6 +459,43 @@ export function ApprovalCard({
           )}
         </Stack>
       </div>
+    );
+  }
+  if (site !== undefined && outcome === null) {
+    if (fromRead && view === undefined) return null;
+    const title = t(`site.title.${site.action}`, { origin: site.origin });
+    const choices =
+      siteDetail !== undefined && view ? siteApprovalScopes(view) : (["once"] as const);
+    const busy = pending !== undefined || siteDetail === undefined;
+    return (
+      <section aria-label={title} data-role="approval" data-approval-id={item.approvalId}>
+        {view === null ? (
+          <Text variant="small" tone="muted">
+            {t("site.otherApprover", { origin: site.origin })}
+          </Text>
+        ) : (
+          <InlineCard title={title} source={site.service} state="ready">
+            <Stack gap={12}>
+              <SiteApprovalBody action={site.action} detail={siteDetail?.detail} />
+              <Stack direction="row" gap={8} wrap>
+                {choices.map((choice, i) => (
+                  <Button
+                    key={choice}
+                    variant={i === 0 ? "primary" : "default"}
+                    disabled={busy}
+                    onClick={() => void onDecide("approve", choice)}
+                  >
+                    {t(`site.scope.${choice}`)}
+                  </Button>
+                ))}
+                <Button disabled={busy} onClick={() => void onDecide("deny", "once")}>
+                  {t("deny")}
+                </Button>
+              </Stack>
+            </Stack>
+          </InlineCard>
+        )}
+      </section>
     );
   }
   // The secure input variant ({@link secureFields}); a refused value's error stays until a new one
@@ -555,6 +599,7 @@ export function ApprovalCard({
         {...(view?.summary ? { summary: view.summary[lang(locale)] } : {})}
         input={input}
         keyArgs={info?.keyArgs ?? []}
+        {...(site !== undefined ? { decidedNote: site.origin } : {})}
         scopes={[...scopes]}
         {...(item.policy !== undefined && network === undefined && command === undefined
           ? { policy: t(`policy.${item.policy}`) }
@@ -684,8 +729,8 @@ export function networkAskOf(
   view: Approval | null | undefined,
 ): (NetworkAsk & { service?: true }) | undefined {
   const detail = view?.kind === "network" ? view.detail : undefined;
-  // a loopback ask has its own reading ({@link loopbackAskOf})
-  if (detail?.kind === "loopback") return undefined;
+  // Loopback and site approvals have their own cards.
+  if (detail?.kind === "loopback" || detail?.kind === "site") return undefined;
   if (detail?.kind === "service") {
     return {
       hosts: [...detail.hosts],

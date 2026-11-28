@@ -1,5 +1,5 @@
 import { apiFetch } from "./api";
-import type { PermissionScope, SandboxEscalation } from "./conversations";
+import type { PermissionScope, SandboxEscalation, SiteApprovalSummary } from "./conversations";
 import type { PersonRef } from "./people";
 
 /**
@@ -65,7 +65,17 @@ export type NetworkApprovalDetail =
       attempt: number;
       /** Set once decided: the grant lasts for the conversation. */
       outcome?: "session";
-    };
+    }
+  | SiteApprovalDetail;
+
+/** The full request shown to the owner deciding a browser site action. */
+export interface SiteApprovalDetail extends SiteApprovalSummary {
+  kind: "site";
+  deviceId: string;
+  detail: string;
+  attempt: number;
+  outcome?: "once" | "session";
+}
 
 /**
  * A command review ask's detail (auto mode spec §5.4): a shell command, or a file write outside
@@ -185,6 +195,18 @@ export interface ToolGrant {
 /** 可选的批准范围：按角色升级的审批只能「仅本次」。 */
 export const scopesFor = (a: Pick<Approval, "requestedFor" | "scopes">): ApprovalScope[] =>
   a.scopes ? [...a.scopes] : ["once"];
+
+export function siteApprovalOf(
+  approval: Approval | null | undefined,
+): SiteApprovalDetail | undefined {
+  return approval?.kind === "network" && approval.detail?.kind === "site"
+    ? approval.detail
+    : undefined;
+}
+
+export function siteApprovalScopes(approval: Pick<Approval, "requestedFor" | "scopes">) {
+  return scopesFor(approval).filter((scope) => scope === "once" || scope === "session");
+}
 
 /** 参数的 JSON 展示（两空格缩进；无法序列化时退回 String）。 */
 export function formatInput(input: unknown): string {

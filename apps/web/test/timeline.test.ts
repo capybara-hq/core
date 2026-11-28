@@ -2907,3 +2907,26 @@ describe("isIdleCompactRun", () => {
     expect(isIdleCompactRun(events, undefined)).toBe(false);
   });
 });
+
+it("keeps site approval metadata for the fallback card and reads its script separately", () => {
+  const site = {
+    service: "browser.browser",
+    action: "evaluate",
+    origin: "https://app.example.test:8443",
+  } as const;
+  const events = [
+    user(1, "Inspect the site"),
+    calls(2, [{ id: "a", name: "browser_evaluate", input: { script: "document.title" } }]),
+    ev(3, "approval_requested", {
+      step: 0,
+      callId: "a",
+      approvalId: "ap1",
+      toolKey: "browser_evaluate",
+      expiresAt: "x",
+      site,
+    }),
+  ];
+  const approval = buildTimeline(events, [], INFO, "en").find((entry) => entry.kind === "approval");
+  expect(approval?.item.site).toEqual(site);
+  expect(approval?.item.input).toBeUndefined();
+});

@@ -866,3 +866,114 @@ describe("ApprovalCard: a loopback ask, body and decided line", () => {
     expect(await screen.findByText(/Allowed for this conversation/)).toBeTruthy();
   });
 });
+
+describe("ApprovalCard: a site access ask", () => {
+  const site = {
+    service: "browser.browser",
+    origin: "https://app.example.test:8443",
+    action: "evaluate" as const,
+  };
+  const title = "Allow the agent to run a script on https://app.example.test:8443?";
+  const siteItem = (): ApprovalItem => {
+    const { command: _command, ...base } = item();
+    return { ...base, toolKey: "browser_evaluate", site, input: { script: "LOG_INPUT" } };
+  };
+  const approval = (detail: string, over: Partial<Approval> = {}): Approval => ({
+    ...APPROVAL_COMMAND(),
+    kind: "network",
+    command: null,
+    detail: { ...site, kind: "site", deviceId: "d1", attempt: 1, detail },
+    ...over,
+  });
+
+  it("shows the exact origin and 40 lines, then reveals the full script as text", async () => {
+    const script = [
+      '<img src="x" onerror="doNotRun()">',
+      ...Array.from({ length: 39 }, (_, i) => `// preview line ${i + 2}`),
+      "// line only visible after expanding",
+    ].join("\n");
+    stubApi({
+      "GET /api/v1/orgs/o1/approvals/ap1": () => json(200, { approval: approval(script) }),
+    });
+    const { container } = renderPage(<ApprovalCard orgId="o1" item={siteItem()} />, {
+      locale: "en",
+    });
+    expect(await screen.findByText(title)).toBeTruthy();
+    const code = () => container.querySelector('[data-part="code-block"] code')?.textContent;
+    const show = await screen.findByRole("button", { name: "Show all" });
+    expect(code()).toBe(script.split("\n").slice(0, 40).join("\n"));
+    expect(container.querySelector('img[src="x"]')).toBeNull();
+    await userEvent.setup().click(show);
+    expect(code()).toBe(script);
+    expect(container.textContent).not.toContain("LOG_INPUT");
+  });
+
+  it.each([
+    ["Only this call", "once"],
+    ["This site for this conversation (24 hours)", "session"],
+  ] as const)("posts %s without hosts", async (label, scope) => {
+    const request = approval("document.title");
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/approvals/ap1": () => json(200, { approval: request }),
+      "POST /api/v1/orgs/o1/approvals/ap1/decision": () =>
+        json(200, { approval: { ...request, status: "approved", scope } }),
+    });
+    renderPage(<ApprovalCard orgId="o1" item={siteItem()} />, { locale: "en" });
+    await userEvent.setup().click(await screen.findByRole("button", { name: label }));
+    expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
+      decision: "approve",
+      scope,
+    });
+  });
+
+  it("hides the session option when the approval offers once only", async () => {
+    const request = approval("document.title", { scopes: ["once"] });
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/approvals/ap1": () => json(200, { approval: request }),
+      "POST /api/v1/orgs/o1/approvals/ap1/decision": () =>
+        json(200, { approval: { ...request, status: "denied" } }),
+    });
+    renderPage(<ApprovalCard orgId="o1" item={siteItem()} />, { locale: "en" });
+    expect(await screen.findByRole("button", { name: "Only this call" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /This site for this conversation/ })).toBeNull();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Deny" }));
+    expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({ decision: "deny" });
+  });
+
+  it.each([
+    ["storage-read", "允许智能体查看 https://app.example.test:8443 的 Cookie 和网站数据？"],
+    ["permission-grant", "允许 https://app.example.test:8443 读取浏览器剪贴板？"],
+  ] as const)("shows the localized %s question", async (action, question) => {
+    stubApi({
+      "GET /api/v1/orgs/o1/approvals/ap1": () =>
+        json(200, {
+          approval: approval("", {
+            detail: {
+              ...site,
+              action,
+              kind: "site",
+              deviceId: "d1",
+              attempt: 1,
+              detail: "Details",
+            },
+          }),
+        }),
+    });
+    renderPage(<ApprovalCard orgId="o1" item={siteItem()} />, { locale: "zh" });
+    expect(await screen.findByText(question)).toBeTruthy();
+    expect(screen.getByText("Details")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "仅本次允许" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "本会话内允许此网站（24 小时）" })).toBeTruthy();
+  });
+
+  it("uses the event's title and waits for the approval read before enabling buttons", async () => {
+    stubApi({ "GET /api/v1/orgs/o1/approvals/ap1": () => new Promise(() => {}) });
+    const { container } = renderPage(<ApprovalCard orgId="o1" item={siteItem()} />, {
+      locale: "en",
+    });
+    expect(await screen.findByText(title)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Only this call" })).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("button", { name: /This site for this conversation/ })).toBeNull();
+    expect(container.textContent).not.toContain("LOG_INPUT");
+  });
+});
