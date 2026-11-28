@@ -11,6 +11,7 @@ import {
   type Logger,
   type NetworkBlockedHost,
   type ServiceBlockedHost,
+  type SiteAccessApproval,
   type ToolCallContext,
   type ToolDisplay,
   ToolError,
@@ -45,13 +46,21 @@ import {
   ToolViewSchema,
 } from "../conversations/events.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import {
+  type ReportedSiteAccess,
+  siteAccessDetailHash,
+  siteAccessInstallActive,
+} from "../device-access/site-access-request.js";
+import { DeviceSiteGrants } from "../device-access/site-grants.js";
 import { ConversationDevices } from "../devices/conversation-devices.js";
 import { pathAgainstWorkingRoot } from "../devices/working-root.js";
 import { ApiError } from "../errors.js";
 import { EffectiveConfigs, NEEDS_CONFIG_REASON } from "../extensions/effective-config.js";
+import { isExtensionEnabled } from "../extensions/enabled.js";
 import { clipText } from "../extensions/hooks.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { ExtensionUnloadedError, PLUGIN_UNLOADED_TOOL_ERROR } from "../extensions/inflight.js";
+import { ExtensionRegistry } from "../extensions/registry.js";
 import { audit } from "../identity/audit.js";
 import { sha256Hex } from "../identity/hash.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -95,7 +104,10 @@ import { SandboxOperationAuthority } from "../sandbox/operation-authority.js";
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
 import { PermissionAutoGrants } from "../sandbox/permission-auto-grants.js";
 import { PermissionCallGrants } from "../sandbox/permission-call-grants.js";
-import type { PermissionCandidate } from "../sandbox/permission-call-types.js";
+import type {
+  PermissionCallBinding,
+  PermissionCandidate,
+} from "../sandbox/permission-call-types.js";
 import { PermissionFacts, permissionScopeHash } from "../sandbox/permission-facts.js";
 import {
   type CommandReview,
@@ -560,6 +572,7 @@ interface PipelineDeps {
     | "networkForCall"
     | "requestNetwork"
     | "requestLoopback"
+    | "requestSiteAccess"
     | "commandForCall"
     | "requestCommand"
     | "requestSecureInput"
@@ -711,7 +724,13 @@ export interface ServiceBlocked {
 
 export type ExecOutcome =
   /** 工具返回了结果（可能是工具自己报告的错误，或畸形结果，由渲染阶段处理）。 */
-  | { kind: "result"; result: unknown; blocked?: ServiceBlocked; review?: ReviewRecord }
+  | {
+      kind: "result";
+      result: unknown;
+      blocked?: ServiceBlocked;
+      review?: ReviewRecord;
+      siteAccess?: ReportedSiteAccess;
+    }
   /**
    * The handler needs the user's input (the form is not validated yet). `review` and `blocked`:
    * what the round collected before it asked ({@link withBlocked}), kept for the call's result.
@@ -728,7 +747,13 @@ export type ExecOutcome =
       review?: ReviewRecord;
     }
   /** 执行失败（超时、抛错、熔断、中止等），message 给模型看。 */
-  | { kind: "error"; message: string; blocked?: ServiceBlocked; review?: ReviewRecord }
+  | {
+      kind: "error";
+      message: string;
+      blocked?: ServiceBlocked;
+      review?: ReviewRecord;
+      siteAccess?: ReportedSiteAccess;
+    }
   /** 发起人未连接个人凭据：除错误结果外再写 `connection_required`。 */
   | {
       kind: "connection_required";
@@ -1134,6 +1159,8 @@ function withBlocked(outcome: ExecOutcome, scope: CallScope | undefined): ExecOu
       }),
     // a device service launch's review (ctx.deviceAccess), recorded with the call's result
     ...(review !== null && { review }),
+    ...((outcome.kind === "result" || outcome.kind === "error") &&
+      scope?.siteAccess != null && { siteAccess: scope.siteAccess }),
   };
 }
 
@@ -1241,6 +1268,35 @@ function loopbackAskRerunAfter(ask: ApprovalRecord | null): number | null {
   return ask?.status === "approved" && d?.kind === "loopback" ? d.attempt : null;
 }
 
+interface SiteRerun {
+  attempt: number;
+  toolSpecHash: string;
+  callInputHash: string;
+  deviceId: string;
+  approval: SiteAccessApproval;
+  binding?: PermissionCallBinding;
+}
+
+function approvedSiteAsk(ask: ApprovalRecord | null): SiteRerun | null {
+  const detail = ask?.detail;
+  if (ask?.status !== "approved" || detail?.kind !== "site") return null;
+  return {
+    attempt: detail.attempt,
+    toolSpecHash: detail.toolSpecHash,
+    callInputHash: detail.callInputHash,
+    deviceId: detail.deviceId,
+    approval: {
+      action: detail.action,
+      origin: detail.origin,
+      detailSha256: siteAccessDetailHash(detail.detail),
+      source: "human",
+    },
+  };
+}
+
+const siteReviewIdemKey = (runId: string, callId: string): string =>
+  `permission_reviewed:site_access:${runId}:${callId}`;
+
 /**
  * Every attempt after which the call ran again: a device service's approved network ask
  * ({@link serviceRerunAfter}), an approved loopback port ask ({@link loopbackAskRerunAfter}), or
@@ -1255,19 +1311,21 @@ function rerunPoints(
   ask: ApprovalRecord | null,
   grant: LoopbackGrantRow | null,
   readyRerun: number | null = null,
+  site: SiteRerun | null = null,
 ): Set<number> {
   const points = [
     serviceRerunAfter(ask),
     loopbackAskRerunAfter(ask),
     grant?.attempt ?? null,
     readyRerun,
+    site?.attempt ?? null,
   ];
   return new Set(points.filter((p): p is number => p !== null));
 }
 
 /** An ask whose approval runs the call again: it belongs to the attempt that asked. */
 const asksPerAttempt = (ask: ApprovalRecord): boolean =>
-  ask.detail?.kind === "service" || ask.detail?.kind === "loopback";
+  ask.detail?.kind === "service" || ask.detail?.kind === "loopback" || ask.detail?.kind === "site";
 
 /** A builtin result's kernel-internal network report (see `BuiltinResult.networkReport`). */
 function networkReportOf(
@@ -1395,6 +1453,7 @@ export class ToolPipeline {
       | "networkForCall"
       | "requestNetwork"
       | "requestLoopback"
+      | "requestSiteAccess"
       | "commandForCall"
       | "requestCommand"
       | "requestSecureInput"
@@ -1465,6 +1524,12 @@ export class ToolPipeline {
     @Optional()
     @Inject(PermissionFacts)
     private readonly permissionFacts?: Pick<PermissionFacts, "deviceSandboxFacts">,
+    @Optional()
+    @Inject(DeviceSiteGrants)
+    private readonly siteGrants?: DeviceSiteGrants,
+    @Optional()
+    @Inject(ExtensionRegistry)
+    private readonly extensions?: Pick<ExtensionRegistry, "current">,
   ) {
     this.deps = {
       // the builtins that enter a device on the managed operation route (common.ts
@@ -1643,11 +1708,12 @@ export class ToolPipeline {
     const ask = await this.deps.approvals.networkForCall(ctx.runId, call.id);
     const grant = await this.loopbackGrantOf(ctx.runId, call.id);
     const readyRerun = await this.readyLoopbackRerunOf(ctx.conversationId, ctx.runId, call.id);
+    const site = approvedSiteAsk(ask) ?? (await this.siteRerunOf(ctx, call.id));
     let attempt = rounds.length + 1;
     // each time the call ran again (after its network ask, browser use spec §7.1, or a loopback
     // grant or ask) took one attempt more: input rounds asked after a re-run come after it, so
     // every re-run point the count has passed adds one, in order
-    const reruns = rerunPoints(ask, grant, readyRerun);
+    const reruns = rerunPoints(ask, grant, readyRerun, site);
     if (rounds.length > 0) {
       for (const p of [...reruns].sort((a, b) => a - b)) if (attempt > p) attempt += 1;
     }
@@ -1689,7 +1755,8 @@ export class ToolPipeline {
           (ask.detail as { attempt?: number } | null | undefined)?.attempt === attempt);
       const grantedHere = !askedHere && grant !== null && grant.attempt === attempt;
       const readyRerunHere = !askedHere && !grantedHere && readyRerun === attempt;
-      if (askedHere || grantedHere || readyRerunHere) {
+      const siteRerunHere = site !== null && site.attempt === attempt;
+      if (askedHere || grantedHere || readyRerunHere || siteRerunHere) {
         const notes =
           askedHere && ask !== null
             ? settledNetworkNotes(ask, approvalHours(ask))
@@ -1701,6 +1768,7 @@ export class ToolPipeline {
           !askedHere ||
           serviceRerunAfter(ask) !== null ||
           loopbackAskRerunAfter(ask) !== null ||
+          siteRerunHere ||
           grant?.attempt === attempt;
         if (askedHere && ask !== null && !rerunsHere) {
           const kept = ask.detail?.result;
@@ -1735,7 +1803,7 @@ export class ToolPipeline {
           // the asked hosts are settled: only an earlier round's launch review is carried; a
           // granted loopback port's note goes with the re-run's result
           const { review: carriedReview } = carriedOf(rounds);
-          const loopback = !askedHere || ask?.detail?.kind === "loopback";
+          const loopback = !siteRerunHere && (!askedHere || ask?.detail?.kind === "loopback");
           return this.runCall(
             ctx,
             call,
@@ -1743,7 +1811,7 @@ export class ToolPipeline {
             attempt + 1,
             resume,
             { ...(carriedReview !== undefined && { review: carriedReview }) },
-            loopback ? { notes, loopbackRerun: true } : {},
+            siteRerunHere ? { site } : loopback ? { notes, loopbackRerun: true } : {},
           );
         }
         // the re-run started and its result was lost: the result is unknown, as below
@@ -1811,7 +1879,7 @@ export class ToolPipeline {
      * A re-run after a granted loopback port: the notes written after its result, and that it is
      * the re-run (a port still refused is not asked about again in it).
      */
-    rerun: { notes?: readonly string[]; loopbackRerun?: boolean } = {},
+    rerun: { notes?: readonly string[]; loopbackRerun?: boolean; site?: SiteRerun } = {},
   ): Promise<WaitingFor | undefined> {
     // the command review's record for this call's result (absent: not reviewed, or no device)
     let review: ReviewRecord | undefined;
@@ -2212,6 +2280,15 @@ export class ToolPipeline {
       return undefined;
     }
 
+    if (
+      rerun.site !== undefined &&
+      (rerun.site.toolSpecHash !== tool.specHash ||
+        rerun.site.callInputHash !== permissionScopeHash(call.input) ||
+        !(await this.siteRetryAllowed(ctx, call.id, tool, input, rerun.site)))
+    ) {
+      return fail("This site approval is no longer valid. The action did not run.", outKey);
+    }
+
     await this.deps.eventLog.append(ctx.conversationId, [
       {
         type: "tool_call_started",
@@ -2254,6 +2331,7 @@ export class ToolPipeline {
           },
       // and the submitted secure input holding the person's values
       secureInputId,
+      rerun.site?.approval,
     );
     const durationMs = Date.now() - t0;
     await this.deps.hooks?.afterExecute?.(ctx.runId, call.id);
@@ -2449,6 +2527,41 @@ export class ToolPipeline {
       ...(loginCode !== undefined && { loginCode }),
       ...(denialHint !== undefined && { denialHint }),
     };
+    const site =
+      outcome.kind === "result" || outcome.kind === "error" ? outcome.siteAccess : undefined;
+    if (site !== undefined) {
+      const handled = await this.handleSiteAccess(
+        ctx,
+        call,
+        tool,
+        input,
+        site,
+        attempt,
+        keptResult,
+        pre,
+        callAudit,
+        rerun.site,
+      );
+      if (handled.kind === "wait") return handled.wait;
+      if (handled.kind === "rerun") {
+        return this.runCall(ctx, call, resolved, attempt + 1, resume, carried, {
+          site: handled.site,
+        });
+      }
+      await this.writeResult(
+        ctx,
+        call.id,
+        outKey,
+        {
+          ...keptResult,
+          content: withNetworkNotes(keptResult.content, [handled.note]),
+          isError: true,
+        },
+        pre,
+        callAudit,
+      );
+      return undefined;
+    }
     // a device service's loopback refusal (browser loopback port grants), decided before the other
     // hosts: the conversation's permission profile grants the port (the call runs again now),
     // the run waits for the device owner, or a note says why the port stays closed; its host is
@@ -3983,6 +4096,287 @@ export class ToolPipeline {
     return { kind: "wait", wait: approvalWait(ask), content: loopbackPendingNote(host, port) };
   }
 
+  private async siteRetryAllowed(
+    ctx: ToolStepContext,
+    callId: string,
+    tool: ResolvedTool,
+    input: unknown,
+    site: SiteRerun,
+  ): Promise<boolean> {
+    if (
+      tool.source.kind !== "plugin" ||
+      ctx.ownerAccountId !== ctx.accountId ||
+      unattendedRules(ctx.unattended)
+    )
+      return false;
+    const plugin = tool.source.plugin;
+    const instance = this.extensions?.current(plugin);
+    if (
+      instance?.manifest.permissions?.deviceAccess?.siteAccess !== true ||
+      !(await siteAccessInstallActive(this.deps.db, plugin, instance.sha256))
+    )
+      return false;
+    const device = await this.deps.devices?.reviewFacts(
+      ctx.orgId,
+      ctx.parent?.rootConversationId ?? ctx.conversationId,
+      ctx.conversationId,
+    );
+    if (device?.deviceId !== site.deviceId || device.ownerAccountId !== ctx.accountId) return false;
+    const facts = await this.siteReviewFacts(ctx, callId, site.deviceId);
+    if (facts === null || facts.unattended) return false;
+    const binding = site.binding;
+    if (binding === undefined) return site.approval.source === "human";
+    return (
+      binding.resolvedInputHash === permissionScopeHash(input) &&
+      facts.rootConversationId === binding.rootConversationId &&
+      facts.profile === binding.profile &&
+      facts.profileRevision === binding.profileRevision &&
+      facts.scopeRevision === binding.scopeRevision &&
+      facts.authorityRevision === binding.authorityRevision
+    );
+  }
+
+  private async siteReviewFacts(ctx: ToolStepContext, callId: string, deviceId: string) {
+    const authority = this.permissionAuthority;
+    if (!authority) return null;
+    return authority
+      .previewCall(
+        {
+          orgId: ctx.orgId,
+          deviceId,
+          holderConversationId: ctx.conversationId,
+          actor: { accountId: ctx.accountId, conversationId: ctx.conversationId, runId: ctx.runId },
+        },
+        { runId: ctx.runId, callId },
+        ctx.signal,
+        "site-access",
+      )
+      .catch((err: unknown) => {
+        ctx.signal.throwIfAborted();
+        this.deps.log.warn("Site access facts unavailable", { runId: ctx.runId, callId, err });
+        return null;
+      });
+  }
+
+  private async siteRerunOf(ctx: ToolStepContext, callId: string): Promise<SiteRerun | null> {
+    const event = await this.deps.eventLog.findByIdem(
+      ctx.conversationId,
+      siteReviewIdemKey(ctx.runId, callId),
+    );
+    if (event?.type !== "permission_reviewed") return null;
+    const { site, outcome, decisionSource, binding } = event.payload;
+    if (outcome !== "allow" || site === undefined || decisionSource === "rule") return null;
+    return {
+      attempt: site.attempt,
+      toolSpecHash: binding.specHash,
+      callInputHash: binding.callInputHash,
+      deviceId: binding.deviceId,
+      binding,
+      approval: {
+        action: site.action,
+        origin: site.origin,
+        detailSha256: site.detailSha256,
+        source: decisionSource,
+      },
+    };
+  }
+
+  private async handleSiteAccess(
+    ctx: ToolStepContext,
+    call: ToolCall,
+    tool: ResolvedTool,
+    input: unknown,
+    report: ReportedSiteAccess,
+    attempt: number,
+    kept: KeptToolResult & { text: string },
+    pre: readonly AppendEvent[],
+    callAudit: CallAudit,
+    rerunning: SiteRerun | undefined,
+  ): Promise<
+    | { kind: "write"; note: string }
+    | { kind: "wait"; wait: WaitingFor }
+    | { kind: "rerun"; site: SiteRerun }
+  > {
+    const write = (note: string) => ({ kind: "write" as const, note });
+    if (
+      rerunning !== undefined ||
+      (await this.deps.eventLog.findByIdem(
+        ctx.conversationId,
+        siteReviewIdemKey(ctx.runId, call.id),
+      ))
+    )
+      return write(
+        "The approved site action no longer matches the active page. It did not run. Call the tool again to review the current page.",
+      );
+    if (
+      ctx.ownerAccountId !== ctx.accountId ||
+      tool.source.kind !== "plugin" ||
+      tool.source.plugin !== report.extension ||
+      !this.siteGrants
+    ) {
+      return write("Site access is available only to the conversation's owner on their device.");
+    }
+    const facts = await this.siteReviewFacts(ctx, call.id, report.deviceId);
+    if (facts === null) return write("Site access could not be verified. It did not run.");
+    if (facts.unattended) {
+      return write(
+        "This site action needs the user's approval, which an unattended run cannot get. It did not run. Use browser_snapshot or browser_network to read the page.",
+      );
+    }
+    const verdict = await this.deps.review?.reviewSiteAccess?.({
+      orgId: ctx.orgId,
+      conversationId: ctx.conversationId,
+      runId: ctx.runId,
+      step: ctx.step,
+      callId: call.id,
+      signal: ctx.signal,
+      accountId: ctx.accountId,
+      agentId: ctx.agentId,
+      agentVersion: ctx.agentVersion,
+      conversationKind: ctx.conversationKind,
+      ...reviewParentOf(ctx.parent),
+      profile: facts.profile,
+      attended: true,
+      refusal: null,
+      service: report.serviceId,
+      origin: report.origin,
+      action: report.action,
+      detail: report.detail,
+    });
+    if (!verdict) return write("Site approval is unavailable. The action did not run.");
+    const detailSha256 = siteAccessDetailHash(report.detail);
+    const source =
+      verdict.approver === "none"
+        ? "full-access"
+        : verdict.by === "classifier"
+          ? "review-model"
+          : "rule";
+    const candidate = {
+      binding: {
+        orgId: facts.orgId,
+        rootConversationId: facts.rootConversationId,
+        conversationId: facts.conversationId,
+        deviceId: facts.deviceId,
+        accountId: facts.accountId,
+        runId: facts.runId,
+        callId: facts.callId,
+        toolKey: tool.key,
+        specHash: tool.specHash,
+        callInputHash: permissionScopeHash(call.input),
+        resolvedInputHash: permissionScopeHash(input),
+        profile: facts.profile,
+        profileRevision: facts.profileRevision,
+        scopeRevision: facts.scopeRevision,
+        authorityRevision: facts.authorityRevision,
+      },
+      permissionScope: { writeDirectories: [], hosts: [] },
+      scopeKind: "site-access" as const,
+      site: {
+        service: report.serviceId,
+        action: report.action,
+        origin: report.origin,
+        detailSha256,
+        attempt,
+      },
+    };
+    const review: AppendEvent = {
+      type: "permission_reviewed",
+      runId: ctx.runId,
+      idemKey: siteReviewIdemKey(ctx.runId, call.id),
+      payload: {
+        ...candidate,
+        candidateHash: permissionScopeHash(candidate),
+        outcome: verdict.decision,
+        reason: verdict.reason,
+        decisionSource: source,
+        crossing: "site-access",
+      },
+    };
+    if (verdict.decision === "deny") {
+      await this.recordLoopbackReview(ctx, review);
+      return write(`The site action on ${report.origin} was denied. ${verdict.reason}`);
+    }
+    if (verdict.decision === "allow" && source !== "rule") {
+      await this.writeResultIn(ctx, call.id, tool.key, kept, [review, ...pre], callAudit, [
+        {
+          orgId: ctx.orgId,
+          actorAccountId: ctx.accountId,
+          action: "device.site_access_decided",
+          target: report.deviceId,
+          detail: {
+            action: report.action,
+            origin: report.origin,
+            detailSha256,
+            source,
+            outcome: "once",
+          },
+        },
+      ]);
+      return {
+        kind: "rerun",
+        site: {
+          attempt,
+          toolSpecHash: tool.specHash,
+          callInputHash: permissionScopeHash(call.input),
+          deviceId: report.deviceId,
+          binding: candidate.binding,
+          approval: { action: report.action, origin: report.origin, detailSha256, source },
+        },
+      };
+    }
+    const prior = await this.deps.approvals.networkForCall(ctx.runId, call.id);
+    const run = await this.deps.network?.grants.runState(ctx.runId, report.deviceId);
+    if (prior !== null || run?.pending || (run?.asks ?? 0) >= MAX_NETWORK_ASKS_PER_RUN)
+      return write("The action did not run. This call cannot request another approval.");
+    const canRemember =
+      verdict.approver === "person" &&
+      ctx.parent === undefined &&
+      (await this.siteGrants.canGrant({
+        orgId: ctx.orgId,
+        deviceId: report.deviceId,
+        serviceId: report.serviceId,
+        rootConversationId: facts.rootConversationId,
+        origin: report.origin,
+        action: report.action,
+      }));
+    const { content, outputId } = await this.keptContent(ctx, call.id, kept);
+    const { text: _text, ...result } = kept;
+    const ask = await this.deps.approvals.requestSiteAccess(
+      {
+        orgId: ctx.orgId,
+        conversationId: ctx.conversationId,
+        runId: ctx.runId,
+        step: ctx.step,
+        callId: call.id,
+        requestedFor: ctx.accountId,
+        toolKey: tool.key,
+        scopes: canRemember ? ["once", "session"] : ["once"],
+        detail: {
+          kind: "site",
+          deviceId: report.deviceId,
+          extension: report.extension,
+          service: report.serviceId,
+          rootConversationId: facts.rootConversationId,
+          origin: report.origin,
+          action: report.action,
+          detail: report.detail,
+          attempt,
+          toolSpecHash: tool.specHash,
+          callInputHash: permissionScopeHash(call.input),
+          result: {
+            ...result,
+            content: clipKept(content),
+            ...(outputId !== undefined && { outputId }),
+          },
+        },
+      },
+      async () => {
+        await this.writeResultIn(ctx, call.id, tool.key, kept, [review, ...pre], callAudit, []);
+      },
+    );
+    return { kind: "wait", wait: approvalWait(ask) };
+  }
+
   /**
    * A loopback port grant to this call's attempt and what goes with it, in one transaction: the
    * grant first (it reads the root conversation `FOR SHARE`, before the conversation row the
@@ -4332,6 +4726,7 @@ export class ToolPipeline {
     decision?: BuiltinCallContext["decision"],
     /** The submitted secure input request of this call (builtins only, R4). */
     secureInputId?: string,
+    siteAccess?: SiteAccessApproval,
   ): Promise<ExecOutcome> {
     const reviewedWorkingRoot = reviewed?.workingRoot;
     const reviewedAgainstRoot = reviewed?.against;
@@ -4340,6 +4735,17 @@ export class ToolPipeline {
     }
     const handler = this.deps.registry.handler(tool.source);
     if (!handler) return { kind: "error", message: `Tool ${tool.key} is no longer available.` };
+    if (
+      siteAccess !== undefined &&
+      (tool.source.kind !== "plugin" ||
+        this.extensions?.current(tool.source.plugin)?.manifest.permissions?.deviceAccess
+          ?.siteAccess !== true)
+    ) {
+      return {
+        kind: "error",
+        message: "This site approval is no longer valid. The action did not run.",
+      };
+    }
     // an extension handler gets only the SDK ToolCallContext; a builtin also gets the step's resolved
     // tools (ToolSearch)
     // the tree root the person looks at; every sub-agent run carries it from its start
@@ -4358,6 +4764,7 @@ export class ToolPipeline {
         role: ctx.role,
       }),
       ...(resume !== undefined && { resume }),
+      ...(siteAccess !== undefined && { siteAccess }),
       ...(tool.source.kind === "builtin" && stepTools !== undefined && { tools: stepTools }),
       ...(tool.source.kind === "builtin" && {
         runId: ctx.runId,
@@ -4415,7 +4822,11 @@ export class ToolPipeline {
       let config: { config?: unknown } = {};
       if (tool.source.kind === "plugin") {
         // the step resolved its tools with the org's enablement; the rest is checked per call
-        const gate = await extensionCallGate(this.deps, ctx.orgId, tool.key, tool.source);
+        const gate = await extensionCallGate(this.deps, ctx.orgId, tool.key, tool.source, {
+          ...(siteAccess !== undefined && {
+            checkEnabled: (orgId, plugin) => isExtensionEnabled(this.deps.db, orgId, plugin),
+          }),
+        });
         if (!gate.ok) return { kind: "error", message: gate.message };
         config = { config: gate.config };
       }

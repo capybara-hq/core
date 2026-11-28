@@ -108,7 +108,20 @@ export interface ReviewRecord {
    * The boundary crossing the allow covered (absent when the call crossed nothing); a loopback
    * port grant is recorded by its own review event, never shown on the row.
    */
-  crossing?: "directory" | "host" | "outside-sandbox" | "sensitive" | "loopback-port";
+  crossing?:
+    | "directory"
+    | "host"
+    | "outside-sandbox"
+    | "sensitive"
+    | "loopback-port"
+    | "site-access";
+}
+
+/** Display facts for a browser approval. Its full detail is only read from the approval API. */
+export interface SiteApprovalSummary {
+  service: string;
+  action: "evaluate" | "storage-read" | "storage-clear" | "permission-grant";
+  origin: string;
 }
 
 /**
@@ -442,6 +455,7 @@ type EventBody =
         network?: { hosts: string[] };
         /** A loopback port ask: the service, the port and whether it is a database port. */
         loopback?: { service: string; port: number; database: boolean };
+        site?: SiteApprovalSummary;
         /** A command review ask: what is held and why (display only). */
         command?: CommandAsk;
         /** A secure input request: what the values are for and the field paths (never a value). */

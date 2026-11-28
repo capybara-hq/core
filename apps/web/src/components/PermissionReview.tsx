@@ -48,16 +48,18 @@ export function PermissionReview({
   const t = useTranslations("extensions");
   const label = (category: string) =>
     t.has(`category.${category}`) ? t(`category.${category}`) : category;
-  /**
-   * An item as shown: the client code item (reason `client_code`) and the loopback ports item
-   * (reason `device_loopback_ports`) are translated.
-   */
-  const itemText = (item: PermissionItem): string =>
-    item.reason === "client_code"
-      ? t("review.clientItem")
-      : item.reason === "device_loopback_ports"
-        ? t("review.loopbackItem")
-        : item.value;
+  function itemText(item: PermissionItem): string {
+    switch (item.reason) {
+      case "client_code":
+        return t("review.clientItem");
+      case "device_loopback_ports":
+        return t("review.loopbackItem");
+      case "device_site_access":
+        return t("review.siteAccessItem");
+      default:
+        return item.value;
+    }
+  }
   const reasonText = (item: PermissionItem): string | null => {
     if (item.reason === undefined) return null;
     const key = `review.reason.${item.reason}`;

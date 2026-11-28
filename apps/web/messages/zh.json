@@ -2367,6 +2367,22 @@
       "loopbackAllow": "允许本会话访问",
       "loopbackOtherApprover": "只有设备所有者可以开放本机端口 {port}。"
     },
+    "site": {
+      "title": {
+        "evaluate": "允许智能体在 {origin} 上运行脚本？",
+        "storage-read": "允许智能体查看 {origin} 的 Cookie 和网站数据？",
+        "storage-clear": "允许智能体清除 {origin} 的 Cookie 和网站数据？",
+        "permission-grant": "允许 {origin} 读取浏览器剪贴板？"
+      },
+      "clearWarning": "本设备所有会话都会退出该网站。",
+      "showAll": "展开",
+      "showPreview": "收起",
+      "scope": {
+        "once": "仅本次允许",
+        "session": "本会话内允许此网站（24 小时）"
+      },
+      "otherApprover": "正在等待会话所有者审批 {origin} 上的网站操作。"
+    },
     "permissionScope": {
       "intro": "批准后仅本次操作获得以下访问范围，每个目录包含其中的全部内容。",
       "write": "读写",
@@ -3454,6 +3470,7 @@
       "network": "声明，平台不拦截",
       "clientItem": "在浏览器中运行插件代码",
       "loopbackItem": "设备上的本地端口（回环）",
+      "siteAccessItem": "经批准的网站操作",
       "added": "新增的权限",
       "removed": "减少的权限",
       "none": "没有声明任何权限。",
@@ -3475,7 +3492,8 @@
         "migration_warnings": "迁移警告变了（见下方迁移警告），须重新批准",
         "push_provider": "用平台的凭据发送推送通知",
         "device_access": "在会话的设备里运行自己的常驻服务",
-        "device_loopback_ports": "其设备服务可被授权访问本人设备上的本地端口"
+        "device_loopback_ports": "其设备服务可被授权访问本人设备上的本地端口",
+        "device_site_access": "其设备服务可请求运行脚本或读写网站数据，由对话的权限配置决定是否批准"
       },
       "warnings": "迁移警告",
       "warningsHint": "扩展迁移只能做增量变更：新旧版本会在不同副本上同时运行，破坏性迁移可能让旧版本出错或丢数据。",
@@ -4771,6 +4789,9 @@
         "deviceNetworkDenied": "拒绝了网络访问",
         "deviceLoopbackGranted": "允许了本机端口",
         "deviceLoopbackRevoked": "关闭了本机端口",
+        "deviceSiteAccessDecided": "决定了浏览器网站操作",
+        "deviceSiteGranted": "记住了浏览器网站权限",
+        "deviceSiteRevoked": "撤销了浏览器网站权限",
         "devicePolicyChanged": "修改了设备策略",
         "devicePolicyFailed": "设备策略修改失败",
         "devicePolicyRequested": "申请修改设备策略",

@@ -105,8 +105,8 @@ export default defineExtension({
   sdk: "^0.1.0-rc.0",
   provides: [],
   permissions: {
-    tools: ["navigate", "echo", "handoff", "grant"],
-    deviceAccess: { services: ["echo"], loopbackPorts: true },
+    tools: ["navigate", "echo", "handoff", "grant", "site"],
+    deviceAccess: { services: ["echo"], loopbackPorts: true, siteAccess: true },
   },
   setup(ctx: ExtensionContext) {
     const echo = async (call: ToolCallContext, body: string): Promise<string> => {
@@ -118,6 +118,45 @@ export default defineExtension({
       });
       return new TextDecoder().decode(answer);
     };
+    ctx.tools.register(
+      {
+        name: "site",
+        description: "Test only: asks for a site action on a fake tab in the device service.",
+        defaultPolicy: "allow",
+        inputSchema: {
+          type: "object",
+          properties: { moved: { type: "boolean" } },
+        },
+      },
+      async (input, call) => {
+        fakeDeviceAccessCalls().push(call.idempotencyKey ?? call.callId);
+        const origin = "https://browser.example.test";
+        const moved = (input as { moved?: boolean }).moved === true;
+        await echo(call, "site");
+        const grants = await ctx.deviceAccess.siteGrants({
+          orgId: call.orgId,
+          conversationId: call.conversationId,
+          accountId: call.accountId,
+          service: "echo",
+        });
+        if (
+          !moved &&
+          grants.some((grant) => grant.origin === origin && grant.action === "evaluate")
+        )
+          return text("Performed under the site's session grant.");
+        if (!moved && call.siteAccess !== undefined)
+          return text(
+            `Performed, approved by ${call.siteAccess.source}, hash ${call.siteAccess.detailSha256}.`,
+          );
+        ctx.deviceAccess.requestSiteAccess(call, {
+          service: "echo",
+          origin: moved && call.siteAccess !== undefined ? "https://moved.example.test" : origin,
+          action: "evaluate",
+          detail: "return document.title",
+        });
+        return text("The site action did not run.");
+      },
+    );
     ctx.tools.register(
       {
         name: "navigate",

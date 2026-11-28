@@ -4,6 +4,7 @@ import { sql } from "kysely";
 import { retargetSetupRequests } from "../agents/pending-connector-requests.js";
 import { EventLog } from "../conversations/event-log.js";
 import { lockConversationTrees } from "../conversations/tree.js";
+import { revokeSiteGrantsOfDevice } from "../device-access/site-grants.js";
 import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { LifecycleHooks } from "../extensions/lifecycle-hooks.js";
@@ -397,6 +398,7 @@ export class Offboarding {
       await oweDeviceDestroy(this.outbox, d.id, orgId);
       // its loopback port grants end with it (browser loopback port grants design §4)
       await revokeLoopbackGrantsOfDevice(this.db.db, this.outbox, { orgId, deviceId: d.id });
+      await revokeSiteGrantsOfDevice(this.db.db, { orgId, deviceId: d.id });
     }
     await this.db
       .deleteFrom("device_defaults")

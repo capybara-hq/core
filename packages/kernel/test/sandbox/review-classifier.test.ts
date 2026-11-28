@@ -1811,3 +1811,131 @@ describe("the loopback port review", () => {
     expect(reviewChats()).toEqual([]);
   });
 });
+
+describe("site access review", () => {
+  const origin = "https://app.example.test";
+  const detail = "document.title /* PRIVATE_REVIEW_DETAIL */";
+  const reviewSite = (
+    over: Partial<Parameters<CommandReviewService["reviewSiteAccess"]>[0]> = {},
+  ) =>
+    review.reviewSiteAccess({
+      orgId,
+      conversationId: conv,
+      runId,
+      step: 3,
+      callId: `call-${++callSeq}`,
+      signal: new AbortController().signal,
+      accountId: ownerId,
+      agentId,
+      agentVersion: 1,
+      conversationKind: "chat",
+      profile: "approve-for-me",
+      attended: true,
+      service: "browser.browser",
+      origin,
+      action: "evaluate",
+      detail,
+      ...over,
+    });
+
+  function siteAnswer(decision: "allow" | "ask" | "deny", reason = "Scripted decision.") {
+    scriptRules([
+      {
+        when: { systemIncludes: "You decide whether an agent's browser" },
+        reply: { text: JSON.stringify({ decision, reason }), usage: REVIEW_USAGE },
+      },
+    ]);
+  }
+
+  it("sends the exact site action and the person's messages to the review model", async () => {
+    siteAnswer("allow", detail);
+    const verdict = await reviewSite();
+    expect(verdict).toMatchObject({
+      decision: "allow",
+      by: "classifier",
+      approver: "review-model",
+    });
+    expect(verdict.reason).not.toContain(detail);
+    expect(reviewChats()).toHaveLength(1);
+    const request = reviewRequest();
+    const system = request.system[0]?.text;
+    expect(system).toContain("signed-in session");
+    expect(system).toContain("the person's messages");
+    expect(system).toContain("read cookies, tokens or storage");
+    expect(system).toContain("send data to another origin");
+    expect(system).toContain("change account settings");
+    const sent = JSON.stringify(request.messages);
+    expect(sent).toContain(origin);
+    expect(sent).toContain("evaluate");
+    expect(sent).toContain(detail);
+    expect(sent).toContain(PERSON_MESSAGE);
+    expect(sent).not.toContain(AGENT_REPLY);
+
+    await waitFor(
+      async () => (await probeLast("review", "model.response")) !== null,
+      5_000,
+      "the review model response hook",
+    );
+    const observed = JSON.stringify(await probeLast("review", "model.response"));
+    expect(observed).toContain("allowed this site action");
+    expect(observed).not.toContain("PRIVATE_REVIEW_DETAIL");
+  });
+
+  it("requires the person to approve when the detail exceeds the classifier's character cap", async () => {
+    siteAnswer("allow");
+    const prefix = "a".repeat(8_000);
+    const verdict = await reviewSite({ detail: `${prefix}NOT_SENT` });
+    expect(verdict).toMatchObject({ decision: "ask", approver: "review-model" });
+    const sent = JSON.stringify(reviewRequest().messages);
+    expect(sent).toContain(prefix);
+    expect(sent).toContain("truncated");
+    expect(sent).not.toContain("NOT_SENT");
+  });
+
+  it("grants Full access for one call and sends a sub-agent to the review model", async () => {
+    expect(await reviewSite({ profile: "full-access" })).toMatchObject({
+      decision: "allow",
+      by: "rule",
+      crossing: "site-access",
+      approver: "none",
+    });
+    expect(reviewChats()).toHaveLength(0);
+    siteAnswer("deny");
+    expect(await reviewSite({ profile: "full-access", parentRunId: runId })).toMatchObject({
+      decision: "deny",
+      by: "classifier",
+      approver: "review-model",
+    });
+    expect(JSON.stringify(reviewRequest().messages)).toContain("a sub-agent requested");
+  });
+
+  it("refuses unattended and ineligible requests with no review model call", async () => {
+    siteAnswer("allow");
+    for (const profile of ["request-approval", "approve-for-me", "full-access"] as const) {
+      expect(await reviewSite({ profile, attended: false })).toMatchObject({
+        decision: "deny",
+        by: "rule",
+        reason: expect.stringContaining("unattended run"),
+      });
+    }
+    expect(
+      await reviewSite({ refusal: "Only the conversation owner may approve site access." }),
+    ).toMatchObject({ decision: "deny", by: "rule" });
+    expect(reviewChats()).toHaveLength(0);
+  });
+
+  it("asks the person under Request approval or when a review model is unavailable", async () => {
+    expect(await reviewSite({ profile: "request-approval" })).toMatchObject({
+      decision: "ask",
+      by: "rule",
+      approver: "person",
+    });
+    await db.deleteFrom("model_purpose_mappings").where("purpose", "=", "review").execute();
+    expect(await reviewSite()).toMatchObject({
+      decision: "ask",
+      by: "rule",
+      approver: "review-model",
+    });
+    expect(reviewChats()).toHaveLength(0);
+  });
+});

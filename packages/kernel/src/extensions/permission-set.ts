@@ -70,7 +70,7 @@ export interface PermissionSet {
      * its services may be granted local ports of the device, one blocking key; present only when
      * declared true.
      */
-    deviceAccess?: { services: string[]; loopbackPorts?: true };
+    deviceAccess?: { services: string[]; loopbackPorts?: true; siteAccess?: true };
     /**
      * The event types the extension may emit (`permissions.triggers.emit`, collaboration spec
      * §4.2): one blocking key per type, so an upgrade adding a type waits for approval. Absent
@@ -240,6 +240,7 @@ export function buildPermissionSet(input: {
             deviceAccess: {
               services: sortedUnique(p.deviceAccess.services),
               ...(p.deviceAccess.loopbackPorts === true && { loopbackPorts: true as const }),
+              ...(p.deviceAccess.siteAccess === true && { siteAccess: true as const }),
             },
           }
         : {}),
@@ -296,6 +297,7 @@ export function permissionKeys(set: PermissionSet): string[] {
   if (p.dialIn?.protocol) keys.push(`${DIAL_IN_KEY_PREFIX}${p.dialIn.protocol}`);
   for (const svc of p.deviceAccess?.services ?? []) keys.push(`${DEVICE_ACCESS_KEY_PREFIX}${svc}`);
   if (p.deviceAccess?.loopbackPorts === true) keys.push(DEVICE_LOOPBACK_PORTS_KEY);
+  if (p.deviceAccess?.siteAccess === true) keys.push(DEVICE_SITE_ACCESS_KEY);
   for (const t of p.triggers?.emit ?? []) keys.push(`${TRIGGERS_KEY_PREFIX}${t}`);
   if (p.inbox === true) keys.push(INBOX_KEY);
   if (p.agents?.read === true) keys.push(AGENTS_KEY);
@@ -336,6 +338,9 @@ export const DEVICE_ACCESS_KEY_PREFIX = "permissions.deviceaccess:";
  * upgrade without approval again. Recorded only when declared.
  */
 export const DEVICE_LOOPBACK_PORTS_KEY = "permissions.deviceaccess.loopbackports";
+
+/** Blocking permission for profile decisions on non-loopback site actions. */
+export const DEVICE_SITE_ACCESS_KEY = "permissions.deviceaccess.siteaccess";
 
 /**
  * Key prefix of an event type the extension emits (`permissions.triggers.emit`): blocking, not

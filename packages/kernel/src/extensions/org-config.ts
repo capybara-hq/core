@@ -13,6 +13,7 @@ import {
 import type { PluginScope } from "../catalog/scope.js";
 import { oweTemplateConnectors } from "../catalog/template-connector-jobs.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { revokeSiteGrantsOfExtension } from "../device-access/site-grants.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { afterCommit } from "../infra/database/after-commit.js";
@@ -410,6 +411,7 @@ export class OrgExtensionConfigs {
         }),
       )
       .execute();
+    if (!enabled) await revokeSiteGrantsOfExtension(t, { orgId, extensionName: plugin });
     // Switched on: it may provide the connector kind of a template whose plugin is installed in
     // the org without its connector; a worker creates the connectors it never had, once the
     // extension is loaded there (ruling R27)
@@ -534,6 +536,7 @@ export class OrgExtensionConfigs {
       .returning("plugin")
       .executeTakeFirst();
     if (!r) return false;
+    await revokeSiteGrantsOfExtension(t, { orgId, extensionName: plugin });
     await audit(t, {
       actorAccountId,
       orgId,

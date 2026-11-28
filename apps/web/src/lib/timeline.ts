@@ -25,6 +25,7 @@ import type {
   MessageToken,
   ModelRef,
   ReviewRecord,
+  SiteApprovalSummary,
   ToolInfo,
   ToolResultImage,
 } from "./conversations";
@@ -261,6 +262,7 @@ export interface ApprovalItem {
   network?: { hosts: string[] };
   /** A loopback port ask (browser loopback port grants spec §5.2): the service, port and kind. */
   loopback?: { service: string; port: number; database: boolean };
+  site?: SiteApprovalSummary;
   /** A command review ask (auto mode spec §5.4): what is held and why. */
   command?: CommandAsk;
   /** A secure input request: what the values are for and the field paths (never a value). */
@@ -1852,12 +1854,13 @@ export function buildEventTimeline(
         }
         // the review admitted the command outside the OS sandbox (a per-call escalation)
         if (p.review?.sandbox === "escalated") row.outsideSandbox = true;
-        // Full access granted the crossing by itself: the row says so, neutrally, with its kind (a
-        // loopback port grant is marked by its own review record, `permission_reviewed`, below)
+        // Command crossings granted by Full access label the result row. Device service crossings
+        // have their own permission_reviewed records.
         if (
           p.review?.decisionSource === "full-access" &&
           p.review.crossing !== undefined &&
-          p.review.crossing !== "loopback-port"
+          p.review.crossing !== "loopback-port" &&
+          p.review.crossing !== "site-access"
         )
           row.autoGranted = p.review.crossing;
         delete row.waiting;
@@ -2253,13 +2256,17 @@ export function buildEventTimeline(
             approvalId: e.payload.approvalId,
             callId: e.payload.callId,
             toolKey: e.payload.toolKey,
-            input: calls.get(callKey(e.runId, e.payload.callId))?.tool.input,
+            input:
+              e.payload.site === undefined
+                ? calls.get(callKey(e.runId, e.payload.callId))?.tool.input
+                : undefined,
             expiresAt: e.payload.expiresAt,
             ...(e.payload.policy !== undefined ? { policy: e.payload.policy } : {}),
             ...(e.payload.network !== undefined
               ? { network: { hosts: [...e.payload.network.hosts] } }
               : {}),
             ...(e.payload.loopback !== undefined ? { loopback: { ...e.payload.loopback } } : {}),
+            ...(e.payload.site !== undefined ? { site: { ...e.payload.site } } : {}),
             ...(e.payload.command !== undefined ? { command: e.payload.command } : {}),
             ...(e.payload.secureInput !== undefined
               ? {

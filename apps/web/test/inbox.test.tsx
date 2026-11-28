@@ -1805,3 +1805,45 @@ describe("a danger button of a personal item", () => {
     );
   });
 });
+
+it("reviews a site action in the inbox and submits only the chosen scope", async () => {
+  const a = approval("site", {
+    kind: "network",
+    scopes: ["once", "session"],
+    input: { ignored: "GENERIC_TOOL_INPUT" },
+    detail: {
+      kind: "site",
+      service: "browser.browser",
+      origin: "https://app.example.test",
+      action: "storage-clear",
+      detail: "Cookie, localStorage",
+      deviceId: "d1",
+      attempt: 1,
+    },
+  });
+  const { container, calls } = await renderInbox(
+    {
+      [LIST]: () => json(200, inbox([a])),
+      "POST /api/v1/orgs/o1/approvals/site/decision": () =>
+        json(200, { approval: { ...a, status: "approved", scope: "session" } }),
+    },
+    { locale: "en" },
+  );
+  expect(
+    await screen.findByText(
+      "Allow the agent to clear cookies and site data on https://app.example.test?",
+    ),
+  ).toBeTruthy();
+  expect(screen.getByText("Every conversation on this device is signed out of it.")).toBeTruthy();
+  expect(screen.getByText("Cookie, localStorage")).toBeTruthy();
+  expect(container.textContent).not.toContain("GENERIC_TOOL_INPUT");
+  await userEvent.setup().click(
+    screen.getByRole("button", {
+      name: "This site for this conversation (24 hours)",
+    }),
+  );
+  expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
+    decision: "approve",
+    scope: "session",
+  });
+});

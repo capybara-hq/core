@@ -3,6 +3,7 @@ import {
   connectorToolKey,
   type LocalizedName,
   parseToolKey,
+  type SiteAccessAction,
   type ToolDisplay,
   validateAllowHost,
 } from "@capybara-hq/plugin-sdk";
@@ -21,7 +22,7 @@ import {
   normalizeGitRepo,
 } from "../automations/grant-rules.js";
 import { AutomationStore } from "../automations/store.js";
-import { unattendedTaskRunOf } from "../automations/unattended.js";
+import { unattendedRunOf, unattendedTaskRunOf } from "../automations/unattended.js";
 import { EventLog } from "../conversations/event-log.js";
 import {
   COMMAND_ASK_TEXT_MAX_CHARS,
@@ -37,15 +38,23 @@ import {
 import { ConversationLeakCheck } from "../conversations/leak-check.js";
 import { conversationSourceOf } from "../conversations/source.js";
 import type { ApprovalsTable } from "../db/kernel-schema.js";
+import {
+  siteAccessDetailHash,
+  siteAccessInstallActive,
+} from "../device-access/site-access-request.js";
+import { DeviceSiteGrants } from "../device-access/site-grants.js";
 import { DevicesService } from "../devices/devices.service.js";
 import { ApiError } from "../errors.js";
+import { isExtensionEnabled } from "../extensions/enabled.js";
 import { clipText } from "../extensions/hooks.js";
+import { ExtensionRegistry } from "../extensions/registry.js";
 import { loadPeople, type PersonRef } from "../identity/account-avatar.js";
 import { audit } from "../identity/audit.js";
 import { sha256Hex } from "../identity/hash.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import {
+  queueAfterCommit,
   TransactionHost,
   withOrderedLocks,
   withTransactionFencePrelude,
@@ -54,6 +63,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { WithLock } from "../infra/lock/with-lock.decorator.js";
+import { OrgLock } from "../orgs/org-lock.js";
 import { ORG_ROLES, type OrgRole, roleAtLeast } from "../orgs/roles.js";
 import type { FileCardDetail } from "../platform/file-ref.js";
 import { checkPersonValue, type PersonFieldSpec } from "../platform/person-fields.js";
@@ -192,11 +202,28 @@ export interface LoopbackAskDetail
   outcome?: "session";
 }
 
+/** An owner decision for one site action of a device service. */
+export interface SiteAskDetail
+  extends Omit<NetworkAskDetailBase, "appliesAt" | "grantedHosts" | "outcome"> {
+  kind: "site";
+  extension: string;
+  rootConversationId: string;
+  service: string;
+  action: SiteAccessAction;
+  origin: string;
+  detail: string;
+  attempt: number;
+  toolSpecHash: string;
+  callInputHash: string;
+  outcome?: "once" | "session";
+}
+
 /** A network ask's `detail`: a command's, a device service's, or a loopback port's. */
 export type NetworkAskDetail =
   | CommandNetworkAskDetail
   | ServiceNetworkAskDetail
-  | LoopbackAskDetail;
+  | LoopbackAskDetail
+  | SiteAskDetail;
 
 /** `Omit` over each member of a union. */
 type OmitEach<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -209,9 +236,10 @@ export function networkAskHosts(
   detail:
     | Pick<CommandNetworkAskDetail, "hosts" | "kind">
     | Pick<ServiceNetworkAskDetail, "hosts" | "kind">
-    | Pick<LoopbackAskDetail, "kind">,
+    | Pick<LoopbackAskDetail, "kind">
+    | Pick<SiteAskDetail, "kind">,
 ): string[] {
-  if (detail.kind === "loopback") return [];
+  if (detail.kind === "loopback" || detail.kind === "site") return [];
   return detail.kind === "service"
     ? [...(detail as Pick<ServiceNetworkAskDetail, "hosts">).hosts]
     : (detail as Pick<CommandNetworkAskDetail, "hosts">).hosts.map((h) => h.host);
@@ -594,6 +622,11 @@ export type LoopbackAskInput = Omit<NetworkAskInput, "detail" | "scopes"> & {
   detail: LoopbackAskDetail;
 };
 
+export type SiteAskInput = Omit<NetworkAskInput, "detail" | "scopes"> & {
+  detail: SiteAskDetail;
+  scopes: ("once" | "session")[];
+};
+
 const NETWORK_APPLIES_AT: ReadonlySet<NetworkAppliesAt> = new Set([
   "next-command",
   "next-use",
@@ -779,6 +812,15 @@ export class ApprovalsService {
     @Optional()
     @Inject(LoopbackGrants)
     private readonly loopback?: Pick<LoopbackGrants, "grantIn" | "refusalNow" | "liveLockedIn">,
+    @Optional()
+    @Inject(DeviceSiteGrants)
+    private readonly site?: DeviceSiteGrants,
+    @Optional()
+    @Inject(OrgLock)
+    private readonly orgLock?: OrgLock,
+    @Optional()
+    @Inject(ExtensionRegistry)
+    private readonly extensions?: Pick<ExtensionRegistry, "current">,
   ) {}
 
   /**
@@ -1018,8 +1060,19 @@ export class ApprovalsService {
   }
 
   @Transactional()
+  async requestSiteAccess(
+    input: SiteAskInput,
+    recordReview: () => Promise<void>,
+  ): Promise<ApprovalRecord> {
+    await recordReview();
+    const { record, toSeq } = await this.requestNetworkIn(input);
+    if (toSeq !== null) queueAfterCommit(() => this.eventLog.notify(record.conversationId, toSeq));
+    return record;
+  }
+
+  @Transactional()
   private async requestNetworkIn(
-    input: NetworkAskInput | (LoopbackAskInput & { scopes: ["session"] }),
+    input: NetworkAskInput | SiteAskInput | (LoopbackAskInput & { scopes: ["session"] }),
   ): Promise<{ record: ApprovalRecord; toSeq: number | null }> {
     const hours = this.config.get().tools.approvalTimeoutHours;
     const t = this.db.db;
@@ -1091,7 +1144,15 @@ export class ApprovalsService {
                   database: input.detail.database,
                 },
               }
-            : { network: { hosts: networkAskHosts(input.detail) } }),
+            : input.detail.kind === "site"
+              ? {
+                  site: {
+                    service: input.detail.service,
+                    action: input.detail.action,
+                    origin: input.detail.origin,
+                  },
+                }
+              : { network: { hosts: networkAskHosts(input.detail) } }),
           requestedFor: rec.requestedFor,
           approverRole: null,
         },
@@ -1557,6 +1618,26 @@ export class ApprovalsService {
     if (row.expired) throw new ApiError("approval.already_decided", "Approval has expired");
     if (detail.kind === "loopback")
       return this.decideLoopback(orgId, ask, detail, accountId, body, via, opts.panelGrantOnly);
+    if (detail.kind === "site") {
+      if (via !== "web") {
+        throw new ApiError(
+          "auth.session_required",
+          "Review this site action in the signed-in web app.",
+        );
+      }
+      const decided = await withOrderedLocks(
+        async () => {
+          if (body.decision === "approve") {
+            if (!this.orgLock) throw new ApiError("conflict", "Site approval is unavailable");
+            await this.orgLock.lock(orgId);
+            await this.devices.lockNetworkAddSubject(orgId, accountId, detail.deviceId);
+          }
+        },
+        () => this.decideSiteIn(orgId, ask, detail, accountId, body, via),
+      );
+      await this.announceDecided(decided.record, decided.toSeq);
+      return decided.record;
+    }
     const asked = [...new Set(networkAskHosts(detail))];
     let network: NetworkDecision;
     if (body.decision === "approve") {
@@ -1608,6 +1689,86 @@ export class ApprovalsService {
     } else decided = await decide();
     await this.announceDecided(decided.record, decided.toSeq);
     return decided.record;
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  private async decideSiteIn(
+    orgId: string,
+    ask: ApprovalRecord,
+    detail: SiteAskDetail,
+    accountId: string,
+    body: DecisionInput,
+    via: DecisionVia,
+  ): Promise<{ record: ApprovalRecord; toSeq: number }> {
+    if (body.hosts !== undefined) {
+      throw new ApiError("validation_failed", "A site action takes no hosts");
+    }
+    const approved = body.decision === "approve";
+    let scope = approved ? (body.scope ?? "once") : null;
+    if (
+      scope !== null &&
+      ((scope !== "once" && scope !== "session") || !ask.scopes.includes(scope))
+    ) {
+      throw new ApiError(
+        "approval.scope_not_allowed",
+        "This site action does not offer that scope",
+      );
+    }
+    if (approved) {
+      if (!this.site || !this.orgLock || !this.extensions) {
+        throw new ApiError("conflict", "Site approval is unavailable");
+      }
+      const instance = this.extensions.current(detail.extension);
+      const permissions = instance?.manifest.permissions?.deviceAccess;
+      const active =
+        instance !== undefined &&
+        (await siteAccessInstallActive(this.db.db, detail.extension, instance.sha256, true));
+      const root = await this.db
+        .selectFrom("conversations")
+        .select(["device_id", "account_id", "automation_id"])
+        .where("org_id", "=", orgId)
+        .where("id", "=", detail.rootConversationId)
+        .where("deleted_at", "is", null)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      const unattended = await unattendedRunOf(this.db.db, this.config, orgId, ask.runId);
+      if (
+        root?.device_id !== detail.deviceId ||
+        root.account_id !== accountId ||
+        root.automation_id !== null ||
+        (unattended !== null && !unattended.trial) ||
+        !active ||
+        permissions?.siteAccess !== true ||
+        !permissions.services.some((name) => `${detail.extension}.${name}` === detail.service) ||
+        !(await isExtensionEnabled(this.db.db, orgId, detail.extension))
+      ) {
+        throw new ApiError("conflict", "This site action is no longer available");
+      }
+      if (scope === "session") {
+        const granted = await this.site.grantIn(
+          {
+            orgId,
+            deviceId: detail.deviceId,
+            serviceId: detail.service,
+            rootConversationId: detail.rootConversationId,
+            origin: detail.origin,
+            action: detail.action,
+          },
+          { approvalId: ask.id, actorAccountId: accountId },
+        );
+        if (granted === null) scope = "once";
+      }
+    }
+    const decision = await this.decideTx(
+      orgId,
+      ask.id,
+      accountId,
+      scope === null ? body : { ...body, scope },
+      undefined,
+      { wanted: [], granted: [], outcome: scope, via },
+    );
+    if ("leaked" in decision) throw new Error("Unexpected site approval leak outcome");
+    return decision;
   }
 
   /**
@@ -2207,11 +2368,16 @@ export class ApprovalsService {
             detail: JSON.stringify(
               (before.detail.kind === "loopback"
                 ? { ...before.detail, outcome: "session" }
-                : {
-                    ...before.detail,
-                    grantedHosts: network.granted,
-                    outcome: network.outcome === "always" ? "always" : "once",
-                  }) satisfies NetworkAskDetail,
+                : before.detail.kind === "site"
+                  ? {
+                      ...before.detail,
+                      outcome: network.outcome === "session" ? "session" : "once",
+                    }
+                  : {
+                      ...before.detail,
+                      grantedHosts: network.granted,
+                      outcome: network.outcome === "always" ? "always" : "once",
+                    }) satisfies NetworkAskDetail,
             ),
           }),
         ...(git?.outcome != null &&
@@ -2299,7 +2465,7 @@ export class ApprovalsService {
     // allow needs none (the member's policy already allows it)
     if (git?.outcome === "once") await this.keepTrialGitGrant(before, accountId);
     // "Allow once" in a trial run: the task's grants (network ask-to-allow spec §8.1)
-    if (network?.outcome === "once") {
+    if (network?.outcome === "once" && before.detail?.kind !== "site") {
       await this.keepTrialNetworkGrant(before, accountId, network.granted);
     }
     const written = await this.eventLog.appendIn(before.conversationId, [
@@ -2340,6 +2506,24 @@ export class ApprovalsService {
           },
         });
       }
+      await this.resumes.resumeIn(before.runId, id);
+      return { record: toRecord(updated), toSeq: Math.max(...written.map((e) => e.seq)) };
+    }
+    if (network !== undefined && before.detail?.kind === "site") {
+      await audit(t, {
+        actorAccountId: accountId,
+        orgId,
+        action: "device.site_access_decided",
+        target: before.detail.deviceId,
+        detail: {
+          approvalId: id,
+          action: before.detail.action,
+          origin: before.detail.origin,
+          detailSha256: siteAccessDetailHash(before.detail.detail),
+          outcome: approved ? network.outcome : "denied",
+          source: "human",
+        },
+      });
       await this.resumes.resumeIn(before.runId, id);
       return { record: toRecord(updated), toSeq: Math.max(...written.map((e) => e.seq)) };
     }

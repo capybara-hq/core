@@ -3,6 +3,7 @@ import type {
   Logger,
   ModelRequest,
   PermissionProfile,
+  SiteAccessAction,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { ModelRef } from "../../agents/definition.js";
@@ -20,6 +21,7 @@ import {
   newReviewTag,
   REVIEW_ASK_REASON,
   REVIEW_PURPOSE,
+  type ReviewClassifierInput,
   readPersonMessages,
   runClassifier,
 } from "./classifier.js";
@@ -165,12 +167,8 @@ export interface ReviewCall {
   beforeSend?: ((target: ModelRef, request: ModelRequest) => Promise<void>) | undefined;
 }
 
-/**
- * One loopback port request of a device service (browser loopback port grants): the conversation
- * whose owner's own device the service runs on, the hook facts of {@link ReviewInput}, the
- * conversation's permission profile and the port asked for.
- */
-export interface LoopbackPortReviewInput {
+/** The tool call, permission profile and review hooks for a device service request. */
+interface DeviceServiceReviewInput {
   orgId: string;
   /** The conversation that asks; the person's messages are read from its root. */
   conversationId: string;
@@ -186,29 +184,42 @@ export interface LoopbackPortReviewInput {
   /** A sub-agent asks: its parent run (the classifier's usage counts there, as for any review). */
   parentRunId?: ReviewInput["parentRunId"];
   budgetRunId?: ReviewInput["budgetRunId"];
-  /**
-   * The EFFECTIVE permission profile of the asking run (operation authority: an unattended run is
-   * `request-approval`), never only the conversation's stored profile: Full access grants the port
-   * from this value alone.
-   */
+  /** The effective permission profile of the asking run. */
   profile: PermissionProfile;
-  /** Whether a person is present to answer an ask: an unattended run is refused, never granted. */
+  /** Whether a person is present to answer an ask. */
   attended: boolean;
-  /**
-   * Why the port cannot be granted here, the facts an outside-sandbox escalation is refused for
-   * (the org or device outside-sandbox ceiling off, a provider that cannot enforce loopback
-   * ports): a deny with this reason before any approver. Absent or null: nothing refuses it.
-   */
+  /** A condition that refuses the request before any approver can allow it. */
   refusal?: string | null;
   /** The device service that asks (`<plugin>.<service>`). */
   service: string;
+  beforeSend?: ReviewCall["beforeSend"];
+}
+
+export interface LoopbackPortReviewInput extends DeviceServiceReviewInput {
   port: number;
   /** The page the service asked for, or null when none was given. */
   url: string | null;
   /** The port is a well-known local database port. */
   database: boolean;
-  beforeSend?: ReviewCall["beforeSend"];
 }
+
+/** One action on an exact origin using the owner's browser session. */
+export interface SiteAccessReviewInput extends DeviceServiceReviewInput {
+  action: SiteAccessAction;
+  origin: string;
+  detail: string;
+}
+
+const SITE_ACCESS_ACTION_TEXT: Record<SiteAccessAction, string> = {
+  evaluate: "run a script",
+  "storage-read": "read site data",
+  "storage-clear": "clear site data",
+  "permission-grant": "grant clipboard read",
+};
+
+/** What a Full access allow of one site action says. */
+export const SITE_ACCESS_FULL_ACCESS_REASON =
+  "Full access allows this site action for the current call.";
 
 /** What a Full access allow of a loopback port says. */
 export const LOOPBACK_FULL_ACCESS_REASON =
@@ -232,6 +243,10 @@ export interface CommandReview {
   /** A device service's loopback port ask ({@link CommandReviewService.reviewLoopbackPort}). */
   reviewLoopbackPort?(
     input: LoopbackPortReviewInput,
+  ): Promise<ReviewVerdict & { approver: PermissionApprover }>;
+  /** A browser's request to act on a site using the owner's session. */
+  reviewSiteAccess?(
+    input: SiteAccessReviewInput,
   ): Promise<ReviewVerdict & { approver: PermissionApprover }>;
 }
 
@@ -701,14 +716,70 @@ export class CommandReviewService implements CommandReview {
     if (approver === "none")
       return { ...allow(LOOPBACK_FULL_ACCESS_REASON, null), crossing: "loopback-port", approver };
     const statement = loopbackAskReason(input.port, input.database);
+    if (approver === "person") {
+      return { decision: "ask", by: "rule", rule: null, reason: statement, approver };
+    }
+    return this.classifyDeviceService(input, statement, {
+      kind: "loopback-port",
+      text: `${input.service} → ${input.url ?? `127.0.0.1:${input.port}`}`,
+      loopback: {
+        service: input.service,
+        port: input.port,
+        url: input.url,
+        database: input.database,
+      },
+    });
+  }
+
+  /** Review one eligible site's action against the person's intent and the effective profile. */
+  async reviewSiteAccess(
+    input: SiteAccessReviewInput,
+  ): Promise<ReviewVerdict & { approver: PermissionApprover }> {
+    const action = SITE_ACCESS_ACTION_TEXT[input.action];
+    const statement = `The browser asks to ${action} on ${input.origin} using the person's signed-in session.`;
+    if (!input.attended || input.refusal) {
+      return {
+        decision: "deny",
+        by: "rule",
+        rule: null,
+        reason: !input.attended
+          ? `${statement} An unattended run cannot get the person's approval.`
+          : `${statement} ${input.refusal}`,
+        approver: "person",
+      };
+    }
+    const approver = approverForCrossing({
+      profile: input.profile,
+      crossing: "site-access",
+      subAgent:
+        input.parentRunId !== undefined ||
+        input.parent !== undefined ||
+        input.conversationKind === "subagent",
+    });
+    if (approver === "none")
+      return { ...allow(SITE_ACCESS_FULL_ACCESS_REASON, null), crossing: "site-access", approver };
+    if (approver === "person") {
+      return { decision: "ask", by: "rule", rule: null, reason: statement, approver };
+    }
+    return this.classifyDeviceService(input, statement, {
+      kind: "site-access",
+      text: input.detail,
+      siteAccess: { origin: input.origin, action: input.action },
+    });
+  }
+
+  private async classifyDeviceService(
+    input: DeviceServiceReviewInput,
+    statement: string,
+    subject: Pick<ReviewClassifierInput, "kind" | "text" | "loopback" | "siteAccess">,
+  ): Promise<ReviewVerdict & { approver: "review-model" }> {
     const ask = {
       decision: "ask" as const,
       by: "rule" as const,
       rule: null,
       reason: statement,
-      approver,
+      approver: "review-model" as const,
     };
-    if (approver === "person") return ask;
     try {
       if (!(await this.classifierMapped(input.orgId))) return ask;
       const root = await this.rootConversationOf(input.orgId, input.conversationId);
@@ -741,21 +812,14 @@ export class CommandReviewService implements CommandReview {
           },
           input: {
             mode: "auto",
-            kind: "loopback-port",
-            text: `${input.service} → ${input.url ?? `127.0.0.1:${input.port}`}`,
+            ...subject,
             cwd: "",
             ruleHits: [],
             personMessages: await this.personMessages(root),
             tag: newReviewTag(),
-            loopback: {
-              service: input.service,
-              port: input.port,
-              url: input.url,
-              database: input.database,
-            },
-            ...(input.profile === "full-access" && subAgent
-              ? { fullAccessReview: { subAgent: true as const } }
-              : {}),
+            ...(input.profile === "full-access" && {
+              fullAccessReview: { subAgent: true as const },
+            }),
           },
           beforeSend: input.beforeSend,
         },
@@ -768,10 +832,17 @@ export class CommandReviewService implements CommandReview {
         by: "classifier",
         reason: answer.reason,
         rule: null,
-        approver,
+        approver: "review-model",
       };
     } catch (err) {
       // fail closed: a review that could not run is an ask, never an allow
+      if (subject.kind === "site-access") {
+        this.log.warn("site access review failed; asking", {
+          conversationId: input.conversationId,
+          callId: input.callId,
+        });
+        return ask;
+      }
       this.log.warn("loopback port review failed; asking", {
         conversationId: input.conversationId,
         callId: input.callId,

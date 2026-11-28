@@ -11,6 +11,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
 import type { SandboxOperationIntentsTable } from "../db/kernel-schema.js";
+import { revokeSiteGrantsOfDevice } from "../device-access/site-grants.js";
 import { DialInHandlers } from "../dial-in/handlers.js";
 import { DialInMachines } from "../dial-in/machines.js";
 import { DialInRelay } from "../dial-in/relay.js";
@@ -1062,6 +1063,7 @@ export class DevicesService {
     await this.machines.revokeActive(id, "deleted");
     // its loopback port grants end with it (browser loopback port grants design §4)
     await revokeLoopbackGrantsOfDevice(this.db.db, this.outbox, { orgId, deviceId: id });
+    await revokeSiteGrantsOfDevice(this.db.db, { orgId, deviceId: id });
     await audit(this.db.db, {
       actorAccountId: accountId,
       ...(actorTokenId !== undefined && { actorTokenId }),

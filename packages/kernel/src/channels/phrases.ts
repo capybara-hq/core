@@ -81,6 +81,7 @@ export const CHANNEL_PHRASES = {
   },
   /** 审批卡片的标题与随附文本。 */
   approvalTitle: { zh: "需要你的批准", en: "Approval required" },
+  siteApprovalOnWeb: { zh: "请在网页上审批此网站操作", en: "Review this site action on the web" },
   /** A network ask's card title for one host (`{host}`; network ask-to-allow spec §6.5). */
   networkTitleOne: {
     zh: "智能体想访问 {host}，允许吗？",

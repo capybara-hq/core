@@ -10,6 +10,7 @@ import {
   CONVERSATIONS_KEY,
   DEVICE_ACCESS_KEY_PREFIX,
   DEVICE_LOOPBACK_PORTS_KEY,
+  DEVICE_SITE_ACCESS_KEY,
   DIAL_IN_KEY_PREFIX,
   INBOX_KEY,
   PEOPLE_KEY,
@@ -103,6 +104,7 @@ export type SensitiveReason =
   | "push_provider"
   | "device_access"
   | "device_loopback_ports"
+  | "device_site_access"
   | "migration_warnings";
 
 /** 权限清单里的一项（分组里的一项，或 `added` 里的一个权限键）。 */
@@ -142,6 +144,7 @@ const CLIENT_ITEM = "client code";
 
 /** The "deviceAccess" group's item of loopback port grants (`permissions.deviceAccess.loopbackPorts`). */
 const LOOPBACK_PORTS_ITEM = "local ports on the device (loopback)";
+const SITE_ACCESS_ITEM = "profile-approved actions on websites";
 
 /** The one item of the "inbox" group (collaboration spec §4.9). */
 const INBOX_ITEM = "personal inbox items";
@@ -192,6 +195,7 @@ function itemReason(category: Category, item: string): SensitiveReason | undefin
     return undefined;
   }
   if (category === "deviceAccess" && item === LOOPBACK_PORTS_ITEM) return "device_loopback_ports";
+  if (category === "deviceAccess" && item === SITE_ACCESS_ITEM) return "device_site_access";
   return ALWAYS_SENSITIVE.has(category) ? CATEGORY_REASON[category] : undefined;
 }
 
@@ -214,6 +218,7 @@ function keyItem(key: string): { category: Category; item: string } | null {
   if (key === INBOX_KEY) return { category: "inbox", item: INBOX_ITEM };
   if (key === DEVICE_LOOPBACK_PORTS_KEY)
     return { category: "deviceAccess", item: LOOPBACK_PORTS_ITEM };
+  if (key === DEVICE_SITE_ACCESS_KEY) return { category: "deviceAccess", item: SITE_ACCESS_ITEM };
   if (key === AGENTS_KEY) return { category: "agents", item: AGENTS_ITEM };
   if (key === CONVERSATIONS_KEY) return { category: "conversations", item: CONVERSATIONS_ITEM };
   if (key === PEOPLE_KEY) return { category: "people", item: PEOPLE_ITEM };
@@ -316,6 +321,7 @@ export function permissionGroups(set: PermissionSet): PermissionGroup[] {
       items: [
         ...(p.deviceAccess?.services ?? []),
         ...(p.deviceAccess?.loopbackPorts === true ? [LOOPBACK_PORTS_ITEM] : []),
+        ...(p.deviceAccess?.siteAccess === true ? [SITE_ACCESS_ITEM] : []),
       ],
     },
     // the event types it emits for the orgs' event automations (not sensitive)

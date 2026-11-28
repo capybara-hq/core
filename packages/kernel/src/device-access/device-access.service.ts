@@ -14,6 +14,9 @@ import {
   parseRollCheck,
   parseToolKey,
   type ServiceBlockedHost,
+  type SiteAccessAction,
+  type SiteAccessAsk,
+  type SiteGrantView,
   type ToolCallContext,
   ToolError,
 } from "@capybara-hq/plugin-sdk";
@@ -57,6 +60,8 @@ import {
   whileDeviceStarting,
 } from "../tools/call-scope.js";
 import { QuestionsService } from "../tools/questions.service.js";
+import { assertSiteAccessAction, siteAccessInstallActive } from "./site-access-request.js";
+import { DeviceSiteGrants, type SiteGrantScope } from "./site-grants.js";
 
 /** The layers a service may report a refused host with (`ServiceBlockedHost.layer`). */
 const BLOCK_LAYERS: readonly NetworkBlockLayer[] = ["device", "org", "address", "unknown"];
@@ -100,6 +105,7 @@ export interface DeviceAccessCaller {
    * be granted local ports of the device (browser loopback port grants design).
    */
   loopbackPorts: boolean;
+  siteAccess?: boolean;
 }
 
 /**
@@ -200,6 +206,7 @@ export class DeviceAccessService {
     /** A panel grant settles the agent's pending ask for the same port. */
     @Inject(ApprovalsService)
     private readonly approvals: Pick<ApprovalsService, "settleLoopbackAsks">,
+    @Inject(DeviceSiteGrants) private readonly site: DeviceSiteGrants,
   ) {}
 
   private get db() {
@@ -582,6 +589,69 @@ export class DeviceAccessService {
       serviceId: deviceServiceId(caller.extension, service),
       host: entry.host,
       port: entry.port as number,
+    };
+  }
+
+  /** Report the daemon's refusal in the currently executing, owner-bound tool scope. */
+  requestSiteAccess(caller: DeviceAccessCaller, call: ToolCallContext, ask: SiteAccessAsk): void {
+    assertCallOwner(call);
+    assertSiteAccessCaller(caller, ask?.service);
+    assertSiteAccessAction(ask.action, ask.origin);
+    if (typeof ask.detail !== "string" || ask.detail.length === 0 || ask.detail.length > 20_000) {
+      throw new DeviceAccessError(
+        "invalid_request",
+        "Describe the site action within 20,000 characters.",
+      );
+    }
+    const scope = callScopeOf(call);
+    if (scope?.facts === undefined || scope.watch || scope.device === null) return;
+    scope.siteAccess = {
+      service: ask.service,
+      serviceId: deviceServiceId(caller.extension, ask.service),
+      extension: caller.extension,
+      deviceId: scope.device,
+      origin: ask.origin,
+      action: ask.action,
+      detail: ask.detail,
+    };
+  }
+
+  async siteGrants(
+    caller: DeviceAccessCaller,
+    scope: DeviceAccessScope & { service: string },
+  ): Promise<SiteGrantView[]> {
+    const { d, key } = await this.siteGrantScope(caller, scope);
+    if (
+      (await this.unattendedTree(d)) ||
+      !(await siteAccessInstallActive(this.db, caller.extension, caller.sha256 ?? null))
+    )
+      return [];
+    return this.site.liveForRoot(key);
+  }
+
+  async revokeSiteGrant(
+    caller: DeviceAccessCaller,
+    scope: DeviceAccessScope & { service: string; origin: string; action: SiteAccessAction },
+  ): Promise<void> {
+    assertSiteAccessAction(scope.action, scope.origin);
+    const { key } = await this.siteGrantScope(caller, scope);
+    await this.site.revoke({ ...key, origin: scope.origin, action: scope.action }, scope.accountId);
+  }
+
+  private async siteGrantScope(
+    caller: DeviceAccessCaller,
+    scope: DeviceAccessScope & { service: string },
+  ): Promise<{ d: ScopedDevice; key: SiteGrantScope }> {
+    assertSiteAccessCaller(caller, scope.service);
+    const d = await this.scopedDevice(caller, scope);
+    return {
+      d,
+      key: {
+        orgId: d.orgId,
+        deviceId: d.deviceId,
+        rootConversationId: d.rootConversationId,
+        serviceId: deviceServiceId(caller.extension, scope.service),
+      },
     };
   }
 
@@ -1112,6 +1182,16 @@ function assertDeclared(caller: DeviceAccessCaller, service: string): void {
       "service_not_declared",
       `The device service ${JSON.stringify(service)} is not declared in permissions.deviceAccess.services of ${caller.extension}.`,
     );
+}
+
+function assertSiteAccessCaller(caller: DeviceAccessCaller, service: string): void {
+  if (caller.siteAccess !== true || caller.superseded?.()) {
+    throw new DeviceAccessError(
+      "site_access_not_declared",
+      "This extension does not have an active site access permission.",
+    );
+  }
+  assertDeclared(caller, service);
 }
 
 function assertCallOwner(call: ToolCallContext): void {

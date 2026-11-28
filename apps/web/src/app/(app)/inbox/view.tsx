@@ -39,6 +39,7 @@ import { NoAccess } from "../../../components/NoAccess";
 import { PermissionScopeDetail } from "../../../components/PermissionScopeDetail";
 import { Person } from "../../../components/Person";
 import { SandboxEscalationDetail } from "../../../components/SandboxEscalationDetail";
+import { SiteApprovalBody } from "../../../components/SiteApprovalBody";
 import {
   requesterOf,
   SkillChangeReview,
@@ -46,7 +47,12 @@ import {
 } from "../../../components/SkillChangeReview";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
 import { Link, useRouter } from "../../../i18n/navigation";
-import type { Approval, ApprovalScope } from "../../../lib/approvals";
+import {
+  type Approval,
+  type ApprovalScope,
+  siteApprovalOf,
+  siteApprovalScopes,
+} from "../../../lib/approvals";
 import {
   acceptAutomationOffer,
   addAutomationGrants,
@@ -284,9 +290,13 @@ function Inbox({
     }
   };
 
-  async function decideApproval(approval: Approval, decision: "approve" | "deny") {
+  async function decideApproval(
+    approval: Approval,
+    decision: "approve" | "deny",
+    selectedScope = scope,
+  ) {
     // 顶栏待处理数的刷新由 useDecide 负责
-    const r = await approvals.decide(approval.id, decision, scope);
+    const r = await approvals.decide(approval.id, decision, selectedScope);
     handled(approval.id, r ? (decision === "approve" ? t("approved") : t("denied")) : null);
   }
 
@@ -489,7 +499,8 @@ function Inbox({
                                 scope,
                                 setScope,
                                 pending: approvals.pending,
-                                onDecide: (d) => void decideApproval(active.approval, d),
+                                onDecide: (d, chosenScope) =>
+                                  void decideApproval(active.approval, d, chosenScope),
                                 openConversation: () =>
                                   router.push(active.approval.conversationPath),
                                 locale,
@@ -1103,7 +1114,7 @@ function toolApprovalDetail({
   scope: ApprovalScope;
   setScope(scope: ApprovalScope): void;
   pending: "approve" | "deny" | undefined;
-  onDecide(decision: "approve" | "deny"): void;
+  onDecide(decision: "approve" | "deny", scope?: ApprovalScope): void;
   openConversation(): void;
   locale: string;
   t: Translate;
@@ -1125,9 +1136,25 @@ function toolApprovalDetail({
   const secure = approval.kind === "secure_input";
   const personCount = approval.personFields?.length ?? 0;
   const person = secure && !final;
+  const site = siteApprovalOf(approval);
+  const open = { label: t("openConversation"), onSelect: openConversation };
+  const deny = {
+    label: ta("deny"),
+    onSelect: () => onDecide("deny"),
+    loading: pending === "deny",
+    disabled: pending !== undefined,
+  };
+  const [firstSiteScope, secondSiteScope] = site ? siteApprovalScopes(approval) : [];
+  const siteApprove = (choice: "once" | "session") => ({
+    label: ta(`site.scope.${choice}`),
+    onSelect: () => onDecide("approve", choice),
+    loading: pending === "approve",
+    disabled: pending !== undefined,
+  });
   return {
-    title:
-      command === null
+    title: site
+      ? ta(`site.title.${site.action}`, { origin: site.origin })
+      : command === null
         ? toolLabelText(approvalToolLabel(approval, locale))
         : ta(
             command.kind === "write"
@@ -1192,31 +1219,25 @@ function toolApprovalDetail({
         </Stack>
       ),
     actionRow: final
-      ? { primary: { label: t("openConversation"), onSelect: openConversation } }
-      : person
-        ? {
-            secondary: {
-              label: ta("deny"),
-              onSelect: () => onDecide("deny"),
-              loading: pending === "deny",
-              disabled: pending !== undefined,
+      ? { primary: open }
+      : person || (site && firstSiteScope === undefined)
+        ? { primary: open, secondary: deny }
+        : firstSiteScope !== undefined
+          ? {
+              ...(secondSiteScope !== undefined
+                ? { secondary: siteApprove(secondSiteScope), cancel: deny }
+                : { secondary: deny }),
+              primary: siteApprove(firstSiteScope),
+            }
+          : {
+              secondary: deny,
+              primary: {
+                label: ta("approve"),
+                onSelect: () => onDecide("approve"),
+                loading: pending === "approve",
+                disabled: pending !== undefined,
+              },
             },
-            primary: { label: t("openConversation"), onSelect: openConversation },
-          }
-        : {
-            secondary: {
-              label: ta("deny"),
-              onSelect: () => onDecide("deny"),
-              loading: pending === "deny",
-              disabled: pending !== undefined,
-            },
-            primary: {
-              label: ta("approve"),
-              onSelect: () => onDecide("approve"),
-              loading: pending === "approve",
-              disabled: pending !== undefined,
-            },
-          },
     content: (
       <div data-approval-id={approval.id}>
         <Stack gap={12}>
@@ -1236,7 +1257,11 @@ function toolApprovalDetail({
               }}
             />
           )}
-          {secure ? null : command === null ? (
+          {site ? (
+            final ? null : (
+              <SiteApprovalBody action={site.action} detail={site.detail} />
+            )
+          ) : secure ? null : command === null ? (
             <Stack gap={4}>
               <Text variant="small" tone="muted">
                 {ta("input")}
@@ -1273,7 +1298,7 @@ function toolApprovalDetail({
               )}
             </Text>
           ) : null}
-          {!final && !person && (
+          {!final && !person && site === undefined && (
             <ScopePicker
               approval={approval}
               value={scope}

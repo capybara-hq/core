@@ -42,7 +42,16 @@ describe("permissions.deviceAccess.loopbackPorts", () => {
     expect(check({ services: ["browser"], loopbackPorts: false })).toEqual([]);
     expect(check({ services: ["browser"], loopbackPorts: "yes" })).not.toEqual([]);
     expect(check({ services: ["browser"], ports: [1] }).join("\n")).toContain(
-      "permissions.deviceAccess must be { services: string[], loopbackPorts?: boolean }",
+      "permissions.deviceAccess must be { services: string[], loopbackPorts?: boolean, siteAccess?: boolean }",
     );
+  });
+});
+
+describe("permissions.deviceAccess.siteAccess", () => {
+  it("accepts an explicit Boolean site access declaration for listed services", () => {
+    expect(check({ services: ["browser"], siteAccess: true })).toEqual([]);
+    expect(check({ services: ["browser"], loopbackPorts: true, siteAccess: false })).toEqual([]);
+    expect(check({ services: ["browser"], siteAccess: "yes" })).not.toEqual([]);
+    expect(check({ services: [], siteAccess: true })).not.toEqual([]);
   });
 });

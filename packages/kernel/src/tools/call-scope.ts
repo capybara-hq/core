@@ -4,6 +4,7 @@ import type {
   ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
 import type { ReviewRecord } from "../conversations/events.js";
+import type { ReportedSiteAccess } from "../device-access/site-access-request.js";
 import type { ConversationKindForHooks } from "../runtime/hook-calls.js";
 
 /**
@@ -72,6 +73,8 @@ export interface CallScope {
    * says the device was still starting, not that the target failed.
    */
   starting: number;
+  /** The last bounded device service site action reported by the handler. */
+  siteAccess: ReportedSiteAccess | null;
   /**
    * Whether this call sent a request to a device service (`ctx.deviceAccess.request`): its target
    * may have acted, so a timeout never claims otherwise.
@@ -95,6 +98,7 @@ export function attachCallScope(
     review: null,
     blocked: null,
     starting: 0,
+    siteAccess: null,
     reached: false,
     ...(facts !== undefined && { facts }),
     ...(opts.watch === true && { watch: true as const }),

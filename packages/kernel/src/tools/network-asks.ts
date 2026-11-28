@@ -532,6 +532,11 @@ const NO_OFFER_WHY = "the device's owner changes the device's network on its pag
  */
 export function settledNetworkNotes(a: ApprovalRecord, hours: number): string[] | null {
   if (a.detail?.kind === "loopback") return settledLoopbackNotes(a, hours);
+  if (a.detail?.kind === "site") {
+    if (a.status === "pending") return null;
+    if (a.status === "approved") return [];
+    return [`The site action on ${a.detail.origin} was not approved. It did not run.`];
+  }
   const detail = a.detail;
   const asked = detail === null ? [] : networkAskHosts(detail);
   switch (a.status) {

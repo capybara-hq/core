@@ -1,3 +1,4 @@
+import type { SiteAccessApproval } from "./device-site-access.js";
 import { checkParamValue, type ParamSchema } from "./model-params.js";
 import type { UiOpen } from "./ui.js";
 import { isHttpUrl } from "./url.js";
@@ -382,6 +383,8 @@ export interface ToolCallContext {
    */
   idempotencyKey?: string;
   signal: AbortSignal;
+  /** The kernel-approved site action carried only by the same call's re-run. */
+  siteAccess?: SiteAccessApproval;
   /**
    * The previous input round's state and answer. `answer` is null unless the person answered.
    * `outcome`: `answered` (the person answered), `woken` (a watched wait's watcher settled it, or

@@ -74,7 +74,7 @@ export interface ExtensionPermissions {
    * (`ctx.deviceAccess.grantLoopbackPort`, and the loopback ask raised from `reportBlockedHosts`);
    * without it a loopback refusal only gets a note.
    */
-  deviceAccess?: { services: string[]; loopbackPorts?: boolean };
+  deviceAccess?: { services: string[]; loopbackPorts?: boolean; siteAccess?: boolean };
   /**
    * `ctx.triggers`: the event types this extension may emit (at most {@link TRIGGER_MAX_TYPES},
    * each matching {@link TRIGGER_TYPE_RE}). An emit of another type is refused.
@@ -357,11 +357,16 @@ export function validatePermissions(
   if (p.deviceAccess !== undefined) {
     if (
       !isObj(p.deviceAccess) ||
-      Object.keys(p.deviceAccess).some((k) => k !== "services" && k !== "loopbackPorts") ||
+      Object.keys(p.deviceAccess).some(
+        (k) => k !== "services" && k !== "loopbackPorts" && k !== "siteAccess",
+      ) ||
       (p.deviceAccess.loopbackPorts !== undefined &&
-        typeof p.deviceAccess.loopbackPorts !== "boolean")
+        typeof p.deviceAccess.loopbackPorts !== "boolean") ||
+      (p.deviceAccess.siteAccess !== undefined && typeof p.deviceAccess.siteAccess !== "boolean")
     ) {
-      errs.push("permissions.deviceAccess must be { services: string[], loopbackPorts?: boolean }");
+      errs.push(
+        "permissions.deviceAccess must be { services: string[], loopbackPorts?: boolean, siteAccess?: boolean }",
+      );
     } else {
       const names = strList("permissions.deviceAccess.services", p.deviceAccess.services, errs);
       if (Array.isArray(p.deviceAccess.services)) {

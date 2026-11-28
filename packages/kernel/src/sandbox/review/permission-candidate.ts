@@ -237,9 +237,9 @@ export const commandCarriesCredentialConsent = (command: string, facts: ReviewFa
   );
 /**
  * Who decides one crossing (approval-only profiles design, "Profiles"): {@link approverForProfile},
- * except that an `outside-sandbox` escalation or a `loopback-port` grant is never auto-granted when
- * a sub-agent asks for it or when it carries a credential consent ({@link isCredentialConsentRule}):
- * `none` becomes `review-model` (maintainer ruling 2026-11-19; loopback ports follow the same rule).
+ * except that outside-sandbox, loopback-port and site-access requests from a sub-agent go to the
+ * review model under Full access. An outside-sandbox or loopback-port request that carries a
+ * credential consent ({@link isCredentialConsentRule}) also goes to the review model.
  * Other sensitive consents (sudo, persistent changes) stay automatic under Full access and are
  * recorded.
  */
@@ -252,11 +252,13 @@ export function approverForCrossing(input: {
 }): PermissionApprover {
   const approver = approverForProfile(input.profile);
   // only the person or the review model approves these escalations, never the agent tree itself
-  return approver === "none" &&
-    (input.crossing === "outside-sandbox" || input.crossing === "loopback-port") &&
-    (input.subAgent || input.credentialConsent === true)
-    ? "review-model"
-    : approver;
+  if (approver !== "none") return approver;
+  const needsReview =
+    input.crossing === "site-access"
+      ? input.subAgent
+      : (input.crossing === "outside-sandbox" || input.crossing === "loopback-port") &&
+        (input.subAgent || input.credentialConsent === true);
+  return needsReview ? "review-model" : approver;
 }
 /**
  * The crossing a candidate asks for: running one call outside the sandbox, a directory outside the
