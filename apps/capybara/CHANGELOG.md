@@ -1,5 +1,13 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.147
+
+### Patch Changes
+
+- 79c3018: Pin device-local rc.15 so an owner can verify the durable receipt for a quarantined local device.
+- Updated dependencies [79c3018]
+  - @capybara-hq/kernel@0.1.0-rc.120
+
 ## 0.1.0-rc.146
 
 ### Patch Changes
