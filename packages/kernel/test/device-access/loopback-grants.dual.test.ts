@@ -194,6 +194,65 @@ afterAll(async () => {
   if (sandboxRoot) await rm(sandboxRoot, { recursive: true, force: true });
 });
 
+it("decides a site session on two replicas and retries the action only once", async () => {
+  const { agent_id: agentId } = await db
+    .selectFrom("conversations")
+    .select("agent_id")
+    .where("id", "=", conversationId)
+    .executeTakeFirstOrThrow();
+  const siteConversation = await createConv(req, orgId, agentId);
+  await db
+    .updateTable("conversations")
+    .set({ device_id: deviceId, permission_profile: "request-approval" })
+    .where("id", "=", siteConversation)
+    .execute();
+
+  await postMessage(req, orgId, siteConversation, "tool:plugin__fake-device-access__site:{}");
+  const ask = await waitFor(
+    async () =>
+      db
+        .selectFrom("approvals")
+        .select(["id", "status"])
+        .where("conversation_id", "=", siteConversation)
+        .where("kind", "=", "network")
+        .where("status", "=", "pending")
+        .executeTakeFirst(),
+    10_000,
+    "the site approval is pending",
+  );
+  const reqB = await session(b, memberLogin);
+  const decide = (request: Req) =>
+    request({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/approvals/${ask.id}/decision`,
+      payload: { decision: "approve", scope: "session" },
+    });
+  const decisions = await Promise.all([decide(req), decide(reqB)]);
+  expect(decisions.some((r) => r.statusCode === 200)).toBe(true);
+  expect(decisions.every((r) => r.statusCode === 200 || r.statusCode === 409)).toBe(true);
+  await waitForTerminal(db, siteConversation, 1, 30_000);
+
+  const log = await eventsOf(db, siteConversation);
+  expect(log.filter((event) => event.type === "approval_decided")).toHaveLength(1);
+  expect(log.filter((event) => event.type === "tool_call_started")).toHaveLength(2);
+  expect(log.filter((event) => event.type === "tool_result")).toEqual([
+    expect.objectContaining({
+      payload: expect.objectContaining({
+        content: "Performed under the site's session grant.",
+      }),
+    }),
+  ]);
+  const grants = await db
+    .selectFrom("device_site_grants")
+    .select(["approval_id", "origin", "action"])
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", siteConversation)
+    .execute();
+  expect(grants).toEqual([
+    { approval_id: ask.id, origin: "https://browser.example.test", action: "evaluate" },
+  ]);
+});
+
 const grants = () =>
   db
     .selectFrom("device_loopback_grants")
