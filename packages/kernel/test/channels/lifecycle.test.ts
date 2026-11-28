@@ -401,6 +401,30 @@ describe("渠道连接生命周期", () => {
     expect(im.active(connId)).toHaveLength(1);
   });
 
+  it("a delivery failure stays recorded when the connection reaches a whole lease period held", async () => {
+    const { connId } = await createConnection("delivery-error");
+    // recorded before the connection has held for a lease period (as a refused file is)
+    await db
+      .updateTable("channel_connections")
+      .set({ last_error: "delivery failed: the platform refused the file" })
+      .where("id", "=", connId)
+      .execute();
+    await waitFor(async () => im.active(connId).length === 1, SCAN * 3, "connected");
+    // a later connection that recovers from a connect failure: once its error is cleared it has
+    // held a whole lease period, so the first one (connected earlier) has too
+    im.failConnect(503);
+    let other = "";
+    try {
+      ({ connId: other } = await createConnection("delivery-error-peer"));
+      await waitFor(async () => (await lastErrorOf(other)) !== null, SCAN * 3, "peer failure");
+    } finally {
+      im.failConnect(null);
+    }
+    await waitFor(async () => (await lastErrorOf(other)) === null, TTL * 3, "peer error cleared");
+    expect(im.active(connId)).toHaveLength(1);
+    expect(await lastErrorOf(connId)).toBe("delivery failed: the platform refused the file");
+  });
+
   it("滚动升级：没有加载该插件的副本不取租约、不写 last_error / 退避，出站任务推迟重试；有插件的副本接管并补投", async () => {
     const { orgId, connId } = await setup("rolling");
     await sql`INSERT INTO capybara.identities (source, external_id, account_id, linked_via)
