@@ -5,6 +5,7 @@ import {
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -52,7 +53,10 @@ let ownerId: string;
 let owner: Req;
 let ownerCookie: () => string;
 let guest: Req;
+let superId: string;
+let superAdmin: Req;
 let ui: string;
+const adminUi = "/api/v1/admin/ui";
 
 const errCode = (r: { json(): unknown }) => (r.json() as { error?: { code?: string } }).error?.code;
 
@@ -66,6 +70,8 @@ beforeAll(async () => {
   ownerId = (await accounts.createLocal({ login: "owner", password: PW, displayName: "O" })).id;
   const guestId = (await accounts.createLocal({ login: "guest", password: PW, displayName: "G" }))
     .id;
+  superId = (await accounts.createLocal({ login: "super", password: PW, displayName: "S" })).id;
+  await sql`UPDATE capybara.accounts SET is_super_admin = true WHERE id = ${superId}`.execute(raw);
   const jar = cookieJar();
   owner = asUser(k.http, jar);
   const login = await owner({
@@ -76,6 +82,7 @@ beforeAll(async () => {
   expect(login.statusCode).toBe(200);
   ownerCookie = () => jar.header() as string;
   guest = await session(k, "guest");
+  superAdmin = await session(k, "super");
   orgId = await createOrg(owner);
   offOrg = await createOrg(owner, "Off");
   await testMembers(db).add(orgId, guestId, "guest", ownerId);
@@ -262,5 +269,59 @@ describe("component queries", () => {
     } finally {
       stream.close();
     }
+  });
+
+  it("platform.page component queries run behind the super admin guard with platform args and the same limits", async () => {
+    // Non-super-admin is refused by @SuperAdmin
+    const denied = await query(owner, { query: "items" }, adminUi, "platform-board");
+    expect(denied.statusCode, denied.body).toBe(403);
+
+    // Super admin gets platform args (scope: "platform", role: "superAdmin", no orgId)
+    const ok = await query(
+      superAdmin,
+      { query: "items", params: { filter: "all" }, locale: "en" },
+      adminUi,
+      "platform-board",
+    );
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(ok.json()).toEqual({
+      data: {
+        items: [
+          { id: "a", title: "Alpha", column: "todo" },
+          { id: "b", title: "Beta", column: "doing" },
+        ],
+        params: { filter: "all" },
+        caller: {
+          scope: "platform",
+          accountId: superId,
+          role: "superAdmin",
+          slot: "platform.page",
+          locale: "en",
+        },
+      },
+    });
+
+    // An org.page contribution is not reachable on the platform route (404 ui.query_not_found)
+    const wrongSlot = await query(superAdmin, { query: "items" }, adminUi, "board");
+    expect(wrongSlot.statusCode, wrongSlot.body).toBe(404);
+    expect(errCode(wrongSlot)).toBe("ui.query_not_found");
+
+    // Same params/result/error limits apply
+    const over = await query(
+      superAdmin,
+      { query: "items", params: { s: "x".repeat(UI_LIMITS.componentQueryParamsBytes) } },
+      adminUi,
+      "platform-board",
+    );
+    expect(over.statusCode, over.body).toBe(413);
+    expect(errCode(over)).toBe("ui.query_params_too_large");
+
+    const huge = await query(superAdmin, { query: "huge" }, adminUi, "platform-board");
+    expect(huge.statusCode, huge.body).toBe(502);
+    expect(errCode(huge)).toBe("ui.query_result_too_large");
+
+    const boom = await query(superAdmin, { query: "boom" }, adminUi, "platform-board");
+    expect(boom.statusCode, boom.body).toBe(502);
+    expect(errCode(boom)).toBe("ui.query_failed");
   });
 });

@@ -5642,6 +5642,10 @@ export interface UiOrgActionArgs extends UiOrgRenderArgs, UiActionInput {
 }
 
 // @public
+export interface UiOrgQueryArgs extends UiOrgRenderArgs, UiQueryInput {
+}
+
+// @public
 export interface UiOrgRenderArgs extends UiRenderArgsBase {
     agentId?: string;
     card?: {
@@ -5687,6 +5691,10 @@ export interface UiPlatformActionArgs extends UiPlatformRenderArgs, UiActionInpu
 }
 
 // @public
+export interface UiPlatformQueryArgs extends UiPlatformRenderArgs, UiQueryInput {
+}
+
+// @public
 export interface UiPlatformRenderArgs extends UiRenderArgsBase {
     agentId?: undefined;
     card?: undefined;
@@ -5698,7 +5706,10 @@ export interface UiPlatformRenderArgs extends UiRenderArgsBase {
 }
 
 // @public
-export interface UiQueryArgs extends UiOrgRenderArgs {
+export type UiQueryArgs = UiOrgQueryArgs | UiPlatformQueryArgs;
+
+// @public
+export interface UiQueryInput {
     params: JsonValue;
     query: string;
     signal: AbortSignal;

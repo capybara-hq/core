@@ -13,6 +13,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { type ComponentType, type ReactNode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
+import AdminPluginPageView from "../src/app/(app)/admin/p/[plugin]/[id]/view";
 import PluginPageView from "../src/app/(app)/p/[plugin]/[id]/view";
 import { ClientHost } from "../src/components/client-ext/ClientHost";
 import { PLUGIN_CLIENT } from "../src/components/client-ext/host-api";
@@ -641,5 +642,80 @@ describe("component queries", () => {
     );
     expect(queries()).toHaveLength(0);
     expect(ClientHost.load).toHaveBeenCalled();
+  });
+
+  it("platform.page components run usePluginQuery against /api/v1/admin/ui/query and refetch on platform stream invalidation", async () => {
+    const PLATFORM_BOARD: UiContributionItem = {
+      plugin: PLUGIN,
+      id: "platform-board",
+      title: { zh: "平台看板", en: "Platform board" },
+      slot: "platform.page",
+      kind: "component",
+      icon: "puzzle",
+      compact: "kept",
+    };
+    const PLATFORM_SET: ClientExtensionsResponse = {
+      enabled: true,
+      apiVersion: 1,
+      items: [
+        {
+          plugin: PLUGIN,
+          build: BUILD,
+          entry: { url: `/api/v1/client/${PLUGIN}/${BUILD}/client.mjs`, integrity: "sha384-e" },
+          styles: [],
+          components: [{ id: "platform-board", slot: "platform.page" }],
+          signInId: "s1",
+        },
+      ],
+    };
+    const PlatformComp = () => <QueryLine name="items" params={{ scope: "platform" }} />;
+    ClientHost.load = vi.fn(async () => ({
+      default: {
+        name: PLUGIN,
+        apiVersion: 1,
+        components: {
+          "platform-board": { slot: "platform.page", render: PlatformComp as ComponentType<never> },
+        },
+      },
+    }));
+    let answer = [{ id: "a", title: "Alpha" }];
+    const adminCalls = stubApi({
+      "GET /api/v1/auth/me": () => json(200, ME),
+      "GET /api/v1/admin/ui/contributions": () => json(200, { items: [PLATFORM_BOARD] }),
+      [`POST /api/v1/admin/ui/query/${PLUGIN}/platform-board`]: () =>
+        json(200, { data: { items: answer } }),
+    });
+    const client = testQueryClient();
+    client.setQueryData(meQuery().queryKey, ME);
+    client.setQueryData(keys.deployment().uiContributions(), [PLATFORM_BOARD]);
+    resetNavigation(`/admin/p/${PLUGIN}/platform-board`);
+    renderPage(
+      <ClientHost set={PLATFORM_SET} safe={false} scope="admin" orgId={null}>
+        <AdminPluginPageView plugin={PLUGIN} id="platform-board" />
+      </ClientHost>,
+      { locale: "en", client, me: ME },
+    );
+    await flush();
+    await waitFor(() => expect(screen.getByTestId("q-items").textContent).toContain("Alpha"));
+    const adminQueryCalls = () =>
+      adminCalls.filter(
+        (c) => `${c.method} ${c.url}` === `POST /api/v1/admin/ui/query/${PLUGIN}/platform-board`,
+      );
+    expect(adminQueryCalls()).toHaveLength(1);
+    expect(bodyOf(adminQueryCalls()[0] as Call)).toEqual({
+      query: "items",
+      params: { scope: "platform" },
+      locale: "en",
+    });
+
+    // Platform UI stream invalidation refetches the platform query.
+    answer = [{ id: "a", title: "Updated" }];
+    const es = FakeEventSource.instances.find((e) => e.url === "/api/v1/admin/ui/stream");
+    expect(es).toBeDefined();
+    await act(async () => {
+      es?.emit("ui", { plugin: PLUGIN, contribution: "platform-board", queries: true });
+    });
+    await waitFor(() => expect(screen.getByTestId("q-items").textContent).toContain("Updated"));
+    expect(adminQueryCalls()).toHaveLength(2);
   });
 });

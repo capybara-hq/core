@@ -774,7 +774,7 @@ export class UiViews {
    * `ui.query_result_too_large`.
    */
   async query(
-    t: UiOrgTarget,
+    t: UiTarget,
     input: { query: string; params?: unknown },
   ): Promise<{ data: JsonValue }> {
     let resolved: Awaited<ReturnType<UiViews["resolve"]>>;
@@ -794,18 +794,17 @@ export class UiViews {
       );
     }
     const handler = resolved.entry.query as NonNullable<LoadedUiContribution["query"]>;
-    // an org target always resolves to org args
-    const args = resolved.args as Extract<ResolvedArgs, { orgId: string }>;
+    const scopeField = t.scope === "platform" ? { scope: "platform" } : { orgId: t.orgId };
     const data = await callExtension({
       log: this.d.log,
       plugin: t.plugin,
       what: "query",
-      fields: { plugin: t.plugin, contribution: t.id, query: input.query, orgId: t.orgId },
+      fields: { plugin: t.plugin, contribution: t.id, query: input.query, ...scopeField },
       timeoutMs: UI_QUERY_TIMEOUT_MS,
       failCode: "ui.query_failed",
       timeoutCode: "ui.query_timeout",
       failMessage: `Plugin ${t.plugin} failed to answer query ${input.query} of ${t.id}`,
-      fn: (signal) => handler({ ...args, query: input.query, params, signal }),
+      fn: (signal) => handler({ ...resolved.args, query: input.query, params, signal }),
     });
     let json: string | undefined;
     try {
@@ -819,7 +818,7 @@ export class UiViews {
         plugin: t.plugin,
         contribution: t.id,
         query: input.query,
-        orgId: t.orgId,
+        ...scopeField,
         ...(bytes !== undefined && { bytes }),
       });
       throw new ApiError(
