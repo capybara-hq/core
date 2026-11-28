@@ -8936,3 +8936,134 @@ span.r-scal-daynum {
     display: none;
   }
 }
+
+/* AvatarStack (spec §6.71): people circles and agent squares overlapping by a quarter of their
+   size, each ringed with the panel ground; past max the +N tile. */
+.r-avatar-stack {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  vertical-align: middle;
+}
+.r-avatar-stack > .r-avatar,
+.r-avatar-stack-more {
+  box-shadow: 0 0 0 1px var(--cb-panel);
+}
+.r-avatar-stack[data-size="16"] > :not(:first-child) {
+  margin-left: -4px;
+}
+.r-avatar-stack[data-size="24"] > :not(:first-child) {
+  margin-left: -6px;
+}
+.r-avatar-stack-more {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--cb-radius-pill);
+  background: var(--cb-selected);
+  color: var(--cb-muted);
+  font-family: var(--cb-font-code);
+  font-weight: 600;
+  line-height: 1;
+}
+.r-avatar-stack[data-size="16"] > .r-avatar-stack-more {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 var(--cb-space-1);
+  font-size: var(--cb-type-micro-size);
+}
+.r-avatar-stack[data-size="24"] > .r-avatar-stack-more {
+  min-width: 24px;
+  height: 24px;
+  padding: 0 var(--cb-space-1);
+  font-size: var(--cb-type-small-size);
+}
+
+/* ObjectCard, the project card (spec §6.34 "Progress and members"): the key as the mark, the
+   role and attention chips, the progress line and the members' stack. */
+.r-ocard-avatar[data-kind="text"] {
+  overflow: hidden;
+  border-radius: var(--cb-radius-sm);
+  background: var(--cb-selected);
+  color: var(--cb-ink);
+  font-family: var(--cb-font-code);
+  font-size: var(--cb-type-small-size);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.r-ocard-chips {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--cb-space-1);
+  max-width: 50%;
+}
+.r-ochip {
+  padding: 0 6px;
+  border: 1px solid var(--cb-line);
+  border-radius: var(--cb-radius-sm);
+  color: var(--cb-muted);
+  font-size: var(--cb-type-micro-size);
+  line-height: 16px;
+}
+.r-ochip[data-tone="warn"] {
+  padding: 0;
+  border-color: transparent;
+  color: var(--cb-warn);
+}
+.r-ocard-state {
+  flex: none;
+  color: var(--cb-faint);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+  white-space: nowrap;
+}
+.r-ocard-progress {
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-2);
+  min-width: 0;
+  margin-top: auto;
+}
+.r-ocard-progress + .r-ocard-foot {
+  margin-top: 0;
+}
+.r-ocard-progress-bar {
+  flex: 1;
+  height: var(--cb-space-1);
+  overflow: hidden;
+  border-radius: var(--cb-radius-sm);
+  background: var(--cb-line);
+}
+.r-ocard-progress-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--cb-ink);
+}
+.r-ocard-progress-label {
+  flex: none;
+  color: var(--cb-muted);
+  font-family: var(--cb-font-code);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+}
+.r-ocard-members {
+  display: inline-flex;
+  flex: none;
+}
+/* The phone row with an attention chip: the chip and the state trail the text column, each in
+   its own column, before the chevron. */
+[data-narrow] .r-ocard:has(> .r-ocard-chips) {
+  grid-template-columns: 40px minmax(0, 1fr) auto auto auto;
+}
+[data-narrow] .r-ocard:not(:has(> .r-ocard-chips)):has(> .r-ocard-state) {
+  grid-template-columns: 40px minmax(0, 1fr) auto auto;
+}
+[data-narrow] .r-ocard-chips {
+  flex-wrap: nowrap;
+  max-width: none;
+}

@@ -353,3 +353,28 @@ describe("Board", () => {
     expect(container.querySelector('[data-part="board-column"]')).toBeNull();
   });
 });
+
+describe("Board column widths (spec §6.69)", () => {
+  it("columns share the board's width down to layout.board-column-min, then scroll", async () => {
+    const { css, parseCss } = await import("./css-rules");
+    const rules = parseCss(css("board.css"));
+    const col = Object.assign(
+      {},
+      ...rules
+        .filter((r) => r.at === null && r.selector === ".cb-board-column")
+        .map((r) => r.decls),
+    );
+    expect(col.flex).toBe("1 1 0");
+    expect(col["min-width"]).toBe("var(--cb-layout-board-column-min)");
+    expect(col.width).toBeUndefined();
+    expect(css("tokens.css")).toMatch(/--cb-layout-board-column-min: 240px;/);
+    const board = rules.find((r) => r.at === null && r.selector === ".cb-board")?.decls;
+    expect(board?.["overflow-x"]).toBe("auto");
+    // the compact form keeps its snapped, frame-wide columns
+    const compact = rules.find(
+      (r) => r.selector === '.cb-board[data-form="compact"] .cb-board-column',
+    )?.decls;
+    expect(compact?.flex).toBe("none");
+    expect(compact?.width).toBe("calc(100% - var(--cb-space-8))");
+  });
+});

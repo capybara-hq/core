@@ -20,17 +20,22 @@ import type { ClientExtension } from "../define.js";
 import {
   type BoardCard,
   type BoardProps,
+  type CardGridProps,
   clientHost,
   type DataTableProps,
   DESIGN_NAMES,
   type DialogProps,
+  type DisclosureProps,
   type InputProps,
+  type ObjectCardProps,
   type PrincipalPickerProps,
   type SelectProps,
+  type StatusMarkProps,
   type SwitchProps,
   setClientHost,
   type TabsProps,
   type TextareaProps,
+  type TextLinkProps,
 } from "../design.js";
 import type { ComponentSlotId } from "../slots.generated.js";
 import type {
@@ -100,6 +105,10 @@ export interface FakeHost {
  * `role="tab"` buttons, `Dialog` a `role="dialog"` while open, `Input` / `Textarea` plain
  * controls, `PrincipalPicker` a button per option, and `Board` its cards with one "Move <card> to
  * <column>" button per column (they call `onMove` at index 0, unless `canMove` refuses).
+ * `CardGrid` is a named list of its cards (its `empty` text when it has none), `ObjectCard` a
+ * list item with its title (a link when it has `href`), chips, meta text and one button per menu
+ * item, `TextLink` a link, `Disclosure` a toggle button over its children (drawn while open) and
+ * `StatusMark` its label (else the status).
  *
  * Where they differ from the host: templates draw no header, path or crumbs (only their
  * children) and the host's one-template rule of a page frame is not checked; links are not
@@ -108,6 +117,12 @@ export interface FakeHost {
  * its `children` only (a Menu's items, a trigger and props are not drawn); no styles, focus
  * handling or keyboard behaviour. Test those against the host itself.
  */
+/** How many children a node holds (an array counts its non-empty entries). */
+function countChildren(children: ReactNode): number {
+  if (children === null || children === undefined || children === false) return 0;
+  return Array.isArray(children) ? children.filter((c) => countChildren(c) > 0).length : 1;
+}
+
 function fakeDesign(): Record<string, ComponentType<never>> {
   const out: Record<string, ComponentType<never>> = {};
   for (const name of DESIGN_NAMES) {
@@ -345,6 +360,84 @@ function fakeDesign(): Record<string, ComponentType<never>> {
           ),
         );
   out.Board = FakeBoard as ComponentType<never>;
+  const FakeCardGrid = (props: CardGridProps) =>
+    props.empty !== undefined && !props.loading && countChildren(props.children) === 0
+      ? createElement("div", { "data-fake-design": "CardGrid" }, props.empty.text)
+      : createElement(
+          "ul",
+          { "aria-label": props.label, "data-fake-design": "CardGrid" },
+          props.children,
+        );
+  out.CardGrid = FakeCardGrid as ComponentType<never>;
+  const FakeObjectCard = (props: ObjectCardProps) =>
+    createElement(
+      "li",
+      { "data-fake-design": "ObjectCard" },
+      props.href === undefined
+        ? createElement("span", null, props.title)
+        : createElement("a", { href: props.href }, props.title),
+      ...(props.chips ?? []).map((c) =>
+        createElement("span", { key: c.label, "data-tone": c.tone ?? "neutral" }, c.label),
+      ),
+      props.meta === undefined
+        ? null
+        : createElement(
+            "span",
+            null,
+            typeof props.meta === "string"
+              ? props.meta
+              : props.meta.map((m) => (typeof m === "string" ? m : m.label)).join(" · "),
+          ),
+      props.primary === undefined
+        ? null
+        : createElement(
+            "button",
+            { type: "button", onClick: () => props.primary?.onSelect?.() },
+            props.primary.label,
+          ),
+      ...(props.menu ?? []).map((m, i) =>
+        m === "separator"
+          ? null
+          : createElement(
+              "button",
+              { key: i, type: "button", disabled: m.disabled, onClick: () => m.onSelect?.() },
+              m.label,
+            ),
+      ),
+    );
+  out.ObjectCard = FakeObjectCard as ComponentType<never>;
+  const FakeTextLink = (props: TextLinkProps) =>
+    createElement("a", { href: props.href, "data-fake-design": "TextLink" }, props.children);
+  out.TextLink = FakeTextLink as ComponentType<never>;
+  const FakeDisclosure = (props: DisclosureProps) => {
+    const [own, setOwn] = useState(props.defaultOpen ?? false);
+    const open = props.open ?? own;
+    return createElement(
+      "div",
+      { "data-fake-design": "Disclosure" },
+      createElement(
+        "button",
+        {
+          type: "button",
+          "aria-expanded": open,
+          onClick: () => {
+            if (props.open === undefined) setOwn(!open);
+            props.onOpenChange?.(!open);
+          },
+        },
+        props.summary,
+      ),
+      open ? props.children : null,
+    );
+  };
+  out.Disclosure = FakeDisclosure as ComponentType<never>;
+  const FakeStatusMark = (props: StatusMarkProps) =>
+    createElement(
+      "span",
+      { "data-fake-design": "StatusMark", "data-status": props.status },
+      props.label ?? props.status,
+    );
+  out.StatusMark = FakeStatusMark as ComponentType<never>;
   return out;
 }
 

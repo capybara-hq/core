@@ -5,14 +5,18 @@ import type { UiView } from "./types.js";
 export const DESIGN_NAMES = [
   "ActionRow",
   "Avatar",
+  "AvatarStack",
   "Badge",
   "Board",
   "Button",
+  "Card",
+  "CardGrid",
   "CellTitle",
   "DangerConfirm",
   "DataTable",
   "DetailPage",
   "Dialog",
+  "Disclosure",
   "EmptyState",
   "Field",
   "FilterChip",
@@ -28,6 +32,7 @@ export const DESIGN_NAMES = [
   "Logo",
   "Markdown",
   "Menu",
+  "ObjectCard",
   "PersonName",
   "Popover",
   "PrincipalPicker",
@@ -38,9 +43,11 @@ export const DESIGN_NAMES = [
   "Sheet",
   "Spinner",
   "Stack",
+  "StatusMark",
   "Switch",
   "Tabs",
   "Text",
+  "TextLink",
   "Textarea",
   "Tooltip",
   "ViewBlocks",
@@ -75,7 +82,7 @@ export interface ButtonProps {
   children?: ReactNode;
 }
 export interface BadgeProps {
-  tone?: "default" | "accent" | "warn" | "count";
+  tone?: "default" | "accent" | "warn" | "fail" | "count";
   children?: ReactNode;
 }
 export interface IconProps {
@@ -193,8 +200,25 @@ export interface PopoverProps {
 
 // ---- page templates (the host prepends the scope crumbs to `header.path`) ----
 
+/** The icons a header button may lead with (a create action's `plus`, …). */
+export type HeaderButtonIcon =
+  | "plus"
+  | "download"
+  | "upload"
+  | "refresh"
+  | "settings"
+  | "external-link"
+  | "copy"
+  | "share"
+  | "link"
+  | "archive"
+  | "filter"
+  | "square-pen"
+  | "trash-2";
 type HeaderButton = {
   label: string;
+  /** A leading icon (such as `plus` on a create action). */
+  icon?: HeaderButtonIcon;
   variant: "primary" | "secondary" | "default";
   shortcut?: string;
   loading?: boolean;
@@ -254,6 +278,16 @@ export interface ListMoreProps {
   loadingMore?: boolean | undefined;
   loadMoreError?: string | null | undefined;
 }
+/**
+ * A list's view choice (all / mine / a type): chips on compact, a Segmented above the list from
+ * 600 (five options or fewer). Never also a Segmented or Tabs in `filters`.
+ */
+export interface ListScope {
+  label: string;
+  value: string;
+  options: { value: string; label: string; avatar?: AvatarValue; count?: number }[];
+  onChange(value: string): void;
+}
 export interface ListPageProps {
   header: PageHeader;
   actionRow?: ActionRowProps;
@@ -263,6 +297,7 @@ export interface ListPageProps {
   loading?: boolean;
   filters?: ReactNode;
   filterCount?: number;
+  scope?: ListScope;
   more?: ListMoreProps;
   children?: ReactNode;
 }
@@ -281,11 +316,25 @@ export interface TabsProps {
   label: string;
   look?: "underline" | "segmented-compact";
 }
+/** A block a loading detail page draws in place of the tab's content, in the loaded block's shape. */
+export type LoadingBlockShape =
+  | { kind: "lines"; lines?: number }
+  | { kind: "list"; items?: number }
+  | { kind: "key-value"; rows?: number; columns?: 1 | 2; keyWidth?: string }
+  | { kind: "buttons"; count?: number; help?: boolean };
 export interface DetailPageProps {
   header: PageHeader;
   tabs?: TabsProps | undefined;
   facts?: ReactNode;
-  loading?: { facts?: boolean; blocks?: number };
+  loading?: {
+    /** Facts placeholders: true, or the loaded facts' shape (rows, key width, columns, a lead line). */
+    facts?: boolean | { rows?: number; keyWidth?: string; columns?: 1 | 2; lead?: boolean };
+    blocks?: number;
+    /** The tab's known structure, drawn in a gap-16 stack (instead of `blocks`). */
+    content?: LoadingBlockShape[];
+    /** Stat card placeholders for header metrics that come with the data. */
+    stats?: number;
+  };
   children?: ReactNode;
 }
 export interface FormPageProps {
@@ -397,9 +446,26 @@ export interface ItemListItemProps {
 export interface MarkdownProps {
   text: string;
 }
+/** One of the ten preset animals an agent may wear. */
+export type AvatarPresetId =
+  | "capybara"
+  | "black-bear"
+  | "panda"
+  | "elephant"
+  | "fox"
+  | "owl"
+  | "penguin"
+  | "rabbit"
+  | "turtle"
+  | "whale";
+/** An agent's preset, an image route, or `null` for the name's initial. */
+export type AvatarValue =
+  | { kind: "preset"; id: AvatarPresetId }
+  | { kind: "image"; src: string }
+  | null;
 export interface AvatarProps {
-  /** An image route, or `null` for the name's initial. */
-  value: { kind: "image"; src: string } | null;
+  /** A preset (agents; a circle draws the initial instead), an image route, or `null`. */
+  value: AvatarValue;
   name: string;
   size: 16 | 24 | 28 | 40 | 64;
   shape?: "square" | "circle";
@@ -476,7 +542,7 @@ export interface PrincipalOption {
   kind: "person" | "agent";
   id: string;
   name: string;
-  avatar?: { kind: "image"; src: string } | null;
+  avatar?: AvatarValue;
   hint?: string;
   disabled?: boolean;
 }
@@ -527,6 +593,84 @@ export interface SheetProps {
   footer?: ReactNode;
   dirty?: boolean;
   children?: ReactNode;
+}
+
+// ---- cards, people, links ----
+
+/** One member of an {@link AvatarStackProps} stack: a person (a circle) or an agent (a square). */
+export interface AvatarStackItem {
+  kind: "person" | "agent";
+  name: string;
+  avatar?: AvatarValue;
+}
+export interface AvatarStackProps {
+  items: AvatarStackItem[];
+  size?: 16 | 24;
+  /** The most avatars drawn; the rest fold into `+N`. */
+  max?: number;
+  label?: string;
+}
+export interface CardProps {
+  title?: ReactNode;
+  actions?: ReactNode;
+  tone?: "default" | "danger" | "accent";
+  children?: ReactNode;
+}
+export interface CardGridProps extends ListMoreProps {
+  /** The list's accessible name. */
+  label: string;
+  /** Skeleton cards: true for six, or a count. */
+  loading?: boolean | number;
+  empty?: EmptyStateProps;
+  /** `ObjectCard`s, each with a stable key. */
+  children?: ReactNode;
+}
+export interface ObjectCardAction {
+  label: string;
+  href?: string;
+  onSelect?(): void;
+  loading?: boolean;
+}
+export interface ObjectCardProps {
+  /** An agent's avatar, a plugin-brought image (`{ image }`), or a short code (`{ text }`, "ACC"). */
+  avatar?: AvatarValue | { image: string | null } | { text: string };
+  title: string;
+  mono?: boolean;
+  /** Role or scope chips (neutral) and attention chips (`warn`) after the title. */
+  chips?: { label: string; tone?: "neutral" | "warn" }[];
+  busy?: boolean;
+  /** The detail: the whole card opens it (the name is the card's one link). */
+  href?: string;
+  description?: string;
+  /** A thin bar with the mono `done/total` label, the foot's first line. */
+  progress?: { done: number; total: number };
+  /** Who works on it: an AvatarStack 24 at the foot's start. */
+  members?: AvatarStackItem[];
+  /** One short mono line (counts, a version); a list is joined with " · ". */
+  meta?: string | (string | { label: string; tone: "warn" | "fail" })[];
+  state?: { label: string; tone: "ok" | "warn" | "fail" | "muted" };
+  primary?: ObjectCardAction;
+  menu?: MenuItem[];
+  oneButton?: boolean;
+  id?: string;
+}
+export interface DisclosureProps {
+  /** The always-visible line; the whole line is the toggle. */
+  summary: ReactNode;
+  defaultOpen?: boolean;
+  open?: boolean;
+  onOpenChange?(open: boolean): void;
+  children: ReactNode;
+}
+export interface StatusMarkProps {
+  /** Icon, colour and the default word: running / success / failed / waiting / queued / cancelled / capped. */
+  status: "running" | "success" | "failed" | "waiting" | "queued" | "cancelled" | "capped";
+  /** The word instead of the default (e.g. "In progress" for a running item). */
+  label?: string;
+}
+export interface TextLinkProps {
+  href: string;
+  children: ReactNode;
 }
 
 // ---- board ----
@@ -588,6 +732,13 @@ export const PropertySection = forward<PropertySectionProps>("PropertySection");
 export const Select = forward<SelectProps>("Select");
 export const ActionRow = forward<ActionRowProps>("ActionRow");
 export const Avatar = forward<AvatarProps>("Avatar");
+export const AvatarStack = forward<AvatarStackProps>("AvatarStack");
+export const Card = forward<CardProps>("Card");
+export const CardGrid = forward<CardGridProps>("CardGrid");
+export const Disclosure = forward<DisclosureProps>("Disclosure");
+export const ObjectCard = forward<ObjectCardProps>("ObjectCard");
+export const StatusMark = forward<StatusMarkProps>("StatusMark");
+export const TextLink = forward<TextLinkProps>("TextLink");
 export const Board = forward<BoardProps<never>>("Board") as <C extends BoardCard>(
   props: BoardProps<C>,
 ) => React.ReactElement | null;

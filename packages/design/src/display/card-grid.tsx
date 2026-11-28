@@ -23,6 +23,7 @@ import { useLongPress } from "../overlays/long-press";
 import { LinkPendingMark, useDesignLink, useDesignT } from "../provider";
 import { ClassForms, useClassForm } from "../shell/class-forms";
 import { Avatar, type AvatarValue } from "./avatar";
+import { AvatarStack, type AvatarStackItem } from "./avatar-stack";
 import { EmptyState, type EmptyStateProps } from "./empty-state";
 import { ListEnd, ListMoreButton, type ListMoreProps } from "./list-end";
 import { MarkImage } from "./object-mark";
@@ -45,9 +46,10 @@ export type ObjectCardLoaded = {
    * for an object without a picture (a 40 px tile on `selected` with the 16 px icon), or
    * `{ image }` for a thing a plugin brings (a channel connection): the plugin's declared icon at
    * 24 on that tile, the initial of `title` without one or when it fails to load (maintainer
-   * decision 2026-11-08).
+   * decision 2026-11-08). `{ text }` is a short code drawn whole on that tile (a project's key,
+   * "ACC"; mono, at most four characters shown).
    */
-  avatar?: AvatarValue | { icon: IconName } | { image: string | null };
+  avatar?: AvatarValue | { icon: IconName } | { image: string | null } | { text: string };
   title: string;
   /** The title in the mono face (package names and ids), as `ObjectRow.mono`. */
   mono?: boolean;
@@ -77,6 +79,13 @@ export type ObjectCardLoaded = {
    * is a `PersonName` 16 (an agent's owner, spec §6.34).
    */
   meta?: string | (string | { label: string; tone: "warn" | "fail" } | { person: PersonLike })[];
+  /**
+   * How far the object is (a project's done / total items): a thin bar with the mono `done/total`
+   * label, the foot's first line. `total` 0 draws an empty bar.
+   */
+  progress?: { done: number; total: number };
+  /** Who works on the object (people and agents), an `AvatarStack` 24 at the foot's start. */
+  members?: AvatarStackItem[];
   /**
    * The object's state at the head's right (运行中, 出错, 已停用): a mono `small` label, `ok` /
    * `warn` / `fail` in their color, `muted` in `faint` (as ObjectRow's state, §6.17).
@@ -403,6 +412,18 @@ function SkeletonCard({ announce, end }: { announce?: string | undefined; end?: 
 }
 
 function CardAvatar({ avatar, title }: { avatar: ObjectCardLoaded["avatar"]; title: string }) {
+  if (avatar !== undefined && avatar !== null && "text" in avatar) {
+    return (
+      <span
+        className="cb-object-card-avatar"
+        data-part="object-card-avatar"
+        data-kind="text"
+        aria-hidden="true"
+      >
+        {[...avatar.text].slice(0, 4).join("")}
+      </span>
+    );
+  }
   if (avatar !== undefined && avatar !== null && "image" in avatar) {
     return (
       <span
@@ -430,6 +451,29 @@ function CardAvatar({ avatar, title }: { avatar: ObjectCardLoaded["avatar"]; tit
   return (
     <span className="cb-object-card-avatar" data-part="object-card-avatar" aria-hidden="true">
       <Avatar value={avatar ?? null} name={title} size={40} />
+    </span>
+  );
+}
+
+/** A card's progress line (spec §6.34): the bar and the mono `done/total`, named for assistive tech. */
+function CardProgress({ done, total }: { done: number; total: number }) {
+  const t = useDesignT();
+  const share = total > 0 ? Math.min(1, Math.max(0, done / total)) : 0;
+  return (
+    <span
+      className="cb-object-card-progress"
+      data-part="object-card-progress"
+      role="img"
+      aria-label={t("objectCard.progress")
+        .replace("{done}", String(done))
+        .replace("{total}", String(total))}
+    >
+      <span className="cb-object-card-progress-bar" data-part="object-card-progress-bar">
+        <span style={{ width: `${Math.round(share * 1000) / 10}%` }} />
+      </span>
+      <span className="cb-object-card-progress-label" aria-hidden="true">
+        {`${done}/${total}`}
+      </span>
     </span>
   );
 }
@@ -487,6 +531,8 @@ function LoadedCard({
   menu,
   oneButton = false,
   toggle,
+  progress,
+  members,
   id,
 }: ObjectCardLoaded) {
   const Link = useDesignLink();
@@ -755,7 +801,13 @@ function LoadedCard({
             {description}
           </p>
         ) : null}
+        {progress ? <CardProgress {...progress} /> : null}
         <span className="cb-object-card-foot" data-part="object-card-foot">
+          {members !== undefined && members.length > 0 ? (
+            <span className="cb-object-card-members" data-part="object-card-members">
+              <AvatarStack items={members} size={24} />
+            </span>
+          ) : null}
           <span className="cb-object-card-meta" data-part="object-card-meta">
             {meta === undefined
               ? null

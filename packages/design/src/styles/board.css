@@ -17,10 +17,12 @@
 .cb-board[data-dragging="pointer"] {
   cursor: grabbing;
 }
+/* A column shares the board's width with the others (spec §6.69): never narrower than
+   layout.board-column-min, so four fit the content width and more scroll sideways. */
 .cb-board-column {
-  flex: none;
+  flex: 1 1 0;
   box-sizing: border-box;
-  width: var(--cb-layout-board-column);
+  min-width: var(--cb-layout-board-column-min);
   padding: 0 var(--cb-layout-board-gap) var(--cb-layout-board-gap);
   border-radius: var(--cb-radius-md);
   background: var(--cb-hover);
@@ -137,7 +139,9 @@
   scroll-snap-type: x mandatory;
 }
 .cb-board[data-form="compact"] .cb-board-column {
+  flex: none;
   width: calc(100% - var(--cb-space-8));
+  min-width: 0;
   scroll-snap-align: start;
 }
 .cb-board-card[data-form="compact"] {

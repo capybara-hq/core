@@ -69,6 +69,7 @@ import {
   THEME_AVATAR_FIXTURES,
 } from "@capybara-hq/design/fixtures";
 import { createContext, type ReactNode, useContext } from "react";
+import { AVATAR_STACK_BLOCKS } from "./avatar-stack-blocks";
 import { BOARD_BLOCKS } from "./board-blocks";
 import { BOX_BLOCKS } from "./box-blocks";
 import { BRAND_REFERENCE_BLOCKS } from "./brand-blocks";
@@ -1419,6 +1420,7 @@ export const REFERENCE_BLOCKS = {
   "error-detail": errorDetailBlocks,
   "file-picker": filePickerBlocks,
   avatar: avatarBlocks,
+  ...AVATAR_STACK_BLOCKS,
   "person-name": personNameBlocks,
   "object-list": objectListBlocks,
   ...CONFIG_FORM_BLOCKS,

@@ -130,6 +130,7 @@ export const SIZES = {
     "top-bar": 44,
     drawer: 320,
     "board-column": 280,
+    "board-column-min": 240,
     "board-gap": 12,
   },
   touch: {

@@ -39,15 +39,42 @@ export interface ActionRowProps {
 export const Avatar: ComponentType<AvatarProps>;
 
 // @public
+export type AvatarPresetId = "capybara" | "black-bear" | "panda" | "elephant" | "fox" | "owl" | "penguin" | "rabbit" | "turtle" | "whale";
+
+// @public
 export interface AvatarProps {
     name: string;
     shape?: "square" | "circle";
     size: 16 | 24 | 28 | 40 | 64;
-    value: {
-        kind: "image";
-        src: string;
-    } | null;
+    value: AvatarValue;
 }
+
+// @public
+export const AvatarStack: ComponentType<AvatarStackProps>;
+
+// @public
+export interface AvatarStackItem {
+    avatar?: AvatarValue;
+    kind: "person" | "agent";
+    name: string;
+}
+
+// @public
+export interface AvatarStackProps {
+    items: AvatarStackItem[];
+    label?: string;
+    max?: number;
+    size?: 16 | 24;
+}
+
+// @public
+export type AvatarValue = {
+    kind: "preset";
+    id: AvatarPresetId;
+} | {
+    kind: "image";
+    src: string;
+} | null;
 
 // @public
 export const Badge: ComponentType<BadgeProps>;
@@ -55,7 +82,7 @@ export const Badge: ComponentType<BadgeProps>;
 // @public
 export interface BadgeProps {
     children?: ReactNode;
-    tone?: "default" | "accent" | "warn" | "count";
+    tone?: "default" | "accent" | "warn" | "fail" | "count";
 }
 
 // @public
@@ -145,6 +172,28 @@ export type CapybaraEventOf<K extends CapybaraEventType> = Extract<CapybaraEvent
 
 // @public
 export type CapybaraEventType = "run.started" | "run.finished" | "run.failed" | "message.sent" | "message.received" | "tool.started" | "tool.finished" | "approval.requested";
+
+// @public
+export const Card: ComponentType<CardProps>;
+
+// @public
+export const CardGrid: ComponentType<CardGridProps>;
+
+// @public
+export interface CardGridProps extends ListMoreProps {
+    children?: ReactNode;
+    empty?: EmptyStateProps;
+    label: string;
+    loading?: boolean | number;
+}
+
+// @public
+export interface CardProps {
+    actions?: ReactNode;
+    children?: ReactNode;
+    title?: ReactNode;
+    tone?: "default" | "danger" | "accent";
+}
 
 // @public
 export const CellTitle: ComponentType<CellTitleProps>;
@@ -300,8 +349,15 @@ export interface DetailPageProps {
     facts?: ReactNode;
     header: PageHeader;
     loading?: {
-        facts?: boolean;
+        facts?: boolean | {
+            rows?: number;
+            keyWidth?: string;
+            columns?: 1 | 2;
+            lead?: boolean;
+        };
         blocks?: number;
+        content?: LoadingBlockShape[];
+        stats?: number;
     };
     tabs?: TabsProps | undefined;
 }
@@ -319,6 +375,18 @@ export interface DialogProps {
     open: boolean;
     size?: 480 | 640 | 760 | 1060;
     title: string;
+}
+
+// @public
+export const Disclosure: ComponentType<DisclosureProps>;
+
+// @public
+export interface DisclosureProps {
+    children: ReactNode;
+    defaultOpen?: boolean;
+    onOpenChange?(open: boolean): void;
+    open?: boolean;
+    summary: ReactNode;
 }
 
 // @public
@@ -406,6 +474,9 @@ export interface FormSectionProps {
     marks?: ReactNode;
     title: string;
 }
+
+// @public
+export type HeaderButtonIcon = "plus" | "download" | "upload" | "refresh" | "settings" | "external-link" | "copy" | "share" | "link" | "archive" | "filter" | "square-pen" | "trash-2";
 
 // @public
 export const Icon: ComponentType<IconProps>;
@@ -540,8 +611,40 @@ export interface ListPageProps {
     listLabel?: string;
     loading?: boolean;
     more?: ListMoreProps;
+    scope?: ListScope;
     variant?: "objects" | "records" | "cards";
 }
+
+// @public
+export interface ListScope {
+    label: string;
+    onChange(value: string): void;
+    options: {
+        value: string;
+        label: string;
+        avatar?: AvatarValue;
+        count?: number;
+    }[];
+    value: string;
+}
+
+// @public
+export type LoadingBlockShape = {
+    kind: "lines";
+    lines?: number;
+} | {
+    kind: "list";
+    items?: number;
+} | {
+    kind: "key-value";
+    rows?: number;
+    columns?: 1 | 2;
+    keyWidth?: string;
+} | {
+    kind: "buttons";
+    count?: number;
+    help?: boolean;
+};
 
 // @public
 export const Logo: ComponentType<LogoProps>;
@@ -608,6 +711,52 @@ export type NavigateTarget = {
 } | {
     conversation: string;
 };
+
+// @public
+export const ObjectCard: ComponentType<ObjectCardProps>;
+
+// @public
+export interface ObjectCardAction {
+    href?: string;
+    label: string;
+    loading?: boolean;
+    onSelect?(): void;
+}
+
+// @public
+export interface ObjectCardProps {
+    avatar?: AvatarValue | {
+        image: string | null;
+    } | {
+        text: string;
+    };
+    busy?: boolean;
+    chips?: {
+        label: string;
+        tone?: "neutral" | "warn";
+    }[];
+    description?: string;
+    href?: string;
+    id?: string;
+    members?: AvatarStackItem[];
+    menu?: MenuItem[];
+    meta?: string | (string | {
+        label: string;
+        tone: "warn" | "fail";
+    })[];
+    mono?: boolean;
+    oneButton?: boolean;
+    primary?: ObjectCardAction;
+    progress?: {
+        done: number;
+        total: number;
+    };
+    state?: {
+        label: string;
+        tone: "ok" | "warn" | "fail" | "muted";
+    };
+    title: string;
+}
 
 // @public
 export type PageAction = (HeaderButton & {
@@ -678,10 +827,7 @@ export interface PopoverProps {
 
 // @public
 export interface PrincipalOption {
-    avatar?: {
-        kind: "image";
-        src: string;
-    } | null;
+    avatar?: AvatarValue;
     disabled?: boolean;
     hint?: string;
     id: string;
@@ -886,6 +1032,15 @@ export interface StackProps {
 }
 
 // @public
+export const StatusMark: ComponentType<StatusMarkProps>;
+
+// @public
+export interface StatusMarkProps {
+    label?: string;
+    status: "running" | "success" | "failed" | "waiting" | "queued" | "cancelled" | "capped";
+}
+
+// @public
 export const Switch: ComponentType<SwitchProps>;
 
 // @public
@@ -943,6 +1098,15 @@ export interface TextareaProps {
     readOnly?: boolean;
     rows?: number;
     value?: string;
+}
+
+// @public
+export const TextLink: ComponentType<TextLinkProps>;
+
+// @public
+export interface TextLinkProps {
+    children: ReactNode;
+    href: string;
 }
 
 // @public
