@@ -444,7 +444,7 @@ describe("组织设置与 ToolSearch 启用条件", () => {
   /** The automation group the settings read always carries (defaults, spec §9). */
   const AUTOMATION_DEFAULTS = parseOrgSettings({}).automations;
 
-  it("GET 默认 toolSearch=on；PATCH 需 org.update，非法值 400，改动写审计", async () => {
+  it("defaults ToolSearch to on and validates, authorizes, and audits settings updates", async () => {
     const got = await req({ method: "GET", url: settingsUrl() });
     expect(got.statusCode, got.body).toBe(200);
     expect(got.json()).toEqual({
@@ -496,6 +496,7 @@ describe("组织设置与 ToolSearch 启用条件", () => {
         memoryMb: baseCfg.sandbox.limits.memoryMb,
         source: "deployment",
       },
+      fileLibraryBytes: 0,
     });
 
     const bad = await req({
