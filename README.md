@@ -1,33 +1,32 @@
 # Capybara
 
-**An open-source, self-hosted agent platform for companies.** People in your organization create AI
-agents, connect them to your models and internal tools, and use them from the web app, Slack or
-Lark, with admins in control of what is installed, who can use it and what an agent may do.
+**The open-source enterprise AI agent platform your teams build together.** Employees create
+agents with company models and tools, share what works as skills and templates, and use it in the
+web app, Slack or Lark. Administrators decide what gets installed and who can act, with approvals
+for sensitive actions and records for audit.
 
-Apache-2.0. TypeScript, Node 24.
+[Website](https://capybarahq.com) · [Quickstart](#quickstart) ·
+[Deployment guide](docs/deploy/README.md) · [Plugins](https://github.com/capybara-hq/plugins)
 
 ## What it does
 
-- **Agents for everyone in the org.** Create an agent with its own instructions, model, tools and
-  skills; share it with the org or keep it private; talk to it in the web app or in Slack / Lark.
-- **Any model.** OpenAI-compatible services (DeepSeek, Qwen, vLLM, …), Anthropic and OpenAI, each
-  as a plugin. Several at once.
-- **Your tools.** Connect remote MCP servers and HTTP APIs described by OpenAPI, with shared or
-  per-person credentials and OAuth. Write actions ask for approval first.
-- **A sandbox per conversation.** Agents run commands, edit files and hand back results in an
-  isolated Docker or E2B sandbox with controlled network access.
-- **Company sign-in and directory.** Sign in with Slack or Lark, and sync members from the directory.
-- **Governance.** Admins decide which plugins the organization may install, approve their
-  permissions, and keep an audit trail.
-- **Replay and evals.** Every conversation is an event log: inspect what the model saw, replay a run
-  against another model or prompt, and compare.
-- **Runs on your infrastructure.** PostgreSQL, Redis and S3-compatible storage; scales out with
-  several replicas; works fully offline.
+- **Build and reuse.** Create agents with their own instructions, models, tools and skills. Share
+  agents and skills within the organization, or use templates to give another team a starting point.
+- **Connect the systems you already use.** Bring your own models, connect internal APIs through
+  MCP or OpenAPI, and use shared or per-person credentials. Run work on Docker or E2B sandboxes,
+  or connect an employee's machine with `capybara-device`.
+- **Govern and audit.** Review extension permissions, set tool approval policies and inspect audit
+  records. Use conversation event logs to see what the model saw, then replay and evaluate runs.
+- **Run it on your infrastructure.** Self-host for one company or operate a deployment serving
+  multiple organizations. The API, worker and gateway roles can scale independently across
+  replicas. Use local models and dependencies for an offline deployment.
 
-Everything beyond the small kernel is a plugin: models, channels, connectors, sandboxes and storage
-all install, upgrade and uninstall without a restart.
+Forward-deployed engineering (FDE) teams can connect a customer's systems, pilot a real workflow
+with the people who own it, then package reusable connectors, skills and agent templates for the
+next rollout. Models, chat channels, connectors, execution environments and storage are supplied
+through plugins.
 
-## Try it in 5 minutes
+## Quickstart
 
 Run a complete deployment on one machine with Docker Compose: PostgreSQL, Valkey, S3 storage, the
 kernel and the web app. You need Docker with Compose v2.23 or newer, git and openssl.
@@ -35,10 +34,13 @@ kernel and the web app. You need Docker with Compose v2.23 or newer, git and ope
 ```bash
 git clone https://github.com/capybara-hq/core.git
 cd core
-# the latest stable release (prerelease tags such as v0.2.0-rc.1 are skipped)
-tag="$(git describe --tags --abbrev=0 --match 'v*' --exclude 'v*-*' 2>/dev/null)" \
-  && git checkout "$tag" \
-  || echo "No stable release tag yet: staying on main, whose images may not be published yet."
+```
+
+Choose a published tag from [Releases](https://github.com/capybara-hq/core/releases). Release
+candidates are available for evaluation. Replace `<release-tag>` with the tag you chose.
+
+```bash
+git checkout '<release-tag>'
 cd docker
 {
   echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
@@ -78,7 +80,7 @@ settings (image version, port, public URL).
 
 | | |
 |---|---|
-| [User guide](docs/guide/README.md) | Extensions, models, connectors, Slack and Lark, storage, sandbox, skills, evals, the catalog |
+| [User guide](docs/guide/README.md) | Agents, models, connectors, Slack and Lark, sandboxes, skills and evals |
 | [Deployment](docs/deploy/README.md) | HTTPS and the public URL, roles and scaling, IM webhooks, Kubernetes; [upgrades](docs/deploy/upgrade.md) |
 | [Configuration](docs/config.md) | Every config key and its environment variable |
 | [Development](docs/development.md) | Running from source, the dev kernel and web app, checks |
