@@ -71,7 +71,7 @@ export class PluginReadsService {
     const db = this.kdb.db;
     const convs = await db
       .selectFrom("conversations")
-      .select(["id", "account_id", "agent_id", "updated_at"])
+      .select(["id", "title", "account_id", "agent_id", "updated_at"])
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
       .where(sql<string>`subject->>'source'`, "=", plugin)
@@ -104,6 +104,7 @@ export class PluginReadsService {
       else if (r?.status === "queued" || r?.status === "running") state = "running";
       return {
         id: c.id,
+        title: c.title,
         ownerAccountId: c.account_id,
         agentId: c.agent_id,
         state,

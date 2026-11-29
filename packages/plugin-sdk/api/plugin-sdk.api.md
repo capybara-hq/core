@@ -4838,6 +4838,7 @@ export interface SubjectConversation {
     lastActivityAt: string;
     ownerAccountId: string;
     state: SubjectConversationState;
+    title: string | null;
 }
 
 // @public

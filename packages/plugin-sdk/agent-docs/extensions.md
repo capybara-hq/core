@@ -117,7 +117,7 @@ ctx.setup.check("bot-token", {
   an item the extension posted. Errors are `InboxError` (`invalid_item`, `org_disabled`, `not_found`).
 - `ctx.agents.usableBy`, `ctx.conversations.bySubject` and `ctx.people.get` / `search` read org
   facts for pages (`permissions.agents`, `conversations`, `people`; each call names an `orgId`, and
-  the extension must be enabled there). They return ids, names and avatars, never emails or
+  the extension must be enabled there). They return ids, names, titles and avatars, never emails or
   conversation content.
 - The `run.lifecycle` hook (`permissions.hooks`) tells the extension each phase of a run of a
   conversation about its subject: `started`, `waiting` (on a person), `resumed` (that wait

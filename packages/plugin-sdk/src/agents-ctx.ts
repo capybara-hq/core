@@ -53,6 +53,8 @@ export type SubjectConversationState = "idle" | "running" | "waiting";
 /** A conversation serving a subject: metadata only, never its content. */
 export interface SubjectConversation {
   id: string;
+  /** The conversation's current title (generated or user-set), or null when untitled. */
+  title: string | null;
   ownerAccountId: string;
   agentId: string;
   /** From the latest run: queued or running is `running`, waiting on something is `waiting`. */
