@@ -59,6 +59,21 @@ const runStarted = (seq: number) =>
   ev(seq, "run_started", { agentVersion: 1, model: { provider: "p", model: "m" } });
 const runFinished = (seq: number) =>
   ev(seq, "run_finished", { reason: "end_turn", consumedUpToSeq: 1 });
+const delivery = (seq: number) =>
+  ev(seq, "subagent_delivery", {
+    subagentId: "reviewer",
+    childRunId: "child",
+    description: "Review changes",
+    kind: "report",
+    text: "Review complete.",
+  });
+const background = (seq: number) =>
+  ev(
+    seq,
+    "background_task_finished",
+    { taskId: "bt1", description: "Run checks", status: "completed", exitCode: 0 },
+    null,
+  );
 const bash = (id: string, command = "ls") => ({ id, name: "Bash", input: { command } });
 
 const INFO = new Map<string, ToolInfo>([
@@ -232,6 +247,148 @@ describe("groupProcess", () => {
     expect(kinds(out)).toEqual(["user", "process", "user", "process", "prose", "run"]);
     expect(blocks(out).map((b) => b.state)).toEqual(["finished", "finished"]);
     expect(blocks(out).map((b) => b.runId)).toEqual(["r1", "r1"]);
+  });
+
+  it.each([
+    ["delivery", [delivery(5)], ["delivery"]],
+    ["background notice", [background(5)], ["background"]],
+    ["consecutive notices", [background(5), delivery(6)], ["background", "delivery"]],
+  ] as const)("splits a run at %s", (_label, notices, noticeKinds) => {
+    const started = runStarted(2);
+    const finished = runFinished(11);
+    const out = build([
+      user(1, "go"),
+      started,
+      step(3, [
+        { type: "thinking", text: "plan" },
+        { type: "tool_call", ...bash("a") },
+      ]),
+      result(4, "a", "Bash"),
+      ...notices,
+      step(8, [{ type: "tool_call", ...bash("b") }], 1),
+      result(9, "b", "Bash"),
+      step(10, [{ type: "thinking", text: "check" }], 2),
+      finished,
+    ]);
+    expect(kinds(out)).toEqual(["user", "process", ...noticeKinds, "process", "run"]);
+    expect(block(out, 0)).toMatchObject({ state: "finished", durationMs: null, clock: null });
+    expect(kinds(block(out, 0).steps)).toEqual(["thinking", "tools"]);
+    expect(block(out, 1)).toMatchObject({
+      state: "finished",
+      durationMs: Date.parse(finished.createdAt) - Date.parse(started.createdAt),
+      clock: null,
+    });
+    expect(kinds(block(out, 1).steps)).toEqual(["tools", "thinking"]);
+  });
+
+  it("notices between runs stay in order without opening a process block", () => {
+    const out = build([
+      user(1, "go"),
+      runStarted(2),
+      calls(3, [bash("a")]),
+      result(4, "a", "Bash"),
+      runFinished(5),
+      delivery(6),
+      background(7),
+      user(8, "go again"),
+    ]);
+    expect(kinds(out)).toEqual(["user", "process", "run", "delivery", "background", "user"]);
+  });
+
+  it("puts the live clock and planning after a delivery", () => {
+    const events = [
+      user(1, "go"),
+      runStarted(2),
+      calls(3, [bash("a")]),
+      result(4, "a", "Bash"),
+      delivery(5),
+    ];
+    const stats = runStats(events);
+    const clock = { workedMs: stats.workedMs, resumedAt: stats.resumedAt };
+    const planning = groupProcess(buildTimeline(events, [], INFO, "en"), stats, true);
+    const thinking = groupProcess(
+      buildTimeline(
+        events,
+        [{ runId: "r1", step: 1, text: "", thinking: "Next check", tools: [] }],
+        INFO,
+        "en",
+      ),
+      stats,
+    );
+
+    for (const out of [planning, thinking]) {
+      expect(kinds(out)).toEqual(["user", "process", "delivery", "process"]);
+      expect(block(out, 0)).toMatchObject({ state: "finished", clock: null });
+      expect(block(out, 0).planning).toBeUndefined();
+      expect(block(out, 1)).toMatchObject({ state: "running", clock });
+    }
+    expect(block(planning, 1)).toMatchObject({ planning: true, steps: [] });
+    expect(block(thinking, 1).key).toBe(block(planning, 1).key);
+    expect(block(thinking, 1).steps).toMatchObject([{ kind: "thinking", live: true }]);
+  });
+
+  it("keeps an undecided approval and its waiting block before a delivery", () => {
+    const events = [
+      user(1, "go"),
+      runStarted(2),
+      calls(3, [bash("a", "rm x")]),
+      ev(4, "approval_requested", {
+        step: 0,
+        callId: "a",
+        approvalId: "ap1",
+        toolKey: "Bash",
+        expiresAt: "x",
+      }),
+      delivery(5),
+    ];
+    const waiting = groupProcess(buildTimeline(events, [], INFO, "en"), runStats(events));
+    expect(kinds(waiting)).toEqual(["user", "process", "approval", "delivery"]);
+    expect(block(waiting)).toMatchObject({ state: "waiting", clock: { resumedAt: null } });
+    expect(waiting[2]).toMatchObject({ item: { approvalId: "ap1", decided: null } });
+
+    const resumed = build([
+      ...events,
+      ev(6, "approval_decided", {
+        approvalId: "ap1",
+        callId: "a",
+        decision: "approved",
+        byAccountId: "a1",
+      }),
+      result(7, "a", "Bash"),
+      step(8, [{ type: "tool_call", ...bash("b") }], 1),
+    ]);
+    expect(kinds(resumed)).toEqual(["user", "process", "delivery", "process"]);
+    expect(block(resumed, 0).state).toBe("finished");
+    expect(kinds(block(resumed, 0).steps)).toEqual(["tools", "decided"]);
+    expect(block(resumed, 1).state).toBe("running");
+  });
+
+  it("a reply splits the process while a tool's files and output card stay after it", () => {
+    const out = build([
+      user(1, "go"),
+      runStarted(2),
+      calls(3, [bash("a")], "Writing a report."),
+      ev(4, "artifact_created", {
+        callId: "a",
+        artifactId: "f1",
+        name: "report.pdf",
+        contentType: "application/pdf",
+        size: 10,
+        sourcePath: "/w/report.pdf",
+      }),
+      result(5, "a", "Bash", { card: { plugin: "charts", view: "chart" } }),
+      step(6, [{ type: "tool_call", ...bash("b") }], 1),
+      result(7, "b", "Bash"),
+      answer(8, "Report ready."),
+      step(9, [{ type: "tool_call", ...bash("c") }], 3),
+    ]);
+    expect(kinds(out)).toEqual(["user", "process", "files", "card", "prose", "process"]);
+    expect(kinds(railItems(block(out, 0), () => undefined).items)).toEqual([
+      "narration",
+      "tool",
+      "tool",
+    ]);
+    expect(kinds(block(out, 1).steps)).toEqual(["tools"]);
   });
 
   it("parallel sub-agents end the block, a single sync one is a step", () => {

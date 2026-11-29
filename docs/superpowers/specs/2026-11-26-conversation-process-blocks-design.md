@@ -1,4 +1,4 @@
-# Conversation process blocks design: one process per answer, cards by who must act, channel progress
+# Conversation process blocks, card placement and channel progress
 
 Status: approved by the maintainer (2026-11-26); decisions in §10. Mockup:
 [2026-11-26-conversation-process-blocks-mockup.html](2026-11-26-conversation-process-blocks-mockup.html)
@@ -46,25 +46,31 @@ a burst of notifying IM messages, while the work in between (thinking, tools, to
 ### 1.1 What goes in
 
 A process block holds, in log order, the thinking rows, tool calls and **narration** of one stretch
-of a run that ends in an answer. Narration is decided from the log, with no lookahead and no model
-cooperation:
+of a run between the boundaries in §1.2. Narration is decided from the log, with no lookahead and
+no model cooperation:
 
 - **Narration**: the text of an `assistant_message` whose content also has a `tool_call` block.
 - **Answer**: the text of an `assistant_message` with no `tool_call` block (the run's last step,
   or a step after which the run waits for the person).
 
-The same rule is used by the web timeline and the channel delivery, so both agree on every log.
+The web timeline and channel delivery use the same rule to identify narration.
 
 While a step streams, its text is drawn as prose; when the step's first tool call arrives the text
 moves into the block (a `motion.expand` collapse; an instant move under reduced motion).
 
 ### 1.2 What ends a block
 
-A block ends at: an answer, a user message (including a queued message delivered mid-run), a
-sub-agent group, the end of the run (finished, stopped, failed). Mid-run events that are dividers
-today, a model fallback (`model_switched`) and a compaction, become rail rows instead of
-dividers when they fall inside a block. Blocking cards (§3) do **not** end a block: they are drawn
-after it, and the block continues when the run resumes.
+In the web thread, a person's message (including a queued message delivered mid-run), an agent
+reply and a system message each stand at the same level and end the open process block at their
+position in the log (maintainer decision 2026-11-29). System messages include a sub-agent's
+delivery or report, a background task notice and standalone dividers. Later steps open a new block
+with its own head and counts. A sub-agent group and the end of the run (finished, stopped, failed)
+also end the block. A model fallback (`model_switched`) or compaction summary inside a block
+becomes a rail note.
+
+Blocking cards (§4) sit immediately after their block. If a delivery or background task notice
+ends a block with an active wait, its head stays in the waiting state and its blocking card stays
+before the notice.
 
 The parallel calls of one model step are one rail step (a burst), not one row per call.
 
@@ -114,7 +120,9 @@ only where it is still useful (a burst of parallel calls).
   (same height), and when the model plans again the row is appended at the tail again. There is
   no separate working line under the block: the block stands from the run's start (head and
   planning row; a message this view sent before its run is logged gets such a block after its
-  bubble), and the row goes when the run ends, as the block collapses. It is the rail's last edge.
+  bubble). After a system notice that ends the block, planning starts a new block if the run is
+  ready for its next step. The row goes when the run ends, as the block collapses. It is the rail's
+  last edge.
 - **Thinking**: live, "正在思考 · N 秒" with the text's last three lines (rendered Markdown,
   `prose-small` `muted`, the top line fading); ended, "思考了 N 秒" collapsed, opening the whole
   text as rendered Markdown. Narration is rendered Markdown at the same compact style.
@@ -128,8 +136,9 @@ only where it is still useful (a burst of parallel calls).
   is a Markdown task list) the rail is sectioned under the item that was current when each step
   ran (the first unchecked item of the latest list before the step); a section header per item,
   closed once the run's latest list has the item done (#924).
-- Earlier blocks of a run that a queued message split show "已处理" / "Worked" without a time; the
-  working time sits on the run's last block.
+- Only the run's latest block shows the live clock and running head. Earlier completed blocks
+  show "已处理" / "Worked" with counts from their own steps. When the run ends, only its last block
+  shows the working time.
 - The head's pinned summary (the pinned card's title and badge): the title is the card
   contribution's, the badge its view's from the view cache when the card has been drawn, else the
   badge the tool recorded on its result (`ToolResult.card.badge`, pinned only), so a finished head
@@ -166,14 +175,14 @@ has one.
 
 | Tier | Type | Colour |
 |---|---|---|
-| Answer | `prose` 15/26, prose font | `ink` |
+| Agent reply | `prose` 15/26, prose font | `ink` |
 | Process line | `small` 12/16, mono | name 600 `muted` (was `ink` 700), arguments and notes `faint` |
 | Process text (thinking, narration) | `prose-small` 13/20, prose font | `muted` |
 | Icons | 14 px | `faint`; status colours only |
 
-Spacing carries the rest: process rows sit `space.1` apart; a block sits `space.5` from the
-answer and from cards. No frame around the block (one box rule: the only boxes are the expanded
-tool box and the cards).
+Person messages, agent replies and system messages are peers in the thread. Process rows sit
+`space.1` apart, and a block sits `space.5` from adjacent messages and cards. The block has no
+frame. The expanded tool detail and the cards have their own boxes.
 
 ## 4. Cards: a separate layer
 
@@ -193,8 +202,8 @@ into the rail once its call ended (the code was used or expired), a sub-agent wa
 (a later wait replaced it, or the child no longer waits; a connection once the child ended), each
 as a one-line rail row; until then they stay outside (#926).
 
-Order outside the block is fixed: block → blocking cards → pending actions → files and edits →
-answer.
+The block is followed by its blocking cards, pending actions, files and output cards. A person
+message, agent reply or system notice stands at its own position between blocks.
 
 ## 5. Extension cards: `ToolResult.card.placement`
 
@@ -212,7 +221,7 @@ card?: {
 };
 ```
 
-- `output` (default): the must-see class, lifted after the block.
+- `output` (default): a tool result in the must-see class, drawn after its block alongside files.
 - `pinned`: the state class. For one extension and view, only the latest card of the run is drawn
   (pinned under the head; several views give several pinned cards); older ones become rail rows.
   After a stopped or failed run the pinned cards stand outside the block. `text` is what channels show for it (§6.2): the kernel never renders
