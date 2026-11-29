@@ -13,7 +13,7 @@
   `docs/mobile-layout`), whose §9 **"Shell environment"** owns the `window.capybaraShell` contract:
   its shape and types (in `@capybara-hq/plugin-sdk`), versioning (`version`, capabilities by
   `name@major`), the injection and security rule, and how the web and design use it. This document
-  defines only the desktop's values and the capabilities it owns there: `device@1`, `notify@1`,
+  defines only the desktop's values and the capabilities it owns there: `notify@1`,
   `openExternal@1` (§7.3, §8).
 - Builds on: the environments design (`2026-11-07-environments-design.md`; §13 and §15 for local
   devices), the device service control design (`2026-11-14-device-service-control-design.md`), the
@@ -581,7 +581,7 @@ values:
 | `shellVersion` | The app's version |
 | `insets` | The main window: all 0 (no title bar band: the web runs to the window's top edge, amended 2026-11-21). In fullscreen also 0 |
 | `controls` | macOS main window (`titleBarStyle: "hidden"`): the traffic lights' rectangle from the window's top-left corner, as high as the web's top row, the lights vertically centred in it at the app's fixed `trafficLightPosition`: `{ x: 0, y: 0, width: 92, height: 48 }` with the lights (60 wide, 14 high on current macOS) at `{ x: 16, y: 17 }` (48 is design's `layout.title-bar`, the conversation title bar's height; exact values checked on the built window, **designer's call**); `null` in fullscreen, announced with `change`. Later Windows / Linux builds report their title-bar overlay buttons the same way (a `titleBarOverlay` as high as the row, the rectangle at the window's right edge, re-announced when the width changes) |
-| `capabilities` | `notify@1`, `openExternal@1` and `signIn@1` always; `chrome@1` (mobile layout §9.2: window background, title bar and the local pages follow the theme and its color tokens, §6.10); `device@1` when 「连接本机」 is available: macOS or Linux, not turned off by managed configuration, and the deployment's `/api/v1/meta` says `localDevices` with a `device` range the bundled program speaks |
+| `capabilities` | `notify@1`, `openExternal@1` and `signIn@1` always; `chrome@1` (mobile layout §9.2: window background, title bar and the local pages follow the theme and its color tokens, §6.10); never `device@1` (withdrawn 2026-11-23: the desktop manages no devices) |
 
 **The top row (maintainer decision 2026-11-21).** There is no
 separate title bar band above the web, as in other desktop chat apps: the sidebar runs to the
@@ -884,9 +884,9 @@ conversation.
 
 ## 11. Distribution and updates
 
-- **macOS first** (universal, Developer ID signed, notarized) **(decided)**; Windows (signed; the
-  device runs in WSL or Docker there, so `device@1` is absent on native Windows until a design says
-  otherwise) and Linux (AppImage, deb) later. No macOS-only API where a cross-platform one exists.
+- **macOS first** (universal, Developer ID signed, notarized) **(decided)**; Windows (signed) and
+  Linux (AppImage, deb) later; on every platform the desktop is only the desktop shell, and a
+  machine joins as a device through the `capybara-device` program. No macOS-only API where a cross-platform one exists.
 - Signing certificates and the app id are arranged by the maintainer **(decided)**; the working
   app id is `com.capybarahq.desktop`.
 - **Only the official app** is published: the Capybara name and icon, fixed **(decided)**. There
@@ -961,7 +961,7 @@ profile exists. Everything else is the deployment's i18n.
 | **D1 Shell** (macOS) | `capybara-hq/clients` with `apps/desktop` and `packages/shell`; address page; `/api/v1/meta`; browser sign-in (§6.5, kernel and web); profiles; shell security; navigation rules; the Shell environment values; `notify@1`, `openExternal@1`, `chrome@1`; deep links; managed configuration; signing and updates | `/api/v1/meta`; the app-auth routes; the AppShell side of the Shell environment (mobile layout design) |
 | **D2 Connect this machine** | Bundled Node and device package; the login service from the app; `device@1`; native dialogs (shell dialogs since 2026-11-20); 「连接本机」 and the device page's 本机 section in core web; `/devices/link?org=`; keep-awake; tray | The `packages/device` gaps of §4.2 |
 | **D1.5 Onboarding** (2026-11-20) | The small window and its pages (§6.1, §6.6), first sign-in saves the profile (§6.3), the main window's bounds (§6.7), the expired and unreachable pages (§6.8), sign-out and the 「平台」 menu (§6.9), theme and language (§6.10), shell dialogs (§7.4); the core pieces in §14 | D1, D2 |
-| D3 Windows and Linux | Builds, signing, installers; `device@1` on Linux (WSL / Docker on Windows) | D2 |
+| D3 Windows and Linux | Builds, signing, installers (no device parts: `capybara-device` connects machines) | D1 |
 | Later | Mobile (Capacitor) in the same repository; several connected deployments per machine user; keychain credential; a virtual-machine sandbox mode; local MCP servers on the device (own design) | — |
 
 The order of D1 and D2 inside each phase is the designer's call; D1 does not wait for D2's core
