@@ -1,5 +1,12 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.148
+
+### Patch Changes
+
+- fdc6e99: Show sub-agent deliveries and background task notices at their place in the conversation.
+  Start a new process block for later steps and keep pending approvals visible before the notice.
+
 ## 0.1.0-rc.147
 
 No changes in this release.

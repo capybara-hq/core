@@ -1,5 +1,13 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.95
+
+### Minor Changes
+
+- d516b5e: Expose each conversation's current `title` (`string | null`, generated or user-set) on
+  `SubjectConversation` returned by `ctx.conversations.bySubject`, within the existing visibility
+  rules.
+
 ## 0.1.0-rc.94
 
 ### Patch Changes
