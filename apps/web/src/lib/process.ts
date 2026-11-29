@@ -5,16 +5,16 @@ import type { DividerData, TimelineEntry, TimelineSubagent, TimelineTool } from 
  * Process blocks (conversation process blocks spec §1–§5): a pure pass after the timeline
  * ({@link groupProcess}) that folds a run's thinking, narration and tool calls into one `process`
  * entry per stretch of the run and routes the cards by class, so the thread reads as block →
- * blocking cards → pending actions → files and output cards → answer.
+ * blocking cards → pending actions → files and output cards → thread message.
  *
  * - A block opens at the first thinking, narration, tool group, process card, network fact or
  *   single synchronous sub-agent (a `subagents` entry with one row that is not in the background,
  *   spec §10.3). Its key is its first entry's step (`p<runId>:<step>`), the same for a streaming
  *   draft and the step once logged, so the block keeps its key while its first step lands.
- * - It closes at an answer (prose that is not narration), a user message, a sub-agent task or
- *   report, a sub-agent group of two or more rows or a background one, a divider other than a
- *   fallback or a compaction, or the run's `run` entry; a fallback or a compaction inside an open
- *   block is a `note` step.
+ * - It closes at a user message, an answer (prose that is not narration), a system message
+ *   (including sub-agent deliveries and background task notices), a sub-agent group of two or
+ *   more rows or a background one, or the run's `run` entry. Fallback and compaction dividers
+ *   inside an open block are `note` steps. Later steps open a new block.
  * - Every block of a run takes the run's end (`finished`, `stopped`, `failed`) from its `run` row;
  *   the run's last block also its working time. While the run goes, its latest block carries the
  *   run's working clock (`clock`, from the caller's `runStats`), so the head counts from the run's
@@ -26,8 +26,8 @@ import type { DividerData, TimelineEntry, TimelineSubagent, TimelineTool } from 
  *   used or expired), a sub-agent's wait once it ended (`ended`, set by the timeline).
  * - Handoffs and reveals of a turn (up to the next message that starts a run, so across the blocks
  *   a sub-agent group or a queued message splits) merge into one `pending` entry, after the
- *   blocking cards of the turn's last block; `output` cards, files, sub-agent deliveries and
- *   background task notices follow each block, in log order.
+ *   blocking cards of the turn's last block. Output cards and files follow each block in log
+ *   order. Deliveries and background notices end the block.
  * - A run that finishes (`ok`) with no answer after its last narration draws that narration again
  *   as its answer prose, right before its `run` row (it stays a narration step in the block too).
  * - `pinned` cards: the latest per (plugin, view) of a run, in first-seen order, sit on the run's
@@ -101,7 +101,7 @@ type Blocking = Folded;
 interface OpenBlock {
   block: ProcessEntry;
   blocking: Blocking[];
-  /** Output cards, files and notices, in log order. */
+  /** Output cards and files, in log order. */
   outputs: ThreadEntry[];
 }
 
@@ -165,6 +165,8 @@ const ENDS_TAIL: ReadonlySet<ThreadEntry["kind"]> = new Set([
   "task",
   "skill-report",
   "subagents",
+  "background",
+  "delivery",
 ]);
 
 const isLive = (status: TimelineTool["row"]["status"]) =>
@@ -271,14 +273,15 @@ export function groupProcess(
   };
   /**
    * Closes the open block: `ended` when its stretch is over, `live` when the run still goes on past
-   * it (a streaming answer, a message not taken in yet, the end of the timeline).
+   * it (a streaming answer, a message not taken in yet, the end of the timeline). A notice
+   * ends the stretch while preserving any ongoing wait.
    */
-  const close = (how: "ended" | "live") => {
+  const close = (how: "ended" | "live" | "notice") => {
     const o = s.open;
     if (o === null) return;
     s.open = null;
     const b = o.block;
-    b.state = how === "ended" ? "finished" : waits(o) ? "waiting" : "running";
+    b.state = how !== "ended" && waits(o) ? "waiting" : how === "live" ? "running" : "finished";
     b.backgroundRunning = toolsOf(b).filter(
       (t) =>
         t.background?.taskId != null &&
@@ -386,9 +389,12 @@ export function groupProcess(
         s.turn.items.push(e);
         break;
       case "files":
+        outside(e, "outputs");
+        break;
       case "background":
       case "delivery":
-        outside(e, "outputs");
+        close("notice");
+        out.push(e);
         break;
       case "run": {
         if (s.open !== null) {
@@ -438,20 +444,9 @@ export function groupProcess(
   close("live");
   endTurn();
 
-  // the going run's clock on its latest block, while that block is live (spec §1.3)
-  if (run !== undefined && run.runId !== null) {
-    const last = out.findLast((e): e is ProcessEntry => e.kind === "process");
-    if (
-      last !== undefined &&
-      (last.runId === run.runId || last.runId === null) &&
-      (last.state === "running" || last.state === "waiting")
-    )
-      last.clock = { workedMs: run.workedMs, resumedAt: run.resumedAt };
-  }
-
   // The model plans the next step (spec §1.3, the planning row): the latest block ends in the
-  // capybara while it is the run's live tail; else (the run's start, or after its answer or a
-  // message) a block of its own stands at the end, so the block is there before its first step.
+  // capybara while it is the run's live tail. At the start of a stretch, a block of its own
+  // stands at the end before its first step.
   if (planning === true) {
     const at = out.findLastIndex((e) => e.kind === "process");
     const last = at < 0 ? undefined : (out[at] as ProcessEntry);
@@ -484,15 +479,23 @@ export function groupProcess(
         steps: [],
         pinned: [],
         durationMs: null,
-        clock:
-          run !== undefined && runId !== null
-            ? { workedMs: run.workedMs, resumedAt: run.resumedAt }
-            : null,
+        clock: null,
         backgroundRunning: 0,
         taskLists: { cards: [], latest: null },
         planning: true,
       });
     }
+  }
+
+  // the going run's clock on its latest block, while that block is live (spec §1.3)
+  if (run !== undefined && run.runId !== null) {
+    const last = out.findLast((e): e is ProcessEntry => e.kind === "process");
+    if (
+      last !== undefined &&
+      (last.runId === run.runId || last.runId === null) &&
+      (last.state === "running" || last.state === "waiting")
+    )
+      last.clock = { workedMs: run.workedMs, resumedAt: run.resumedAt };
   }
 
   // Each block sees its run's task lists up to its own end; the run's latest decides which

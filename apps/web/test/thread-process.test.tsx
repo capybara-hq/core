@@ -19,7 +19,7 @@ import {
 } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
 
-// The thread draws a run as one process block (conversation process blocks spec §1.3, §4, §7):
+// The thread draws process blocks for stretches of a run (process blocks spec §1.3, §4, §7):
 // the page renders from the query cache (`renderChatRoute`), the log is the stubbed events.
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -875,6 +875,48 @@ describe("the live process block", () => {
       "Running · Run the tests",
     );
     expect(block.querySelectorAll('[data-part="spinner"]')).toHaveLength(1);
+  });
+
+  it("a delivery stands between the worked and running heads", async () => {
+    api([
+      userMsg(1, "go"),
+      runStarted(2),
+      step(3, 0, [{ type: "thinking", text: "Plan the review." }, bash("t1", "ls")]),
+      result(4, "t1"),
+      ev(5, "subagent_delivery", {
+        subagentId: "reviewer",
+        childRunId: "child",
+        description: "Review changes",
+        kind: "report",
+        text: "Review complete.",
+      }),
+      step(6, 1, [described("t2", "pwd", "Check the folder"), described("t3", "ls", "List files")]),
+    ]);
+    await renderChatRoute();
+    await vi.waitFor(() => expect(entries()).toEqual(["user", "process", "delivery", "process"]));
+
+    const [worked, running] = processEntries();
+    if (worked === undefined || running === undefined) throw new Error("missing process blocks");
+    const head = within(worked).getByRole("button", { name: /Worked/ });
+    expect(head.textContent).toContain("Thought once");
+    expect(head.textContent).toContain("1 tool");
+    expect(worked.querySelector('[data-part="process-time"]')).toBeNull();
+    expect(worked.querySelector('[data-part="spinner"]')).toBeNull();
+    expect(
+      running.querySelector('[data-part="process-head"] [data-part="spinner"]'),
+    ).not.toBeNull();
+    expect(running.querySelector('[data-part="process-time"]')).not.toBeNull();
+
+    const es = FakeEventSource.instances.at(-1);
+    if (es === undefined) throw new Error("no stream");
+    act(() => {
+      es.emit("event", result(7, "t2"));
+      es.emit("event", result(8, "t3"));
+      es.emit("event", finished(9));
+    });
+    const finalHead = await within(running).findByRole("button", { name: /Worked/ });
+    expect(finalHead.textContent).toContain("2 tools");
+    expect(finalHead.textContent).not.toContain("Thought");
   });
 
   it("live thinking: one spinner (the head), the lightbulb, then the collapsed thought", async () => {
