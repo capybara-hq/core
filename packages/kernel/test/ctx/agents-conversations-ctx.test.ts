@@ -96,7 +96,7 @@ async function conversation(
   owner: string,
   agentId: string,
   subject: { source: string; kind: string; id: string; title: string } | null,
-  deleted = false,
+  opts: { deleted?: boolean; title?: string | null } = {},
 ) {
   const id = randomUUID();
   await db
@@ -106,10 +106,10 @@ async function conversation(
       org_id: orgId,
       account_id: owner,
       agent_id: agentId,
-      title: "secret title",
+      title: opts.title === undefined ? "Work conversation" : opts.title,
       source: "web",
       subject: subject === null ? null : (JSON.stringify(subject) as never),
-      deleted_at: deleted ? new Date() : null,
+      deleted_at: opts.deleted ? new Date() : null,
     })
     .execute();
   return id;
@@ -323,18 +323,30 @@ describe("ctx.conversations.bySubject", () => {
     title: "Secret subject title",
   });
 
-  it("returns metadata of this plugin's subject conversations only, never content", async () => {
-    const mine = await conversation(ids.alice, orgAgent, subject(PLUGIN, "CAP-1"));
+  it("returns metadata (including nullable title) of this plugin's subject conversations only, never content", async () => {
+    const mine = await conversation(ids.alice, orgAgent, subject(PLUGIN, "CAP-1"), {
+      title: "Investigate login redirect",
+    });
     await run(mine, ids.alice, "completed");
-    const other = await conversation(ids.alice, orgAgent, subject("other-plugin", "CAP-1"));
-    const otherItem = await conversation(ids.alice, orgAgent, subject(PLUGIN, "CAP-2"));
-    const gone = await conversation(ids.alice, orgAgent, subject(PLUGIN, "CAP-1"), true);
+    const untitled = await conversation(ids.alice, orgAgent, subject(PLUGIN, "CAP-1"), {
+      title: null,
+    });
+    const other = await conversation(ids.alice, orgAgent, subject("other-plugin", "CAP-1"), {
+      title: "Other plugin title",
+    });
+    const otherItem = await conversation(ids.alice, orgAgent, subject(PLUGIN, "CAP-2"), {
+      title: "Other item title",
+    });
+    const gone = await conversation(ids.alice, orgAgent, subject(PLUGIN, "CAP-1"), {
+      deleted: true,
+      title: "Deleted title",
+    });
     const ctx = ctxFor();
     const rows = await ctx.conversations.bySubject({
       orgId,
       subject: { kind: "item", id: "CAP-1" },
     });
-    expect(rows.map((r) => r.id)).toEqual([mine]);
+    expect(rows.map((r) => r.id).sort()).toEqual([mine, untitled].sort());
     expect(rows.map((r) => r.id)).not.toContain(other);
     expect(rows.map((r) => r.id)).not.toContain(otherItem);
     expect(rows.map((r) => r.id)).not.toContain(gone);
@@ -344,9 +356,21 @@ describe("ctx.conversations.bySubject", () => {
       "lastActivityAt",
       "ownerAccountId",
       "state",
+      "title",
     ]);
-    expect(JSON.stringify(rows)).not.toContain("secret");
-    expect(rows[0]).toMatchObject({ ownerAccountId: ids.alice, agentId: orgAgent, state: "idle" });
+    expect(JSON.stringify(rows)).not.toContain("Secret subject title");
+    expect(rows.find((r) => r.id === mine)).toMatchObject({
+      ownerAccountId: ids.alice,
+      agentId: orgAgent,
+      state: "idle",
+      title: "Investigate login redirect",
+    });
+    expect(rows.find((r) => r.id === untitled)).toMatchObject({
+      ownerAccountId: ids.alice,
+      agentId: orgAgent,
+      state: "idle",
+      title: null,
+    });
     await ctx.close();
   });
 
