@@ -189,33 +189,6 @@
       "queue_item_not_found": "这条排队消息已发出或已删除。",
       "read_only": "这是子智能体的会话，不能在这里发消息。",
       "project_file_unavailable": {
-        "default": "引用的项目文件已不可用。请确认它仍在项目中，移除后再试。",
-        "no_project": "这个会话没有绑定设备项目，无法引用项目文件。请移除它们，或在项目中开始会话。"
-      },
-      "busy": "这个会话正在运行，请等它结束后再试。",
-      "reference_unavailable": {
-        "default": "引用的会话已不可用。请移除它后再试。",
-        "empty": "引用的会话还没有消息。请移除它后再试。"
-      },
-      "reference_self": "不能在会话里引用这个会话本身。请移除这个引用。",
-      "connector_unavailable": {
-        "default": "消息中的连接器不能使用，移除后再试。",
-        "not_found": "这个连接器已不存在或已停用",
-        "needs_config": "需要管理员先完成配置",
-        "not_offered": "这个智能体不能使用它"
-      }
-    },
-    "background_task": {
-      "not_found": "这个后台任务不存在或已被清理。",
-      "output_unavailable": "现在读不到输出。打开任务可查看原因。"
-    },
-    "outbox": {
-      "not_found": "这个后台任务已不存在。"
-    },
-    "run": {
-      "delivery_failed": "回复未能开始。请重新发送消息后再试。",
-      "not_active": "当前没有进行中的回复。",
-      "model_unavailable": "模型不可用。",
       "provider_unavailable": "模型供应商列表暂时读不到。",
       "provider_error": "模型供应商出错。",
       "storage_unavailable": "附件存储暂时不可用。",
