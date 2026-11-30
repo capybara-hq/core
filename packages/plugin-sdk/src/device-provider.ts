@@ -713,15 +713,6 @@ export interface DeviceProvider {
    */
   readonly dialIn?: DialInHandler;
   /**
-   * Optional exact retirement evidence for a dial-in device's earlier provider generation.
-   * The immutable identity comes from the supplied handle. A positive answer requires durable
-   * machine evidence for that exact device and generation.
-   */
-  readonly retirement?: {
-    generation(handle: SandboxHandle): string | null;
-    attestRetired(deviceId: string, generation: string, signal: AbortSignal): Promise<boolean>;
-  };
-  /**
    * Whether the provider isolates the sessions of one device from each other inside the
    * instance (a declared capability; absent means false).
    */

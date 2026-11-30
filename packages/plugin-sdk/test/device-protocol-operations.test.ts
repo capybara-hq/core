@@ -25,33 +25,10 @@ const scope = {
 /** A request body (the envelope's `req` carries it with its id and deadline). */
 const frame = (op: string, args: unknown) => ({ op, args });
 describe("protocol 6 operations", () => {
-  it("validates an exact retirement proof query and its correlated answer", () => {
-    const request = { deviceId: "device-1", generation: "123" };
-    const answer = { ...request, retired: true };
-    expect(parseDeviceFrame(frame("attestRetired", request), "req")).toEqual(
-      frame("attestRetired", request),
-    );
-    expect(parseOperationResult("attestRetired", answer, request)).toEqual(answer);
-    expect(parseOperationResult("attestRetired", { ...answer, retired: false }, request)).toEqual({
-      ...answer,
-      retired: false,
-    });
-    for (const generation of ["", "0", "0123", "-1", "12345678901234567"]) {
-      expect(() =>
-        parseDeviceFrame(frame("attestRetired", { ...request, generation }), "req"),
-      ).toThrow(DeviceProtocolError);
-    }
-    for (const bad of [
-      { ...answer, deviceId: "device-2" },
-      { ...answer, generation: "124" },
-      { ...answer, retired: "true" },
-      { ...answer, checkpoint: "private" },
-    ]) {
-      expect(() => parseOperationResult("attestRetired", bad, request)).toThrow(
-        DeviceProtocolError,
-      );
-    }
-    expect(() => parseOperationResult("attestRetired", answer)).toThrow(DeviceProtocolError);
+  it("rejects a removed operation on the current protocol", () => {
+    expect(() =>
+      parseDeviceFrame(frame("attestRetired", { deviceId: "d", generation: "123" }), "req"),
+    ).toThrow(DeviceProtocolError);
   });
 
   it("carries every typed operation failure, an invalid scope included", () => {

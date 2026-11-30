@@ -1,9 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
-  constants,
   existsSync,
-  fstatSync,
   fsyncSync,
   mkdirSync,
   openSync,
@@ -164,14 +162,6 @@ export interface SupervisorOptions {
    */
   retainedReadBytes?: number;
 }
-/** Coverage from the exact binding's first admission to this journal commit. */
-interface RetirementCoverage {
-  generation: string;
-  bindingId: string;
-  admitted: number;
-  terminalPruned: number;
-}
-
 interface Journal {
   version: 1;
   transaction?: {
@@ -184,7 +174,6 @@ interface Journal {
     at?: number;
   };
   entries: Entry[];
-  retirement?: RetirementCoverage;
 }
 interface Decision {
   version: 1;
@@ -237,19 +226,6 @@ function parseJournal(text: string): Journal {
   const raw = JSON.parse(text) as Journal;
   if (raw.version !== 1 || !Array.isArray(raw.entries))
     throw Error("Unsupported operation journal");
-  if (raw.retirement !== undefined) {
-    const coverage = raw.retirement;
-    if (
-      !coverage ||
-      typeof coverage.generation !== "string" ||
-      typeof coverage.bindingId !== "string" ||
-      !Number.isSafeInteger(coverage.admitted) ||
-      !Number.isSafeInteger(coverage.terminalPruned) ||
-      coverage.terminalPruned < 0 ||
-      coverage.admitted < coverage.terminalPruned
-    )
-      throw Error("Invalid operation journal retirement coverage");
-  }
   const ids = new Set<string>();
   for (const entry of raw.entries) {
     parseSandboxExecutionRef(entry.ref);
@@ -258,35 +234,6 @@ function parseJournal(text: string): Journal {
   }
   return raw;
 }
-/** Only explicit completion or confirmed stop counts as retirement evidence. */
-const terminalForRetirement = (entry: Entry) =>
-  entry.state === "completed" ||
-  entry.stop?.outcome === "stopped" ||
-  entry.stop?.outcome === "already-exited";
-
-function advanceRetirement(
-  prior: Journal,
-  entries: readonly Entry[],
-): RetirementCoverage | undefined {
-  const tracked = prior.retirement;
-  if (!tracked) return undefined;
-  const older = new Map(
-    prior.entries
-      .filter((entry) => entry.ref.instanceGeneration === tracked.generation)
-      .map((entry) => [entry.ref.operationId, entry] as const),
-  );
-  let admitted = tracked.admitted;
-  for (const entry of entries) {
-    if (entry.ref.instanceGeneration === tracked.generation && !older.delete(entry.ref.operationId))
-      admitted++;
-  }
-  let terminalPruned = tracked.terminalPruned;
-  for (const entry of older.values()) {
-    if (terminalForRetirement(entry)) terminalPruned++;
-  }
-  return { ...tracked, admitted, terminalPruned };
-}
-
 function outputEvidence(journal: Journal): Decision["outputs"] {
   return journal.entries.flatMap((entry) =>
     entry.output
@@ -310,7 +257,6 @@ export class MacOperationSupervisor {
   private rollbackFile: string;
   private decisionFile: string;
   private journalBlocked = false;
-  private retirementCertain = false;
   private verifiedJournal = JSON.stringify({ version: 1, entries: [] });
   private now: () => number;
   /** The latest time this supervisor judged retention at: pruning and commits never go back. */
@@ -385,7 +331,6 @@ export class MacOperationSupervisor {
       }
     }
     this.verifiedJournal = selected;
-    this.retirementCertain = this.exactJournalOnDisk();
     const raw = parseJournal(selected);
     if (this.journalBlocked && !uncertain) {
       for (const entry of raw.entries) {
@@ -440,19 +385,6 @@ export class MacOperationSupervisor {
     void this.settleOrphans();
   }
   private validateSuccessor(prior: Journal, next: Journal): void {
-    const coverage = next.retirement;
-    if (coverage) {
-      const valid =
-        prior.retirement?.generation === coverage.generation
-          ? JSON.stringify(advanceRetirement(prior, next.entries)) === JSON.stringify(coverage)
-          : coverage.generation === next.transaction?.generation &&
-            coverage.admitted === 0 &&
-            coverage.terminalPruned === 0 &&
-            ![...prior.entries, ...next.entries].some(
-              (entry) => entry.ref.instanceGeneration === coverage.generation,
-            );
-      if (!valid) throw Error("Incomplete operation journal retirement coverage");
-    }
     for (const old of prior.entries) {
       const entry = next.entries.find((e) => e.ref.operationId === old.ref.operationId);
       // a settled entry the successor pruned (judged at the successor's own commit time)
@@ -589,7 +521,7 @@ export class MacOperationSupervisor {
   private persist(): void {
     timed("supervisor", "journal", () => this.persistNow());
   }
-  private persistNow(beginRetirement?: RetirementCoverage): void {
+  private persistNow(): void {
     if (this.closed)
       throw new SandboxPermissionUnsupportedError(
         "This instance generation was superseded; its journal belongs to the current binding",
@@ -598,9 +530,6 @@ export class MacOperationSupervisor {
       throw Error("Operation journal requires recovery after uncertain commit");
     this.options.beforePersist?.();
     const prior = parseJournal(this.verifiedJournal);
-    const entries = [...this.entries.values()].map(journalForm);
-    const retirement =
-      beginRetirement ?? (this.retirementCertain ? advanceRetirement(prior, entries) : undefined);
     const transaction = {
       id: randomUUID(),
       revision: (prior.transaction?.revision ?? 0) + 1,
@@ -612,8 +541,7 @@ export class MacOperationSupervisor {
     const journal: Journal = {
       version: 1,
       transaction,
-      entries,
-      ...(retirement && { retirement }),
+      entries: [...this.entries.values()].map(journalForm),
     };
     const text = JSON.stringify(journal);
     if (Buffer.byteLength(text) > 64 * 1024 * 1024)
@@ -650,7 +578,6 @@ export class MacOperationSupervisor {
       syncPath(this.decisionFile);
       syncPath(this.options.stateDir);
       this.verifiedJournal = text;
-      this.retirementCertain = retirement !== undefined;
     } catch (cause) {
       if (deciding) {
         this.journalBlocked = true;
@@ -665,65 +592,6 @@ export class MacOperationSupervisor {
           rmSync(path, { force: true });
         } catch {}
     }
-  }
-
-  private exactJournalOnDisk(): boolean {
-    if (this.journalBlocked) return false;
-    try {
-      const fd = openSync(
-        this.file,
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-      );
-      try {
-        const stat = fstatSync(fd);
-        return (
-          stat.isFile() &&
-          stat.size === Buffer.byteLength(this.verifiedJournal) &&
-          readFileSync(fd, "utf8") === this.verifiedJournal
-        );
-      } finally {
-        closeSync(fd);
-      }
-    } catch {
-      return false;
-    }
-  }
-
-  /** Called before exposing a freshly committed binding to any operation. */
-  beginRetirementCoverage(bindingId: string): Promise<void> {
-    return this.serial(() => {
-      const generation = this.options.instanceGeneration;
-      if (
-        parseJournal(this.verifiedJournal).retirement?.generation === generation ||
-        [...this.entries.values()].some((entry) => entry.ref.instanceGeneration === generation)
-      )
-        return;
-      this.persistNow({ generation, bindingId, admitted: 0, terminalPruned: 0 });
-    });
-  }
-
-  /** The committed checkpoint covering every operation of the exact binding. */
-  retirementCheckpoint(generation: string, bindingId: string): string | undefined {
-    if (!this.retirementCertain || !this.exactJournalOnDisk()) return undefined;
-    const journal = parseJournal(this.verifiedJournal);
-    const coverage = journal.retirement;
-    if (
-      !coverage ||
-      coverage.generation !== generation ||
-      coverage.bindingId !== bindingId ||
-      coverage.admitted === 0
-    )
-      return undefined;
-    const exact = (entry: Entry) =>
-      entry.ref.instanceId === this.options.deviceId && entry.ref.instanceGeneration === generation;
-    const retained = journal.entries.filter(exact);
-    if (
-      coverage.admitted !== retained.length + coverage.terminalPruned ||
-      retained.some((entry) => !terminalForRetirement(entry)) ||
-      [...this.entries.values()].some((entry) => exact(entry) && !terminalForRetirement(entry))
-    )
-      return undefined;
-    return digest(this.verifiedJournal);
   }
 
   private judge(): number {
@@ -758,7 +626,7 @@ export class MacOperationSupervisor {
         continue;
       // Only the retained payload goes. A completed entry stays completed (settled for good). An
       // entry that never completed stays unknown and keeps its launch identity: that identity is
-      // what marks work of a lost process that may still run (see retiredByExpiry).
+      // what marks work of a lost process that may still run (see expiredWithoutWork).
       const completed = entry.state === "completed";
       if (
         Object.hasOwn(entry, "result") ||
@@ -1327,13 +1195,6 @@ export class MacOperationSupervisor {
     return this.draining;
   }
   /**
-   * Operations of another instance generation whose effect may still exist (permission runtime
-   * cutover B4): owned here (live, faulted or cancelling), or recorded without a completed result
-   * or an established stop or exit (an expired entry without a launch identity excepted: see
-   * retiredByExpiry). A binding to another generation is refused while any remains; a newer
-   * generation alone never clears them.
-   */
-  /**
    * Gives the journal up for good (B4: one supervisor per journal). Only after everything owned
    * settled; the caller then builds the successor from the journal on disk.
    */
@@ -1347,13 +1208,13 @@ export class MacOperationSupervisor {
   get isClosed(): boolean {
     return this.closed;
   }
-  retirementObligations(generation: string): number {
+  /** Counts operations from other generations that still block binding to this generation. */
+  unsettledOtherGenerations(generation: string): number {
     let count = 0;
     for (const e of this.entries.values()) {
       if (e.ref.instanceGeneration === generation) continue;
       const id = e.ref.operationId;
-      const owned = this.live.has(id) || this.faultOwners.has(id) || this.cancellations.has(id);
-      if (owned || !this.settledEntry(e)) count++;
+      if (this.owns(id) || !this.settledEntry(e)) count++;
     }
     return count;
   }
@@ -1440,7 +1301,7 @@ export class MacOperationSupervisor {
       e.state === "completed" ||
       e.stop?.outcome === "stopped" ||
       e.stop?.outcome === "already-exited" ||
-      this.retiredByExpiry(e)
+      this.expiredWithoutWork(e)
     );
   }
   /**
@@ -1451,7 +1312,7 @@ export class MacOperationSupervisor {
    * recorded) looks the same. Work of a lost process that may still run keeps its recorded launch
    * identity past retention and stays an obligation.
    */
-  private retiredByExpiry(e: Entry): boolean {
+  private expiredWithoutWork(e: Entry): boolean {
     return (
       e.state === "unknown" &&
       e.retainUntilMs <= this.now() &&
