@@ -4,3 +4,5 @@
 ---
 
 Check scope on org-owned queries in kernel integration tests. Scope session membership reads, personal tokens, org creation and selection, invitation acceptance and deployment config loading explicitly.
+
+Limit deferred queries to their observed test files, prevent additions to the temporary baseline, and report unused entries after the full main run.

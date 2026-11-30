@@ -296,7 +296,8 @@ Made while building phases 2–3 (within the decisions above):
   seam, `setUnscopedQueryCheck`, called by the scoped pool. The integration project installs it
   with the policies dark. Its temporary list tracks the specific query sites that still need
   larger repairs in [#1175](https://github.com/capybara-hq/core/issues/1175). Raw fixture pools keep
-  their configured mode. A deployment-wide marker can annotate the statement that calls
+  their configured mode. Each deferred entry names the observing test file. PRs can only remove
+  entries, and full runs on `main` combine shard matches to report unused entries. A deployment-wide marker can annotate the statement that calls
   `asPlatform`, including when its query has an explicit filter or writes an account-owned row.
 - **HTTP requests** get an empty scope slot in the Fastify `onRequest` hook (where the log context
   starts); `OrgGuard` binds the guarded org, `AuthGuard` binds platform on a `@SuperAdmin` route

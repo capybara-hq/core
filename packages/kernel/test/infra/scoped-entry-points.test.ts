@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { unscopedQueryCheck, withUnscopedQueryCheck } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { accountsFor } from "../helpers/identity.js";
 import { createOrg, PW, type Req, session, startKernel, type TestKernel } from "../helpers/runs.js";
@@ -18,11 +19,22 @@ let raw: ReturnType<typeof createDb>;
 let owner: Req;
 let orgId: string;
 
+/** Org-scoped tables queried with no scope while `fn` ran. */
+async function unscopedDuring(fn: () => Promise<unknown>): Promise<string[]> {
+  const hits: string[] = [];
+  const projectCheck = unscopedQueryCheck();
+  await withUnscopedQueryCheck((table, sql, origin) => {
+    hits.push(table);
+    projectCheck?.(table, sql, origin);
+  }, fn);
+  return hits;
+}
+
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   k = await startKernel(
     KernelConfigSchema.parse({
-      db: { url: pgc.url, poolMax: 5 },
+      db: { url: pgc.url, poolMax: 5, rls: "scoped" },
       redis: { url: rd.url },
       masterKey: Buffer.alloc(32, 7).toString("base64"),
       marketplaces: { official: { enabled: false } },
@@ -46,19 +58,25 @@ afterAll(async () => {
 
 describe("entry points under db.rls scoped", () => {
   it("an org route runs its queries in the guarded org", async () => {
-    for (const url of [
-      `/api/v1/orgs/${orgId}/agents`,
-      `/api/v1/orgs/${orgId}/members`,
-      `/api/v1/orgs/${orgId}/audit`,
-    ]) {
-      const res = await owner({ method: "GET", url });
-      expect(res.statusCode, url).toBe(200);
-    }
+    const hits = await unscopedDuring(async () => {
+      for (const url of [
+        `/api/v1/orgs/${orgId}/agents`,
+        `/api/v1/orgs/${orgId}/members`,
+        `/api/v1/orgs/${orgId}/audit`,
+      ]) {
+        const res = await owner({ method: "GET", url });
+        expect(res.statusCode, url).toBe(200);
+      }
+    });
+    expect(hits.filter((t) => ["agents", "memberships", "audit_events"].includes(t))).toEqual([]);
   });
 
   it("a super admin route runs in the platform scope", async () => {
-    const res = await owner({ method: "GET", url: "/api/v1/admin/audit" });
-    expect(res.statusCode).toBe(200);
+    const hits = await unscopedDuring(async () => {
+      const res = await owner({ method: "GET", url: "/api/v1/admin/audit" });
+      expect(res.statusCode).toBe(200);
+    });
+    expect(hits.filter((t) => t === "audit_events")).toEqual([]);
   });
 
   it("an API token is looked up in the platform scope before any org is known", async () => {
@@ -69,12 +87,15 @@ describe("entry points under db.rls scoped", () => {
     });
     expect([200, 201]).toContain(created.statusCode);
     const token = (created.json() as { token: string }).token;
-    const res = await k.http.inject({
-      method: "GET",
-      url: `/api/v1/orgs/${orgId}/agents`,
-      headers: { authorization: `Bearer ${token}` },
+    const hits = await unscopedDuring(async () => {
+      const res = await k.http.inject({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/agents`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.statusCode).toBe(200);
     });
-    expect(res.statusCode).toBe(200);
+    expect(hits.filter((t) => t === "api_tokens" || t === "agents")).toEqual([]);
   });
 
   it("a personal access token reaches an org route in that org", async () => {
@@ -85,21 +106,30 @@ describe("entry points under db.rls scoped", () => {
     });
     expect([200, 201]).toContain(created.statusCode);
     const token = (created.json() as { token: string }).token;
-    const res = await k.http.inject({
-      method: "GET",
-      url: `/api/v1/orgs/${orgId}/members`,
-      headers: { authorization: `Bearer ${token}` },
+    const hits = await unscopedDuring(async () => {
+      const res = await k.http.inject({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/members`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.statusCode).toBe(200);
     });
-    expect(res.statusCode).toBe(200);
+    expect(hits.filter((t) => t === "api_tokens" || t === "memberships")).toEqual([]);
   });
 
   it("a refused org route (not a member) still checks the membership inside that org's scope", async () => {
-    const res = await owner({ method: "GET", url: "/api/v1/orgs/no-such-org/agents" });
-    expect(res.statusCode).toBe(404);
+    const hits = await unscopedDuring(async () => {
+      const res = await owner({ method: "GET", url: "/api/v1/orgs/no-such-org/agents" });
+      expect(res.statusCode).toBe(404);
+    });
+    expect(hits.filter((t) => t === "memberships")).toEqual([]);
   });
 
   it("a public route runs unscoped and reads no org-scoped table", async () => {
-    const res = await k.http.inject({ method: "GET", url: "/api/v1/meta" });
-    expect(res.statusCode).toBe(200);
+    const hits = await unscopedDuring(async () => {
+      const res = await k.http.inject({ method: "GET", url: "/api/v1/meta" });
+      expect(res.statusCode).toBe(200);
+    });
+    expect(hits).toEqual([]);
   });
 });

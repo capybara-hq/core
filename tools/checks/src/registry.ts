@@ -295,6 +295,16 @@ export const CHECKS: readonly CheckEntry[] = [
     inAll: true,
   },
   {
+    name: "integration-scope",
+    cli: "integration-scope",
+    ciMode: "full",
+    takesBase: true,
+    reason:
+      "compares one small baseline against the PR base on every PR and reports unused entries from all main shards",
+    description: "The integration suite's deferred scope exceptions may only shrink.",
+    inAll: false,
+  },
+  {
     name: "api-changeset",
     cli: "api-changeset",
     ciMode: "full",
