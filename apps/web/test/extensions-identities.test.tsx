@@ -7,6 +7,7 @@ import zh from "../messages/zh.json";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
+import { ORG_SETTINGS, orgSettingsReply } from "./support/org-settings";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { pickOption } from "./support/select";
@@ -639,7 +640,7 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
   });
 
   it("the org settings nav has no 扩展 (it is the workspace page)", async () => {
-    api({ [`GET ${BASE}/settings`]: () => json(200, { settings: { toolSearch: "on" } }) });
+    api({ [`GET ${BASE}/settings`]: () => json(200, ORG_SETTINGS) });
     await renderRouteWithCache("/settings/organization", lastStubRoutes(), { me: MEMBER });
     await screen.findByText(en.orgSettings.readonly);
     expect(screen.queryByRole("link", { name: en.extensions.title })).toBeNull();
@@ -651,11 +652,11 @@ describe("组织设置：IM 语言", () => {
   it.each(["zh", "en"] as const)("改 IM 语言 → PATCH { locale }（%s）", async (locale) => {
     const o = msgs[locale].orgSettings;
     const calls = api({
-      [`GET ${BASE}/settings`]: () => json(200, { settings: { toolSearch: "on", locale: "en" } }),
+      [`GET ${BASE}/settings`]: () => json(200, ORG_SETTINGS),
       [`GET ${BASE}/ui/contributions`]: () => json(200, { items: [] }),
       [`GET ${BASE}/network-allowances`]: () => json(200, { allowances: [] }),
       [`PATCH ${BASE}/settings`]: (c) =>
-        json(200, { settings: { toolSearch: "on", locale: "en", ...(bodyOf(c) as object) } }),
+        json(200, orgSettingsReply({ settings: bodyOf(c) as { locale?: "zh" | "en" } })),
     });
     await renderRouteWithCache("/settings/organization", lastStubRoutes(), { locale });
     const select = await screen.findByRole("combobox", { name: o.locale.label });
@@ -673,7 +674,7 @@ describe("组织设置：IM 语言", () => {
 
   it("普通成员只读", async () => {
     api({
-      [`GET ${BASE}/settings`]: () => json(200, { settings: { toolSearch: "on", locale: "zh" } }),
+      [`GET ${BASE}/settings`]: () => json(200, orgSettingsReply({ settings: { locale: "zh" } })),
     });
     await renderRouteWithCache("/settings/organization", lastStubRoutes(), { me: MEMBER });
     const select = await screen.findByRole("combobox", { name: en.orgSettings.locale.label });
