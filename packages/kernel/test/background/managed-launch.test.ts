@@ -1586,6 +1586,95 @@ const poller = () =>
   );
 
 describe("exact revocation of running background authority (8.4 B3)", () => {
+  it.each(["acknowledged", "unconfirmed"] as const)(
+    "settles an %s start only on evidence for its exact destroyed incarnation",
+    async (launch) => {
+      const f = await fixture({ providerGeneration: "8844" });
+      if (launch === "unconfirmed")
+        f.provider.hooks.afterEffect = async () => {
+          throw new Error("acknowledgement lost after dispatch");
+        };
+      expect((await f.outcome(f.run({ command: "npm run dev" }))).ok).toBe(
+        launch === "acknowledged",
+      );
+      await narrow({ orgId: f.orgId, deviceId: f.deviceId }, "device");
+      await f.db
+        .updateTable("device_instances")
+        .set({ created_at: new Date(GENERATION + 1) })
+        .where("device_id", "=", f.deviceId)
+        .execute();
+      await f.db
+        .updateTable("sandbox_operation_intents")
+        .set({ deadline: new Date(0) })
+        .where("operation_id", "=", f.operationId)
+        .execute();
+      const exact = {
+        device_id: f.deviceId,
+        provider: PROVIDER,
+        instance_generation: String(GENERATION),
+      };
+      await f.db
+        .insertInto("device_instance_destructions")
+        .values([
+          { ...exact, device_id: randomUUID() },
+          { ...exact, provider: "another-provider" },
+          { ...exact, instance_generation: String(GENERATION + 1) },
+        ])
+        .execute();
+      const job = reconcileJob();
+      await job.revoke(f.operationId);
+      expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: false });
+
+      await f.db.insertInto("device_instance_destructions").values(exact).execute();
+      await job.revoke(f.operationId);
+      expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: true });
+      expect(await f.task()).toMatchObject({
+        launch_state: "terminal",
+        status: "lost",
+        lost_reason: launch === "acknowledged" ? "sandbox_recreated" : "sandbox_gone",
+      });
+      expect(f.jobs().filter((job) => job.name === "ensure-run")).toHaveLength(1);
+      expect(f.provider.stops).toEqual([]);
+      expect(f.provider.revoked).toEqual([]);
+    },
+  );
+
+  it("settles a deleted task's intent only when its provider confirms destruction", async () => {
+    const f = await fixture();
+    await f.run({ command: "npm run dev" });
+    await narrow({ orgId: f.orgId, deviceId: f.deviceId }, "device");
+    await sql`DELETE FROM capybara.conversations WHERE id = ${f.conversationId}`.execute(raw);
+    expect(await f.task()).toBeUndefined();
+    await f.db.deleteFrom("device_instances").where("device_id", "=", f.deviceId).execute();
+    await f.db
+      .insertInto("device_instance_destructions")
+      .values({
+        device_id: f.deviceId,
+        provider: PROVIDER,
+        instance_generation: String(GENERATION),
+      })
+      .execute();
+    const registry = k.app.get(DeviceProviders);
+    const entry = registry.forDevice(PROVIDER);
+    if (!entry) throw new Error("missing fixture provider");
+    const lookup = vi.spyOn(registry, "forDevice");
+    lookup.mockReturnValue(undefined);
+    await reconcileJob().revoke(f.operationId);
+    expect((await f.intent())?.revoke_acknowledged).toBe(false);
+    // Old dial-in records could be written after a best-effort destroy on an offline device.
+    lookup.mockReturnValue({
+      ...entry,
+      impl: { ...entry.impl, dialIn: { onHello: async () => ({ ok: true }) } },
+    });
+    await reconcileJob().revoke(f.operationId);
+    expect((await f.intent())?.revoke_acknowledged).toBe(false);
+    lookup.mockRestore();
+    await reconcileJob().revoke(f.operationId);
+    expect((await f.intent())?.revoke_acknowledged).toBe(true);
+    expect(f.provider.stops).toEqual([]);
+    expect(f.provider.revoked).toEqual([]);
+  });
+
   it("a pending exact cancellation stays owed and settles on a later delivery", async () => {
     const f = await fixture();
     await f.run({ command: "npm run dev" });

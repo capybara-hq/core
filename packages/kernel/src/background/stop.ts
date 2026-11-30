@@ -274,8 +274,19 @@ export class BackgroundTaskStopper {
     const cur = (await this.store.get(task.id)) ?? task;
     if (cur.status !== "running" || cur.executionRef !== null || !isManagedTask(cur)) return;
     if (cur.launchState !== "dispatched" && cur.launchState !== "cancel-pending") return;
+    await this.finishRevoked(cur, { status: "stopped" });
+  }
+
+  /** Destruction proves the execution ended, but gives no exit status or output. */
+  async settleDestroyed(task: BackgroundTaskRow): Promise<void> {
+    const cur = await this.store.get(task.id);
+    if (cur?.status === "running")
+      await this.finishRevoked(cur, { status: "lost", lostReason: "sandbox_gone" });
+  }
+
+  private async finishRevoked(cur: BackgroundTaskRow, to: BackgroundFinish): Promise<void> {
     const by = cur.cancelRequestedBy ?? (await this.deletedConversationStop(cur));
-    await this.finisher.finish(cur, { status: "stopped" }, "", false, {
+    await this.finisher.finish(cur, to, "", false, {
       ...stoppedByOpts(by),
       keepOwed: true,
     });

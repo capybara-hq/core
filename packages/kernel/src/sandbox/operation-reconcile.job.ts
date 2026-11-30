@@ -20,7 +20,7 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { checkManagedStart, type ManagedStartArgs } from "./held-operations.js";
 import { type OperationIntent, SandboxOperationIntents } from "./operation-intents.js";
-import { DeviceProviders } from "./providers.js";
+import { DeviceProviders, servesDialIn } from "./providers.js";
 import { SandboxService } from "./sandbox.service.js";
 
 /**
@@ -40,7 +40,10 @@ export class SandboxOperationReconcileJob {
     @Inject(BackgroundTaskStore)
     private readonly tasks: Pick<BackgroundTaskStore, "byOperation" | "settleOwedCancel">,
     @Inject(BackgroundTaskStopper)
-    private readonly stopper: Pick<BackgroundTaskStopper, "stop" | "settleRevokedUnconfirmed">,
+    private readonly stopper: Pick<
+      BackgroundTaskStopper,
+      "stop" | "settleRevokedUnconfirmed" | "settleDestroyed"
+    >,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     /** Where a recovered start's refusal keeps the provider's own message (never the task's). */
     @Optional() @Inject(KERNEL_LOGGER) private readonly log?: Pick<KernelLogger, "warn">,
@@ -217,11 +220,27 @@ export class SandboxOperationReconcileJob {
   private async revokeOnce(operationId: string): Promise<void> {
     const row = await this.intents.read(operationId);
     if (row.state !== "revoked" || row.revoke_acknowledged) return;
-    // a launched background start is cancelled by its exact ref, never by the operation revoke;
-    // one revoked before its ref is known keeps the exact operation revoke below
-    if (row.method === "backgroundStart" && row.execution_ref !== null) {
-      await this.revokeBackground(row);
-      return;
+    if (row.method === "backgroundStart") {
+      const entry = this.providers.forDevice(row.provider);
+      // Historical dial-in destroys could succeed while the machine was offline.
+      if (entry && !servesDialIn(entry) && (await this.destructionRecorded(row))) {
+        const task = await this.tasks.byOperation(operationId);
+        if (task) {
+          if (task.orgId !== row.org_id)
+            throw new SandboxOperationOutcomeUnknownError(
+              "The task does not belong to the start's org",
+            );
+          await this.stopper.settleDestroyed(task);
+          await this.tasks.settleOwedCancel(task.id);
+        }
+        await this.intents.acknowledgeRevocation(operationId);
+        return;
+      }
+      // A known ref owes an exact stop. Without one the exact operation revoke is owed below.
+      if (row.execution_ref !== null) {
+        await this.revokeBackground(row);
+        return;
+      }
     }
     const instance = await this.db
       .selectFrom("device_instances")
@@ -235,9 +254,10 @@ export class SandboxOperationReconcileJob {
       instance.provider !== row.provider ||
       String(instance.created_at.getTime()) !== row.instance_generation
     ) {
-      // ... only the old incarnation's own end (a start may outlive both: its exact stop or the
-      // retirement settles it)
-      if (row.method !== "backgroundStart" && (await this.incarnationEnded(row))) {
+      if (
+        row.method !== "backgroundStart" &&
+        ((await this.destructionRecorded(row)) || this.foregroundTimeLimitPassed(row))
+      ) {
         await this.intents.acknowledgeRevocation(operationId);
         return;
       }
@@ -263,15 +283,8 @@ export class SandboxOperationReconcileJob {
     }
     await this.intents.acknowledgeRevocation(operationId);
   }
-  /**
-   * Whether a foreground operation (exec, read, write) of an incarnation that no longer runs has
-   * provably ended, so its owed revoke has nothing left to reach: the provider confirmed that
-   * incarnation's destruction (recorded in `device_instance_destructions`), or the operation is
-   * past its device-enforced bound (admitted before its deadline, then cut by the in-sandbox time
-   * limit of `maxCommandSeconds`). Both read only PostgreSQL and the clock, so every replica
-   * decides alike; without either the revoke stays owed.
-   */
-  private async incarnationEnded(row: OperationIntent): Promise<boolean> {
+  /** Provider evidence is keyed by the scoped intent's globally unique device and incarnation. */
+  private async destructionRecorded(row: OperationIntent): Promise<boolean> {
     const destroyed = await this.db
       .selectFrom("device_instance_destructions")
       .select("device_id")
@@ -279,7 +292,10 @@ export class SandboxOperationReconcileJob {
       .where("provider", "=", row.provider)
       .where("instance_generation", "=", row.instance_generation)
       .executeTakeFirst();
-    if (destroyed) return true;
+    return destroyed !== undefined;
+  }
+  /** A foreground command is bounded even after its instance stops serving requests. */
+  private foregroundTimeLimitPassed(row: OperationIntent): boolean {
     const maxCommandMs = this.config.get().sandbox.limits.maxCommandSeconds * 1000;
     return Date.now() > row.deadline.getTime() + maxCommandMs + OPERATION_END_MARGIN_MS;
   }
@@ -316,8 +332,7 @@ export class SandboxOperationReconcileJob {
       throw owed("The recorded execution reference does not match its start");
     const r = await this.sandbox.ifRunning(
       row.device_id,
-      // the exact stop of a revoked start: an exact-ref drain (8.5)
-      { createdAt: new Date(generation), exactRef: true },
+      { createdAt: new Date(generation) },
       async (p, h, signal) => {
         if (h.id !== ref.instanceId) throw new ManagedInstanceMismatchError();
         if (!p.background)

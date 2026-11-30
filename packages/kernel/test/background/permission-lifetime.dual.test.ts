@@ -1,6 +1,6 @@
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BackgroundTaskFinisher } from "../../src/background/finish.js";
 import { BackgroundTaskPollJob } from "../../src/background/poll.job.js";
 import { BackgroundTaskStopper } from "../../src/background/stop.js";
@@ -14,6 +14,7 @@ import { KernelConfigService } from "../../src/infra/config/kernel-config.servic
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import type { LockService } from "../../src/infra/lock/lock.service.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
 import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
@@ -23,7 +24,13 @@ import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { runInBackgroundManaged } from "../../src/tools/builtins/sandbox/bash.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
-import { barrier, managedTaskFixture, textOf } from "../helpers/managed-background.js";
+import {
+  barrier,
+  MANAGED_GENERATION,
+  MANAGED_PROVIDER,
+  managedTaskFixture,
+  textOf,
+} from "../helpers/managed-background.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { startKernel, type TestKernel } from "../helpers/runs.js";
 
@@ -98,6 +105,17 @@ const poller = (k: TestKernel) =>
     k.app.get(BackgroundTaskStopper),
   );
 
+const reconciler = (k: TestKernel) =>
+  new SandboxOperationReconcileJob(
+    k.app.get(SandboxOperationIntents),
+    k.app.get(KernelDb),
+    k.app.get(DeviceProviders),
+    k.app.get(SandboxService),
+    k.app.get(BackgroundTaskStore),
+    k.app.get(BackgroundTaskStopper),
+    k.app.get(KernelConfigService),
+  );
+
 /** Holds the next `n` output reads until all of them arrived (both replicas read at once). */
 function holdReads(f: Awaited<ReturnType<typeof fixture>>, n: number) {
   const all = barrier();
@@ -166,6 +184,47 @@ describe("managed background tasks across two replicas", () => {
     expect(await f.finishedEvents()).toHaveLength(1);
   });
 
+  it("two replicas settle a destroyed incarnation once and preserve a person's stop", async () => {
+    const f = await fixture();
+    f.provider.only().stopAs = "cancel-pending";
+    const stopped = await f.req({
+      method: "POST",
+      url: `/api/v1/orgs/${f.orgId}/conversations/${f.conversationId}/background-tasks/${f.taskId}/stop`,
+    });
+    expect(stopped.statusCode).toBe(200);
+    await a.app.get(TransactionHost).run(async () => {
+      const ceiling = a.app.get(PermissionCeilingWrites);
+      const subject = { orgId: f.orgId, deviceId: f.deviceId };
+      await ceiling.lock(subject, "device");
+      await ceiling.publishLocked(subject, "device");
+    });
+    await f.db
+      .insertInto("device_instance_destructions")
+      .values({
+        device_id: f.deviceId,
+        provider: MANAGED_PROVIDER,
+        instance_generation: String(MANAGED_GENERATION),
+      })
+      .execute();
+    // The old handle is still recorded. Definitive evidence needs no device request.
+    const writes = [a, b].map((k) => vi.spyOn(k.app.get(OutboxService), "add"));
+    await Promise.all([reconciler(a).revoke(f.operationId), reconciler(b).revoke(f.operationId)]);
+    await reconciler(a).revoke(f.operationId);
+    expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: true });
+    expect(await f.taskRow()).toMatchObject({
+      status: "lost",
+      launch_state: "terminal",
+      lost_reason: "sandbox_gone",
+    });
+    expect((await f.finishedEvents()).map((e) => e.payload)).toEqual([
+      expect.objectContaining({ status: "lost", stoppedBy: "person", reported: false }),
+    ]);
+    expect(f.provider.calls.stop).toEqual([{ graceMs: 5000 }]);
+    const jobs = writes.flatMap((spy) => spy.mock.calls.map(([job]) => job.name));
+    expect(jobs).not.toContain("ensure-run");
+    for (const spy of writes) spy.mockRestore();
+  });
+
   it("an HTTP read on one replica ends at its probed total while the other reads and finishes", async () => {
     const f = await fixture();
     f.provider.write("first part\n");
@@ -218,15 +277,7 @@ describe("managed background tasks across two replicas", () => {
     });
     await entered.promise;
     expect((await f.intent()).state).toBe("dispatching");
-    const recovery = new SandboxOperationReconcileJob(
-      b.app.get(SandboxOperationIntents),
-      b.app.get(KernelDb),
-      b.app.get(DeviceProviders),
-      b.app.get(SandboxService),
-      b.app.get(BackgroundTaskStore),
-      b.app.get(BackgroundTaskStopper),
-      b.app.get(KernelConfigService),
-    ).reconcile(f.operationId);
+    const recovery = reconciler(b).reconcile(f.operationId);
     await recovery;
     expect(f.provider.calls.start).toBe(1);
     release.resolve();
