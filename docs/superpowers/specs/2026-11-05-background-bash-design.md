@@ -108,9 +108,9 @@ shown as failed, a wait shown as "Reading file") is core#385.
 ### 2.3 `TaskStop`
 
 - **Input:** `task_id`.
-- **Behaviour:** sends `SIGTERM` to every process in the task's session (`pkill -TERM -s <sid>`),
-  then `SIGKILL` after 5 s (§4.2 explains why the session rather than a process group). The result
-  gives the final status and the last 20 lines of output.
+- **Behaviour:** the provider stops the task identified by its exact execution reference,
+  with a five-second grace period. The result gives its status and the last 20 retained
+  lines when available.
 - Stopping a task that has already finished is not an error: the result says it had already
   finished.
 - **A stop is durable intent** (fix 2026-11-25, core#846): before the device is asked, the stop is
@@ -213,31 +213,15 @@ next person message would pick it up.
 
 ### 4.1 State
 
-- A new table, `capybara.background_tasks`:
-  - `id` (`bt_` + 6 base32), `org_id`;
-  - `conversation_id`: the owner, which is the child conversation for a sub-agent;
-  - `sandbox_conversation_id`: the root, which owns the sandbox;
-  - `run_id` and `call_id` of the launch;
-  - `trigger_account_id`;
-  - `description` and `command` (the command is kept for display and audit);
-  - `sid`: the session id, which is the pid that `setsid` started. It is null while a launch is
-    reserved (the row is inserted, counted against `maxTasks`, before the launch exec); the poller
-    and stops skip such a row, and a failed launch finishes it as `failed`;
-  - `output_path`, relative to `/workspace` (`.capybara/tasks/<id>.out`);
-  - `status`: `running`, `completed`, `failed`, `stopped`, `timed_out` or `lost`, plus a
-    `lost_reason`;
-  - `exit_code`;
-  - `started_at`, `finished_at`, `deadline_at`;
-  - `sandbox_created_at`: the sandbox instance the task runs in. The kernel's instance check uses
-    the handle plus `created_at` (`isInstance()`). `sandboxes.generation` is a fencing counter that
-    every lease bumps, so it can't tell whether the sandbox was rebuilt;
-  - `kill_pending`: a task marked lost while its process may still exist (§4.3);
-  - `read_offset`: the bytes `TaskOutput` has already returned.
-- Indexes:
-  - `(sandbox_conversation_id) WHERE status = 'running'`;
-  - `(conversation_id, started_at DESC)`.
-- Rows are deleted with their conversation. Finished rows are pruned after
-  `tools.outputRetentionDays`.
+The `background_tasks` row holds the originating conversation, root conversation, device, run,
+tool call and trigger account. It records launch state and the exact operation and execution
+reference, with the recorded instance generation. State, finish reason and output cursor support
+the API and tools. A durable cancellation records its requester, claim and retry outcome.
+
+The root conversation indexes concurrent task count. Conversation and run lookups support
+normal access and cleanup. Conversation deletion removes its task rows, and terminal rows are
+pruned after the configured retention period. An independently owed operation revocation
+carries the exact reference even after the task row is gone.
 
 ### 4.2 Managed launch
 
@@ -393,38 +377,22 @@ one bullet each.
 - `ifRunning` takes an optional abort signal, so the poll stops at shutdown.
 - The cap refusal ends with ", then retry": the spec's first text failed the tool design check
   (`tool-error-actionable`), and the check is the authority (§2.1 now has the code's text).
-- The cap holds under parallel tool calls: the launch reserves its row first (`running`, `sid` null,
-  counted under a per-sandbox `XactLock`), then launches, then sets `sid`; a failed launch finishes
-  the row `failed`. No process ever runs without a row.
-- The task file runs with the same shell as a foreground `Bash`.
-- That shell is `bash` (the providers run `/bin/bash -c`), not `sh`: dash would silently break bash
-  syntax. `bash` joins the programs a sandbox needs (§4.2).
-- The launch refuses a call without a run, validates the task id and seconds, has a launch-failure
-  test, and a command too large for one exec gets a launch error that names the size limit.
-- Org limits need no background code: `sandboxLimitOverrides` covers only CPU and memory, and
-  `maxCommandSeconds` is deployment-wide, so a background task is limited like a foreground command.
-- The launch writes the session id to `<id>.sid` before printing it, so an abort between `setsid` and
-  the echo can still kill the session; the kill and size wording and the `pkill` exit codes are exact.
-- Stops run inline in the run worker or in the delete request (up to about 5 s): a stop is rare and
-  bounded.
+- The cap holds under parallel tool calls. The launch reserves its row under a root
+  conversation lock and persists the operation before it asks the provider to start.
+- Org CPU and memory limits affect the device as usual. The background command has its
+  own deadline within the deployment's command limit.
 - The event's `outputPath` is absolute (`/workspace/...`), as §2.4 shows it.
 - A stop claims its task in PG before signalling (`stopping_at`); the poll skips claimed rows, and the
   stop's finish is the only one for its task. PG rather than Redis, so the claim lives with the row.
 - A sub-agent's tasks are stopped in `Waits.childFinished`, which every way a child ends goes through,
   not in the run worker. Only the tasks the ending child run started (`run_id`): a follow-up run of
   the same child keeps its own when an older run's end is handled late.
-- A stop that can't confirm the session is empty while the sandbox runs leaves the row `running`
-  (claim cleared) and reports the failure, so the poll and the cap still see the task.
-- Stopping a reservation (`sid` null) sets the claim; the launch then kills the session as soon as it
-  starts and finishes the row `stopped`.
+- A stop with an uncertain outcome leaves the task running and owed, so the poller
+  can retry it and the cap still sees it.
 - A stop claim older than 5 minutes counts as abandoned (`STOP_CLAIM_TTL_MS`), so a crashed stopper
   can't hide a task from the poll.
-- A task whose exit file existed before the SIGTERM finishes by its exit code, not as `stopped` (it
-  "had already finished", §2.3); processes it left running are killed all the same.
-- A reservation stopped during its launch ends `stopped` without an event, and the launching call gets
-  a tool error: the model never saw a started task.
-- The poll fails a reservation still without a session after `launchAbandonedAfterMs` (`launch_abandoned`; §4.3): its
-  launcher died, and it would otherwise hold a cap slot forever.
+- The existing provider outcome determines a verified exit or stop. Unknown or expired
+  launch acknowledgement is reconciled by exact operation identity before terminal settlement.
 - `TaskOutput` and `TaskStop` are offered whenever the agent has `Bash` (the registry adds them); a
   definition need not name them, or an agent could start tasks it can neither read nor stop. Old
   recordings of a `Bash` agent show the expected `tools_changed`.
