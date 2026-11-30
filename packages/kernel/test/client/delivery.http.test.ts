@@ -15,6 +15,7 @@ import {
   sha256,
   sha384,
   signIn,
+  stageClientPlugin,
   waitForServing,
 } from "./client-env.js";
 
@@ -204,39 +205,28 @@ describe("client delivery", () => {
     }
   });
 
-  it("an awaiting org upload is 404", async () => {
+  it("a staged platform build returns 404 before deployment", async () => {
+    const name = "cx-staged";
     const bytes = await clientPlugin({
-      name: "cx-org",
-      components: [{ id: "hud", slot: "conversation.properties.section" }],
+      name,
+      components: [
+        { id: "hud", slot: "conversation.properties.section" },
+        { id: "page", slot: "platform.page" },
+      ],
     });
-    const base = `/api/v1/orgs/${env.orgId}/catalog/uploads`;
-    const p = await env.boss({
-      method: "POST",
-      url: `${base}/file`,
-      headers: { "content-type": "application/octet-stream" },
-      payload: Buffer.from(bytes),
-    });
-    expect(p.statusCode, p.body).toBe(200);
-    const prepared = p.json() as { stagingId: string; review: { reviewHash: string } };
-    const c = await env.boss({
-      method: "POST",
-      url: `${base}/${prepared.stagingId}/confirm`,
-      payload: { reviewHash: prepared.review.reviewHash },
-    });
-    expect(c.statusCode, c.body).toBe(201);
-    expect((c.json() as { outcome: string }).outcome).toBe("pending");
+    await stageClientPlugin(env, bytes);
     const sha = sha256(bytes);
-    // the build is stored with the package, the org has it switched on: still nothing is served
+    // The build is stored, and the org switch alone does not make it servable.
     expect(
       await env.db
         .selectFrom("extension_client_builds")
         .select("plugin")
         .where("package_sha256", "=", sha)
         .executeTakeFirst(),
-    ).toEqual({ plugin: "cx-org" });
-    await enableExtensions(env.db, env.orgId, "cx-org");
+    ).toEqual({ plugin: name });
+    await enableExtensions(env.db, env.orgId, name);
     for (const who of [mem, sa]) {
-      const r = await rawGet(env, url("cx-org", sha, "client.mjs"), who.cookie());
+      const r = await rawGet(env, url(name, sha, "client.mjs"), who.cookie());
       expectNotFound(r, rawCode(r));
     }
   });

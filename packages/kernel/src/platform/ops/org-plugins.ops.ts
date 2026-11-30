@@ -1,7 +1,6 @@
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 import { z } from "zod";
 import { AppearanceService } from "../../catalog/appearance.service.js";
-import { CatalogScopeService } from "../../catalog/catalog-scope.service.js";
 import {
   CatalogItemPathParams,
   OrgPluginInstallBody,
@@ -91,7 +90,6 @@ export class OrgPluginsOperations implements OnModuleInit {
     @Inject(OrgCatalogService) private readonly orgCatalog: OrgCatalogService,
     @Inject(OrgPluginUploads) private readonly uploads: OrgPluginUploads,
     @Inject(OwnedItems) private readonly owned: OwnedItems,
-    @Inject(CatalogScopeService) private readonly scope: CatalogScopeService,
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(AppearanceService) private readonly appearance: AppearanceService,
     @Inject(ThemesService) private readonly themes: ThemesService,
@@ -118,7 +116,7 @@ export class OrgPluginsOperations implements OnModuleInit {
   private async ownedItem(orgId: string, id: string) {
     const row = await this.kdb.db
       .selectFrom("catalog_items")
-      .select(["id", "name", "shareable", "awaiting_confirmation", "pending_version"])
+      .select(["id", "name", "shareable"])
       .where("id", "=", id)
       .where("owner_org_id", "=", orgId)
       .where("deleted_at", "is", null)
@@ -187,7 +185,7 @@ export class OrgPluginsOperations implements OnModuleInit {
       defineOperation({
         id: "plugins.upload",
         description:
-          "Stage a plugin package as this org's own upload (org admins): a .tgz plugin package of this conversation, e.g. one you packed in the sandbox and delivered with Deliver, passed as file: { fileId }; at most the deployment's package limit. Checks the whole plugin and stages it for 24 hours; returns what it brings and, for a new version of the org's own plugin, the update it applies. Nothing is added until the person confirms the upload on the web (Plugins page); a plugin with an extension then waits for the super admin.",
+          "Stage a plugin package as this org's own upload (org admins): a .tgz plugin package of this conversation, e.g. one you packed in the sandbox and delivered with Deliver, passed as file: { fileId }; at most the deployment's package limit. Checks the whole plugin and stages it for 24 hours; returns what it brings and, for a new version of the org's own plugin, the update it applies. Nothing is added until the person confirms the upload on the web (Plugins page); the upload accepts skills, templates and themes and refuses packages with extension and browser client code.",
         input: z.object({ file: FileRefSchema }).strict(),
         example: { file: { fileId: EXAMPLE_ID } },
         authz: { orgAction: "catalog.upload" },
@@ -199,6 +197,10 @@ export class OrgPluginsOperations implements OnModuleInit {
           {
             code: "catalog.invalid_manifest",
             next: "The package is not a valid plugin (the details list each problem); fix it, pack and deliver it again.",
+          },
+          {
+            code: "catalog.org_upload_code",
+            next: "Remove the extension and its browser client code before uploading, or ask a super admin to import the package on the platform.",
           },
           {
             code: "catalog.custom_disabled",
@@ -299,10 +301,6 @@ export class OrgPluginsOperations implements OnModuleInit {
           {
             code: "catalog.item_not_found",
             next: "Only the org's own uploaded plugins qualify; check the id with plugins.list (owner: this org).",
-          },
-          {
-            code: "catalog.item_pending",
-            next: "The plugin's first version waits for the super admin's confirmation; share it once it is confirmed.",
           },
         ],
         precheck: (i, ctx) => this.ownedPrecheck(ctx.orgId, i.itemId),
@@ -405,59 +403,6 @@ export class OrgPluginsOperations implements OnModuleInit {
             auditDetail: viaAgent("plugins.owned-delete", ctx),
           });
           return { deleted: input.itemId };
-        },
-      }),
-      defineOperation({
-        id: "plugins.withdraw-upload",
-        description:
-          "Withdraw this org's upload of one of its plugins that waits for the super admin (org admins): a first version is removed (its name is free again); a new version's pending state is cleared and the current version keeps running.",
-        input: z.object({ itemId: OwnedId }).strict(),
-        example: { itemId: EXAMPLE_ID },
-        authz: { orgAction: "catalog.upload" },
-        mirrors: ["DELETE /api/v1/orgs/:orgId/owned-plugins/:id/pending"],
-        renames: { itemId: "id" },
-        confirm: "org",
-        errors: [
-          {
-            code: "catalog.item_not_found",
-            next: "Only the org's own uploaded plugins qualify; check the id with plugins.list (owner: this org).",
-          },
-          {
-            code: "extension.not_pending",
-            next: "Nothing of this plugin waits for the super admin; there is nothing to withdraw.",
-          },
-        ],
-        precheck: async (i, ctx) => {
-          const row = await this.ownedItem(ctx.orgId, i.itemId);
-          if (row === null) {
-            return { ok: false, code: "catalog.item_not_found", message: "Catalog item not found" };
-          }
-          return row.awaiting_confirmation || row.pending_version !== null
-            ? { ok: true }
-            : {
-                ok: false,
-                code: "extension.not_pending",
-                message: `Plugin ${row.name} has no upload waiting for the super admin`,
-              };
-        },
-        summary: async (i, ctx) => {
-          const row = await this.ownedItem(ctx.orgId, i.itemId);
-          const name = named(row?.name ?? i.itemId);
-          return row?.awaiting_confirmation
-            ? {
-                zh: `撤回本组织插件「${name}」待确认的首个版本（插件随之移除）`,
-                en: `Withdraw the pending first version of the org's plugin "${name}" (the plugin is removed)`,
-              }
-            : {
-                zh: `撤回本组织插件「${name}」待确认的新版本 ${row?.pending_version ?? ""}`,
-                en: `Withdraw the pending new version ${row?.pending_version ?? ""} of the org's plugin "${name}"`,
-              };
-        },
-        run: async (input, ctx) => {
-          await this.scope.withdraw(ctx.orgId, ctx.actorAccountId, input.itemId, {
-            auditDetail: viaAgent("plugins.withdraw-upload", ctx),
-          });
-          return { withdrawn: input.itemId };
         },
       }),
       defineOperation({

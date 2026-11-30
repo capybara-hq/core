@@ -121,12 +121,11 @@ beforeAll(async () => {
 
   orgNotice = randomUUID();
   await sql`INSERT INTO capybara.org_notices (id, org_id, kind, detail)
-    VALUES (${orgNotice}, ${orgId}, 'upload_rejected', ${JSON.stringify({
-      itemId: randomUUID(),
+    VALUES (${orgNotice}, ${orgId}, 'item_shared', ${JSON.stringify({
+      ref: { kind: "plugin", id: randomUUID() },
       name: "acme-tools",
       displayName: null,
-      version: "1.2.0",
-      reason: "Needs a review",
+      org: { id: orgId, name: "Acme" },
     })}::jsonb)`.execute(db);
   platformNotice = randomUUID();
   await sql`INSERT INTO capybara.platform_notices (id, kind, detail)
@@ -320,16 +319,12 @@ describe("the org inbox", () => {
   it("an org admin's inbox: the escalated approval, the setup request and the org notice", async () => {
     const out = (await run("inbox.list", {}, adminId, "orgAdmin")) as Rows;
     const byType = Object.fromEntries(out.items.map((r) => [r.type, r]));
-    expect(Object.keys(byType).sort()).toEqual([
-      "catalog_request",
-      "tool_approval",
-      "upload_rejected",
-    ]);
+    expect(Object.keys(byType).sort()).toEqual(["catalog_request", "item_shared", "tool_approval"]);
     expect(byType.tool_approval).toMatchObject({ id: escalated });
     expect(byType.catalog_request).toMatchObject({ id: requestId, state: "pending" });
     expect(byType.catalog_request?.summary).toContain("Ini");
-    expect(byType.upload_rejected).toMatchObject({ id: orgNotice, name: "acme-tools" });
-    expect(byType.upload_rejected?.summary).toContain("Needs a review");
+    expect(byType.item_shared).toMatchObject({ id: orgNotice, name: "acme-tools" });
+    expect(byType.item_shared?.summary).toContain("Acme");
     expectNoSecrets(out);
   });
 
@@ -475,7 +470,6 @@ describe("the platform inbox and pending permissions (super admin)", () => {
     expect(Object.keys(byType).sort()).toEqual([
       "catalog_request",
       "extension_disabled",
-      "org_upload_pending",
       "ownership_transferred",
       "permission_confirmation",
       "push_auth_failed",
@@ -512,7 +506,6 @@ describe("the platform inbox and pending permissions (super admin)", () => {
       byType: {
         catalog_request: 0,
         permission_confirmation: 0,
-        org_upload_pending: 0,
         scope_sync_failed: 0,
         extension_disabled: 0,
         ownership_transferred: PLATFORM_INBOX_MAX_ITEMS + 30,

@@ -21,7 +21,6 @@ import { unpackPackageTgz } from "../../src/packages/tgz.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { type OrgEnv, resetOrgCatalog, startOrgEnv } from "../catalog/org-env.js";
 import { tgz } from "../helpers/plugin-packages.js";
-import type { Req } from "../helpers/runs.js";
 
 /**
  * Client builds (client extensions spec §9.1, plan Task 8): a package with client code stores its
@@ -189,14 +188,10 @@ describe("client builds", () => {
     return { status: r.statusCode, code: e?.code, message: e?.message, details: e?.details };
   };
 
-  const prepare = (
-    bytes: Uint8Array,
-    req: Req = env.root,
-    url = "/api/v1/admin/catalog/import/file",
-  ) =>
-    req({
+  const prepare = (bytes: Uint8Array) =>
+    env.root({
       method: "POST",
-      url,
+      url: "/api/v1/admin/catalog/import/file",
       headers: { "content-type": "application/octet-stream" },
       payload: Buffer.from(bytes),
     });
@@ -385,9 +380,8 @@ describe("client builds", () => {
     ]);
   });
 
-  it("deleting the package row deletes the client prefix after commit", async () => {
-    // an org upload stores its package at prepare; an expired staging drops it (P3-10)
-    const r = await prepare(packed, env.boss, `/api/v1/orgs/${env.orgId}/catalog/uploads/file`);
+  it("expiring a platform staging keeps its package and client build", async () => {
+    const r = await prepare(packed);
     expect(r.statusCode, r.body).toBe(200);
     const { stagingId, review } = r.json() as {
       stagingId: string;
@@ -409,9 +403,9 @@ describe("client builds", () => {
         .select("sha256")
         .where("sha256", "=", sha)
         .execute(),
-    ).toEqual([]);
-    expect(await builds()).toEqual([]);
-    expect(await keysUnder(prefix)).toEqual([]);
+    ).toEqual([{ sha256: sha }]);
+    expect(await builds()).toMatchObject([{ package_sha256: sha, object_prefix: prefix }]);
+    expect(await keysUnder(prefix)).toHaveLength(2);
   });
   it("a direct extension upload refuses undeclared client code and a missing object store", async () => {
     const installs = env.k.app.get(ExtensionInstalls);
@@ -455,7 +449,7 @@ describe("client builds", () => {
     ).toEqual([]);
   });
 
-  it("a build's files are not deleted while its package row exists", async () => {
+  it("deletes client files only after the package row is gone", async () => {
     const r = await prepare(packed);
     expect(r.statusCode, r.body).toBe(200);
     const sha = (r.json() as { review: { extension: { sha256: string } } }).review.extension.sha256;
@@ -464,6 +458,7 @@ describe("client builds", () => {
     expect(await env.k.app.get(ClientBuilds).deleteFiles(sha, prefix)).toBe(false);
     expect(await keysUnder(prefix)).toHaveLength(2);
     await env.db.deleteFrom("extension_packages").where("sha256", "=", sha).execute();
+    expect(await builds()).toEqual([]);
     expect(await env.k.app.get(ClientBuilds).deleteFiles(sha, prefix)).toBe(true);
     expect(await keysUnder(prefix)).toEqual([]);
   });

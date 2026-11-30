@@ -28,7 +28,6 @@ effect was owed, so every feature that needs one has grown its own recovery:
 | Usage report sweep with a watermark, every minute | lost `usage-*` jobs | `runtime/usage-report.ts:774` |
 | Scheduled task scan repair (re-enqueue after 10 min, give up after 60) | lost `sched-fire-*` jobs | `schedules/scan.job.ts:28-31,202-280` |
 | Offboard sweep, every 10 min | lost run stops and device destroys after offboarding | `orgs/offboarding.ts:534` |
-| Owned plugin cleanup, daily | lost cleanup jobs | `catalog/owned-plugin-cleanup.ts:101` |
 | Scope sync `enqueueAll`, worker start only | ~14 lost scope-sync enqueues; **no periodic repair at all** | `catalog/scope-sync.ts:46,172,592` |
 | Platform migration, every start and daily | platform component rows written after the import committed | `catalog/plugin-import.ts:1665-1715`, `catalog/platform-migration.ts` |
 

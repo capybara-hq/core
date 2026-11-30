@@ -548,10 +548,6 @@ export class CatalogAdminOperations implements OnModuleInit {
             next: "Call plugins.scope-preview again with the same target, show the new preview, and call again with its scopeHash.",
           },
           {
-            code: "catalog.item_pending",
-            next: "The plugin's first version waits for the super admin's confirmation in the admin console (Plugins → Pending); confirm or reject it there first.",
-          },
-          {
             code: "plugin.skill_conflict",
             next: "Those orgs already have a skill of that name: narrow the target (scope named without them) or have the name resolved in those orgs, then preview again.",
           },
@@ -711,10 +707,6 @@ export class CatalogAdminOperations implements OnModuleInit {
           {
             code: "catalog.item_not_found",
             next: "Check the plugin id with plugins.platform-list.",
-          },
-          {
-            code: "catalog.item_pending",
-            next: "The plugin's first version waits for the super admin's confirmation in the admin console (Plugins → Pending); confirm or reject it there first.",
           },
           {
             code: "catalog.org_owned",

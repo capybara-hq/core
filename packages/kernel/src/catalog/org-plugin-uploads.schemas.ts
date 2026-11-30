@@ -33,5 +33,4 @@ export const ORG_PLUGIN_UPLOAD_ROUTES: readonly RouteSchemas[] = [
     params: OrgOwnedPluginParams,
     body: OrgOwnedDeleteBody,
   },
-  { route: "DELETE /api/v1/orgs/:orgId/owned-plugins/:id/pending", params: OrgOwnedPluginParams },
 ];

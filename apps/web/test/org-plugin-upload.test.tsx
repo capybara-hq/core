@@ -89,22 +89,6 @@ const REVIEW = {
   packageName: "@acme/plugin-crm",
   publisher: "Acme",
   description: "CRM plugin",
-  extension: {
-    name: "crm",
-    version: "1.0.0",
-    sha256: "a".repeat(64),
-    action: "install",
-    deployed: false,
-    currentVersion: null,
-    currentSha256: null,
-    permissions: [],
-    added: [],
-    addedItems: [],
-    removed: [],
-    warnings: [],
-    reviewHash: "p1",
-    sensitive: false,
-  },
   connectorTemplates: [],
   skills: [
     { name: "notes", description: "Notes", body: "# Notes", path: "skills/notes", files: 1 },
@@ -115,46 +99,6 @@ const REVIEW = {
   contentDigest: "d".repeat(64),
   sensitive: false,
   reviewHash: "h1",
-};
-
-/** A review with everything that used to be a card: permission groups, a warning, a template. */
-const FULL_REVIEW = {
-  ...REVIEW,
-  extension: {
-    ...REVIEW.extension,
-    sensitive: true,
-    permissions: [
-      {
-        category: "tables",
-        sensitive: true,
-        items: ["crm_contacts"],
-        entries: [{ value: "crm_contacts", sensitive: true }],
-      },
-    ],
-    warnings: [
-      {
-        kind: "destructive_migration",
-        sensitive: true,
-        file: "migrations/0002_drop.sql",
-        line: 3,
-        statement: "DROP TABLE old;",
-      },
-    ],
-  },
-  connectorTemplates: [
-    {
-      id: "crm-api",
-      displayName: { en: "CRM API" },
-      description: "The CRM's API",
-      plugin: "connector-openapi",
-      connector: "openapi",
-      endpoint: { url: "https://crm.example.com" },
-      auth: { type: "none" },
-      editableEndpoint: [],
-      endpointChecked: true,
-    },
-  ],
-  sensitive: true,
 };
 
 const renderPlugins = (opts: Parameters<typeof renderRouteWithCache>[2] = {}) =>
@@ -201,7 +145,7 @@ describe("/plugins: 上传插件包", () => {
     expect(screen.queryByRole("button", { name: zh.plugins.upload.action })).toBeNull();
   });
 
-  it("the review is org-only with 可共享 off and the extension notice; confirm posts reviewHash and shareable; pending toasts", async () => {
+  it("confirms a declarative upload with its review hash and sharing choice", async () => {
     const m = zh.plugins.upload;
     const calls = stubApi({
       [`GET ${ORG}/catalog`]: () => json(200, { items: [] }),
@@ -209,8 +153,8 @@ describe("/plugins: 上传插件包", () => {
         json(200, { stagingId: "st1", review: REVIEW, update: null }),
       [`POST ${ORG}/catalog/uploads/st1/confirm`]: () =>
         json(201, {
-          item: orgItem({ owner: ACME, awaitingConfirmation: true, pendingVersion: "1.0.0" }),
-          outcome: "pending",
+          item: orgItem({ owner: ACME }),
+          outcome: "installed",
         }),
       "GET /api/v1/me": () => json(200, ME),
     });
@@ -219,10 +163,6 @@ describe("/plugins: 上传插件包", () => {
     // the scope block is a titled section, its one fact as the help line
     const scope = await within(dialog).findByRole("region", { name: m.scope });
     expect(within(scope).getByText(m.scopeOnly)).toBeTruthy();
-    // a notice in a Dialog is a warn line with its icon (spec §6.19), first in the body
-    const notice = within(dialog).getByText(m.extensionNotice).closest('[data-part="callout"]');
-    expect(notice?.getAttribute("data-framed")).toBe("false");
-    expect(notice?.querySelector("svg")).not.toBeNull();
     // One box (acceptance item AB): the Dialog holds headings and rows, never a card
     expect(dialog.querySelector('[data-part="card"]')).toBeNull();
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
@@ -238,40 +178,19 @@ describe("/plugins: 上传插件包", () => {
         shareable: true,
       }),
     );
-    expect(await screen.findByText(m.pending)).toBeTruthy();
+    expect(await screen.findByText(fill(m.installed, { name: "crm" }))).toBeTruthy();
   });
 
-  it("the review in the Dialog: the extension a subsection, its permissions and the templates rows, the warning a warn line over its code", async () => {
-    const tp = en.extensions;
+  it("shows the localized action when an org upload contains code", async () => {
     stubApi({
       [`GET ${ORG}/catalog`]: () => json(200, { items: [] }),
       [`POST ${ORG}/catalog/uploads/file`]: () =>
-        json(200, { stagingId: "st9", review: FULL_REVIEW, update: null }),
+        json(403, { error: { code: "catalog.org_upload_code", message: "Remove the extension" } }),
       "GET /api/v1/me": () => json(200, ME),
     });
-    await renderPlugins({ locale: "en" });
-    const { dialog } = await uploadIn(tgz(), "en");
-    const ext = await within(dialog).findByRole("region", { name: "crm" });
-    expect(ext.getAttribute("data-part")).toBe("subsection");
-    // the review's region keeps its name; the list inside it is named apart (no duplicate)
-    const region = within(ext).getByRole("region", {
-      name: fill(tp.permissionsLabel, { plugin: "crm" }),
-    });
-    const perms = within(region).getByRole("list", { name: tp.permissions });
-    const db = within(perms).getByRole("group", { name: tp.category.tables });
-    expect(within(db).getByText(tp.sensitive)).toBeTruthy();
-    expect(within(db).getByText("· crm_contacts")).toBeTruthy();
-    const warning = within(perms).getByRole("group", { name: tp.review.warnings });
-    expect(within(warning).getByText(tp.review.warningsHint)).toBeTruthy();
-    expect(warning.querySelector('[data-part="code-block"]')).not.toBeNull();
-    const templates = within(dialog).getByRole("list", { name: en.catalog.components.templates });
-    expect(
-      within(templates)
-        .getByText(/^CRM API/)
-        .closest("li"),
-    ).not.toBeNull();
-    expect(dialog.querySelector('[data-part="card"]')).toBeNull();
-    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
+    await renderPlugins({ locale: "zh" });
+    const { dialog } = await uploadIn(tgz());
+    expect(await within(dialog).findByText(zh.errors.catalog.org_upload_code)).toBeTruthy();
   });
 
   it("a new version of the org's own plugin shows the update preview and sends no pinnedSuggestions", async () => {
@@ -310,7 +229,6 @@ describe("/plugins: 上传插件包", () => {
     expect(within(dialog).getByRole("region", { name: m.updateTitle })).toBeTruthy();
     expect(dialog.querySelector('[data-part="card"]')).toBeNull();
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
-    expect(within(dialog).queryByText(m.extensionNotice)).toBeNull();
     await user.click(within(dialog).getByRole("button", { name: m.confirm }));
     await waitFor(() =>
       expect(bodyOf(calls.find((c) => c.url.endsWith("/st2/confirm")))).toEqual({
@@ -420,56 +338,6 @@ describe("/plugins: 上传插件包", () => {
   });
 });
 
-describe("/plugins: pending uploads", () => {
-  it("an awaiting item reads 等待超级管理员确认 with 撤回, which withdraws it", async () => {
-    let withdrawn = false;
-    const calls = stubApi({
-      [`GET ${ORG}/catalog`]: () =>
-        json(200, {
-          items: withdrawn
-            ? []
-            : [
-                orgItem({
-                  owner: ACME,
-                  state: "off",
-                  awaitingConfirmation: true,
-                  pendingVersion: "1.0.0",
-                }),
-              ],
-        }),
-      [`DELETE ${ORG}/owned-plugins/${ID}/pending`]: () => {
-        withdrawn = true;
-        return noContent();
-      },
-    });
-    await renderPlugins({ locale: "zh" });
-    const list = await screen.findByRole("list", { name: zh.plugins.title });
-    expect(within(list).getByText(zh.plugins.state.awaiting)).toBeTruthy();
-    await userEvent
-      .setup()
-      .click(within(list).getByRole("button", { name: zh.plugins.action.withdraw }));
-    await waitFor(() =>
-      expect(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/pending"))).toBe(true),
-    );
-    await waitFor(() => expect(screen.queryByText(zh.plugins.state.awaiting)).toBeNull());
-  });
-
-  it("a pending new version is said on the row; members see the state without 撤回", async () => {
-    stubApi({
-      [`GET ${ORG}/catalog`]: () =>
-        json(200, {
-          items: [orgItem({ owner: ACME, awaitingConfirmation: false, pendingVersion: "1.1.0" })],
-        }),
-    });
-    await renderPlugins({ locale: "zh", me: MEMBER });
-    const list = await screen.findByRole("list", { name: zh.plugins.title });
-    expect(
-      within(list).getByText(fill(zh.plugins.chips.pendingVersion, { version: "v1.1.0" })),
-    ).toBeTruthy();
-    expect(within(list).queryByRole("button", { name: zh.plugins.action.withdraw })).toBeNull();
-  });
-});
-
 describe("/plugins/<id>: the org's own plugin", () => {
   it("shows 本组织上传; the 可共享 switch calls the route and reads the plugin again", async () => {
     let shareable = false;
@@ -564,14 +432,14 @@ describe("/plugins/<id>: the org's own plugin", () => {
     expect(screen.queryByRole("button", { name: zh.common.moreActions })).toBeNull();
   });
 
-  it("while 启用 runs from the head, its other buttons are disabled (never a dead click)", async () => {
+  it("shows the enable action as busy while the switch is pending", async () => {
     let answer: () => void = () => {};
     const held = new Promise<void>((r) => {
       answer = r;
     });
     stubApi({
       [`GET ${ORG}/catalog/${ID}`]: () =>
-        json(200, detailOf(orgItem({ owner: ACME, state: "off", pendingVersion: "1.1.0" }))),
+        json(200, detailOf(orgItem({ owner: ACME, state: "off" }))),
       [`PUT ${ORG}/catalog/${ID}/switch`]: async () => {
         await held;
         return json(200, { item: orgItem({ owner: ACME, state: "on" }) });
@@ -580,11 +448,8 @@ describe("/plugins/<id>: the org's own plugin", () => {
     await renderItem({ locale: "en" });
     const user = userEvent.setup();
     const enable = await screen.findByRole("button", { name: en.plugins.action.enable });
-    const withdraw = screen.getByRole("button", { name: en.plugins.action.withdraw });
-    expect((withdraw as HTMLButtonElement).disabled).toBe(false);
     await user.click(enable);
     await waitFor(() => expect(enable.getAttribute("aria-busy")).toBe("true"));
-    expect((withdraw as HTMLButtonElement).disabled).toBe(true);
     await act(async () => answer());
     await waitFor(() => expect(enable.getAttribute("aria-busy")).toBeNull());
   });

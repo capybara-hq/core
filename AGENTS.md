@@ -182,7 +182,8 @@ Each line is the rule you must not miss; the skill has the rest.
   `packages/kernel/src/net` (and a URL a person supplies to a plugin, an overridable config URL included, through `ctx.net`). A
   platform item's scope (`all` / `optional` / `named`; an org admin may switch `all` off too,
   only built-in items are fixed) decides where it
-  is on. Install, upgrade and enable collect no input: every connector template that is on becomes a
+  is on. Org uploads accept declarative packages only. A super admin imports packages with
+  extensions or browser client code as platform plugins. Install, upgrade and enable collect no input: every connector template that is on becomes a
   connector in the org, one that needs an org credential or OAuth client waits as `needs_config`
   (待配置) until an admin configures it on the connectors page; a `needs_config` connector is never
   called. A platform item's skills, agent templates and connector templates are platform components, one version per

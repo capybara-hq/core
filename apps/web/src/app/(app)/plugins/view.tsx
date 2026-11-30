@@ -226,15 +226,6 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
                   ? [{ label: t("chips.upgrade", { version: versionLabel(upgrade) }) }]
                   : []),
                 ...(ownedBy(i, orgId) ? [{ label: t("chips.ownUpload") }] : []),
-                ...(i.awaitingConfirmation !== true && i.pendingVersion != null
-                  ? [
-                      {
-                        label: t("chips.pendingVersion", {
-                          version: versionLabel(i.pendingVersion),
-                        }),
-                      },
-                    ]
-                  : []),
               ]}
               description={descriptionOf(i, locale)}
               meta={[componentsLabel(i.componentCounts), scopeText(i)]}

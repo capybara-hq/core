@@ -185,8 +185,6 @@ export const ERROR_CODES = {
    * platform item another owner has (P3-6).
    */
   "catalog.not_owned": 409,
-  /** The item (or the version asked for) waits for the super admin's confirmation (P3-9). */
-  "catalog.item_pending": 409,
   /** Deleting a platform plugin whose extension is still enabled on the deployment. */
   "catalog.extension_enabled": 409,
   /** A super admin confirmation raced the item's removal (P3-21). */
@@ -290,6 +288,7 @@ export const ERROR_CODES = {
   /** The deployment setting `orgMarketplaceBrowse` is off: no marketplace requests. */
   "catalog.marketplace_browse_disabled": 409,
   "catalog.custom_disabled": 403,
+  "catalog.org_upload_code": 403,
   "catalog.not_deployed": 409,
   /**
    * The connector an install planned to reuse (a template it asked no input for) was removed before
@@ -321,7 +320,6 @@ export const ERROR_CODES = {
   "plugin.name_taken": 409,
   "plugin.name_reserved": 409,
   "plugin.dependency_unavailable": 409,
-  "plugin.extension_upload_pending": 501,
   "plugin.staging_not_found": 404,
   "plugin.install_failed": 502,
   "plugin.install_not_found": 404,

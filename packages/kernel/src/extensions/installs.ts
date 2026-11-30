@@ -13,7 +13,6 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KEYRING } from "../infra/tokens.js";
-import { OrgLock } from "../orgs/org-lock.js";
 import {
   fetchNpmPackage,
   IntegrityMismatchError,
@@ -142,8 +141,6 @@ export class ExtensionInstalls {
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(KEYRING) private readonly keyring: Keyring,
-    /** The owner org's lock: an org upload re-checks its org admin instead (ruling P3-10). */
-    @Inject(OrgLock) private readonly orgLock: OrgLock,
   ) {}
 
   /**
@@ -190,9 +187,7 @@ export class ExtensionInstalls {
    * - extension name equal to a config-declared one -> `extension.config_declared`;
    * - an install record of the same name comes from another npm package -> `extension.name_conflict`
    *   (a new version of the same package is an upgrade, handled elsewhere).
-   * `actor` null means the CLI (no super admin re-check, audit without an actor). `owner`: an org
-   * upload (spec §14, P3-10): the actor is re-checked as an org admin of that org (`catalog.upload`)
-   * instead of a super admin; the package is only stored, as always (nothing runs, no install).
+   * A null actor means the CLI, which audits without an actor.
    */
   async ingest(
     actor: string | null,
@@ -202,14 +197,10 @@ export class ExtensionInstalls {
       actorTokenId?: string;
       store?: "object" | "pg";
       expectPackageName?: string;
-      owner?: { orgId: string };
       /** Merged into the audit detail (a write made through the Platform tool: `via`, …). */
       auditDetail?: Record<string, unknown>;
     } = {},
   ): Promise<PackageReview> {
-    if (opts.owner !== undefined && actor === null) {
-      throw new Error("an org upload has an actor");
-    }
     const maxBytes = this.config.get().packages.maxBytes;
     if (bytes.byteLength > maxBytes) {
       throw new ApiError(
@@ -252,27 +243,21 @@ export class ExtensionInstalls {
       );
     }
 
-    // 写包之前在锁内复核发起人仍是超级管理员（守卫读到的身份可能已过期）；审计在写完后同样复核
-    if (actor !== null) await this.authorize(actor, opts.owner);
+    // Recheck the actor under the super admin lock before storing the package and before auditing.
+    if (actor !== null) await this.authorize(actor);
     await this.blobs.put(pkg, bytes, {
       source: src.source,
       ref: src.ref,
       actor,
       ...(opts.store !== undefined && { store: opts.store }),
     });
-    await this.auditUpload(
-      actor,
-      opts.actorTokenId,
-      {
-        name: m.name,
-        version: m.version,
-        sha256: pkg.sha256,
-        source: src.source,
-        ...(opts.owner !== undefined && { orgId: opts.owner.orgId }),
-        ...opts.auditDetail,
-      },
-      opts.owner,
-    );
+    await this.auditUpload(actor, opts.actorTokenId, {
+      name: m.name,
+      version: m.version,
+      sha256: pkg.sha256,
+      source: src.source,
+      ...opts.auditDetail,
+    });
 
     const set = permissionSetOfPackage(pkg);
     const snapshot = (await this.approvals.all()).get(m.name);
@@ -297,16 +282,8 @@ export class ExtensionInstalls {
    * transaction holding the lock.
    */
   @Transactional({ propagation: "requires_new" })
-  private async authorize(actor: string, owner?: { orgId: string }): Promise<void> {
-    await this.authorizeIn(actor, owner);
-  }
-
-  /** The super admin, or for an org upload the owner org's admin, re-checked under its lock. */
-  @Transactional({ propagation: "mandatory" })
-  private async authorizeIn(actor: string, owner: { orgId: string } | undefined): Promise<void> {
-    if (owner !== undefined)
-      await this.orgLock.lockAndAuthorize(owner.orgId, actor, "catalog.upload");
-    else await this.adminLock.lockAndAuthorize(actor);
+  private async authorize(actor: string): Promise<void> {
+    await this.adminLock.lockAndAuthorize(actor);
   }
 
   /**
@@ -322,12 +299,10 @@ export class ExtensionInstalls {
       version: string;
       sha256: string;
       source: IngestSource["source"];
-      orgId?: string;
       [key: string]: unknown;
     },
-    owner?: { orgId: string },
   ): Promise<void> {
-    if (actor !== null) await this.authorizeIn(actor, owner);
+    if (actor !== null) await this.adminLock.lockAndAuthorize(actor);
     await audit(this.db.db, {
       ...(actor !== null && { actorAccountId: actor }),
       ...(actorTokenId !== undefined && { actorTokenId }),

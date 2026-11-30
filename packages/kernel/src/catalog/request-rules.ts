@@ -2,7 +2,7 @@ import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
-import { isUsable, itemPendingError } from "./ownership.js";
+import { isUsable } from "./ownership.js";
 import { visibleTo } from "./scope.js";
 
 /**
@@ -25,7 +25,7 @@ async function lockItem(t: KernelSchemaDb, itemId: string) {
   if (!UUID_RE.test(itemId)) return undefined;
   return t
     .selectFrom("catalog_items")
-    .select(["id", "name", "disabled", "scope", "builtin", "deleted_at", "awaiting_confirmation"])
+    .select(["id", "name", "disabled", "scope", "builtin", "deleted_at"])
     .where("id", "=", itemId)
     .forShare()
     .executeTakeFirst();
@@ -52,19 +52,17 @@ export async function assertItemInstallable(
 }
 
 /**
- * The item is usable ({@link isUsable}): gone or disabled -> `catalog.item_disabled`; an org
- * upload still waiting for the super admin -> 409 `catalog.item_pending` (ruling P3-9).
+ * The item must be usable ({@link isUsable}). A gone or disabled item returns
+ * `catalog.item_disabled`.
  */
 function assertUsable<
   T extends {
     name: string;
     disabled: boolean;
     deleted_at: Date | null;
-    awaiting_confirmation: boolean;
   },
 >(item: T | undefined): asserts item is T {
   if (item && isUsable(item)) return;
-  if (item && item.deleted_at === null && !item.disabled) throw itemPendingError(item.name);
   throw itemDisabled();
 }
 

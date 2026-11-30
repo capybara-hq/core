@@ -17,7 +17,6 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { sameRepository } from "../packages/provenance.js";
 import { assertNotPlatformDefault } from "../themes/theme-usage.js";
@@ -41,7 +40,6 @@ import {
   readGitTreeAndOids,
   resolveGitCommit,
 } from "./git-source.js";
-import { oweOwnedPluginCleanup } from "./job-ids.js";
 import {
   fetchMarketplaceArchive,
   marketplaceNetPolicy,
@@ -57,7 +55,7 @@ import {
   MarketplacesService,
   pluginNameFrom,
 } from "./marketplaces.service.js";
-import { type Owner, releaseExtensionClaim } from "./ownership.js";
+import type { Owner } from "./ownership.js";
 import { switchOffItemConnectors } from "./plugin-connectors.js";
 import { PluginImport, type PluginReview, type ReviewProvenance } from "./plugin-import.js";
 import { cancelPendingRequests } from "./request-rules.js";
@@ -102,10 +100,6 @@ export interface CatalogItemView {
    * shareable`, P3-1); false for platform items, which pass the gate anyway.
    */
   shareable: boolean;
-  /** An org's upload carrying an extension waits for the super admin's confirmation (P3-9). */
-  awaitingConfirmation: boolean;
-  /** The org-uploaded version that waits for that confirmation (null: none). */
-  pendingVersion: string | null;
   /** Orgs it is on in: orgs with a live plugin install of it (every org for a builtin plugin). */
   enabledOrgs: number;
   /**
@@ -345,8 +339,6 @@ export class CatalogService {
     @Inject(MarketplacesService) private readonly marketplaces: MarketplacesService,
     /** Serializes a claim release with an install of that name still committing (F10). */
     @Inject(PluginInstallLock) private readonly installLock: PluginInstallLock,
-    /** A removed org-owned plugin's cleanup job, owed by the removal (transactional outbox §8.1). */
-    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     /** The orgs whose connectors a delete switches off, locked before the item (ruling P3-50). */
     @Inject(OrgLock) private readonly orgLock: OrgLock,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
@@ -703,7 +695,6 @@ export class CatalogService {
         "manifest",
         "source_format",
         "applied_at",
-        "rejected_at",
       ])
       .where(
         "item_id",
@@ -715,7 +706,7 @@ export class CatalogService {
     const byItem = new Map<string, (typeof versions)[number][]>();
     for (const v of versions) {
       // a platform item offers only versions it may use (a transferred org item's rejected or
-      // never-applied uploads stay out, ruling P3-52); an org item's pending ones show in 待确认
+      // never-applied uploads stay out, ruling P3-52)
       if (platformOwned.has(v.item_id) && !versionUsable(v)) continue;
       const list = byItem.get(v.item_id) ?? [];
       list.push(v);
@@ -903,11 +894,9 @@ export class CatalogService {
   /**
    * The soft delete of {@link remove} in the caller's transaction, without its super admin check
    * (pre-flight F14: the super admin's remove and an owner's delete or an org deletion,
-   * `OwnedItems.transferOrRemove`, share it): `deleted_at` set, a pending version cleared, the
-   * extension name claim of a first upload still waiting released (ruling P3-37, F10), its themes
-   * soft-deleted (refused with 409 `theme.platform_default` while one is the platform default),
-   * pending requests cancelled, an org-owned item's cleanup job owed
-   * (`owned-plugin-cleanup-<itemId>`), audit `catalog.removed` (`actor` null: the kernel). Returns
+   * `OwnedItems.transferOrRemove`, share it): sets `deleted_at` and soft-deletes its themes.
+   * The platform default theme prevents removal with 409 `theme.platform_default`.
+   * pending requests cancelled, and `catalog.removed` audited (`actor` null: the kernel). Returns
    * the removed item's name, or null when it is gone already.
    */
   @Transactional({ propagation: "mandatory" })
@@ -938,29 +927,12 @@ export class CatalogService {
       .set({
         deleted_at: now,
         updated_at: now,
-        pending_version: null,
-        pending_by: null,
-        pending_at: null,
       })
       .where("id", "=", itemId)
       .where("deleted_at", "is", null)
-      .returning(["name", "awaiting_confirmation", "package_name", "owner_org_id"])
+      .returning(["name", "owner_org_id"])
       .executeTakeFirst();
     if (!row) return null;
-    // An org upload still waiting: free the name when nothing is installed under its claim
-    // (ruling P3-37, pre-flight F10). Under the install lock, so an install a running confirmation
-    // is committing is seen: that claim stays for its take-out or the cleanup job
-    if (row.awaiting_confirmation && row.package_name !== null) {
-      await this.installLock.lock(row.name);
-      await releaseExtensionClaim(t, row.name, row.package_name);
-    }
-    // An org-owned plugin: its extension is taken out (and its name claim released) by the cleanup
-    // job the removal owes, whoever removes it (the super admin, its owner, an org deletion). Also
-    // while its first upload still waits: a confirmation may have committed its install and not
-    // reached its take-out yet (the job is idempotent; nothing installed changes nothing)
-    if (row.owner_org_id !== null) {
-      await oweOwnedPluginCleanup(this.outbox, itemId);
-    }
     // Its themes go with it (themes spec §6): nothing refers to a theme row (a theme picked by an
     // org or a person is an id that falls back once no live theme has it)
     await t

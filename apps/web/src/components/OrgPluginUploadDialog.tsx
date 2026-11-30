@@ -2,7 +2,6 @@
 
 import {
   Button,
-  Callout,
   ContentSection,
   Dialog,
   FilePicker,
@@ -32,7 +31,7 @@ import { uploadSkillZip } from "../lib/skills";
 import { useErrorMessage } from "../lib/use-error-message";
 import { useCatalogErrorLines } from "./CatalogParts";
 import { FormError } from "./form-error";
-import { PlatformUpdatePreviewBody, useLeftDisabledLine } from "./PlatformUpdateDialog";
+import { PlatformUpdatePreviewBody } from "./PlatformUpdateDialog";
 import { PluginReviewBody } from "./PluginReviewBody";
 import { useOrgThemeName } from "./ThemeImpact";
 
@@ -44,8 +43,7 @@ const isZip = (f: File) => /\.zip$/i.test(f.name);
  * the skill upload; the person lands on 技能). The review is the import's ({@link PluginReviewBody},
  * org mode: no scope picker), with 范围：仅本组织, the 可共享 switch for a
  * new plugin (off by default; a new version keeps the plugin's setting), the notice when the
- * package carries an extension (it waits for the super admin), and the update preview when a new
- * version without an extension applies at once (one hash covers both). Confirm: a `pending`
+ * version applies at once (one hash covers both).
  * outcome toasts 「已提交，等待超级管理员确认」.
  */
 export function OrgPluginUploadDialog({
@@ -61,7 +59,6 @@ export function OrgPluginUploadDialog({
   onClose(): void;
 }) {
   const t = useTranslations("plugins.upload");
-  const leftDisabledLine = useLeftDisabledLine();
   const toast = useToast();
   const router = useRouter();
   const errorMessage = useErrorMessage();
@@ -96,7 +93,7 @@ export function OrgPluginUploadDialog({
       keys.org(orgId).componentsAll(),
     ],
   });
-  // A confirmed upload is a new plugin or version of the org's (installed, updated or pending)
+  // A confirmed upload is a new plugin or version of the org's (installed or updated)
   const confirm = useAppMutation({
     fn: (v: { stagingId: string; reviewHash: string; shareable?: boolean }) =>
       confirmOrgUpload(orgId, v.stagingId, {
@@ -154,15 +151,10 @@ export function OrgPluginUploadDialog({
       });
       const name = staged.review.name;
       toast.success(
-        r.outcome === "pending"
-          ? t("pending")
-          : r.outcome === "updated"
-            ? t("updated", { name, version: versionLabel(staged.review.version) })
-            : t("installed", { name }),
+        r.outcome === "updated"
+          ? t("updated", { name, version: versionLabel(staged.review.version) })
+          : t("installed", { name }),
       );
-      if (r.extensionLeftDisabled !== undefined) {
-        toast.error(leftDisabledLine(r.extensionLeftDisabled, name));
-      }
       onClose();
     } catch (e) {
       if (e instanceof ApiClientError && e.code === "plugin.review_stale") {
@@ -226,11 +218,6 @@ export function OrgPluginUploadDialog({
         ) : (
           review !== null && (
             <>
-              {/* The Dialog is the one box (spec §6.7): the extension notice, then the scope, the
-                  update and the review under their headings, never cards */}
-              {review.extension !== undefined && (
-                <Callout tone="warn">{t("extensionNotice")}</Callout>
-              )}
               <ContentSection title={t("scope")} description={t("scopeOnly")}>
                 {!known ? null : existing === undefined ? (
                   <SwitchField

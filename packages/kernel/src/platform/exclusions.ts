@@ -159,11 +159,6 @@ export const PLATFORM_EXCLUSIONS: readonly {
     category: "human-only",
     reason: "Confirms a catalog item's reviewed changes, an approval decision",
   },
-  {
-    route: "POST /api/v1/admin/catalog/items/:id/reject",
-    category: "human-only",
-    reason: "Rejects a catalog item's reviewed changes, an approval decision",
-  },
   // components
   // marketplaces
   {

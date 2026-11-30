@@ -326,7 +326,7 @@
       "marketplace_browse_disabled": "The deployment settings turned off marketplace browsing for organizations.",
       "not_shareable": "Its owner organization has not made it shareable, so it cannot be shown or associated with other organizations.",
       "owner_required": "The owner organization cannot be removed from its own item's list.",
-      "item_pending": "This plugin is waiting for the super admin's confirmation and cannot be changed yet.",
+      "org_upload_code": "Remove the extension and its browser client code before uploading, or ask a super admin to import the package on the platform.",
       "extension_enabled": "This plugin's extension is still enabled on the deployment: disable it on the Extensions page first, then delete the plugin.",
       "item_removed": "This plugin has been removed.",
       "preview_stale": "What deleting this plugin does has changed since the preview. Preview it again and confirm.",
@@ -600,7 +600,6 @@
       "switch_stale": "What this changes moved on before you confirmed; review it again.",
       "builtin": "A built-in plugin's scope cannot be changed and it cannot be disabled.",
       "scope_stale": "The impact changed before you confirmed; preview it again.",
-      "extension_upload_pending": "This plugin carries an extension. It was submitted and can be used once the super admin confirms it.",
       "imported_not_updated": "The new version was added to the plugin's versions, but the platform update failed; the platform stays on its version. Update again from the plugin's page."
     },
     "lock": {
@@ -2521,12 +2520,6 @@
       "sharedItemUpdatedLabel": "Shared item updated",
       "sharedItemUpdatedTitle": "{owner} updated {name}: {from} → {to}",
       "sharedItemUpdatedHint": "The owner updated an item your organization uses.",
-      "uploadConfirmedLabel": "Upload confirmed",
-      "uploadConfirmedTitle": "The super admin confirmed {name} {version}",
-      "uploadConfirmedHint": "A super admin confirmed this version.",
-      "uploadRejectedLabel": "Upload rejected",
-      "uploadRejectedTitle": "The super admin did not approve {name} {version}",
-      "uploadRejectedHint": "A super admin rejected this version.",
       "unknownLabel": "Notice",
       "unknownTitle": "A notice from the platform",
       "item": "Item",
@@ -4458,7 +4451,6 @@
           "scope_sync_failed": "Scope sync failures",
           "extension_disabled": "Extensions disabled",
           "ownership_transferred": "Ownership transfers",
-          "org_upload_pending": "Org uploads to confirm",
           "push_auth_failed": "Push credentials rejected"
         },
         "reasons": {
@@ -4657,21 +4649,17 @@
         "since": "Since",
         "hint": "This plugin's scope turns it on, but its extension is disabled on the platform, so the scope sync installs it in no organization that lacks it. Enable the extension on the plugin's page (if another enabled extension provides the same single-provider extension point, disable that one first); the enable syncs the plugin's scope again."
       },
-      "orgUpload": {
-        "label": "Upload to confirm",
-        "title": "{org} uploaded {name}, waiting for confirmation",
-        "hint": "The upload carries an extension. Review its permissions in the Pending tab of the Plugins page, then confirm or reject it; nothing of it is usable until then.",
-        "newPlugin": "New plugin"
-      },
       "transferred": {
         "label": "Now owned by the platform",
         "title": "{name} now belongs to the platform ({why})",
         "reason": {
           "owner_deleted": "{org} deleted it",
-          "org_deleted": "{org} was deleted"
+          "org_deleted": "{org} was deleted",
+          "extension_upload_retired": "it includes an extension from {org}"
         },
         "usedBy": "{count, plural, one {# organization still uses it.} other {# organizations still use it.}}",
         "hint": "Its scope and the organizations using it are kept. Manage it like any platform item.",
+        "extensionHint": "The plugin is scoped to {org}. Super admins can change its scope on the platform.",
         "dismiss": "Got it",
         "view": "View",
         "dismissed": "Dismissed."
@@ -4722,9 +4710,6 @@
         "catalogRemoved": "Removed a plugin",
         "catalogScopeChanged": "Changed a plugin's scope",
         "catalogShownChanged": "Changed whether a plugin is shown to orgs",
-        "catalogUploadConfirmed": "Confirmed an org's plugin upload",
-        "catalogUploadRejected": "Rejected an org's plugin upload",
-        "catalogUploadWithdrawn": "Withdrew an org's plugin upload",
         "catalogOwnershipTransferred": "Moved a shared item to the platform",
         "pluginPlatformUpdated": "Updated a platform plugin",
         "pluginPlatformUpdateFailed": "A platform plugin update failed",
@@ -5583,8 +5568,6 @@
         "disabledToast": "Disabled \"{name}\".",
         "disabledNote": "Disabled on the whole platform; its scope is kept and applies again once it is enabled.",
         "notShareableNote": "Its organization does not share it: you can narrow its scope or disable it, but not show it to or associate it with other organizations.",
-        "awaitingNote": "Its first version waits for a super admin's confirmation in the Pending tab; nothing of it is usable until then.",
-        "pendingVersionNote": "Version {version} uploaded by its organization waits for a super admin's confirmation in the Pending tab.",
         "ownerValue": "{org} (new versions come from it)",
         "uiComponents": "Contributes interface components: {ids}.",
         "dependencyVersions": "The platform has {versions}.",
@@ -5988,17 +5971,6 @@
         "rejectTitle": "Reject the request of {org}",
         "reason": "Reason",
         "reasonHelp": "Optional; the requester sees it.",
-        "upload": {
-          "by": "Uploaded by {org}",
-          "newPlugin": "New plugin",
-          "update": "Update {from} → {to}",
-          "extension": "It carries an extension: once confirmed, its code runs in the kernel process for the whole platform.",
-          "confirm": "Confirm",
-          "confirmHint": "{org} uploaded this version. The extension's code runs in the kernel process for the whole platform, whatever its scope.",
-          "rejectTitle": "Reject {name} uploaded by {org}",
-          "reasonHelp": "Optional; the uploading organization sees it.",
-          "rejected": "Rejected \"{name}\"."
-        },
         "grantsTitle": "Permissions to grant"
       }
     },
@@ -6457,8 +6429,7 @@
       "not_offered": "Not offered, can be requested",
       "requested": "Requested, waiting",
       "unavailable": "Stopped by the platform",
-      "notDeployed": "Extension not on the platform",
-      "awaiting": "Waiting for the super admin's confirmation"
+      "notDeployed": "Extension not on the platform"
     },
     "action": {
       "enable": "Turn on",
@@ -6466,12 +6437,10 @@
       "request": "Request",
       "requestEnable": "Ask to turn on",
       "requestImport": "Request install",
-      "withdraw": "Withdraw",
       "delete": "Delete"
     },
     "chips": {
       "upgrade": "Update {version}",
-      "pendingVersion": "New version {version} waiting for the super admin's confirmation",
       "ownUpload": "Uploaded by this organization"
     },
     "meta": {
@@ -6488,7 +6457,6 @@
       "undo": "Undo",
       "disabled": "\"{name}\" turned off.",
       "requested": "Request submitted.",
-      "withdrawn": "Upload of \"{name}\" withdrawn.",
       "shareOn": "\"{name}\" is now shareable.",
       "shareOff": "\"{name}\" is no longer shareable."
     },
@@ -6532,12 +6500,10 @@
       "scope": "Scope",
       "shareable": "Shareable",
       "newVersion": "This is a new version of this organization's plugin \"{name}\"; it keeps the plugin's shareable setting.",
-      "extensionNotice": "This plugin contains an extension, whose code runs in the platform's kernel process. It is turned on only after the super admin confirms it.",
       "updateTitle": "Update preview",
       "confirm": "Confirm upload",
       "cancel": "Cancel",
       "back": "Choose again",
-      "pending": "Submitted, waiting for the super admin's confirmation",
       "installed": "\"{name}\" uploaded.",
       "updated": "\"{name}\" updated to {version}.",
       "skillUploaded": "Skill \"{name}\" uploaded.",

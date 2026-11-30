@@ -315,8 +315,6 @@ describe("share gate", () => {
     expect(list.find((i) => i.id === itemId)).toMatchObject({
       owner: { kind: "org", orgId: orgA, name: "A" },
       shareable: false,
-      awaitingConfirmation: false,
-      pendingVersion: null,
     });
     expect(list.find((i) => i.id === platformId)).toMatchObject({
       owner: { kind: "platform" },
@@ -491,36 +489,6 @@ describe("share gate", () => {
       .executeTakeFirstOrThrow();
     expect(row).toEqual({ status: "pending", item_id: null });
     expect(await listed(itemId)).toEqual([orgA]);
-  });
-
-  it("other orgs' catalog views carry no pending upload", async () => {
-    const { itemId } = await ownedPlugin({ shareable: true, extra: [env.orgId] });
-    // a new version waiting: the item serves its platform version, the pending one is the owner's
-    await env.db
-      .updateTable("catalog_items")
-      .set({ pending_version: "2.0.0" })
-      .where("id", "=", itemId)
-      .execute();
-    const other = (await orgCatalog(env.orgId)).find((i) => i.id === itemId) as Record<
-      string,
-      unknown
-    >;
-    expect(other).toBeDefined();
-    expect("pendingVersion" in other).toBe(false);
-    expect("awaitingConfirmation" in other).toBe(false);
-    const own = (await orgCatalog(orgA, env.root)).find((i) => i.id === itemId);
-    expect(own).toMatchObject({ awaitingConfirmation: false, pendingVersion: "2.0.0" });
-    // a first version waiting is in no other org's catalog at all (ruling P3-9, Task 6)
-    await env.db
-      .updateTable("catalog_items")
-      .set({ awaiting_confirmation: true })
-      .where("id", "=", itemId)
-      .execute();
-    expect((await orgCatalog(env.orgId)).map((i) => i.id)).not.toContain(itemId);
-    expect((await orgCatalog(orgA, env.root)).find((i) => i.id === itemId)).toMatchObject({
-      awaitingConfirmation: true,
-      state: "awaiting_confirmation",
-    });
   });
 
   it("a component switch-on waits for an unshare that holds the row and then sees the narrowed scope", async () => {

@@ -35,13 +35,11 @@ export type PlatformInboxItem =
   | { type: "permission_confirmation"; id: string; createdAt: string; item: CatalogItem }
   | { type: "scope_sync_failed"; id: string; createdAt: string; failure: ScopeSyncFailure }
   | { type: "extension_disabled"; id: string; createdAt: string; disabled: ExtensionDisabled }
-  | { type: "org_upload_pending"; id: string; createdAt: string; item: CatalogItem }
   | { type: "ownership_transferred"; id: string; createdAt: string; notice: PlatformNotice }
   | { type: "push_auth_failed"; id: string; createdAt: string; notice: PushAuthNotice };
 
 /**
- * A platform notice (kernel `platform_notices`): a deleted org's (or owner's) shared item now
- * belongs to the platform; `usedBy` other orgs still use it. Shown until a super admin dismisses it.
+ * An org's item was transferred to the platform. The notice stays until a super admin dismisses it.
  */
 export interface PlatformNotice {
   id: string;
@@ -51,7 +49,7 @@ export interface PlatformNotice {
     ref: { kind: "plugin" | "skill" | "agent_template"; id: string };
     name: string;
     fromOrg: { id: string; name: string };
-    reason: "owner_deleted" | "org_deleted";
+    reason: "owner_deleted" | "org_deleted" | "extension_upload_retired";
     usedBy: number;
   };
 }
@@ -74,7 +72,6 @@ export const PLATFORM_INBOX_TYPES = [
   "scope_sync_failed",
   "extension_disabled",
   "ownership_transferred",
-  "org_upload_pending",
   "push_auth_failed",
 ] as const satisfies readonly PlatformInboxItem["type"][];
 
@@ -112,7 +109,6 @@ export function platformInboxHref(item: PlatformInboxItem): string {
   switch (item.type) {
     case "catalog_request":
     case "permission_confirmation":
-    case "org_upload_pending":
       return "/admin/plugins/pending";
     case "scope_sync_failed":
       return `/admin/plugins/${encodeURIComponent(item.failure.item.id)}`;
@@ -142,7 +138,6 @@ export function platformInboxTypeHref(type: PlatformInboxType): string {
   switch (type) {
     case "catalog_request":
     case "permission_confirmation":
-    case "org_upload_pending":
       return "/admin/plugins/pending";
     case "scope_sync_failed":
     case "extension_disabled":

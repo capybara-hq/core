@@ -16,14 +16,13 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { type ExpressionBuilder, sql } from "kysely";
 import semver from "semver";
-import { ClientBuilds } from "../client/client-builds.service.js";
 import { checkClientFiles } from "../client/client-files.js";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { ExtensionAdminOps, type InstallView } from "../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../extensions/admin-view.js";
 import { writeSnapshot } from "../extensions/approvals.js";
-import { blobKey, ExtensionBlobs } from "../extensions/blobs.js";
+import { ExtensionBlobs } from "../extensions/blobs.js";
 import { ExtensionInstalls } from "../extensions/installs.js";
 import { PluginApproveLock, PluginInstallLock } from "../extensions/locks.js";
 import { unrunMigrations } from "../extensions/migrate-lock.js";
@@ -54,7 +53,6 @@ import { audit } from "../identity/audit.js";
 import { assertCustomAllowed } from "../identity/settings.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
-import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -111,12 +109,12 @@ import {
   assertPackageFree,
   assertShareable,
   packageOwner,
-  releaseExtensionClaim,
   shareGate,
   usableBy,
 } from "./ownership.js";
 import { PlanStale, PlatformComponents, type PreparedSync } from "./platform-components.js";
 import {
+  assertDeclarativeUpload,
   type PluginContents,
   PluginPackageError,
   readPluginFiles,
@@ -441,17 +439,6 @@ export interface PluginConfirmResult {
   /** null when there is nothing to deploy (no extension, or keep). */
   deploy: ExtensionDeployResult | null;
   /**
-   * An org upload with an extension: the version waits for the super admin's confirmation
-   * (ruling P3-10); nothing was approved, installed or synced.
-   */
-  pending: boolean;
-  /**
-   * The confirm made the item's first usable version: it created the item, or it replaced an org
-   * upload's first version that was still waiting for the super admin with a version without an
-   * extension (applied at once, plan Task 6).
-   */
-  firstVersion: boolean;
-  /**
    * A confirm with `deploy: false` that approved the extension's permissions (its snapshot
    * written): what {@link PluginImport.restoreApproval} needs to put the previous approval back
    * when the step that was to deploy it fails. Never sent over HTTP (the route always deploys).
@@ -536,11 +523,8 @@ export interface StagedTarget {
   /** The review's own hash (an org's review of an update shows a combined one, P3-12). */
   reviewHash: string;
   /** The review has an extension. */
-  extension: boolean;
   /** The live item exists already (a new version), owned by the staging's org. */
   existing: boolean;
-  /** That item's first version still waits for the super admin (P3-9). */
-  awaiting: boolean;
   /** The version is imported already (pre-flight F4). */
   retry: boolean;
   /** The target as the platform updater reads it (the staged manifest and files). */
@@ -647,8 +631,6 @@ export class PluginImport {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** The platform rows of a new item's components, written in the confirm's transaction. */
     @Inject(PlatformComponents) private readonly platform: PlatformComponents,
-    /** The client build of a dropped org upload's package is deleted with it. */
-    @Inject(ClientBuilds) private readonly clientBuilds: ClientBuilds,
     /** The item's scope sync, owed by the confirm's commit when it deploys no extension. */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
   ) {
@@ -854,6 +836,7 @@ export class PluginImport {
 
     // 1. Every check (nothing written)
     const m = pkg.manifest;
+    if (owner !== undefined) assertDeclarativeUpload(m);
     const packageName = packageNameOf(pkg);
     const format: PluginSourceFormat = opts.claude !== undefined ? "claude-code" : "capybara";
     this.checkExpected(pkg, opts.expect, format);
@@ -901,7 +884,7 @@ export class PluginImport {
     }
     // An org's own version imported but not applied: its update is retried (pre-flight F4)
     const retry =
-      owner !== undefined && !m.extension
+      owner !== undefined
         ? await unappliedOwnVersion(this.db, m.name, owner.orgId, {
             packageName,
             version: m.version,
@@ -1025,8 +1008,6 @@ export class PluginImport {
         {
           ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
           ...(bootstrap && { store: "pg" as const }),
-          // an org upload only stores the package (nothing runs until the super admin confirms)
-          ...(owner !== undefined && { owner }),
         },
       );
     }
@@ -1212,7 +1193,7 @@ export class PluginImport {
     const staged = row.manifest as StagedPlugin;
     const item = await this.db
       .selectFrom("catalog_items")
-      .select(["id", "awaiting_confirmation"])
+      .select("id")
       .where("id", "=", staged.itemId)
       .where("deleted_at", "is", null)
       .where((eb) =>
@@ -1232,9 +1213,7 @@ export class PluginImport {
       itemId: staged.itemId,
       version: staged.version,
       reviewHash: review.reviewHash,
-      extension: review.extension !== undefined,
       existing: item !== undefined,
-      awaiting: item?.awaiting_confirmation === true,
       retry: staged.retry === true,
       target:
         imported !== undefined
@@ -1270,9 +1249,7 @@ export class PluginImport {
    * An org upload (`opts.owner`, spec §14): only that org's staging; the actor re-checked as its
    * admin; `scope` / `orgs` are not taken: a new item is owned by the org, scope `named: [owner]`,
    * not shown to other orgs, `shareable` as given (default false). Custom deny, the name owner and
-   * the dependencies are checked again under the item name's lock. A package with an extension
-   * is stored and its extension name claimed, nothing approved or installed: the version waits
-   * for the super admin (`pending`, ruling P3-10; see {@link commit}).
+   * the dependencies are checked again under the item name's lock.
    */
   async confirm(
     actor: string | null,
@@ -1352,19 +1329,15 @@ export class PluginImport {
     const src = row.source as PluginImportSource;
     if (input.reviewHash !== review.reviewHash) throw reviewStale(review);
     const manifest = staged.manifest;
+    if (owner !== undefined) assertDeclarativeUpload(manifest);
     const reviewed = review.extension;
-    // Read the stored package outside the transaction (unless it was already installed as is, or
-    // an org upload, which approves nothing)
+    // Read the stored package outside the transaction unless it was already installed as is
     const stored =
-      reviewed && reviewed.action !== "keep" && owner === undefined
-        ? await this.readStored(reviewed.sha256)
-        : undefined;
+      reviewed && reviewed.action !== "keep" ? await this.readStored(reviewed.sha256) : undefined;
     // The platform components of the item's first usable version: planned and their files copied
     // (keyed by content) before the transaction, their rows written in it
     const prepared =
-      staged.retry === true || (owner !== undefined && reviewed !== undefined)
-        ? undefined
-        : await this.prepareFirstVersion(staged, row.object_prefix, owner);
+      staged.retry === true ? undefined : await this.prepareFirstVersion(staged, row.object_prefix);
 
     const committed = await this.commit(
       actor,
@@ -1381,23 +1354,11 @@ export class PluginImport {
     );
 
     const { now } = committed;
-    if (committed.pending) {
-      // Waits for the super admin (P3-10): no platform components, nothing deployed
-      return {
-        item: await this.itemView(committed.itemId),
-        created: committed.created,
-        deploy: null,
-        pending: true,
-        firstVersion: false,
-      };
-    }
     if (input.deploy === false) {
       return {
         item: await this.itemView(committed.itemId),
         created: committed.created,
         deploy: null,
-        pending: false,
-        firstVersion: committed.firstVersion,
         ...(now &&
           committed.previous !== undefined && {
             approval: { review, extension: now, previous: committed.previous },
@@ -1420,34 +1381,28 @@ export class PluginImport {
       item: await this.itemView(committed.itemId),
       created: committed.created,
       deploy,
-      pending: false,
-      firstVersion: committed.firstVersion,
     };
   }
 
   /**
    * The platform components of the staged version when its confirm will most likely make it the
    * item's first usable version ({@link commit} decides under its locks): no live item of the name
-   * yet, or an org upload replacing its own first upload still awaiting confirmation. Planned from
+   * yet. Planned from
    * the staged content and their files copied, outside any transaction; otherwise undefined.
    */
   private async prepareFirstVersion(
     staged: StagedPlugin,
     objectPrefix: string | null,
-    owner: ImportOwner | undefined,
   ): Promise<PreparedSync | undefined> {
     const live = await this.db
       .selectFrom("catalog_items")
-      .select(["id", "awaiting_confirmation", "owner_org_id"])
+      .select("id")
       .where("name", "=", staged.manifest.name)
       .where("deleted_at", "is", null)
       .executeTakeFirst();
-    const first =
-      live === undefined ||
-      (owner !== undefined && live.awaiting_confirmation && live.owner_org_id === owner.orgId);
-    if (!first) return undefined;
+    if (live !== undefined) return undefined;
     return this.platform.prepareImport({
-      itemId: live?.id ?? staged.itemId,
+      itemId: staged.itemId,
       plugin: staged.manifest.name,
       version: staged.version,
       manifest: staged.manifest,
@@ -1462,17 +1417,7 @@ export class PluginImport {
    * its install lock (stale -> `plugin.review_stale`), its snapshot approved, and the catalog
    * version written under the item name's lock.
    *
-   * An org upload with an extension (ruling P3-10) approves nothing: under the install lock it
-   * claims the extension name for its package (another package's -> 409
-   * `extension.name_conflict` naming its owner, before anything is written), and the version
-   * written becomes the item's pending one (`pending_version` / `_by` / `_at`; a first version
-   * also `awaiting_confirmation`). A later upload replaces the pending version (P3-11). An org
-   * upload without an extension for an item whose first version still waits (plan Task 6) replaces
-   * that upload and applies at once: the item stops waiting and the claim is released (nothing
-   * was installed under it).
-   *
-   * The item's first usable version (a new item not waiting, or an awaiting first upload replaced)
-   * writes the platform rows of its skills, agent templates, connector templates and themes
+   * The first version writes the platform rows of its skills, agent templates, connector templates and themes
    * (plugin scope phase 2) from `prepared` (their files copied before the transaction, keyed by
    * content): a failure rolls the whole confirm back, and a retry copies nothing again. A plan made
    * for another item or version, or a component changed since it -> `plugin.review_stale`. A new
@@ -1499,10 +1444,6 @@ export class PluginImport {
     itemId: string;
     /** This confirm created the catalog item (a first import of the name). */
     created: boolean;
-    /** The item's first usable version (see {@link PluginConfirmResult.firstVersion}). */
-    firstVersion: boolean;
-    /** An org upload's version waits for the super admin. */
-    pending: boolean;
     now: PluginReviewExtension | undefined;
     previous: PreviousSnapshot | null | undefined;
   }> {
@@ -1542,7 +1483,7 @@ export class PluginImport {
     // of a live item (which keeps its scope)
     const existing = await t
       .selectFrom("catalog_items")
-      .select(["id", "scope", "awaiting_confirmation", "package_name"])
+      .select(["id", "scope"])
       .where("name", "=", m.name)
       .where("deleted_at", "is", null)
       .forUpdate()
@@ -1565,21 +1506,12 @@ export class PluginImport {
       if (pluginReviewHash({ ...review, extension: now }, staged.files) !== review.reviewHash) {
         throw stale();
       }
-      if (owner !== undefined) {
-        // An org upload only claims the name (P3-10): the super admin approves and installs it
-        await t
-          .insertInto("extension_name_owners")
-          .values({ name: reviewed.name, package_name: staged.packageName as string })
-          .onConflict((oc) => oc.column("name").doNothing())
-          .execute();
-        await assertPluginNameOwner(t, reviewed.name, staged.packageName);
-      }
       // A foreseeable deploy failure (a downgrade to a version with unrun migrations) is refused
       // before anything is written
       if (now.action === "upgrade" && stored) {
         await assertDowngradable(t, now, stored.migrationSql);
       }
-      if (owner === undefined && (now.action === "install" || now.action === "upgrade")) {
+      if (now.action === "install" || now.action === "upgrade") {
         previous = await this.approve(actor, review, staged, now, stored as ExtensionPackage, opts);
       }
     }
@@ -1622,8 +1554,6 @@ export class PluginImport {
       return {
         itemId: existing.id,
         created: false,
-        firstVersion: false,
-        pending: false,
         now,
         previous,
       };
@@ -1710,43 +1640,8 @@ export class PluginImport {
     if (item !== undefined) {
       for (const org of requestOrgs) await addScopeOrg(t, actor, item, org, opts);
     }
-    const pending = owner !== undefined && reviewed !== undefined;
-    // An org's first version without an extension is installed at once: applied (P3-52)
-    if (owner !== undefined && created && !pending)
-      await markVersionApplied(t, itemId, staged.version);
-    if (pending) {
-      // Waits for the super admin; a later upload replaces the pending version (P3-10, P3-11)
-      await t
-        .updateTable("catalog_items")
-        .set({
-          ...(created && { awaiting_confirmation: true }),
-          pending_version: staged.version,
-          pending_by: actor,
-          pending_at: sql<Date>`now()` as unknown as Date,
-        })
-        .where("id", "=", itemId)
-        .execute();
-    }
-    // A first version still waiting replaced by one without an extension: applied at once
-    const replacedAwaiting =
-      owner !== undefined && !pending && existing?.awaiting_confirmation === true;
-    if (replacedAwaiting) {
-      await t
-        .updateTable("catalog_items")
-        .set({
-          awaiting_confirmation: false,
-          pending_version: null,
-          pending_by: null,
-          pending_at: null,
-          latest_version: staged.version,
-        })
-        .where("id", "=", itemId)
-        .execute();
-      await markVersionApplied(t, itemId, staged.version);
-      await releaseExtensionClaim(t, m.name, existing.package_name);
-    }
-    const firstVersion = (created && !pending) || replacedAwaiting;
-    if (firstVersion) {
+    if (owner !== undefined && created) await markVersionApplied(t, itemId, staged.version);
+    if (created) {
       if (prepared?.plan.itemId !== itemId || prepared.plan.version !== staged.version) {
         throw stale();
       }
@@ -1762,7 +1657,7 @@ export class PluginImport {
     // its deploy owes it (`oweDeployedExtensionSync`), so no sync runs before it is enabled; or a
     // platform update to this version follows: its commit owes it
     const deploys = now !== undefined && now.action !== "keep";
-    if (!pending && !deploys && !updateFollows) {
+    if (!deploys && !updateFollows) {
       const item = await t
         .selectFrom("catalog_items")
         .select("scope")
@@ -1775,8 +1670,6 @@ export class PluginImport {
     return {
       itemId,
       created,
-      firstVersion,
-      pending,
       now,
       previous,
     };
@@ -2033,7 +1926,7 @@ export class PluginImport {
       const t = this.db;
       const locked = await t
         .selectFrom("plugin_import_staging")
-        .select(["id", "org_id", "review", "manifest"])
+        .select("id")
         .where("id", "=", r.id)
         .where("expires_at", "<=", sql<Date>`now()`)
         .forUpdate()
@@ -2042,89 +1935,8 @@ export class PluginImport {
       if (!locked) return false;
       if (r.object_prefix) await this.files.deployment().deletePrefix(r.object_prefix);
       await t.deleteFrom("plugin_import_staging").where("id", "=", r.id).execute();
-      await this.dropOrgPackage(locked);
       return true;
     });
-  }
-
-  /**
-   * An expired org staging's extension package (an org upload stores it at prepare, P3-10): removed
-   * with the staging unless something else uses it — an install (running or migrated), a catalog
-   * version, another staging — or it was stored by anyone else (the package row's source must be
-   * this staging's own `catalog` ref). A platform staging keeps its package, as before. Its object
-   * is deleted after the commit.
-   */
-  @Transactional({ propagation: "mandatory" })
-  private async dropOrgPackage(row: {
-    org_id: string | null;
-    review: unknown;
-    manifest: unknown;
-  }): Promise<void> {
-    const sha = (row.review as PluginReview).extension?.sha256;
-    if (row.org_id === null || sha === undefined) return;
-    const staged = row.manifest as StagedPlugin;
-    const t = this.db;
-    const pkg = await t
-      .selectFrom("extension_packages")
-      .select("blob_store")
-      .where("sha256", "=", sha)
-      .where("source", "=", "catalog")
-      .where("source_ref", "=", `${staged.itemId}@${staged.version}`)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!pkg) return;
-    // org-filter: whether any staging of any org still uses the package (content-addressed sha)
-    const used =
-      (await t
-        .selectFrom("extension_installs")
-        .select("name")
-        .where((eb) => eb.or([eb("sha256", "=", sha), eb("migrated_sha", "=", sha)]))
-        .executeTakeFirst()) ??
-      (await t
-        .selectFrom("catalog_item_versions")
-        .select("version")
-        .where("extension_sha256", "=", sha)
-        .executeTakeFirst()) ??
-      (await t
-        .selectFrom("plugin_import_staging")
-        .select("id")
-        .where(sql<boolean>`review->'extension'->>'sha256' = ${sha}`)
-        .executeTakeFirst());
-    if (used !== undefined) return;
-    const build = await t
-      .selectFrom("extension_client_builds")
-      .select("object_prefix")
-      .where("package_sha256", "=", sha)
-      .executeTakeFirst();
-    // extension_blobs (a PG-stored package) and extension_client_builds go with the row (ON
-    // DELETE CASCADE)
-    await t.deleteFrom("extension_packages").where("sha256", "=", sha).execute();
-    if (build !== undefined) {
-      afterCommit(async () => {
-        try {
-          await this.clientBuilds.deleteFiles(sha, build.object_prefix);
-        } catch (err) {
-          this.log.warn("cannot delete an expired org upload's client build objects", {
-            sha256: sha,
-            err,
-          });
-        }
-      });
-    }
-    // The object only once the row is gone for good: a failure leaves an unreferenced object
-    // (harmless; a later upload of the same bytes rewrites it), never a row without its bytes
-    if (pkg.blob_store === "object") {
-      afterCommit(async () => {
-        try {
-          await this.files.deployment().delete(blobKey(sha));
-        } catch (err) {
-          this.log.warn("cannot delete an expired org upload's extension package object", {
-            sha256: sha,
-            err,
-          });
-        }
-      });
-    }
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -2387,7 +2199,6 @@ export class PluginImport {
                 "i.builtin",
                 "i.disabled",
                 "i.deleted_at",
-                "i.awaiting_confirmation",
                 "i.owner_org_id",
                 "i.shareable",
                 "so.org_id as listed",

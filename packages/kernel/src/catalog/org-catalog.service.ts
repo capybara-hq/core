@@ -37,7 +37,7 @@ import {
 import { itemView, ownerOnlyFacts, versionUsable } from "./catalog-items.js";
 import { connectorTemplatesOn } from "./component-state.js";
 import { LIVE_INSTALL_STATUSES } from "./install-status.js";
-import { itemPendingError, ownerOf, ownersOf } from "./ownership.js";
+import { ownerOf, ownersOf } from "./ownership.js";
 import {
   PluginInstaller,
   type UninstallPreview,
@@ -142,12 +142,10 @@ export class OrgCatalogService {
     const inList = new Set(listed.map((r) => r.item_id));
     // Hidden `named` items (not listed, not shown to other orgs) are absent; shown ones are
     // `not_offered`
-    // An org upload waiting for the super admin is its owner's only (ruling P3-9)
     const items = all.filter(
       (i) =>
-        (!i.awaiting_confirmation || i.owner_org_id === orgId) &&
-        (visibleTo({ scope: i.builtin ? "all" : i.scope }, inList.has(i.id)) ||
-          requestable(i, inList.has(i.id))),
+        visibleTo({ scope: i.builtin ? "all" : i.scope }, inList.has(i.id)) ||
+        requestable(i, inList.has(i.id)),
     );
     if (items.length === 0) return [];
     const sw = new Map(switches.map((r) => [r.item_id, r.enabled]));
@@ -164,7 +162,6 @@ export class OrgCatalogService {
           "object_prefix",
           "files",
           "applied_at",
-          "rejected_at",
         ])
         .where("item_id", "in", ids)
         .execute(),
@@ -234,8 +231,6 @@ export class OrgCatalogService {
         offCount: _offCount,
         pending: _pending,
         shownToOthers: _shown,
-        awaitingConfirmation,
-        pendingVersion,
         ...view
       } = itemView(i, vs, 0, undefined, ownerOnlyFacts(ownerOf(i.owner_org_id, owners)));
       const latest = vs.find((v) => v.version === i.latest_version);
@@ -252,8 +247,7 @@ export class OrgCatalogService {
         extName !== undefined &&
         loaded.has(extName) &&
         !(await this.effective.get(orgId, extName)).ok;
-      if (i.awaiting_confirmation) state = "awaiting_confirmation";
-      else if (i.disabled) {
+      if (i.disabled) {
         state = "unavailable";
         reason = "plugin_disabled";
       } else if (requestable(i, inList.has(i.id))) state = "not_offered";
@@ -274,13 +268,11 @@ export class OrgCatalogService {
       }
       out.push({
         ...view,
-        // A pending upload is the owner's business only (other orgs never learn of it)
-        ...(i.owner_org_id === orgId && { awaitingConfirmation, pendingVersion }),
         scope,
         builtin: i.builtin,
         state,
         ...(reason !== undefined && { reason }),
-        switchable: state !== "not_offered" && state !== "awaiting_confirmation" && switchable(i),
+        switchable: state !== "not_offered" && switchable(i),
         notDeployed: latest !== undefined && undeployed.has(i.id),
         installed: a
           ? {
@@ -530,12 +522,6 @@ export class OrgCatalogService {
       .where("deleted_at", "is", null)
       .executeTakeFirst();
     if (!item) throw itemNotFound();
-    // An org upload waiting for the super admin: absent for other orgs, not switchable by its
-    // owner (ruling P3-9)
-    if (item.awaiting_confirmation) {
-      if (item.owner_org_id !== orgId) throw itemNotFound();
-      throw itemPendingError(item.name);
-    }
     const listed = await this.db
       .selectFrom("catalog_item_scope_orgs")
       .select("item_id")

@@ -46,7 +46,6 @@ beforeEach(async () => {
 const NO_ITEMS = {
   catalog_request: 0,
   permission_confirmation: 0,
-  org_upload_pending: 0,
   scope_sync_failed: 0,
   extension_disabled: 0,
   ownership_transferred: 0,
@@ -342,7 +341,7 @@ describe("platform inbox", () => {
     expect(await count()).toBe(2);
   });
 
-  it("byType counts every source, the pending list split by owner, and sums to total", async () => {
+  it("byType counts every source and sums to the total", async () => {
     const itemId = randomUUID();
     await env.db
       .insertInto("catalog_items")
@@ -374,23 +373,22 @@ describe("platform inbox", () => {
         }),
       })
       .execute();
-    const pending = (kind: "platform" | "org") =>
+    const pending = () =>
       ({
         id: randomUUID(),
         updatedAt: new Date().toISOString(),
-        owner: kind === "org" ? { kind, orgId: env.orgId, orgName: "Acme" } : { kind },
+        owner: { kind: "platform" },
       }) as unknown as CatalogItemView;
     // the requests and the pending list from stubs (their own tests cover them), the rest from PG
     const service = new PlatformInboxService(
       { listDeployment: async () => [], countPendingDeployment: async () => 2 },
-      { list: (async () => [pending("platform"), pending("org")]) as never },
+      { list: (async () => [pending(), pending()]) as never },
       env.k.app.get(KernelDb),
     );
     const view = await service.list();
     expect(view.byType).toEqual({
       catalog_request: 2,
-      permission_confirmation: 1,
-      org_upload_pending: 1,
+      permission_confirmation: 2,
       scope_sync_failed: 1,
       extension_disabled: 0,
       ownership_transferred: 1,

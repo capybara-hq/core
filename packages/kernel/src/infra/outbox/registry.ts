@@ -427,22 +427,6 @@ export const OUTBOX_JOBS = {
     // as a chunk job: retried while one of its items' extensions is not loaded on the replica
     opts: SCOPE_JOB_OPTS,
   },
-  // `catalog/job-ids.ts` OWNED_PLUGIN_CLEANUP_JOB: owed by the removal of an org-owned plugin
-  // (and by a confirmation that took out the extension of an item removed meanwhile), under
-  // `ownedPluginCleanupJobId` (spec §8.1)
-  "owned-plugin-cleanup": {
-    queue: "cap-kernel-maintenance",
-    idempotent:
-      "the cleanup takes the extension out only while no live item uses it, and a missing install or a released claim changes nothing",
-    processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    // a few retries while PG is briefly unavailable; removed once done
-    opts: {
-      attempts: 3,
-      backoff: { type: "exponential", delay: 5_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
-  },
   // `automations/job-ids.ts` AUTOMATION_FIRE_JOB: owed by the transaction that writes a pending task run
   // (the scan's tick, a person's "run now"), under `automationFireJobId` (spec §8.1)
   "automation-fire": {

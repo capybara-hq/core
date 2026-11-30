@@ -133,19 +133,6 @@ export type OrgNotice = { id: string; createdAt: string } & (
         owner: NoticeOwner;
       };
     }
-  | {
-      kind: "upload_confirmed";
-      detail: { name: string; displayName?: LocalizedName | null; version: string };
-    }
-  | {
-      kind: "upload_rejected";
-      detail: {
-        name: string;
-        displayName?: LocalizedName | null;
-        version: string;
-        reason: string | null;
-      };
-    }
 );
 
 /** An item carrying an org notice (every kind of {@link OrgNotice}, also one this app does not know). */

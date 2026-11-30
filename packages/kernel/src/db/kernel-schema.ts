@@ -2511,11 +2511,7 @@ export interface ExtensionClientReportsTable {
 }
 
 /** 0084 (0121 dropped `skill_renamed`): the kinds of {@link OrgNoticesTable}. */
-export type OrgNoticeKind =
-  | "item_shared"
-  | "shared_item_updated"
-  | "upload_confirmed"
-  | "upload_rejected";
+export type OrgNoticeKind = "item_shared" | "shared_item_updated";
 
 /** 0082: a notice for an org's admins (an inbox item), until one of them dismisses it. */
 export interface OrgNoticesTable {
@@ -2631,11 +2627,7 @@ export interface CatalogItemsTable {
   /** 0084: the owner shares it with other orgs (the gate is `owner_org_id IS NULL OR shareable`). */
   shareable: Dflt<boolean>;
   /** 0084: an upload waits for the super admin's confirmation of its permission digest. */
-  awaiting_confirmation: Dflt<boolean>;
   /** 0084: the uploaded version not yet confirmed. */
-  pending_version: NullableDflt<string>;
-  pending_by: NullableDflt<string>;
-  pending_at: NullableDflt<Date | string>;
 }
 
 /** 0075: the orgs a `named` item is offered to. */
@@ -2847,7 +2839,6 @@ export interface CatalogItemVersionsTable {
    */
   applied_at: TsNullable;
   /** 0084 (ruling P3-52): when the super admin rejected this pending org version. */
-  rejected_at: TsNullable;
   /**
    * 0107: the keys of `suggestedAppearance.replacements` in plugin.json order (jsonb does not keep
    * key order); null without replacements.
