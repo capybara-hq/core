@@ -93,7 +93,17 @@ Kernel file and test paths in the slices are relative to `packages/kernel/` unle
 - [ ] Delete `src/config/permission-migration.ts`, `LEGACY_PERMISSION_KEYS`,
   `LEGACY_OFF_NETWORK_CEILING` and special legacy key handling in `src/config/load.ts`.
   Delete `config migrate-permissions` from the CLI's command, dispatch and help. Use the
-  current config schema and its ordinary validation.
+  current config schema and its ordinary validation. Remove the obsolete conversion guidance from
+  `src/config/schema.ts` and regenerate `docs/config.md` with `pnpm gen:config-docs`.
+- [ ] In `test/config/load.test.ts`, add table-driven loader regressions for
+  `devices.autoMode` and `devices.fullAccess` from file config and from
+  `CAPYBARA_DEVICES__AUTO_MODE` and `CAPYBARA_DEVICES__FULL_ACCESS`. The ordinary
+  `envOverrides` path produces both old keys and the strict `devices` schema reports
+  `unrecognized_keys`. Assert startup config loading throws `ConfigError` with
+  `unknown config key devices.autoMode` or `unknown config key devices.fullAccess`,
+  including when the current outside-sandbox key is set alongside the old one. Assert the
+  diagnostic omits the configured value. Retain the general unknown prefixed-env test and
+  cover unrelated env variables and intentionally ignored prefixes with a successful load.
 - [ ] Remove legacy key conversions, fallbacks and dual writes from
   `src/sandbox/device-sandbox-settings.ts`, `src/orgs/device-network-setting.ts`,
   `src/orgs/settings.service.ts` and `src/identity/settings.ts`. In
@@ -104,11 +114,25 @@ Kernel file and test paths in the slices are relative to `packages/kernel/` unle
   `sandboxToolPolicy`, `deployment`, `sandboxLimits`, and `effectiveNetwork` in the API
   response. Model partial cache updates locally where needed. Remove `OLDER_KERNEL_PENDING`
   from `tools/checks/src/web-ui.ts` and revise the existing check's README entry. Run the
-  existing older-kernel red fixture through the check tests.
+  existing older-kernel red fixture through the check tests. Coordinate the
+  `OLDER_KERNEL_PENDING` change with batch 0 slice 0e
+  ([`chore/remove-empty-ratchets`](https://github.com/capybara-hq/core/pull/1183)). The
+  branches overlap in the web UI checker. The later-merging branch rebases and reruns the
+  affected checker tests.
+- [ ] Before release, inspect the active production configuration and effective service env
+  under `/opt/capybara`, the local dev stack's configuration and effective env, and the active
+  Nacos config document and any associated env overrides. Check for the two old nested keys and
+  both old environment variable names, including old keys in whole-section JSON overrides.
+  Record the source checked and whether each old key was present in the slice 2 PR. Record
+  missing access as unverified and coordinate with the operator to finish the check before
+  rollout. Report key names and presence only. Resolve any hits in the source using current
+  settings before starting the new build. If the intended policy keeps devices on an
+  allowlist, set `devices.network.ceiling: allowlist` explicitly.
 - [ ] Amend permission config activation, approval-only profiles and the relevant settings
   guidance. Run `test/config/permission-config-activation.test.ts`,
   `test/config/permission-config-activation.dual.test.ts`, `apps/web/test/org-settings.test.tsx`
-  and the changed check and config tests. Commit and open the draft.
+  and `test/config/load.test.ts` plus any other changed check and config tests. Commit and
+  open the draft.
 
 ## 3. Files, shares and retired extension config
 
@@ -120,6 +144,16 @@ Kernel file and test paths in the slices are relative to `packages/kernel/` unle
   share-object delete job registration. Remove the old share key from query code and Kysely
   types. Use the blob reference and existing fenced blob deletion for current files and shares.
   Keep the retired SQL columns until slice 6.
+- [ ] Drop rc chat attachments from the runtime contract. Remove the `purpose <> 'chat'`
+  exception in `src/conversations/attachments.service.ts` and the `chat` member of
+  `AttachmentPurpose` in `src/db/kernel-schema.ts`. The expiry sweep explicitly selects
+  `skill-package`, `agent-avatar` and `read`, retaining cleanup of expired unbound read
+  intents. The separate read-copy purge still handles bound read copies. Test that an expired
+  unbound read intent is collected and that the expiry sweep leaves an object alone if an
+  obsolete attachment row names it before 0206 runs. Slice 6 deletes those rows and removes
+  the old SQL default and constraint member. The SQL cleanup deletes metadata only. It
+  leaves object lifecycle to the blob and staging paths, since migrated file or blob records
+  can own the same object key.
 - [ ] In `src/extensions/org-config.ts` and its tests, remove assertions and comments about
   retaining the retired config column or secrets. Verify enablement, effective config and org
   overrides with current secret storage. Schedule the SQL deletion for slice 6.
@@ -172,20 +206,29 @@ Kernel file and test paths in the slices are relative to `packages/kernel/` unle
   `src/migrations/0206_pre_release_cleanup.sql` (next free number if 0206 has landed).
 - [ ] Delete legacy SID task rows from `background_tasks`, obsolete `sandboxes` rows,
   `automation_grants` with `tool_key LIKE 'tier:%'`, retired org config credentials in
-  `secrets` with `key LIKE 'plugin-config:%'`, and only the deployment settings, org JSON
+  `secrets` with `key LIKE 'plugin-config:%'`, `attachments` with `purpose = 'chat'`,
+  and only the deployment settings, org JSON
   keys and outbox jobs owned by the removed paths. Contract the old SID columns, states and
   defaults, snapshot-only device columns, freeze and retirement-only tables, and drop
   `file_library_copy(timestamptz)`, `file_shares.object_key` and
-  `extension_org_configs.config`. Keep current records and state, especially
+  `extension_org_configs.config`. Drop the `attachments.purpose` default and narrow
+  `attachments_purpose_check` to `skill-package`, `agent-avatar` and `read`. Require an
+  explicit purpose in the Kysely insert type. Keep current records and state, especially
   `device_instance_destructions`, live operation intents and current config publication.
   Use a reason immediately above each destructive statement per the migration skill.
 - [ ] Add a migration test following `test/migrations/0190.test.ts`'s migration harness.
   Seed removed and current rows at the prior schema, apply the contract and assert exactly
-  the named rows/columns are gone. Also run the full migration chain on an empty database,
+  the named rows/columns are gone. Include a chat attachment and a blob reference to its key,
+  plus rows for the retained attachment purposes. Verify the blob reference and retained rows
+  survive, and that a new attachment cannot use or default to `chat`.
+  Also run the full migration chain on an empty database,
   bootstrap and check the current device, managed task, settings and file/share entry points.
   Verify no pre-release queue entries or device state are assumed by the fresh deployment.
 - [ ] Remove the rc-only version and protocol notes in `docs/deploy/upgrade.md`. Keep the
-  general upgrade procedure and the current permission publication workflow. Run
+  general upgrade procedure and the current permission publication workflow. Put the rc reset
+  sequence for production and local dev in the release notes accompanying slice 6. Cover
+  stopping the rc processes, initializing clean state through 0206, recreating settings and
+  devices, and pairing local devices again. Run
   `pnpm check:migrations`, the contract migration test, and the shared verification steps.
   Commit and open the draft.
 
