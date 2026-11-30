@@ -216,6 +216,7 @@ export const APP_PAGES: readonly string[] = [
   "/extensions",
   "/files",
   "/inbox",
+  "/onboarding/[step]",
   "/p/[plugin]/[id]",
   "/plugins",
   "/plugins/[itemId]",
