@@ -354,7 +354,7 @@ describe("IM delivery is owed (transactional outbox §8.1)", () => {
       expect(r).toMatchObject({
         queue: CHANNEL_QUEUE_NAME,
         job_name: "deliver",
-        data: { conversationId: conv },
+        data: { conversationId: conv, orgId },
         org_id: orgId,
       });
     }

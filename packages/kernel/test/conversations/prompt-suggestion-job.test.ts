@@ -20,6 +20,7 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { HookRegistry } from "../../src/extensions/hooks.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import type { HookRunner } from "../../src/runtime/hook-calls.js";
@@ -171,6 +172,7 @@ describe("prompt suggestion job", () => {
     );
     expect(stored).toMatchObject({ runId, afterSeq: seq, text: "Run the tests" });
     expect(adds.mock.calls.map((c) => c[2]?.jobId)).toEqual([promptSuggestionJobId(runId)]);
+    expect(adds.mock.calls[0]?.[1]).toMatchObject({ orgId, conversationId: id, runId });
     expect(promptSuggestionJobId(runId)).toBe(`suggest-${runId}`);
     expect(await redis.ttl(promptSuggestionKey(id))).toBeGreaterThan(
       PROMPT_SUGGESTION_TTL_SECONDS - 60,
@@ -196,7 +198,9 @@ describe("prompt suggestion job", () => {
 
     // a second enqueue for the same run is a no-op: no job, no second call
     adds.mockClear();
-    await k.app.get(PromptSuggestionQueue).maybeEnqueue(id, runId, "completed");
+    await withOrgScope(orgId, () =>
+      k.app.get(PromptSuggestionQueue).maybeEnqueue(id, runId, "completed"),
+    );
     expect(adds).not.toHaveBeenCalled();
     expect(await suggestionUsage(id)).toHaveLength(1);
   });

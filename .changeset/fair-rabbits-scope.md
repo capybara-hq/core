@@ -7,4 +7,4 @@ Check scope on org-owned queries in kernel integration tests. Scope session memb
 
 Limit deferred queries to their observed test files, prevent additions to the temporary baseline, and report unused entries after the full main run.
 
-Carry the org scope through run and title jobs, background wake events, and catalog scope sync.
+Carry the org scope through run, title, prompt suggestion and channel delivery jobs, background wake events, and catalog scope sync.

@@ -322,7 +322,7 @@ describe("渠道连接生命周期", () => {
           .execute()
       ).filter((r) => (r.data as { connectionId?: string }).connectionId === connId);
       expect(owed).toEqual([
-        { job_name: "channel-resume", data: { connectionId: connId }, org_id: orgId },
+        { job_name: "channel-resume", data: { connectionId: connId, orgId }, org_id: orgId },
       ]);
       expect(toChat().length).toBe(before);
     } finally {

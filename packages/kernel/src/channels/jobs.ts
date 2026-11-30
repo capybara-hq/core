@@ -171,13 +171,13 @@ export class ChannelJobs implements OnApplicationShutdown {
     const row = await this.db
       .selectFrom("channel_deliveries")
       .innerJoin("conversations", "conversations.id", "channel_deliveries.conversation_id")
-      .select("conversations.last_seq")
+      .select(["conversations.last_seq", "conversations.org_id"])
       .where("channel_deliveries.conversation_id", "=", conversationId)
       .executeTakeFirst();
     if (!row || this.closed) return;
     await this.queue.add(
       DELIVER_JOB,
-      { conversationId },
+      { orgId: row.org_id, conversationId },
       {
         ...OUTBOX_JOBS.deliver.opts,
         jobId: opts.followUp
@@ -218,7 +218,7 @@ export class ChannelJobs implements OnApplicationShutdown {
       queue: CHANNEL_QUEUE_NAME,
       name: RESUME_JOB,
       jobId: resumeJobId(connectionId, at),
-      data: { connectionId },
+      data: { orgId, connectionId },
       orgId,
     });
   }
