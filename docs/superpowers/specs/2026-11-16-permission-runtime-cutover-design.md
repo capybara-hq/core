@@ -138,13 +138,14 @@ The provider must persist a stop before returning `cancel-pending` for a suspend
 honor it before resuming. Replacement after a limits change and cleanup of a retired provider
 keep the old handle for retry if destruction fails.
 
-Managed revocation allows eight failed automatic deliveries, with exponential backoff and a
-one-hour cap. At exhaustion the kernel records a dead letter for the exact operation and stops
-automatic delivery. The task shows **End status unknown** and asks its owner to check the
-device directly. Exhaustion does not acknowledge the stop. An operator can explicitly retry the
-dead letter. The migration also schedules an initial delivery for existing managed tasks
-whose stop request still awaits the provider. Earlier destruction records without explicit
-confirmation provide no evidence.
+The managed revocation reconciler allows eight failed deliveries, with exponential backoff
+starting at 30 seconds. At exhaustion the kernel records a dead letter for the exact operation
+and stops automatic delivery. The task shows **End status unknown** and asks its owner to check
+the device directly. Exhaustion does not acknowledge the stop. An operator can explicitly retry
+the dead letter. Later verified evidence clears the dead letter and updates the current task view
+while the previous finish event remains in the log. The migration schedules an initial delivery
+for existing managed tasks whose stop request still awaits the provider. Earlier destruction
+records without explicit confirmation provide no evidence.
 
 ## B2 — authenticated owner facts and independent project reach
 
