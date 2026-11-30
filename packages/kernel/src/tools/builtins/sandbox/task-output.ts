@@ -337,6 +337,10 @@ async function managedTaskOutput(
         task.launchState === "cancel-pending"
           ? "[No output: the task was stopped while it was starting.]"
           : "[The task is still starting; no output yet.]";
+    } else if (task.lostReason === "stop_unconfirmed") {
+      why = "[No output: the device did not confirm the command's final state.]";
+    } else if (task.lostReason === "stop_confirmed") {
+      why = "[No output: the device confirmed the command ended.]";
     } else if (task.lostReason === "launch_unknown") {
       why = "[No output: whether the command started could not be confirmed.]";
     } else if (task.status === "stopped" && task.instanceGeneration !== null) {

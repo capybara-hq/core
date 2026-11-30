@@ -15,6 +15,10 @@ const LOST_REASONS: Readonly<Record<string, string>> = {
   sandbox_recreated: "the sandbox was recreated",
   process_gone: "its processes ended without an exit code",
   launch_abandoned: "its launch was interrupted",
+  stop_confirmed:
+    "the device later confirmed the command ended; its original exit status is unavailable",
+  stop_unconfirmed:
+    "its final state is unknown. Ask the device owner to check whether the command is still running on the device",
   supervision_lost: "its supervision was lost",
   launch_unknown:
     "whether its launch started could not be confirmed; any process it started is being stopped",

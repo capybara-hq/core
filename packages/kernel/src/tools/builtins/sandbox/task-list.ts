@@ -65,7 +65,11 @@ function taskEntry(task: BackgroundTaskRow, now: Date): string {
       ? task.outputPath
       : task.status === "running"
         ? "none yet (the task is still starting)"
-        : "none (not started)";
+        : task.lostReason === "stop_unconfirmed"
+          ? "unavailable (final state unknown)"
+          : task.lostReason === "stop_confirmed"
+            ? "unavailable (command ended)"
+            : "none (not started)";
   return `- ${task.id} ${taskState(task, now)}: ${JSON.stringify(task.description)}\n  Output: ${output}`;
 }
 

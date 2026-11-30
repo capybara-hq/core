@@ -198,9 +198,15 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       case OPERATION_RECONCILE:
         await this.operations.reconcile((job.data as { operationId: string }).operationId);
         return;
-      case OPERATION_REVOKE:
-        await this.operations.revoke((job.data as { operationId: string }).operationId);
+      case OPERATION_REVOKE: {
+        const { orgId, operationId, attempt } = job.data as {
+          orgId?: string;
+          operationId: string;
+          attempt?: number;
+        };
+        await this.operations.revoke(operationId, attempt ?? 0, orgId);
         return;
+      }
       // a crashed sandbox holder's intents, owed before its record was forgotten (B-1)
       case HOLDER_REVOKE: {
         const { deviceId, token } = job.data as { deviceId: string; token: string };

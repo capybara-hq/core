@@ -8,6 +8,7 @@ import { ConversationEventSchema } from "../../src/conversations/events.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { XactLock } from "../../src/infra/database/xact-lock.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import {
   effectiveWakeOnBackgroundTask,
   parseOrgSettings,
@@ -34,6 +35,7 @@ beforeAll(async () => {
     h.db,
     h.txHost,
     new BackgroundLaunchLock(new XactLock(h.db, h.txHost), h.txHost),
+    new OutboxService(h.txHost, h.db, async () => {}),
   );
 });
 afterAll(async () => {

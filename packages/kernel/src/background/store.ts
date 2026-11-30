@@ -7,6 +7,8 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { OPERATION_REVOKE } from "../sandbox/operation-revoke.js";
 import { BackgroundLaunchLock } from "./launch-lock.js";
 
 export type BackgroundTaskStatus =
@@ -174,6 +176,7 @@ export class BackgroundTaskStore {
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(BackgroundLaunchLock) private readonly launchLock: BackgroundLaunchLock,
+    @Inject(OutboxService) private readonly outbox: OutboxService,
   ) {}
 
   /**
@@ -422,6 +425,17 @@ export class BackgroundTaskStore {
         .where("background_tasks.status", "=", "running")
         .where("background_tasks.launch_state", "=", "cancel-pending")
         .where("background_tasks.execution_ref", "is not", null)
+        .where(({ not, exists, selectFrom }) =>
+          not(
+            exists(
+              selectFrom("sandbox_operation_intents as i")
+                .select("i.operation_id")
+                .whereRef("i.org_id", "=", "background_tasks.org_id")
+                .whereRef("i.operation_id", "=", "background_tasks.operation_id")
+                .where("i.revoke_attempt", ">", 0),
+            ),
+          ),
+        )
         .where(
           sql<boolean>`(background_tasks.stopping_at IS NULL OR background_tasks.stopping_at < now() - ${STOP_CLAIM_TTL_MS}::integer * interval '1 millisecond')`,
         )
@@ -493,8 +507,9 @@ export class BackgroundTaskStore {
    */
   // org-filter: by task id: callers check ownership first (ownedTask: the calling conversation;
   // TasksService.owned: org and conversation scope) or pass the id of a row they already read
+  @Transactional()
   async oweCancel(id: string, by: CancelRequester | null): Promise<void> {
-    await this.db
+    const task = await this.db
       .updateTable("background_tasks")
       .set({
         cancel_requested_by: sql<CancelRequester | null>`COALESCE(cancel_requested_by, ${by}::text)`,
@@ -504,7 +519,27 @@ export class BackgroundTaskStore {
       .where("id", "=", id)
       .where("status", "=", "running")
       .where("operation_id", "is not", null)
-      .execute();
+      .returning(["org_id", "operation_id"])
+      .executeTakeFirst();
+    if (!task?.operation_id) return;
+    // The caller may disappear before its first attempt returns. The worker adopts the stop
+    // only if the exact task still owes it; a verified finish makes this delayed job a no-op.
+    const running = await this.db
+      .selectFrom("sandbox_operation_intents")
+      .select("operation_id")
+      .where("operation_id", "=", task.operation_id)
+      .where("org_id", "=", task.org_id)
+      .where("state", "=", "background-running")
+      .executeTakeFirst();
+    if (running)
+      await this.outbox.add({
+        queue: "cap-kernel-maintenance",
+        name: OPERATION_REVOKE,
+        jobId: `${OPERATION_REVOKE}-${task.operation_id}-stop`,
+        orgId: task.org_id,
+        data: { orgId: task.org_id, operationId: task.operation_id, attempt: 0 },
+        runAt: new Date(Date.now() + 30_000),
+      });
   }
 
   /** The running tasks one conversation owns (not those of its sub-agents), oldest first. */

@@ -224,6 +224,13 @@ export class BackgroundTaskStopper {
       await this.finishRevoked(cur, { status: "lost", lostReason: "sandbox_gone" });
   }
 
+  /** Called inside the exhausted operation's dead-letter transaction, under its row lock. */
+  async settleStopUnconfirmed(task: BackgroundTaskRow): Promise<void> {
+    // A reservation still pending dispatch cannot have started a process.
+    if (task.status === "running" && task.launchState !== "pending")
+      await this.finishRevoked(task, { status: "lost", lostReason: "stop_unconfirmed" });
+  }
+
   private async finishRevoked(cur: BackgroundTaskRow, to: BackgroundFinish): Promise<void> {
     const by = cur.cancelRequestedBy ?? (await this.deletedConversationStop(cur));
     await this.finisher.finish(cur, to, "", false, {

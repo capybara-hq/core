@@ -343,7 +343,12 @@ export class BackgroundTasks {
     if (task.executionRef === null || task.deviceId === null) {
       return {
         kind: "unavailable",
-        reason: task.status === "running" ? "starting" : "not_started",
+        reason:
+          task.status === "running"
+            ? "starting"
+            : task.lostReason === "stop_unconfirmed" || task.lostReason === "stop_confirmed"
+              ? "read_failed"
+              : "not_started",
       };
     }
     if (!(await this.sandbox.availableFor(task.deviceId, orgId))) {

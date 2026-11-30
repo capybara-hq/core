@@ -81,7 +81,11 @@ async function ended(
   const lines = await lastLinesOf(env, task, signal);
   const tail =
     task.sandboxCreatedAt === null
-      ? "[No output: the command never started.]"
+      ? task.lostReason === "stop_unconfirmed"
+        ? "[No output: the device did not confirm the command's final state.]"
+        : task.lostReason === "stop_confirmed"
+          ? "[No output: the device confirmed the command ended.]"
+          : "[No output: the command never started.]"
       : lines === null
         ? "[Last lines unavailable: the sandbox that ran this task is not running.]"
         : lines === LAST_LINES_UNAVAILABLE
