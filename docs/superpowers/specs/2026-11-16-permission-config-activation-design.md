@@ -126,19 +126,17 @@ The projection must cover the resolved permission-relevant config fields exactly
   different candidates, but equal configured values from different source labels need not.
   Ignored raw changes cannot become a different effective candidate.
 
-Baseline evidence: schema `config/schema.ts:1707–1723` intentionally has no autoMode schema default;
-`sandbox/platform-auto-mode.ts:80–84,104–114` resolves config/source before PG/default;
-`KernelConfigService.fieldSource:129–137` identifies env overrides diagnostically. Hashing only the resolved
-string `allowed` would erase who may change it. For host lists, use the same canonical semantics
-as accepted publication; do not invent a different sort/case/dedup algorithm for activation.
+The current projection distinguishes configured and delegated sources for
+`devices.outsideSandbox` and both `devices.network` fields. The schema leaves these fields
+optional, so a delegated value follows the deployment setting read under the platform
+authority lock. Hashing the effective value alone would erase that distinction. The projection
+uses the publication's canonical host ordering and the same validation on initialization,
+reload and explicit activation. The stored version 3 projection is required to compute the
+predecessor's semantics. Unsupported versions or invalid fingerprints fail closed.
 
-Config fingerprint and live DB semantic authority are related but not interchangeable. A delegated
-autoMode source remains delegated in config fingerprint material. Read current DB settings under
-the platform authority lock when comparing old/new effective permission semantics. Existing DB
-setting writers continue their own authority-epoch/outbox path; do not bake one transient PG value
-into startup config as a permanent override or force every DB setting change to require CLI startup.
-The active record must carry enough accepted projection material to compute the old semantics;
-the new replica's candidate config cannot be used as a substitute for the old active config.
+Config fingerprint and live database authority distinguish the winning config source from
+the effective policy. Database setting writers preserve their own authority-epoch and outbox
+path while the config projection stays delegated.
 
 ## Transaction and state transitions
 
@@ -270,8 +268,8 @@ The exact accepted semantic implementation is
 `parsePermissionConfigProjection`, `permissionConfigProjection`, `permissionProjectionFingerprint`,
 `permissionConfigFingerprint`, and `PermissionConfigPublication.initialize/publish/assertCurrent`.
 Projection validation limits its nonsecret JSON to 65,536 bytes and normalizes hosts by unique/sort.
-It preserves configured autoMode versus `deployment-setting`; PG fallback is read under authority.
-Reuse these functions unchanged. `PermissionAuthorityModule` in
+It preserves configured sandbox settings and delegated sources, with database fallback read
+under the platform authority lock. `PermissionAuthorityModule` in
 `packages/kernel/src/sandbox/permission-authority.module.ts` already provides/exports publication.
 
 Extend `initialize(options?)` as specified above. Extract its transaction-held mutation core from
