@@ -23,7 +23,13 @@ import type { Redis } from "ioredis";
 import type { core, z } from "zod";
 import type { KernelAppOptions } from "../app.js";
 import { TRIGGER_EVENTS_BACKEND } from "../automations/events/token.js";
-import { changedPaths, configFields, secretValues, unreachableSecrets } from "../config/fields.js";
+import {
+  changedPaths,
+  configFields,
+  getPath,
+  secretValues,
+  unreachableSecrets,
+} from "../config/fields.js";
 import type { BusSubscriber } from "../ctx/bus.js";
 import {
   type DeviceAccessBackend,
@@ -418,6 +424,7 @@ export interface ExtensionLoadPlan {
 interface Activation {
   manifest: ExtensionManifest;
   source: ExtensionSource;
+  optionalBootstrap?: boolean;
   sha256: string | null;
   /** 模块入口（`file:` URL）。 */
   entryUrl: string;
@@ -652,8 +659,8 @@ export class ExtensionHost {
   private readonly deps: KernelDeps;
   /** 配置声明插件的部署配置最近一次判定是否合法（后台列表用；没判定过时按启动配置校验）。 */
   private readonly configValidity = new Map<string, boolean>();
-  /** 已告警过的「部署配置不合法」（插件名 → 说明；每个周期都会重新判定，同一说明只告警一次）。 */
-  private readonly configWarned = new Map<string, string>();
+  /** The last config diagnostic by plugin, including its level, to deduplicate reconcile logs. */
+  private readonly configReported = new Map<string, string>();
   /** `<name>@<version>` whose invalid config UI hints were warned about (a log dedupe only). */
   private readonly configUiWarned = new Set<string>();
 
@@ -1264,6 +1271,7 @@ export class ExtensionHost {
       const a: Activation = {
         manifest: c.manifest,
         source: "install",
+        optionalBootstrap: c.d.source === "bootstrap" && !c.d.required,
         sha256: c.d.sha256,
         entryUrl: c.entryUrl,
         migrationsDir: c.migrationsDir,
@@ -1735,15 +1743,25 @@ export class ExtensionHost {
     }
     if (schema && parsed) {
       if (!parsed.success) {
-        // 只列路径与按 issue 类型生成的说明（不用 zod 的 message：自定义消息可能拼入输入值）
-        const detail = toIssues(parsed.error)
-          .map((i) => `${i.path || "<root>"}: ${i.message}`)
-          .join("; ");
-        // 待配置（C10）：配置声明与安装记录都一样，内核照常启动；配置改好后下一次 reconcile 加载
-        if (this.configWarned.get(name) !== detail) {
-          this.configWarned.set(name, detail);
-          this.log.warn(
-            "extension not loaded: its deployment config is missing or invalid (set it in the admin console or the startup config; it loads without a restart)",
+        // Report schema paths and issue kinds only, since custom messages can expose input values.
+        const issues = toIssues(parsed.error);
+        const detail = issues.map((i) => `${i.path || "<root>"}: ${i.message}`).join("; ");
+        const unconfigured =
+          a.optionalBootstrap === true &&
+          issues.every((issue) => {
+            const value = issue.path === "" ? raw : getPath(raw, issue.path);
+            return value === undefined || value === "";
+          });
+        const level = unconfigured ? "info" : "warn";
+        const report = `${level}:${detail}`;
+        if (this.configReported.get(name) !== report) {
+          this.configReported.set(name, report);
+          const next =
+            "set it in Admin → Extensions or the startup config; it loads without a restart";
+          this.log[level](
+            unconfigured
+              ? `optional preinstalled extension is waiting for deployment config (${next})`
+              : `extension not loaded: its deployment config is missing or invalid (${next})`,
             { plugin: name, source: a.source, detail },
           );
         }
@@ -1751,7 +1769,7 @@ export class ExtensionHost {
         await this.writeStatus({ ...base, state: "pending", reason: "config", detail });
         return undefined;
       }
-      this.configWarned.delete(name);
+      this.configReported.delete(name);
       config = parsed.data;
       this.reportSecrets(schema, config);
     }
@@ -2435,7 +2453,7 @@ export class ExtensionHost {
       this.configValidity.set(p.plugin, false);
       if (declared) this.pendingActivations.set(p.plugin, { ...declared, fatal: false });
     }
-    this.configWarned.set(p.plugin, detail);
+    this.configReported.set(p.plugin, `warn:${detail}`);
     this.log.warn(message, { plugin: p.plugin, source: p.source, detail });
     await this.writeStatus({ ...p, state: "pending", reason: "config", detail });
   }

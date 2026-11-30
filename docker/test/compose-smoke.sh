@@ -15,7 +15,7 @@
 #   5. object storage on the web origin (the bootstrap plugin object-store-s3): an attachment's
 #      presigned upload and download go through web's proxy (the client uses another Host than the
 #      signed one, like behind a front proxy);
-#   6. networks: web reaches only api, the gateway (device connections) and the S3 gateway; the sandbox profile's sandbox-proxy publishes no port and
+#   6. networks: web reaches only api, the gateway (device connections) and the S3 gateway; the default sandbox-proxy publishes no port and
 #      only the kernel roles (api, worker, gateway) reach it;
 #   7. PostgreSQL 14 on fresh volumes: init fails with a clear error and api never starts.
 # (`pnpm check` keeps the inline haproxy config in sync with docker/sandbox-proxy/haproxy.cfg.)
@@ -50,10 +50,10 @@ cleanup() {
     echo "---- compose ps ----" >&2
     dc ps -a >&2 2>/dev/null || true
     echo "---- compose logs (tail) ----" >&2
-    dc --profile sandbox logs --no-color --tail 40 >&2 2>/dev/null || true
+    dc logs --no-color --tail 40 >&2 2>/dev/null || true
     dc14 logs --no-color --tail 20 init >&2 2>/dev/null || true
   fi
-  dc --profile sandbox down -v --remove-orphans >/dev/null 2>&1 || true
+  dc down -v --remove-orphans >/dev/null 2>&1 || true
   dc14 down -v --remove-orphans >/dev/null 2>&1 || true
   rm -rf "$TMP"
   exit "$code"
@@ -91,8 +91,8 @@ printf '%s\n' "$PW" >"$PW_FILE"
 printf 'services:\n  postgres:\n    image: postgres:14\n' >"$TMP/pg14.yaml"
 
 echo "==> compose config: published ports and networks"
-dc --profile sandbox config --format json >"$TMP/config.json"
-# No service but web publishes a port (sandbox profile included).
+dc config --format json >"$TMP/config.json"
+# Only web publishes a port in the default deployment.
 PUBLISHED="$(node -e '
 const cfg = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
 for (const [n, s] of Object.entries(cfg.services)) if ((s.ports ?? []).length > 0) console.log(n);
@@ -104,9 +104,18 @@ NETS="$(node -e '
 const cfg = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
 const nets = (s) => Object.keys(s.networks ?? { default: null }).sort();
 const on = (net) => Object.entries(cfg.services).filter(([, s]) => nets(s).includes(net)).map(([n]) => n).sort().join(" ");
-console.log(`${on("frontend")} | ${on("objectstore")} | ${on("devices")} | ${nets(cfg.services.web).join(",")}`);
+const proxy = cfg.services["sandbox-proxy"];
+if (!cfg.networks.sandbox.internal || nets(proxy).join(",") !== "sandbox") throw new Error("sandbox proxy network");
+if (proxy.volumes.length !== 1 || proxy.volumes[0].source !== "/var/run/docker.sock" ||
+    proxy.volumes[0].target !== "/var/run/docker.sock") throw new Error("sandbox proxy socket mount");
+for (const role of ["api", "worker", "gateway"]) {
+  if (cfg.services[role].environment.CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__ENDPOINT !== "tcp://sandbox-proxy:2375") {
+    throw new Error(`missing default Docker endpoint on ${role}`);
+  }
+}
+console.log(`${on("frontend")} | ${on("objectstore")} | ${on("devices")} | ${nets(cfg.services.web).join(",")} | ${on("sandbox")}`);
 ' "$TMP/config.json")"
-[ "$NETS" = "api web | seaweedfs-s3 web | gateway web | devices,frontend,objectstore" ] || fail "networks: $NETS"
+[ "$NETS" = "api web | seaweedfs-s3 web | gateway web | devices,frontend,objectstore | api gateway sandbox-proxy worker" ] || fail "networks: $NETS"
 
 if [ "${SKIP_BUILD:-}" != "1" ]; then
   echo "==> building the images (compose.build.yaml)"
@@ -355,8 +364,8 @@ bootstrap_once
 [ "$(admin_count)" = "1" ] || fail "expected one super admin after the third up, got $(admin_count)"
 
 echo "==> networks: web reaches only api, the gateway and the S3 gateway; sandbox-proxy on the internal network only"
-dc --profile sandbox up -d --no-deps sandbox-proxy
-PORT_OUT="$(dc --profile sandbox port sandbox-proxy 2375 2>/dev/null || true)"
+[ -n "$(dc ps -q sandbox-proxy)" ] || fail "sandbox-proxy did not start with the default services"
+PORT_OUT="$(dc port sandbox-proxy 2375 2>/dev/null || true)"
 echo "$PORT_OUT" | grep -q ':[0-9]' && fail "sandbox-proxy publishes 2375 at $PORT_OUT"
 # tcp_probe SERVICE HOST PORT: "open" when SERVICE can open a TCP connection to HOST:PORT.
 tcp_probe() {
