@@ -296,13 +296,19 @@ end. Preserve the original terminal event and the requester's wake rule when a r
 - `sandbox.background.pollSeconds` (10, hot);
 - `runtime.wakeOnBackgroundTask` (§3).
 
+When the managed revocation retry budget is exhausted, the task shows **End status unknown**
+and directs the person to check whether the task is still running on the device. The dead
+letter preserves the exact revocation for an explicit operator retry. See the
+[permission runtime cutover design](2026-11-16-permission-runtime-cutover-design.md) for the
+delivery budget and the required evidence.
+
 ## 5. The background section (web)
 
 - The properties panel's "后台" / "Background" section lists, newest first:
   - **the conversation's background tasks:**
     - a running row: a spinner, the description, the elapsed time, a stop button, and the task's
       output on click;
-    - a finished row: a status mark (done, failed, stopped, timed out, lost) instead of the spinner;
+    - a finished row: a status mark (done, failed, stopped, timed out, lost, end status unknown) instead of the spinner;
   - **sub-agents**, as today;
   - **each sub-agent's own tasks**, indented under it, while the sub-agent runs.
 - "N 个已完成 ›" counts the finished tasks and sub-agents together. It opens their list in the

@@ -615,7 +615,7 @@ export type TimelineEntry =
       key: string;
       taskId: string;
       description: string;
-      status: Extract<ConversationEvent, { type: "background_task_finished" }>["payload"]["status"];
+      status: Exclude<BackgroundTaskStatus, "running"> | "end_unknown";
       exitCode: number | null;
     }
   | ({ kind: "run"; key: string } & RunData);
@@ -2349,12 +2349,15 @@ export function buildEventTimeline(
         const p = e.payload;
         if (!taskDescriptions.has(p.taskId)) taskDescriptions.set(p.taskId, p.description);
         settleLaunch(p.taskId, !neverRan(p));
+        const current = live.backgroundTasks?.get(p.taskId);
+        const endUnknown =
+          p.lostReason === "stop_unconfirmed" || current?.lostReason === "stop_unconfirmed";
         out.push({
           kind: "background",
           key,
           taskId: p.taskId,
           description: p.description,
-          status: p.status,
+          status: endUnknown ? "end_unknown" : p.status,
           exitCode: p.exitCode,
         });
         break;

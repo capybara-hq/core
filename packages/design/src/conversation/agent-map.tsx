@@ -72,6 +72,7 @@ function taskDot(s: BackgroundTaskStatus): AgentMapStatus {
       return "failed";
     case "stopped":
     case "lost":
+    case "end_unknown":
       return "aborted";
   }
 }

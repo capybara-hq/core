@@ -589,7 +589,8 @@ export type BackgroundTaskStatus =
   | "failed"
   | "stopped"
   | "timed_out"
-  | "lost";
+  | "lost"
+  | "end_unknown";
 
 /**
  * Why a recorded stop still waits for the device: `recorded` (the device has not applied it yet),
@@ -656,9 +657,10 @@ function taskStatusWord(
         </span>
       );
     case "lost":
+    case "end_unknown":
       return (
         <span className="cb-muted" data-part="task-status">
-          {t("background.lost")}
+          {t(status === "lost" ? "background.lost" : "background.endUnknown")}
         </span>
       );
     case "failed":

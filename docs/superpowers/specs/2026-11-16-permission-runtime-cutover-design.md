@@ -134,6 +134,15 @@ suspended instance, deliver any owed background stop by exact execution referenc
 revoke an unconfirmed dispatch by operation ID. An unconfirmed stop keeps the instance
 suspended for retry. If a non-dial-in provider reports definitive loss of supervision, the
 kernel can replace the instance on its existing filesystem after fenced destruction succeeds.
+The provider must persist a stop before returning `cancel-pending` for a suspended instance and
+honor it before resuming. Replacement after a limits change and cleanup of a retired provider
+keep the old handle for retry if destruction fails.
+
+Managed revocation allows eight failed automatic deliveries, with exponential backoff and a
+one-hour cap. At exhaustion the kernel records a dead letter for the exact operation and stops
+automatic delivery. The task shows **End status unknown** and asks its owner to check the
+device directly. Exhaustion does not acknowledge the stop. An operator can explicitly retry the
+dead letter. Earlier destruction records without explicit confirmation provide no evidence.
 
 ## B2 — authenticated owner facts and independent project reach
 

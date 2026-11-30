@@ -147,6 +147,18 @@ describe("background Bash in the timeline", () => {
     });
   });
 
+  it("shows an unknown end on an existing finish notice without changing the event", () => {
+    const end = finished(4, { status: "lost", exitCode: null, lostReason: "sandbox_recreated" });
+    const backgroundTasks = new Map<string, BackgroundTaskLive>([
+      ["bt_abc234", { status: "lost", exitCode: null, lostReason: "stop_unconfirmed" }],
+    ]);
+
+    const entries = buildTimeline([...LAUNCH, end], [], new Map(), "en", { backgroundTasks });
+
+    expect(entries.at(-1)).toMatchObject({ kind: "background", status: "end_unknown" });
+    expect(end.payload).toMatchObject({ lostReason: "sandbox_recreated" });
+  });
+
   it("the gate: a background call, a finish, or a sub-agent (whose own tasks nest under it)", () => {
     expect(hasBackgroundTasks(LAUNCH.slice(0, 1))).toBe(false);
     expect(hasBackgroundTasks([call(1, "k1", "Bash", { command: "ls" })])).toBe(false);

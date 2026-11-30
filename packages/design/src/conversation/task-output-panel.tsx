@@ -68,6 +68,7 @@ const STATUS_COPY = {
   stopped: "background.stopped",
   timed_out: "background.timedOut",
   lost: "background.lost",
+  end_unknown: "background.endUnknown",
 } as const;
 
 /**
@@ -129,6 +130,11 @@ export function TaskOutputPanel({
       <div className="cb-task-command" data-part="task-command">
         {command}
       </div>
+      {status === "end_unknown" ? (
+        <div className="cb-muted cb-task-output-note" data-part="task-output-end-unknown">
+          {t("background.checkDevice")}
+        </div>
+      ) : null}
       {note !== null ? (
         <div className="cb-muted cb-task-output-note" data-part="task-output-note">
           {note}

@@ -6277,6 +6277,7 @@
     "inBackground": "后台运行",
     "openTask": "查看「{name}」的输出",
     "notice": "后台任务「{description}」{status} · 退出码 {code}",
+    "noticeEndUnknown": "后台任务「{description}」结束状态未知",
     "noticeNoCode": "后台任务「{description}」{status}",
     "open": "打开",
     "panelTitle": "后台任务",

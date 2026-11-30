@@ -135,7 +135,11 @@ Every provider must follow these; the kernel's behaviour below assumes them. How
   `{ exitCode: null, timedOut: false }` (with the output collected so far) and does not reject. A timeout resolves `timedOut: true, exitCode: null`.
 - **gone versus ordinary errors**: when the instance is **definitely** no longer there on the provider's side (container deleted, E2B sandbox expired), `exec` / `readFile` /
   `writeFile` / `stat` / `killAll` throw `SandboxGoneError` and `resume` returns `"gone"`. The kernel then recreates the instance on the same file system and retries once; the model sees a recreated notice (processes are gone, files are kept).
-  Before that rebuild, under the exclusive lease, the kernel destroys the gone incarnation through its provider with its fence token (`destroyGone` in `sandbox.service.ts`; a no-op where it is really gone, and it ends what is left on a provider whose `gone` means "never served again", such as `device-local` after its program restarted) and records the confirmed destruction in `device_instance_destructions`, so the incarnation's revoked starts and owed revokes settle once the new one runs instead of quarantining the device (incident 2026-11-28). A destroy that fails fails the use with nothing rebuilt: the row still names the gone incarnation, so the next use is told gone again and retries (never `device.recreate_required`).
+  Before rebuilding, the kernel uses `destroyForReplacement` under the exclusive lifecycle lease to
+  destroy the exact instance with its fence token. A successful non-dial-in destroy records confirmed
+  evidence in `device_instance_destructions`. For dial-in, a successful best-effort destroy leaves
+  revoked work awaiting an exact stop or exit. A failed destroy fails the rebuild and keeps the old
+  instance identity for the next attempt.
   In a managed operation the kernel records a dispatched operation that ends in `SandboxGoneError` as an **unknown outcome** (never retried under a new identity) and still rebuilds the instance.
   A provider that knows the instance is gone **before** the request reached the machine (#643: e.g. the machine's runtime changed) throws `DeviceRequestNotSentError` with the `SandboxGoneError` as its
   `cause`: the operation is a definite `not_sent` failure (the model is told nothing ran and may retry), and the instance is rebuilt at once (`goneBeforeSent` in `sandbox.service.ts`; tests
@@ -198,9 +202,12 @@ Every provider must follow these; the kernel's behaviour below assumes them. How
   generation, never the ref's: #765) and keeps the starting grants for the execution's lifetime. The poll, `TaskOutput` and `TaskStop` act only by that exact
   ref on its exact recorded generation, through `SandboxService.ifRunning` (a shared lease only on a running instance of that
   generation, never creating, resuming or rebuilding one): `status`, `readOutput` (an append-only prefix, at most 65,536 bytes
-  a read), `tail` and `stop` (a persisted pending cancellation when unreachable, applied before an explicit resume runs
-  work). A task holds no lease while it runs and counts against `sandbox.background.maxTasks`; a revoked
-  start is cancelled by its operation id (`revokeOperation`), and confirmed destruction of its exact incarnation can settle the owed revocation.
+  a read), `tail` and `stop`. Before resuming a suspended instance, the kernel's `cancelBeforeResume`
+  calls `background.stop` for owed exact stops. If the suspended instance cannot apply the stop
+  immediately, the provider must durably record the request before returning `cancel-pending` and
+  honor it before `resume` can run work. A task holds no lease while it runs and counts against
+  `sandbox.background.maxTasks`. A revoked start without a reference is cancelled by operation ID
+  (`revokeOperation`). Confirmed destruction of the exact non-dial-in instance can settle the revocation.
 - **Cloud installed evidence** (B-15, `sandbox/permission-runtime-reports.ts`): a cloud device has no installed binding.
   Under the lifecycle lease the kernel reads `permissionSupport(handle)` (bounded at 30 s) from a just-created instance
   (recorded in the `commitHandle` transaction), after every resume, and whenever the recorded report is stale
@@ -225,8 +232,9 @@ Every provider must follow these; the kernel's behaviour below assumes them. How
   destruction under the current lifecycle fence for the exact device, provider and generation.
   Only a record explicitly confirmed by the current writer can settle owed revocations.
   Dial-in providers may return from a best-effort destroy with prior work still unverified.
-  That response cannot settle a background revocation. The exact revocation remains owed
-  through the current operation reconciler until there is a verified end.
+  That response cannot settle a background revocation. The current operation reconciler
+  retries the exact revocation within its delivery budget. If the budget runs out before a
+  verified end, the kernel records a dead letter and reports the end status as unknown.
 
 ### Limits and the device sandbox network (`SandboxLimits`)
 

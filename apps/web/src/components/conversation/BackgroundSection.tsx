@@ -32,16 +32,9 @@ const statusOf = (s: string): SubagentStatus =>
     ? s
     : "completed";
 
-/** A kernel task status as the design's (the same words; an unknown one reads as lost). */
-const taskStatusOf = (s: string): BackgroundTaskStatus =>
-  s === "running" ||
-  s === "completed" ||
-  s === "failed" ||
-  s === "stopped" ||
-  s === "timed_out" ||
-  s === "lost"
-    ? s
-    : "lost";
+/** A kernel task's outcome as shown by the design components. */
+const taskStatusOf = (task: BackgroundTaskView): BackgroundTaskStatus =>
+  task.status === "lost" && task.lostReason === "stop_unconfirmed" ? "end_unknown" : task.status;
 
 const ms = (iso: string | null): number | undefined => {
   if (iso === null) return undefined;
@@ -59,7 +52,7 @@ export function taskItem(t: BackgroundTaskView, stopping: ReadonlySet<string>): 
     kind: "task",
     id: t.id,
     description: t.description,
-    status: taskStatusOf(t.status),
+    status: taskStatusOf(t),
     startedAt: ms(t.startedAt) ?? 0,
     ...(finishedAt !== undefined ? { finishedAt } : {}),
     exitCode: t.exitCode,
@@ -241,7 +234,7 @@ export function BackgroundTaskPanel({
   const t = useTranslations("background");
   const locale = useLocale() === "zh" ? "zh" : "en";
   const errorMessage = useErrorMessage();
-  const status = task === undefined ? undefined : taskStatusOf(task.status);
+  const status = task === undefined ? undefined : taskStatusOf(task);
   const q = useQuery({
     ...taskOutputQuery(orgId, conversationId, taskId),
     enabled: task !== undefined,
