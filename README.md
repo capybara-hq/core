@@ -78,7 +78,7 @@ settings (image version, port, public URL).
 
 ## Documentation
 
-| | |
+| Guide | What it covers |
 |---|---|
 | [User guide](docs/guide/README.md) | Agents, models, connectors, Slack and Lark, sandboxes, skills and evals |
 | [Deployment](docs/deploy/README.md) | HTTPS and the public URL, roles and scaling, IM webhooks, Kubernetes; [upgrades](docs/deploy/upgrade.md) |
