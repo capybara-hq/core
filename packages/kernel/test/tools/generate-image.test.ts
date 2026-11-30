@@ -1059,23 +1059,24 @@ describe("GenerateImage file_path: several paths", () => {
  * one without `file_path` never touches the device and takes neither.
  */
 describe("GenerateImage on the activated permission review", () => {
-  const setProfile = async (conv: string, profile: "request-approval" | "full-access") => {
-    const current = await db
-      .selectFrom("conversations")
-      .select(["permission_revision", "device_id"])
-      .where("id", "=", conv)
-      .executeTakeFirstOrThrow();
-    const consent =
-      profile === "full-access"
-        ? (await k.app.get(PermissionFacts).scope(orgId, current.device_id as string, null, null))
-            .scopeRevision
-        : undefined;
-    await k.app.get(PermissionProfilesService).set(orgId, conv, ownerId, {
-      profile,
-      ...(consent ? { consentScopeRevision: consent } : {}),
-      expectedRevision: current.permission_revision,
+  const setProfile = (conv: string, profile: "request-approval" | "full-access") =>
+    withOrgScope(orgId, async () => {
+      const current = await db
+        .selectFrom("conversations")
+        .select(["permission_revision", "device_id"])
+        .where("id", "=", conv)
+        .executeTakeFirstOrThrow();
+      const consent =
+        profile === "full-access"
+          ? (await k.app.get(PermissionFacts).scope(orgId, current.device_id as string, null, null))
+              .scopeRevision
+          : undefined;
+      await k.app.get(PermissionProfilesService).set(orgId, conv, ownerId, {
+        profile,
+        ...(consent ? { consentScopeRevision: consent } : {}),
+        expectedRevision: current.permission_revision,
+      });
     });
-  };
 
   it("Full access copies an outside file_path with no ask, under its recorded auto-grant", async () => {
     const conv = await createConv(owner, orgId, agentId);

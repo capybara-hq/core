@@ -10,6 +10,7 @@ import { BackgroundTaskStore } from "../../src/background/store.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   OUTBOX_DISPATCH_FAILS,
   OutboxDispatcher,
@@ -509,13 +510,15 @@ describe("the ensure-run backstop", () => {
       triggerAccountId: ownerId,
       startedAt,
     });
-    const task = await store.get(id);
+    const task = await withOrgScope(orgId, () => store.get(id));
     if (!task) throw new Error("task row missing");
     // the poller's finish: `BackgroundWake`'s ensureRun after the commit throws (seam)
     const since = Date.now();
-    const done = await api.app
-      .get(BackgroundTaskFinisher)
-      .finish(task, { status: "completed", exitCode: 0 }, "out\n", false);
+    const done = await withOrgScope(orgId, () =>
+      api.app
+        .get(BackgroundTaskFinisher)
+        .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+    );
     expect(done).toBe(true);
     const finished = (await eventsOf(db, convId)).find(
       (e) => e.type === "background_task_finished",
