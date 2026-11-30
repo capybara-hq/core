@@ -151,7 +151,7 @@ Kernel file and test paths in the slices are relative to `packages/kernel/` unle
   `skill-package`, `agent-avatar` and `read`, retaining cleanup of expired unbound read
   intents. The separate read-copy purge still handles bound read copies. Test that an expired
   unbound read intent is collected and that the expiry sweep leaves an object alone if an
-  obsolete attachment row names it before 0206 runs. Slice 6 deletes those rows and removes
+  obsolete attachment row names it before the slice 6 contract runs. Slice 6 deletes those rows and removes
   the old SQL default and constraint member. The SQL cleanup deletes metadata only. It
   leaves object lifecycle to the blob and staging paths, since migrated file or blob records
   can own the same object key.
@@ -183,8 +183,38 @@ Kernel file and test paths in the slices are relative to `packages/kernel/` unle
 
 ## 5. Current-format replay and runtime
 
-- [ ] Read `replay-evals` and `writing-kernel-api`. Before editing, run
-  `pnpm exec vitest run packages/kernel/test/evals/reconstruct.test.ts` and record the baseline.
+- [ ] Read `replay-evals`, `writing-migrations`, `writing-kernel-api` and `writing-web-ui`.
+  Record the pre-change `origin/main` commit. Before editing, run
+  `pnpm exec vitest run packages/kernel/test/evals/reconstruct.test.ts` and use that commit's
+  reader and request builder to generate synthetic pre-migration request fixtures. Keep the
+  same conversation, event bounds, agent version and tool specs in the before/after case.
+  Cover v1 contexts, old locations and read roots, both expansion event paths, pre-0195
+  manual compaction and a request after a summary boundary. Compare the serialized request
+  bytes, including system, messages and tools in provider order, and verify recorded
+  context hashes and event order. Keep the old fixtures confined to migration verification.
+- [ ] Add `src/migrations/0206_normalize_conversation_history.sql` (next free number at the
+  slice 5 base). In SQL, materialize the existing normalization for `permission_context`,
+  remove `readDirectories` from the two approval event paths in the spec, set missing
+  origins on compact runs to `manual`, and backfill provable child depths. Preserve
+  `(conversation_id, seq)`, idempotency keys, run links and timestamps. Verify bytes against the pre-change baseline,
+  including that an ordinary run's null origin and an idle run's origin are untouched.
+  Apply the migration before running the kernel with the strict readers.
+- [ ] Classify unmarked `device_paths` by roots-only, legacy tier/isolation, and auto/sandbox
+  mode, including a separate count for string `network: "none"`. All these forms go to the
+  read-only archive because current managed paths cannot reproduce their requests. Also
+  archive the incompatible scoped events and unresolved child depths listed in the spec.
+  Set `history_read_only_reason = 'incompatible_rc_history'` on the conversation and populate its existing
+  archive timestamp. Replace incompatible control events in place with a display-only
+  `archived_history_event` envelope with their original type and opaque payload. Keep
+  the user-visible thread and its file links readable with normal access checks.
+- [ ] Enforce the archival reason in `src/conversations/conversations.service.ts`,
+  `src/conversations/queue.ts`, `src/runtime/run-queue.ts` and the worker/resume entry
+  points. Existing ordinary archives can be unarchived, so the timestamp alone cannot
+  govern write admission. Settle already-owed runs through the abort path before they can
+  construct a request. Expose the reason to the chat view and render a localized link to a
+  new conversation in place of the composer. Test archived-list and direct viewing,
+  denial of send/unarchive/retry/resume/compaction, no model call for a queued archived
+  run, and continuation of a successfully migrated conversation.
 - [ ] Delete the legacy `device_paths` schema and rendering from `src/conversations/events.ts`
   and `src/runtime/context/device-paths.ts`. Read recorded permission context directly with the
   strict current schema and remove the old expansion preprocessing. Update the eval recorder
@@ -194,6 +224,15 @@ Kernel file and test paths in the slices are relative to `packages/kernel/` unle
   row's explicit origin. Exercise a manual and an idle compact run plus a nested child run.
   Keep the current event convention where omitted `run_started.compactOrigin` denotes manual
   compaction. A compact run row missing its origin fails as invalid rather than becoming manual.
+- [ ] Before release, execute read-only aggregate queries against production and local dev.
+  Count each unmarked `device_paths` form and its string `network: "none"` subset,
+  `permission_context` v1, old scope/sandbox locations and presence of read roots,
+  `readDirectories` on each of the two expansion event paths, and compact runs with
+  null origin. Also count missing child depths and distinct conversations requiring archive.
+  Use the migration's classification predicates and label overlapping counts. Publish only
+  counts per environment in the slice 5 PR. Record unavailable environments as unverified.
+  For a standalone slice 5 release, follow the same stop-and-migrate order before bringing
+  up its new kernel replicas.
 - [ ] Amend permission context replay, idle compaction and the replay skill. Rerun the
   reconstruction suite and `test/evals/recorded-permission-context.test.ts`,
   `test/runtime/device-paths.test.ts`, `test/runtime/permission-context.test.ts`,
@@ -204,7 +243,7 @@ Kernel file and test paths in the slices are relative to `packages/kernel/` unle
 
 - [ ] Read `writing-migrations`. Confirm all retired schema readers and writers are absent
   across production code, queue registrations and Kysely types. Use the single
-  `src/migrations/0206_pre_release_cleanup.sql` (next free number if 0206 has landed).
+  `src/migrations/0207_pre_release_cleanup.sql` (next free number after the slice 5 migration).
 - [ ] Delete legacy SID task rows from `background_tasks`, obsolete `sandboxes` rows,
   `automation_grants` with `tool_key LIKE 'tier:%'`, retired org config credentials in
   `secrets` with `key LIKE 'plugin-config:%'`, `attachments` with `purpose = 'chat'`,
@@ -230,7 +269,8 @@ Kernel file and test paths in the slices are relative to `packages/kernel/` unle
   general upgrade procedure and the current permission publication workflow. Put the in-place
   upgrade sequence from the spec in the release notes accompanying slice 6. Keep the existing
   PostgreSQL, Redis and storage. Cover stopping the rc replicas and device clients, correcting
-  config using the slice 2 pre-release findings, migrating the existing database through 0206,
+  config using the slice 2 pre-release findings, migrating the existing database through the
+  slice 5 history normalization and the slice 6 contract,
   recreating devices, pairing local devices again and checking and resaving permissions under
   the current keys. In production and local dev, verify one newly created device and one newly
   paired local device before resuming use. Run

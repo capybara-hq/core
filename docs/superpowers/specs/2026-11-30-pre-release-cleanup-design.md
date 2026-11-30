@@ -20,13 +20,41 @@ The evidence below was checked against core `992325853` and plugins `f92dbb755`,
 | `legacy-compat-layers` | `files/library-backfill.ts`, its scheduling/dispatch and blob-sweep gate, `file_shares.object_key` and `shares/share-objects.ts` (the latter still queries that column). Remove rc `attachments` rows with `purpose = 'chat'` and the expiry sweep's special case in `conversations/attachments.service.ts:1177`. Remove the retired `extension_org_configs.config` column and org secrets with the `plugin-config:` prefix. Remove the `tier:` grant rows and special readers/refusals in `automations/grant-rules.ts:219` and callers. | Keep file and share blob references, retention and fenced deletion. Keep attachment purposes `skill-package`, `agent-avatar` and `read`. Keep extension enablement, org override copies and their secret namespaces. Network and Git grants retain their existing rules. |
 | `template-connectors-three-convergers` | `catalog/template-connector-reconcile.ts`, startup use, `orgsMissing()` and the `templateConnectorsReconciled` marker. | The queued ensure and current connector-kind sweep remain active. |
 | `trigger-sweep-heal-ladders` | The pre-acceptance pending-directed re-dispatch and its give-up branch in `automations/events/sweep.job.ts:44,110–116,360–380`. | Keep transactional dispatch and acceptance, offer expiry, retention, and current lost coalesce-window recovery. |
-| `replay-forces-compat` | `LegacyDevicePathsPayload` and rc renderers in `runtime/context/device-paths.ts:16–168`, the old device-paths union arm, permission-context upconversion and `readDirectories` stripping in `conversations/events.ts:312–322,466,1527`. Remove the pre-depth fallback and pre-0195 compact-origin fallback in `runtime/run-worker.ts:720,1116`. | Keep current event positions, hashes and model-visible text, and zero drift on current-format logs. Compact runs carry an explicit origin in the run row. |
+| `replay-forces-compat` | After migrating stored history, remove `LegacyDevicePathsPayload` and rc renderers in `runtime/context/device-paths.ts:16–168`, the old device-paths union arm, permission-context upconversion and `readDirectories` stripping in `conversations/events.ts:312–322,466,1527`. Remove the pre-depth fallback and pre-0195 compact-origin fallback in `runtime/run-worker.ts:720,1116`. | Convertible conversations remain usable and rebuild the same model requests. Read-only archives preserve the transcript. Current-format logs retain zero drift. |
 | `legacy-compat-layers` | The pre-0.1.0 version and protocol notes in `docs/deploy/upgrade.md`. | Keep the general upgrade procedure and current permission configuration rollout. |
+
+## Retained conversation history
+
+Slice 5 ships `0206_normalize_conversation_history.sql` with the reader removal. Apply it
+before the strict readers start, with the older replicas and device clients stopped. The
+migration changes stored history once. Subsequent writes and reads use the current schema.
+
+| Stored form | Migration decision |
+| --- | --- |
+| `permission_context` v1 and old scope fields | Materialize the existing reader's normalized payload. Set v1 to v2 with `sandbox: null`. For the old `scope.location` form, map `local` to `operation` and `cloud` to `instance`, preserve an explicit boundary as the reader does, and remove the filesystem read roots. Strip `sandbox.location` as the existing reader does. Preserve every canonical value used in rendering and hashing. |
+| `permission_reviewed.permissionScope` and `approval_requested.command.permissionScope` | Remove `readDirectories` at those exact payload paths, preserving the remaining audit and display fields. |
+| Pre-0195 compact runs and old sub-agent depths | Set `runs.compact_origin = 'manual'` only for compact runs with null origin. Preserve the existing manual `run_started` event convention and untouched ordinary and idle runs. Backfill a missing child depth from its recorded parent chain. |
+| Unmarked `device_paths` | Archive conversations with roots-only, tier/isolation or auto/sandbox mode payloads, including the old string `network: "none"`. Even roots-only payloads render a different system line than managed paths. A managed event would also require new identity and working-root data and can change the position and metadata of the contribution. The current structured `{ kind: "none" }` network in permission context remains valid. |
+| Incompatible payloads or inconsistent ancestry | Archive a conversation containing a `permission_context`, `permission_reviewed`, `approval_requested` or marked `device_paths` that fails the current schema after the applicable rewrite. Archive a child when its recorded parent chain cannot establish a depth that preserves the old reader's request. |
+
+An archive has `conversations.history_read_only_reason = 'incompatible_rc_history'` in
+addition to the ordinary archive timestamp.
+Store incompatible events at their existing sequence positions in a display-only archive
+envelope carrying the original type and opaque payload. Viewing history uses the ordinary access
+checks and transcript. The archive envelope never enters model requests. Show an en/zh prompt to
+start a new conversation and refuse continuation, including sending, resuming, retrying or
+compacting through API and worker entry points. Ordinary unarchive must not clear the reason.
+
+Before slice 5 ships, report aggregate counts of each old form for production and local dev in
+its PR. Verify each mechanical rewrite using synthetic histories and model requests generated
+by the reader on pre-change `origin/main`. Compare the serialized model requests byte for byte
+before and after migration, including after compaction. Test archive viewing and admission
+separately.
 
 ## One contract migration
 
-Use `packages/kernel/src/migrations/0206_pre_release_cleanup.sql` (next free number at the
-implementation base if 0206 is taken). Ship it after the code slices have removed the dedicated rc
+Use `packages/kernel/src/migrations/0207_pre_release_cleanup.sql` (next free number after the
+slice 5 history migration). Ship it after the code slices have removed the dedicated rc
 readers and writers. Verify the in-place upgrade against populated test stores, and separately
 test clean installation with disposable test stores. The SQL contract deletes legacy SID tasks
 (`launch_state = 'legacy'`), legacy sandbox rows, rc chat attachment rows, `tier:%` automation
@@ -45,8 +73,9 @@ collaboration data.
 
 1. Stop the rc kernel replicas and device clients.
 2. Correct the deployment configuration using the slice 2 pre-release findings.
-3. Run the new version's normal migration chain through `0206_pre_release_cleanup.sql` on the
-   existing database. The migration deletes the obsolete rc rows listed above.
+3. Run the new version's normal migration chain on the existing database through
+   `0206_normalize_conversation_history.sql` and `0207_pre_release_cleanup.sql`. The first
+   migrates retained history and the second deletes the obsolete rc rows listed above.
 4. Recreate devices on their intended providers and pair the local devices again. Check
    permission settings against the current keys and resave them.
 5. In each environment, verify one newly created device and one newly paired local device
@@ -71,7 +100,8 @@ before refreshing the bootstrap pin through the release workflow.
   operation recovery. Check provider capabilities at the extension boundary.
 - Immutable applied migrations, one reviewed contract migration, scoped cleanup and exemptions
   with reasons. No runtime data conversion for rc deployments.
-- Current-format replay, append-only event logs, and before/after zero-drift verification.
+- Current-format replay and append-only runtime event logs, with a one-time migration for
+  retained history and before/after request byte verification.
 - SDK API report and published-package changesets, with core released before the plugins changes.
 - English code, comments and docs. Web copy uses en and zh i18n. Keep the existing web check and its
   red fixture, and revise its documentation when the exemption is removed.
