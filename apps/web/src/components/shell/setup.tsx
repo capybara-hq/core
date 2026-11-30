@@ -123,14 +123,26 @@ function modelStep(
   };
 }
 
+const OPTIONAL_STEPS = {
+  members: { href: "/settings/members", icon: "user" },
+  sandbox: { href: "/settings/sandbox", icon: "terminal" },
+  connectors: { href: "/connectors", icon: "connector" },
+  channels: { href: "/channels/new", icon: "channel" },
+  skills: { href: "/plugins", icon: "skills" },
+  connections: { href: "/account/connections", icon: "lock" },
+  device: { href: "/devices", icon: "cpu" },
+} as const satisfies Record<string, { href: string; icon: IconName }>;
+
+type OptionalStepId = keyof typeof OPTIONAL_STEPS;
+
 /**
  * The setup sidebar's steps (web-SSR spec §4), by what the viewer may do (cosmetic; the kernel
  * decides). The model: when only the platform can help, a super admin deploys and configures a
  * provider on `/admin/models` and everyone else waits (an org admin for a super admin); when the
  * platform offers one the org can switch on or configure (`org_fixable`), the org's admins do it
  * on `/settings/models` and the others wait for them. The agent: members and up create it once a
- * model exists, guests wait for an admin. Then the optional steps: org admins invite members,
- * connect a channel and install plugins; members connect their own accounts.
+ * model exists, guests wait for an admin. Optional steps cover organization setup for its admins
+ * and personal setup for members.
  */
 export function useSetupSteps(me: Me, r: OrgReadiness): SetupStep[] {
   const t = useTranslations("setupLayout");
@@ -167,23 +179,19 @@ export function useSetupSteps(me: Me, r: OrgReadiness): SetupStep[] {
               state: "waiting",
               reason: t("agent.needsModel"),
             };
-  const later = (id: string, href: string): SetupStep => ({
+  const later = (id: OptionalStepId): SetupStep => ({
     id,
-    label: t(`steps.${id}` as "steps.model"),
+    label: t(`steps.${id}`),
     state: "todo",
-    href,
     optional: true,
+    ...OPTIONAL_STEPS[id],
   });
-  const optional = canUpdateOrg(me)
-    ? [
-        later("channels", "/channels/new"),
-        later("members", "/settings/members"),
-        later("catalog", "/plugins"),
-      ]
+  const optional: OptionalStepId[] = canUpdateOrg(me)
+    ? ["members", "sandbox", "connectors", "channels", "skills"]
     : navLevelOf(me) === "member"
-      ? [later("connections", "/account/connections")]
+      ? ["connections", "device"]
       : [];
-  return [model, agent, ...optional];
+  return [model, agent, ...optional.map(later)];
 }
 
 /** The setup sidebar's current item for a route: `home`, the step whose page it is, or none. */
@@ -214,14 +222,6 @@ function noModelsDescription(
           : "noModelsAskAdmin";
   return t(`chat.setup.model.${key}`, { problem });
 }
-
-/** The icon of each optional step's row on the setup home (the workspace's own icons). */
-const LATER_ICON: Record<string, IconName> = {
-  channels: "channel",
-  members: "user",
-  catalog: "catalog",
-  connections: "link",
-};
 
 /**
  * The setup home (`/`, the workspace's home, while not ready): the same steps as the setup
@@ -338,10 +338,10 @@ export function SetupHome({
             {optional.map((s) => (
               <ObjectRow
                 key={s.id}
-                mark={{ icon: LATER_ICON[s.id] ?? "circle" }}
+                mark={{ icon: s.icon ?? "circle" }}
                 name={s.label}
                 {...(s.href !== undefined ? { href: s.href } : {})}
-                description={t(`home.setup.laterHint.${s.id}` as "home.setup.laterHint.members")}
+                description={t(`home.setup.laterHint.${s.id as OptionalStepId}`)}
               />
             ))}
           </ObjectList>

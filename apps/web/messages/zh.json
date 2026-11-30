@@ -104,10 +104,13 @@
       "progress": "已完成 {done} / {total}",
       "later": "可以稍后再做",
       "laterHint": {
-        "channels": "在 IM 里使用智能体。",
-        "members": "让同事加入这个组织。",
-        "catalog": "从平台目录添加技能和连接器。",
-        "connections": "连接你自己的账号，供智能体代你操作。"
+        "members": "让同事加入这个组织，一起使用智能体。",
+        "sandbox": "打开沙箱后，智能体可以执行命令、读写文件。",
+        "connectors": "连接 GitHub、Jira 等服务，让智能体用上真实数据。",
+        "channels": "在飞书、Slack 等 IM 里使用智能体。",
+        "skills": "从插件目录添加技能和智能体模板。",
+        "connections": "授权你自己的 GitHub 等账号，智能体代你操作时使用。",
+        "device": "让智能体在你的电脑和浏览器里工作。"
       }
     }
   },
@@ -6342,10 +6345,13 @@
     "steps": {
       "model": "配置模型",
       "agent": "新建智能体",
-      "channels": "连接渠道",
       "members": "邀请成员",
-      "catalog": "安装插件",
-      "connections": "我的连接"
+      "sandbox": "让智能体能动手",
+      "connectors": "接入工具和数据",
+      "channels": "连接渠道",
+      "skills": "添加技能",
+      "connections": "连接个人账号",
+      "device": "连接自己的电脑"
     }
   },
   "roles": {

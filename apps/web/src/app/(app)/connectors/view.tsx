@@ -51,7 +51,7 @@ import NotFound from "../not-found";
  * connectors' details on a first load).
  */
 export default function ConnectorsView() {
-  const ws = useWorkspace();
+  const ws = useWorkspace({ setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <Connectors orgId={ws.orgId} me={ws.me} />;

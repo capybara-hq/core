@@ -112,7 +112,7 @@ export default function ConnectorView({
    */
   tab?: string | undefined;
 }) {
-  const ws = useWorkspace();
+  const ws = useWorkspace({ setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return (

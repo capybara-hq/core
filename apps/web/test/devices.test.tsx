@@ -7,8 +7,10 @@ import { RESET_POLL_MS } from "../src/lib/devices";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
+import { ME } from "./support/render";
 import { fieldOptionLabels, pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
+import { NOT_READY } from "./support/shell";
 import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -200,6 +202,17 @@ describe("devices list", () => {
     expect(screen.getByRole("link", { name: "Build box" }).getAttribute("href")).toBe(
       "/devices/e2",
     );
+  });
+
+  it.each(["/devices", "/devices/e1"])("opens %s for a member during setup", async (path) => {
+    const me = {
+      ...ME,
+      account: { ...ME.account, isSuperAdmin: false },
+      memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "member" }],
+    };
+    await renderRouteWithCache(path, routes, { me, readiness: NOT_READY });
+    expect(screen.getAllByText("Build box").length).toBeGreaterThan(0);
+    expect(router.replace).not.toHaveBeenCalled();
   });
 
   it("devices list first render from hydrated cache makes no browser read", async () => {

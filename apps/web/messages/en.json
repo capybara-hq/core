@@ -104,10 +104,13 @@
       "progress": "{done} of {total} done",
       "later": "Can wait",
       "laterHint": {
-        "channels": "Use agents in IM.",
-        "members": "Bring your colleagues into this organization.",
-        "catalog": "Add skills and connectors from the catalog.",
-        "connections": "Connect your own accounts so agents can act for you."
+        "members": "Invite your colleagues to join this organization and use agents together.",
+        "sandbox": "With a sandbox enabled, agents can run commands and read and write files.",
+        "connectors": "Connect services like GitHub and Jira so agents can use real data.",
+        "channels": "Use agents in messaging apps like Feishu and Slack.",
+        "skills": "Add skills and agent templates from the plugin catalog.",
+        "connections": "Authorize your own accounts, such as GitHub, for agents to use when they act on your behalf.",
+        "device": "Let agents work on your computer and in your browser."
       }
     }
   },
@@ -6354,10 +6357,13 @@
     "steps": {
       "model": "Configure a model",
       "agent": "Create an agent",
-      "channels": "Connect a channel",
       "members": "Invite members",
-      "catalog": "Install plugins",
-      "connections": "My connections"
+      "sandbox": "Let agents take action",
+      "connectors": "Connect tools and data",
+      "channels": "Connect a channel",
+      "skills": "Add skills",
+      "connections": "Connect your accounts",
+      "device": "Connect your computer"
     }
   },
   "roles": {

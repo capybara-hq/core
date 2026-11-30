@@ -1680,7 +1680,7 @@ describe("the connectors pages render on the server (web-SSR spec §6)", () => {
     await vi.waitFor(() => expect(document.querySelector("[aria-busy='true']")).toBeNull());
   });
 
-  it("/connectors: no org renders nothing; setup goes home", async () => {
+  it("/connectors: no org renders nothing and setup allows the page", async () => {
     const none = await renderRouteWithCache("/connectors", routes, {
       me: { ...ME, currentOrgId: null },
     });
@@ -1688,7 +1688,8 @@ describe("the connectors pages render on the server (web-SSR spec §6)", () => {
     expect(document.body.textContent).toBe("");
     cleanup();
     await renderRouteWithCache("/connectors", routes, { readiness: NOT_READY });
-    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/"));
+    expect(within(screen.getByRole("list", { name: en.connectors.title })).getByText("Fixture"));
+    expect(router.replace).not.toHaveBeenCalled();
   });
 
   it("/connectors/<id>: a first render from the hydrated cache makes no browser read (guests too)", async () => {
@@ -1738,7 +1739,7 @@ describe("the connectors pages render on the server (web-SSR spec §6)", () => {
     expect(screen.getByRole("heading", { level: 1, name: en.notFound.title })).toBeTruthy();
   });
 
-  it("/connectors/<id>: no org renders nothing; setup goes home", async () => {
+  it("/connectors/<id>: no org renders nothing and setup allows the page", async () => {
     const none = await renderRouteWithCache("/connectors/app1", routes, {
       me: { ...ME, currentOrgId: null },
     });
@@ -1746,7 +1747,8 @@ describe("the connectors pages render on the server (web-SSR spec §6)", () => {
     expect(document.body.textContent).toBe("");
     cleanup();
     await renderRouteWithCache("/connectors/app1", routes, { readiness: NOT_READY });
-    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/"));
+    expect(screen.getByRole("heading", { level: 1, name: "Fixture" })).toBeTruthy();
+    expect(router.replace).not.toHaveBeenCalled();
   });
 });
 

@@ -66,7 +66,7 @@ export type SidebarOrg = {
 
 /**
  * One step of the guided setup (web-SSR spec §4), drawn as a navigation item of the setup context:
- * `done` (a `check` in `ok`, still a link), `todo` (a `circle`, a link) or `waiting` (a `clock`,
+ * `done` (a `check` in `ok`, still a link), `todo` (an icon, a link) or `waiting` (a `clock`,
  * not a link, with `reason` as its second line). `optional` steps follow the "可以稍后再做" label.
  */
 export type SetupStep = {
@@ -78,6 +78,8 @@ export type SetupStep = {
   /** Why the step waits (shown under the label, and in the rail tooltip). */
   reason?: string;
   optional?: boolean;
+  /** Icon for a to-do step, which defaults to a circle. */
+  icon?: IconName;
 };
 
 /**
@@ -1056,7 +1058,10 @@ function SetupNav({
     const body = (
       <>
         <span className="cb-sidebar-step-mark" data-part="step-mark" data-state={s.state}>
-          <Icon name={STEP_MARK[s.state]} size={16} />
+          <Icon
+            name={s.state === "todo" ? (s.icon ?? STEP_MARK.todo) : STEP_MARK[s.state]}
+            size={16}
+          />
         </span>
         {rail ? null : reason !== null ? (
           <span className="cb-sidebar-step-text">

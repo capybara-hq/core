@@ -105,7 +105,7 @@ describe("setup layout scope", () => {
 
   it("a workspace route that is not a step never shows its page or the shell while not ready", () => {
     // The layout redirects it to / on the server (app-layout.test); the frame never navigates.
-    resetNavigation("/connectors");
+    resetNavigation("/skills");
     renderFrame();
     expect(screen.queryByText("page body")).toBeNull();
     expect(setupPage()).not.toBeNull();
@@ -168,9 +168,15 @@ describe("setup layout scope", () => {
       "/plugins/x",
       "/plugins/x/enable",
       "/account/connections",
+      "/settings/sandbox",
+      "/connectors",
+      "/connectors/install",
+      "/connectors/c1",
+      "/devices",
+      "/devices/d1",
     ])
       expect(setupRouteOf(p), p).toBe("step");
-    for (const p of ["/agents", "/connectors", "/skills", "/chat/c1", "/settings/organization"])
+    for (const p of ["/agents", "/skills", "/chat/c1", "/settings/organization"])
       expect(setupRouteOf(p), p).toBe("redirect");
     expect(setupRouteOf("/admin")).toBe("outside");
     expect(setupRouteOf("/admin/extensions")).toBe("outside");
@@ -225,6 +231,52 @@ describe("one step list: the setup home's card and the sidebar agree", () => {
   }
 });
 
+describe("optional setup steps", () => {
+  it.each([
+    [
+      "admin",
+      [
+        ["members", "邀请成员", "/settings/members", "user"],
+        ["sandbox", "让智能体能动手", "/settings/sandbox", "terminal"],
+        ["connectors", "接入工具和数据", "/connectors", "connector"],
+        ["channels", "连接渠道", "/channels/new", "channel"],
+        ["skills", "添加技能", "/plugins", "skills"],
+      ],
+    ],
+    [
+      "member",
+      [
+        ["connections", "连接个人账号", "/account/connections", "lock"],
+        ["device", "连接自己的电脑", "/devices", "cpu"],
+      ],
+    ],
+    ["guest", []],
+  ] as const)("shows the %s steps in order on the home and sidebar", (role, expected) => {
+    renderFrame({ me: memberMe(role) });
+    const list = screen.queryByRole("list", { name: zh.home.setup.later });
+    const links = list === null ? [] : within(list).getAllByRole("link");
+    const sidebar = setupSidebar()?.querySelectorAll(
+      '[data-part="step-item"][data-optional="true"]',
+    );
+    expect(links).toHaveLength(expected.length);
+    expect(sidebar).toHaveLength(expected.length);
+    expect(list === null).toBe(expected.length === 0);
+    expected.forEach(([id, label, href, icon], index) => {
+      const link = links[index] as HTMLElement;
+      const item = sidebar?.[index];
+      expect(link.textContent).toBe(label);
+      expect(link.getAttribute("href")).toBe(href);
+      const row = link.closest("li") as HTMLElement;
+      expect(row.querySelector(`[data-icon="${icon}"]`)).not.toBeNull();
+      expect(within(row).getByText(zh.home.setup.laterHint[id])).toBeTruthy();
+      expect(item?.getAttribute("data-rove")).toBe(id);
+      expect(item?.querySelector(".cb-sidebar-label")?.textContent).toBe(label);
+      expect(item?.getAttribute("href")).toBe(href);
+      expect(item?.querySelector(`[data-icon="${icon}"]`)).not.toBeNull();
+    });
+  });
+});
+
 describe("the checklist by role", () => {
   it("a super admin deploys the model service on the admin console's models page", async () => {
     renderFrame();
@@ -237,16 +289,6 @@ describe("the checklist by role", () => {
     expect(within(agent).queryByRole("button")).toBeNull();
     expect(within(agent).getByText(sl.agent.needsModel)).toBeTruthy();
     expect(within(agent).queryByText("待办")).toBeNull();
-    // admins can act on the later items: object rows with an icon, the label and one sentence
-    const later = within(screen.getByRole("list", { name: zh.home.setup.later }));
-    expect(later.getByRole("link", { name: sl.steps.members })).toBeTruthy();
-    expect(later.getByText(zh.home.setup.laterHint.members)).toBeTruthy();
-    expect(later.getByText(zh.home.setup.laterHint.channels)).toBeTruthy();
-    expect(later.getByText(zh.home.setup.laterHint.catalog)).toBeTruthy();
-    expect(later.queryByText("设置 · 成员")).toBeNull();
-    expect(later.getByRole("link", { name: sl.steps.channels }).getAttribute("href")).toBe(
-      "/channels/new",
-    );
     expect(screen.queryByText(sl.waiting)).toBeNull();
   });
 
@@ -308,18 +350,13 @@ describe("the checklist by role", () => {
     expect(screen.getByRole("button", { name: sl.refresh })).toBeTruthy();
   });
 
-  it("a member waits: no model action, the waiting line with Refresh, only personal items later", () => {
+  it("a member waits for a model and can refresh readiness", () => {
     renderFrame({ me: memberMe("member") });
     const model = step(sl.steps.model);
     expect(within(model).queryByRole("button")).toBeNull();
     expect(within(model).getByText(sl.model.waitingForAdmin)).toBeTruthy();
     expect(screen.getByText(sl.waiting)).toBeTruthy();
     expect(screen.getByRole("button", { name: sl.refresh })).toBeTruthy();
-    const later = within(screen.getByRole("list", { name: zh.home.setup.later }));
-    expect(later.getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual([
-      "/account/connections",
-    ]);
-    expect(later.getByText(zh.home.setup.laterHint.connections)).toBeTruthy();
   });
 
   it("a member with a model creates the agent; a guest waits for an admin", async () => {
@@ -386,7 +423,7 @@ describe("the checklist by role", () => {
     // which Next's router re-applied forever (a blank page navigating to / in a loop)
     resetNavigation("/channels/new");
     const view = renderFrame();
-    pathname.current = "/connectors";
+    pathname.current = "/skills";
     view.update(shellOf(ME, { readiness: NOT_READY }));
     expect(router.replace).toHaveBeenCalledWith("/");
     expect(router.refresh).not.toHaveBeenCalled();
