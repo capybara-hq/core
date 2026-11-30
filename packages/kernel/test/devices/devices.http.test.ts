@@ -1316,3 +1316,58 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
     expect(viewOf(set).sandbox).toMatchObject({ pendingNextUse: true });
   });
 });
+
+const imDefaultRows = (org: string, account: string) =>
+  db
+    .selectFrom("device_defaults")
+    .selectAll()
+    .where("org_id", "=", org)
+    .where("account_id", "=", account)
+    .execute();
+
+describe("setImDefault", () => {
+  const service = () => k.app.get(DevicesService);
+
+  it("sets the person's own live device", async () => {
+    const id = (await create(owner, "IM default")).id;
+    await service().setImDefault(orgId, ownerId, id);
+    expect(await service().imDefault(orgId, ownerId)).toBe(id);
+    await db.deleteFrom("device_defaults").where("account_id", "=", ownerId).execute();
+  });
+
+  it("rejects another person's device", async () => {
+    const other = await member();
+    const theirs = (await create(other.req, "Their IM default")).id;
+    await expect(service().setImDefault(orgId, ownerId, theirs)).rejects.toMatchObject({
+      code: "device.not_found",
+    });
+    expect(await imDefaultRows(orgId, ownerId)).toHaveLength(0);
+  });
+
+  it("rejects a deleted device", async () => {
+    const id = (await create(owner, "Deleted IM default")).id;
+    const del = await owner({ method: "DELETE", url: `/api/v1/orgs/${orgId}/devices/${id}` });
+    expect(del.statusCode, del.body).toBeLessThan(300);
+    await expect(service().setImDefault(orgId, ownerId, id)).rejects.toMatchObject({
+      code: "device.not_found",
+    });
+    expect(await imDefaultRows(orgId, ownerId)).toHaveLength(0);
+  });
+
+  it("rejects a device of another org", async () => {
+    const otherOrg = await createOrg(owner, "IM defaults in another org");
+    await enableDeviceProviders(k, otherOrg);
+    const res = await owner({
+      method: "POST",
+      url: `/api/v1/orgs/${otherOrg}/devices`,
+      payload: { name: "Elsewhere", provider: "device-fake" },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    const elsewhere = (res.json() as { device: DeviceView }).device.id;
+    await expect(service().setImDefault(orgId, ownerId, elsewhere)).rejects.toMatchObject({
+      code: "device.not_found",
+    });
+    expect(await imDefaultRows(orgId, ownerId)).toHaveLength(0);
+    expect(await imDefaultRows(otherOrg, ownerId)).toHaveLength(0);
+  });
+});
