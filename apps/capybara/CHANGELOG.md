@@ -1,5 +1,13 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.149
+
+### Patch Changes
+
+- ddd67c1: `docker/compose.yaml`: api and gateway join the internal `sandbox` network with worker. Every kernel
+  role calls the sandbox provider, and without it the browser live view (`/device/stream`) never
+  opened. `sandbox-proxy` stays unpublished and allowlisted, and web still cannot reach it.
+
 ## 0.1.0-rc.148
 
 ### Patch Changes
