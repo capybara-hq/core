@@ -3,7 +3,6 @@ import {
   type HookScope,
   isModelError,
   type Logger,
-  type ModelRequest,
   type ModelUsage,
 } from "@capybara-hq/plugin-sdk";
 import { getQueueToken } from "@nestjs/bullmq";
@@ -25,10 +24,10 @@ import { ModelPurposesService, PurposeAttemptError } from "../models/purposes.js
 import {
   type AuditEntry,
   fireObserve,
+  type HookDenial,
   type HookRunner,
   hookDeniedAudit,
   hookDeniedEvent,
-  hookRequestOf,
 } from "../runtime/hook-calls.js";
 import { UsageReportJobs, UsageReportJobsModule } from "../runtime/usage-report-jobs.js";
 import { HIDDEN_FORMAT_RE } from "../text.js";
@@ -288,8 +287,10 @@ export async function runTitleJob(
         ...(fallback && { fallback: { model: fallback, params: {} } }),
         // a thinking model spends the small output budget on thinking and returns no text
         paramDefaults: TITLE_PARAM_DEFAULTS,
-        beforeSend: async (target, request) => {
-          await checkTitleHooks(d, scope, target, request, signal);
+        hooks: d.hooks,
+        scope,
+        onDenied: (verdict) => recordTitleDenial(d, scope, verdict),
+        beforeSend: async (target) => {
           sent = { ...target, at: Date.now() };
         },
       },
@@ -390,34 +391,12 @@ async function agentVersionOf(db: KernelSchemaDb, orgId: string, agentId: string
   return row?.current_version ?? 1;
 }
 
-/**
- * `model.request` for the title call (`purpose: "title"`, step 0, attempt 1, run ""). A denial
- * (including a policy extension not loaded on this replica) writes the `hook.denied` audit row and
- * throws {@link TitleDenied}: the title is skipped and no further attempt is made. No `hook_denied`
- * event: the call is not a step of a run.
- */
-async function checkTitleHooks(
+/** Records the denial and stops automatic title retries. */
+async function recordTitleDenial(
   d: TitleDeps,
   scope: HookScope,
-  target: ModelRef,
-  request: ModelRequest,
-  signal: AbortSignal,
+  verdict: HookDenial,
 ): Promise<void> {
-  if (!d.hooks?.has("model.request")) return;
-  const verdict = await d.hooks.run(
-    "model.request",
-    {
-      ...scope,
-      purpose: "title",
-      step: 0,
-      attempt: 1,
-      provider: target.provider,
-      model: target.model,
-      request: hookRequestOf(request, d.log),
-    },
-    signal,
-  );
-  if (verdict.allowed) return;
   const site = {
     orgId: scope.orgId,
     conversationId: scope.conversationId,

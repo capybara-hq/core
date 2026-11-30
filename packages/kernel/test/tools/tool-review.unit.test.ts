@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ModelPurposesService } from "../../src/models/purposes.js";
 import {
   scrubToolInput,
   TOOL_REVIEW_ASK_REASON,
@@ -238,20 +239,10 @@ describe("ToolAskReview.review on hand-built dependencies", () => {
     const review = build({
       purposes: {
         chatLimits: async () => ({ contextWindow: 64_000, maxOutputTokens: 4_000 }),
-        chat: async (
-          _o: string,
-          _p: string,
-          request: unknown,
-          _s: AbortSignal,
-          opts: { beforeSend: (t: unknown, r: unknown) => Promise<void> },
-        ) => {
-          await opts.beforeSend({ provider: "p", model: "m" }, request);
-          throw new Error("unreachable: the hook denies");
+        chat: async (...[, , , , opts]: Parameters<ModelPurposesService["chat"]>) => {
+          await opts.onDenied?.({ allowed: false, plugin: "probe", reason: long, cause: "deny" });
+          throw new Error("The hook denies the call");
         },
-      },
-      hooks: {
-        has: () => true,
-        run: async () => ({ allowed: false, plugin: "probe", reason: long, cause: "deny" }),
       },
     });
     const verdict = await review.review(input);

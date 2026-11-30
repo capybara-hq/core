@@ -123,7 +123,7 @@ const isPluginUnloaded = (err: unknown): boolean =>
 
 /**
  * The loop deps of a full-run replay: the run's own step deps without anything live that a replay
- * must never trigger, then the replay's overrides. Removed: plugin hooks (P-18), sub-agent and
+ * must never trigger, then the replay's overrides. Model-request hooks are retained. Removed: other hooks, sub-agent and
  * compaction progress on a live stream, fork dispatch (run-replay passes the recorded reports), the
  * in-context summary's live snapshot and the live permission context recorder (permission context
  * replay spec B4): a replay gets only the recorded feeder `overrides.permissionContext`, and none
@@ -135,7 +135,7 @@ export function replayLoopDeps(
 ): LoopDeps {
   const {
     db: _snapshot,
-    hooks: _noHooks,
+    hooks,
     subagentProgress: _noProgress,
     compactionProgress: _noCompactionProgress,
     skillForks: _noForks,
@@ -151,6 +151,7 @@ export function replayLoopDeps(
   // instead, so the loop always resolves the context-aware handle
   return {
     ...replayDeps,
+    ...(hooks !== undefined && { modelRequestHooks: hooks }),
     get db() {
       return stepDeps.db;
     },
@@ -315,6 +316,7 @@ export class EvalWorker {
         registry,
         config,
         compactionSettings: stepDeps.compactionSettings,
+        ...(stepDeps.hooks !== undefined && { hooks: stepDeps.hooks }),
         ...(stepDeps.media !== undefined && { media: stepDeps.media }),
       },
       // 整轮回放（C6）：同一个 loop 工厂（同一 LangGraphLoop），只换工具管线（RecordedToolPipeline，
@@ -331,8 +333,7 @@ export class EvalWorker {
         registry,
         ...(stepDeps.media !== undefined && { media: stepDeps.media }),
         checkpoints,
-        // explicitly without plugin hooks: eval replays never fire them (P-18); nor do they
-        // publish sub-agent progress on a live conversation's stream
+        // Replays run model-request hooks without publishing progress on a live conversation.
         loop: (d) => loops.create(replayLoopDeps(stepDeps, d)),
         ...(hooks !== undefined && { hooks }),
       },
@@ -709,6 +710,7 @@ export class EvalWorker {
         v = await judge(
           {
             purposes: this.d.purposes,
+            hooks: this.d.replay.hooks,
             maxOutputTokens: this.d.config.get().evals.judgeMaxOutputTokens,
           },
           data.orgId,

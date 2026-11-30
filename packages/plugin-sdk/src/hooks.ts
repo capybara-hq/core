@@ -36,7 +36,7 @@ export interface HookParentScope {
 
 /**
  * Who and where a model or tool hook fires for. Hooks fire in chat conversations and in
- * sub-agents' conversations (never in eval replays).
+ * sub-agents' conversations.
  */
 export interface HookScope {
   orgId: string;
@@ -126,6 +126,23 @@ export interface ModelCallRequestHookPayload extends HookScope {
   provider: string;
   model: string;
   request: Readonly<HookModelRequest>;
+}
+
+/** A chat model request outside a live conversation, including eval judges and replays. */
+export interface UnscopedModelCallRequestHookPayload {
+  purpose: ModelCallRequestHookPayload["purpose"] | "eval";
+  orgId: string;
+  provider: string;
+  model: string;
+  step: number;
+  attempt: number;
+  request: Readonly<HookModelRequest>;
+  accountId?: undefined;
+  agentId?: undefined;
+  agentVersion?: undefined;
+  conversationId?: undefined;
+  runId?: undefined;
+  parent?: undefined;
 }
 
 /**
@@ -226,6 +243,7 @@ export interface ImageResponseHookPayload {
  */
 export type ModelRequestHookPayload =
   | ModelCallRequestHookPayload
+  | UnscopedModelCallRequestHookPayload
   | EmbeddingRequestHookPayload
   | ImageRequestHookPayload;
 

@@ -19,12 +19,11 @@ import type { HookOutcome, HookRegistry } from "../extensions/hooks.js";
 import type { audit } from "../identity/audit.js";
 import type { StepLog } from "./step-log.js";
 
-/** What the runtime needs from the host's hook registry (absent in eval replays). */
+/** What the runtime needs from the host's hook registry. */
 export type HookRunner = Pick<HookRegistry, "run" | "has">;
 
 /**
- * Kind of the conversation a run belongs to; hooks fire for `chat` and `subagent` (F10, P-18,
- * sub-agents spec §11), never for `eval`.
+ * Kind of the conversation a run belongs to. Eval requests carry organization scope.
  */
 export type ConversationKindForHooks = "chat" | "eval" | "subagent";
 
@@ -32,9 +31,8 @@ export type ConversationKindForHooks = "chat" | "eval" | "subagent";
 export type HookDenial = Extract<HookOutcome, { allowed: false }>;
 
 /**
- * The scope for hook payloads, or null when hooks must not fire: no registry (eval replays omit it),
- * a conversation that is neither `chat` nor `subagent`, or missing identity fields. A sub-agent's
- * scope carries `parent` (where it was dispatched from).
+ * Conversation identity for hooks. A sub-agent carries its dispatch site. Model requests outside
+ * a conversation use organization scope.
  */
 export function hookScope(
   hooks: HookRunner | undefined,

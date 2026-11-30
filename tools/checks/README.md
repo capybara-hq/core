@@ -158,3 +158,7 @@ A runtime change is three PRs, each leaving `main` and the release green:
 
 A change that only adds a file follows the same steps (it appears in `current` first; `files`
 gains it in step 3).
+
+## Model provider calls
+
+- `check:model-provider-calls` (full on PRs because any kernel source can call the provider directly, included in `pnpm check`): only `models/purposes.ts` and `runtime/providers.ts` may access `stream`, `embed` or `generateImage` on a model provider. The TypeScript checker distinguishes these methods from unrelated methods with the same names. The fixture in `tools/checks/test/model-provider-calls.test.ts` exercises direct and aliased access.

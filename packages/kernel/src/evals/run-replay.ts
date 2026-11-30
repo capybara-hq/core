@@ -4,7 +4,6 @@ import {
   type ConversationSource,
   type Logger,
   ModelError,
-  type ModelRequest,
   type ModelStreamEvent,
   type ModelUsage,
   type StopReason,
@@ -32,7 +31,11 @@ import { runDeadline, tightestLimit } from "../runtime/limits.js";
 import type { AgentLoop, LoopOutcome } from "../runtime/loop.js";
 import { deltaChars, type MediaSourceDeps, RunError } from "../runtime/model-call.js";
 import { projectRootIdemKey } from "../runtime/project/knowledge.js";
-import type { BoundProvider, ProviderRegistry } from "../runtime/providers.js";
+import {
+  type BoundProvider,
+  mapProviderStream,
+  type ProviderRegistry,
+} from "../runtime/providers.js";
 import { runContextIdemKey } from "../runtime/run-context.service.js";
 import type { RunFinish } from "../runtime/run-finish.js";
 import { recordedSkillForks } from "../runtime/subagents/skill-fork.js";
@@ -631,39 +634,33 @@ export async function replayRun(
     void p.finally(() => charges.delete(p));
     return p;
   };
-  const meter = (provider: BoundProvider): BoundProvider => {
-    const metered = Object.create(provider) as BoundProvider;
-    metered.stream = (req: ModelRequest, opts: { signal: AbortSignal }) =>
-      (async function* (): AsyncGenerator<ModelStreamEvent> {
-        if (!(await allowedSafe())) {
-          stopper.abort();
-          throw new ModelError("aborted", "The eval run stopped before this request");
-        }
-        let chars = 0;
-        let charged = false;
-        try {
-          for await (const ev of provider.stream(req, opts)) {
-            if (ev.type === "message_complete") {
-              charged = true;
-              await charge(usageTokens(ev.usage));
-            } else {
-              chars += deltaChars(ev);
-            }
-            yield ev;
+  const meter = (provider: BoundProvider): BoundProvider =>
+    mapProviderStream(provider, async function* (req, stream): AsyncGenerator<ModelStreamEvent> {
+      if (!(await allowedSafe())) {
+        stopper.abort();
+        throw new ModelError("aborted", "The eval run stopped before this request");
+      }
+      let chars = 0;
+      let charged = false;
+      try {
+        for await (const ev of stream()) {
+          if (ev.type === "message_complete") {
+            charged = true;
+            await charge(usageTokens(ev.usage));
+          } else {
+            chars += deltaChars(ev);
           }
-        } finally {
-          // 请求已发出但没有正常收完（出错、超时、中止）：按估算计费（与单步回放一致），计完再把错误交给 loop——
-          // loop 的重试 / 兜底请求在下一次检查前就能看到这笔用量（越限即停）。请求里的媒体块已解析成字节，
-          // `estimateTokens` 逐块计入（图片 1600、文档按大小，与构建请求时的 mediaTokens 同一套估算）
-          if (!charged) {
-            await charge(
-              estimateTokens(req.messages, req.system, req.tools) + Math.ceil(chars / 4),
-            );
-          }
+          yield ev;
         }
-      })();
-    return metered;
-  };
+      } finally {
+        // 请求已发出但没有正常收完（出错、超时、中止）：按估算计费（与单步回放一致），计完再把错误交给 loop——
+        // loop 的重试 / 兜底请求在下一次检查前就能看到这笔用量（越限即停）。请求里的媒体块已解析成字节，
+        // `estimateTokens` 逐块计入（图片 1600、文档按大小，与构建请求时的 mediaTokens 同一套估算）
+        if (!charged) {
+          await charge(estimateTokens(req.messages, req.system, req.tools) + Math.ceil(chars / 4));
+        }
+      }
+    });
   const registry: Pick<ProviderRegistry, "resolve"> = {
     // the case's org (its effective provider config), whatever the replayed step passes
     // (and its disabled lists: a candidate disabled there is refused, spec B §5.3)

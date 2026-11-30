@@ -11,13 +11,12 @@ import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import type { HookOutcome } from "../../src/extensions/hooks.js";
 import {
-  ImageCallDenied,
   type ImageCallInput,
   type ImageHookIdentity,
   ModelImages,
 } from "../../src/models/images.js";
 import type { HookRunner } from "../../src/runtime/hook-calls.js";
-import { ProviderRegistry } from "../../src/runtime/providers.js";
+import { ModelRequestDenied, ProviderRegistry } from "../../src/runtime/providers.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -306,7 +305,7 @@ describe("ModelImages.run", () => {
     expect(req).not.toHaveProperty("conversationId");
   });
 
-  it("a policy denial throws ImageCallDenied and calls no provider", async () => {
+  it("a policy denial throws ModelRequestDenied and calls no provider", async () => {
     const calls = countProviderCalls();
     const verdict: HookOutcome = {
       allowed: false,
@@ -316,8 +315,8 @@ describe("ModelImages.run", () => {
     };
     const hooks = fakeHooks(verdict);
     const err = await rejection(generate("a cat", EXT, hooks.runner));
-    expect(err).toBeInstanceOf(ImageCallDenied);
-    expect((err as ImageCallDenied).verdict).toEqual(verdict);
+    expect(err).toBeInstanceOf(ModelRequestDenied);
+    expect((err as ModelRequestDenied).verdict).toEqual(verdict);
     expect(calls()).toBe(0);
     expect(hooks.of("model.response")).toEqual([]);
   });

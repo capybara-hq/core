@@ -3147,7 +3147,7 @@ export interface ModelRequest {
 }
 
 // @public
-export type ModelRequestHookPayload = ModelCallRequestHookPayload | EmbeddingRequestHookPayload | ImageRequestHookPayload;
+export type ModelRequestHookPayload = ModelCallRequestHookPayload | UnscopedModelCallRequestHookPayload | EmbeddingRequestHookPayload | ImageRequestHookPayload;
 
 // @public
 export interface ModelResponseHookPayload extends HookScope {
@@ -5824,6 +5824,23 @@ export interface UiView {
     blocks: UiBlock[];
     data?: JsonValue;
     open?: UiOpen;
+}
+
+// @public
+export interface UnscopedModelCallRequestHookPayload {
+    accountId?: undefined;
+    agentId?: undefined;
+    agentVersion?: undefined;
+    attempt: number;
+    conversationId?: undefined;
+    model: string;
+    orgId: string;
+    parent?: undefined;
+    provider: string;
+    purpose: ModelCallRequestHookPayload["purpose"] | "eval";
+    request: Readonly<HookModelRequest>;
+    runId?: undefined;
+    step: number;
 }
 
 // @public

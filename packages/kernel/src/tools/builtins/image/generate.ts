@@ -24,7 +24,6 @@ import {
 } from "../../../models/image-usable.js";
 import {
   billedImages,
-  ImageCallDenied,
   type ImageCallInput,
   type ModelImages,
   type PreparedImageCall,
@@ -38,7 +37,11 @@ import {
   hookScope,
 } from "../../../runtime/hook-calls.js";
 import { appendCounted } from "../../../runtime/model-call.js";
-import { ProviderListError, type ProviderRegistry } from "../../../runtime/providers.js";
+import {
+  ModelRequestDenied,
+  ProviderListError,
+  type ProviderRegistry,
+} from "../../../runtime/providers.js";
 import type { StepLog } from "../../../runtime/step-log.js";
 import type { StorageService } from "../../../storage/storage.service.js";
 import type { BuiltinCallContext, BuiltinTool } from "../../registry.js";
@@ -512,10 +515,10 @@ async function generate(
         callId: ctx.callId,
       },
       ctx.signal,
-      scope ? deps.hooks : undefined,
+      deps.hooks,
     );
   } catch (e) {
-    if (e instanceof ImageCallDenied) {
+    if (e instanceof ModelRequestDenied) {
       await recordDenial(deps, ctx, runId, e.verdict);
       throw new ToolError(GENERATE_IMAGE_DENIED_TEXT);
     }

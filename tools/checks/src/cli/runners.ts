@@ -12,6 +12,7 @@ import {
 import { checkSdkComments } from "../english-comments.js";
 import { checkDesignI18n, checkI18n, checkWebI18nKeys } from "../i18n.js";
 import { checkKernelConventions } from "../kernel-conventions.js";
+import { checkModelProviderCalls } from "../model-provider-calls.js";
 import { checkOrgFilter } from "../org-filter.js";
 import { checkOutboxRegistry } from "../outbox-registry.js";
 import { checkPackageSchemas } from "../package-schemas.js";
@@ -92,6 +93,10 @@ export const RUNNERS: Record<string, NamedCheck> = {
         join(root, "docker/compose.yaml"),
         join(root, "docker/sandbox-proxy/haproxy.cfg"),
       ),
+  },
+  "model-provider-calls": {
+    name: "Model provider calls",
+    run: () => checkModelProviderCalls(root),
   },
   "device-image-pin": {
     name: "device image pin",

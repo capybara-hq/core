@@ -21,7 +21,12 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { embeddingDeniedAudit, type HookRunner } from "../runtime/hook-calls.js";
 import { modelDeniedText } from "../runtime/model-call.js";
-import { ProviderRegistry } from "../runtime/providers.js";
+import {
+  ModelRequestDenied,
+  ProviderRegistry,
+  prepareEmbedding,
+  supportsEmbedding,
+} from "../runtime/providers.js";
 import { UsageReportJobs } from "../runtime/usage-report-jobs.js";
 import { ModelPurposesService, type PurposeTarget } from "./purposes.js";
 
@@ -100,7 +105,7 @@ export class ModelEmbeddings {
     const { provider, info } = await this.providers.resolve(orgId, target.model, {
       kind: "embedding",
     });
-    if (info.embedding === undefined || provider.embed === undefined) {
+    if (info.embedding === undefined || !supportsEmbedding(provider)) {
       // the registry drops such models from the list; kept as a guard
       throw new ApiError(
         "model.unconfigured",
@@ -110,7 +115,7 @@ export class ModelEmbeddings {
     return {
       ref: target.model,
       info: info.embedding,
-      embed: provider.embed.bind(provider) as NonNullable<typeof provider.embed>,
+      provider,
     };
   }
 
@@ -188,7 +193,31 @@ export class ModelEmbeddings {
     const size = Math.max(1, t.info.maxBatch);
     // the instance's signal (revocation) and the caller's own (e.g. its tool call aborted)
     const callSignal = req.signal ? AbortSignal.any([signal, req.signal]) : signal;
-    await this.checkHooks(hooks, plugin, req, model, callSignal);
+    const payload = {
+      purpose: "embedding" as const,
+      orgId: req.orgId,
+      extension: plugin,
+      embeddingPurpose: req.purpose,
+      provider: model.provider,
+      model: model.id,
+      input: req.input,
+      ...(req.dimensions !== undefined && { dimensions: req.dimensions }),
+      ...(req.inputType !== undefined && { inputType: req.inputType }),
+    };
+    const embed = await prepareEmbedding(t.provider, payload, hooks, callSignal).catch(
+      async (err: unknown) => {
+        if (!(err instanceof ModelRequestDenied)) throw err;
+        const { verdict } = err;
+        await audit(this.kdb.db, embeddingDeniedAudit(payload, verdict));
+        this.log.warn("embed call blocked by a policy hook", {
+          plugin,
+          orgId: req.orgId,
+          hookPlugin: verdict.plugin,
+          cause: verdict.cause,
+        });
+        throw new ApiError("model.hook_denied", modelDeniedText(verdict.plugin, verdict.reason));
+      },
+    );
     try {
       for (let i = 0; i < req.input.length; i += size) {
         callSignal.throwIfAborted();
@@ -198,7 +227,7 @@ export class ModelEmbeddings {
           ...(req.dimensions !== undefined && { dimensions: req.dimensions }),
           ...(req.inputType !== undefined && { inputType: req.inputType }),
         };
-        const res = await this.callWithTimeout(t.embed, batch, callSignal, model);
+        const res = await this.callWithTimeout(embed, batch, callSignal, model);
         answered++;
         inputTokens += tokensOf(res);
         const problem = checkResult(batch, t.info, res);
@@ -225,41 +254,6 @@ export class ModelEmbeddings {
     }
     await this.record(plugin, req.orgId, req.purpose, model, inputTokens);
     return { vectors, model, dimensions };
-  }
-
-  /**
-   * `model.request` for an embed call (policy hooks may deny it). Rejects with the caller's abort
-   * reason when `signal` aborts while the hooks run (an abort is never a deny).
-   */
-  private async checkHooks(
-    hooks: HookRunner | undefined,
-    plugin: string,
-    req: ExtensionEmbedRequest,
-    model: { provider: string; id: string },
-    signal: AbortSignal,
-  ): Promise<void> {
-    if (!hooks?.has("model.request")) return;
-    const call = {
-      purpose: "embedding" as const,
-      orgId: req.orgId,
-      extension: plugin,
-      embeddingPurpose: req.purpose,
-      provider: model.provider,
-      model: model.id,
-      input: req.input,
-      ...(req.dimensions !== undefined && { dimensions: req.dimensions }),
-      ...(req.inputType !== undefined && { inputType: req.inputType }),
-    };
-    const verdict = await hooks.run("model.request", call, signal);
-    if (verdict.allowed) return;
-    await audit(this.kdb.db, embeddingDeniedAudit(call, verdict));
-    this.log.warn("embed call blocked by a policy hook", {
-      plugin,
-      orgId: req.orgId,
-      hookPlugin: verdict.plugin,
-      cause: verdict.cause,
-    });
-    throw new ApiError("model.hook_denied", modelDeniedText(verdict.plugin, verdict.reason));
   }
 
   /** `ctx.models.describe` for `plugin`: null when the purpose maps to no model the org can use. */
