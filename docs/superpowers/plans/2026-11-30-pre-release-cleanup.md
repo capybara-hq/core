@@ -13,11 +13,14 @@
 ## Global constraints
 
 - Begin implementation after maintainer approval of the design and plan. Follow the slice order.
+  The design PR must include the production and local dev history counts and the maintainer's
+  selected outcome for incompatible conversations before approving slice 1.
   Start each from current `origin/main` in one `pnpm wt:new <branch> --from origin/main` worktree
   after its prerequisite lands. Open one issue-linked draft PR per slice for maintainer review.
 - Existing rc deployments upgrade in place with their PostgreSQL, Redis and object storage
-  intact. Retain accounts, organizations, conversations, files and collaboration data. Keep no
-  rc compatibility readers or conversion jobs. Applied migrations stay immutable.
+  intact. Retain accounts, organizations, files, collaboration data and conversation history
+  subject to the approved history outcome. Keep no rc compatibility readers or conversion
+  jobs. Applied migrations stay immutable.
 - Use Conventional Commits and a changeset for every published package touched. Run
   `pnpm gen:sdk-api` for SDK API changes, commit the report, and run
   `pnpm check:api-changeset --base origin/main`.
@@ -183,6 +186,9 @@ Kernel file and test paths in the slices are relative to `packages/kernel/` unle
 
 ## 5. Current-format replay and runtime
 
+The history inventory belongs to the design review, before slice 1. See the aggregate counts
+and selected outcome in [the design PR](https://github.com/capybara-hq/core/pull/1180).
+
 - [ ] Read `replay-evals`, `writing-migrations`, `writing-kernel-api` and `writing-web-ui`.
   Record the pre-change `origin/main` commit. Before editing, run
   `pnpm exec vitest run packages/kernel/test/evals/reconstruct.test.ts` and use that commit's
@@ -199,15 +205,18 @@ Kernel file and test paths in the slices are relative to `packages/kernel/` unle
   `(conversation_id, seq)`, idempotency keys, run links and timestamps. Verify bytes against the pre-change baseline,
   including that an ordinary run's null origin and an idle run's origin are untouched.
   Apply the migration before running the kernel with the strict readers.
-- [ ] Classify unmarked `device_paths` by roots-only, legacy tier/isolation, and auto/sandbox
-  mode, including a separate count for string `network: "none"`. All these forms go to the
-  read-only archive because current managed paths cannot reproduce their requests. Also
-  archive the incompatible scoped events and unresolved child depths listed in the spec.
-  Set `history_read_only_reason = 'incompatible_rc_history'` on the conversation and populate its existing
-  archive timestamp. Replace incompatible control events in place with a display-only
-  `archived_history_event` envelope with their original type and opaque payload. Keep
-  the user-visible thread and its file links readable with normal access checks.
-- [ ] Enforce the archival reason in `src/conversations/conversations.service.ts`,
+- [ ] Classify incompatible histories using the forms listed in the spec. Implement the
+  outcome approved on the design PR. For zero candidates, verify the migration stops if it
+  encounters one and otherwise only rewrites SQL. For approved deletion, delete only the
+  approved conversations in the migration and test that a new or out-of-scope candidate
+  blocks the deletion and that other conversations and shared data survive. Both outcomes
+  omit the archive schema, event, guards and UI changes.
+- [ ] If the archive outcome is selected, set
+  `history_read_only_reason = 'incompatible_rc_history'` and the existing archive timestamp.
+  Replace incompatible control events in place with a display-only `archived_history_event`
+  envelope with their original type and opaque payload. Keep threads and file links readable
+  with normal access checks. Enforce the archival reason in
+  `src/conversations/conversations.service.ts`,
   `src/conversations/queue.ts`, `src/runtime/run-queue.ts` and the worker/resume entry
   points. Existing ordinary archives can be unarchived, so the timestamp alone cannot
   govern write admission. Settle already-owed runs through the abort path before they can
@@ -224,14 +233,7 @@ Kernel file and test paths in the slices are relative to `packages/kernel/` unle
   row's explicit origin. Exercise a manual and an idle compact run plus a nested child run.
   Keep the current event convention where omitted `run_started.compactOrigin` denotes manual
   compaction. A compact run row missing its origin fails as invalid rather than becoming manual.
-- [ ] Before release, execute read-only aggregate queries against production and local dev.
-  Count each unmarked `device_paths` form and its string `network: "none"` subset,
-  `permission_context` v1, old scope/sandbox locations and presence of read roots,
-  `readDirectories` on each of the two expansion event paths, and compact runs with
-  null origin. Also count missing child depths and distinct conversations requiring archive.
-  Use the migration's classification predicates and label overlapping counts. Publish only
-  counts per environment in the slice 5 PR. Record unavailable environments as unverified.
-  For a standalone slice 5 release, follow the same stop-and-migrate order before bringing
+- [ ] For a standalone slice 5 release, follow the same stop-and-migrate order before bringing
   up its new kernel replicas.
 - [ ] Amend permission context replay, idle compaction and the replay skill. Rerun the
   reconstruction suite and `test/evals/recorded-permission-context.test.ts`,
