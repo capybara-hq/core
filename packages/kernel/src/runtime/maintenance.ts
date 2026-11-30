@@ -74,6 +74,7 @@ import {
   OPERATION_REVOKE,
 } from "../sandbox/operation-intents.js";
 import { SandboxOperationReconcileJob } from "../sandbox/operation-reconcile.job.js";
+import type { ResumeStopProof } from "../sandbox/operation-revoke.js";
 import { PERMISSION_APPROVAL_RECHECK } from "../sandbox/permission-transitions.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
@@ -160,7 +161,10 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(ScheduledRuns) private readonly scheduled: Pick<ScheduledRuns, "runNow">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "error" | "warn">,
     @Inject(SandboxOperationReconcileJob)
-    private readonly operations: Pick<SandboxOperationReconcileJob, "reconcile" | "revoke">,
+    private readonly operations: Pick<
+      SandboxOperationReconcileJob,
+      "reconcile" | "revoke" | "settleResumeProof"
+    >,
     @Inject(ShareObjects) private readonly shareObjects: Pick<ShareObjects, "deleteObject">,
     @Inject(BlobObjects)
     private readonly blobObjects: Pick<BlobObjects, "deleteBlob" | "deleteStaging" | "releaseFile">,
@@ -199,12 +203,16 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         await this.operations.reconcile((job.data as { operationId: string }).operationId);
         return;
       case OPERATION_REVOKE: {
-        const { orgId, operationId, attempt } = job.data as {
+        const { orgId, operationId, attempt, proof, repair } = job.data as {
           orgId?: string;
           operationId: string;
           attempt?: number;
+          proof?: ResumeStopProof;
+          repair?: number;
         };
-        await this.operations.revoke(operationId, attempt ?? 0, orgId);
+        if (proof && orgId)
+          await this.operations.settleResumeProof(orgId, operationId, proof, repair);
+        else await this.operations.revoke(operationId, attempt ?? 0, orgId);
         return;
       }
       // a crashed sandbox holder's intents, owed before its record was forgotten (B-1)

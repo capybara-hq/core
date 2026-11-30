@@ -209,7 +209,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
         },
       },
       { error: () => {}, warn: (...a: unknown[]) => void warned.push(a) },
-      { reconcile: async () => {}, revoke: async () => {} },
+      { reconcile: async () => {}, revoke: async () => {}, settleResumeProof: async () => {} },
       { deleteObject: async (d) => void calls.push(["share-object-delete", d]) },
       {
         deleteBlob: async (d) => void calls.push(["blob-delete", d]),

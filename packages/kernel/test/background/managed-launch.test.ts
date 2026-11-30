@@ -1682,6 +1682,84 @@ describe("exact revocation of running background authority (8.4 B3)", () => {
     expect(f.provider.revoked).toEqual([]);
   });
 
+  it("a pre-resume exit receipt settles a pending person stop once without contacting the device", async () => {
+    const f = await fixture();
+    await f.run({ command: "npm run dev" });
+    f.provider.stopWith({ outcome: "cancel-pending" });
+    const task = await k.app.get(BackgroundTaskStore).byOperation(f.operationId);
+    if (!task?.executionRef) throw new Error("Missing execution reference");
+    await k.app.get(BackgroundTaskStopper).stop(task, "person");
+    expect(await f.intent()).toMatchObject({ state: "background-running" });
+    const proof = {
+      deviceId: f.deviceId,
+      provider: PROVIDER,
+      instanceGeneration: String(GENERATION),
+      ref: task.executionRef,
+      result: { outcome: "already-exited", exitCode: 17, timedOut: false } as const,
+    };
+    const intents = k.app.get(SandboxOperationIntents);
+    const jobs = vi.spyOn(k.app.get(OutboxService), "add");
+    await intents.recordResumeProof(f.orgId, f.operationId, proof);
+    expect(jobs.mock.calls.map(([j]) => j.data)).toContainEqual({
+      orgId: f.orgId,
+      operationId: f.operationId,
+      proof,
+    });
+    const worker = reconcileJob();
+    await worker.settleResumeProof(f.orgId, f.operationId, {
+      ...proof,
+      ref: { ...proof.ref, executionId: "other" },
+    });
+    await worker.settleResumeProof(f.orgId, f.operationId, {
+      ...proof,
+      instanceGeneration: "other",
+    });
+    await worker.settleResumeProof(randomUUID(), f.operationId, proof);
+    await worker.settleResumeProof(f.orgId, f.operationId, {
+      ...proof,
+      ref: null,
+      result: { outcome: "tombstone" },
+    });
+    expect(await f.task()).toMatchObject({ status: "running" });
+    vi.spyOn(k.app.get(BackgroundTaskStore), "settleOwedCancel").mockRejectedValueOnce(
+      new Error("database failure after finish"),
+    );
+    await worker.settleResumeProof(f.orgId, f.operationId, proof);
+    expect(await f.task()).toMatchObject({ status: "running" });
+    expect(await f.intent()).toMatchObject({
+      state: "background-running",
+      revoke_acknowledged: false,
+    });
+    expect(jobs.mock.calls.map(([j]) => j.data)).toContainEqual({
+      orgId: f.orgId,
+      operationId: f.operationId,
+      proof,
+      repair: 1,
+    });
+    await Promise.all([
+      worker.settleResumeProof(f.orgId, f.operationId, proof),
+      worker.settleResumeProof(f.orgId, f.operationId, proof),
+    ]);
+    expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: true });
+    expect(await f.task()).toMatchObject({
+      status: "failed",
+      exit_code: 17,
+      launch_state: "terminal",
+    });
+    expect(
+      await f.db
+        .selectFrom("conversation_events")
+        .select("payload")
+        .where("conversation_id", "=", f.conversationId)
+        .where("type", "=", "background_task_finished")
+        .execute(),
+    ).toEqual([
+      { payload: expect.objectContaining({ status: "failed", exitCode: 17, stoppedBy: "person" }) },
+    ]);
+    expect(f.provider.stops).toHaveLength(1);
+    expect(f.jobs().filter((j) => j.name === "ensure-run")).toHaveLength(0);
+  });
+
   it("exhausted exact stops are handed to one dead letter without a false acknowledgement", async () => {
     const f = await fixture();
     await f.run({ command: "npm run dev" });

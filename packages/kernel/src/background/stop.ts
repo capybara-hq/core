@@ -7,11 +7,13 @@ import { Inject, Injectable, Optional } from "@nestjs/common";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import type { ResumeStopProof } from "../sandbox/operation-revoke.js";
 import { isDeviceProgramRestarted } from "../sandbox/request-not-sent.js";
 import { type IfRunningResult, SandboxService } from "../sandbox/sandbox.service.js";
 import { type BackgroundFinish, BackgroundTaskFinisher, stoppedByOpts } from "./finish.js";
 import {
   exactRefOf,
+  LAST_LINES_UNAVAILABLE,
   lastLinesByRef,
   MANAGED_STOP_GRACE_MS,
   onManagedInstance,
@@ -222,6 +224,18 @@ export class BackgroundTaskStopper {
     const cur = await this.store.get(task.id);
     if (cur?.status === "running")
       await this.finishRevoked(cur, { status: "lost", lostReason: "sandbox_gone" });
+  }
+
+  /** The provider already established the exact end under the pre-resume lease. */
+  async settleResumeExit(
+    task: BackgroundTaskRow,
+    result: Extract<ResumeStopProof, { ref: object }>["result"],
+  ): Promise<void> {
+    if (task.status !== "running") return;
+    const end = stopEnd(result);
+    if (!end) throw new Error("Expected a confirmed background stop or exit");
+    const by = task.cancelRequestedBy ?? (await this.deletedConversationStop(task));
+    await this.finisher.finish(task, end, LAST_LINES_UNAVAILABLE, false, stoppedByOpts(by));
   }
 
   /** Called inside the exhausted operation's dead-letter transaction, under its row lock. */

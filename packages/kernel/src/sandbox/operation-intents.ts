@@ -30,7 +30,11 @@ import {
   OperationPayloads,
   payloadReference,
 } from "./operation-payloads.js";
-import { MANAGED_REVOKE_ATTEMPTS, OPERATION_REVOKE } from "./operation-revoke.js";
+import {
+  MANAGED_REVOKE_ATTEMPTS,
+  OPERATION_REVOKE,
+  type ResumeStopProof,
+} from "./operation-revoke.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
 import { type AuthoritySubject, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { permissionScopeHash } from "./permission-facts.js";
@@ -1663,9 +1667,9 @@ export class SandboxOperationIntents {
     }));
   }
   /** A person's or tool's stop can outlive the replica which first tried it. */
-  @Transactional({ propagation: "requires_new" })
-  async adoptOwedStop(row: OperationIntent): Promise<void> {
-    await this.db
+  @Transactional()
+  async adoptOwedStop(row: OperationIntent): Promise<boolean> {
+    const updated = await this.db
       .updateTable("sandbox_operation_intents")
       .set({ state: "revoked", outcome_unknown: true, updated_at: new Date() })
       .where("org_id", "=", row.org_id)
@@ -1680,7 +1684,55 @@ export class SandboxOperationIntents {
             .where("t.launch_state", "=", "cancel-pending"),
         ),
       )
-      .execute();
+      .executeTakeFirst();
+    return updated.numUpdatedRows > 0n;
+  }
+
+  /** Hand authoritative pre-resume evidence to the worker before admitting new work. */
+  @Transactional({ propagation: "requires_new" })
+  async recordResumeProof(
+    orgId: string,
+    operationId: string,
+    proof: ResumeStopProof,
+    repair = 0,
+  ): Promise<void> {
+    await this.outbox.add({
+      queue: "cap-kernel-maintenance",
+      name: OPERATION_REVOKE,
+      jobId: `${OPERATION_REVOKE}-${operationId}-proof-${permissionScopeHash(proof)}-${repair}`,
+      data: { orgId, operationId, proof, ...(repair > 0 && { repair }) },
+      orgId,
+      ...(repair > 0 && {
+        runAt: new Date(Date.now() + Math.min(30_000 * 2 ** Math.min(repair - 1, 20), 3_600_000)),
+      }),
+    });
+  }
+
+  /** The intent lock orders proof settlement with exhaustion, late ref attachment, and stops. */
+  @Transactional({ propagation: "requires_new" })
+  async applyResumeProof(
+    orgId: string,
+    operationId: string,
+    proof: ResumeStopProof,
+    settle: () => Promise<void>,
+  ): Promise<void> {
+    const row = await this.db
+      .selectFrom("sandbox_operation_intents")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("operation_id", "=", operationId)
+      .where("device_id", "=", proof.deviceId)
+      .where("provider", "=", proof.provider)
+      .where("instance_generation", "=", proof.instanceGeneration)
+      .where("method", "=", "backgroundStart")
+      .where("state", "in", ["revoked", "background-running"])
+      .where("revoke_acknowledged", "=", false)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row || permissionScopeHash(row.execution_ref) !== permissionScopeHash(proof.ref)) return;
+    if (row.state === "background-running" && !(await this.adoptOwedStop(row))) return;
+    await settle();
+    await this.acknowledgeRevocationIn(operationId);
   }
 
   /**
@@ -1781,6 +1833,13 @@ export class SandboxOperationIntents {
   }
   @Transactional({ propagation: "requires_new" })
   async acknowledgeRevocation(
+    id: string,
+    opts?: { withoutRef?: boolean; destroyed?: boolean },
+  ): Promise<void> {
+    await this.acknowledgeRevocationIn(id, opts);
+  }
+
+  private async acknowledgeRevocationIn(
     id: string,
     opts?: { withoutRef?: boolean; destroyed?: boolean },
   ): Promise<void> {

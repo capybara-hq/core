@@ -21,7 +21,7 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { checkManagedStart, type ManagedStartArgs } from "./held-operations.js";
 import { type OperationIntent, SandboxOperationIntents } from "./operation-intents.js";
-import { MANAGED_REVOKE_ATTEMPTS } from "./operation-revoke.js";
+import { MANAGED_REVOKE_ATTEMPTS, type ResumeStopProof } from "./operation-revoke.js";
 import { DeviceProviders } from "./providers.js";
 import { SandboxService } from "./sandbox.service.js";
 
@@ -46,7 +46,11 @@ export class SandboxOperationReconcileJob {
     @Inject(BackgroundTaskStopper)
     private readonly stopper: Pick<
       BackgroundTaskStopper,
-      "stop" | "settleRevokedUnconfirmed" | "settleDestroyed" | "settleStopUnconfirmed"
+      | "stop"
+      | "settleRevokedUnconfirmed"
+      | "settleDestroyed"
+      | "settleStopUnconfirmed"
+      | "settleResumeExit"
     >,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     /** Where a recovered start's refusal keeps the provider's own message (never the task's). */
@@ -280,6 +284,36 @@ export class SandboxOperationReconcileJob {
             }
           : undefined,
       );
+    }
+  }
+
+  /** A failed bookkeeping transaction retries the proof itself, without calling the device again. */
+  async settleResumeProof(
+    orgId: string,
+    operationId: string,
+    proof: ResumeStopProof,
+    repair = 0,
+  ): Promise<void> {
+    try {
+      await this.intents.applyResumeProof(orgId, operationId, proof, async () => {
+        const task = await this.tasks.byOperation(operationId);
+        if (!task) return;
+        if (task.orgId !== orgId)
+          throw new Error("Background stop proof does not match the task's org");
+        if (proof.ref === null) {
+          await this.stopper.settleRevokedUnconfirmed(task);
+        } else {
+          await this.stopper.settleResumeExit(task, proof.result);
+          await this.tasks.settleOwedCancel(task.id);
+        }
+      });
+    } catch (error) {
+      this.log?.warn("could not settle a confirmed pre-resume background stop", {
+        operationId,
+        repair,
+        err: error,
+      });
+      await this.intents.recordResumeProof(orgId, operationId, proof, repair + 1);
     }
   }
 
