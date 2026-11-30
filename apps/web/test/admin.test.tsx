@@ -2216,7 +2216,8 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
     expect(owner.disabled).toBe(true);
   });
 
-  it("the platform inbox opens an ownership transfer and dismisses its notice", async () => {
+  const transferReasons = ["org_deleted", "extension_upload_retired"] as const;
+  it.each(transferReasons)("opens and dismisses a transfer notice for %s", async (reason) => {
     const I = en.admin.inbox;
     const calls = stubApi({
       "GET /api/v1/admin/inbox": () =>
@@ -2240,11 +2241,11 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
                 kind: "ownership_transferred",
                 createdAt: T,
                 detail: {
-                  ref: { kind: "skill", id: "p7" },
+                  ref: { kind: reason === "org_deleted" ? "skill" : "plugin", id: "p7" },
                   name: "brand-voice",
                   fromOrg: { id: "o1", name: "Acme" },
-                  reason: "org_deleted",
-                  usedBy: 2,
+                  reason,
+                  usedBy: reason === "org_deleted" ? 2 : 1,
                 },
               },
             },
@@ -2265,14 +2266,21 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
     expect(within(upload).getByText(I.permission.label)).toBeTruthy();
     const transferred = fill(I.transferred.title, {
       name: "brand-voice",
-      why: fill(I.transferred.reason.org_deleted, { org: "Acme" }),
+      why: fill(I.transferred.reason[reason], { org: "Acme" }),
     });
     const user = userEvent.setup();
     await user.click(
       within(table).getByText("brand-voice", { selector: '[data-part="list-title"]' }),
     );
     expect(await screen.findByText(transferred)).toBeTruthy();
-    expect(await screen.findByText("2 organizations still use it.")).toBeTruthy();
+    if (reason === "extension_upload_retired") {
+      expect(await screen.findByText("1 organization still uses it.")).toBeTruthy();
+      expect(
+        await screen.findByText(fill(I.transferred.extensionHint, { org: "Acme" })),
+      ).toBeTruthy();
+    } else {
+      expect(await screen.findByText("2 organizations still use it.")).toBeTruthy();
+    }
     // the system back closes the opened item; the decision after it never steps out of the page
     await act(async () => {
       window.history.back();

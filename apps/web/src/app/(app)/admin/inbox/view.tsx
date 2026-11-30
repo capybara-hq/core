@@ -391,7 +391,12 @@ function detailOf(
           <Stack gap={8}>
             <Text variant="prose">{t("transferred.usedBy", { count: d.usedBy })}</Text>
             <Text variant="prose" tone="muted">
-              {t("transferred.hint")}
+              {t(
+                d.reason === "extension_upload_retired"
+                  ? "transferred.extensionHint"
+                  : "transferred.hint",
+                { org: d.fromOrg.name },
+              )}
             </Text>
           </Stack>
         ),

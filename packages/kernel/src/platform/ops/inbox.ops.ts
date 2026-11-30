@@ -182,7 +182,7 @@ function orgRow(i: InboxItem) {
 
 /** A platform notice's subject, as the inbox tells it. */
 const platformNoticeSummary = (d: PlatformNoticeDetails["ownership_transferred"]): string =>
-  `${d.ref.kind} ${d.name} of ${d.reason === "org_deleted" ? "deleted org" : "org"} ${d.fromOrg.name} now belongs to the platform; ${d.usedBy} other org(s) use it.`;
+  `${d.ref.kind} ${d.name} of ${d.reason === "org_deleted" ? "deleted org" : "org"} ${d.fromOrg.name} now belongs to the platform; ${d.usedBy} org(s) still use it.`;
 
 /** A platform inbox item as `inbox.platform-list` shows it: a compact row (admin data in full). */
 function platformRow(i: PlatformInboxItem) {

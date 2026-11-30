@@ -690,8 +690,8 @@ Rulings made during implementation (2026-11-06)
   `catalog.not_shareable`) before any request is marked.
 - **P3-27** `catalog.owner_required` also guards a component's own `named` scope; ownership transfer
   writes the list directly.
-- **P3-28** Org uploads refuse a plugin or extension name in the bundled bootstrap manifest or in any
-  marketplace entry the deployment has read (409 `plugin.name_reserved`); bootstrap takes no name over.
+- **P3-28** Org uploads refuse a plugin name reserved by the bundled bootstrap manifest or by a
+  marketplace entry the deployment has read (409 `plugin.name_reserved`).
 - **P3-29** The org upload route checks membership and `catalog.upload` before reading the body.
 - **P3-30** An owner may move its plugin to a lower version; the review shows the downgrade and the
   using orgs get `shared_item_updated`.
@@ -736,7 +736,27 @@ Rulings made during implementation (2026-11-06)
   An ownership transfer preserves that distinction. This keeps a failed owner update out of the
   platform version list.
 
-### 14.3 Not in phase 3
+### 14.3 Retiring code-bearing org upload state
+
+Migration `0206_retire_org_extension_uploads.sql` soft-deletes items still waiting for their
+first confirmation and releases unused extension name claims for those items. An interrupted
+confirmation may have enabled an install before the catalog item was confirmed. The migration
+disables that install and preserves its name claim. It clears all pending upload metadata and
+keeps rejected versions unapplied.
+
+An active org-owned plugin with an extension becomes platform-owned with scope
+`named: [former owner]`. The former owner's switch and the extension's installation stay in
+place. The plugin's components move to the platform and retain their origins and independent
+scopes. An `ownership_transferred` notice records the transfer for super admins. Each transfer
+records its scope sync in the same transaction. Declarative org-owned items retain
+their owners and applied versions.
+
+Before deleting the old cleanup jobs, the migration disables installs still attached to a deleted
+org-owned item. An install already adopted by a live catalog item for the same package stays
+enabled. The migration deletes the retired upload decision notices, narrows the organization
+notice constraint to the supported kinds, and drops the approval columns.
+
+### 14.4 Not in phase 3
 
 Editing a skill's text after creation, files for 新建技能, org-created agent templates and
 用它创建智能体 (phase 4), an org changing who it shares with, and per-org versions of shared items.

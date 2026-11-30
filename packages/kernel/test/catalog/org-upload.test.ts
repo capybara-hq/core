@@ -1,7 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
+import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { PluginImport } from "../../src/catalog/plugin-import.js";
+import { readPluginPackage } from "../../src/catalog/plugin-package.js";
+import { PlatformPluginUpdater } from "../../src/catalog/plugin-upgrade.js";
+import { blobKey } from "../../src/extensions/blobs.js";
 import { usableSkills } from "../../src/skills/usable.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -99,6 +103,35 @@ const confirm = (
     url: `${base(orgId)}/${p.stagingId}/confirm`,
     payload: { reviewHash: p.review.reviewHash, ...body },
   });
+
+async function expectNoCodeUploadWrites(name: string, bytes: Uint8Array) {
+  const sha = createHash("sha256").update(bytes).digest("hex");
+  expect(
+    await env.db
+      .selectFrom("plugin_import_staging")
+      .select("id")
+      .where("org_id", "=", orgA)
+      .execute(),
+  ).toEqual([]);
+  expect(
+    await env.db
+      .selectFrom("extension_packages")
+      .select("sha256")
+      .where("sha256", "=", sha)
+      .execute(),
+  ).toEqual([]);
+  expect(
+    await env.db.selectFrom("extension_blobs").select("sha256").where("sha256", "=", sha).execute(),
+  ).toEqual([]);
+  expect(await env.k.app.get(StorageService).deployment().head(blobKey(sha))).toBeNull();
+  expect(
+    await env.db
+      .selectFrom("extension_name_owners")
+      .select("name")
+      .where("name", "=", name)
+      .execute(),
+  ).toEqual([]);
+}
 
 const liveItem = (name: string) =>
   env.db
@@ -450,6 +483,7 @@ describe("org plugin upload without an extension", () => {
   it("refuses a package with an extension before staging it", async () => {
     const bytes = await skillPlugin("with-ext", { extension: {} });
     expect(errorOf(await upload(env.boss, orgA, bytes))).toEqual([403, "catalog.org_upload_code"]);
+    await expectNoCodeUploadWrites("with-ext", bytes);
   });
 
   it("refuses a package with browser client code before staging it", async () => {
@@ -465,6 +499,7 @@ describe("org plugin upload without an extension", () => {
       files: { [entry.slice(2)]: code },
     });
     expect(errorOf(await upload(env.boss, orgA, bytes))).toEqual([403, "catalog.org_upload_code"]);
+    await expectNoCodeUploadWrites("with-client", bytes);
     const staged = await env.root({
       method: "POST",
       url: "/api/v1/admin/catalog/import/file",
@@ -473,5 +508,58 @@ describe("org plugin upload without an extension", () => {
     });
     expect(staged.statusCode, staged.body).toBe(200);
     expect(staged.json().review.extension.name).toBe("with-client");
+  });
+
+  it("refuses a version that adds an extension to an existing declarative org plugin", async () => {
+    const name = "adds-code";
+    const first = await prepared(env.boss, orgA, await skillPlugin(name));
+    const confirmed = await confirm(env.boss, orgA, first);
+    expect(confirmed.statusCode, confirmed.body).toBe(201);
+    const itemId = (confirmed.json() as { item: { id: string } }).item.id;
+    const version = "2.0.0";
+    const bytes = await skillPlugin(name, { version, extension: {} });
+    expect(errorOf(await upload(env.boss, orgA, bytes))).toEqual([403, "catalog.org_upload_code"]);
+    await expectNoCodeUploadWrites(name, bytes);
+
+    const { manifest } = await readPluginPackage(bytes, {
+      hostSdkVersion: SDK_VERSION,
+      maxBytes: bytes.byteLength,
+    });
+    const updater = env.k.app.get(PlatformPluginUpdater);
+    const error = { status: 403, code: "catalog.org_upload_code" };
+    await expect(
+      updater.previewForOwner(orgA, itemId, version, {
+        version,
+        manifest,
+        extension_sha256: null,
+        object_prefix: null,
+        files: [],
+      }),
+    ).rejects.toMatchObject(error);
+
+    // The owner update must enforce the same restriction when reading an imported target.
+    await env.db
+      .insertInto("catalog_item_versions")
+      .values({
+        item_id: itemId,
+        version,
+        manifest: JSON.stringify(manifest),
+        size: bytes.byteLength,
+        source: "file",
+        source_ref: "upload",
+        applied_at: null,
+      })
+      .execute();
+    await expect(
+      updater.updateAsOwner(orgA, env.bossId, itemId, version, "unused-diff-hash"),
+    ).rejects.toMatchObject(error);
+    expect(await liveItem(name)).toMatchObject({ latest_version: "1.0.0" });
+    expect(
+      await env.db
+        .selectFrom("extension_installs")
+        .select("name")
+        .where("name", "=", name)
+        .execute(),
+    ).toEqual([]);
   });
 });

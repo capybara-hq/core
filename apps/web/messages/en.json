@@ -4654,10 +4654,12 @@
         "title": "{name} now belongs to the platform ({why})",
         "reason": {
           "owner_deleted": "{org} deleted it",
-          "org_deleted": "{org} was deleted"
+          "org_deleted": "{org} was deleted",
+          "extension_upload_retired": "it includes an extension from {org}"
         },
         "usedBy": "{count, plural, one {# organization still uses it.} other {# organizations still use it.}}",
         "hint": "Its scope and the organizations using it are kept. Manage it like any platform item.",
+        "extensionHint": "The plugin is scoped to {org}. Super admins can change its scope on the platform.",
         "dismiss": "Got it",
         "view": "View",
         "dismissed": "Dismissed."

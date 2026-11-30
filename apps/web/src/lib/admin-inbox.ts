@@ -39,8 +39,7 @@ export type PlatformInboxItem =
   | { type: "push_auth_failed"; id: string; createdAt: string; notice: PushAuthNotice };
 
 /**
- * A platform notice (kernel `platform_notices`): a deleted org's (or owner's) shared item now
- * belongs to the platform; `usedBy` other orgs still use it. Shown until a super admin dismisses it.
+ * An org's item was transferred to the platform. The notice stays until a super admin dismisses it.
  */
 export interface PlatformNotice {
   id: string;
@@ -50,7 +49,7 @@ export interface PlatformNotice {
     ref: { kind: "plugin" | "skill" | "agent_template"; id: string };
     name: string;
     fromOrg: { id: string; name: string };
-    reason: "owner_deleted" | "org_deleted";
+    reason: "owner_deleted" | "org_deleted" | "extension_upload_retired";
     usedBy: number;
   };
 }

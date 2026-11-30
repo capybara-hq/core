@@ -4642,10 +4642,12 @@
         "title": "{name} 已转为平台所有（{why}）",
         "reason": {
           "owner_deleted": "{org} 已删除它",
-          "org_deleted": "{org} 已被删除"
+          "org_deleted": "{org} 已被删除",
+          "extension_upload_retired": "它包含由 {org} 上传的扩展"
         },
         "usedBy": "仍有 {count} 个组织在使用。",
         "hint": "它的范围和在用的组织都保留，可以像其他平台条目一样管理。",
+        "extensionHint": "该插件的启用范围仅限 {org}。超级管理员可在平台调整范围。",
         "dismiss": "知道了",
         "view": "查看",
         "dismissed": "已处理。"
