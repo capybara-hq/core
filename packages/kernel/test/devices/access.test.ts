@@ -21,6 +21,7 @@ import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import type { ApiError } from "../../src/errors.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { REDIS } from "../../src/infra/tokens.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
@@ -247,7 +248,9 @@ describe("device access", () => {
     const err = await access.usable(orgId, me.id, id).catch((e: unknown) => e as ApiError);
     expect(err).toMatchObject({ code: "device.unavailable", status: 503 });
     expect((err as ApiError).message).toContain("sandbox-old");
-    expect((await k.app.get(DevicesService).get(orgId, me.id, id)).available).toBe(false);
+    expect(
+      (await withOrgScope(orgId, () => k.app.get(DevicesService).get(orgId, me.id, id))).available,
+    ).toBe(false);
     expect(await k.app.get(DevicesService).ensureDefault(orgId, me.id)).toBe(id);
   });
 
@@ -259,7 +262,9 @@ describe("device access", () => {
         (device_id, org_id, provider, fs_handle, fs_status)
       VALUES (${id}, ${orgId}, 'sandbox-old', '{"id":"fs-old"}'::jsonb, 'ready')`.execute(raw);
     expect(await codeOf(access.usable(orgId, me.id, id))).toBe("device.unavailable");
-    expect((await k.app.get(DevicesService).get(orgId, me.id, id)).available).toBe(false);
+    expect(
+      (await withOrgScope(orgId, () => k.app.get(DevicesService).get(orgId, me.id, id))).available,
+    ).toBe(false);
     await sql`DELETE FROM capybara.device_instances WHERE device_id = ${id}`.execute(raw);
     await sql`UPDATE capybara.devices SET provider = NULL WHERE id = ${id}`.execute(raw);
     const err = await access.usable(orgId, me.id, id).catch((e: unknown) => e as ApiError);
