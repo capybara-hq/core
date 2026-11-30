@@ -48,6 +48,11 @@ Kernel file and test paths in the slices are relative to `packages/kernel/` unle
 
 ## 1. Sandbox, managed background work, device and SDK
 
+The slice uses `0207_confirm_device_instance_destruction.sql` after the migration reserved
+by #1184. It leaves existing receipts unconfirmed and adds the managed revocation retry
+counter. History normalization and the cleanup contract therefore start at 0208 and 0209,
+respectively. Use the next available numbers at the implementation base if main has advanced.
+
 - [ ] Read `writing-device-providers`, `writing-kernel-api`, `writing-tools` and `writing-web-ui`.
   Pin current exact recovery in `test/background/permission-lifetime.dual.test.ts` and
   `test/background/managed-launch.test.ts`: after a worker crash, the exact intent stays owed,
@@ -198,14 +203,14 @@ production and 24 in local dev, before including descendants.
   manual compaction and a request after a summary boundary. Compare the serialized request
   bytes, including system, messages and tools in provider order, and verify recorded
   context hashes and event order. Keep the old fixtures confined to migration verification.
-- [ ] Add `src/migrations/0206_normalize_conversation_history.sql` (next free number at the
+- [ ] Add `src/migrations/0208_normalize_conversation_history.sql` (next free number at the
   slice 5 base). In SQL, materialize the existing normalization for `permission_context`,
   remove `readDirectories` from the two approval event paths in the spec, set missing
   origins on compact runs to `manual`, and backfill provable child depths. Preserve
   `(conversation_id, seq)`, idempotency keys, run links and timestamps. Verify bytes against the pre-change baseline,
   including that an ordinary run's null origin and an idle run's origin are untouched.
   Apply the migration before running the kernel with the strict readers.
-- [ ] At the start of 0206, derive the target conversation IDs using the inventory's exact
+- [ ] At the start of 0208, derive the target conversation IDs using the inventory's exact
   classification predicates and expand to descendants recursively. Use that same set for
   every deletion. Inspect the schema at that migration boundary. Reuse cascades for
   descendant conversations, events, runs, approvals and queue rows where present. Delete
@@ -232,12 +237,12 @@ production and 24 in local dev, before including descendants.
   row's explicit origin. Exercise a manual and an idle compact run plus a nested child run.
   Keep the current event convention where omitted `run_started.compactOrigin` denotes manual
   compaction. A compact run row missing its origin fails as invalid rather than becoming manual.
-- [ ] Before the release that applies 0206, stop the writers and run the read-only transcript
+- [ ] Before the release that applies 0208, stop the writers and run the read-only transcript
   export in production and local dev. Select the same candidate set and descendants as the
   migration. Save the transcripts and a manifest outside the repo in operator-only files
-  under `/var/backups/capybara/0206-history/` on production and
-  `${HOME}/Library/Application Support/Capybara/ops-backups/0206-history/` on local dev.
-  Verify the manifest and export coverage before applying 0206. If direct-match counts or
+  under `/var/backups/capybara/0208-history/` on production and
+  `${HOME}/Library/Application Support/Capybara/ops-backups/0208-history/` on local dev.
+  Verify the manifest and export coverage before applying 0208. If direct-match counts or
   reasons differ from the reviewed inventory, have the maintainer confirm the new scope
   before rollout.
   The release notes state the selection criteria, descendant deletion and actual export
@@ -252,7 +257,7 @@ production and 24 in local dev, before including descendants.
 
 - [ ] Read `writing-migrations`. Confirm all retired schema readers and writers are absent
   across production code, queue registrations and Kysely types. Use the single
-  `src/migrations/0207_pre_release_cleanup.sql` (next free number after the slice 5 migration).
+  `src/migrations/0209_pre_release_cleanup.sql` (next free number after the slice 5 migration).
 - [ ] Delete legacy SID task rows from `background_tasks`, obsolete `sandboxes` rows,
   `automation_grants` with `tool_key LIKE 'tier:%'`, retired org config credentials in
   `secrets` with `key LIKE 'plugin-config:%'`, `attachments` with `purpose = 'chat'`,
@@ -279,7 +284,7 @@ production and 24 in local dev, before including descendants.
   upgrade sequence from the spec in the release notes accompanying slice 6. Keep the existing
   PostgreSQL, Redis and storage. Cover stopping the rc replicas and device clients, correcting
   config using the slice 2 pre-release findings, exporting the selected transcripts before
-  0206, migrating the existing database through the slice 5 history migration and the slice
+  0208, migrating the existing database through the slice 5 history migration and the slice
   6 contract, publishing the deletion criteria and operator export paths,
   recreating devices, pairing local devices again and checking and resaving permissions under
   the current keys. In production and local dev, verify one newly created device and one newly
