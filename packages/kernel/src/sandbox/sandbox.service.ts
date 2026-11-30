@@ -3490,13 +3490,18 @@ export class SandboxService {
     p: DeviceProviderEntry,
     signal: AbortSignal,
   ): Promise<"resume" | "replace"> {
+    const instance = {
+      deviceId: row.device_id,
+      provider: p.plugin,
+      instanceGeneration: String(row.created_at.getTime()),
+    };
     const owed = await this.db
       .selectFrom("sandbox_operation_intents as intent")
       .select(["intent.operation_id", "intent.execution_ref", "intent.deadline"])
       .where("intent.org_id", "=", row.org_id)
-      .where("intent.device_id", "=", row.device_id)
-      .where("intent.provider", "=", p.plugin)
-      .where("intent.instance_generation", "=", String(row.created_at.getTime()))
+      .where("intent.device_id", "=", instance.deviceId)
+      .where("intent.provider", "=", instance.provider)
+      .where("intent.instance_generation", "=", instance.instanceGeneration)
       .where("intent.method", "=", "backgroundStart")
       .where((eb) =>
         eb.or([
@@ -3537,6 +3542,11 @@ export class SandboxService {
           { operationId: intent.operation_id, admitBeforeMs: intent.deadline.getTime() },
           attempt,
         );
+        await this.operationIntents.recordResumeProof(row.org_id, intent.operation_id, {
+          ...instance,
+          ref: null,
+          result: { outcome: "tombstone" },
+        });
         continue;
       }
       const ref = parseSandboxExecutionRef(intent.execution_ref);
@@ -3548,21 +3558,25 @@ export class SandboxService {
         throw new SandboxOperationOutcomeUnknownError(
           "Cannot cancel a background execution on its recorded instance before resume",
         );
-      // The worker settles the task. The provider persists a pending stop before resuming work.
+      // A pending stop is persisted by the provider before suspended work runs again.
       const stopped = await p.impl.background.stop(handle, ref, {
         graceMs: MANAGED_STOP_GRACE_MS,
         signal: attempt,
       });
+      if (stopped.outcome === "cancel-pending") continue;
       if (stopped.outcome === "lost" && row.provider === p.plugin && !servesDialIn(p))
         return "replace";
-      if (
-        stopped.outcome !== "cancel-pending" &&
-        stopped.outcome !== "stopped" &&
-        stopped.outcome !== "already-exited"
-      )
+      if (stopped.outcome !== "stopped" && stopped.outcome !== "already-exited")
         throw new SandboxOperationOutcomeUnknownError(
           "The device could not confirm cancellation of a background execution before resume",
         );
+      // The final failed worker attempt may race this resume. Persist the proof while the
+      // incarnation is still locked so the worker can settle the task even after retries end.
+      await this.operationIntents.recordResumeProof(row.org_id, intent.operation_id, {
+        ...instance,
+        ref,
+        result: stopped,
+      });
     }
     return "resume";
   }

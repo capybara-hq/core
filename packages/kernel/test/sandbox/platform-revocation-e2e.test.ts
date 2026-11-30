@@ -19,6 +19,7 @@ import { createLogger } from "../../src/log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { HOLDER_REVOKE, SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
+import { MANAGED_REVOKE_ATTEMPTS, OPERATION_REVOKE } from "../../src/sandbox/operation-revoke.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
@@ -1018,6 +1019,12 @@ it("a suspended unknown launch requires its exact operation revoke before resume
     .where("operation_id", "=", op)
     .returning("deadline")
     .executeTakeFirstOrThrow();
+  const task = await launchingTask(f, op, "dispatched");
+  await db()
+    .updateTable("background_tasks")
+    .set({ instance_generation: generation })
+    .where("id", "=", task)
+    .execute();
   expect(await sandbox.suspendIdle(new Date(Date.now() + 86400000))).toBe(1);
   const registry = k.app.get(DeviceProviders);
   const entry = registry.forDevice(PROVIDER);
@@ -1047,17 +1054,115 @@ it("a suspended unknown launch requires its exact operation revoke before resume
     calls.length = 0;
     await sandbox.ensureRunning(f.ctx, signal());
     expect(calls.slice(0, 2)).toEqual(["revoke", "resume"]);
+    await waitFor(() => revokeAcknowledged(op), 30_000, "the worker consumed the tombstone");
     expect(
       await db()
-        .selectFrom("sandbox_operation_intents")
-        .select("revoke_acknowledged")
-        .where("operation_id", "=", op)
+        .selectFrom("background_tasks")
+        .select(["status", "launch_state"])
+        .where("id", "=", task)
         .executeTakeFirstOrThrow(),
-    ).toEqual({ revoke_acknowledged: false });
+    ).toEqual({ status: "stopped", launch_state: "cancel-pending" });
   } finally {
     registry.register(entry);
   }
 });
+
+it.each(["stopped", "already-exited", "tombstone", "cancel-pending", "racing stop"] as const)(
+  "an owner resume settles exact proof around the final stop retry (%s)",
+  async (scenario) => {
+    const outcome = scenario === "racing stop" ? "stopped" : scenario;
+    const f = await machineDevice();
+    const sandbox = k.app.get(SandboxService);
+    await sandbox.ensureRunning(f.ctx, signal());
+    const instance = await sandbox.currentInstance(f.deviceId);
+    if (!instance) throw new Error("missing running instance");
+    const generation = String(instance.createdAt.getTime());
+    const op = await seedIntent(f, {
+      generation,
+      method: "backgroundStart",
+      state: outcome === "tombstone" ? "started-or-unknown" : "background-running",
+    });
+    const intent = await db()
+      .updateTable("sandbox_operation_intents")
+      .set({ state: "revoked", outcome_unknown: true, revoke_attempt: MANAGED_REVOKE_ATTEMPTS - 1 })
+      .where("operation_id", "=", op)
+      .returning("execution_ref")
+      .executeTakeFirstOrThrow();
+    const task = await launchingTask(f, op, "dispatched");
+    await db()
+      .updateTable("background_tasks")
+      .set({
+        execution_ref: intent.execution_ref === null ? null : JSON.stringify(intent.execution_ref),
+        instance_generation: generation,
+        launch_state: "cancel-pending",
+      })
+      .where("id", "=", task)
+      .execute();
+    expect(await sandbox.suspendIdle(new Date(Date.now() + 86400000))).toBe(1);
+    const registry = k.app.get(DeviceProviders);
+    const entry = registry.forDevice(PROVIDER);
+    const background = managedOutputProvider().impl.background;
+    if (!entry || !background) throw new Error("missing fixture provider");
+    const deadLetter = () =>
+      db()
+        .selectFrom("outbox")
+        .select("id")
+        .where("org_id", "=", f.orgId)
+        .where("job_name", "=", OPERATION_REVOKE)
+        .where("dead_at", "is not", null)
+        .executeTakeFirst();
+    const taskState = () =>
+      db()
+        .selectFrom("background_tasks")
+        .select(["lost_reason", "launch_state"])
+        .where("id", "=", task)
+        .executeTakeFirstOrThrow();
+    const exhaustRetries = async () => {
+      await k.app.get(SandboxOperationReconcileJob).revoke(op, MANAGED_REVOKE_ATTEMPTS - 1);
+      expect(await deadLetter()).toBeDefined();
+      expect(await taskState()).toEqual({
+        lost_reason: "stop_unconfirmed",
+        launch_state: "cancel-pending",
+      });
+    };
+    let online = false;
+    registry.register({
+      ...entry,
+      impl: {
+        ...entry.impl,
+        revokeOperation: async () => {
+          if (!online) throw new Error("offline");
+        },
+        background: {
+          ...background,
+          stop: async () => {
+            if (!online || outcome === "tombstone") throw new Error("unexpected exact stop");
+            if (scenario === "racing stop") await exhaustRetries();
+            return outcome === "already-exited"
+              ? { outcome, timedOut: false, exitCode: 0 }
+              : { outcome };
+          },
+        },
+      },
+    });
+    try {
+      if (scenario !== "racing stop") await exhaustRetries();
+      online = true;
+      await sandbox.ensureRunning(f.ctx, signal());
+      const proven = outcome !== "cancel-pending";
+      if (proven) await waitFor(() => revokeAcknowledged(op), 30_000, "the resume proof settled");
+      else expect(await revokeAcknowledged(op)).toBe(false);
+      expect(await taskState()).toEqual({
+        lost_reason: proven ? "stop_confirmed" : "stop_unconfirmed",
+        // A later ref for a tombstoned launch will still need an exact stop.
+        launch_state: proven && outcome !== "tombstone" ? "terminal" : "cancel-pending",
+      });
+      expect(Boolean(await deadLetter())).toBe(!proven);
+    } finally {
+      registry.register(entry);
+    }
+  },
+);
 
 it("lost supervision replaces only a confirmed non-dial-in instance on its existing files", async () => {
   const f = await machineDevice();
