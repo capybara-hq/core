@@ -44,9 +44,6 @@ import {
   type DevicesOutsideSandboxPatch,
   type DevicesOutsideSandboxStored,
   type DevicesOutsideSandboxView,
-  legacyPermissionFor,
-  legacyPlatformKeysStored,
-  legacyPlatformValue,
   orgDeviceSandboxOf,
   readDeviceSandboxSettingsView,
   readStoredDeviceSandbox,
@@ -829,9 +826,7 @@ export class SettingsService {
         fixed.map(([path, , source]) => ({ path, source })),
       );
     }
-    const configuredCeiling =
-      configured.sources.networkCeiling !== undefined ? configured.networkCeiling : undefined;
-    const stored = await readStoredDeviceSandbox(this.db.db, this.log, configuredCeiling);
+    const stored = await readStoredDeviceSandbox(this.db.db, this.log);
     const next = {
       outsideSandbox:
         patch.devicesOutsideSandbox === undefined
@@ -1179,23 +1174,10 @@ export class SettingsService {
     if (patch.devicesOutsideSandbox !== undefined || patch.devicesNetwork !== undefined) {
       const r = await this.checkDeviceSandbox(patch, opts);
       deviceSandboxChange = { before: r.before, after: r.after };
-      const legacy = await legacyPlatformKeysStored(this.db.db);
-      // old keys the publication conversion has not reached yet (a mismatch window before
-      // activation): the new keys are stored as every reader sees them, and each old key is
-      // rewritten in step for replicas of the previous version (Full allowed only when running
-      // outside the sandbox is allowed and the effective network ceiling is open)
-      if (patch.devicesOutsideSandbox !== undefined || legacy.length > 0)
+      if (patch.devicesOutsideSandbox !== undefined)
         writes.push([DEVICES_OUTSIDE_SANDBOX_SETTING, r.next.outsideSandbox]);
-      if (patch.devicesNetwork !== undefined || legacy.length > 0) {
-        if (legacy.length > 0 && Object.keys(r.next.network).length === 0)
-          await this.db
-            .deleteFrom("deployment_settings")
-            .where("key", "=", DEVICES_NETWORK_SETTING)
-            .execute();
-        else writes.push([DEVICES_NETWORK_SETTING, r.next.network]);
-      }
-      const inStep = legacyPermissionFor(r.next.outsideSandbox.permission, r.after.network.ceiling);
-      for (const key of legacy) writes.push([key, legacyPlatformValue(key, inStep)]);
+      if (patch.devicesNetwork !== undefined)
+        writes.push([DEVICES_NETWORK_SETTING, r.next.network]);
       const outsideOff =
         r.before.outsideSandbox.permission === "allowed" &&
         r.after.outsideSandbox.permission === "off";

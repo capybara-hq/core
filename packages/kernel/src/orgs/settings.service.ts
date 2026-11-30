@@ -39,9 +39,8 @@ import {
 import {
   type DevicesNetworkView,
   type DevicesOutsideSandboxView,
-  keepOrgLegacyKeysInStep,
+  OrgDeviceSandboxStoredSchema,
   type OutsideSandboxPermission,
-  orgDeviceSandboxOf,
   readDeviceSandboxSettingsView,
 } from "../sandbox/device-sandbox-settings.js";
 import {
@@ -70,11 +69,7 @@ import {
   OrgUiArrangementPatchSchema,
   UiArrangementSchema,
 } from "../ui/arrangement.js";
-import {
-  type DeviceNetworkSetting,
-  DeviceNetworkSettingSchema,
-  invalidDeviceNetwork,
-} from "./device-network-setting.js";
+import { type DeviceNetworkSetting, DeviceNetworkSettingSchema } from "./device-network-setting.js";
 import { OrgLock, OrgLockModule } from "./org-lock.js";
 import { can, type OrgRole } from "./roles.js";
 
@@ -92,15 +87,12 @@ import { can, type OrgRole } from "./roles.js";
  * - `wakeOnBackgroundTask`: the org's override of `runtime.wakeOnBackgroundTask` (absent follows
  *   the deployment), see {@link effectiveWakeOnBackgroundTask}.
  * - `outsideSandbox`: whether devices of the org may be granted running a call outside their
- *   sandbox (approval-only profiles design, replacing `fullAccess`); absent follows the platform's
- *   `devices.outsideSandbox`, and an invalid stored value reads as `off` (narrower, never wider).
+ *   sandbox. An absent value follows the platform's `devices.outsideSandbox`, and an invalid
+ *   stored value reads as `off`.
  *   Setting `allowed` while the platform is `off` is refused.
  * - `deviceNetwork`: the org's device sandbox network, its default and ceiling and its hosts as a
- *   delta over the platform's allowlist ({@link DeviceNetworkSettingSchema}, replacing
- *   `cloudNetwork`). An invalid stored value reads as the empty allowlist (narrower, never wider);
- *   a default or ceiling above the platform's ceiling is refused.
- *   Old keys are read and kept in step until the permission configuration publication converts
- *   them ({@link orgDeviceSandboxOf}).
+ *   delta over the platform's allowlist ({@link DeviceNetworkSettingSchema}). An invalid value
+ *   reads as the empty allowlist. A default or ceiling above the platform's ceiling is refused.
  * - `deviceDefaultProvider`: the org's override of the platform's default device provider (the
  *   `device-provider@1` extension that makes a member's default device); absent follows the
  *   platform, an invalid stored value reads as absent. Only a provider that is on in the org may
@@ -298,9 +290,9 @@ export const OrgSettingsSchema = z.object({
   sandboxToolPolicy: z.enum(["allow", "ask"]).default("allow").catch("ask"),
   platformTool: z.enum(["on", "read-only", "off"]).default("on").catch("on"),
   /** The org's outside-sandbox ceiling; absent follows the platform. */
-  outsideSandbox: OutsideSandboxSetting.optional().catch("off"),
+  outsideSandbox: OrgDeviceSandboxStoredSchema.shape.outsideSandbox,
   /** The org's device sandbox network; absent follows the platform. */
-  deviceNetwork: DeviceNetworkSettingSchema.optional().catch(invalidDeviceNetwork),
+  deviceNetwork: OrgDeviceSandboxStoredSchema.shape.deviceNetwork,
   /** The org's default device provider; absent follows the platform. */
   deviceDefaultProvider: DeviceProviderName.optional().catch(undefined),
   /** Overrides `runtime.wakeOnBackgroundTask`; absent follows the deployment. */
@@ -510,20 +502,9 @@ const sameSettings = (a: OrgSettings, b: OrgSettings): boolean =>
 const asObject = (v: unknown): Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
-/**
- * Parses the stored jsonb into settings (leniently, see {@link OrgSettingsSchema}).
- * `outsideSandbox` and `deviceNetwork` are read over the new and the old keys the permission
- * configuration publication has not converted yet ({@link orgDeviceSandboxOf}; fail closed).
- */
+/** Parse the stored settings using the field-specific fallbacks in {@link OrgSettingsSchema}. */
 export function parseOrgSettings(raw: unknown): OrgSettings {
-  const stored = asObject(raw);
-  const settings = OrgSettingsSchema.parse(stored);
-  const { outsideSandbox, deviceNetwork } = orgDeviceSandboxOf(stored);
-  if (outsideSandbox === undefined) delete settings.outsideSandbox;
-  else settings.outsideSandbox = outsideSandbox;
-  if (deviceNetwork === undefined) delete settings.deviceNetwork;
-  else settings.deviceNetwork = deviceNetwork;
-  return settings;
+  return OrgSettingsSchema.parse(asObject(raw));
 }
 
 /** The org's stored settings jsonb, read live; undefined when the org is missing or deleted. */
@@ -1098,11 +1079,6 @@ export class OrgSettingsService {
       after.uiArrangement = mergeArrangement(before.uiArrangement, arrangementPatch);
       if (Object.keys(after.uiArrangement).length === 0) delete after.uiArrangement;
     }
-    // Stored old keys (`autoMode`, `fullAccess`, `cloudNetwork`) are never dropped here: only the
-    // permission configuration publication converts them (a mismatch window before activation
-    // keeps them). `before` already reads them narrowed (orgDeviceSandboxOf), so a write that does
-    // not choose a value stores what every reader already sees (never refused, never wider), and
-    // the old keys are carried in step below.
     if (after.outsideSandbox === undefined) delete after.outsideSandbox;
     if (after.deviceNetwork === undefined) delete after.deviceNetwork;
     if (after.deviceDefaultProvider === undefined) delete after.deviceDefaultProvider;
@@ -1133,12 +1109,8 @@ export class OrgSettingsService {
     if (patch.theme?.id != null && patch.theme.id !== before.theme?.id) {
       await assertThemeOnIn(this.db.db, orgId, patch.theme.id);
     }
-    // Merge with the stored value: keep the keys this version does not know (a cleared
-    // outsideSandbox / deviceNetwork is not kept; the old keys are rewritten in step)
+    // Preserve unknown settings and apply cleared optional fields.
     const {
-      autoMode: _legacyAutoMode,
-      fullAccess: _legacyFullAccess,
-      cloudNetwork: _legacyNetwork,
       outsideSandbox: _oldOutside,
       deviceNetwork: _oldNetwork,
       deviceDefaultProvider: _oldDeviceProvider,
@@ -1155,7 +1127,6 @@ export class OrgSettingsService {
       ...rest
     } = stored;
     const written: Record<string, unknown> = { ...rest, ...after };
-    keepOrgLegacyKeysInStep(written, stored);
     // An unreadable forbiddenTools reads as [] for display only: a write that does not replace the
     // list keeps it unreadable (never healed to "nothing forbidden"); saving the list fixes it
     if (invalidStoredForbiddenTools(stored) && patch.automations?.forbiddenTools === undefined) {
