@@ -2283,6 +2283,7 @@ export interface DeviceInstanceRetirementIdentitiesTable {
 }
 
 export interface DeviceInstanceDestructionsTable {
+  confirmed: Generated<boolean>;
   device_id: string;
   provider: string;
   instance_generation: string;

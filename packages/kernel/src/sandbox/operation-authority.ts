@@ -251,7 +251,6 @@ export class SandboxOperationAuthority {
     signal.throwIfAborted();
     await this.locks.acquire({ orgId: ctx.orgId, deviceId: ctx.deviceId }, { kind: "admit" });
     await this.publication.assertCurrent();
-    await this.facts.assertCloudReconciled(ctx.orgId, ctx.deviceId);
     if (!(await this.isActiveMember(ctx.orgId, ctx.accountId)))
       throw new ApiError("device.not_found", "Device not found");
     await this.facts.preview(ctx.orgId, ctx.accountId, ctx.deviceId);
@@ -699,7 +698,6 @@ export class SandboxOperationAuthority {
     if (!(await this.isActiveMember(ctx.orgId, ctx.actor.accountId)))
       throw new ApiError("forbidden", "This run's actor is no longer authorized");
     await this.publication.assertCurrent();
-    await this.facts.assertCloudReconciled(ctx.orgId, ctx.deviceId);
     const root = await this.profiles.readOwnedRoot(
       ctx.orgId,
       ctx.holderConversationId,
@@ -1117,13 +1115,6 @@ export class SandboxOperationAuthority {
           : availability.reason,
       );
     if (availability.state !== "supported") return without(availability.state, availability.reason);
-    // states admission refuses before any operation: the device is not verified for new work
-    try {
-      await this.facts.assertCloudReconciled(input.orgId, deviceId);
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error;
-      return without("unprobed", error.message);
-    }
     let base: Awaited<ReturnType<SandboxOperationAuthority["baseScopeLocked"]>>;
     try {
       await this.facts.preview(

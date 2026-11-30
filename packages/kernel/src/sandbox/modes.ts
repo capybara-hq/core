@@ -208,46 +208,6 @@ export function intersectNetworks(a: DeviceNetwork, b: DeviceNetwork): DeviceNet
 }
 
 /**
- * Whether `a` and `b` are the same mode, network kind and host set (null is never the same): the
- * one-time B1 reconciliation's exactness (`CloudPermissionSnapshots`), which still binds a migrated
- * instance to the exact limits it recorded. A running instance's change ignores the mode
- * ({@link AppliedLimits}).
- */
-export const sameAppliedExactly = (
-  a: AppliedLimits | null | undefined,
-  b: AppliedLimits,
-): boolean =>
-  a != null &&
-  a.mode === b.mode &&
-  JSON.stringify(normalizeNetwork(a.network)) === JSON.stringify(normalizeNetwork(b.network));
-
-/** A cloud device's B1 per-device authority: its owner Full ceiling and its outer network. */
-export interface CloudOwnerSnapshot {
-  fullAccess: boolean;
-  outerNetwork: DeviceNetwork;
-}
-
-/**
- * The B1 snapshot of a cloud device from its old effective policy (computed by the old algorithm,
- * `egress: none` included): Full where the old mode was auto, the old effective network as the
- * outer boundary. Known applied limits narrow it by intersection, never widen it: an instance that
- * really ran stricter keeps that boundary (`applied` null: unknown, nothing to intersect).
- */
-export function cloudSnapshotOf(
-  old: Pick<EffectiveDevicePolicy, "mode" | "network">,
-  applied: AppliedLimits | null = null,
-): CloudOwnerSnapshot {
-  const fullAccess = old.mode === "auto" && (applied === null || applied.mode === "auto");
-  return {
-    fullAccess,
-    outerNetwork:
-      applied === null
-        ? normalizeNetwork(old.network)
-        : intersectNetworks(old.network, applied.network),
-  };
-}
-
-/**
  * The mode a cloud device chose: the narrower of its old narrowing switch and its B1 owner
  * ceiling (false narrows to sandbox, true or not snapshotted follows the platform and the org). An
  * explicit sandbox switch (an old replica's write included) is never overridden.
@@ -281,8 +241,7 @@ export function providerLimits(limits: DeviceLimits): SandboxLimits {
  * a desired host the instance's list does not cover ({@link appliedLacksHost}, a host added to the
  * device's or the org's list, applied per the provider's `limitsApplyAt`: at the next use, or
  * after a file reset). Resources reach instances created afterwards. `mode` is recorded but never
- * decides a change ({@link sameApplied}, {@link appliedWider}; only the one-time B1 reconciliation
- * compares it, {@link sameAppliedExactly}):
+ * decides a change ({@link sameApplied}, {@link appliedWider}):
  * a cloud device has no outside of its sandbox and the mode never reaches a provider
  * ({@link providerLimits}), so a mode that follows the platform's or org's outside-sandbox setting
  * must not update every cloud instance when that setting is toggled (Docker would recreate it

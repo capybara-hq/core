@@ -8,11 +8,10 @@ import { QueueModule } from "../infra/queue/queue.module.js";
 import { ModelsModule } from "../models/models.module.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { StepLogModule } from "../runtime/step-log.js";
-import { CloudPermissionSnapshotsModule } from "./cloud-permission-snapshot.module.js";
 import { DeviceReportsModule } from "./device-reports.module.js";
 import { DeviceServices } from "./device-services.js";
 import { SandboxJobs } from "./jobs.js";
-import { LegacyRetirementModule } from "./legacy-retirement.module.js";
+import { SandboxLeases } from "./leases.js";
 import { LoopbackGrantLock, LoopbackGrants } from "./loopback-grants.js";
 import { LoopbackLivePorts } from "./loopback-live-ports.js";
 import { OperationAuthorityModule } from "./operation-authority.module.js";
@@ -44,8 +43,6 @@ import { SandboxService } from "./sandbox.service.js";
     OperationIntentsModule,
     OperationAuthorityModule,
     BackgroundStoreModule,
-    LegacyRetirementModule,
-    CloudPermissionSnapshotsModule,
     // the command review's classifier: the `review` purpose, its hooks, usage and audit writes
     ModelsModule,
     ExtensionsModule,
@@ -55,6 +52,7 @@ import { SandboxService } from "./sandbox.service.js";
   ],
   providers: [
     SandboxService,
+    SandboxLeases,
     SandboxJobs,
     CommandReviewService,
     DeviceServices,
@@ -64,16 +62,15 @@ import { SandboxService } from "./sandbox.service.js";
   ],
   exports: [
     SandboxProviderRegistryModule,
-    LegacyRetirementModule,
     PermissionAuthorityModule,
     SandboxService,
+    SandboxLeases,
     DeviceServices,
     LoopbackGrants,
     OperationIntentsModule,
     OperationAuthorityModule,
     SandboxJobs,
     CommandReviewService,
-    CloudPermissionSnapshotsModule,
     DeviceReportsModule,
   ],
 })

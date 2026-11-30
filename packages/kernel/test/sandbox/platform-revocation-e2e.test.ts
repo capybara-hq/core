@@ -896,11 +896,74 @@ it("owed holder and operation revocations carry the device's org", async () => {
   }
 });
 
-// final whole-branch review I1: an owed revoke of a background start whose device is gone (its
-// provider may be gone too) is never acknowledged; it stops queueing retries once the device is
-// deleted, and the retirement settles it, instead of being retried hourly for ever
-it("a revoked background start keeps its retries on a live device and stops them once the device is deleted", async () => {
-  const f = await intentDevice();
+it("a suspended instance takes each revoked ref's exact stop before resuming", async () => {
+  const f = await machineDevice();
+  const sandbox = k.app.get(SandboxService);
+  await sandbox.ensureRunning(f.ctx, signal());
+  const instance = await sandbox.currentInstance(f.deviceId);
+  if (!instance) throw new Error("expected the running instance");
+  const generation = String(instance.createdAt.getTime());
+  const revoked = await seedIntent(f, {
+    generation,
+    state: "background-running",
+    method: "backgroundStart",
+  });
+  await seedIntent(f, { generation, state: "background-running", method: "backgroundStart" });
+  await db()
+    .updateTable("sandbox_operation_intents")
+    .set({ state: "revoked" })
+    .where("operation_id", "=", revoked)
+    .execute();
+  expect(await sandbox.suspendIdle(new Date(Date.now() + 86400000))).toBe(1);
+  const registry = k.app.get(DeviceProviders);
+  const original = registry.forDevice(PROVIDER);
+  if (!original) throw new Error("expected the registered provider");
+  const calls: string[] = [];
+  let outcome: "lost" | "cancel-pending" = "lost";
+  const background = managedOutputProvider().impl.background;
+  if (!background) throw new Error("expected background supervision");
+  registry.register({
+    ...original,
+    impl: {
+      ...original.impl,
+      background: {
+        ...background,
+        stop: async (_handle, ref) => {
+          calls.push(`stop-${ref.operationId}`);
+          return { outcome };
+        },
+      },
+      resume: async (...args) => {
+        calls.push("resume");
+        return original.impl.resume(...args);
+      },
+    },
+  });
+  try {
+    await expect(sandbox.ensureRunning(f.ctx, signal())).rejects.toThrow(/cancel/);
+    expect(calls).toEqual([`stop-${revoked}`]);
+    outcome = "cancel-pending";
+    await sandbox.ensureRunning(f.ctx, signal());
+    expect(calls).toEqual([`stop-${revoked}`, `stop-${revoked}`, "resume"]);
+    expect(
+      await db()
+        .selectFrom("sandbox_operation_intents")
+        .select("revoke_acknowledged")
+        .where("operation_id", "=", revoked)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ revoke_acknowledged: false });
+  } finally {
+    registry.register(original);
+  }
+});
+
+it("a deleted device's revoke waits for confirmed destruction and its outbox job", async () => {
+  const f = await machineDevice();
+  const sandbox = k.app.get(SandboxService);
+  await sandbox.ensureRunning(f.ctx, signal());
+  const instance = await sandbox.currentInstance(f.deviceId);
+  if (!instance) throw new Error("expected the running instance");
+  const generation = String(instance.createdAt.getTime());
   const intents = k.app.get(SandboxOperationIntents);
   const outbox = k.app.get(OutboxService);
   const add = outbox.add.bind(outbox);
@@ -911,7 +974,7 @@ it("a revoked background start keeps its retries on a live device and stops them
   });
   try {
     const op = await seedIntent(f, {
-      generation: "1",
+      generation,
       state: "background-running",
       method: "backgroundStart",
     });
@@ -937,18 +1000,64 @@ it("a revoked background start keeps its retries on a live device and stops them
       .executeTakeFirstOrThrow();
     // nothing claims a cleanup that did not happen
     expect(row).toEqual({ state: "revoked", revoke_acknowledged: false, reconcile_attempt: 2 });
+    // A historical best-effort receipt for the same generation cannot resume retries.
+    await db()
+      .insertInto("device_instance_destructions")
+      .values({ device_id: f.deviceId, provider: PROVIDER, instance_generation: generation })
+      .execute();
+    await intents.deferRevocation(op);
+    expect(owed).toHaveLength(2);
+    await sandbox.destroyDevice(f.deviceId);
+    const wake = revokeJobId(op, "-destroyed");
+    expect(owed).toContain(wake);
+    await revokeJobRan(wake);
+    expect(
+      await db()
+        .selectFrom("sandbox_operation_intents")
+        .select("revoke_acknowledged")
+        .where("operation_id", "=", op)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ revoke_acknowledged: true });
   } finally {
     spy.mockRestore();
   }
 });
 
-// final review m2: a revoked exec / read / write on an incarnation that no longer runs is
-// acknowledged once that incarnation provably ended (its confirmed destruction is recorded, or
-// the operation is past its device-enforced time limit), instead of being retried for ever; a
-// start with an exact ref stays with its exact stop (and the retirement)
-it("revoked operations of an ended incarnation are acknowledged; unproven ones and refs stay owed", async () => {
+it("a successful dial-in destroy leaves a historical receipt unconfirmed", async () => {
+  const f = await machineDevice();
+  const sandbox = k.app.get(SandboxService);
+  await sandbox.ensureRunning(f.ctx, signal());
+  const instance = await sandbox.currentInstance(f.deviceId);
+  if (!instance) throw new Error("expected the running instance");
+  const exact = {
+    device_id: f.deviceId,
+    provider: PROVIDER,
+    instance_generation: String(instance.createdAt.getTime()),
+  };
+  await db().insertInto("device_instance_destructions").values(exact).execute();
+  const registry = k.app.get(DeviceProviders);
+  const entry = registry.forDevice(PROVIDER);
+  if (!entry) throw new Error("expected the registered provider");
+  registry.register({
+    ...entry,
+    impl: { ...entry.impl, dialIn: { onHello: async () => ({ ok: true }) } },
+  });
+  try {
+    await sandbox.resetFileSystem(f.deviceId);
+  } finally {
+    registry.register(entry);
+  }
+  const receipt = await db()
+    .selectFrom("device_instance_destructions")
+    .select("confirmed")
+    .where("device_id", "=", f.deviceId)
+    .executeTakeFirstOrThrow();
+  expect(receipt.confirmed).toBe(false);
+});
+
+it("confirmed destruction settles every revoked operation while only foreground work has a time bound", async () => {
   const f = await intentDevice();
-  const provider = "device-fake";
+  const provider = "unloaded-provider";
   // the device now runs a newer incarnation
   await db()
     .insertInto("device_instances")
@@ -990,12 +1099,17 @@ it("revoked operations of an ended incarnation are acknowledged; unproven ones a
     expired: await revoked("1700000003000", {
       deadline: new Date(Date.now() - maxCommandMs - 11 * 60_000),
     }),
-    // a launched start on the destroyed incarnation: only its exact stop or the retirement
+    // the same confirmation covers a background start without calling its provider
     start: await revoked("1700000001000", { method: "backgroundStart" }),
   };
   await db()
     .insertInto("device_instance_destructions")
-    .values({ device_id: f.deviceId, provider, instance_generation: "1700000001000" })
+    .values({
+      device_id: f.deviceId,
+      provider,
+      instance_generation: "1700000001000",
+      confirmed: true,
+    })
     .execute();
   const job = k.app.get(SandboxOperationReconcileJob);
   for (const id of Object.values(ids)) await job.revoke(id);
@@ -1014,6 +1128,6 @@ it("revoked operations of an ended incarnation are acknowledged; unproven ones a
     destroyed: { revoke_acknowledged: true, reconcile_attempt: 0 },
     unproven: { revoke_acknowledged: false, reconcile_attempt: 1 },
     expired: { revoke_acknowledged: true, reconcile_attempt: 0 },
-    start: { revoke_acknowledged: false, reconcile_attempt: 1 },
+    start: { revoke_acknowledged: true, reconcile_attempt: 0 },
   });
 });

@@ -20,7 +20,7 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { checkManagedStart, type ManagedStartArgs } from "./held-operations.js";
 import { type OperationIntent, SandboxOperationIntents } from "./operation-intents.js";
-import { DeviceProviders, servesDialIn } from "./providers.js";
+import { DeviceProviders } from "./providers.js";
 import { SandboxService } from "./sandbox.service.js";
 
 /**
@@ -220,10 +220,8 @@ export class SandboxOperationReconcileJob {
   private async revokeOnce(operationId: string): Promise<void> {
     const row = await this.intents.read(operationId);
     if (row.state !== "revoked" || row.revoke_acknowledged) return;
-    if (row.method === "backgroundStart") {
-      const entry = this.providers.forDevice(row.provider);
-      // Historical dial-in destroys could succeed while the machine was offline.
-      if (entry && !servesDialIn(entry) && (await this.destructionRecorded(row))) {
+    if (await this.destructionRecorded(row)) {
+      if (row.method === "backgroundStart") {
         const task = await this.tasks.byOperation(operationId);
         if (task) {
           if (task.orgId !== row.org_id)
@@ -233,9 +231,11 @@ export class SandboxOperationReconcileJob {
           await this.stopper.settleDestroyed(task);
           await this.tasks.settleOwedCancel(task.id);
         }
-        await this.intents.acknowledgeRevocation(operationId);
-        return;
       }
+      await this.intents.acknowledgeRevocation(operationId);
+      return;
+    }
+    if (row.method === "backgroundStart") {
       // A known ref owes an exact stop. Without one the exact operation revoke is owed below.
       if (row.execution_ref !== null) {
         await this.revokeBackground(row);
@@ -254,10 +254,7 @@ export class SandboxOperationReconcileJob {
       instance.provider !== row.provider ||
       String(instance.created_at.getTime()) !== row.instance_generation
     ) {
-      if (
-        row.method !== "backgroundStart" &&
-        ((await this.destructionRecorded(row)) || this.foregroundTimeLimitPassed(row))
-      ) {
+      if (row.method !== "backgroundStart" && this.foregroundTimeLimitPassed(row)) {
         await this.intents.acknowledgeRevocation(operationId);
         return;
       }
@@ -291,6 +288,7 @@ export class SandboxOperationReconcileJob {
       .where("device_id", "=", row.device_id)
       .where("provider", "=", row.provider)
       .where("instance_generation", "=", row.instance_generation)
+      .where("confirmed", "=", true)
       .executeTakeFirst();
     return destroyed !== undefined;
   }

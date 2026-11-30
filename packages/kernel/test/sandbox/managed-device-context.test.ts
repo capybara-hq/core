@@ -62,16 +62,12 @@ import {
   type SandboxToolDeps,
 } from "../../src/tools/builtins/sandbox/common.js";
 import type { BuiltinCallContext } from "../../src/tools/registry.js";
-import {
-  createFakeSandbox,
-  readFakeSandboxLimits,
-  readFakeSandboxOps,
-} from "../fixtures/plugins/device-fake/index.js";
+import { createFakeSandbox, readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
 import { truncateTables } from "../helpers/db.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { startKernel, type TestKernel } from "../helpers/runs.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
-import { identityFor, REPORTS, startRun } from "../runtime/permission-context-fixture.js";
+import { REPORTS, startRun } from "../runtime/permission-context-fixture.js";
 
 /**
  * Gate 9.4 / Task 8 shared writer (permission context replay spec B3): the managed device context
@@ -858,8 +854,7 @@ describe("cloud installed evidence in the real lifecycle", () => {
       .where("id", "=", f.orgId)
       .execute();
   /**
-   * The device's own sandbox network (as the B1 snapshot writer now copies an allowlist
-   * snapshot): an allowlist of `hosts`, which narrows its org's hosts and caps the desired network.
+   * The device's own sandbox network: an allowlist of `hosts`, which narrows its org's hosts and caps the desired network.
    */
   const setOuter = async (f: Fixture, hosts: string[]) => {
     await orgHosts(f);
@@ -969,125 +964,6 @@ describe("cloud installed evidence in the real lifecycle", () => {
     expect((err as ToolError).message).toBe(MANAGED_DEVICE_CONTEXT_UNAVAILABLE_TEXT);
     expect(await availability(f, "v1")).toBe("unprobed");
     expect(await admission(f)).not.toBe("admitted");
-  });
-
-  /**
-   * B-12: a device carrying the reconcile marker on a provider that can `update`: the lifecycle
-   * reconcile applies the target under the exclusive lease, never wider than the instance runs.
-   */
-  const mark = (
-    f: Fixture,
-    device: { fullAccess: boolean; outer: { kind: string; hosts: string[] } },
-    limits: unknown,
-  ) =>
-    Promise.all([
-      orgHosts(f),
-      f.db
-        .updateTable("devices")
-        .set({
-          owner_full_access: device.fullAccess,
-          outer_network: JSON.stringify(device.outer),
-          // the device's own network carries an allowlist snapshot, as the snapshot writer does
-          ...(device.outer.kind === "allowlist" && {
-            network_mode: "allowlist",
-            network_hosts: JSON.stringify(device.outer.hosts),
-          }),
-          permission_reconcile_required: true,
-        })
-        .where("id", "=", f.deviceId)
-        .execute(),
-      f.db
-        .updateTable("device_instances")
-        .set({ instance_limits: JSON.stringify(limits) })
-        .where("device_id", "=", f.deviceId)
-        .execute(),
-    ]);
-  const updates = async (f: Fixture) => {
-    const row = await f.db
-      .selectFrom("device_instances")
-      .select("handle")
-      .where("device_id", "=", f.deviceId)
-      .executeTakeFirstOrThrow();
-    return (await readFakeSandboxLimits(root))
-      .filter((e) => e.op === "update" && e.id === row.handle?.id)
-      .map((e) => ({ network: e.limits.network }));
-  };
-  const reconcileMarked = (f: Fixture) =>
-    k.app.get(SandboxService).reconcileLimits(f.deviceId, AbortSignal.timeout(30_000));
-  const marked = async (f: Fixture) =>
-    (
-      await f.db
-        .selectFrom("devices")
-        .select("permission_reconcile_required")
-        .where("id", "=", f.deviceId)
-        .executeTakeFirstOrThrow()
-    ).permission_reconcile_required;
-
-  it("B-12: a provider update re-reconciles a marked device under the lifecycle lease and clears the marker", async () => {
-    register("v1", { updateMode: "updated" });
-    const f = await seedCloud();
-    await call(f);
-    // the snapshot found the instance wider (open) than the outer allowlist it recorded
-    await mark(
-      f,
-      { fullAccess: true, outer: { kind: "allowlist", hosts: ["a.example"] } },
-      { mode: "auto", network: { kind: "open-public", hosts: [] } },
-    );
-    expect(await admission(f)).toMatch(/established again/);
-    expect(await reconcileMarked(f)).toMatchObject({ state: "bound" });
-    expect(await updates(f)).toEqual([{ network: { kind: "allowlist", hosts: ["a.example"] } }]);
-    expect(await marked(f)).toBe(false);
-    expect(await appliedLimits(f)).toMatchObject({
-      mode: "auto",
-      network: { kind: "allowlist", hosts: ["a.example"] },
-    });
-    // the running instance's evidence is recorded again for its new limits
-    expect(await admission(f)).toBe("admitted");
-  });
-
-  it("B-12: the provider update never widens: a narrower known dimension stays narrow", async () => {
-    register("v1", { updateMode: "updated" });
-    const f = await seedCloud();
-    await call(f);
-    // recorded applied: sandbox on one host, with a wider value pending a reset
-    await mark(
-      f,
-      { fullAccess: true, outer: { kind: "open-public", hosts: [] } },
-      {
-        mode: "sandbox",
-        network: { kind: "allowlist", hosts: ["a.example"] },
-        unapplied: { mode: "auto", network: { kind: "open-public", hosts: [] } },
-      },
-    );
-    expect(await reconcileMarked(f)).toMatchObject({ state: "bound" });
-    expect(await updates(f)).toEqual([{ network: { kind: "allowlist", hosts: ["a.example"] } }]);
-    expect(
-      await f.db
-        .selectFrom("devices")
-        .select(["owner_full_access", "outer_network", "permission_reconcile_required"])
-        .where("id", "=", f.deviceId)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({
-      owner_full_access: false,
-      outer_network: { kind: "allowlist", hosts: ["a.example"] },
-      permission_reconcile_required: false,
-    });
-  });
-
-  it("B-12: a provider without update keeps the marker and names the file reset", async () => {
-    const f = await seedCloud();
-    await call(f);
-    await mark(
-      f,
-      { fullAccess: true, outer: { kind: "allowlist", hosts: ["a.example"] } },
-      { mode: "auto", network: { kind: "open-public", hosts: [] } },
-    );
-    expect(await reconcileMarked(f)).toMatchObject({
-      state: "reconcile-required",
-      action: "reset-files",
-    });
-    expect(await updates(f)).toEqual([]);
-    expect(await marked(f)).toBe(true);
   });
 
   it("attachment preparation accepts exactly the call's attachmentsDir and refuses any other directory", async () => {

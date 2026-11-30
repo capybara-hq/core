@@ -1,8 +1,4 @@
-import {
-  DEVICE_PROVIDER_EXTENSION_POINT,
-  type DeviceProvider,
-  type SandboxHandle,
-} from "@capybara-hq/plugin-sdk";
+import { DEVICE_PROVIDER_EXTENSION_POINT, type DeviceProvider } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { guardProviderConnection } from "./unreachable.js";
@@ -12,28 +8,6 @@ import { guardProviderConnection } from "./unreachable.js";
  * (`EXTENSION_NAME_RE`), so it never collides with a loaded `device-provider@1` plugin.
  */
 export const isInProcessName = (name: string): boolean => name.startsWith("@");
-
-/** Only this provider's machine journal can attest a local retirement. */
-export const LOCAL_RETIREMENT_PROVIDER = "device-local";
-export const RETIREMENT_GENERATION = /^[1-9][0-9]{0,15}$/;
-
-/** The optional provider identity is immutable evidence about this exact committed handle. */
-export function localRetirementGeneration(
-  provider: DeviceProviderEntry,
-  handle: SandboxHandle,
-  deviceId: string,
-): string | undefined {
-  if (
-    provider.plugin !== LOCAL_RETIREMENT_PROVIDER ||
-    handle.id !== deviceId ||
-    !servesDialIn(provider)
-  )
-    return undefined;
-  const generation = provider.impl.retirement?.generation(handle);
-  return typeof generation === "string" && RETIREMENT_GENERATION.test(generation)
-    ? generation
-    : undefined;
-}
 
 /**
  * Whether a provider serves its devices over the dial-in channel: it implements

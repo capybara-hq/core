@@ -1575,6 +1575,47 @@ export class SandboxOperationIntents {
         orgId: device.org_id,
       });
   }
+  /** Confirmed destruction wakes exact revokes even after a device deletion stopped their retries. */
+  @Transactional({ propagation: "requires_new" })
+  async recordDestruction(
+    orgId: string,
+    deviceId: string,
+    instance: RevokedIncarnation,
+  ): Promise<void> {
+    await this.db
+      .insertInto("device_instance_destructions")
+      .values({
+        device_id: deviceId,
+        provider: instance.provider,
+        instance_generation: instance.generation,
+        confirmed: true,
+      })
+      .onConflict((oc) =>
+        oc
+          .columns(["device_id", "provider", "instance_generation"])
+          .doUpdateSet({ confirmed: true }),
+      )
+      .execute();
+    const rows = await this.db
+      .selectFrom("sandbox_operation_intents")
+      .select("operation_id")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("provider", "=", instance.provider)
+      .where("instance_generation", "=", instance.generation)
+      .where("state", "=", "revoked")
+      .where("revoke_acknowledged", "=", false)
+      .execute();
+    for (const { operation_id: operationId } of rows)
+      await this.outbox.add({
+        queue: "cap-kernel-maintenance",
+        name: OPERATION_REVOKE,
+        jobId: `${OPERATION_REVOKE}-${operationId}-destroyed`,
+        data: { operationId },
+        orgId,
+      });
+  }
+
   /**
    * The revoked, unacknowledged operation revokes owed on one instance generation (oldest first,
    * at most `limit`), which a lifecycle holder delivers before anything else runs there. A
@@ -1584,12 +1625,12 @@ export class SandboxOperationIntents {
     deviceId: string,
     instance: RevokedIncarnation,
     limit: number,
-  ): Promise<{ operationId: string; deadline: Date }[]> {
+  ): Promise<{ operationId: string; deadline: Date; method: OperationIntent["method"] }[]> {
     // org-filter: by the leased device of the lifecycle holder (SandboxService under its exclusive
     // lease), not caller input
     const rows = await this.db
       .selectFrom("sandbox_operation_intents")
-      .select(["operation_id", "deadline"])
+      .select(["operation_id", "deadline", "method"])
       .where("device_id", "=", deviceId)
       .where("provider", "=", instance.provider)
       .where("instance_generation", "=", instance.generation)
@@ -1601,15 +1642,17 @@ export class SandboxOperationIntents {
       .orderBy("created_at")
       .limit(limit)
       .execute();
-    return rows.map((r) => ({ operationId: r.operation_id, deadline: r.deadline }));
+    return rows.map((r) => ({
+      operationId: r.operation_id,
+      deadline: r.deadline,
+      method: r.method,
+    }));
   }
   /**
    * A disconnected or still-pending revoke remains owed; every retry is a new deterministic
-   * persisted attempt, backing off (30 s doubling, at most an hour) so an obligation that only
-   * retirement can resolve (a lost or replaced instance) never spins. Retries stop once the
-   * device or its org is deleted: nothing can reach its instance any more, the revoke stays
-   * unacknowledged (no cleanup is claimed) and the retirement settles it from the device's
-   * recorded destruction, if any.
+   * persisted attempt, backing off from 30 seconds to one hour. After device or org deletion,
+   * only recorded destruction can settle the operation. Recording it wakes a suppressed retry.
+   * If settlement itself fails, the proof keeps its retry owed even after deletion.
    */
   @Transactional({ propagation: "requires_new" })
   async deferRevocation(id: string): Promise<void> {
@@ -1619,15 +1662,29 @@ export class SandboxOperationIntents {
       .where("operation_id", "=", id)
       .where("state", "=", "revoked")
       .where("revoke_acknowledged", "=", false)
-      .where(({ exists, selectFrom }) =>
-        exists(
-          selectFrom("devices as d")
-            .innerJoin("orgs as o", "o.id", "d.org_id")
-            .select("d.id")
-            .whereRef("d.id", "=", "sandbox_operation_intents.device_id")
-            .where("d.deleted_at", "is", null)
-            .where("o.deleted_at", "is", null),
-        ),
+      .where(({ exists, selectFrom, or }) =>
+        or([
+          exists(
+            selectFrom("devices as d")
+              .innerJoin("orgs as o", "o.id", "d.org_id")
+              .select("d.id")
+              .whereRef("d.id", "=", "sandbox_operation_intents.device_id")
+              .where("d.deleted_at", "is", null)
+              .where("o.deleted_at", "is", null),
+          ),
+          exists(
+            selectFrom("device_instance_destructions as d")
+              .select("d.device_id")
+              .where("d.confirmed", "=", true)
+              .whereRef("d.device_id", "=", "sandbox_operation_intents.device_id")
+              .whereRef("d.provider", "=", "sandbox_operation_intents.provider")
+              .whereRef(
+                "d.instance_generation",
+                "=",
+                "sandbox_operation_intents.instance_generation",
+              ),
+          ),
+        ]),
       )
       .returning(["org_id", "reconcile_attempt"])
       .executeTakeFirst();
