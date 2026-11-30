@@ -129,7 +129,11 @@ remains the authority for effective configuration and transactional revocation.
 reference in the current operation reconciler. Provider-confirmed destruction is evidence for
 the exact device, provider and instance generation. A dial-in provider's best-effort destroy
 cannot establish an end. A newer generation, an unavailable provider and the foreground
-deadline likewise provide no evidence for a background execution.
+deadline likewise provide no evidence for a background execution. Before resuming a
+suspended instance, deliver any owed background stop by exact execution reference or
+revoke an unconfirmed dispatch by operation ID. An unconfirmed stop keeps the instance
+suspended for retry. If a non-dial-in provider reports definitive loss of supervision, the
+kernel can replace the instance on its existing filesystem after fenced destruction succeeds.
 
 ## B2 — authenticated owner facts and independent project reach
 
