@@ -44,10 +44,8 @@ import {
   writePolicy,
 } from "../src/state.js";
 
-/** The owner ceiling a new setup writes (B-14). */
-/** A new install's owner ceiling: in the sandbox only, the open network, the whole machine. */
-/** A new connection's owner ceiling: outside the sandbox per approved call, the open network. */
-const NEW_INSTALL = { outsideSandbox: true, network: "open", projectReach: "machine" };
+/** The owner ceiling a new setup writes. */
+const NEW_INSTALL = { outsideSandbox: true, network: "open", projectReach: "paths" };
 /** An owner's sandbox-only policy with the allowlist network. */
 const SANDBOX_ONLY = {
   outsideSandbox: false,
@@ -491,11 +489,11 @@ describe("login", () => {
     );
     expect(out).toContain(networkLoginLine("open", "env-1"));
     expect(networkLoginLine("open", "env-1")).toContain("--network allowlist -c env-1");
-    // the new setup's machine reach, as `ceiling show` names it
+    // The new setup offers to add project paths.
     expect(out.filter((l) => l.startsWith("Project reach: "))).toEqual([
-      projectReachLoginLine("machine", 0, "env-1"),
+      projectReachLoginLine("paths", 0, "env-1"),
     ]);
-    expect(projectReachLoginLine("machine", 0, "env-1")).toMatch(/^Project reach: machine \(/);
+    expect(out).toContainEqual(expect.stringContaining("policy add projectPaths <dir> -c env-1"));
   });
 
   it("an organization without outside-sandbox runs gets the same default and is told so", async () => {

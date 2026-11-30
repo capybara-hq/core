@@ -315,10 +315,10 @@ Today `operation-authority.ts`, `permission-facts.ts`, `permission-runtime-repor
 
 ### 7.1 Claude Code alignment (the provider's own rule)
 
-- **Reads**: the whole machine, minus a deny list: secret paths (as today: `~/.ssh`, cloud CLI
-  credentials, `~/.netrc`, `~/.gnupg`, browser profiles), this program's state directory, and
-  every other connection's state and working directory (§7.2). Claude Code's sandboxed reads are
-  the same shape (everything minus denied paths).
+- **Reads** follow the connection's project reach. Every mode denies secret paths (`~/.ssh`,
+  cloud CLI credentials, `~/.netrc`, `~/.gnupg`, browser profiles), this program's state directory,
+  and every other connection's state and working directory (§7.2). With `machine` reach, reads
+  extend to the rest of the machine.
 - **Writes**: `writeRoots` only (project root and workspace), as Claude Code writes only in the
   working directory. The protected write chains and reserved staging prefix stay.
 - **Network**: the kernel's list intersected with the connection's own narrowing, through the
@@ -333,9 +333,10 @@ Today `operation-authority.ts`, `permission-facts.ts`, `permission-runtime-repor
   off`). Before this, a new connection had it off and nothing outside the machine told the person
   how to change it; an agent refused there read the limit as the provider's and unfixable. The
   report now names the owner as the layer (`limitedBy`) and says how to change it (`changeHint`).
-- **Project reach** becomes per connection: `machine` (default, the read rule above),
-  `paths` (a list of directories: reads and projects only there, plus tool directories; for
-  connections that must not see each other's code), or `workspace`. Set on the machine
+- **Project reach** is per connection. `paths` is the default for new connections, with an empty
+  project path list. Reads cover the device roots, tool directories and any directories the owner
+  adds. `workspace` omits the project path list, and `machine` grants machine-wide reads subject
+  to the deny list. This amends the 2026-11-23 default. Set on the machine
   (`capybara-device ceiling set --project-reach machine|paths|workspace`,
   `policy add projectPaths <dir>`). The kernel only sees refusals and the description line.
 
