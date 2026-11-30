@@ -440,7 +440,10 @@ describe("policy command", () => {
 
   it("says the list applies only under the paths reach", async () => {
     login();
-    writePolicy(dir, DEFAULT_POLICY); // projectReach: machine
+    writePolicy(dir, {
+      ...DEFAULT_POLICY,
+      ownerCeiling: { ...DEFAULT_POLICY.ownerCeiling, projectReach: "machine" },
+    });
     const note =
       "Project paths apply while the project reach is paths (capybara-device ceiling set " +
       `--project-reach paths -c ${basename(dir)}).`;
