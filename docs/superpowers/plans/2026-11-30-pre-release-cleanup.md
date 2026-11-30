@@ -4,7 +4,7 @@
 
 **Goal:** Remove release-candidate compatibility code and schema before 0.1.0.
 
-**Architecture:** Use current-format device, settings, storage, and event paths from a fresh deployment. Remove the application dependencies before contracting the schema. Release the core SDK and device before updating the official provider.
+**Architecture:** Use current-format device, settings, storage, and event paths after the in-place upgrade. Remove the application dependencies before contracting the schema. Release the core SDK and device before updating the official provider.
 
 **Tech Stack:** TypeScript, NestJS, PostgreSQL, BullMQ, pnpm, Vitest.
 
@@ -15,8 +15,9 @@
 - Begin implementation after maintainer approval of the design and plan. Follow the slice order.
   Start each from current `origin/main` in one `pnpm wt:new <branch> --from origin/main` worktree
   after its prerequisite lands. Open one issue-linked draft PR per slice for maintainer review.
-- Deployments before 0.1.0 start fresh and recreate devices and settings. Keep no rc compatibility
-  readers, conversion jobs, or upgrade notes. Applied migrations stay immutable.
+- Existing rc deployments upgrade in place with their PostgreSQL, Redis and object storage
+  intact. Retain accounts, organizations, conversations, files and collaboration data. Keep no
+  rc compatibility readers or conversion jobs. Applied migrations stay immutable.
 - Use Conventional Commits and a changeset for every published package touched. Run
   `pnpm gen:sdk-api` for SDK API changes, commit the report, and run
   `pnpm check:api-changeset --base origin/main`.
@@ -217,18 +218,22 @@ Kernel file and test paths in the slices are relative to `packages/kernel/` unle
   `device_instance_destructions`, live operation intents and current config publication.
   Use a reason immediately above each destructive statement per the migration skill.
 - [ ] Add a migration test following `test/migrations/0190.test.ts`'s migration harness.
-  Seed removed and current rows at the prior schema, apply the contract and assert exactly
-  the named rows/columns are gone. Include a chat attachment and a blob reference to its key,
+  At the prior schema, seed obsolete rows alongside accounts, organizations, conversations,
+  files and collaboration data. Apply the contract in place and verify those records are
+  still available through their normal entry points and the named obsolete rows and columns
+  are gone. Include a chat attachment and a blob reference to its key,
   plus rows for the retained attachment purposes. Verify the blob reference and retained rows
   survive, and that a new attachment cannot use or default to `chat`.
-  Also run the full migration chain on an empty database,
-  bootstrap and check the current device, managed task, settings and file/share entry points.
-  Verify no pre-release queue entries or device state are assumed by the fresh deployment.
+  Separately run the full migration chain and bootstrap with disposable empty test stores,
+  then check the current device, managed task, settings and file/share entry points.
 - [ ] Remove the rc-only version and protocol notes in `docs/deploy/upgrade.md`. Keep the
-  general upgrade procedure and the current permission publication workflow. Put the rc reset
-  sequence for production and local dev in the release notes accompanying slice 6. Cover
-  stopping the rc processes, initializing clean state through 0206, recreating settings and
-  devices, and pairing local devices again. Run
+  general upgrade procedure and the current permission publication workflow. Put the in-place
+  upgrade sequence from the spec in the release notes accompanying slice 6. Keep the existing
+  PostgreSQL, Redis and storage. Cover stopping the rc replicas and device clients, correcting
+  config using the slice 2 pre-release findings, migrating the existing database through 0206,
+  recreating devices, pairing local devices again and checking and resaving permissions under
+  the current keys. In production and local dev, verify one newly created device and one newly
+  paired local device before resuming use. Run
   `pnpm check:migrations`, the contract migration test, and the shared verification steps.
   Commit and open the draft.
 

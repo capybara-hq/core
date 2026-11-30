@@ -1,10 +1,9 @@
 # Pre-release compatibility cleanup
 
-Deployments before 0.1.0 start fresh and recreate their devices and settings. No release-candidate
-data, event logs, queued work, credentials, or on-device state is carried forward. This batch removes
-paths whose purpose was to carry such state. Keeping an upgrade bridge would require the kernel to
-keep interpreting retired formats on device acquisition, settings reads and replay. The fresh-start
-boundary lets each path read and write its current format directly.
+Existing release-candidate deployments upgrade in place and retain accounts, organizations,
+conversations, files, and collaboration data. This batch removes dedicated rc compatibility paths
+and contracts the retired schema in one migration. Operators recreate devices and review and
+resave permission settings under the current keys as part of the rollout.
 
 ## Removal inventory
 
@@ -28,8 +27,8 @@ The evidence below was checked against core `992325853` and plugins `f92dbb755`,
 
 Use `packages/kernel/src/migrations/0206_pre_release_cleanup.sql` (next free number at the
 implementation base if 0206 is taken). Ship it after the code slices have removed the dedicated rc
-readers and writers. Run deployment verification from empty PostgreSQL, Redis and storage, with
-fresh device state and no rc processes. The SQL contract deletes legacy SID tasks
+readers and writers. Verify the in-place upgrade against populated test stores, and separately
+test clean installation with disposable test stores. The SQL contract deletes legacy SID tasks
 (`launch_state = 'legacy'`), legacy sandbox rows, rc chat attachment rows, `tier:%` automation
 grants, retired org `plugin-config:%` secrets, and markers or owed rows for the removed jobs. It drops
 `file_shares.object_key`, `extension_org_configs.config` and the legacy-only schema retired by
@@ -40,14 +39,20 @@ preceding `-- capybara:allow-destructive <reason>` comment. Applied migrations s
 
 ## Rollout for existing rc deployments
 
-For production and the local dev stack, stop the rc kernel replicas and device clients, then
-bring up a clean deployment with fresh PostgreSQL, Redis, storage and device state. Configure it
-with current keys, run the normal kernel migration chain through `0206_pre_release_cleanup.sql`,
-and bootstrap the new deployment. Then recreate platform and org settings, recreate devices on
-their intended providers, and pair each local device again. Verify one newly created device and
-one newly paired local device through their normal entry points before putting the deployment
-back into use. Applying 0206 is the schema step of the reset. Publish the operator sequence
-in the release notes accompanying slice 6.
+Upgrade production and the local dev stack in place, keeping the existing PostgreSQL, Redis
+and object storage intact. Preserve accounts, organizations, conversations, files, and
+collaboration data.
+
+1. Stop the rc kernel replicas and device clients.
+2. Correct the deployment configuration using the slice 2 pre-release findings.
+3. Run the new version's normal migration chain through `0206_pre_release_cleanup.sql` on the
+   existing database. The migration deletes the obsolete rc rows listed above.
+4. Recreate devices on their intended providers and pair the local devices again. Check
+   permission settings against the current keys and resave them.
+5. In each environment, verify one newly created device and one newly paired local device
+   through their normal entry points, then resume use.
+
+Publish this sequence in the release notes accompanying slice 6.
 
 ## PR order
 
