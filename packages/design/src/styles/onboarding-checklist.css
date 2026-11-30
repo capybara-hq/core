@@ -43,7 +43,11 @@
   appearance: none;
   border: 0;
   border-radius: var(--cb-radius-pill);
-  background: var(--cb-selected);
+  /* The raised surface stays apart from the sidebar's hover and active tints; the hairline keeps
+     the track visible where raised sits close to the sidebar ground (the dark theme). The fill
+     paints over both. */
+  background: var(--cb-raised);
+  box-shadow: inset 0 0 0 1px var(--cb-line);
 }
 .cb-onboarding-entry progress::-webkit-progress-bar {
   background: transparent;
