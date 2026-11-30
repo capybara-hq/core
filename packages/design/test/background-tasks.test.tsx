@@ -282,6 +282,17 @@ describe("BackgroundFinishedList", () => {
     expect(onOpen).toHaveBeenCalledWith("t_fail");
   });
 
+  it.each([
+    ["zh", "结束状态未知"],
+    ["en", "End status unknown"],
+  ] as const)("shows the task's unknown end in the finished list (%s)", (locale, label) => {
+    wrap(
+      <BackgroundFinishedList items={[task({ status: "end_unknown" })]} onOpen={vi.fn()} />,
+      locale,
+    );
+    expect(screen.getByText(label)).toBeTruthy();
+  });
+
   it("an empty list says so", () => {
     wrap(<BackgroundFinishedList items={[task()]} onOpen={vi.fn()} />, "en");
     expect(screen.getByText("No finished background tasks")).toBeTruthy();
@@ -329,6 +340,22 @@ describe("TaskOutputPanel", () => {
     const el = container.querySelector('[data-part="task-output-stopping"]') as HTMLElement;
     expect(el.textContent).toBe("Stops when the device answers");
     expect(el.getAttribute("role")).toBe("status");
+  });
+
+  it("asks the person to check the device when the task's end is unknown", () => {
+    wrap(
+      <TaskOutputPanel
+        description="pnpm dev"
+        command="pnpm dev"
+        status="end_unknown"
+        elapsed="2m 28s"
+        text=""
+        source="none"
+        onStop={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("结束状态未知")).toBeTruthy();
+    expect(screen.getByText("请直接到该设备上确认任务是否仍在运行。")).toBeTruthy();
   });
 
   it("a finished task ignores stopping: neither the button nor the stopping text", () => {

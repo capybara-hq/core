@@ -98,8 +98,7 @@ export async function onManagedInstance<T>(
   const { ref, deviceId, generation } = exactRefOf(task);
   return ifRunning(
     deviceId,
-    // an exact-ref drain: allowed on an incarnation under a retirement obligation (8.5)
-    { createdAt: new Date(generation), exactRef: true },
+    { createdAt: new Date(generation) },
     async (p, h, sig) => {
       if (h.id !== ref.instanceId) throw new ManagedInstanceMismatchError();
       const bg = p.background;
@@ -117,7 +116,6 @@ export async function onManagedInstance<T>(
 export const SUPERVISION_LOST: BackgroundFinish = {
   status: "lost",
   lostReason: "supervision_lost",
-  killPending: false,
 };
 
 function exitedEnd(exitCode: number | null, timedOut: boolean): BackgroundFinish {

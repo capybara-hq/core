@@ -1,6 +1,5 @@
 import type { SandboxRoots } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
-import { taskOutputFile } from "../../../src/background/launch.js";
 import { KernelConfigSchema } from "../../../src/config/schema.js";
 import type { ExtensionHost } from "../../../src/extensions/host.js";
 import type { KernelDb } from "../../../src/infra/database/kernel-db.js";
@@ -823,14 +822,6 @@ describe("custom roots (environments phase 2, spec §13.1)", () => {
       );
     }
     expect(d.entered()).toBe(0);
-  });
-
-  it("a task's output file: an absolute path as recorded, a legacy relative one under the default workspace", () => {
-    const abs = `${ROOTS.workspace}/.capybara/tasks/bt_aaaaaa.out`;
-    expect(taskOutputFile(abs)).toBe(abs);
-    expect(taskOutputFile(".capybara/tasks/bt_aaaaaa.out")).toBe(
-      "/workspace/.capybara/tasks/bt_aaaaaa.out",
-    );
   });
 
   it("descriptions name no root path and no operating system (the agreed wording)", () => {

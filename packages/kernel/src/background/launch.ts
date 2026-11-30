@@ -1,9 +1,5 @@
 import { randomBytes } from "node:crypto";
-import {
-  DEFAULT_SANDBOX_ROOTS,
-  type SandboxOperationScope,
-  SandboxScopeDeniedError,
-} from "@capybara-hq/plugin-sdk";
+import { type SandboxOperationScope, SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
 import type { KernelConfig } from "../config/schema.js";
 
 /**
@@ -28,13 +24,6 @@ export const TASKS_DIR = ".capybara/tasks";
 
 /** A task's output file, relative to the workspace root (`output_path` while reserved). */
 export const taskOutputPath = (id: string): string => `${TASKS_DIR}/${id}.out`;
-
-/**
- * The absolute output file of a task from its `output_path`: a managed task's is always absolute;
- * a legacy row reserved but never started kept a relative one, read under the default workspace.
- */
-export const taskOutputFile = (outputPath: string): string =>
-  outputPath.startsWith("/") ? outputPath : `${DEFAULT_SANDBOX_ROOTS.workspace}/${outputPath}`;
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 

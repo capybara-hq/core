@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +5,6 @@ import { fileURLToPath } from "node:url";
 import type { DeviceProvider } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
-import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -24,7 +22,7 @@ import { seedConversation } from "../helpers/tool-fixtures.js";
 
 /**
  * Background Bash support in the sandbox service (spec 2026-11-05-background-bash-design §4.3):
- * the non-resuming `ifRunning`, `currentInstance`, and the kills of lost tasks after a resume.
+ * the non-resuming `ifRunning` and `currentInstance`.
  */
 
 let pgc: TestContainer;
@@ -131,23 +129,6 @@ const use = (s: SandboxService) =>
   );
 const row = () =>
   db.selectFrom("device_instances").selectAll().where("device_id", "=", env()).executeTakeFirst();
-
-/** A finished task of the device's instance marked `kill_pending`. */
-async function lostTask(sid: string, sandboxCreatedAt: Date): Promise<string> {
-  const id = `bt_${randomUUID().slice(0, 6)}`;
-  await sql`INSERT INTO capybara.background_tasks (id, org_id, conversation_id,
-      sandbox_conversation_id, device_id, run_id, call_id, trigger_account_id, description, command, sid,
-      output_path, status, lost_reason, finished_at, deadline_at, sandbox_created_at, kill_pending)
-    VALUES (${id}, ${seed.orgId}, ${conv()}, ${conv()}, ${env()}, 'run-1', 'call-1', ${seed.accountId},
-      'd', 'sleep 600', ${sid}, ${`.capybara/tasks/${id}.out`}, 'lost', 'sandbox_suspended', now(),
-      now() + interval '1 hour', ${sandboxCreatedAt}, true)`.execute(raw);
-  return id;
-}
-const killPending = async (id: string) =>
-  (
-    await sql<{ kill_pending: boolean }>`SELECT kill_pending FROM capybara.background_tasks
-      WHERE id = ${id}`.execute(raw)
-  ).rows[0]?.kill_pending;
 
 describe("currentInstance", () => {
   it("is null without a sandbox, the instance's created_at while it runs or is suspended", async () => {
@@ -294,31 +275,5 @@ describe("ifRunning with a signal", () => {
     } finally {
       await held?.release();
     }
-  });
-});
-
-describe("no SID cleanup after a resume or a rebuild (permission runtime cutover B-1)", () => {
-  it("a resume signals no stored session id, runs no kill and leaves the flags to retirement", async () => {
-    const s = service();
-    await use(s);
-    const instance = (await s.currentInstance(env())) as { createdAt: Date };
-    const mine = await lostTask("4242", instance.createdAt);
-    expect(await s.suspendIdle(new Date(Date.now() + DAY))).toBe(1);
-    execs = [];
-    await use(s);
-    expect(calls).toContain("resume");
-    expect(calls).not.toContain("killAll");
-    expect(execs.filter((c) => /tk_kill|pkill/.test(c))).toEqual([]);
-    // a stored SID is no authority: the flag is the retirement obligation's, never cleared here
-    expect(await killPending(mine)).toBe(true);
-  });
-
-  it("a rebuild runs no kill exec either", async () => {
-    const s = service();
-    const id = await lostTask("4242", new Date(Date.now() - DAY));
-    await use(s);
-    expect(calls).toEqual(["create"]);
-    expect(execs.filter((c) => /tk_kill|pkill/.test(c))).toEqual([]);
-    expect(await killPending(id)).toBe(true);
   });
 });

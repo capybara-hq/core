@@ -14,7 +14,6 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import { SandboxLockLostError } from "../../src/sandbox/leases.js";
-import { appliedOf } from "../../src/sandbox/modes.js";
 import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import {
   mapSandboxError,
@@ -599,35 +598,6 @@ describe("fencing token and update intent", () => {
     expect(tokens[1]).toBeGreaterThan(1000);
   });
 
-  it("the lifecycle reconcile records its intent; an answer that changed nothing restores the record, a failure keeps it", async () => {
-    const base = fake({ updateMode: "recreate" });
-    let answer: "recreate" | "throw" = "recreate";
-    const during: (Record<string, unknown> | null | undefined)[] = [];
-    provider = Object.assign(Object.create(base) as DeviceProvider, {
-      update: async (...a: Parameters<NonNullable<DeviceProvider["update"]>>) => {
-        during.push((await committed())?.instance_limits);
-        if (answer === "throw") throw new Error("provider down");
-        return (base.update as NonNullable<DeviceProvider["update"]>)(...a);
-      },
-    });
-    await setAutoMode("off");
-    await use(service());
-    const before = await record();
-    const policy = await service().devicePolicy({ orgId, deviceId });
-    const target = appliedOf({ mode: policy.mode, network: policy.network });
-    const s = service(undefined, undefined, {
-      snapshots: {
-        reconcileHeld: async () => ({ state: "reconcile-required", action: "reset-files", target }),
-      },
-    });
-    await s.reconcileLimits(deviceId);
-    expect(during[0]?.pending).toBeDefined();
-    expect(await record()).toEqual(before);
-    answer = "throw";
-    await s.reconcileLimits(deviceId);
-    expect((await record())?.pending).toBeDefined();
-  });
-
   it("a recorded intent whose applied limits match the desired ones is applied again at the next use", async () => {
     provider = fake({ updateMode: "updated" });
     const s = service();
@@ -1049,42 +1019,5 @@ describe("scheduled runs use the effective mode like any use", () => {
       .where("id", "=", taskRunId)
       .executeTakeFirstOrThrow();
     expect(row.missing_grants).toEqual([]);
-  });
-});
-
-describe("the lifecycle reconcile sweep (B-12)", () => {
-  it("visits every marked device across ticks: a stuck first page never starves the rest", async () => {
-    provider = fake({ updateMode: "updated" });
-    const tried: string[] = [];
-    const s = sandboxServiceFor({
-      db,
-      redis,
-      providers: () => [{ plugin: "device-fake", version: "1.0.0", impl: provider }],
-      config: () => config,
-      log,
-      lockPollMs: 20,
-      snapshots: {
-        reconcileHeld: async (_org, id) => {
-          tried.push(id);
-          // stuck: the marker stays and no target applies
-          return { state: "reconcile-required", action: "reset-files" };
-        },
-      },
-    });
-    const ids: string[] = [];
-    for (let i = 0; i < 12; i++) {
-      const id = await seedDevice(raw, orgId);
-      ids.push(id);
-      await sql`UPDATE capybara.devices SET permission_reconcile_required = true
-        WHERE id = ${id}`.execute(raw);
-      await sql`INSERT INTO capybara.device_instances (device_id, org_id, provider, status, handle,
-          fs_status, fs_handle)
-        VALUES (${id}, ${orgId}, 'device-fake', 'running', ${JSON.stringify({ id: `fake-${i}` })}::jsonb,
-          'ready', ${JSON.stringify({ id: `fs-${i}` })}::jsonb)`.execute(raw);
-    }
-    await s.reconcileMarked();
-    expect(tried).toHaveLength(10);
-    await s.reconcileMarked();
-    expect([...new Set(tried)].sort()).toEqual([...ids].sort());
   });
 });

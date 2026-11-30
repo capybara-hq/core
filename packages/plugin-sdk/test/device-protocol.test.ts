@@ -271,7 +271,15 @@ describe("device protocol value guards", () => {
       const h = parseHello({
         ...hello,
         // the removed policy-op and mode features are dropped like any unknown one
-        features: ["networkReport", "teleport", "policyOp", "policyOpId", "mode", "projects", 3],
+        features: [
+          "networkReport",
+          "retirementProof",
+          "policyOp",
+          "policyOpId",
+          "mode",
+          "projects",
+          3,
+        ],
         policy: summary,
       });
       expect(h.features).toEqual(["networkReport", "projects"]);
@@ -280,12 +288,6 @@ describe("device protocol value guards", () => {
       expect(parseHello({ ...hello, policy: { ...summary, mode: "auto" } }).policy).toEqual(
         summary,
       );
-    });
-
-    it("keeps the exact retirement proof hello feature", () => {
-      expect(parseHello({ ...hello, features: ["retirementProof", "bogus"] }).features).toEqual([
-        "retirementProof",
-      ]);
     });
 
     it("keeps the loopbackPorts hello feature", () => {

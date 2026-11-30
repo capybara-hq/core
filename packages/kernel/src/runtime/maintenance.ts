@@ -1,5 +1,5 @@
 import { OnWorkerEvent, WorkerHost } from "@nestjs/bullmq";
-import { Inject, Injectable, Module, Optional } from "@nestjs/common";
+import { Inject, Injectable, Module } from "@nestjs/common";
 import type { Job, Worker } from "bullmq";
 import { EventCoalescer } from "../automations/events/coalesce.js";
 import { TriggerDispatcher, TriggerDispatchModule } from "../automations/events/dispatcher.js";
@@ -54,7 +54,6 @@ import type { KernelLogger } from "../log.js";
 import { DIRECTORY_SYNC_JOB, DirectorySync, type SyncJobData } from "../orgs/directory-sync.js";
 import { Offboarding, RUN_STOP_JOB, type RunStopJobData } from "../orgs/offboarding.js";
 import { OrgsModule } from "../orgs/orgs.module.js";
-import { CloudPermissionSnapshots } from "../sandbox/cloud-permission-snapshot.js";
 import {
   runSandboxDestroyFor,
   runSandboxResetFiles,
@@ -73,6 +72,7 @@ import {
   OPERATION_REVOKE,
 } from "../sandbox/operation-intents.js";
 import { SandboxOperationReconcileJob } from "../sandbox/operation-reconcile.job.js";
+import type { ResumeStopProof } from "../sandbox/operation-revoke.js";
 import { PERMISSION_APPROVAL_RECHECK } from "../sandbox/permission-transitions.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
@@ -157,7 +157,10 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(ScheduledRuns) private readonly scheduled: Pick<ScheduledRuns, "runNow">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "error" | "warn">,
     @Inject(SandboxOperationReconcileJob)
-    private readonly operations: Pick<SandboxOperationReconcileJob, "reconcile" | "revoke">,
+    private readonly operations: Pick<
+      SandboxOperationReconcileJob,
+      "reconcile" | "revoke" | "settleResumeProof"
+    >,
     @Inject(ShareObjects) private readonly shareObjects: Pick<ShareObjects, "deleteObject">,
     @Inject(BlobObjects)
     private readonly blobObjects: Pick<BlobObjects, "deleteBlob" | "deleteStaging" | "releaseFile">,
@@ -172,9 +175,6 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(EventCoalescer) private readonly coalescer: Pick<EventCoalescer, "flush">,
     @Inject(IdleCompactionJob) private readonly idleCompaction: Pick<IdleCompactionJob, "fire">,
     @Inject(LoopbackGrants) private readonly loopback: Pick<LoopbackGrants, "refresh">,
-    @Optional()
-    @Inject(CloudPermissionSnapshots)
-    private readonly snapshots?: Pick<CloudPermissionSnapshots, "reconcileDevice">,
   ) {
     super();
   }
@@ -198,9 +198,19 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       case OPERATION_RECONCILE:
         await this.operations.reconcile((job.data as { operationId: string }).operationId);
         return;
-      case OPERATION_REVOKE:
-        await this.operations.revoke((job.data as { operationId: string }).operationId);
+      case OPERATION_REVOKE: {
+        const { orgId, operationId, attempt, proof, repair } = job.data as {
+          orgId?: string;
+          operationId: string;
+          attempt?: number;
+          proof?: ResumeStopProof;
+          repair?: number;
+        };
+        if (proof && orgId)
+          await this.operations.settleResumeProof(orgId, operationId, proof, repair);
+        else await this.operations.revoke(operationId, attempt ?? 0, orgId);
         return;
+      }
       // a crashed sandbox holder's intents, owed before its record was forgotten (B-1)
       case HOLDER_REVOKE: {
         const { deviceId, token } = job.data as { deviceId: string; token: string };
@@ -217,7 +227,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         await runSandboxDestroyFor(this.sandbox, this.log, job);
         return;
       case SANDBOX_RESET_FILES_JOB:
-        await runSandboxResetFiles(this.sandbox, job, this.snapshots);
+        await runSandboxResetFiles(this.sandbox, job);
         return;
       case DRIFT_CONNECTOR_JOB: {
         const { orgId, connectorId, trigger } = job.data as DriftConnectorJobData;

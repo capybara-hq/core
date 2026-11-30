@@ -14,7 +14,9 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { Expression, ExpressionBuilder, Selectable, SqlBool } from "kysely";
 import { sql } from "kysely";
 import { STOP_CLAIM_TTL_MS } from "../background/store.js";
+import { EventLog } from "../conversations/event-log.js";
 import type { KernelDatabase, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
@@ -28,6 +30,11 @@ import {
   OperationPayloads,
   payloadReference,
 } from "./operation-payloads.js";
+import {
+  MANAGED_REVOKE_ATTEMPTS,
+  OPERATION_REVOKE,
+  type ResumeStopProof,
+} from "./operation-revoke.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
 import { type AuthoritySubject, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { permissionScopeHash } from "./permission-facts.js";
@@ -37,7 +44,7 @@ import type { SandboxUseContext } from "./use-context.js";
 export class PermissionAdmissionStale extends Error {}
 
 export const OPERATION_RECONCILE = "sandbox-operation-reconcile";
-export const OPERATION_REVOKE = "sandbox-operation-revoke";
+export { OPERATION_REVOKE } from "./operation-revoke.js";
 /**
  * The owed revocation of one crashed holder's intents (`revokeHolders`), written before its holder
  * record is forgotten, under the job id `sandbox-holder-revoke-<deviceId>-<token>`.
@@ -55,6 +62,8 @@ export interface RevokedIncarnation {
   generation: string;
 }
 export type OperationIntent = Selectable<SandboxOperationIntentsTable>;
+
+type RevocationRetry = { row: OperationIntent; exhausted: () => Promise<void> } | { retry: number };
 /** Supplied only by the executing tool worker, never tool/model arguments. */
 export interface OperationInvocation {
   claim: ExecutionClaim;
@@ -178,6 +187,7 @@ export class SandboxOperationIntents {
     @Inject(SandboxOperationAuthority) private readonly authority: SandboxOperationAuthority,
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(OperationPayloads) private readonly payloads: OperationPayloads,
+    @Inject(EventLog) private readonly events: Pick<EventLog, "publishChanged">,
   ) {}
   /** Current run claim plus its actual tool_call_started row authorize an internal invocation identity. */
   private async assertClaim(
@@ -903,6 +913,8 @@ export class SandboxOperationIntents {
         throw new SandboxOperationOutcomeUnknownError("The task record diverged from its start");
       return "acknowledged";
     }
+    // A repeat of the same ref never reopens an already delivered stop.
+    if (r.state === "revoked" && r.execution_ref !== null) return "cancel-pending";
     const live =
       ["dispatching", "started-or-unknown"].includes(r.state) && r.execution_id === executionId;
     if (!live && r.state !== "revoked")
@@ -966,7 +978,7 @@ export class SandboxOperationIntents {
       queue: "cap-kernel-maintenance",
       name: OPERATION_REVOKE,
       jobId: `${OPERATION_REVOKE}-${id}-ack`,
-      data: { operationId: id },
+      data: { orgId: r.org_id, operationId: id, attempt: r.revoke_attempt },
       orgId: r.org_id,
     });
     return "cancel-pending";
@@ -1575,6 +1587,47 @@ export class SandboxOperationIntents {
         orgId: device.org_id,
       });
   }
+  /** Confirmed destruction wakes exact revokes even after a device deletion stopped their retries. */
+  @Transactional({ propagation: "requires_new" })
+  async recordDestruction(
+    orgId: string,
+    deviceId: string,
+    instance: RevokedIncarnation,
+  ): Promise<void> {
+    await this.db
+      .insertInto("device_instance_destructions")
+      .values({
+        device_id: deviceId,
+        provider: instance.provider,
+        instance_generation: instance.generation,
+        confirmed: true,
+      })
+      .onConflict((oc) =>
+        oc
+          .columns(["device_id", "provider", "instance_generation"])
+          .doUpdateSet({ confirmed: true }),
+      )
+      .execute();
+    const rows = await this.db
+      .selectFrom("sandbox_operation_intents")
+      .select("operation_id")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("provider", "=", instance.provider)
+      .where("instance_generation", "=", instance.generation)
+      .where("state", "=", "revoked")
+      .where("revoke_acknowledged", "=", false)
+      .execute();
+    for (const { operation_id: operationId } of rows)
+      await this.outbox.add({
+        queue: "cap-kernel-maintenance",
+        name: OPERATION_REVOKE,
+        jobId: `${OPERATION_REVOKE}-${operationId}-destroyed`,
+        data: { operationId },
+        orgId,
+      });
+  }
+
   /**
    * The revoked, unacknowledged operation revokes owed on one instance generation (oldest first,
    * at most `limit`), which a lifecycle holder delivers before anything else runs there. A
@@ -1584,74 +1637,280 @@ export class SandboxOperationIntents {
     deviceId: string,
     instance: RevokedIncarnation,
     limit: number,
-  ): Promise<{ operationId: string; deadline: Date }[]> {
+  ): Promise<{ operationId: string; deadline: Date; method: OperationIntent["method"] }[]> {
     // org-filter: by the leased device of the lifecycle holder (SandboxService under its exclusive
     // lease), not caller input
     const rows = await this.db
       .selectFrom("sandbox_operation_intents")
-      .select(["operation_id", "deadline"])
+      .select(["operation_id", "deadline", "method"])
       .where("device_id", "=", deviceId)
       .where("provider", "=", instance.provider)
       .where("instance_generation", "=", instance.generation)
       .where("state", "=", "revoked")
       .where("revoke_acknowledged", "=", false)
       .where((eb) =>
-        eb.or([eb("method", "!=", "backgroundStart"), eb("execution_ref", "is", null)]),
+        eb.or([
+          eb("method", "!=", "backgroundStart"),
+          eb.and([
+            eb("execution_ref", "is", null),
+            eb("revoke_attempt", "<", MANAGED_REVOKE_ATTEMPTS),
+          ]),
+        ]),
       )
       .orderBy("created_at")
       .limit(limit)
       .execute();
-    return rows.map((r) => ({ operationId: r.operation_id, deadline: r.deadline }));
+    return rows.map((r) => ({
+      operationId: r.operation_id,
+      deadline: r.deadline,
+      method: r.method,
+    }));
   }
+  /** A person's or tool's stop can outlive the replica which first tried it. */
+  @Transactional()
+  async adoptOwedStop(row: OperationIntent): Promise<boolean> {
+    const updated = await this.db
+      .updateTable("sandbox_operation_intents")
+      .set({ state: "revoked", outcome_unknown: true, updated_at: new Date() })
+      .where("org_id", "=", row.org_id)
+      .where("operation_id", "=", row.operation_id)
+      .where("state", "=", "background-running")
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom("background_tasks as t")
+            .select("t.id")
+            .where("t.org_id", "=", row.org_id)
+            .where("t.operation_id", "=", row.operation_id)
+            .where("t.launch_state", "=", "cancel-pending"),
+        ),
+      )
+      .executeTakeFirst();
+    return updated.numUpdatedRows > 0n;
+  }
+
+  /** Hand authoritative pre-resume evidence to the worker before admitting new work. */
+  @Transactional({ propagation: "requires_new" })
+  async recordResumeProof(
+    orgId: string,
+    operationId: string,
+    proof: ResumeStopProof,
+    repair = 0,
+  ): Promise<void> {
+    await this.outbox.add({
+      queue: "cap-kernel-maintenance",
+      name: OPERATION_REVOKE,
+      jobId: `${OPERATION_REVOKE}-${operationId}-proof-${permissionScopeHash(proof)}-${repair}`,
+      data: { orgId, operationId, proof, ...(repair > 0 && { repair }) },
+      orgId,
+      ...(repair > 0 && {
+        runAt: new Date(Date.now() + Math.min(30_000 * 2 ** Math.min(repair - 1, 20), 3_600_000)),
+      }),
+    });
+  }
+
+  /** The intent lock orders proof settlement with exhaustion, late ref attachment, and stops. */
+  @Transactional({ propagation: "requires_new" })
+  async applyResumeProof(
+    orgId: string,
+    operationId: string,
+    proof: ResumeStopProof,
+    settle: () => Promise<void>,
+  ): Promise<void> {
+    const row = await this.db
+      .selectFrom("sandbox_operation_intents")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("operation_id", "=", operationId)
+      .where("device_id", "=", proof.deviceId)
+      .where("provider", "=", proof.provider)
+      .where("instance_generation", "=", proof.instanceGeneration)
+      .where("method", "=", "backgroundStart")
+      .where("state", "in", ["revoked", "background-running"])
+      .where("revoke_acknowledged", "=", false)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row || permissionScopeHash(row.execution_ref) !== permissionScopeHash(proof.ref)) return;
+    if (row.state === "background-running" && !(await this.adoptOwedStop(row))) return;
+    await settle();
+    await this.acknowledgeRevocationIn(operationId);
+  }
+
   /**
    * A disconnected or still-pending revoke remains owed; every retry is a new deterministic
-   * persisted attempt, backing off (30 s doubling, at most an hour) so an obligation that only
-   * retirement can resolve (a lost or replaced instance) never spins. Retries stop once the
-   * device or its org is deleted: nothing can reach its instance any more, the revoke stays
-   * unacknowledged (no cleanup is claimed) and the retirement settles it from the device's
-   * recorded destruction, if any.
+   * persisted attempt, backing off from 30 seconds to one hour. After device or org deletion,
+   * only recorded destruction can settle the operation. Recording it wakes a suppressed retry.
+   * If settlement itself fails, the proof keeps its retry owed even after deletion.
    */
   @Transactional({ propagation: "requires_new" })
-  async deferRevocation(id: string): Promise<void> {
-    const row = await this.db
+  async deferRevocation(id: string, delivery?: RevocationRetry): Promise<void> {
+    const managed = delivery && "row" in delivery ? delivery : undefined;
+    const retry = delivery && "retry" in delivery ? delivery.retry : undefined;
+    let update = this.db
       .updateTable("sandbox_operation_intents")
-      .set((eb) => ({ reconcile_attempt: eb("reconcile_attempt", "+", 1), updated_at: new Date() }))
+      .set((eb) => ({
+        reconcile_attempt: eb("reconcile_attempt", "+", 1),
+        ...(managed && { revoke_attempt: eb("revoke_attempt", "+", 1) }),
+        updated_at: new Date(),
+      }))
       .where("operation_id", "=", id)
       .where("state", "=", "revoked")
       .where("revoke_acknowledged", "=", false)
-      .where(({ exists, selectFrom }) =>
-        exists(
-          selectFrom("devices as d")
-            .innerJoin("orgs as o", "o.id", "d.org_id")
-            .select("d.id")
-            .whereRef("d.id", "=", "sandbox_operation_intents.device_id")
-            .where("d.deleted_at", "is", null)
-            .where("o.deleted_at", "is", null),
-        ),
-      )
-      .returning(["org_id", "reconcile_attempt"])
+      .where((eb) =>
+        eb.or([
+          // A released dead letter must be parked again even after the subject was deleted.
+          eb.val((managed?.row.revoke_attempt ?? retry ?? 0) >= MANAGED_REVOKE_ATTEMPTS),
+          eb.and([
+            retry === undefined
+              ? eb.val(true)
+              : eb.or([eb("method", "!=", "backgroundStart"), eb("revoke_attempt", "=", retry)]),
+            eb.exists(
+              eb
+                .selectFrom("devices as d")
+                .innerJoin("orgs as o", "o.id", "d.org_id")
+                .select("d.id")
+                .whereRef("d.id", "=", "sandbox_operation_intents.device_id")
+                .where("d.deleted_at", "is", null)
+                .where("o.deleted_at", "is", null),
+            ),
+          ]),
+          eb.exists(
+            eb
+              .selectFrom("device_instance_destructions as d")
+              .select("d.device_id")
+              .where("d.confirmed", "=", true)
+              .whereRef("d.device_id", "=", "sandbox_operation_intents.device_id")
+              .whereRef("d.provider", "=", "sandbox_operation_intents.provider")
+              .whereRef(
+                "d.instance_generation",
+                "=",
+                "sandbox_operation_intents.instance_generation",
+              ),
+          ),
+        ]),
+      );
+    if (managed)
+      update = update
+        .where("org_id", "=", managed.row.org_id)
+        .where("revoke_attempt", "=", managed.row.revoke_attempt);
+    const row = await update
+      .returning(["org_id", "reconcile_attempt", "revoke_attempt"])
       .executeTakeFirst();
-    if (row)
-      await this.outbox.add({
-        queue: "cap-kernel-maintenance",
-        name: OPERATION_REVOKE,
-        jobId: `${OPERATION_REVOKE}-${id}-${row.reconcile_attempt}`,
-        data: { operationId: id },
+    if (!row) return;
+    const attempt = managed ? row.revoke_attempt : row.reconcile_attempt;
+    const job = {
+      queue: "cap-kernel-maintenance" as const,
+      name: OPERATION_REVOKE,
+      jobId:
+        retry !== undefined
+          ? `${OPERATION_REVOKE}-${id}-check-${row.reconcile_attempt}`
+          : managed
+            ? `${OPERATION_REVOKE}-${id}-attempt-${attempt}`
+            : `${OPERATION_REVOKE}-${id}-${attempt}`,
+      orgId: row.org_id,
+      data: {
+        operationId: id,
         orgId: row.org_id,
-        runAt: new Date(
-          Date.now() + Math.min(30_000 * 2 ** Math.min(row.reconcile_attempt - 1, 20), 3_600_000),
-        ),
-      });
+        ...(managed && { attempt }),
+        ...(retry !== undefined && { attempt: retry }),
+      },
+    } as const;
+    if (managed && attempt >= MANAGED_REVOKE_ATTEMPTS) {
+      if (managed.row.revoke_attempt >= MANAGED_REVOKE_ATTEMPTS)
+        await this.removeDeadRevocation(id, row.org_id, managed.row.revoke_attempt);
+      await managed.exhausted();
+      await this.updateStopReason(id, row.org_id, "stop_unconfirmed");
+      await this.outbox.addDead(
+        job,
+        attempt,
+        "The device did not confirm the exact background stop. Check the command on the device.",
+      );
+      return;
+    }
+    await this.outbox.add({
+      ...job,
+      runAt: new Date(Date.now() + Math.min(30_000 * 2 ** Math.min(attempt - 1, 20), 3_600_000)),
+    });
   }
   @Transactional({ propagation: "requires_new" })
-  async acknowledgeRevocation(id: string): Promise<void> {
+  async acknowledgeRevocation(
+    id: string,
+    opts?: { withoutRef?: boolean; destroyed?: boolean },
+  ): Promise<void> {
+    await this.acknowledgeRevocationIn(id, opts);
+  }
+
+  private async acknowledgeRevocationIn(
+    id: string,
+    opts?: { withoutRef?: boolean; destroyed?: boolean },
+  ): Promise<void> {
     // org-filter: by the kernel-minted operation id of the revoke job's payload (written by this
     // service), not caller input
-    await this.db
+    const settled = await this.db
       .updateTable("sandbox_operation_intents")
       .set({ revoke_acknowledged: true, updated_at: new Date() })
       .where("operation_id", "=", id)
       .where("state", "=", "revoked")
+      .$if(opts?.withoutRef === true, (q) => q.where("execution_ref", "is", null))
+      .returning(["org_id", "method", "revoke_attempt"])
+      .executeTakeFirst();
+    if (
+      settled?.method === "backgroundStart" &&
+      settled.revoke_attempt >= MANAGED_REVOKE_ATTEMPTS
+    ) {
+      await this.updateStopReason(
+        id,
+        settled.org_id,
+        opts?.destroyed ? "sandbox_gone" : "stop_confirmed",
+      );
+      await this.removeDeadRevocation(id, settled.org_id, settled.revoke_attempt);
+    }
+  }
+
+  private async removeDeadRevocation(id: string, orgId: string, attempt: number): Promise<void> {
+    await this.db
+      .deleteFrom("outbox")
+      .where("org_id", "=", orgId)
+      .where("queue", "=", "cap-kernel-maintenance")
+      .where("job_name", "=", OPERATION_REVOKE)
+      .where("job_id", "=", `${OPERATION_REVOKE}-${id}-attempt-${attempt}`)
+      .where("dead_at", "is not", null)
       .execute();
+  }
+
+  /** Reclassify a lost task without appending a second finish or waking its conversation. */
+  private async updateStopReason(
+    id: string,
+    orgId: string,
+    reason: "stop_unconfirmed" | "stop_confirmed" | "sandbox_gone",
+  ): Promise<void> {
+    const updated = await this.db
+      .updateTable("background_tasks")
+      .set({
+        lost_reason: reason,
+        ...(reason === "sandbox_gone" && { launch_state: "terminal" }),
+        ...(reason === "stop_confirmed" && {
+          launch_state: sql<
+            "terminal" | "cancel-pending"
+          >`CASE WHEN execution_ref IS NOT NULL THEN 'terminal' ELSE launch_state END`,
+        }),
+      })
+      .where("operation_id", "=", id)
+      .where("org_id", "=", orgId)
+      .where("status", "=", "lost")
+      .where(
+        "lost_reason",
+        reason === "stop_unconfirmed" ? "is distinct from" : "=",
+        "stop_unconfirmed",
+      )
+      .returning(["conversation_id", "sandbox_conversation_id"])
+      .executeTakeFirst();
+    if (updated)
+      afterCommit(async () => {
+        for (const conversation of new Set([
+          updated.conversation_id,
+          updated.sandbox_conversation_id,
+        ]))
+          await this.events.publishChanged(conversation, "background");
+      });
   }
 }

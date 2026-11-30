@@ -11,7 +11,7 @@ describe("lost reasons", () => {
       expect(text, reason).not.toBe(reason);
       expect(text).not.toMatch(/_/);
       expect(text).toMatch(/being stopped/);
-      expect(taskReasonText({ lostReason: reason, launchState: "terminal" })).toBe(text);
+      expect(taskReasonText({ lostReason: reason })).toBe(text);
     }
     expect(lostReasonText("launch_unknown")).toMatch(/could not be confirmed/);
     expect(lostReasonText(REVOKED_LAUNCH_REASON)).toMatch(/revoked/);

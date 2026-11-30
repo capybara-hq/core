@@ -10,7 +10,7 @@ import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { normalizeStoredDefinition } from "../../src/agents/definition.js";
-import { newTaskId, taskOutputPath } from "../../src/background/launch.js";
+import { newTaskId } from "../../src/background/launch.js";
 import { BackgroundTaskStore } from "../../src/background/store.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -34,6 +34,7 @@ import {
 import type { ToolStepContext } from "../../src/tools/pipeline.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
+import { seedAcknowledgedTask } from "../helpers/background-reservation.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -811,24 +812,13 @@ describe("SendMessage to a sub-agent", () => {
     const store = k.app.get(BackgroundTaskStore);
     const task = async (runId: string) => {
       const id = newTaskId();
-      const startedAt = new Date();
-      await store.insert({
+      await seedAcknowledgedTask(raw, {
         id,
         orgId,
         conversationId: childId,
         sandboxConversationId: ctx.conversationId,
-        // a row without a process: no instance to address
-        deviceId: null,
         runId,
-        callId: `call-${id}`,
         triggerAccountId: ownerId,
-        description: `Task of ${runId}`,
-        command: "true",
-        sid: "4242",
-        outputPath: taskOutputPath(id),
-        startedAt,
-        deadlineAt: new Date(startedAt.getTime() + 3_600_000),
-        sandboxCreatedAt: new Date(),
       });
       return id;
     };

@@ -5,7 +5,7 @@ import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { BackgroundTaskFinisher } from "../../src/background/finish.js";
-import { newTaskId, taskOutputPath } from "../../src/background/launch.js";
+import { newTaskId } from "../../src/background/launch.js";
 import { BackgroundTaskStore } from "../../src/background/store.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -16,6 +16,7 @@ import { compactionProgressKey } from "../../src/runtime/compaction-progress.js"
 import { ConversationLock } from "../../src/runtime/conversation-lock.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
 import { RUN_HOOKS, type RunHooks } from "../../src/runtime/run-worker.js";
+import { seedAcknowledgedTask } from "../helpers/background-reservation.js";
 import { seedQueued } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -252,22 +253,14 @@ async function finishTask(conv: string): Promise<void> {
   const store = k.app.get(BackgroundTaskStore);
   const id = newTaskId();
   const startedAt = new Date(Date.now() - 5_000);
-  await store.insert({
+  await seedAcknowledgedTask(raw, {
     id,
     orgId,
     conversationId: conv,
     sandboxConversationId: conv,
-    deviceId: null,
     runId: "run-x",
-    callId: "call-x",
     triggerAccountId: ownerId,
-    description: `Task ${id}`,
-    command: "true",
-    sid: "4242",
-    outputPath: taskOutputPath(id),
     startedAt,
-    deadlineAt: new Date(startedAt.getTime() + 3_600_000),
-    sandboxCreatedAt: new Date(),
   });
   const task = await store.get(id);
   if (!task) throw new Error("task row missing");

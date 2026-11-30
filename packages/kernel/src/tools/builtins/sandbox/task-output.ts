@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { isSandboxGoneError, ToolError, type ToolSpec } from "@capybara-hq/plugin-sdk";
 import { type BackgroundFinish, finishedEventKey } from "../../../background/finish.js";
-import { TASK_ID_RE, taskOutputFile } from "../../../background/launch.js";
+import { TASK_ID_RE } from "../../../background/launch.js";
 import {
   exactRefOf,
   lastLinesByRef,
@@ -19,13 +19,8 @@ import {
 } from "../../../background/managed-output.js";
 import { formatElapsed, taskReasonText } from "../../../background/render.js";
 import { notRunningAs, RECREATED } from "../../../background/stop.js";
-import { type BackgroundTaskRow, isManagedTask } from "../../../background/store.js";
-import {
-  type IfRunningResult,
-  RetirementPendingError,
-  retirementPending,
-  type SandboxService,
-} from "../../../sandbox/sandbox.service.js";
+import type { BackgroundTaskRow } from "../../../background/store.js";
+import type { IfRunningResult, SandboxService } from "../../../sandbox/sandbox.service.js";
 import type { BuiltinCallContext, BuiltinResult, BuiltinTool } from "../../registry.js";
 import {
   clip,
@@ -205,13 +200,10 @@ export function statusLine(task: BackgroundTaskRow, now = new Date()): string {
   return `${s} after ${elapsed}`;
 }
 
-/** The absolute path of the task's output file, as the model sees it. */
-export const outputFile = (task: BackgroundTaskRow): string => taskOutputFile(task.outputPath);
-
 /** Why the output cannot be read: the task's sandbox instance is not running. */
 export function unavailableText(task: BackgroundTaskRow, r: IfRunningResult<unknown>): string {
   if (r.kind === "not_running" && r.status === "suspended") {
-    return `[Output unavailable: the sandbox is suspended. Read ${outputFile(task)} resumes it and reads what the task wrote.]`;
+    return `[Output unavailable: the sandbox is suspended. Read ${task.outputPath} resumes it and reads what the task wrote.]`;
   }
   return "[Output unavailable: the sandbox that ran this task is gone, and its output with it.]";
 }
@@ -245,7 +237,7 @@ async function settle(
  * unavailable). With `block`, checks every {@link TASK_CHECK_INTERVAL_MS}, each under a lease of
  * its own, until the task ends or the wait (at most `timeout` and the run's time left) is over.
  * The output read is capped at `tools.outputSpillChars` bytes; the pipeline spills the result
- * beyond that. A legacy (SID) task is never read live ({@link legacyTaskOutput}).
+ * beyond that.
  */
 export function taskOutputTool(deps: SandboxToolDeps): BuiltinTool {
   return {
@@ -278,103 +270,16 @@ export function taskOutputTool(deps: SandboxToolDeps): BuiltinTool {
       }
       const task = await ownedTask(env, ctx, task_id);
       await recheckDevice(env, ctx);
-      if (isManagedTask(task)) return managedTaskOutput(deps, env, ctx, task, block, timeout);
-      return legacyTaskOutput(deps, env, task);
+      return managedTaskOutput(deps, env, ctx, task, block, timeout);
     },
   };
-}
-
-/**
- * A legacy task's own instance, never signalled or read (as `BackgroundTaskStopper` checks it):
- * a running one refuses with the retirement gate's own text before any provider call; one that is
- * not running or was replaced is returned. A task from before devices has none.
- */
-async function legacyInstance(
-  env: TaskEnv,
-  task: BackgroundTaskRow,
-): Promise<Exclude<IfRunningResult<never>, { kind: "ran" }>> {
-  if (task.deviceId === null || task.sandboxCreatedAt === null)
-    return { kind: "not_running", status: "gone" };
-  let r: IfRunningResult<never>;
-  try {
-    r = await env.ifRunning(
-      task.deviceId,
-      { createdAt: task.sandboxCreatedAt },
-      async () => {
-        throw retirementPending();
-      },
-      AbortSignal.timeout(30_000),
-    );
-  } catch (e) {
-    throw retirementRefusal(e, env);
-  }
-  if (r.kind === "ran") throw retirementRefusal(retirementPending(), env);
-  return r;
-}
-
-/**
- * The retirement gate's refusal as the tool's error (the generic `device.unavailable` text would
- * name an inactive provider); anything else mapped as usual.
- */
-export function retirementRefusal(e: unknown, env: Pick<TaskEnv, "log">): unknown {
-  if (e instanceof RetirementPendingError) {
-    return new ToolError(
-      "This task's device is unavailable: background work started by an earlier version may still run on its previous instance, which has not been confirmed destroyed yet (for a local device, restarting its computer confirms it). The task cannot be read or stopped until then; continue without it, or start the work again with Bash on another device.",
-    );
-  }
-  return mapSandboxError(e, env.log);
-}
-
-/**
- * `TaskOutput` of a legacy (SID) task: never read by an exec (permission activation W5-P2). A
- * running one whose instance still runs belongs to the retirement gate, so the call is refused
- * with its actionable text; one whose instance is gone, suspended or replaced is settled lost; a
- * finished one answers with its status and the last lines its finish kept.
- */
-async function legacyTaskOutput(
-  deps: SandboxToolDeps,
-  env: TaskEnv,
-  task: BackgroundTaskRow,
-): Promise<BuiltinResult> {
-  if (task.sandboxCreatedAt === null) {
-    // a reservation that never started: nothing ran
-    return result(task, [
-      statusLine(task),
-      task.status === "running"
-        ? "[The task is still starting; no output yet.]"
-        : "[No output: the command never started.]",
-    ]);
-  }
-  if (task.status === "running") {
-    // the instance first: only a running one belongs to the retirement gate; a gone, suspended
-    // or replaced one settles the task lost (its processes went with it, or wait for retirement)
-    const seen = await legacyInstance(env, task);
-    const end: End = {
-      to:
-        seen.kind === "not_running"
-          ? notRunningAs(seen.status, seen.status === "suspended")
-          : RECREATED,
-      lastLines: "",
-    };
-    const after = await settle(env, task, end);
-    return result(after, [statusLine(after), unavailableText(after, seen)]);
-  }
-  const lines = [
-    statusLine(task),
-    "[Output unavailable: this task was started by an earlier version of the device runtime, whose output is not read live.]",
-  ];
-  const summary = await finishSummary(deps, task);
-  if (summary !== null) {
-    lines.push(`Last lines recorded when the task finished (not new output):\n${summary}`);
-  }
-  return result(task, lines);
 }
 
 /** A managed task's ref or provider failure as the tool's error (never a fallback read). */
 function managedReadError(env: TaskEnv, task: BackgroundTaskRow, e: unknown): unknown {
   if (e instanceof ManagedRefError) {
     return new ToolError(
-      `Background task ${task.id}'s recorded execution reference is malformed or inconsistent, so its output cannot be read; call TaskList to see its status, or Read ${outputFile(task)}.`,
+      `Background task ${task.id}'s recorded execution reference is malformed or inconsistent, so its output cannot be read; call TaskList to see its status, or Read ${task.outputPath}.`,
     );
   }
   if (e instanceof ManagedOutputCapacityError) {
@@ -432,6 +337,10 @@ async function managedTaskOutput(
         task.launchState === "cancel-pending"
           ? "[No output: the task was stopped while it was starting.]"
           : "[The task is still starting; no output yet.]";
+    } else if (task.lostReason === "stop_unconfirmed") {
+      why = "[No output: the device did not confirm the command's final state.]";
+    } else if (task.lostReason === "stop_confirmed") {
+      why = "[No output: the device confirmed the command ended.]";
     } else if (task.lostReason === "launch_unknown") {
       why = "[No output: whether the command started could not be confirmed.]";
     } else if (task.status === "stopped" && task.instanceGeneration !== null) {
@@ -530,7 +439,7 @@ async function managedTaskOutput(
   }
   if (seen.kind !== "ran") {
     if (task.status === "running") {
-      const to = seen.kind === "not_running" ? notRunningAs(seen.status, false) : RECREATED;
+      const to = seen.kind === "not_running" ? notRunningAs(seen.status) : RECREATED;
       task = await settleEnd(task, { to, lastLines: "" });
     }
     return result(task, [statusLine(task), unavailableText(task, seen)]);
@@ -551,7 +460,7 @@ async function managedTaskOutput(
   const parts: string[] = [];
   if (read.remaining > 0) {
     parts.push(
-      `[${read.remaining} more bytes of output after this; call TaskOutput again to read them, or Read ${outputFile(task)}.]`,
+      `[${read.remaining} more bytes of output after this; call TaskOutput again to read them, or Read ${task.outputPath}.]`,
     );
   }
   parts.push(used === 0 ? "[No new output.]" : read.text);

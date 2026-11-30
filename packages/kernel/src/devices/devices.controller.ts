@@ -1,13 +1,10 @@
-import { Controller, Delete, Get, HttpCode, Inject, Patch, Post, Res } from "@nestjs/common";
-import type { FastifyReply } from "fastify";
+import { Controller, Delete, Get, HttpCode, Inject, Patch, Post } from "@nestjs/common";
 import type { z } from "zod";
-import { requestSignal } from "../http/request-signal.js";
 import {
   CurrentPrincipal,
   type Principal,
   patTokenId,
   requireUser,
-  SessionOnly,
 } from "../identity/principal.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
@@ -54,7 +51,6 @@ import {
  * - `DELETE /:id` → 202 (destroyed by a job after the response);
  * - `POST /:id/files/reset` → 202 (the reset is enqueued: a worker empties the files, the next use
  *   starts empty; 409 `device.files_on_device` when its provider's report offers no reset);
- * - `POST /:id/retirement/check` → the owner's session asks the local machine for exact evidence;
  * - a device's projects (project root design §4.1, §4.2), owner only (anyone else:
  *   `device.not_found`): `GET /:id/projects` → the ones its current mode can read;
  *   `GET /:id/projects/candidates` → the device's suggestions under its base;
@@ -159,27 +155,6 @@ export class DevicesController {
   ): Promise<void> {
     const p = requireUser(principal);
     await this.devices.resetFiles(org.orgId, p.account.id, params.id, patTokenId(p));
-  }
-
-  @Post(":id/retirement/check")
-  @HttpCode(200)
-  @SessionOnly()
-  @OrgAction("agents.use")
-  async checkRetirement(
-    @CurrentPrincipal() principal: Principal,
-    @CurrentOrg() org: OrgContext,
-    @ZParam(DeviceParamsDto) params: z.infer<typeof DeviceParams>,
-    @Res({ passthrough: true }) reply: FastifyReply,
-  ): Promise<{ status: "clear" | "blocked" | "busy" }> {
-    const p = requireUser(principal);
-    return {
-      status: await this.devices.checkRetirement(
-        org.orgId,
-        p.account.id,
-        params.id,
-        requestSignal(reply),
-      ),
-    };
   }
 
   @Get(":id/projects")

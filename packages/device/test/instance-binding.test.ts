@@ -1,14 +1,5 @@
 import { once } from "node:events";
-import {
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  realpath,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -72,7 +63,6 @@ async function fixture() {
   let verifyGate: Promise<void> | undefined;
   let verifying = false;
   let launchGate: Promise<void> | undefined;
-  let failLaunch = false;
   // a worker whose cancellation never settles (a wedged process)
   let hangCancel = false;
   // the backends' clock: retention expiry is driven by moving it
@@ -119,7 +109,6 @@ async function fixture() {
         ...(orphans ? { orphans } : {}),
         startWorker: async (r) => {
           await launchGate;
-          if (failLaunch) throw new Error("Worker launch refused");
           await r.beforeLaunch();
           await r.onLaunch({ pid: 123, token: "owned-fixture-worker" });
           let finish!: () => void;
@@ -217,9 +206,6 @@ async function fixture() {
     hangCancel: () => {
       hangCancel = true;
     },
-    failLaunch: (value: boolean) => {
-      failLaunch = value;
-    },
     setNow: (n: number) => {
       clock = n;
     },
@@ -261,51 +247,6 @@ const request = (instanceGeneration: string, bindingId: string, previous: string
 });
 
 describe("device binding", () => {
-  it("attests only the exact actual predecessor from a durable retirement receipt", async () => {
-    const f = await fixture();
-    const binder = f.binder();
-    await binder.bind(request(G1, B1, null), signal());
-    await f.startTask(binder, "retire-this-task");
-    expect(await binder.attestRetired("d", G1, signal())).toBe(false);
-
-    const skipped = G2;
-    const successor = "1700000000003";
-    await binder.bind(request(successor, B2, skipped), signal());
-    expect(await binder.attestRetired("d", G1, signal())).toBe(true);
-    expect(await binder.attestRetired("d", skipped, signal())).toBe(false);
-    expect(await binder.attestRetired("another-device", G1, signal())).toBe(false);
-    expect(await f.binder().attestRetired("d", G1, signal())).toBe(true);
-    expect(await f.binder({ credential: "replacement" }).attestRetired("d", G1, signal())).toBe(
-      false,
-    );
-
-    const receipt = (await readdir(f.root)).find((name) => name.startsWith("retirement-journal-"));
-    if (!receipt) throw new Error("Missing retirement receipt");
-    const path = join(f.root, receipt);
-    const copiedReceipt = join(f.root, "copy-receipt.json");
-    await writeFile(copiedReceipt, await readFile(path));
-    await rm(path);
-    await symlink(copiedReceipt, path);
-    expect(await f.binder().attestRetired("d", G1, signal())).toBe(false);
-  });
-
-  it("never treats a recovered binding with a missing operation journal as retired", async () => {
-    const f = await fixture();
-    const first = f.binder();
-    await first.bind(request(G1, B1, null), signal());
-    const running = f.startExec(first, "prior-work");
-    await vi.waitFor(() => expect(f.finishers).toHaveLength(1));
-    f.finishers[0]?.();
-    await running;
-
-    for (const name of await readdir(f.root)) {
-      if (name.startsWith("operation-journal-")) await rm(join(f.root, name));
-    }
-    const restarted = f.binder();
-    await restarted.bind(request(G2, B2, G1), signal());
-    expect(await restarted.attestRetired("d", G1, signal())).toBe(false);
-  });
-
   it("binds only by request, durably, and retries idempotently", async () => {
     const f = await fixture();
     const b = f.binder();
@@ -334,39 +275,6 @@ describe("device binding", () => {
     await expect(b.bind({ ...request(G2, B2, G1), instanceId: "x" }, signal())).rejects.toThrow(
       "another instance",
     );
-  });
-
-  it("proves the completed predecessor when the newer runtime restarts unbound", async () => {
-    const f = await fixture();
-    const first = f.binder();
-    await first.bind(request(G1, B1, null), signal());
-    const running = f.startExec(first, "prior-work");
-    await vi.waitFor(() => expect(f.finishers).toHaveLength(1));
-    f.finishers[0]?.();
-    await running;
-
-    f.setRuntime({ ...verified, runtimeHash: "d".repeat(64) });
-    const restarted = f.binder();
-    expect(await restarted.recover()).toBeUndefined();
-    await restarted.bind(request(G2, B2, G1), signal());
-    expect(await restarted.attestRetired("d", G1, signal())).toBe(true);
-  });
-
-  it("cannot prove complete retirement after pruning an entry without a terminal result", async () => {
-    const f = await fixture();
-    const b = f.binder();
-    await b.bind(request(G1, B1, null), signal());
-    f.failLaunch(true);
-    await expect(f.startExec(b, "unsettled-result")).rejects.toThrow("Worker launch refused");
-    f.failLaunch(false);
-
-    f.setNow(4_000_000);
-    const running = f.startExec(b, "positive-result");
-    await vi.waitFor(() => expect(f.finishers).toHaveLength(1));
-    f.finishers[0]?.();
-    await running;
-    await b.bind(request(G2, B2, G1), signal());
-    expect(await b.attestRetired("d", G1, signal())).toBe(false);
   });
 
   it("failed verification binds nothing and admits nothing", async () => {
@@ -424,6 +332,7 @@ describe("device binding", () => {
     const running = f.startExec(b, "exec-1");
     await vi.waitFor(() => expect(b.current()?.backend.lifecycle.ownership().workers).toBe(2));
     const refusal = await b.bind(request(G2, B2, G1), signal()).catch((e: unknown) => e);
+    expect(b.current()?.binding.instanceGeneration).toBe(G1);
     expect(refusal).toBeInstanceOf(SandboxWorkUnsettledError);
     expect((refusal as Error).message).toContain("not settled");
     for (const finish of f.finishers) finish();
@@ -504,27 +413,26 @@ describe("device binding", () => {
     expect(answer.instanceGeneration).toBe(G2);
   });
 
-  it("a bind exact-stops the older generation's live background tasks, then binds (W3-M)", async () => {
+  it("rebinds after recording an exact background stop in the operation journal", async () => {
     const f = await fixture();
     const b = f.binder();
     await b.bind(request(G1, B1, null), signal());
     const ref = await f.startTask(b, "op-1");
-    const old = b.current();
-    if (!old) throw new Error("expected binding");
     const answer = await b.bind(request(G2, B2, G1), signal());
     expect(answer.instanceGeneration).toBe(G2);
     // the old task was stopped by its exact ref and the stop is journaled
     const restarted = f.binder();
     const recovered = await restarted.recover();
     expect(recovered?.binding.instanceGeneration).toBe(G2);
-    const { readdir } = await import("node:fs/promises");
-    const name = (await readdir(f.root)).find((n) => /^operation-journal-[a-f0-9]+\.json$/.test(n));
+    const files = await readdir(f.root);
+    expect(files.some((file) => file.startsWith("retirement-journal-"))).toBe(false);
+    const name = files.find((n) => /^operation-journal-[a-f0-9]+\.json$/.test(n));
     const entries = JSON.parse(await readFile(join(f.root, name ?? ""), "utf8")).entries as {
-      ref: { operationId: string; executionId: string };
+      ref: typeof ref;
       stop?: { outcome: string };
     }[];
     const entry = entries.find((e) => e.ref.operationId === "op-1");
-    expect(entry?.ref.executionId).toBe(ref.executionId);
+    expect(entry?.ref).toEqual(ref);
     expect(entry?.stop?.outcome).toMatch(/stopped|already-exited/);
   });
 
@@ -835,10 +743,6 @@ it("an unbound first hello admits no operation until the authenticated bind", as
   expect(await send("backgroundStatus", status)).toMatchObject({
     ok: false,
     error: { kind: "unsupported", message: expect.stringContaining("unbound") },
-  });
-  expect(await send("attestRetired", { deviceId: "d", generation: G1 })).toMatchObject({
-    ok: true,
-    result: { deviceId: "d", generation: G1, retired: false },
   });
   const bound = await send("bindInstance", request(G1, B1, null));
   expect(bound).toMatchObject({ ok: true, result: { instanceGeneration: G1, bindingId: B1 } });

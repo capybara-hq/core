@@ -131,12 +131,7 @@ import type { KernelLogger } from "../log.js";
 import { effectiveSandboxLimits, readOrgSettings } from "../orgs/settings.service.js";
 import { isStorageError } from "../runtime/permission-context-errors.js";
 import { canonicalJson } from "../tools/canonical-json.js";
-import { untilAborted } from "../until-aborted.js";
 import { attachmentsDir } from "./attachments-path.js";
-import {
-  CloudPermissionSnapshots,
-  type CloudSnapshotOutcome,
-} from "./cloud-permission-snapshot.js";
 import { DeviceReports } from "./device-reports.js";
 import type { DeviceSandbox, HostGrantCeiling } from "./device-sandbox.js";
 import {
@@ -153,11 +148,6 @@ import {
   type SandboxPathLease,
   sandboxBusy,
 } from "./leases.js";
-import {
-  isKnownProvider,
-  LegacyRetirementStore,
-  type LocalRetirementCheck,
-} from "./legacy-retirement.js";
 import { ManagedDeviceContextFailed } from "./managed-device-context.js";
 import {
   type AppliedLimits,
@@ -173,7 +163,6 @@ import {
   readInstanceLimits,
   sameApplied,
   sameAppliedExact,
-  sameAppliedExactly,
 } from "./modes.js";
 import type { HeldDeviceContextEvidence } from "./permission-context-types.js";
 import { PermissionFacts } from "./permission-facts.js";
@@ -182,9 +171,6 @@ import {
   type DeviceProviderEntry,
   DeviceProviders,
   isInProcessName,
-  LOCAL_RETIREMENT_PROVIDER,
-  localRetirementGeneration,
-  RETIREMENT_GENERATION,
   servesDialIn,
 } from "./providers.js";
 import { isDeviceRequestNotSent } from "./request-not-sent.js";
@@ -206,14 +192,6 @@ const HOLDER_TTL_MARGIN_MS = 10 * 60_000;
 const PATH_LEASE_WAIT_MS = 30_000;
 /** Time limit of one provider call in maintenance (suspend, destroy). */
 const SWEEP_OP_TIMEOUT_MS = 120_000;
-const RETIREMENT_CHECK_TIMEOUT_MS = 15_000;
-/** How long a cloud device's lifecycle reconcile waits before the sweep tries it again (B-12). */
-const RECONCILE_RETRY_SECONDS = 600;
-/**
- * Where the reconcile sweep goes on from for one provider (the last device id it visited; B-12):
- * one cursor per provider, since each provider's rows are swept on their own.
- */
-const reconcileCursorKey = (plugin: string): string => `capk:sandbox-reconcile-cursor:${plugin}`;
 /** The bound on one cloud `permissionSupport` read under a lifecycle lease (B-15). */
 const PERMISSION_SUPPORT_TIMEOUT_MS = 30_000;
 /** The bound on one `appliedNetwork` read under a lifecycle lease (issue #766). */
@@ -618,34 +596,6 @@ export const deviceNotRunning = (): ApiError =>
 /** The holder name of {@link SandboxService.ensureRunningForOwner}: no conversation holds it. */
 const OWNER_START_HOLDER = "device-owner";
 
-/**
- * The device's old instance incarnation may still run legacy work that was never retired (503):
- * the device stays unavailable until the provider confirms that incarnation destroyed, or for
- * good when it is quarantined (permission runtime cutover 8.5). Never a retirement claim.
- */
-export class RetirementPendingError extends ApiError {
-  override name = "RetirementPendingError";
-}
-export const retirementPending = (): ApiError =>
-  new RetirementPendingError(
-    "device.unavailable",
-    "This device is unavailable: background work started by an earlier version may still run on its previous instance, and that instance has not been confirmed destroyed. A cloud device becomes usable once its provider confirms the old instance destroyed.",
-  );
-/**
- * A cloud device's earlier instance may still run legacy work and no evidence the kernel can get
- * will ever cover it (an incarnation replaced without a recorded confirmed destruction, or an
- * unknown one it cannot clear) (503, 8.5): the owner deletes the device and creates it again.
- */
-export const recreateRequired = (local = false): ApiError =>
-  new RetirementPendingError(
-    "device.recreate_required",
-    local
-      ? "Earlier background work on the connected machine has not been confirmed stopped. If you own this device, open its device page and choose Check again."
-      : "Background work started by an earlier version may still be running on an earlier instance of this device, and that instance can no longer be verified as destroyed. Delete this device and create it again.",
-    local ? [{ reason: "local_retirement" }] : undefined,
-  );
-const isRetirementPending = (err: unknown): boolean => err instanceof RetirementPendingError;
-
 const abortReason = (signal: AbortSignal): unknown =>
   signal.reason ?? new DOMException("This operation was aborted", "AbortError");
 
@@ -779,7 +729,7 @@ export class SandboxService {
     @Inject(SandboxLeases) private readonly leases: SandboxLeases,
     /** The providers (read at every call: providers are ready after the extension load). */
     @Inject(DeviceProviders)
-    private readonly providers: Pick<DeviceProviders, "forDevice" | "loaded" | "all">,
+    private readonly providers: Pick<DeviceProviders, "forDevice" | "all">,
     /** Whether a device's provider serves its org now (read at every use, never cached). */
     @Inject(DeviceProviderSelection)
     private readonly selection: Pick<DeviceProviderSelection, "isOnInOrg">,
@@ -790,7 +740,6 @@ export class SandboxService {
     private readonly facts: Pick<
       PermissionFacts,
       | "devicePolicy"
-      | "assertCloudReconciled"
       | "readHeldEnvironment"
       | "readDevice"
       | "deviceSandbox"
@@ -800,29 +749,6 @@ export class SandboxService {
     @Inject(SandboxOperationIntents) private readonly operationIntents: SandboxOperationIntents,
     @Inject(SandboxOperationAuthority) private readonly authority: SandboxOperationAuthority,
     @Inject(PermissionInstanceWrites) private readonly instanceWrites: PermissionInstanceWrites,
-    /** The retirement obligations every lifecycle acquisition is gated on (8.5). */
-    @Inject(LegacyRetirementStore)
-    private readonly retirement: Pick<
-      LegacyRetirementStore,
-      | "unresolved"
-      | "hasUnresolved"
-      | "scanUntilStable"
-      | "frozen"
-      | "frozenAt"
-      | "quarantine"
-      | "noteFailure"
-      | "resolveDestroyed"
-      | "resolveCancelled"
-      | "membersOf"
-      | "recordDestruction"
-      | "destructionRecorded"
-      | "quarantinedLocal"
-      | "localProviderGeneration"
-      | "resolveLocalProof"
-    >,
-    /** The cloud snapshot writer's reconcile, for the lifecycle reconcile of marked devices (B-12). */
-    @Inject(CloudPermissionSnapshots)
-    private readonly snapshots: Pick<CloudPermissionSnapshots, "reconcileHeld">,
     /** The stored device report, refreshed after a create or a resume (never fails the use). */
     @Inject(DeviceReports) private readonly reports: Pick<DeviceReports, "refresh">,
     /**
@@ -1216,25 +1142,16 @@ export class SandboxService {
    */
   async ifRunning<T>(
     deviceId: string,
-    /**
-     * `exactRef`: an exact-ref managed drain (status, stop, the revoke worker), allowed on an
-     * incarnation under a retirement obligation; every other caller (legacy SID polls, stops and
-     * reads, staged browse) is refused there with a {@link RetirementPendingError} (8.5).
-     */
-    instance: { createdAt: Date; exactRef?: boolean },
+    instance: { createdAt: Date },
     fn: (p: TaggedProvider, h: SandboxHandle, signal: AbortSignal) => Promise<T>,
     signal: AbortSignal = new AbortController().signal,
   ): Promise<IfRunningResult<T>> {
-    return this.ifRunningAs(deviceId, instance, fn, signal, false);
+    return this.ifRunningAs(deviceId, instance, fn, signal);
   }
 
-  /**
-   * {@link ifRunning}; `use` (staged owner browse) also refuses a device carrying the B1
-   * reconcile marker under the shared lease, before any provider call (B-11).
-   */
   private async ifRunningAs<T>(
     deviceId: string,
-    instance: { createdAt: Date; exactRef?: boolean },
+    instance: { createdAt: Date },
     fn: (
       p: TaggedProvider,
       h: SandboxHandle,
@@ -1243,7 +1160,6 @@ export class SandboxService {
       held: Entered,
     ) => Promise<T>,
     signal: AbortSignal,
-    use: boolean,
   ): Promise<IfRunningResult<T>> {
     const p = await this.loadedFor(deviceId);
     const env = deviceId;
@@ -1263,10 +1179,6 @@ export class SandboxService {
         return { kind: "other_instance" };
       }
       if (!this.usable(row, p, null)) return { kind: "not_running", status: row.status };
-      // an incarnation that may still run unretired legacy work: no SID signal, no new exec or
-      // admission there; only exact-ref managed drains go on (I1)
-      if (!instance.exactRef && (await this.retirement.hasUnresolved(env)))
-        throw retirementPending();
       // the instance this check saw: its handle plus `created_at` (never `generation`, which
       // every lease bumps)
       const want: Instance = { handle: row.handle, createdAt: row.created_at.getTime() };
@@ -1279,8 +1191,6 @@ export class SandboxService {
           (r): r is Row & { handle: SandboxHandle } =>
             this.usable(r, p, null) && isInstance(r, want),
           signal,
-          !instance.exactRef,
-          use ? "reconciled" : "none",
         );
         if (e) {
           try {
@@ -1584,7 +1494,6 @@ export class SandboxService {
         );
       },
       signal,
-      true,
     );
     if (result.kind !== "ran") throw deviceNotRunning();
     return result.value;
@@ -1594,8 +1503,8 @@ export class SandboxService {
    * Makes the device's instance run for its owner (permission activation L2, Hook 3), before an
    * owner browse ({@link withBrowse}) of a device that may be stopped: the owner, membership and
    * browsing ceiling checks of the browse first (`resolveBrowse`), then the lifecycle `enter` a
-   * use takes (the exclusive lease creates or resumes the instance through the retirement gate,
-   * the B-11 reconcile marker, `maxRunningSandboxes` and fencing), and the lease
+   * use takes (the exclusive lease creates or resumes the instance with `maxRunningSandboxes` and
+   * fencing), and the lease
    * is left at once. No conversation holds it and nothing runs in it; what the start caused is
    * not marked seen, so each conversation's next use still learns of it. `narrow` is the browse's
    * own (see {@link withBrowse}), checked before the start, so a browse the narrowed scope refuses
@@ -1621,7 +1530,7 @@ export class SandboxService {
   /**
    * Makes the device's instance run for a managed call before its permission review reads the
    * device's facts: the lifecycle `enter` the call's own use takes (the exclusive lease creates
-   * or resumes the instance through the retirement gate, the binding, the limits and fencing, and
+   * or resumes the bound instance with the current limits and fencing, and
    * records a cloud instance's permission evidence), then the lease is left at once. Nothing runs
    * in it; what the start caused is kept for the holder's next use to tell (as a silent use).
    */
@@ -1643,7 +1552,7 @@ export class SandboxService {
    * never creates, resumes or rebuilds an instance: without a running one (none, suspended, being
    * created or destroyed, files lost) there is nothing to apply and the next use's resume applies
    * the limits. Nothing is done when the limits already apply (no lease is taken, so open viewers
-   * stay), or while the device carries a retirement obligation (only a use's gate settles it).
+   * stay).
    *
    * The exclusive lease is taken with intent. Only the wait is bounded by `signal` and by
    * `sandbox.lockWaitSeconds` (`sandbox.busy` after that: a tool call holding the device keeps
@@ -1665,7 +1574,6 @@ export class SandboxService {
     const before = await this.readRow(use);
     if (!this.usable(before, p, null)) return "not_running";
     if (!this.mustApply(before, p, await this.wantedLimits(use))) return "unchanged";
-    if (await this.retirement.hasUnresolved(env)) return "unchanged";
     const lease = await this.leases.acquireExclusive(
       env,
       signal,
@@ -1676,9 +1584,6 @@ export class SandboxService {
       // the apply's own budget: the caller's signal bounded only the wait (an abort mid-update
       // would quarantine the instance, one mid-recreate would leave it `creating`)
       const sig = AbortSignal.any([AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS), lease.signal]);
-      // under the lease the B1 snapshot writer needs: no limits change on a device carrying the
-      // reconcile marker (B-11)
-      await this.facts.assertCloudReconciled(use.orgId, env);
       // under the lease, as `ensure` checks: a device deleted while this waited gets nothing
       // recreated on it
       const live = await this.db
@@ -1692,7 +1597,6 @@ export class SandboxService {
       // read again under the lease: another holder may have applied, suspended or replaced it
       const row = await this.readRow(use);
       if (!this.usable(row, p, null)) return "not_running";
-      if (await this.retirement.hasUnresolved(env)) return "unchanged";
       const fence = { gen: row.generation };
       // every acquisition first does a fenced increment, so a holder whose lease ended unnoticed
       // fails its next write; the provider calls below carry this holder's token
@@ -1770,8 +1674,8 @@ export class SandboxService {
 
   /**
    * A `write_base` kernel read ({@link withKernelRead}) on the instance the device runs now, under
-   * a shared lease taken the way {@link ifRunning} takes it (B1 reconcile marker and retirement
-   * gate included): a device with no running instance, or one that changes instance before the
+   * a shared lease taken the way {@link ifRunning} takes it: a device with no running instance, or
+   * one that changes instance before the
    * lease, throws {@link KernelReadInstanceNotRunning} with nothing made, woken or sent.
    *
    * Unlike a use's `enter`, this path neither applies changed limits (`mustApply`, which needs the
@@ -1809,7 +1713,6 @@ export class SandboxService {
           sig,
         ),
       signal,
-      true,
     );
     if (result.kind !== "ran") throw new KernelReadInstanceNotRunning();
     return result.value;
@@ -2450,9 +2353,7 @@ export class SandboxService {
         // an instance whose mode or network must change goes through the exclusive lease
         const ready = (r: Row | undefined): r is Row & { handle: SandboxHandle } =>
           this.usable(r, p, gone) && !this.mustApply(r, p, want);
-        // a device with an unresolved retirement obligation is only entered through the
-        // exclusive lease, whose gate retires the old incarnation or refuses (8.5)
-        if (!(await this.retirement.hasUnresolved(env)) && ready(row)) {
+        if (ready(row)) {
           const lease = await this.leases.tryShared(env, this.cap, token);
           if (lease) {
             if (intent) await this.clearIntent(env, token);
@@ -2467,8 +2368,7 @@ export class SandboxService {
                 throw err;
               }
             }
-            // an obligation recorded while the shared lease was taken: null, back to the gate
-            const e = await this.asShared(ctx, p, lease, ready, signal, true, "use");
+            const e = await this.asShared(ctx, p, lease, ready, signal);
             if (e) {
               // B-15: cloud evidence gone stale while the instance ran (a provider upgrade)
               await this.refreshCloudSupport(
@@ -2670,26 +2570,14 @@ export class SandboxService {
     lease: SandboxLease,
     accept: (row: Row | undefined) => row is Row & { handle: SandboxHandle },
     signal: AbortSignal,
-    /**
-     * Refused (null) while the device has an unresolved retirement obligation, checked under the
-     * lease and before anything is revoked or bumped; false only for exact-ref managed drains.
-     */
-    gated: boolean,
-    /**
-     * Checked under the lease (which the B1 snapshot writer's exclusive lease excludes) before
-     * anything is revoked or bumped: `reconciled` and `use` refuse a device carrying the
-     * reconcile marker (B-11). `none` for background polls, stops and drains.
-     */
-    check: "use" | "reconciled" | "none" = "none",
   ): Promise<Entered | null> {
     const env = ctx.deviceId;
     try {
       const row = await this.readRow(ctx);
-      if (!accept(row) || (gated && (await this.retirement.hasUnresolved(env)))) {
+      if (!accept(row)) {
         await lease.release();
         return null;
       }
-      if (check !== "none") await this.facts.assertCloudReconciled(ctx.orgId, env);
       // Bump the fence as every acquisition did before phase C: an exclusive holder whose lease
       // expired unnoticed (a stalled sweep) then fails its next write instead of suspending or
       // destroying the instance under this holder. Shared holders never compare it.
@@ -2734,9 +2622,6 @@ export class SandboxService {
     const env = ctx.deviceId;
     const sig = AbortSignal.any([signal, lease.signal]);
     try {
-      // under the lease the B1 snapshot writer needs: a device carrying the reconcile marker gets
-      // no create, resume, rebuild, limits change, retirement destroy or revocation (B-11)
-      await this.facts.assertCloudReconciled(ctx.orgId, env);
       const s = await this.ensure(ctx, p, lease, sig, gone);
       // the dead holders' records are forgotten only after their revocation is owed (on a fresh
       // instance too: their intents still name them); a resume delivers what `ensure` revoked
@@ -2928,7 +2813,7 @@ export class SandboxService {
   ): Promise<void> {
     const revoke = p.impl.revokeOperation?.bind(p.impl);
     if (!revoke) return;
-    let owed: { operationId: string; deadline: Date }[];
+    let owed: Awaited<ReturnType<SandboxOperationIntents["owedRevocations"]>>;
     try {
       owed = await this.operationIntents.owedRevocations(env, instance, INLINE_REVOKE_LIMIT);
     } catch (err) {
@@ -2943,9 +2828,11 @@ export class SandboxService {
           { operationId: o.operationId, admitBeforeMs: o.deadline.getTime() },
           AbortSignal.any([signal, AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS)]),
         );
-        await runOutsideTransaction(() =>
-          this.operationIntents.acknowledgeRevocation(o.operationId),
-        );
+        // The worker settles a background task and its cancellation before acknowledging.
+        if (o.method !== "backgroundStart")
+          await runOutsideTransaction(() =>
+            this.operationIntents.acknowledgeRevocation(o.operationId),
+          );
       } catch (err) {
         if (signal.aborted || isSandboxGoneError(err)) throw err;
         this.log.warn("cannot deliver an owed operation revoke now; its job retries", {
@@ -3291,758 +3178,6 @@ export class SandboxService {
     }
   }
 
-  /** The owner's proof-only pass of the retirement gate, with no provider lifecycle mutation. */
-  async checkLocalRetirement(
-    owner: Pick<LocalRetirementCheck, "orgId" | "deviceId" | "accountId">,
-    requested: AbortSignal,
-  ): Promise<"clear" | "blocked" | "busy"> {
-    const { orgId, deviceId, accountId } = owner;
-    if (!(await this.ownerLocalProvider(owner))) return "blocked";
-    const lease = await this.leases.tryExclusive(deviceId, { unlessStreams: true });
-    if (!lease) return "busy";
-    const signal = AbortSignal.any([
-      requested,
-      lease.signal,
-      AbortSignal.timeout(RETIREMENT_CHECK_TIMEOUT_MS),
-    ]);
-    try {
-      const p = await this.ownerLocalProvider(owner);
-      const attest = p?.impl.retirement;
-      if (!p || !attest || signal.aborted) return "blocked";
-      if (!(await this.retirement.hasUnresolved(deviceId))) return "clear";
-      const row = await this.readRow(owner);
-      if (
-        !row?.handle ||
-        row.handle.id !== deviceId ||
-        row.provider !== p.plugin ||
-        !row.had_instance ||
-        (row.status !== "running" && row.status !== "suspended")
-      )
-        return "blocked";
-      const currentGeneration = String(row.created_at.getTime());
-      const currentProviderGeneration = localRetirementGeneration(p, row.handle, deviceId);
-      if (!RETIREMENT_GENERATION.test(currentGeneration) || currentProviderGeneration === undefined)
-        return "blocked";
-      const machine = await this.db
-        .selectFrom("device_machines")
-        .select("id")
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .where("account_id", "=", accountId)
-        .where("revoked_at", "is", null)
-        .executeTakeFirst();
-      if (!machine || signal.aborted) return "blocked";
-      const fence = { gen: row.generation };
-      await this.fenced(lease, deviceId, fence, {});
-      const check: LocalRetirementCheck = {
-        ...owner,
-        machineId: machine.id,
-        currentGeneration,
-        fence: fence.gen,
-      };
-      for (const o of await this.retirement.quarantinedLocal(check)) {
-        if (signal.aborted) break;
-        const recorded = await this.retirement.destructionRecorded(
-          deviceId,
-          o.provider,
-          o.instanceGeneration,
-        );
-        const providerGeneration = recorded
-          ? undefined
-          : await this.retirement.localProviderGeneration(o);
-        if (!recorded) {
-          if (
-            providerGeneration === undefined ||
-            BigInt(providerGeneration) >= BigInt(currentProviderGeneration)
-          )
-            continue;
-          const confirmed = await untilAborted(
-            Promise.resolve().then(() =>
-              attest.attestRetired(deviceId, providerGeneration, signal),
-            ),
-            signal,
-          ).catch(() => false);
-          if (confirmed !== true) continue;
-        }
-        if (signal.aborted || !(await lease.renew())) break;
-        if (!(await this.selection.isOnInOrg(orgId, p.plugin))) break;
-        await this.retirement.resolveLocalProof(check, o, providerGeneration, signal);
-      }
-      return (await this.retirement.hasUnresolved(deviceId)) ? "blocked" : "clear";
-    } catch (err) {
-      if (signal.aborted || err instanceof SandboxLockLostError) return "blocked";
-      throw err;
-    } finally {
-      await lease.release();
-    }
-  }
-
-  private async ownerLocalProvider(
-    owner: Pick<LocalRetirementCheck, "orgId" | "deviceId" | "accountId">,
-  ): Promise<DeviceProviderEntry | undefined> {
-    const row = await this.db
-      .selectFrom("devices")
-      .select("provider")
-      .where("org_id", "=", owner.orgId)
-      .where("id", "=", owner.deviceId)
-      .where("owner_kind", "=", "personal")
-      .where("owner_account_id", "=", owner.accountId)
-      .where("deleted_at", "is", null)
-      .executeTakeFirst();
-    if (!row) throw deviceNotFound();
-    if (row.provider !== LOCAL_RETIREMENT_PROVIDER) return undefined;
-    const p = this.providers.forDevice(row.provider);
-    return p && servesDialIn(p) && (await this.selection.isOnInOrg(owner.orgId, p.plugin))
-      ? p
-      : undefined;
-  }
-
-  /**
-   * The worker's retirement of a device's old incarnations (8.5, `RetireLegacyTasksJob`): one try
-   * at the exclusive lifecycle lease, then the same gate as every acquisition. `busy`: a holder
-   * has the device (the inline gate runs on its next lifecycle acquisition anyway); `unavailable`:
-   * an obligation stays (quarantined, or a destroy that failed); `clear`: none left.
-   */
-  async retireLegacy(
-    deviceId: string,
-    /** The worker's signal (its stop, a lost run lock): ends a destroy in flight. */
-    signal?: AbortSignal,
-  ): Promise<"clear" | "unavailable" | "busy"> {
-    const lease = await this.leases.tryExclusive(deviceId);
-    if (!lease) return "busy";
-    try {
-      // org-filter: deviceId comes from the retire-legacy-tasks worker's due list (kernel-held,
-      // not caller input); the worker runs it in the platform scope
-      const row = await this.db
-        .selectFrom("device_instances")
-        .selectAll()
-        .where("device_id", "=", deviceId)
-        .executeTakeFirst();
-      const fence = row ? { gen: row.generation } : null;
-      if (row && fence) await this.fenced(lease, deviceId, fence, {});
-      await this.retireIncarnations(deviceId, lease, row, fence, signal);
-      return "clear";
-    } catch (err) {
-      if (isRetirementPending(err)) return "unavailable";
-      throw err;
-    } finally {
-      await lease.release();
-    }
-  }
-
-  /**
-   * The lifecycle reconcile of a cloud device carrying `permission_reconcile_required` (B-12),
-   * under one try at its exclusive lifecycle lease (`busy`: a holder has it). The snapshot
-   * writer's reconcile runs first ({@link CloudPermissionSnapshots.reconcileHeld}: it narrows the
-   * authority to what the instance is known to run, and may clear the marker by itself). A device
-   * with an unresolved retirement obligation stops there: its incarnation is the retirement
-   * gate's alone (never resumed here). When the
-   * marker stays on a live instance whose provider can `update`, the provider applies the
-   * reconcile target, which is never wider than the instance in any dimension, so this only
-   * narrows; a suspended instance is resumed for it (its leftover operations revoked exactly,
-   * nobody else holds it) and suspended again, as its row still says. `updated` records the target as
-   * applied (fenced) and the reconcile runs again, which clears the marker. No `update`, a
-   * `recreate` answer, a gone instance or a failure leave the marker and its file reset action.
-   */
-  async reconcileLimits(
-    deviceId: string,
-    signal: AbortSignal = AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS),
-  ): Promise<CloudSnapshotOutcome | "busy"> {
-    const lease = await this.leases.tryExclusive(deviceId);
-    if (!lease) return "busy";
-    try {
-      // org-filter: reads the device's own org; deviceId comes from the reconcile sweep
-      // (kernel-held, not caller input), which runs in the platform scope
-      const device = await this.db
-        .selectFrom("devices")
-        .select(["org_id", "provider"])
-        .where("id", "=", deviceId)
-        .executeTakeFirst();
-      if (!device) return { state: "skipped" };
-      const orgId = device.org_id;
-      const row = await this.db
-        .selectFrom("device_instances")
-        .selectAll()
-        .where("device_id", "=", deviceId)
-        .where("org_id", "=", orgId)
-        .executeTakeFirst();
-      const fence = row ? { gen: row.generation } : null;
-      if (row && fence) await this.fenced(lease, deviceId, fence, {});
-      const before = await runOutsideTransaction(() =>
-        this.snapshots.reconcileHeld(orgId, deviceId),
-      );
-      // an incarnation under a retirement obligation is never resumed or updated here: only the
-      // retirement gate may touch it (C1); the marker stays until the gate cleared it
-      if (before.state === "reconcile-required" && (await this.retirement.hasUnresolved(deviceId)))
-        return before;
-      const p = row ? this.rowProvider(row) : undefined;
-      const update = p?.impl.update?.bind(p.impl);
-      if (
-        before.state !== "reconcile-required" ||
-        before.target === undefined ||
-        !row?.handle ||
-        !fence ||
-        !p ||
-        !update ||
-        row.provider !== p.plugin ||
-        device.provider !== p.plugin ||
-        row.fs_status !== "ready" ||
-        (row.status !== "running" && row.status !== "suspended")
-      )
-        return before;
-      const handle = row.handle;
-      // the effective limits with their resources, read under the lease: exactly the target, or
-      // the authority moved since the reconcile (the next round sees it)
-      const want = await this.deviceLimits({ orgId, deviceId });
-      if (!sameAppliedExactly(appliedOf(want), before.target)) return before;
-      const sig = AbortSignal.any([signal, opSignal(lease)]);
-      const facts = { deviceId, provider: p.plugin, to: before.target };
-      const suspended = row.status === "suspended";
-      // the intent first (device update fencing design §7.2): an update this holder never hears
-      // back from is applied again by the next exclusive use
-      const rec = readInstanceLimits(row.instance_limits);
-      await this.fenced(lease, deviceId, fence, {
-        instance_limits: instanceLimitsJson(
-          rec.applied,
-          rec.unapplied ?? undefined,
-          appliedOf(want),
-        ),
-      });
-      let answer: "updated" | "recreate" | "gone";
-      // whether the provider answered without applying (nothing in flight): the intent goes again
-      let settled = false;
-      // a stale holder leaves the instance as it is (a newer holder may use it)
-      let stale = false;
-      try {
-        if (suspended && (await p.impl.resume(handle, sig)) === "gone") answer = "gone";
-        else {
-          // what the pause brought back is revoked exactly before the update (the row still says
-          // suspended: a failure is revoked again on the next resume)
-          if (suspended)
-            await this.revokeIncarnation(
-              deviceId,
-              { provider: p.plugin, generation: String(row.created_at.getTime()) },
-              handle,
-              p,
-              sig,
-              false,
-            );
-          answer = await update(handle, providerLimits(want), sig, { token: fence.gen });
-        }
-        settled = answer !== "updated";
-      } catch (err) {
-        // a newer holder applied a higher token: this one is stale (never recorded, §7.1)
-        if (isStaleFenceError(err)) {
-          stale = true;
-          throw await this.staleHolder(lease, deviceId, p.plugin, fence, "update", err);
-        }
-        if (sig.aborted) throw err;
-        this.log.warn("cannot apply the reconcile limits to the sandbox instance", {
-          ...facts,
-          err,
-        });
-        answer = "recreate";
-      } finally {
-        if (suspended && !stale)
-          await this.bestEffort(deviceId, "suspend the instance again after a limits update", (s) =>
-            p.impl.suspend(handle, s),
-          );
-      }
-      if (answer !== "updated") {
-        // the provider answered and changed nothing: the record goes back to what it was; a
-        // failed update keeps the intent for the next use
-        if (settled && (await lease.renew()))
-          await this.fenced(lease, deviceId, fence, {
-            instance_limits: instanceLimitsJson(
-              rec.applied,
-              rec.unapplied ?? undefined,
-              rec.pending ?? undefined,
-            ),
-          });
-        return before;
-      }
-      if (!(await lease.renew())) throw new SandboxLockLostError(deviceId);
-      await this.fenced(lease, deviceId, fence, {
-        instance_limits: instanceLimitsJson(appliedOf(want)),
-      });
-      this.log.info("sandbox instance limits reconciled by the provider's update", facts);
-      const after = await runOutsideTransaction(() =>
-        this.snapshots.reconcileHeld(orgId, deviceId),
-      );
-      // a running instance records its evidence for the new limits now; a suspended one on its
-      // next use's resume
-      if (!suspended)
-        await this.refreshCloudSupport(
-          { orgId, deviceId },
-          p,
-          { handle, createdAt: row.created_at.getTime() },
-          sig,
-          false,
-        );
-      return after;
-    } finally {
-      await lease.release();
-    }
-  }
-
-  /**
-   * The worker's sweep of {@link reconcileLimits} (`sandbox-reconcile-limits`): for each loaded
-   * provider that can `update`, up to `limit` live cloud devices of its own carrying the marker on
-   * a live instance, in id order from that provider's shared keyset cursor that wraps around (no
-   * starvation), each tried at most once per {@link RECONCILE_RETRY_SECONDS} across replicas (a
-   * Redis marker). Rows of a provider that is not loaded are never touched. Returns how many it
-   * reconciled.
-   */
-  async reconcileMarked(limit = 10): Promise<number> {
-    let n = 0;
-    for (const p of this.providers.loaded()) {
-      if (p.impl.update) n += await this.reconcileMarkedOf(p, limit);
-    }
-    return n;
-  }
-
-  /** {@link reconcileMarked} for the devices of one provider. */
-  private async reconcileMarkedOf(p: DeviceProviderEntry, limit: number): Promise<number> {
-    const cursorKey = reconcileCursorKey(p.plugin);
-    // org-filter: deployment-wide reconcile sweep (worker) over every org's marked devices of
-    // this provider
-    const page = (after: string, n: number) =>
-      asPlatform("deployment-wide reconcile sweep", () =>
-        this.db
-          .selectFrom("devices as d")
-          .innerJoin("device_instances as i", "i.device_id", "d.id")
-          .select("d.id")
-          .where("d.deleted_at", "is", null)
-          .where("d.permission_reconcile_required", "=", true)
-          .where("d.provider", "=", p.plugin)
-          .where("i.provider", "=", p.plugin)
-          .where("i.handle", "is not", null)
-          .where("i.status", "in", ["running", "suspended"])
-          .where(sql<boolean>`d.id COLLATE "C" > ${after}`)
-          .orderBy(sql`d.id COLLATE "C"`)
-          .limit(n)
-          .execute(),
-      );
-    // a keyset cursor shared by the replicas (the cron runs once per tick): each tick goes on
-    // after the last device the previous one visited and wraps around, so devices that stay
-    // marked never starve the ones after them
-    const after = (await this.redis.get(cursorKey).catch(() => null)) ?? "";
-    const rows = await page(after, limit);
-    if (rows.length < limit && after !== "") {
-      const seen = new Set(rows.map((r) => r.id));
-      for (const r of await page("", limit - rows.length))
-        if (!seen.has(r.id) && r.id <= after) rows.push(r);
-    }
-    const last = rows.at(-1)?.id;
-    await this.redis
-      .set(cursorKey, last ?? "", "EX", 86_400)
-      .catch((err: unknown) => this.log.warn("cannot record the reconcile cursor", { err }));
-    let n = 0;
-    for (const { id } of rows) {
-      // a retry window shared by the replicas, not a lock: a second try within it waits
-      const first = await this.redis
-        .set(`capk:cloud-reconcile-tried:${id}`, "1", "EX", RECONCILE_RETRY_SECONDS, "GET")
-        .then((prev) => prev === null)
-        .catch(() => false);
-      if (!first) continue;
-      try {
-        const r = await this.reconcileLimits(id);
-        if (r !== "busy" && r.state === "bound") n++;
-      } catch (err) {
-        this.log.warn("cannot reconcile a cloud device's limits; will retry", {
-          deviceId: id,
-          err,
-        });
-      }
-    }
-    return n;
-  }
-
-  /**
-   * The retirement gate (permission runtime cutover 8.5), under the exclusive lifecycle lease and
-   * before the instance is used, resumed, rebuilt, switched to another provider, bound or
-   * downgraded to shared use: every unresolved obligation of the device is settled here or the
-   * device is unavailable ({@link retirementPending}).
-   * - The obligation names the **current** incarnation (provider and exact generation): it is
-   *   destroyed whole by its provider, whatever the provider (never resumed, never `killAll`ed,
-   *   the file system kept), the confirmed destruction is recorded and the row reads
-   *   `destroyed`, so the use creates a fresh instance; a failed destroy keeps the obligation.
-   * - B-22: a **suspended** current incarnation whose members are all revoked managed starts
-   *   is not destroyed whole (its other tasks would be lost): each revoked ref gets its exact stop
-   *   (persisted while suspended), the instance is resumed, each stop is confirmed (`stopped` or
-   *   `already-exited`), and the obligation resolves as `exact-cancelled`. Any failure is noted on
-   *   the obligation and falls back to the whole-instance destroy above. `resumed` given (a use):
-   *   the resumed instance is left running for it (`resumed.resumed` set); otherwise (the worker),
-   *   or when the device stays refused, it is suspended again, as its row still says.
-   * - It names an incarnation that is **not current** (replaced, a reused handle with another
-   *   generation, unknown): resolved only by a recorded provider-confirmed destruction of exactly
-   *   it, else quarantined. A newer generation is never evidence.
-   * Returns the row as it is afterwards.
-   */
-  private async retireIncarnations(
-    id: string,
-    held: SandboxLease,
-    row: Row | undefined,
-    fence: Fence | null,
-    signal?: AbortSignal,
-    /** A use's holder: a gate that resumed the instance (B-22) leaves it running and says so. */
-    resumed?: { resumed: boolean },
-  ): Promise<Row | undefined> {
-    // the device's own candidates first: the gate never depends on the worker having scanned (C1)
-    await this.retirement.scanUntilStable(5, id);
-    const open = await this.retirement.unresolved(id);
-    let now = row;
-    // every obligation is tried (one that stays never hides another that can resolve); the
-    // device is refused at the end while any stays, with the answer that tells what would help:
-    // a failed or impossible destroy now → unavailable (a retry may succeed); an incarnation no
-    // evidence can ever cover → recreate the device
-    let pending = false;
-    let failed = false;
-    const isLive = (r: Row | undefined): r is Row & { handle: SandboxHandle } =>
-      r !== undefined &&
-      r.handle !== null &&
-      (r.status === "running" || r.status === "suspended" || r.status === "creating");
-    /** The instance this gate resumed for an exact cancel and still runs (B-22). */
-    let resumedHere: { impl: DeviceProvider; handle: SandboxHandle } | null = null;
-    const bounded = () =>
-      AbortSignal.any([
-        opSignal(held),
-        AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS),
-        ...(signal ? [signal] : []),
-      ]);
-    /**
-     * B-22: on a suspended current cloud incarnation whose members are all revoked managed
-     * starts, cancels each by its exact ref and resumes the instance in between. `skip`: the
-     * shape does not apply (the destroy follows); `failed`: a cancel could not be confirmed (the
-     * reason is noted, the destroy follows).
-     */
-    const cancelOnResume = async (
-      o: { id: string; orgId: string; provider: string; instanceGeneration: string },
-      live: Row & { handle: SandboxHandle },
-    ): Promise<{ cancelled: string[] } | "skip" | { failed: string }> => {
-      if (live.status !== "suspended" || !isKnownProvider(o.provider)) return "skip";
-      const impl = this.providers.forDevice(o.provider)?.impl;
-      const background = impl?.background;
-      if (!impl || !background) return "skip";
-      const members = await this.retirement.membersOf(o.id);
-      if (members.length === 0 || members.some((m) => m.kind !== "revoked-start")) return "skip";
-      const owed: SandboxExecutionRef[] = [];
-      for (const m of members) {
-        const intent = await this.db
-          .selectFrom("sandbox_operation_intents")
-          .select([
-            "method",
-            "state",
-            "revoke_acknowledged",
-            "provider",
-            "instance_generation",
-            "execution_ref",
-          ])
-          .where("operation_id", "=", m.refId)
-          .where("org_id", "=", o.orgId)
-          .where("device_id", "=", id)
-          .executeTakeFirst();
-        if (intent?.revoke_acknowledged === true) continue;
-        if (
-          intent === undefined ||
-          intent.method !== "backgroundStart" ||
-          intent.state !== "revoked" ||
-          intent.provider !== o.provider ||
-          intent.instance_generation !== o.instanceGeneration
-        )
-          return { failed: `revoked start ${m.refId} cannot be named on this incarnation` };
-        let ref: SandboxExecutionRef;
-        try {
-          ref = parseSandboxExecutionRef(intent.execution_ref);
-        } catch {
-          return { failed: `revoked start ${m.refId} has no valid execution reference` };
-        }
-        // the intent named the incarnation above; the ref's generation is the provider's own
-        if (ref.operationId !== m.refId || ref.instanceId !== live.handle.id)
-          return { failed: `revoked start ${m.refId} names another instance` };
-        owed.push(ref);
-      }
-      try {
-        // persisted while suspended: the provider applies a pending cancel before any work of
-        // the instance runs again; the answer is confirmed after the resume
-        for (const ref of owed) {
-          const r = await background.stop(live.handle, ref, {
-            graceMs: MANAGED_STOP_GRACE_MS,
-            signal: bounded(),
-          });
-          // anything but a recorded (or already settled) cancel: never resume into the work
-          if (
-            r.outcome !== "cancel-pending" &&
-            r.outcome !== "stopped" &&
-            r.outcome !== "already-exited"
-          )
-            return {
-              failed: `the exact stop of ${ref.operationId} answered ${r.outcome} while suspended`,
-            };
-        }
-        if ((await impl.resume(live.handle, bounded())) === "gone")
-          return { failed: "the instance is gone at the provider" };
-        resumedHere = { impl, handle: live.handle };
-        for (const ref of owed) {
-          const r = await background.stop(live.handle, ref, {
-            graceMs: MANAGED_STOP_GRACE_MS,
-            signal: bounded(),
-          });
-          if (r.outcome !== "stopped" && r.outcome !== "already-exited")
-            return { failed: `the exact stop of ${ref.operationId} answered ${r.outcome}` };
-        }
-      } catch (err) {
-        if (held.signal.aborted || signal?.aborted) throw err;
-        return { failed: err instanceof Error ? err.message : String(err) };
-      }
-      if (!(await held.renew())) throw new SandboxLockLostError(id);
-      this.log.info("revoked starts cancelled exactly on a resumed instance", {
-        deviceId: id,
-        operations: owed.map((r) => r.operationId),
-      });
-      // every member read is covered (an acknowledged one needed no stop)
-      return { cancelled: members.map((m) => m.refId) };
-    };
-    /**
-     * Destroys the live incarnation of `now` whole with its own provider (never resumed or
-     * killAll'ed, files kept), records the confirmed destruction and marks the row destroyed.
-     */
-    const destroyLive = async (
-      o: { id: string },
-      live: Row & { handle: SandboxHandle },
-    ): Promise<boolean> => {
-      const provider = live.provider ?? "unknown";
-      const impl = isKnownProvider(provider) ? this.providers.forDevice(provider)?.impl : undefined;
-      if (!impl) {
-        await this.retirement.noteFailure(o.id, `provider ${provider} is not loaded`);
-        return false;
-      }
-      try {
-        // bounded (M5): a hung provider never holds the lease or the worker's tick
-        await impl.destroy(
-          live.handle,
-          AbortSignal.any([
-            opSignal(held),
-            AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS),
-            ...(signal ? [signal] : []),
-          ]),
-          tokenOf(fence),
-        );
-      } catch (err) {
-        if (held.signal.aborted || signal?.aborted) throw err;
-        if (isStaleFenceError(err) && fence)
-          throw await this.staleHolder(held, id, provider, fence, "destroy", err);
-        await this.retirement.noteFailure(o.id, err);
-        this.log.warn("cannot destroy an instance that may run legacy work; device unavailable", {
-          deviceId: id,
-          err,
-        });
-        return false;
-      }
-      if (!(await held.renew())) throw new SandboxLockLostError(id);
-      resumedHere = null;
-      await this.retirement.recordDestruction(id, provider, String(live.created_at.getTime()));
-      if (fence)
-        await this.fenced(held, id, fence, {
-          status: "destroyed",
-          destroyed_at: sql<Date>`now()`,
-          running_since: null,
-          suspended_at: null,
-          sweep_failed_at: null,
-        });
-      this.log.info("instance that may run legacy work destroyed", { deviceId: id });
-      // org-filter: the device this retirement gate holds under its exclusive lease; the instance
-      // row is keyed by its device
-      now = await this.db
-        .selectFrom("device_instances")
-        .selectAll()
-        .where("device_id", "=", id)
-        .executeTakeFirst();
-      return true;
-    };
-    /**
-     * R2-I1: the row is not live (destroyed before 0157 without a record, or a create that left
-     * `creating` with no handle). With no `prev_handle`, the row's own cloud provider holds at
-     * most one instance of the device's name (device-provider@1 same-name replacement), so its destroy by
-     * that name confirms every incarnation there; it is recorded as the destruction of the row's
-     * incarnation. A provider not loaded or a failed destroy keeps the obligation open.
-     */
-    const destroyNamed = async (o: { id: string }, row: Row): Promise<boolean> => {
-      const provider = row.provider ?? "unknown";
-      const impl = isKnownProvider(provider) ? this.providers.forDevice(provider)?.impl : undefined;
-      if (!impl) {
-        await this.retirement.noteFailure(o.id, `provider ${provider} is not loaded`);
-        return false;
-      }
-      try {
-        await impl.destroyByName(
-          deviceResourceName(id),
-          AbortSignal.any([
-            opSignal(held),
-            AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS),
-            ...(signal ? [signal] : []),
-          ]),
-          tokenOf(fence),
-        );
-      } catch (err) {
-        if (held.signal.aborted || signal?.aborted) throw err;
-        if (isStaleFenceError(err) && fence)
-          throw await this.staleHolder(held, id, provider, fence, "destroy", err);
-        await this.retirement.noteFailure(o.id, err);
-        this.log.warn("cannot destroy by name an instance that may run legacy work", {
-          deviceId: id,
-          err,
-        });
-        return false;
-      }
-      if (!(await held.renew())) throw new SandboxLockLostError(id);
-      await this.retirement.recordDestruction(id, provider, String(row.created_at.getTime()));
-      if (fence && row.status === "creating")
-        await this.fenced(held, id, fence, {
-          status: "destroyed",
-          destroyed_at: sql<Date>`now()`,
-          running_since: null,
-          suspended_at: null,
-          sweep_failed_at: null,
-        });
-      this.log.info("instance that may run legacy work destroyed by name", { deviceId: id });
-      // org-filter: the device this retirement gate holds under its exclusive lease; the instance
-      // row is keyed by its device
-      now = await this.db
-        .selectFrom("device_instances")
-        .selectAll()
-        .where("device_id", "=", id)
-        .executeTakeFirst();
-      return true;
-    };
-    try {
-      for (const o of open) {
-        const gen = o.instanceGeneration;
-        const current =
-          isLive(now) && now.provider === o.provider && String(now.created_at.getTime()) === gen;
-        if (current && isLive(now)) {
-          let cancel = await cancelOnResume(o, now);
-          if (cancel !== "skip" && "cancelled" in cancel) {
-            // resolved only while no member outside the stopped refs exists (a concurrent scan's)
-            if (await this.retirement.resolveCancelled(o.id, cancel.cancelled)) continue;
-            cancel = { failed: "a revoked start was recorded while the cancel ran" };
-          }
-          if (cancel !== "skip") {
-            this.log.warn("cannot cancel revoked starts exactly; destroying the instance", {
-              deviceId: id,
-              reason: cancel.failed,
-            });
-            await this.retirement.noteFailure(o.id, cancel.failed);
-          }
-          if (await destroyLive(o, now)) await this.retirement.resolveDestroyed(o.id);
-          else {
-            pending = true;
-            failed = true;
-          }
-          continue;
-        }
-        // the existing whole-instance destroy left the row `destroyed` on exactly this incarnation
-        // with nothing kept for a later retry: the provider confirmed it
-        const destroyedHere =
-          now !== undefined &&
-          now.status === "destroyed" &&
-          now.provider === o.provider &&
-          String(now.created_at.getTime()) === gen &&
-          now.prev_handle === null &&
-          isKnownProvider(o.provider);
-        if (destroyedHere || (await this.retirement.destructionRecorded(id, o.provider, gen))) {
-          await this.retirement.resolveDestroyed(o.id);
-          continue;
-        }
-        if (gen === "unknown" || o.provider === "unknown") {
-          // R1-I1 (b): an incarnation the kernel cannot name. Every incarnation the device had
-          // stopped being current through a kernel destroy, a provider `gone` or a kept
-          // `prev_handle`; so once the device's current incarnation is destroyed with
-          // confirmation, nothing earlier is kept (`prev_handle`) and the obligation was recorded
-          // under the freeze (no dispatch after it), no instance of the device can run legacy work.
-          // This rests on device-provider@1 same-name replacement: every rebuild on the same provider goes
-          // through `create`, which first removes the old `cap-device-<id>` instance (so a `gone`
-          // answer, E2B's token-failure `gone` included, and `applyLimits`' swallowed destroy
-          // failure leave nothing behind), and E2B's incarnations are one sandbox (destroying the
-          // current one ends the earlier processes). A provider or kernel path that rebuilds
-          // without same-name replacement breaks this barrier.
-          const frozenAt = await this.retirement.frozenAt();
-          const reason =
-            frozenAt === null || o.createdAt < frozenAt
-              ? "an unknown cloud incarnation recorded before the freeze"
-              : now === undefined || !now.had_instance
-                ? // a row (re)inserted by this acquisition knows nothing of the earlier instances
-                  "an unknown cloud incarnation and no instance record to destroy"
-                : now.prev_handle !== null
-                  ? "an unknown cloud incarnation while an earlier provider's instance may still exist"
-                  : null;
-          if (reason === null && now !== undefined) {
-            if (isLive(now)) {
-              if (await destroyLive(o, now)) await this.retirement.resolveDestroyed(o.id);
-              else {
-                pending = true;
-                failed = true;
-              }
-              continue;
-            }
-            if (
-              now.status === "destroyed" &&
-              now.provider !== null &&
-              (await this.retirement.destructionRecorded(
-                id,
-                now.provider,
-                String(now.created_at.getTime()),
-              ))
-            ) {
-              await this.retirement.resolveDestroyed(o.id);
-              continue;
-            }
-            // not live and nothing recorded (R2-I1): confirm by name with the row's provider
-            if (await destroyNamed(o, now)) await this.retirement.resolveDestroyed(o.id);
-            else {
-              pending = true;
-              failed = true;
-            }
-            continue;
-          }
-          await this.retirement.quarantine(
-            o.id,
-            reason ??
-              "an unknown cloud incarnation and no confirmed destruction of the current one",
-          );
-          pending = true;
-          continue;
-        }
-        await this.retirement.quarantine(
-          o.id,
-          "the old instance was replaced without a recorded confirmed destruction",
-        );
-        pending = true;
-      }
-    } catch (err) {
-      // a throw after a resume (a lost lease, an abort, a failed write): the row still says
-      // suspended, so the instance is suspended again (best effort) before the error goes on
-      const left = resumedHere as { impl: DeviceProvider; handle: SandboxHandle } | null;
-      if (left !== null)
-        await this.bestEffort(id, "suspend the instance again after a failed retirement", (s) =>
-          left.impl.suspend(left.handle, s),
-        );
-      throw err;
-    }
-    // a use runs on the instance this gate resumed; anything else leaves it as its row says
-    const still = resumedHere as { impl: DeviceProvider; handle: SandboxHandle } | null;
-    if (still !== null && (pending || resumed === undefined)) {
-      await this.bestEffort(id, "suspend the instance again after an exact cancel", (s) =>
-        still.impl.suspend(still.handle, s),
-      );
-    } else if (still !== null && resumed !== undefined) resumed.resumed = true;
-    if (pending)
-      throw failed
-        ? retirementPending()
-        : recreateRequired(now?.provider === LOCAL_RETIREMENT_PROVIDER);
-    return now;
-  }
-
   /**
    * A fenced write: only while the lease holds and the row's generation is still the one read
    * under it (and incremented); otherwise {@link SandboxLockLostError}.
@@ -4190,185 +3325,264 @@ export class SandboxService {
     if (!live) throw deviceNotFound();
     // org-filter: reads org_id and throws foreign below (the device itself was just checked in
     // ctx.orgId)
-    const read = await this.db
+    const row = await this.db
       .selectFrom("device_instances")
       .selectAll()
       .where("device_id", "=", id)
       .executeTakeFirst();
-    if (!read) throw deviceNotFound();
-    if (read.org_id !== ctx.orgId) throw this.foreign(ctx);
-    const fence = { gen: read.generation };
+    if (!row) throw deviceNotFound();
+    if (row.org_id !== ctx.orgId) throw this.foreign(ctx);
+    const fence = { gen: row.generation };
     // Every acquisition first does a fenced increment: an old holder whose lease expired while it
     // kept running (a stalled sweep) then fails its next write.
     await this.fenced(held, id, fence, {});
-    // the retirement gate (8.5), before any use, resume, rebuild or bind: an
-    // old incarnation that may run legacy work is destroyed (cloud, confirmed) or refuses
     signal.throwIfAborted();
-    const gate = { resumed: false, running: false };
-    const row = (await this.retireIncarnations(id, held, read, fence, undefined, gate)) ?? read;
-    try {
-      if (row.fs_status === "lost") throw deviceFilesLost();
-      // a device is bound to its provider for life: an instance row of another provider (never
-      // written by this kernel) is refused as it is, never taken over
-      if (row.provider !== null && row.provider !== p.plugin) {
-        throw deviceInstanceForeign(p.plugin, row.provider);
+    if (row.fs_status === "lost") throw deviceFilesLost();
+    // a device is bound to its provider for life: an instance row of another provider (never
+    // written by this kernel) is refused as it is, never taken over
+    if (row.provider !== null && row.provider !== p.plugin) {
+      throw deviceInstanceForeign(p.plugin, row.provider);
+    }
+    // read under the lease, after the fence moved: a value read before the wait may be stale
+    // (another replica may have changed the mode meanwhile)
+    const want = await this.wantedLimits(ctx);
+    const handle = row.handle;
+    const createdAt = row.created_at.getTime();
+    const fsResets = row.fs_resets;
+    if (handle && isInstance(row, gone) && row.status === "running") {
+      await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
+      const created = await this.createSettled(ctx, p, held, row, fence, signal, want);
+      return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };
+    }
+    if (handle && row.status === "running") {
+      const must = this.mustApply(row, p, want);
+      const installed =
+        !must && (await this.installedNetworkWider(id, p, row, handle, signal, want));
+      // aborted while reading: the instance runs as it was (no quarantine of a healthy instance
+      // for a cancel); the next exclusive step reads again
+      if (installed && signal.aborted) throw abortReason(signal);
+      if (must || installed) {
+        const created = await this.applyLimits(
+          ctx,
+          p,
+          held,
+          row,
+          handle,
+          fence,
+          signal,
+          want,
+          installed,
+        );
+        if (created) return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };
       }
-      // read under the lease, after the fence moved: a value read before the wait may be stale
-      // (another replica may have changed the mode meanwhile)
-      const want = await this.wantedLimits(ctx);
-      const handle = row.handle;
-      const createdAt = row.created_at.getTime();
-      const fsResets = row.fs_resets;
-      if (handle && isInstance(row, gone) && row.status === "running") {
-        await this.destroyGone(id, p, held, row, handle, fence, signal);
-        const created = await this.createSettled(ctx, p, held, row, fence, signal, want);
-        return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };
-      }
-      if (handle && row.status === "running") {
+      return { handle, createdAt, fsResets, info: { fresh: false, restarted: false }, fence };
+    }
+    if (handle && row.status === "suspended") {
+      const r = await this.lifecycleStep("resume", id, p, signal, async () => {
+        try {
+          const next = await runOutsideTransaction(() =>
+            this.cancelBeforeResume(row, handle, p, signal),
+          );
+          if (next === "replace") return next;
+        } catch (error) {
+          if (isSandboxGoneError(error)) return "gone" as const;
+          throw error;
+        }
+        return p.impl.resume(handle, signal);
+      });
+      if (r === "resumed") {
+        const incarnation = { provider: p.plugin, generation: String(createdAt) };
+        // the new limits first: the row says running only once the instance runs with them
+        // (and again when the instance's installed network allows more than the record: #766)
         const must = this.mustApply(row, p, want);
         const installed =
           !must && (await this.installedNetworkWider(id, p, row, handle, signal, want));
-        // aborted while reading: the instance runs as it was (no quarantine of a healthy instance
-        // for a cancel); the next exclusive step reads again
-        if (installed && signal.aborted) throw abortReason(signal);
         if (must || installed) {
-          const created = await this.applyLimits(
-            ctx,
-            p,
-            held,
-            row,
-            handle,
-            fence,
-            signal,
-            want,
-            installed,
-          );
-          if (created)
-            return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };
-        }
-        return { handle, createdAt, fsResets, info: { fresh: false, restarted: false }, fence };
-      }
-      if (handle && row.status === "suspended") {
-        // the retirement gate may have resumed it already, to cancel revoked starts exactly (B-22)
-        const r = gate.resumed
-          ? "resumed"
-          : await this.lifecycleStep("resume", id, p, signal, () => p.impl.resume(handle, signal));
-        if (r === "resumed") {
-          const incarnation = { provider: p.plugin, generation: String(createdAt) };
-          // the new limits first: the row says running only once the instance runs with them
-          // (and again when the instance's installed network allows more than the record: #766)
-          const must = this.mustApply(row, p, want);
-          const installed =
-            !must && (await this.installedNetworkWider(id, p, row, handle, signal, want));
-          if (must || installed) {
-            let created: Instance | null;
-            try {
-              created = await this.applyLimits(
-                ctx,
-                p,
-                held,
-                row,
-                handle,
-                fence,
-                signal,
-                want,
-                installed,
-              );
-            } catch (err) {
-              // refused as stale: the provider changed nothing, and the instance (the same
-              // incarnation after an in-place update) may already run a newer holder's work
-              if (err instanceof SandboxLockLostError && err.reason === "generation") throw err;
-              // the work a pause brought back is revoked exactly, never killed broadly; the row
-              // still says suspended, so the next use resumes and revokes again
-              await this.revokeIncarnation(
-                id,
-                incarnation,
-                handle,
-                p,
-                AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS),
-                false,
-              ).catch((e: unknown) =>
-                this.log.warn("cannot revoke the operations left after a failed limits change", {
-                  deviceId: id,
-                  err: e,
-                }),
-              );
-              throw err;
-            }
-            if (created) {
-              return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };
-            }
-          }
-          // the work a pause brought back (every admitted, dispatching and started-or-unknown
-          // operation of this generation) is revoked before the row says running; the revokes are
-          // delivered before the downgrade. A failure fails the use closed: the instance is
-          // suspended again (best effort, its failure only warned), the row still says
-          // suspended, and the next use resumes and revokes again
+          let created: Instance | null;
           try {
-            await runOutsideTransaction(() =>
-              this.operationIntents.revokeIncarnation(id, incarnation),
+            created = await this.applyLimits(
+              ctx,
+              p,
+              held,
+              row,
+              handle,
+              fence,
+              signal,
+              want,
+              installed,
             );
           } catch (err) {
-            await this.bestEffort(id, "suspend the instance again after a failed revocation", (s) =>
-              p.impl.suspend(handle, s),
+            // refused as stale: the provider changed nothing, and the instance (the same
+            // incarnation after an in-place update) may already run a newer holder's work
+            if (err instanceof SandboxLockLostError && err.reason === "generation") throw err;
+            // the work a pause brought back is revoked exactly, never killed broadly; the row
+            // still says suspended, so the next use resumes and revokes again
+            await this.revokeIncarnation(
+              id,
+              incarnation,
+              handle,
+              p,
+              AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS),
+              false,
+            ).catch((e: unknown) =>
+              this.log.warn("cannot revoke the operations left after a failed limits change", {
+                deviceId: id,
+                err: e,
+              }),
             );
             throw err;
           }
-          await this.fenced(held, id, fence, {
-            status: "running",
-            running_since: sql<Date>`now()`,
-            suspended_at: null,
-            sweep_failed_at: null,
-          });
-          gate.running = true;
-          return {
-            handle,
-            createdAt,
-            fsResets,
-            info: { fresh: false, restarted: false },
-            fence,
-            resumed: true,
-          };
+          if (created) {
+            return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };
+          }
         }
-        this.log.info("sandbox instance is gone at the provider; recreating", {
-          deviceId: id,
+        // the work a pause brought back (every admitted, dispatching and started-or-unknown
+        // operation of this generation) is revoked before the row says running; the revokes are
+        // delivered before the downgrade. A failure fails the use closed: the instance is
+        // suspended again (best effort, its failure only warned), the row still says
+        // suspended, and the next use resumes and revokes again
+        try {
+          await runOutsideTransaction(() =>
+            this.operationIntents.revokeIncarnation(id, incarnation),
+          );
+        } catch (err) {
+          await this.bestEffort(id, "suspend the instance again after a failed revocation", (s) =>
+            p.impl.suspend(handle, s),
+          );
+          throw err;
+        }
+        await this.fenced(held, id, fence, {
+          status: "running",
+          running_since: sql<Date>`now()`,
+          suspended_at: null,
+          sweep_failed_at: null,
         });
-        await this.destroyGone(id, p, held, row, handle, fence, signal);
+        return {
+          handle,
+          createdAt,
+          fsResets,
+          info: { fresh: false, restarted: false },
+          fence,
+          resumed: true,
+        };
       }
-      const created = await this.createSettled(ctx, p, held, row, fence, signal, want);
-      // had_instance only ever becomes true: any earlier instance (even if a rebuild failed since)
-      // makes this one a restart on the kept files
-      return {
-        ...created,
-        fsResets,
-        info: { fresh: true, restarted: row.had_instance && row.fs_status === "ready" },
-        fence,
-      };
-    } catch (err) {
-      // the gate resumed the instance for an exact cancel (B-22) and this use failed before its
-      // row said running: suspended again (best effort), as the row still says
-      const resumedHandle = row.handle;
-      if (gate.resumed && !gate.running && resumedHandle)
-        await this.bestEffort(id, "suspend the instance again after a failed use", (s) =>
-          p.impl.suspend(resumedHandle, s),
-        );
-      throw err;
+      this.log.info("sandbox instance must be replaced before use", {
+        deviceId: id,
+        reason: r,
+      });
+      await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
     }
+    const created = await this.createSettled(ctx, p, held, row, fence, signal, want);
+    // had_instance only ever becomes true: any earlier instance (even if a rebuild failed since)
+    // makes this one a restart on the kept files
+    return {
+      ...created,
+      fsResets,
+      info: { fresh: true, restarted: row.had_instance && row.fs_status === "ready" },
+      fence,
+    };
   }
 
-  /**
-   * Under the exclusive lease, before the rebuild of an instance its provider answered gone
-   * (`SandboxGoneError` during a use, or `resume` answering `gone`): the row's incarnation is
-   * destroyed through its provider with this holder's fence token (a no-op where it is really
-   * gone; on a provider whose `gone` means "never served again", such as a local machine whose
-   * program restarted, it ends what the generation left) and that confirmed destruction is
-   * recorded (8.5 evidence) before anything new is created. Its revoked starts and owed revokes
-   * then settle against the record once a new incarnation runs, instead of quarantining the
-   * device for an incarnation replaced without a recorded destruction. A destroy that fails fails
-   * the use with nothing rebuilt: the row still names the gone incarnation, so the next use is
-   * told gone again and retries (unavailable for now, never `device.recreate_required`).
-   */
-  private async destroyGone(
+  /** Persist exact cancellations on the suspended instance before its processes can run again. */
+  private async cancelBeforeResume(
+    row: Row,
+    handle: SandboxHandle,
+    p: DeviceProviderEntry,
+    signal: AbortSignal,
+  ): Promise<"resume" | "replace"> {
+    const instance = {
+      deviceId: row.device_id,
+      provider: p.plugin,
+      instanceGeneration: String(row.created_at.getTime()),
+    };
+    const owed = await this.db
+      .selectFrom("sandbox_operation_intents as intent")
+      .select(["intent.operation_id", "intent.execution_ref", "intent.deadline"])
+      .where("intent.org_id", "=", row.org_id)
+      .where("intent.device_id", "=", instance.deviceId)
+      .where("intent.provider", "=", instance.provider)
+      .where("intent.instance_generation", "=", instance.instanceGeneration)
+      .where("intent.method", "=", "backgroundStart")
+      .where((eb) =>
+        eb.or([
+          eb.and([
+            eb("intent.state", "=", "revoked"),
+            eb("intent.revoke_acknowledged", "=", false),
+            eb.or([
+              eb("intent.execution_ref", "is not", null),
+              eb("intent.outcome_unknown", "=", true),
+            ]),
+          ]),
+          eb.and([
+            eb("intent.state", "=", "background-running"),
+            eb.exists(
+              eb
+                .selectFrom("background_tasks as task")
+                .select("task.id")
+                .whereRef("task.operation_id", "=", "intent.operation_id")
+                .whereRef("task.org_id", "=", "intent.org_id")
+                .whereRef("task.device_id", "=", "intent.device_id")
+                .whereRef("task.instance_generation", "=", "intent.instance_generation")
+                .where("task.status", "=", "running")
+                .where("task.launch_state", "=", "cancel-pending"),
+            ),
+          ]),
+        ]),
+      )
+      .execute();
+    for (const intent of owed) {
+      const attempt = AbortSignal.any([signal, AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS)]);
+      if (intent.execution_ref === null) {
+        if (!p.impl.revokeOperation)
+          throw new SandboxOperationOutcomeUnknownError(
+            "Cannot revoke an unconfirmed background launch before resume",
+          );
+        await p.impl.revokeOperation(
+          handle,
+          { operationId: intent.operation_id, admitBeforeMs: intent.deadline.getTime() },
+          attempt,
+        );
+        await this.operationIntents.recordResumeProof(row.org_id, intent.operation_id, {
+          ...instance,
+          ref: null,
+          result: { outcome: "tombstone" },
+        });
+        continue;
+      }
+      const ref = parseSandboxExecutionRef(intent.execution_ref);
+      if (
+        !p.impl.background ||
+        ref.instanceId !== handle.id ||
+        ref.operationId !== intent.operation_id
+      )
+        throw new SandboxOperationOutcomeUnknownError(
+          "Cannot cancel a background execution on its recorded instance before resume",
+        );
+      // A pending stop is persisted by the provider before suspended work runs again.
+      const stopped = await p.impl.background.stop(handle, ref, {
+        graceMs: MANAGED_STOP_GRACE_MS,
+        signal: attempt,
+      });
+      if (stopped.outcome === "cancel-pending") continue;
+      if (stopped.outcome === "lost" && row.provider === p.plugin && !servesDialIn(p))
+        return "replace";
+      if (stopped.outcome !== "stopped" && stopped.outcome !== "already-exited")
+        throw new SandboxOperationOutcomeUnknownError(
+          "The device could not confirm cancellation of a background execution before resume",
+        );
+      // The final failed worker attempt may race this resume. Persist the proof while the
+      // incarnation is still locked so the worker can settle the task even after retries end.
+      await this.operationIntents.recordResumeProof(row.org_id, intent.operation_id, {
+        ...instance,
+        ref,
+        result: stopped,
+      });
+    }
+    return "resume";
+  }
+
+  /** Destroy the exact instance with the current fence before replacing it on the same files. */
+  private async destroyForReplacement(
     id: string,
     p: DeviceProviderEntry,
     held: SandboxLease,
@@ -4386,14 +3600,17 @@ export class SandboxService {
       if (isStaleFenceError(err))
         throw await this.staleHolder(held, id, p.plugin, fence, "destroy", err);
       if (!signal.aborted)
-        this.log.warn("cannot destroy the gone sandbox instance; it is rebuilt on a later use", {
-          deviceId: id,
-          err,
-        });
+        this.log.warn(
+          "cannot destroy the sandbox instance before replacement; a later use retries",
+          {
+            deviceId: id,
+            err,
+          },
+        );
       throw err;
     }
     if (!(await held.renew())) throw new SandboxLockLostError(id);
-    await this.retirement.recordDestruction(id, p.plugin, String(row.created_at.getTime()));
+    await this.recordDestruction(row, p);
   }
 
   /**
@@ -4461,20 +3678,6 @@ export class SandboxService {
     // instance has none yet (NULL): its first commit is no roots change (no consent reset, no
     // revoke)
     const committedRoots = row.permission_roots ?? (row.handle ? rootsOf(row.handle) : null);
-    const previousGeneration =
-      row.handle && row.had_instance && row.provider === p.plugin
-        ? localRetirementGeneration(p, row.handle, id)
-        : undefined;
-    if (previousGeneration !== undefined)
-      await runOutsideTransaction(() =>
-        this.instanceWrites.preserveRetirementIdentity(
-          ctx.orgId,
-          id,
-          fence.gen,
-          previousGeneration,
-          held.signal,
-        ),
-      );
     await this.fenced(held, id, fence, {
       org_id: ctx.orgId,
       provider: p.plugin,
@@ -4583,7 +3786,6 @@ export class SandboxService {
           },
           held.signal,
           support,
-          localRetirementGeneration(p, handle, id),
         ),
       );
       fence.gen++;
@@ -4710,33 +3912,7 @@ export class SandboxService {
       return null;
     }
     this.log.info("sandbox limits changed; recreating the instance on the kept files", facts);
-    // the provider answered gone: destroyed with confirmation and recorded before the rebuild
-    if (gone) await this.destroyGone(id, p, held, row, handle, fence, signal);
-    else {
-      // still the holder (a fenced write), so a holder whose lease ended meanwhile never destroys
-      // what a newer one uses; the destroy's token is then this holder's latest
-      await this.fenced(held, id, fence, {});
-      let destroyed = false;
-      try {
-        await p.impl.destroy(handle, signal, { token: fence.gen });
-        destroyed = true;
-      } catch (err) {
-        if (isStaleFenceError(err))
-          throw await this.staleHolder(held, id, p.plugin, fence, "destroy", err);
-        // `create` replaces an instance of the same name anyway
-        if (signal.aborted) throw err;
-        this.log.warn("cannot destroy the sandbox instance before recreating it", {
-          deviceId: id,
-          err,
-        });
-      }
-      // the provider's destroy resolved: confirmed destruction of exactly this incarnation (8.5
-      // evidence, as in destroyRow), so its owed revokes settle once the new one runs
-      if (destroyed) {
-        if (!(await held.renew())) throw new SandboxLockLostError(id);
-        await this.retirement.recordDestruction(id, p.plugin, String(row.created_at.getTime()));
-      }
-    }
+    await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
     return await this.lifecycleStep("recreate", id, p, signal, () =>
       this.create(ctx, p, held, row, fence, signal, want),
     );
@@ -4874,9 +4050,8 @@ export class SandboxService {
   }
 
   /**
-   * Destroys an instance an earlier kernel recorded in `prev_*` (left by a provider replaced back
-   * then) with that provider: still loaded and destroyed → false; otherwise warns and returns true
-   * (the record must be kept).
+   * Destroy the exact previous handle before its row can be cleared or deleted. An earlier
+   * kernel recorded no generation for this handle, so its destruction cannot acknowledge an intent.
    */
   private async retire(
     id: string,
@@ -4884,32 +4059,22 @@ export class SandboxService {
     handle: SandboxHandle,
     signal: AbortSignal,
     fence: Fence,
-  ): Promise<boolean> {
+  ): Promise<void> {
     const old = this.providers.forDevice(provider)?.impl;
-    if (old) {
-      try {
-        await old.destroy(
-          handle,
-          AbortSignal.any([signal, AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS)]),
-          tokenOf(fence),
-        );
-        return false;
-      } catch (err) {
-        // the previous provider's instance carries a higher token: this holder is stale
-        if (isStaleFenceError(err)) throw new SandboxLockLostError(id, "generation");
-        this.log.warn("cannot destroy a sandbox instance recorded from a previous provider", {
-          deviceId: id,
-          provider,
-          err,
-        });
-        return true;
-      }
+    if (!old)
+      throw new Error(
+        `cannot destroy device ${id}'s previous instance: provider ${provider} is not loaded`,
+      );
+    try {
+      await old.destroy(
+        handle,
+        AbortSignal.any([signal, AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS)]),
+        tokenOf(fence),
+      );
+    } catch (err) {
+      if (isStaleFenceError(err)) throw new SandboxLockLostError(id, "generation");
+      throw err;
     }
-    this.log.warn(
-      "a sandbox instance recorded from a previous provider that is not loaded may leak",
-      { deviceId: id, provider },
-    );
-    return true;
   }
 
   /**
@@ -4926,10 +4091,11 @@ export class SandboxService {
   ): Promise<Patch> {
     const id = row.device_id;
     assertOwnRow(row, p);
-    let prev: Patch = {};
     try {
       if (row.handle) {
         await p.impl.destroy(row.handle, signal, tokenOf(fence));
+        if (!(await held.renew())) throw new SandboxLockLostError(id);
+        await this.recordDestruction(row, p);
       } else if (row.status === "creating") {
         // the provider may have built it already: only the name finds it
         await p.impl.destroyByName(deviceResourceName(id), signal, tokenOf(fence));
@@ -4940,11 +4106,21 @@ export class SandboxService {
       throw err;
     }
     if (row.prev_handle && row.prev_provider) {
-      if (!(await this.retire(id, row.prev_provider, row.prev_handle, signal, fence))) {
-        prev = { prev_provider: null, prev_handle: null };
-      }
+      await this.retire(id, row.prev_provider, row.prev_handle, signal, fence);
+      return { prev_provider: null, prev_handle: null };
     }
-    return prev;
+    return {};
+  }
+
+  /** A dial-in destroy can return while the machine is offline or already on another generation. */
+  private async recordDestruction(row: Row, p: DeviceProviderEntry): Promise<void> {
+    if (row.provider !== p.plugin || servesDialIn(p)) return;
+    await runOutsideTransaction(() =>
+      this.operationIntents.recordDestruction(row.org_id, row.device_id, {
+        provider: p.plugin,
+        generation: String(row.created_at.getTime()),
+      }),
+    );
   }
 
   /**
@@ -4975,10 +4151,6 @@ export class SandboxService {
     await this.fenced(held, id, fence, {});
     const signal = opSignal(held);
     const prev = await this.destroyInstance(row, p, signal, held, fence);
-    // the provider's destroy resolved: confirmed destruction of exactly this incarnation (8.5
-    // evidence), the same for every provider
-    if (row.handle && isKnownProvider(p.plugin))
-      await this.retirement.recordDestruction(id, p.plugin, String(row.created_at.getTime()));
     if (mode === "device") await this.destroyFiles(row, p, signal);
     if (!(await held.renew())) throw new SandboxLockLostError(id);
     if (mode === "instance") {
@@ -5013,11 +4185,6 @@ export class SandboxService {
         eb("provider", "=", plugin),
         eb.or([eb("last_used_at", "<", idleBefore), eb("running_since", "<", runningBefore)]),
       ]);
-  }
-
-  /** The loaded provider of an instance row (its own `provider`); undefined when not loaded. */
-  private rowProvider(row: Row): DeviceProviderEntry | undefined {
-    return this.providers.forDevice(row.provider);
   }
 
   /** The device was deleted, or its org was: the instance and the files go. */

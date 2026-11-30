@@ -1,18 +1,13 @@
-import { Inject, Injectable, Optional } from "@nestjs/common";
-import type { Redis } from "ioredis";
+import { Inject, Injectable } from "@nestjs/common";
 import type { KernelConfig } from "../config/schema.js";
 import { EventLog } from "../conversations/event-log.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { LockedCron } from "../infra/schedule/locked-cron.decorator.js";
 import { LockedInterval } from "../infra/schedule/locked-interval.js";
-import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
+import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import {
-  type IfRunningResult,
-  RetirementPendingError,
-  SandboxService,
-} from "../sandbox/sandbox.service.js";
+import { SandboxService } from "../sandbox/sandbox.service.js";
 import { sandboxBaseTimeoutMs } from "../tools/builtins/sandbox/common.js";
 import { type BackgroundFinish, BackgroundTaskFinisher } from "./finish.js";
 import { LAUNCH_EXEC_TIMEOUT_MS } from "./launch.js";
@@ -38,8 +33,7 @@ export const MANAGED_STOPS_PER_TICK = 8;
 const LAUNCH_ABANDONED_FLOOR_MS = 120_000;
 
 /**
- * A reservation that never dispatched (a managed `pending` row, or a legacy row without an
- * instance) older than this has lost its launch. The slowest legitimate launch
+ * A pending reservation that never dispatched older than this has lost its launch. The slowest legitimate launch
  * is the pipeline's own limit for a background `Bash` call ({@link LAUNCH_EXEC_TIMEOUT_MS} plus
  * {@link sandboxBaseTimeoutMs}: the tool timeout, `sandbox.lockWaitSeconds` and the setup margin),
  * so twice that (never under 2 minutes) leaves a wide margin: only a launching process that died
@@ -55,9 +49,7 @@ export const launchAbandonedAfterMs = (cfg: KernelConfig): number =>
  *   exact ref on its exact instance (through `SandboxService.ifRunning`, which never creates or
  *   resumes an instance); ended tasks finish through {@link BackgroundTaskFinisher}. Each poll
  *   takes and releases a lease, so `last_used_at` stays fresh and an instance with running tasks
- *   is never idle-suspended. A running legacy (SID) task is never polled by any exec: while its
- *   instance runs it is left to the retirement gate (`RetireLegacyTasksJob`); once that instance
- *   is gone or replaced it finishes `lost` without any exec or signal;
+ *   is never idle-suspended;
  * - `background-task-prune` (daily): deletes finished tasks older than `tools.outputRetentionDays`.
  */
 @Injectable()
@@ -66,7 +58,7 @@ export class BackgroundTaskPollJob {
     @Inject(BackgroundTaskStore)
     private readonly store: Pick<
       BackgroundTaskStore,
-      "runningLegacy" | "runningManaged" | "owedCancels" | "pruneFinished" | "failAbandonedLaunches"
+      "runningManaged" | "owedCancels" | "pruneFinished" | "failAbandonedLaunches"
     >,
     @Inject(BackgroundTaskFinisher) private readonly finisher: BackgroundTaskFinisher,
     @Inject(EventLog) private readonly eventLog: Pick<EventLog, "publishChanged">,
@@ -77,8 +69,6 @@ export class BackgroundTaskPollJob {
     @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
     @Inject(BackgroundTaskStopper)
     private readonly stopper: Pick<BackgroundTaskStopper, "stop">,
-    /** The marker that logs a left-alone legacy instance once across the replicas. */
-    @Optional() @Inject(REDIS) private readonly redis?: Pick<Redis, "set">,
   ) {}
 
   @LockedInterval(BACKGROUND_POLL_JOB, (cfg) => cfg.sandbox.background.pollSeconds * 1000)
@@ -106,34 +96,7 @@ export class BackgroundTaskPollJob {
       );
       for (const c of conversations) await this.eventLog.publishChanged(c, "background");
     }
-    const groups = new Map<string, BackgroundTaskRow[]>();
-    for (const t of await this.store.runningLegacy()) {
-      if (t.sandboxCreatedAt === null) continue;
-      // one look per instance: the tasks of every conversation sharing the device
-      const key = `${t.deviceId} ${t.sandboxCreatedAt.getTime()}`;
-      groups.set(key, [...(groups.get(key) ?? []), t]);
-    }
-    let finished = 0;
-    for (const tasks of groups.values()) {
-      if (signal.aborted) break;
-      try {
-        // the device's provider does not serve its org now (off in the org or not loaded): its
-        // tasks stay as they are until it does. A task without a device
-        // needs no provider: pollLegacy finishes it as gone.
-        const first = tasks[0];
-        if (first?.deviceId && !(await this.sandbox.availableFor(first.deviceId, first.orgId))) {
-          continue;
-        }
-        finished += await this.pollLegacy(tasks, signal);
-      } catch (err) {
-        if (signal.aborted) break;
-        this.log.warn("cannot check legacy background tasks; retrying next tick", {
-          deviceId: tasks[0]?.deviceId,
-          err,
-        });
-      }
-    }
-    finished += await this.pollManaged(signal);
+    const finished = await this.pollManaged(signal);
     if (finished > 0) this.log.info("background tasks finished", { count: finished });
     return finished;
   }
@@ -273,7 +236,7 @@ export class BackgroundTaskPollJob {
         r.kind === "ran"
           ? r.value.get(t.id)
           : r.kind === "not_running"
-            ? { to: notRunningAs(r.status, false), lastLines: "" }
+            ? { to: notRunningAs(r.status), lastLines: "" }
             : { to: RECREATED, lastLines: "" };
       // a stop that claimed the task after the read above finishes it itself
       if (end && (await this.finisher.finish(t, end.to, end.lastLines, false, { unclaimed: true })))
@@ -282,68 +245,6 @@ export class BackgroundTaskPollJob {
     return n;
   }
 
-  /**
-   * The legacy tasks of one device instance, without any exec or signal; returns how many
-   * finished. A running instance is the retirement gate's: its tasks stay as they are until it
-   * destroys or quarantines that incarnation (said once per instance, not a warning every tick).
-   * An instance that is not running finishes them `lost` (a suspended one may keep their processes:
-   * `kill_pending`, settled by the retirement), a replaced one `sandbox_recreated`.
-   */
-  private async pollLegacy(tasks: BackgroundTaskRow[], signal: AbortSignal): Promise<number> {
-    const [first] = tasks as [BackgroundTaskRow];
-    // a task from before devices has no instance any more
-    let r: IfRunningResult<"running">;
-    try {
-      r =
-        first.deviceId === null
-          ? { kind: "not_running", status: "gone" }
-          : await this.sandbox.ifRunning(
-              first.deviceId,
-              { createdAt: first.sandboxCreatedAt as Date },
-              async () => "running" as const,
-              signal,
-            );
-    } catch (err) {
-      // the lifecycle gate refuses the instance itself: the same retirement owns it
-      if (!(err instanceof RetirementPendingError)) throw err;
-      r = { kind: "ran", value: "running" };
-    }
-    if (r.kind === "ran") {
-      await this.noteRetirementOnce(first);
-      return 0;
-    }
-    let n = 0;
-    for (const t of tasks) {
-      const to: BackgroundFinish =
-        r.kind === "not_running" ? notRunningAs(r.status, r.status === "suspended") : RECREATED;
-      // a stop that claimed the task after the read above finishes it itself
-      if (await this.finisher.finish(t, to, "", false, { unclaimed: true })) n++;
-    }
-    return n;
-  }
-
-  /**
-   * Logs at `info`, once per legacy instance across the replicas (a Redis marker; every time
-   * without one), that its tasks are left to the retirement gate. A Redis failure logs anyway.
-   */
-  private async noteRetirementOnce(first: BackgroundTaskRow): Promise<void> {
-    const instance = `${first.deviceId}:${first.sandboxCreatedAt?.getTime() ?? 0}`;
-    // a log marker, not a lock: the previous value says whether this instance was logged (two
-    // replicas racing may both log, which is harmless)
-    const firstTime =
-      this.redis === undefined ||
-      (await this.redis
-        .set(`capk:bg-legacy-retirement-noted:${instance}`, "1", "EX", 86_400, "GET")
-        .then((prev) => prev === null)
-        .catch(() => true));
-    if (firstTime)
-      this.log.info("legacy background tasks left to the retirement gate; not polled", {
-        deviceId: first.deviceId,
-        instanceGeneration: first.sandboxCreatedAt?.getTime(),
-      });
-  }
-
-  /** Deletes the finished tasks older than `tools.outputRetentionDays` (their rows only). */
   @LockedCron("30 3 * * *", { name: BACKGROUND_PRUNE_JOB })
   async prune(): Promise<void> {
     const days = this.config.get().tools.outputRetentionDays;

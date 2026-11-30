@@ -439,7 +439,6 @@
       "list_unsupported": "This device cannot list its project files.",
       "projects_unavailable": "The device could not be asked about this directory right now. Try again in a moment.",
       "not_running": "The device stopped before it could be read. Try again; it will be started first.",
-      "permission_reconcile_required": "This device's sandbox limits must be established again before it runs anything. Rebuild its files on its device page, then try again.",
       "network_not_allowed": {
         "default": "This network is wider than your organization, the platform or the provider allows for this device, or a host is outside the organization's list.",
         "network_closed": "The hosts can't be added: network access is now turned off for this device's sandbox. Deny the request, or turn the network on in the device's network settings first.",
@@ -447,10 +446,6 @@
         "host_not_addable": "The hosts can't be added to this device's list: the organization's hosts no longer include them. Deny the request, or ask an org admin (or a super admin for a host outside the platform's list) to allow the host."
       },
       "outside_sandbox_not_allowed": "Running outside the sandbox is not allowed for this device by your platform, your organization, its owner or its provider.",
-      "recreate_required": {
-        "default": "Background work started by an earlier version may still be running on an earlier instance of this device, and that instance can no longer be verified as destroyed. Delete this device and create it again.",
-        "local_retirement": "Earlier background work on the connected machine has not been confirmed stopped. Open the device page and choose Check again."
-      },
       "provider_unavailable": "This device's provider is off in this organization, not installed, or takes no machines. Ask an org admin to switch it on.",
       "provider_required": "Choose a device provider. If none is offered, ask an org admin to switch one on.",
       "provider_dial_in": "Devices of this type are created when the computer signs in: follow the guide in New device."
@@ -1932,7 +1927,6 @@
       "suspended": "Suspended",
       "notStarted": "Not started",
       "filesLost": "Files lost",
-      "blocked": "Needs attention",
       "unavailable": "Unavailable",
       "online": "Online",
       "offline": "Offline"
@@ -1958,13 +1952,6 @@
     "detail": {
       "providerOffNote": "This device's provider ({provider}) is not on in this organization; its files are kept.",
       "filesLostNote": "The files of this device are gone at the provider. Rebuild the files to use it again.",
-      "reconcileNote": "This device's sandbox limits must be established again before it runs anything. Rebuild its files to apply them; the workspace is wiped.",
-      "recreateRequiredNote": "Background work an earlier instance of this device started may still be running and can no longer be confirmed stopped, so nothing runs on this device. Delete it and add it again to use it.",
-      "checkRetirement": "Check again",
-      "localRetirementNote": "Earlier background work on this machine must be confirmed stopped before the device can run. Connect the machine and choose Check again.",
-      "localRetirementBlocked": "The machine could not confirm that earlier background work stopped. Connect and retry. If the machine has no record, use another device or set this one up again.",
-      "localRetirementBusy": "The device is busy. Wait for the current operation to finish, then check again.",
-      "retirementPendingNote": "An earlier instance of this device has not been confirmed stopped yet, so nothing runs on it for now. This is retried automatically.",
       "rename": "Rename",
       "renameTitle": "Rename device",
       "renameSubmit": "Save",
@@ -6274,6 +6261,7 @@
     "inBackground": "In background",
     "openTask": "View output of {name}",
     "notice": "Background task “{description}” {status} · exit code {code}",
+    "noticeEndUnknown": "End status unknown for background task “{description}”",
     "noticeNoCode": "Background task “{description}” {status}",
     "open": "Open",
     "panelTitle": "Background task",

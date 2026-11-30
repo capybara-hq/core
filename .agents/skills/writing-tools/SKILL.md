@@ -412,9 +412,9 @@ the same transaction as the business rows.
 - `Bash` `run_in_background: true` reserves a `capybara.background_tasks` row first (counted against `sandbox.background.maxTasks` under a
   per-root-conversation `XactLock`; the row records its `device_id`), writes the durable launch intent and starts the task through the
   managed route under the call's admitted operation scope (`background.start`, output in `<working root>/.capybara/tasks/<id>.out`),
-  then records the exact `SandboxExecutionRef` it returns (`launch_state` `started`). No session-id script is built: the poll,
-  `TaskOutput` and `TaskStop` act only by that ref (`background/managed.ts`), and rows the old launcher left (`launch_state = 'legacy'`)
-  are refused with the retirement text and left to the legacy retirement. The call returns at once; `timeout` is the task's own limit
+  then records the exact `SandboxExecutionRef` it returns (`launch_state` `acknowledged`). The poll,
+  `TaskOutput` and `TaskStop` act only by that ref (`background/managed.ts`). The call returns at once, and
+  `timeout` is the task's own limit
   (default and cap `sandbox.background.maxSeconds`, itself at most `sandbox.limits.maxCommandSeconds`). A failed launch finishes the row `failed`; a full sandbox is refused with
   "N background tasks are already running; stop one with TaskStop or wait for one to finish, then retry".
 - `TaskOutput {task_id, block?, timeout?}` (block default true, timeout 30 s, at most 600 s and the run's time left, checked every 2 s) returns

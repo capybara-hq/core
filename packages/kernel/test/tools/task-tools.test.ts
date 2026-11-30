@@ -22,6 +22,7 @@ import { TASK_LIST_FINISHED_LIMIT } from "../../src/tools/builtins/sandbox/task-
 import { subagentNotTaskText } from "../../src/tools/builtins/sandbox/task-output.js";
 import type { BuiltinCallContext, BuiltinTool } from "../../src/tools/registry.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
+import { taskReservation } from "../helpers/background-reservation.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { builtinsOff, onlyBuiltins } from "../helpers/disabled-tools.js";
 import { fakeEnvFile } from "../helpers/fake-fs.js";
@@ -218,31 +219,18 @@ const finishedEvents = async (conversationId: string, taskId: string): Promise<F
     (e): e is Finished => e.type === "background_task_finished" && e.payload.taskId === taskId,
   );
 
-/**
- * A legacy reservation whose launch never started the command (no sid, no instance): no launch
- * writes one any more, only rows from before the cutover remain.
- */
+/** A managed reservation whose start has not been dispatched. */
 async function reservation(c: Conv, id: string): Promise<void> {
-  const now = new Date();
-  await store.insert(
-    {
+  await store.reserveManaged(
+    taskReservation({
       id,
       orgId: c.orgId,
       conversationId: c.conversationId,
-      sandboxConversationId: c.conversationId,
       deviceId: c.deviceId,
-      runId: "run-1",
-      callId: "call-1",
       triggerAccountId: c.accountId,
       description: "Launching",
-      command: "sleep 1",
-      sid: null,
-      outputPath: `.capybara/tasks/${id}.out`,
-      startedAt: now,
-      deadlineAt: new Date(now.getTime() + 60_000),
-      sandboxCreatedAt: null,
-    },
-    "reserved",
+    }),
+    10,
   );
 }
 
@@ -537,7 +525,7 @@ describe("TaskOutput: leases, reservations, reporting", () => {
     expect(textOf(await waiting)).toMatch(/^Status: running/);
   });
 
-  it("a legacy reservation (no sid) is still starting, answered at once with and without block", async () => {
+  it("a pending reservation is still starting, answered at once with and without block", async () => {
     const c = await conversation();
     const id = "bt_yyyyyy";
     await reservation(c, id);
@@ -550,15 +538,12 @@ describe("TaskOutput: leases, reservations, reporting", () => {
       );
       expect(Date.now() - t0).toBeLessThan(2400);
     }
-    // a legacy launch that never started, its reason in the old launcher's raw words
+    // The pending start failed before dispatch.
     await sql`UPDATE capybara.background_tasks
-      SET status = 'failed', finished_at = now(), lost_reason = 'launch failed: boom'
+      SET status = 'failed', launch_state = 'terminal', finished_at = now(), lost_reason = 'launch_abandoned'
       WHERE id = ${id}`.execute(raw);
     const r = await output(c, { task_id: id });
     expect(textOf(r)).toContain("[No output: the command never started.]");
-    // never the raw reason: the model is told what to do instead
-    expect(textOf(r)).not.toContain("boom");
-    expect(textOf(r)).toContain("call Bash with run_in_background again");
     const s = await stop(c, { task_id: id });
     expect(textOf(s)).toContain("had already finished");
     expect(textOf(s)).toContain("[No output: the command never started.]");
@@ -687,11 +672,11 @@ describe("TaskList", () => {
     const finished = status === "running" ? null : new Date(now - ago * 60_000);
     await sql`INSERT INTO capybara.background_tasks (id, org_id, conversation_id,
         sandbox_conversation_id, device_id, run_id, call_id, trigger_account_id, description,
-        command, sid, output_path, status, exit_code, started_at, finished_at, deadline_at,
+        command, operation_id, working_root, retain_until, launch_state, output_path, status, exit_code, started_at, finished_at, deadline_at,
         sandbox_created_at)
       VALUES (${id}, ${c.orgId}, ${opts.conversationId ?? c.conversationId}, ${c.conversationId},
         ${c.deviceId}, 'run-1', ${`call-${id}`}, ${c.accountId}, ${opts.description ?? id},
-        'true', '4242', ${`/workspace/.capybara/tasks/${id}.out`}, ${status},
+         'true', ${id}, '/workspace', now() + interval '1 day', ${status === "running" ? "pending" : "terminal"}, ${`/workspace/.capybara/tasks/${id}.out`}, ${status},
         ${opts.exitCode ?? null}, ${new Date(now - (ago + 2) * 60_000)}, ${finished},
         ${new Date(Date.now() + 3_600_000)}, ${new Date()})`.execute(raw);
     return id;

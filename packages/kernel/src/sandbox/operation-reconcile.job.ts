@@ -10,6 +10,7 @@ import {
   SandboxPermissionUnsupportedError,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
+import { NoResultError } from "kysely";
 import { MANAGED_STOP_GRACE_MS, ManagedInstanceMismatchError } from "../background/managed.js";
 import { BackgroundTaskStopper } from "../background/stop.js";
 import { type BackgroundTaskRow, BackgroundTaskStore } from "../background/store.js";
@@ -20,6 +21,7 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { checkManagedStart, type ManagedStartArgs } from "./held-operations.js";
 import { type OperationIntent, SandboxOperationIntents } from "./operation-intents.js";
+import { MANAGED_REVOKE_ATTEMPTS, type ResumeStopProof } from "./operation-revoke.js";
 import { DeviceProviders } from "./providers.js";
 import { SandboxService } from "./sandbox.service.js";
 
@@ -28,6 +30,8 @@ import { SandboxService } from "./sandbox.service.js";
  * after its admission deadline (the margin a holder record keeps too).
  */
 const OPERATION_END_MARGIN_MS = 10 * 60_000;
+
+class StopClaimInProgress extends Error {}
 
 /** Called only by the maintenance consumer. It has no native dispatch or lease token API. */
 @Injectable()
@@ -40,7 +44,14 @@ export class SandboxOperationReconcileJob {
     @Inject(BackgroundTaskStore)
     private readonly tasks: Pick<BackgroundTaskStore, "byOperation" | "settleOwedCancel">,
     @Inject(BackgroundTaskStopper)
-    private readonly stopper: Pick<BackgroundTaskStopper, "stop" | "settleRevokedUnconfirmed">,
+    private readonly stopper: Pick<
+      BackgroundTaskStopper,
+      | "stop"
+      | "settleRevokedUnconfirmed"
+      | "settleDestroyed"
+      | "settleStopUnconfirmed"
+      | "settleResumeExit"
+    >,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     /** Where a recovered start's refusal keeps the provider's own message (never the task's). */
     @Optional() @Inject(KERNEL_LOGGER) private readonly log?: Pick<KernelLogger, "warn">,
@@ -99,11 +110,12 @@ export class SandboxOperationReconcileJob {
     if (row.retain_until.getTime() <= Date.now()) {
       await this.intents.abandonBackgroundLaunch(row.operation_id, "expired");
       const now = await this.intents.read(row.operation_id);
-      if (now.state === "revoked" && !now.revoke_acknowledged) await this.revoke(row.operation_id);
+      if (now.state === "revoked" && !now.revoke_acknowledged)
+        await this.revoke(row.operation_id, 0);
       return;
     }
     if (row.state === "revoked") {
-      await this.revoke(row.operation_id);
+      await this.revoke(row.operation_id, 0);
       return;
     }
     if (row.state === "dispatching") {
@@ -207,21 +219,112 @@ export class SandboxOperationReconcileJob {
       await this.intents.deferBackgroundRecovery(operationId);
     }
   }
-  async revoke(operationId: string): Promise<void> {
+  async revoke(operationId: string, attempt?: number, orgId?: string): Promise<void> {
+    let row: OperationIntent;
     try {
-      await this.revokeOnce(operationId);
+      row = await this.intents.read(operationId);
+    } catch (error) {
+      if (error instanceof NoResultError) return;
+      throw error;
+    }
+    if (orgId !== undefined && row.org_id !== orgId) return;
+    if (row.method === "backgroundStart" && row.state === "background-running") {
+      await this.intents.adoptOwedStop(row);
+      row = await this.intents.read(operationId);
+    }
+    if (row.state !== "revoked" || row.revoke_acknowledged) return;
+    try {
+      if (await this.destructionRecorded(row)) {
+        if (row.method === "backgroundStart") {
+          const task = await this.tasks.byOperation(operationId);
+          if (task) {
+            if (task.orgId !== row.org_id)
+              throw new SandboxOperationOutcomeUnknownError(
+                "The task does not belong to the start's org",
+              );
+            await this.stopper.settleDestroyed(task);
+            await this.tasks.settleOwedCancel(task.id);
+          }
+        }
+        await this.intents.acknowledgeRevocation(operationId, { destroyed: true });
+        return;
+      }
     } catch {
-      await this.intents.deferRevocation(operationId);
+      // A database/settlement failure is not a failed device attempt. Keep the original delivery
+      // eligible, including proof written after the device or org was deleted.
+      await this.intents.deferRevocation(operationId, { retry: attempt ?? 0 });
+      return;
+    }
+    const managed = row.method === "backgroundStart";
+    // At the limit, only the dead letter or a newly attached exact ref carries the current
+    // counter. Stale jobs and launch reconciliation cannot restart the retry chain.
+    if (
+      managed &&
+      (attempt !== undefined
+        ? attempt !== row.revoke_attempt
+        : row.revoke_attempt >= MANAGED_REVOKE_ATTEMPTS)
+    )
+      return;
+    try {
+      await this.revokeOnce(row);
+    } catch (error) {
+      if (error instanceof StopClaimInProgress) {
+        await this.intents.deferRevocation(operationId, { retry: row.revoke_attempt });
+        return;
+      }
+      await this.intents.deferRevocation(
+        operationId,
+        managed
+          ? {
+              row,
+              exhausted: async () => {
+                const task = await this.tasks.byOperation(operationId);
+                if (task?.orgId === row.org_id) await this.stopper.settleStopUnconfirmed(task);
+              },
+            }
+          : undefined,
+      );
     }
   }
-  private async revokeOnce(operationId: string): Promise<void> {
-    const row = await this.intents.read(operationId);
-    if (row.state !== "revoked" || row.revoke_acknowledged) return;
-    // a launched background start is cancelled by its exact ref, never by the operation revoke;
-    // one revoked before its ref is known keeps the exact operation revoke below
-    if (row.method === "backgroundStart" && row.execution_ref !== null) {
-      await this.revokeBackground(row);
-      return;
+
+  /** A failed bookkeeping transaction retries the proof itself, without calling the device again. */
+  async settleResumeProof(
+    orgId: string,
+    operationId: string,
+    proof: ResumeStopProof,
+    repair = 0,
+  ): Promise<void> {
+    try {
+      await this.intents.applyResumeProof(orgId, operationId, proof, async () => {
+        const task = await this.tasks.byOperation(operationId);
+        if (!task) return;
+        if (task.orgId !== orgId)
+          throw new Error("Background stop proof does not match the task's org");
+        if (proof.ref === null) {
+          await this.stopper.settleRevokedUnconfirmed(task);
+        } else {
+          await this.stopper.settleResumeExit(task, proof.result);
+          await this.tasks.settleOwedCancel(task.id);
+        }
+      });
+    } catch (error) {
+      this.log?.warn("could not settle a confirmed pre-resume background stop", {
+        operationId,
+        repair,
+        err: error,
+      });
+      await this.intents.recordResumeProof(orgId, operationId, proof, repair + 1);
+    }
+  }
+
+  private async revokeOnce(row: OperationIntent): Promise<void> {
+    const operationId = row.operation_id;
+    if (row.method === "backgroundStart") {
+      // A known ref owes an exact stop. Without one the exact operation revoke is owed below.
+      if (row.execution_ref !== null) {
+        await this.revokeBackground(row);
+        return;
+      }
     }
     const instance = await this.db
       .selectFrom("device_instances")
@@ -235,9 +338,7 @@ export class SandboxOperationReconcileJob {
       instance.provider !== row.provider ||
       String(instance.created_at.getTime()) !== row.instance_generation
     ) {
-      // ... only the old incarnation's own end (a start may outlive both: its exact stop or the
-      // retirement settles it)
-      if (row.method !== "backgroundStart" && (await this.incarnationEnded(row))) {
+      if (row.method !== "backgroundStart" && this.foregroundTimeLimitPassed(row)) {
         await this.intents.acknowledgeRevocation(operationId);
         return;
       }
@@ -261,25 +362,24 @@ export class SandboxOperationReconcileJob {
       const task = await this.tasks.byOperation(row.operation_id);
       if (task) await this.stopper.settleRevokedUnconfirmed(task);
     }
-    await this.intents.acknowledgeRevocation(operationId);
+    await this.intents.acknowledgeRevocation(operationId, {
+      withoutRef: row.method === "backgroundStart",
+    });
   }
-  /**
-   * Whether a foreground operation (exec, read, write) of an incarnation that no longer runs has
-   * provably ended, so its owed revoke has nothing left to reach: the provider confirmed that
-   * incarnation's destruction (recorded in `device_instance_destructions`), or the operation is
-   * past its device-enforced bound (admitted before its deadline, then cut by the in-sandbox time
-   * limit of `maxCommandSeconds`). Both read only PostgreSQL and the clock, so every replica
-   * decides alike; without either the revoke stays owed.
-   */
-  private async incarnationEnded(row: OperationIntent): Promise<boolean> {
+  /** Provider evidence is keyed by the scoped intent's globally unique device and incarnation. */
+  private async destructionRecorded(row: OperationIntent): Promise<boolean> {
     const destroyed = await this.db
       .selectFrom("device_instance_destructions")
       .select("device_id")
       .where("device_id", "=", row.device_id)
       .where("provider", "=", row.provider)
       .where("instance_generation", "=", row.instance_generation)
+      .where("confirmed", "=", true)
       .executeTakeFirst();
-    if (destroyed) return true;
+    return destroyed !== undefined;
+  }
+  /** A foreground command is bounded even after its instance stops serving requests. */
+  private foregroundTimeLimitPassed(row: OperationIntent): boolean {
     const maxCommandMs = this.config.get().sandbox.limits.maxCommandSeconds * 1000;
     return Date.now() > row.deadline.getTime() + maxCommandMs + OPERATION_END_MARGIN_MS;
   }
@@ -299,7 +399,10 @@ export class SandboxOperationReconcileJob {
     const task = await this.tasks.byOperation(row.operation_id);
     if (task?.status === "running") {
       const after = await this.stopper.stop(task, "revoked", AbortSignal.timeout(30_000));
-      if (after.status === "running") throw owed("The task's stop is pending or claimed elsewhere");
+      if (after.status === "running") {
+        if (after.stoppingAt !== null) throw new StopClaimInProgress();
+        throw owed("The task's stop is pending");
+      }
       if (after.launchState === "terminal") {
         await this.intents.acknowledgeRevocation(row.operation_id);
         return;
@@ -316,8 +419,7 @@ export class SandboxOperationReconcileJob {
       throw owed("The recorded execution reference does not match its start");
     const r = await this.sandbox.ifRunning(
       row.device_id,
-      // the exact stop of a revoked start: an exact-ref drain (8.5)
-      { createdAt: new Date(generation), exactRef: true },
+      { createdAt: new Date(generation) },
       async (p, h, signal) => {
         if (h.id !== ref.instanceId) throw new ManagedInstanceMismatchError();
         if (!p.background)

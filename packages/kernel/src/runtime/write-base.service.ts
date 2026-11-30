@@ -11,7 +11,7 @@ import {
   KernelReadNotAdmitted,
   KernelReadUnsupported,
 } from "../sandbox/kernel-read.js";
-import { RetirementPendingError, SandboxService } from "../sandbox/sandbox.service.js";
+import { SandboxService } from "../sandbox/sandbox.service.js";
 import {
   checkFilePathShape,
   checkToolPath,
@@ -152,16 +152,14 @@ function utf8(data: Uint8Array): string | null {
 /**
  * The failures that only mean "no base now": the device's instance is not running, the read was
  * not admitted (the run moved on, the authority refused it) or its runtime cannot enforce a
- * read-only read, the sandbox is busy, the device is gone, its provider off or an earlier instance
- * still awaits retirement, or the model's path is malformed (`Write` refuses it with the same
- * `ToolError`).
+ * read-only read, the sandbox is busy, the device is gone, its provider is off, or the model's
+ * path is malformed (`Write` refuses it with the same `ToolError`).
  */
 export function expectedNoBase(err: unknown): boolean {
   if (
     err instanceof KernelReadInstanceNotRunning ||
     err instanceof KernelReadNotAdmitted ||
     err instanceof KernelReadUnsupported ||
-    err instanceof RetirementPendingError ||
     err instanceof ToolError
   )
     return true;

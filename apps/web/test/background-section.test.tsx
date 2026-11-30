@@ -487,6 +487,29 @@ describe("the task output panel", () => {
     expect(within(panel).getByText("port 3000 in use")).toBeTruthy();
   });
 
+  it("shows an unknown end and asks the owner to check the device", async () => {
+    api({
+      tasks: [
+        task({
+          status: "lost",
+          lostReason: "stop_unconfirmed",
+          finishedAt: "2026-10-26T06:01:16Z",
+        }),
+      ],
+    });
+    window.history.replaceState(null, "", `/chat/c1#bg-${TASK}`);
+    await renderChatRoute();
+    const panel = await screen.findByRole("complementary", { name: "Start the dev server" });
+
+    expect(await within(panel).findByText("End status unknown")).toBeTruthy();
+    expect(
+      within(panel).getByText(
+        "Check the device directly to see whether the task is still running.",
+      ),
+    ).toBeTruthy();
+    expect(within(panel).queryByRole("button", { name: /stop/i })).toBeNull();
+  });
+
   it("a task on an offline local device names the device, never the sandbox", async () => {
     api(
       { tasks: [task({ status: "completed", exitCode: 0, finishedAt: "2026-10-26T06:01:16Z" })] },

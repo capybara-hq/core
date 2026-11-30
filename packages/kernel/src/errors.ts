@@ -562,9 +562,7 @@ export const ERROR_CODES = {
    * B1: a cloud device's snapshot found applied limits it could not establish exactly; no operation
    * is admitted until a lifecycle action (a file reset) establishes them.
    */
-  "device.permission_reconcile_required": 409,
   /** A cloud device's earlier instance may run legacy work no evidence can cover (8.5). */
-  "device.recreate_required": 503,
   /**
    * A cloud device's network above its org's or the platform's ceiling, a host outside its org's
    * list, or a widening through an API token or the Platform tool (narrow only).

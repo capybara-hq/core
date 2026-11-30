@@ -126,6 +126,7 @@ export interface SandboxOperationIntentsTable {
   holder_token: Generated<string>;
   result: Json<unknown>;
   reconcile_attempt: Generated<number>;
+  revoke_attempt: Generated<number>;
   outcome_unknown: Generated<boolean>;
   revoke_acknowledged: Generated<boolean>;
   created_at: Ts;
@@ -2283,6 +2284,7 @@ export interface DeviceInstanceRetirementIdentitiesTable {
 }
 
 export interface DeviceInstanceDestructionsTable {
+  confirmed: Generated<boolean>;
   device_id: string;
   provider: string;
   instance_generation: string;

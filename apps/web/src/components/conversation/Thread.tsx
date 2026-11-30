@@ -992,16 +992,18 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
           <RunDivider
             kind="notice"
             text={
-              e.exitCode === null
-                ? tb("noticeNoCode", {
-                    description: e.description,
-                    status: tb(`status.${e.status}`),
-                  })
-                : tb("notice", {
-                    description: e.description,
-                    status: tb(`status.${e.status}`),
-                    code: e.exitCode,
-                  })
+              e.status === "end_unknown"
+                ? tb("noticeEndUnknown", { description: e.description })
+                : e.exitCode === null
+                  ? tb("noticeNoCode", {
+                      description: e.description,
+                      status: tb(`status.${e.status}`),
+                    })
+                  : tb("notice", {
+                      description: e.description,
+                      status: tb(`status.${e.status}`),
+                      code: e.exitCode,
+                    })
             }
             {...(onOpenTask
               ? { action: { label: tb("open"), onClick: () => onOpenTask(e.taskId) } }

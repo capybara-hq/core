@@ -5,7 +5,7 @@ import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { BackgroundTaskFinisher } from "../../src/background/finish.js";
-import { newTaskId, taskOutputPath } from "../../src/background/launch.js";
+import { newTaskId } from "../../src/background/launch.js";
 import { BackgroundTaskStore } from "../../src/background/store.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -26,6 +26,7 @@ import {
   runJobId,
   SUBAGENT_RUN_QUEUE_NAME,
 } from "../../src/runtime/run-queue.js";
+import { seedAcknowledgedTask } from "../helpers/background-reservation.js";
 import { seedQueued } from "../helpers/conversations.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -492,23 +493,14 @@ describe("the ensure-run backstop", () => {
     const store = api.app.get(BackgroundTaskStore);
     const id = newTaskId();
     const startedAt = new Date(Date.now() - 5_000);
-    await store.insert({
+    await seedAcknowledgedTask(raw, {
       id,
       orgId,
       conversationId: convId,
       sandboxConversationId: convId,
-      // a row without a process: no instance to address
-      deviceId: null,
       runId: randomUUID(),
-      callId: "call-x",
       triggerAccountId: ownerId,
-      description: `Task ${id}`,
-      command: "true",
-      sid: "4242",
-      outputPath: taskOutputPath(id),
       startedAt,
-      deadlineAt: new Date(startedAt.getTime() + 3_600_000),
-      sandboxCreatedAt: new Date(),
     });
     const task = await store.get(id);
     if (!task) throw new Error("task row missing");

@@ -392,7 +392,11 @@ export interface SandboxBackground {
     | { data: Uint8Array; offset: number; nextOffset: number; totalBytes: number }
     | { unavailable: "lost" | "expired" }
   >;
-  /** Persist pending cancellation while unreachable; apply it before an explicit resume can run work. */
+  /**
+   * The kernel may call this on a suspended instance before resuming it. If the stop cannot
+   * complete immediately, durably record the exact cancellation before returning
+   * `cancel-pending`, and apply it before resume can run any work from that execution.
+   */
   stop(
     h: SandboxHandle,
     ref: SandboxExecutionRef,

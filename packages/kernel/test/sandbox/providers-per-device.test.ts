@@ -7,7 +7,7 @@ import { DEVICE_PROVIDER_EXTENSION_POINT, type DeviceProvider } from "@capybara-
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -475,38 +475,6 @@ describe("per-provider sweeps", () => {
     disable(orgId, "device-fake-b");
     expect(await s.suspendIdle(later(DAY))).toBe(1);
     expect(await instanceRow(b)).toMatchObject({ status: "suspended" });
-  });
-
-  it("the reconcile sweep keeps one cursor per provider that can update", async () => {
-    const updatable = (e: DeviceProviderEntry): DeviceProviderEntry => ({
-      ...e,
-      impl: { ...e.impl, update: async () => "updated" as const },
-    });
-    const s = service(() => [updatable(fakeA), updatable(fakeB)]);
-    await s.reconcileMarked();
-    const keys = (await redis.keys("capk:sandbox-reconcile-cursor:*")).sort();
-    expect(keys).toEqual([
-      "capk:sandbox-reconcile-cursor:device-fake",
-      "capk:sandbox-reconcile-cursor:device-fake-b",
-    ]);
-  });
-
-  it("the reconcile sweep calls each provider only for its own marked devices", async () => {
-    const updatable = (e: DeviceProviderEntry): DeviceProviderEntry => ({
-      ...e,
-      impl: { ...e.impl, update: async () => "updated" as const },
-    });
-    const a = await seedCloud("device-fake");
-    const b = await seedCloud("device-fake-b");
-    await run(service(), a);
-    await run(service(), b);
-    await sql`UPDATE capybara.devices SET permission_reconcile_required = true
-      WHERE id IN (${a}, ${b})`.execute(raw);
-    // only device-fake can update: device-fake-b's marked device is never visited
-    const s = service(() => [updatable(fakeA), fakeB]);
-    const visited = vi.spyOn(s, "reconcileLimits");
-    await s.reconcileMarked();
-    expect(visited.mock.calls.map((c) => c[0])).toEqual([a]);
   });
 });
 

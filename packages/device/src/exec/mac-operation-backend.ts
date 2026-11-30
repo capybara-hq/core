@@ -105,11 +105,7 @@ export type MacOperationBackend = Required<
     ownership(): SupervisorOwnership;
     settle(signal: AbortSignal): Promise<void>;
     /** Unsettled work of generations other than `generation` (default: this backend's). */
-    retirementObligations(generation?: string): number;
-    /** Journal coverage starts before a newly bound generation admits operations. */
-    beginRetirementCoverage(bindingId: string): Promise<void>;
-    /** Durable, complete terminal evidence for this exact binding, when present. */
-    retirementCheckpoint(generation: string, bindingId: string): string | undefined;
+    unsettledOtherGenerations(generation?: string): number;
     /**
      * Settles unknown work whose processes no worker of this run owns (an earlier program run's,
      * or a worker that failed after its launch) once they are proven gone, killing a process group
@@ -659,11 +655,8 @@ export async function createLocalOperationBackend(
       stopOwned: (opts) => supervisor.stopOwned(opts),
       blockersBesidesLiveBackground: (generation) =>
         supervisor.blockersBesidesLiveBackground(generation),
-      retirementObligations: (generation) =>
-        supervisor.retirementObligations(generation ?? options.instanceGeneration),
-      beginRetirementCoverage: (bindingId) => supervisor.beginRetirementCoverage(bindingId),
-      retirementCheckpoint: (generation, bindingId) =>
-        supervisor.retirementCheckpoint(generation, bindingId),
+      unsettledOtherGenerations: (generation) =>
+        supervisor.unsettledOtherGenerations(generation ?? options.instanceGeneration),
       settleOrphans: () => supervisor.settleOrphans(),
       dispose: () => {
         supervisor.close();

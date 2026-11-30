@@ -1,14 +1,11 @@
 import { SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { BackgroundTaskPollJob } from "../../src/background/poll.job.js";
-import { BackgroundTaskStopper } from "../../src/background/stop.js";
 import type { BackgroundTaskRow } from "../../src/background/store.js";
 import { BackgroundTasks } from "../../src/background/tasks.service.js";
 import { DeviceProjectsService } from "../../src/devices/device-projects.service.js";
 import { ApiError } from "../../src/errors.js";
 import { ProjectKnowledgeService } from "../../src/runtime/project/knowledge.service.js";
 import type { ExecutionClaim } from "../../src/runtime/run-execution.js";
-import { RetirementPendingError } from "../../src/sandbox/sandbox.service.js";
 import { SandboxFileReader } from "../../src/sandbox/sandbox-file-reader.js";
 import { SkillInvoker } from "../../src/skills/invoke.js";
 
@@ -17,8 +14,7 @@ import { SkillInvoker } from "../../src/skills/invoke.js";
  * starts the device for its owner (`ensureRunningForOwner`) and goes through `withBrowse`,
  * run-start knowledge reads through `withKernelRead` and the kernel's file read through
  * `withOperations` under the run's execution claim, a person's project skill invocation renders a
- * stub without any device call, and background reads, stops and polls of a legacy (SID) task
- * never run any exec (the SID path is gone, W5-P2). Real admission of these routes is covered by
+ * stub without any device call, and managed background output uses an exact reference. Real admission of these routes is covered by
  * `kernel-reads.test.ts`.
  */
 
@@ -418,7 +414,7 @@ describe("the kernel's file read (agents.register-skill)", () => {
 });
 
 describe("background tasks (HTTP output and stop)", () => {
-  const base = {
+  const managed: BackgroundTaskRow = {
     id: "bt_aaaaaa",
     orgId: ORG,
     conversationId: CONV,
@@ -429,7 +425,6 @@ describe("background tasks (HTTP output and stop)", () => {
     triggerAccountId: ACC,
     description: "d",
     command: "sleep 1",
-    sid: "42",
     outputPath: `${WS}/.capybara/tasks/bt_aaaaaa.out`,
     status: "running",
     lostReason: null,
@@ -438,18 +433,25 @@ describe("background tasks (HTTP output and stop)", () => {
     finishedAt: null,
     deadlineAt: new Date(1e13),
     sandboxCreatedAt: new Date(1000),
-    killPending: false,
     readOffset: 0,
     stoppingAt: null,
-    launchState: "legacy",
-    operationId: null,
-    workingRoot: null,
+    launchState: "acknowledged",
+    operationId: "op1",
+    workingRoot: WS,
     retainUntil: null,
-    executionRef: null,
-    instanceId: null,
-    instanceGeneration: null,
+    executionRef: {
+      executionId: "x1",
+      operationId: "op1",
+      instanceId: "h1",
+      instanceGeneration: "1000",
+    },
+    instanceId: "h1",
+    instanceGeneration: "1000",
     cancelRequestedAt: null,
-  } as unknown as BackgroundTaskRow;
+    cancelRequestedBy: null,
+    cancelFailure: null,
+    cancelFailureDetail: null,
+  };
   const stopper = { stop: vi.fn(async (t: BackgroundTaskRow) => t) };
   const tasks = (task: BackgroundTaskRow) =>
     new BackgroundTasks(
@@ -463,174 +465,15 @@ describe("background tasks (HTTP output and stop)", () => {
     );
   beforeEach(() => stopper.stop.mockClear());
 
-  it("a running legacy task's output is the retirement gate's actionable refusal", async () => {
-    await expect(tasks(base).output(ORG, CONV, ACC, base.id, 100)).rejects.toBeInstanceOf(
-      RetirementPendingError,
-    );
-    expect(sb.ifRunning).not.toHaveBeenCalled();
-  });
-
-  it("a finished legacy task's output is never read by an exec", async () => {
-    const done = { ...base, status: "completed" } as unknown as BackgroundTaskRow;
-    await expect(tasks(done).output(ORG, CONV, ACC, base.id, 100)).rejects.toMatchObject({
-      code: "background_task.output_unavailable",
-    });
-    expect(sb.ifRunning).not.toHaveBeenCalled();
-  });
-
-  it("a legacy task's stop goes to the stopper, which never signals it", async () => {
-    await tasks(base).stop(ORG, CONV, ACC, base.id);
-    expect(stopper.stop).toHaveBeenCalledTimes(1);
-  });
-
   it("a managed task reads by its exact ref (an exact-ref drain, no exec)", async () => {
-    const managed = {
-      ...base,
-      sid: null,
-      launchState: "acknowledged",
-      operationId: "op1",
-      instanceId: "h1",
-      instanceGeneration: "1000",
-      executionRef: {
-        executionId: "x1",
-        operationId: "op1",
-        instanceId: "h1",
-        instanceGeneration: "1000",
-      },
-    } as unknown as BackgroundTaskRow;
-    await expect(tasks(managed).output(ORG, CONV, ACC, base.id, 100)).rejects.toBeInstanceOf(
+    await expect(tasks(managed).output(ORG, CONV, ACC, managed.id, 100)).rejects.toBeInstanceOf(
       ApiError,
     );
     expect(sb.ifRunning).toHaveBeenCalledTimes(1);
-    expect(sb.ifRunning.mock.calls[0]?.[1]).toEqual({ createdAt: new Date(1000), exactRef: true });
+    expect(sb.ifRunning.mock.calls[0]?.[1]).toEqual({ createdAt: new Date(1000) });
     await tasks(managed)
-      .stop(ORG, CONV, ACC, base.id)
+      .stop(ORG, CONV, ACC, managed.id)
       .catch(() => undefined);
     expect(stopper.stop).toHaveBeenCalledTimes(1);
-  });
-
-  it("a finished legacy task that never started answers not_started, with no device call", async () => {
-    const never = {
-      ...base,
-      sid: null,
-      sandboxCreatedAt: null,
-      status: "failed",
-    } as unknown as BackgroundTaskRow;
-    await expect(tasks(never).output(ORG, CONV, ACC, base.id, 100)).rejects.toMatchObject({
-      code: "background_task.output_unavailable",
-      details: [{ reason: "not_started", provider: "device-fake" }],
-    });
-    expect(sb.ifRunning).not.toHaveBeenCalled();
-  });
-});
-
-describe("the legacy stop and poll (W3-L review M2, M4)", () => {
-  const task = {
-    id: "bt_aaaaaa",
-    deviceId: DEV,
-    sid: "42",
-    status: "running",
-    launchState: "legacy",
-    sandboxCreatedAt: new Date(1000),
-    conversationId: CONV,
-    sandboxConversationId: CONV,
-    triggerAccountId: ACC,
-    deadlineAt: new Date(1e13),
-  } as unknown as BackgroundTaskRow;
-  const store = {
-    claimStop: vi.fn(async () => true),
-    releaseStop: vi.fn(async () => {}),
-    get: vi.fn(async () => task),
-  };
-  const finisher = { finish: vi.fn(async () => true) };
-  const stopper = () =>
-    new BackgroundTaskStopper(store as never, finisher as never, sb as never, fakeDb(), log);
-  /** `ifRunning` that runs its callback on a running instance with the held exec. */
-  const running = () =>
-    sb.ifRunning.mockImplementation(async (...a: unknown[]) => {
-      const fn = a[2] as (p: unknown, h: unknown, s: AbortSignal) => Promise<unknown>;
-      return { kind: "ran", value: await fn(sb.held, H, new AbortController().signal) };
-    });
-  beforeEach(() => {
-    store.releaseStop.mockClear();
-    finisher.finish.mockClear();
-  });
-
-  it("a stop on a running instance refuses before any exec and gives up its claim", async () => {
-    running();
-    await expect(stopper().stop(task, "person")).rejects.toBeInstanceOf(RetirementPendingError);
-    expect(sb.held.exec).not.toHaveBeenCalled();
-    expect(store.releaseStop).toHaveBeenCalledTimes(1);
-    expect(finisher.finish).not.toHaveBeenCalled();
-  });
-
-  it("a stop whose instance is gone finishes without any exec", async () => {
-    sb.ifRunning.mockResolvedValueOnce({ kind: "not_running", status: "gone" });
-    await stopper().stop(task, "person");
-    expect(sb.held.exec).not.toHaveBeenCalled();
-    expect(finisher.finish).toHaveBeenCalledTimes(1);
-  });
-
-  it("a running legacy instance is left alone, logged once per instance at info", async () => {
-    running();
-    const info = vi.fn();
-    const warn = vi.fn();
-    const markers = new Set<string>();
-    const redis = {
-      set: vi.fn(async (key: string) => {
-        const prev = markers.has(key) ? "1" : null;
-        markers.add(key);
-        return prev;
-      }),
-    };
-    const job = new BackgroundTaskPollJob(
-      {
-        runningLegacy: async () => [task],
-        runningManaged: async () => [],
-        owedCancels: async () => [],
-        failAbandonedLaunches: async () => [],
-      } as never,
-      finisher as never,
-      {} as never,
-      sb as never,
-      { get: () => ({ sandbox: { background: { pollSeconds: 5 } }, tools: {} }) } as never,
-      {} as never,
-      { info, warn, error: vi.fn(), debug: vi.fn() } as never,
-      {} as never,
-      redis as never,
-    );
-    await job.pollOnce();
-    await job.pollOnce();
-    expect(sb.held.exec).not.toHaveBeenCalled();
-    expect(finisher.finish).not.toHaveBeenCalled();
-    expect(warn).not.toHaveBeenCalled();
-    expect(info.mock.calls.filter((c) => String(c[0]).includes("retirement gate"))).toHaveLength(1);
-  });
-
-  it("a legacy instance that is suspended or replaced finishes its task without any exec", async () => {
-    const job = new BackgroundTaskPollJob(
-      {
-        runningLegacy: async () => [task],
-        runningManaged: async () => [],
-        owedCancels: async () => [],
-        failAbandonedLaunches: async () => [],
-      } as never,
-      finisher as never,
-      {} as never,
-      sb as never,
-      { get: () => ({ sandbox: { background: { pollSeconds: 5 } }, tools: {} }) } as never,
-      {} as never,
-      log,
-      {} as never,
-    );
-    sb.ifRunning.mockResolvedValueOnce({ kind: "not_running", status: "suspended" });
-    await job.pollOnce();
-    sb.ifRunning.mockResolvedValueOnce({ kind: "other_instance" });
-    await job.pollOnce();
-    expect(sb.held.exec).not.toHaveBeenCalled();
-    expect(finisher.finish.mock.calls.map((c) => (c as unknown[])[1])).toEqual([
-      { status: "lost", lostReason: "sandbox_suspended", killPending: true },
-      { status: "lost", lostReason: "sandbox_recreated", killPending: false },
-    ]);
   });
 });
