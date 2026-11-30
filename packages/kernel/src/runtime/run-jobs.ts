@@ -68,11 +68,10 @@ export async function lockWaitRowsIn(
   };
 }
 
-/** The job carries its conversation's org for processing and worker events. */
+/** Run workers resolve the owning org from the conversation. */
 export interface RunJobData {
   runId: string;
   conversationId: string;
-  orgId: string;
 }
 
 /** 同一触发点（会话 + 最新用户消息 seq）只投递一次。 */
@@ -172,17 +171,12 @@ export class RunJobs {
    * commits or rolls back with the run row, on the queue of the conversation's `kind`. Returns
    * false when the same job id is already owed (nothing written; the caller creates no run).
    */
-  owe(
-    data: Omit<RunJobData, "orgId">,
-    jobId: string,
-    kind: ConversationKind,
-    orgId: string,
-  ): Promise<boolean> {
+  owe(data: RunJobData, jobId: string, kind: ConversationKind, orgId: string): Promise<boolean> {
     return this.outbox.add<RunJobData>({
       queue: runQueueNameFor(kind),
       name: RUN_JOB,
       jobId,
-      data: { ...data, orgId },
+      data,
       orgId,
     });
   }
@@ -364,7 +358,7 @@ export class RunResume {
       queue: runQueueNameFor(conv.kind),
       name: RUN_JOB,
       jobId: resumeJobId(row.conversation_id, waitId),
-      data: { runId, conversationId: row.conversation_id, orgId: conv.org_id },
+      data: { runId, conversationId: row.conversation_id },
       orgId: conv.org_id,
     });
     return "queued";

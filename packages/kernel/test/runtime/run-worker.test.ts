@@ -8,6 +8,7 @@ import { conversationTopic, EventLog } from "../../src/conversations/event-log.j
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { currentScope } from "../../src/infra/database/org-scope.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
 import { LangGraphLoop } from "../../src/runtime/langgraph-loop.js";
 import type { AgentLoop, LoopContext, LoopOutcome } from "../../src/runtime/loop.js";
@@ -854,6 +855,19 @@ async function jobDelivered(convId: string, seq: number): Promise<void> {
   );
 }
 
+/** Replaces the stored job data with the shape already in Redis before scoped mode. */
+async function writeRunPayloadWithoutOrg(conversationId: string, seq: number): Promise<string> {
+  const [run] = await runsOf(db, conversationId);
+  if (!run) throw new Error("Expected a queued run");
+  await jobDelivered(conversationId, seq);
+  await redis.hset(
+    `bull:${RUN_QUEUE_NAME}:${runJobId(conversationId, seq)}`,
+    "data",
+    JSON.stringify({ runId: run.id, conversationId }),
+  );
+  return run.id;
+}
+
 /** 删除某个触发点的运行任务（模拟任务丢失）。 */
 async function removeJob(convId: string, seq: number): Promise<void> {
   await jobDelivered(convId, seq);
@@ -970,23 +984,43 @@ describe("RunWorker（默认 loop、R29 失败与孤儿运行）", () => {
     expect(evs.filter((e) => e.type === "assistant_message").map(textOf)).toEqual(["HI"]);
   });
 
-  it("stalled 次数超限（BullMQ 判定任务失败）→ run_failed run.stalled，status failed，consumed_seq 推进，会话不卡住", async () => {
+  it("completes a queued run without an org in its payload and checks for more work", async () => {
+    const { orgId, convId } = await setup();
+    const seq = await postMessage(req, orgId, convId, "echo:hi");
+    const runId = await writeRunPayloadWithoutOrg(convId, seq);
+    let followUpScope: ReturnType<typeof currentScope>;
+    await worker(
+      {},
+      {
+        hooks: {
+          async beforeEnsureRun(conversationId) {
+            if (conversationId === convId) followUpScope = currentScope();
+          },
+        },
+      },
+    );
+    const [terminal] = await waitForTerminal(db, convId);
+    expect(terminal).toMatchObject({ type: "run_finished", runId });
+    await waitFor(async () => followUpScope !== undefined, 3_000, "completion follow-up");
+    expect(followUpScope).toEqual({ kind: "org", orgId });
+  });
+
+  it("settles a stalled job without an org in its payload and unblocks the conversation", async () => {
     const { orgId, convId } = await setup();
     const seq = await postMessage(req, orgId, convId, "echo:x");
-    const [run] = await runsOf(db, convId);
-    // 模拟 stalled 超限：BullMQ 把任务放回等待并记下延迟失败原因，下一个领取它的 worker 直接判失败
-    await jobDelivered(convId, seq);
+    const runId = await writeRunPayloadWithoutOrg(convId, seq);
+    // BullMQ leaves an exceeded stall limit on the waiting job for the next worker to fail.
     await redis.hset(
       `bull:${RUN_QUEUE_NAME}:${runJobId(convId, seq)}`,
       "defa",
       "job stalled more than allowable limit",
     );
-    // 死去的持有者留下的会话锁
-    await redis.set(`capk:conv-run:${convId}`, `${run?.id}/abandoned-acquisition`, "PX", 1000);
+    // The stalled worker left a conversation lock.
+    await redis.set(`capk:conv-run:${convId}`, `${runId}/abandoned-acquisition`, "PX", 1000);
     await worker();
     const [t] = await waitForTerminal(db, convId);
     expect(t?.type).toBe("run_failed");
-    expect(t?.runId).toBe(run?.id);
+    expect(t?.runId).toBe(runId);
     expect(t?.payload).toMatchObject({ error: { code: "run.stalled" } });
     await waitFor(async () => (await runsOf(db, convId))[0]?.status === "failed", 3_000);
     expect(await consumedSeq(db, convId)).toBe(seq);

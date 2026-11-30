@@ -253,7 +253,8 @@ Services never set it. It is set once, at entry points:
 | An `@OrgAction` route (`OrgGuard`) | the guarded org (`bindRequestScope`) |
 | A `@SuperAdmin` route without `@OrgAction` (`AuthGuard`) | platform |
 | An extension route (`plugin-dispatch.ts`) | its caller's org; platform for a super admin's embed |
-| `runJob` (every queue processor, extension `ctx.queue` jobs too) | the job data's `orgId`; else platform when the queue passes `{ platform: reason }`; else none |
+| `runJob` (every queue processor, extension `ctx.queue` jobs too) | the job data's `orgId` when present, explicit platform scope for a deployment-wide queue, otherwise no initial scope |
+| Run, title, suggestion, channel deliver/resume workers | resolve the org from the conversation or connection with a narrow `asPlatform` lookup, then enter `withOrgScope` |
 | `@LockedCron` / `@LockedInterval` and `ScheduledRuns.runNow` | platform |
 | A claimed run (`RunExecution.withClaim`) | the run's org |
 | A channel inbound event, a dial-in connection's frames | the connection's or device's org once resolved |

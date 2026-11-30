@@ -101,10 +101,10 @@ A new `infra/database/org-scope.ts`: an AsyncLocalStorage holding `{ kind: "org"
 | HTTP routes behind the org guard (`@OrgAction`, the workspace routes) | the guarded org |
 | Super-admin routes (platform guard) | platform |
 | `@Public` routes (login, webhooks, embeds) | none until they resolve an org; then `withOrgScope` |
-| Queue consumers (`runJob`) | the job's org (`outbox.org_id` already records it; job data carries `orgId` for org work), else platform with the job name as reason |
+| Queue consumers (`runJob`) | each org job enters its org scope. Run, title and suggestion jobs resolve it by conversation id, and channel delivery and resume jobs by connection id. Outbox rows keep their owner in `outbox.org_id`. |
 | `@LockedCron` / `@LockedInterval` sweeps | platform; a sweep that handles each org's rows in turn enters `withOrgScope` per org |
 | Run execution (`RunExecution.withClaim`) | the run's org |
-| BullMQ run completion and failure events | the run job's org, re-entered in each event callback |
+| BullMQ run completion and failure events | look up the job's conversation's org and enter it in each callback |
 | Background task finish and sub-agent delivery events | the event's org, carried from the committed row |
 | Gateway long connections (channels, dial-in) | platform for connection management; each inbound event enters its org once resolved |
 | Extension calls made for an org (`ctx` of an org-bound call) | that org |
@@ -306,11 +306,13 @@ Made while building phases 2–3 (within the decisions above):
   without `@OrgAction`, and an extension route binds its caller's org (or platform for a super
   admin's embed). A Nest guard cannot wrap the handler in an ALS run, hence the slot.
 - **Platform is never a silent fallback** (security review of phase 2): `runJob` scopes a job to
-  its data's `orgId`; a queue whose work is deployment-wide says so (`runJob(…, { platform: reason
-  })`: maintenance, plugin scope sync, extension lifecycle hooks); any other job runs with no scope
-  (§5.1's "else platform" is dropped), so a missing org fails closed and the unscoped-query check
-  reports it in phase 4. Callbacks that outlive their registrant start with no scope: the bus
-  subscriber's shared connection, like it already drops the transaction and the log context.
+  its data's `orgId` when present. A queue whose work is deployment-wide declares its reason
+  through `runJob(…, { platform: reason })` (maintenance, plugin scope sync, extension lifecycle
+  hooks). Run, title, suggestion, and channel deliver/resume payloads use stable identifiers.
+  Their consumers begin with a platform lookup that returns only the org of the conversation or
+  connection, then enter that org scope for the work. A missing row leaves the job with no work.
+  Other jobs and callbacks that outlive their registrant start with no inherited scope; this
+  fails closed and phase 4's unscoped-query check reports attempts to use org tables.
 - **Left for phase 4** (found by the review, all fail closed or stay as they are while `db.rls` is
   not `enforce`): the kernel services behind org-bound extension calls (`ctx.models.embed({ orgId
   })` and the like) enter that org; what the start sequence starts keeps the platform scope

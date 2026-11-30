@@ -9,6 +9,7 @@ import {
   type ConversationEvent,
   isAbsorbable,
 } from "../conversations/events.js";
+import { resolveConversationOrg } from "../conversations/job-org.js";
 import { PromptSuggestionQueue } from "../conversations/prompt-suggestions.js";
 import {
   effectiveDefinition,
@@ -250,12 +251,20 @@ export class RunWorker {
    */
   onCompleted(job: Job<RunJobData>, result: ProcessResult): void {
     if (result !== "ensure") return;
-    const { conversationId, runId, orgId } = job.data;
+    const { conversationId, runId } = job.data;
     this.track(
-      Promise.resolve()
-        .then(() => withOrgScope(orgId, () => this.ensureAfterRun(conversationId, runId)))
-        .catch((err) => this.log.error("cannot run completion follow-up", { runId, err })),
+      this.inConversationOrg(conversationId, () =>
+        this.ensureAfterRun(conversationId, runId),
+      ).catch((err) => this.log.error("cannot run completion follow-up", { runId, err })),
     );
+  }
+
+  private async inConversationOrg(
+    conversationId: string,
+    handle: () => Promise<void>,
+  ): Promise<void> {
+    const orgId = await resolveConversationOrg(this.db, conversationId);
+    if (orgId !== undefined) await withOrgScope(orgId, handle);
   }
 
   /** A job failed (the worker's `failed` event). */
@@ -263,11 +272,11 @@ export class RunWorker {
     this.log.error("run job failed", { jobId: job?.id, runId: job?.data.runId, err });
     if (job) {
       this.track(
-        Promise.resolve()
-          .then(() => withOrgScope(job.data.orgId, () => this.onJobFailed(job.data, err)))
-          .catch((e) =>
-            this.log.error("cannot mark failed run job", { runId: job.data.runId, err: e }),
-          ),
+        this.inConversationOrg(job.data.conversationId, () =>
+          this.onJobFailed(job.data, err),
+        ).catch((e) =>
+          this.log.error("cannot mark failed run job", { runId: job.data.runId, err: e }),
+        ),
       );
     }
   }
@@ -468,8 +477,20 @@ export class RunWorker {
 
   /** One run job (the `@Processor`s of both run queues call it). */
   async process(job: Job<RunJobData>, token: string | undefined): Promise<ProcessResult> {
-    const { runId, conversationId } = job.data;
     if (this.closing) return requeue(job, token, 0);
+    const orgId = await resolveConversationOrg(this.db, job.data.conversationId);
+    if (orgId === undefined) {
+      await this.dropCheckpoints(job.data.runId);
+      return;
+    }
+    return withOrgScope(orgId, () => this.processInOrg(job, token));
+  }
+
+  private async processInOrg(
+    job: Job<RunJobData>,
+    token: string | undefined,
+  ): Promise<ProcessResult> {
+    const { runId, conversationId } = job.data;
     const run = await this.db
       .selectFrom("runs")
       .select([
@@ -498,7 +519,7 @@ export class RunWorker {
     // 运行在等人处理（例如暂停后本任务被 stalled 机制重新投递）：不执行，续跑由处理 / 超时发起的新任务负责。
     if (run.status === "waiting") return;
     await this.hooks?.afterRunRead?.(runId, conversationId);
-    // org-filter: the run job's kernel-written conversation id; reads the conversation's own org
+    // org-filter: kernel-written conversation id scoped to its resolved org
     const conv = await this.db
       .selectFrom("conversations")
       .select(["org_id", "agent_id", "kind", "subagent_depth", "source", "account_id"])
