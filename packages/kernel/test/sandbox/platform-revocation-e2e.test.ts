@@ -919,7 +919,7 @@ it("a suspended instance takes each revoked ref's exact stop before resuming", a
   const original = registry.forDevice(PROVIDER);
   if (!original) throw new Error("expected the registered provider");
   const calls: string[] = [];
-  let outcome: "lost" | "cancel-pending" = "lost";
+  let available = false;
   const background = managedOutputProvider().impl.background;
   if (!background) throw new Error("expected background supervision");
   registry.register({
@@ -930,7 +930,8 @@ it("a suspended instance takes each revoked ref's exact stop before resuming", a
         ...background,
         stop: async (_handle, ref) => {
           calls.push(`stop-${ref.operationId}`);
-          return { outcome };
+          if (!available) throw new Error("cancel unavailable");
+          return { outcome: "cancel-pending" };
         },
       },
       resume: async (...args) => {
@@ -942,7 +943,7 @@ it("a suspended instance takes each revoked ref's exact stop before resuming", a
   try {
     await expect(sandbox.ensureRunning(f.ctx, signal())).rejects.toThrow(/cancel/);
     expect(calls).toEqual([`stop-${revoked}`]);
-    outcome = "cancel-pending";
+    available = true;
     await sandbox.ensureRunning(f.ctx, signal());
     expect(calls).toEqual([`stop-${revoked}`, `stop-${revoked}`, "resume"]);
     expect(
@@ -954,6 +955,189 @@ it("a suspended instance takes each revoked ref's exact stop before resuming", a
     ).toEqual({ revoke_acknowledged: false });
   } finally {
     registry.register(original);
+  }
+});
+
+it("a person's stop on a suspended task reaches its exact execution before resume", async () => {
+  const f = await fullAccessFixture();
+  await runInBackgroundManaged(f.depsOf(k), await f.ctxFor(), {
+    command: "npm run dev",
+    description: "Serve",
+    run_in_background: true,
+  });
+  const task = await f.taskRow();
+  const calls: string[] = [];
+  f.provider.impl.suspend = async () => {};
+  f.provider.impl.resume = async () => {
+    calls.push("resume");
+    return "resumed";
+  };
+  f.provider.state.beforeStop = async (_signal, ref) => {
+    calls.push(`stop-${ref.operationId}`);
+  };
+  const sandbox = k.app.get(SandboxService);
+  expect(await sandbox.suspendIdle(new Date(Date.now() + 86400000))).toBe(1);
+  const stopped = await f.req({
+    method: "POST",
+    url: `/api/v1/orgs/${f.orgId}/conversations/${f.conversationId}/background-tasks/${task.id}/stop`,
+  });
+  expect(stopped.statusCode).toBe(200);
+  expect(await f.taskRow()).toMatchObject({
+    launch_state: "cancel-pending",
+    cancel_requested_by: "person",
+  });
+  expect(await f.intent()).toMatchObject({ state: "background-running" });
+  expect(calls).toEqual([]);
+  await sandbox.ensureRunning(
+    {
+      orgId: f.orgId,
+      deviceId: f.deviceId,
+      holderConversationId: f.conversationId,
+      actor: { accountId: owner.id, conversationId: f.conversationId },
+    },
+    signal(),
+  );
+  expect(calls).toEqual([`stop-${f.operationId}`, "resume"]);
+});
+
+it("a suspended unknown launch requires its exact operation revoke before resume", async () => {
+  const f = await machineDevice();
+  const sandbox = k.app.get(SandboxService);
+  await sandbox.ensureRunning(f.ctx, signal());
+  const instance = await sandbox.currentInstance(f.deviceId);
+  if (!instance) throw new Error("expected the running instance");
+  const generation = String(instance.createdAt.getTime());
+  const op = await seedIntent(f, {
+    generation,
+    state: "started-or-unknown",
+    method: "backgroundStart",
+  });
+  const intent = await db()
+    .updateTable("sandbox_operation_intents")
+    .set({ state: "revoked", outcome_unknown: true })
+    .where("operation_id", "=", op)
+    .returning("deadline")
+    .executeTakeFirstOrThrow();
+  expect(await sandbox.suspendIdle(new Date(Date.now() + 86400000))).toBe(1);
+  const registry = k.app.get(DeviceProviders);
+  const entry = registry.forDevice(PROVIDER);
+  if (!entry) throw new Error("missing fixture provider");
+  const calls: string[] = [];
+  let offline = true;
+  registry.register({
+    ...entry,
+    impl: {
+      ...entry.impl,
+      revokeOperation: async (handle, ref) => {
+        expect(handle.id).toBe(f.deviceId);
+        expect(ref).toEqual({ operationId: op, admitBeforeMs: intent.deadline.getTime() });
+        calls.push("revoke");
+        if (offline) throw new Error("revoke unavailable");
+      },
+      resume: async () => {
+        calls.push("resume");
+        return "resumed";
+      },
+    },
+  });
+  try {
+    await expect(sandbox.ensureRunning(f.ctx, signal())).rejects.toThrow("revoke unavailable");
+    expect(calls).toEqual(["revoke"]);
+    offline = false;
+    calls.length = 0;
+    await sandbox.ensureRunning(f.ctx, signal());
+    expect(calls.slice(0, 2)).toEqual(["revoke", "resume"]);
+    expect(
+      await db()
+        .selectFrom("sandbox_operation_intents")
+        .select("revoke_acknowledged")
+        .where("operation_id", "=", op)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ revoke_acknowledged: false });
+  } finally {
+    registry.register(entry);
+  }
+});
+
+it("lost supervision replaces only a confirmed non-dial-in instance on its existing files", async () => {
+  const f = await machineDevice();
+  const sandbox = k.app.get(SandboxService);
+  await sandbox.ensureRunning(f.ctx, signal());
+  const read = () =>
+    db()
+      .selectFrom("device_instances")
+      .select(["created_at", "fs_handle"])
+      .where("device_id", "=", f.deviceId)
+      .executeTakeFirstOrThrow();
+  const before = await read();
+  const generation = String(before.created_at.getTime());
+  const op = await seedIntent(f, {
+    generation,
+    state: "background-running",
+    method: "backgroundStart",
+  });
+  await db()
+    .updateTable("sandbox_operation_intents")
+    .set({ state: "revoked" })
+    .where("operation_id", "=", op)
+    .execute();
+  expect(await sandbox.suspendIdle(new Date(Date.now() + 86400000))).toBe(1);
+  const registry = k.app.get(DeviceProviders);
+  const entry = registry.forDevice(PROVIDER);
+  const background = managedOutputProvider().impl.background;
+  if (!entry || !background) throw new Error("missing fixture provider");
+  const calls: string[] = [];
+  let failDestroy = true;
+  const impl: DeviceProvider = {
+    ...entry.impl,
+    background: {
+      ...background,
+      stop: async () => {
+        calls.push("stop");
+        return { outcome: "lost" };
+      },
+    },
+    destroy: async () => {
+      calls.push("destroy");
+      if (failDestroy) throw new Error("destroy unavailable");
+    },
+    create: async (input) => {
+      calls.push("create");
+      return entry.impl.create(input);
+    },
+    resume: async () => {
+      calls.push("resume");
+      return "resumed";
+    },
+  };
+  const receipts = () =>
+    db()
+      .selectFrom("device_instance_destructions")
+      .selectAll()
+      .where("device_id", "=", f.deviceId)
+      .execute();
+  try {
+    registry.register({
+      ...entry,
+      impl: { ...impl, dialIn: { onHello: async () => ({ ok: true }) } },
+    });
+    await expect(sandbox.ensureRunning(f.ctx, signal())).rejects.toThrow(/cancel/);
+    expect(calls.splice(0)).toEqual(["stop"]);
+    registry.register({ ...entry, impl });
+    await expect(sandbox.ensureRunning(f.ctx, signal())).rejects.toThrow("destroy unavailable");
+    expect(calls.splice(0)).toEqual(["stop", "destroy"]);
+    expect(await read()).toEqual(before);
+    expect(await receipts()).toEqual([]);
+    failDestroy = false;
+    await sandbox.ensureRunning(f.ctx, signal());
+    expect(calls).toEqual(["stop", "destroy", "create"]);
+    expect((await read()).fs_handle).toEqual(before.fs_handle);
+    expect((await read()).created_at.getTime()).toBeGreaterThan(before.created_at.getTime());
+    expect(await receipts()).toMatchObject([
+      { provider: PROVIDER, instance_generation: generation, confirmed: true },
+    ]);
+  } finally {
+    registry.register(entry);
   }
 });
 

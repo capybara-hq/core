@@ -3350,7 +3350,7 @@ export class SandboxService {
     const createdAt = row.created_at.getTime();
     const fsResets = row.fs_resets;
     if (handle && isInstance(row, gone) && row.status === "running") {
-      await this.destroyGone(id, p, held, row, handle, fence, signal);
+      await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
       const created = await this.createSettled(ctx, p, held, row, fence, signal, want);
       return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };
     }
@@ -3380,7 +3380,10 @@ export class SandboxService {
     if (handle && row.status === "suspended") {
       const r = await this.lifecycleStep("resume", id, p, signal, async () => {
         try {
-          await runOutsideTransaction(() => this.cancelRevokedBeforeResume(row, handle, p, signal));
+          const next = await runOutsideTransaction(() =>
+            this.cancelBeforeResume(row, handle, p, signal),
+          );
+          if (next === "replace") return next;
         } catch (error) {
           if (isSandboxGoneError(error)) return "gone" as const;
           throw error;
@@ -3463,10 +3466,11 @@ export class SandboxService {
           resumed: true,
         };
       }
-      this.log.info("sandbox instance is gone at the provider; recreating", {
+      this.log.info("sandbox instance must be replaced before use", {
         deviceId: id,
+        reason: r,
       });
-      await this.destroyGone(id, p, held, row, handle, fence, signal);
+      await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
     }
     const created = await this.createSettled(ctx, p, held, row, fence, signal, want);
     // had_instance only ever becomes true: any earlier instance (even if a rebuild failed since)
@@ -3480,25 +3484,61 @@ export class SandboxService {
   }
 
   /** Persist exact cancellations on the suspended instance before its processes can run again. */
-  private async cancelRevokedBeforeResume(
+  private async cancelBeforeResume(
     row: Row,
     handle: SandboxHandle,
     p: DeviceProviderEntry,
     signal: AbortSignal,
-  ): Promise<void> {
-    const revoked = await this.db
-      .selectFrom("sandbox_operation_intents")
-      .select(["operation_id", "execution_ref"])
-      .where("org_id", "=", row.org_id)
-      .where("device_id", "=", row.device_id)
-      .where("provider", "=", p.plugin)
-      .where("instance_generation", "=", String(row.created_at.getTime()))
-      .where("method", "=", "backgroundStart")
-      .where("state", "=", "revoked")
-      .where("revoke_acknowledged", "=", false)
-      .where("execution_ref", "is not", null)
+  ): Promise<"resume" | "replace"> {
+    const owed = await this.db
+      .selectFrom("sandbox_operation_intents as intent")
+      .select(["intent.operation_id", "intent.execution_ref", "intent.deadline"])
+      .where("intent.org_id", "=", row.org_id)
+      .where("intent.device_id", "=", row.device_id)
+      .where("intent.provider", "=", p.plugin)
+      .where("intent.instance_generation", "=", String(row.created_at.getTime()))
+      .where("intent.method", "=", "backgroundStart")
+      .where((eb) =>
+        eb.or([
+          eb.and([
+            eb("intent.state", "=", "revoked"),
+            eb("intent.revoke_acknowledged", "=", false),
+            eb.or([
+              eb("intent.execution_ref", "is not", null),
+              eb("intent.outcome_unknown", "=", true),
+            ]),
+          ]),
+          eb.and([
+            eb("intent.state", "=", "background-running"),
+            eb.exists(
+              eb
+                .selectFrom("background_tasks as task")
+                .select("task.id")
+                .whereRef("task.operation_id", "=", "intent.operation_id")
+                .whereRef("task.org_id", "=", "intent.org_id")
+                .whereRef("task.device_id", "=", "intent.device_id")
+                .whereRef("task.instance_generation", "=", "intent.instance_generation")
+                .where("task.status", "=", "running")
+                .where("task.launch_state", "=", "cancel-pending"),
+            ),
+          ]),
+        ]),
+      )
       .execute();
-    for (const intent of revoked) {
+    for (const intent of owed) {
+      const attempt = AbortSignal.any([signal, AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS)]);
+      if (intent.execution_ref === null) {
+        if (!p.impl.revokeOperation)
+          throw new SandboxOperationOutcomeUnknownError(
+            "Cannot revoke an unconfirmed background launch before resume",
+          );
+        await p.impl.revokeOperation(
+          handle,
+          { operationId: intent.operation_id, admitBeforeMs: intent.deadline.getTime() },
+          attempt,
+        );
+        continue;
+      }
       const ref = parseSandboxExecutionRef(intent.execution_ref);
       if (
         !p.impl.background ||
@@ -3506,26 +3546,29 @@ export class SandboxService {
         ref.operationId !== intent.operation_id
       )
         throw new SandboxOperationOutcomeUnknownError(
-          "Cannot cancel a revoked background execution on its recorded instance before resume",
+          "Cannot cancel a background execution on its recorded instance before resume",
         );
       // The worker settles the task. The provider persists a pending stop before resuming work.
       const stopped = await p.impl.background.stop(handle, ref, {
         graceMs: MANAGED_STOP_GRACE_MS,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS)]),
+        signal: attempt,
       });
+      if (stopped.outcome === "lost" && row.provider === p.plugin && !servesDialIn(p))
+        return "replace";
       if (
         stopped.outcome !== "cancel-pending" &&
         stopped.outcome !== "stopped" &&
         stopped.outcome !== "already-exited"
       )
         throw new SandboxOperationOutcomeUnknownError(
-          "The device could not confirm cancellation of a revoked background execution before resume",
+          "The device could not confirm cancellation of a background execution before resume",
         );
     }
+    return "resume";
   }
 
-  /** Destroy the exact gone handle with the current fence before replacing its instance. */
-  private async destroyGone(
+  /** Destroy the exact instance with the current fence before replacing it on the same files. */
+  private async destroyForReplacement(
     id: string,
     p: DeviceProviderEntry,
     held: SandboxLease,
@@ -3543,10 +3586,13 @@ export class SandboxService {
       if (isStaleFenceError(err))
         throw await this.staleHolder(held, id, p.plugin, fence, "destroy", err);
       if (!signal.aborted)
-        this.log.warn("cannot destroy the gone sandbox instance; it is rebuilt on a later use", {
-          deviceId: id,
-          err,
-        });
+        this.log.warn(
+          "cannot destroy the sandbox instance before replacement; a later use retries",
+          {
+            deviceId: id,
+            err,
+          },
+        );
       throw err;
     }
     if (!(await held.renew())) throw new SandboxLockLostError(id);
@@ -3853,7 +3899,7 @@ export class SandboxService {
     }
     this.log.info("sandbox limits changed; recreating the instance on the kept files", facts);
     // the provider answered gone: destroyed with confirmation and recorded before the rebuild
-    if (gone) await this.destroyGone(id, p, held, row, handle, fence, signal);
+    if (gone) await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
     else {
       // still the holder (a fenced write), so a holder whose lease ended meanwhile never destroys
       // what a newer one uses; the destroy's token is then this holder's latest
