@@ -16,7 +16,7 @@
 #      presigned upload and download go through web's proxy (the client uses another Host than the
 #      signed one, like behind a front proxy);
 #   6. networks: web reaches only api, the gateway (device connections) and the S3 gateway; the sandbox profile's sandbox-proxy publishes no port and
-#      only worker reaches it;
+#      only the kernel roles (api, worker, gateway) reach it;
 #   7. PostgreSQL 14 on fresh volumes: init fails with a clear error and api never starts.
 # (`pnpm check` keeps the inline haproxy config in sync with docker/sandbox-proxy/haproxy.cfg.)
 # Written for bash 3.2 (macOS) too. Needs Docker (Compose v2.23+), node and curl on the host, and
@@ -393,9 +393,12 @@ for _ in $(seq 1 30); do
 done
 [ "$st" = "200" ] || fail "worker -> sandbox-proxy /_ping: $st"
 [ "$(probe worker /containers/json)" = "403" ] || fail "sandbox-proxy allowed /containers/json"
-[ "$(probe api /_ping)" = "0" ] || fail "api reaches sandbox-proxy (it is not on the sandbox network)"
+# every kernel role calls the sandbox provider: api (plugin UI routes), gateway (live views)
+for role in api gateway; do
+  [ "$(probe "$role" /_ping)" = "200" ] || fail "$role cannot reach sandbox-proxy"
+done
 [ "$(probe web /_ping)" = "0" ] || fail "web reaches sandbox-proxy"
-echo "    no published port; worker gets /_ping 200 and /containers/json 403; api and web can't reach it"
+echo "    no published port; api, worker and gateway get /_ping 200, /containers/json 403; web can't reach it"
 
 echo "==> PostgreSQL 14 on fresh volumes: init fails, api does not start"
 if dc14 up -d >"$TMP/pg14.log" 2>&1; then

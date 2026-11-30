@@ -151,7 +151,8 @@ serving containers down ([upgrade.md](upgrade.md#docker-compose)).
   - `objectstore` holds only `web` and `seaweedfs-s3`.
   - `devices` holds only `web` and `gateway`: `web` forwards connected machines' WebSocket upgrades
     on `/device/connect` there (`CAPYBARA_WEB_GATEWAY_URL=http://gateway:8080`).
-  - `sandbox` is internal (no route out) and holds only `worker` and `sandbox-proxy`.
+  - `sandbox` is internal (no route out) and holds only the kernel roles (`api`, `worker`,
+    `gateway`) and `sandbox-proxy`.
   - Everything else is on the backend network (`default`), which `api`, `gateway` and `seaweedfs-s3`
     also join.
 
@@ -837,8 +838,11 @@ configuration).
 - `sandbox-proxy` is the only container that mounts the Docker socket. It allows only the Engine API
   calls the extension uses.
 - Whoever reaches it nearly controls Docker. So it sits only on the internal `sandbox` network, which
-  only `worker` joins, and **it never publishes a port, not even on 127.0.0.1**. Keep it that way in
-  any other deployment too: never publish the socket proxy to a host address.
+  only the kernel roles join, and **it never publishes a port, not even on 127.0.0.1**. Keep it that
+  way in any other deployment too: never publish the socket proxy to a host address.
+- Every kernel role calls the extension: `worker` for tool calls, `gateway` for browser live views
+  (`/device/stream`) and `api` for plugin UI routes. A role that cannot reach the proxy breaks its
+  part (for example the live view never opens), so all three join the network; `web` never does.
 
 Isolation (runc or gVisor), egress allowlists and limits are described in
 [the sandbox-docker README](https://github.com/capybara-hq/plugins/blob/main/plugins/sandbox-docker/README.md).
