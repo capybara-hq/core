@@ -1,0 +1,204 @@
+# Pre-release Compatibility Cleanup Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans or superpowers:subagent-driven-development to implement this plan task by task. When using subagents, follow the repository's wave-planned-subagent-development skill.
+
+**Goal:** Remove release-candidate compatibility code and schema before 0.1.0.
+
+**Architecture:** Use current-format device, settings, storage, and event paths from a fresh deployment. Remove the application dependencies before contracting the schema. Release the core SDK and device before updating the official provider.
+
+**Tech Stack:** TypeScript, NestJS, PostgreSQL, BullMQ, pnpm, Vitest.
+
+**Spec:** [Pre-release compatibility cleanup](../specs/2026-11-30-pre-release-cleanup-design.md)
+
+## Global constraints
+
+- Begin implementation after maintainer approval of the design and plan. Follow the slice order.
+  Start each from current `origin/main` in one `pnpm wt:new <branch> --from origin/main` worktree
+  after its prerequisite lands. Open one issue-linked draft PR per slice for maintainer review.
+- Deployments before 0.1.0 start fresh and recreate devices and settings. Keep no rc compatibility
+  readers, conversion jobs, or upgrade notes. Applied migrations stay immutable.
+- Use Conventional Commits and a changeset for every published package touched. Run
+  `pnpm gen:sdk-api` for SDK API changes, commit the report, and run
+  `pnpm check:api-changeset --base origin/main`.
+- Each slice amends its governing specs when behavior changes. Existing coverage stays focused on
+  current contracts. Update checked-in unit and container test lists when tests move or disappear.
+- Run `pnpm verify --fast` and `pnpm exec vitest run <changed test files>` from the relevant
+  repository root for each slice. The named suites below are starting points. Add every other
+  changed test file to the invocation. Record exact failures and unverified cases in the draft
+  PR. Prove any new check red first and list it in `tools/checks/README.md`.
+- Use English for code, comments, docs and commits. UI strings use en and zh i18n and the
+  repository's terminology.
+
+## Review focus
+
+- An ambiguous managed start survives a worker crash. Revocation stays owed to the exact old
+  incarnation until verified stop, exit, or destruction.
+- An invalid permission setting still fails closed, and a stale config replica cannot admit new
+  work after a publication.
+- A fresh deployment with no file copy marker collects eligible blobs and protects live
+  references during concurrent share refresh or file attachment.
+- An unavailable connector kind can become available later. A current directed event follows
+  its transactional dispatch and acceptance rules without a second dispatch producer.
+- A current run replays the recorded permission and path contributions with zero drift,
+  including after compaction.
+
+Kernel file and test paths in the slices are relative to `packages/kernel/` unless qualified.
+
+## 1. Sandbox, managed background work, device and SDK
+
+- [ ] Read `writing-device-providers`, `writing-kernel-api`, `writing-tools` and `writing-web-ui`.
+  Pin current exact recovery in `test/background/permission-lifetime.dual.test.ts` and
+  `test/background/managed-launch.test.ts`: after a worker crash, the exact intent stays owed,
+  a new generation cannot acknowledge it, an exact provider stop or confirmed destruction
+  settles it, and settlement wakes at most once. Cover a lost task row with an owed intent.
+- [ ] In `src/sandbox/operation-reconcile.job.ts`, settle current revoked background starts from
+  the exact execution/operation result or matching `device_instance_destructions` evidence.
+  Move the writer out of `LegacyRetirementStore` into the current fenced lifecycle path.
+  Preserve matching by org, device, provider and generation, and preserve the outbox and
+  reconciliation retry paths for uncertain outcomes. A successful deletion of a handle proves
+  an end only when that provider's destroy semantics confirm it.
+- [ ] Delete `src/sandbox/legacy-retirement{,.module}.ts`,
+  `src/sandbox/cloud-permission-snapshot{,.module}.ts`,
+  `src/infra/cli/permission-cutover.ts`, `apps/capybara/src/commands/permissions.ts`,
+  `src/background/retire-legacy-tasks.job.ts` and `src/devices/legacy-cleanup.job.ts`.
+  Remove registration, exports, CLI argument and dispatch entries, maintenance routes and
+  obsolete sandbox lease hooks. Remove the snapshot-only owner-ceiling read and reconcile flag
+  with their CLI/API/UI consumers. Retain current limits reconciliation used by device updates.
+- [ ] Remove SID branches and helpers from `src/background/{store,poll.job,stop,tasks.service,finish,managed}.ts`
+  and their consumers, including the task-output builtin. Keep exact launch recovery, output,
+  stop, polling, terminal notifications and owner checks. Remove the retirement-only device
+  API, Platform operation and web UI. Update platform parity and both locales. Replace any
+  surviving provider-name decision with the capability it actually needs, such as
+  `servesDialIn`. Verify all 17 occurrences of `LOCAL_RETIREMENT_PROVIDER` are gone.
+- [ ] Remove the retirement feature, RPC shapes and parser branches in
+  `packages/plugin-sdk/src/device-protocol.ts` and `DeviceProvider.retirement` from
+  `packages/plugin-sdk/src/device-provider.ts`. Remove device
+  `src/exec/retirement-journal.ts`, RPC, feature advertisement and receipt-only coverage in
+  `staged-device.ts`, `server-ops.ts`, `exec/instance-binding.ts`,
+  `exec/mac-operation-backend.ts` and `exec/operation-supervisor.ts`. Keep current binding safety
+  checks for live or uncertain executions and journal integrity for current operation recovery.
+  Test a rejected unsafe rebind and a successful exact stop without receipt publication.
+- [ ] Amend permission runtime cutover §8.5, local device retirement proof, environments §4.2,
+  background Bash and retained background output, and the corresponding active skill/SDK
+  guidance. Regenerate the SDK report. Run the managed launch/output/stop/poll tests,
+  `test/background/permission-lifetime.dual.test.ts`, `test/sandbox/mode-limits.dual.test.ts`,
+  `packages/plugin-sdk/test/device-protocol.test.ts` and the changed device, CLI and web tests.
+  Commit and open the draft. Record the core SDK and device releases needed by the plugins PR.
+
+## 2. Permission settings and web response
+
+- [ ] Read `adding-config`, `writing-device-providers`, `writing-kernel-api` and
+  `writing-web-ui`. Retain tests that verify invalid stored settings fail closed and two
+  replicas reject stale permission admission after a publication.
+- [ ] Delete `src/config/permission-migration.ts`, `LEGACY_PERMISSION_KEYS`,
+  `LEGACY_OFF_NETWORK_CEILING` and special legacy key handling in `src/config/load.ts`.
+  Delete `config migrate-permissions` from the CLI's command, dispatch and help. Use the
+  current config schema and its ordinary validation.
+- [ ] Remove legacy key conversions, fallbacks and dual writes from
+  `src/sandbox/device-sandbox-settings.ts`, `src/orgs/device-network-setting.ts`,
+  `src/orgs/settings.service.ts` and `src/identity/settings.ts`. In
+  `src/sandbox/permission-config-publication.ts` delete old projection decoding, stored-key
+  conversion and snapshot pinning. Retain validated publication, startup activation, locking,
+  compare-and-swap, semantic revisions and transactionally owed revocations.
+- [ ] Match the kernel GET and PATCH contract in `apps/web/src/lib/org-settings.ts`. Require
+  `sandboxToolPolicy`, `deployment`, `sandboxLimits`, and `effectiveNetwork` in the API
+  response. Model partial cache updates locally where needed. Remove `OLDER_KERNEL_PENDING`
+  from `tools/checks/src/web-ui.ts` and revise the existing check's README entry. Run the
+  existing older-kernel red fixture through the check tests.
+- [ ] Amend permission config activation, approval-only profiles and the relevant settings
+  guidance. Run `test/config/permission-config-activation.test.ts`,
+  `test/config/permission-config-activation.dual.test.ts`, `apps/web/test/org-settings.test.tsx`
+  and the changed check and config tests. Commit and open the draft.
+
+## 3. Files, shares and retired extension config
+
+- [ ] Read `writing-object-store-providers`, `writing-extensions` and `writing-kernel-api`.
+  In the blob-sweep suites, assert an eligible unreferenced blob is collected on a fresh
+  deployment with no migration marker, and that a current share's blob survives the sweep.
+- [ ] Delete `src/files/library-backfill.ts`, its startup and maintenance wiring, and its gate
+  in `src/files/blob-sweep.job.ts`. Delete `src/shares/share-objects.ts` and the obsolete
+  share-object delete job registration. Remove the old share key from query code and Kysely
+  types. Use the blob reference and existing fenced blob deletion for current files and shares.
+  Keep the retired SQL columns until slice 6.
+- [ ] In `src/extensions/org-config.ts` and its tests, remove assertions and comments about
+  retaining the retired config column or secrets. Verify enablement, effective config and org
+  overrides with current secret storage. Schedule the SQL deletion for slice 6.
+- [ ] Amend the file library and file sharing specs and unified plugin config §5.4. Run
+  `test/files/blob-sweep.test.ts`, `test/files/blob-sweep.dual.test.ts`,
+  `test/extensions/org-config.test.ts` and changed share and config tests. Commit and open
+  the draft.
+
+## 4. Connector, trigger and grant cleanup
+
+- [ ] Read `writing-plugins`, `writing-connectors`, `writing-extensions` and
+  `writing-kernel-api`. Remove `src/catalog/template-connector-reconcile.ts`, its registration
+  and startup call in `src/lifecycle/kernel-lifecycle.ts`, and the startup-only `orgsMissing()`.
+  Keep the queued ensure and cursor-based sweep. Verify a template installs normally and a kind
+  that becomes available later can still converge.
+- [ ] In `src/automations/events/sweep.job.ts`, delete stale pending-directed selection,
+  re-dispatch, give-up and their tests. Keep the current outbox dispatch, dispatch consumer,
+  offer expiry, retention and coalesce recovery. Assert that the current dispatcher creates
+  the expected acceptance result and a sweep does not add a second dispatch for the event.
+- [ ] Remove `tier:` handling in `src/automations/{grant-rules,automations.service}.ts`
+  and test fixtures. A grant must resolve under the remaining current tool, Git or network
+  rules. Verify valid Git and network grants and the ordinary refusal of an unknown tool key.
+- [ ] Amend plugin component management, template connector recovery, collaboration §4.7 and
+  the governing automation grant specs. Run `test/catalog/template-connectors-ensure.test.ts`,
+  `test/automations/acceptance.test.ts` and changed sweep/grant tests. Commit and open the draft.
+
+## 5. Current-format replay and runtime
+
+- [ ] Read `replay-evals` and `writing-kernel-api`. Before editing, run
+  `pnpm exec vitest run packages/kernel/test/evals/reconstruct.test.ts` and record the baseline.
+- [ ] Delete the legacy `device_paths` schema and rendering from `src/conversations/events.ts`
+  and `src/runtime/context/device-paths.ts`. Read recorded permission context directly with the
+  strict current schema and remove the old expansion preprocessing. Update the eval recorder
+  and playback consumers and retire old-format fixtures. Keep current device-path and permission
+  context rendering and hashes byte for byte.
+- [ ] In `src/runtime/run-worker.ts`, use recorded sub-agent depth and require the compact run
+  row's explicit origin. Exercise a manual and an idle compact run plus a nested child run.
+  Keep the current event convention where omitted `run_started.compactOrigin` denotes manual
+  compaction. A compact run row missing its origin fails as invalid rather than becoming manual.
+- [ ] Amend permission context replay, idle compaction and the replay skill. Rerun the
+  reconstruction suite and `test/evals/recorded-permission-context.test.ts`,
+  `test/runtime/device-paths.test.ts`, `test/runtime/permission-context.test.ts`,
+  `test/runtime/idle-compaction.test.ts` and changed runtime tests. Verify zero drift on
+  current-format cases. Commit and open the draft.
+
+## 6. Schema contract and upgrade guide
+
+- [ ] Read `writing-migrations`. Confirm all retired schema readers and writers are absent
+  across production code, queue registrations and Kysely types. Use the single
+  `src/migrations/0206_pre_release_cleanup.sql` (next free number if 0206 has landed).
+- [ ] Delete legacy SID task rows from `background_tasks`, obsolete `sandboxes` rows,
+  `automation_grants` with `tool_key LIKE 'tier:%'`, retired org config credentials in
+  `secrets` with `key LIKE 'plugin-config:%'`, and only the deployment settings, org JSON
+  keys and outbox jobs owned by the removed paths. Contract the old SID columns, states and
+  defaults, snapshot-only device columns, freeze and retirement-only tables, and drop
+  `file_library_copy(timestamptz)`, `file_shares.object_key` and
+  `extension_org_configs.config`. Keep current records and state, especially
+  `device_instance_destructions`, live operation intents and current config publication.
+  Use a reason immediately above each destructive statement per the migration skill.
+- [ ] Add a migration test following `test/migrations/0190.test.ts`'s migration harness.
+  Seed removed and current rows at the prior schema, apply the contract and assert exactly
+  the named rows/columns are gone. Also run the full migration chain on an empty database,
+  bootstrap and check the current device, managed task, settings and file/share entry points.
+  Verify no pre-release queue entries or device state are assumed by the fresh deployment.
+- [ ] Remove the rc-only version and protocol notes in `docs/deploy/upgrade.md`. Keep the
+  general upgrade procedure and the current permission publication workflow. Run
+  `pnpm check:migrations`, the contract migration test, and the shared verification steps.
+  Commit and open the draft.
+
+## Official plugins PR after the core SDK and device are published
+
+- [ ] Verify the published versions required by slice 1. Use a plugins worktree based on
+  its current `origin/main`, read its `AGENTS.md` and provider/extension skills, and link a
+  plugins issue back to the core SDK slice. Update npm dependencies through the repository's
+  normal release workflow.
+- [ ] In `plugins/device-local/src/{provider,frames,pg-rows}.ts`, remove retirement attestation
+  and feature decoding. Update the kernel, provider and E2E test fixtures. Keep the normal
+  wire negotiation, dial-in, exact managed operations, and owner and machine fencing.
+- [ ] Run the plugins fast check and changed device-local tests. Run the published-device E2E
+  with `CAPYBARA_TEST_DEVICE_LOCAL_E2E` when configured and record the result or the missing
+  prerequisite. Add the device-local changeset, commit and open the draft. After publication,
+  use the existing release process to refresh the core bootstrap pin and verify the pair.
