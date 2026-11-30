@@ -52,16 +52,17 @@ it("converts each org setting, taking the narrower network and outside-sandbox c
     [
       "old-list",
       { cloudNetwork: { mode: "allowlist", allowHosts: ["one.example"] } },
-      {
-        deviceNetwork: { ceiling: "allowlist", base: "none", extraHosts: ["one.example"] },
-      },
+      { deviceNetwork: closed },
+    ],
+    [
+      "old-open-list",
+      { cloudNetwork: { mode: "open", allowHosts: ["one.example"] } },
+      { deviceNetwork: closed },
     ],
     [
       "empty-list",
       { cloudNetwork: { mode: "allowlist", allowHosts: [] } },
-      {
-        deviceNetwork: { ceiling: "allowlist", base: "none" },
-      },
+      { deviceNetwork: closed },
     ],
     [
       "delta",
@@ -113,6 +114,14 @@ it("converts each org setting, taking the narrower network and outside-sandbox c
       },
     ],
     [
+      "wildcard-disagreement",
+      {
+        deviceNetwork: { ceiling: "allowlist", base: "none", extraHosts: ["*.example.com"] },
+        cloudNetwork: { mode: "allowlist", base: "none", extraHosts: ["api.example.com"] },
+      },
+      { deviceNetwork: { ceiling: "allowlist", base: "none" } },
+    ],
+    [
       "current-network",
       {
         deviceNetwork: { default: "allowlist", ceiling: "allowlist" },
@@ -140,7 +149,7 @@ it("converts each org setting, taking the narrower network and outside-sandbox c
     settings: unknown;
   }>`SELECT id, settings FROM capybara.orgs`.execute(db);
   for (const [id, , expected] of cases) {
-    expect(rows.find((row) => row.id === id)?.settings, id).toEqual(expected);
+    expect.soft(rows.find((row) => row.id === id)?.settings, id).toEqual(expected);
   }
 });
 

@@ -1,4 +1,4 @@
--- Preserve stored restrictions before the current permission readers start.
+-- Preserve stored restrictions after the old writers stop and before the current readers start.
 -- Helpers live only in the migrator's PostgreSQL session.
 CREATE OR REPLACE FUNCTION pg_temp.permission_hosts_valid(hosts jsonb) RETURNS boolean
 LANGUAGE sql IMMUTABLE AS $$
@@ -40,17 +40,6 @@ DECLARE
 BEGIN
   IF value IS NULL THEN RETURN NULL; END IF;
   IF jsonb_typeof(value) <> 'object' THEN RETURN closed; END IF;
-  IF legacy AND value ? 'allowHosts' THEN
-    IF value - ARRAY['mode', 'allowHosts'] <> '{}'
-      OR NOT pg_temp.permission_hosts_valid(value -> 'allowHosts')
-      OR (value ? 'mode' AND NOT COALESCE(value ->> 'mode' IN ('open', 'allowlist'), false))
-    THEN RETURN closed; END IF;
-    RETURN jsonb_strip_nulls(jsonb_build_object(
-      'ceiling', CASE WHEN value ->> 'mode' = 'allowlist' THEN 'allowlist' END,
-      'base', 'none',
-      'extraHosts', NULLIF(value -> 'allowHosts', '[]'::jsonb)));
-  END IF;
-
   IF value - (ARRAY['base', 'extraHosts', 'excludedHosts']
        || CASE WHEN legacy THEN ARRAY['mode'] ELSE ARRAY['default', 'ceiling'] END) <> '{}'
     OR (value ? 'base' AND NOT COALESCE(value ->> 'base' IN ('platform', 'none'), false))
@@ -82,7 +71,14 @@ BEGIN
   IF current_choice IS NULL OR old_choice IS NULL THEN
     network := COALESCE(current_choice, old_choice, '{}');
   ELSE
-    extras := pg_temp.permission_host_overlap(current_choice -> 'extraHosts', old_choice -> 'extraHosts');
+    -- Keep the old reader's exact match for conflicting org extras. Devices below intersect
+    -- actual address patterns, where an explicit hostname can narrow a wildcard.
+    SELECT COALESCE(jsonb_agg(host ORDER BY host), '[]') INTO extras
+    FROM (
+      SELECT host FROM jsonb_array_elements_text(COALESCE(current_choice -> 'extraHosts', '[]')) AS e(host)
+      INTERSECT
+      SELECT host FROM jsonb_array_elements_text(COALESCE(old_choice -> 'extraHosts', '[]')) AS e(host)
+    ) AS hosts;
     SELECT COALESCE(jsonb_agg(host ORDER BY host), '[]') INTO exclusions
     FROM (
       SELECT host FROM jsonb_array_elements_text(COALESCE(current_choice -> 'excludedHosts', '[]')) AS e(host)

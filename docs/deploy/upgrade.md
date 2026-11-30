@@ -285,9 +285,10 @@ sandbox on: after upgrading, turn running outside the sandbox off for those orgs
 `sandbox.limits.devHosts` or `sandbox.limits.egress: "open"` in the config file, Nacos or the
 environment now stop the kernel at startup with an error: remove them and set
 `devices.outsideSandbox`, `devices.network.*` and the org's `deviceNetwork` instead.
-The runtime uses the current keys, and migration `0208_convert_stored_permission_settings.sql`
-converts the retired stored keys and inherited allowlist snapshots before startup, preserving
-the narrower restrictions.
+If the database contains retired permission settings, let affected device work finish or confirm
+its stop while the old replicas are still running. Stop those replicas and device clients before
+applying `0208_convert_stored_permission_settings.sql`, which converts the retired keys and
+inherited allowlist snapshots to current settings while preserving the narrower restrictions.
 
 ### Org sandbox networks follow the platform (migration 0134)
 

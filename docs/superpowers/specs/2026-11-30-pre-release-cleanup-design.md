@@ -30,10 +30,12 @@ Slice 1 uses 0207 for confirmed destruction and the revocation retry budget, aft
 migration reserved by #1184. The remaining migration numbers below use the next available
 positions and move forward if main advances. Slice 2 uses
 `0208_convert_stored_permission_settings.sql` to convert persisted org and deployment choices
-and inherited device allowlist snapshots before the current readers start. The conversion keeps
-the narrower permissions when old and current choices disagree, closes unreadable allowlists,
-and removes the converted legacy settings. Permission publication accepts v3 and fails closed
-with an unsupported-version error for older projections.
+and inherited device allowlist snapshots after the old writers stop and before the current
+readers start. The conversion keeps the narrower permissions when old and current choices
+disagree, closes unreadable allowlists, and removes the converted legacy settings. When
+the inventory finds affected rows, let the work that uses those permissions finish or confirm its
+stop before shutting down the old replicas and device clients. Permission publication accepts v3
+and fails closed with an unsupported-version error for older projections.
 
 Slice 5 ships `0209_normalize_conversation_history.sql` with the reader removal. Apply it
 before the strict readers start, with the older replicas and device clients stopped. The

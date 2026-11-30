@@ -119,8 +119,9 @@ implementation base if main has advanced.
   conversion and snapshot pinning. Retain validated publication, startup activation, locking,
   compare-and-swap, semantic revisions and transactionally owed revocations.
 - [ ] Ship `0208_convert_stored_permission_settings.sql` with slice 2. Convert the retired org
-  and deployment settings and inherited device allowlist snapshots to current fields before
-  startup. Intersect conflicting host allowances and preserve the narrower permissions. Delete
+  and deployment settings and inherited device allowlist snapshots to current fields after
+  stopping the old writers. Keep the common exact entries when org host allowances disagree,
+  and preserve the narrower permissions. Delete
   the converted legacy settings. Test old shapes, conflicting choices, and idempotence.
   Reject old publication projections with an explicit unsupported-version scope error.
 - [ ] Match the kernel GET and PATCH contract in `apps/web/src/lib/org-settings.ts`. Require
@@ -143,7 +144,9 @@ implementation base if main has advanced.
   allowlist, set `devices.network.ceiling: allowlist` explicitly.
 - [ ] In production and local dev, use read-only SQL to count rows with each retired org or
   deployment key, inherited allowlist snapshots, and each publication version. Record only
-  key or version labels and counts in the slice PR.
+  key or version labels and counts in the slice PR. If the inventory finds affected rows,
+  let affected device work finish or confirm its stop before shutting down the rc replicas
+  and device clients for migration.
 - [ ] Amend permission config activation, approval-only profiles and the relevant settings
   guidance. Run `test/config/permission-config-activation.test.ts`,
   `test/config/permission-config-activation.dual.test.ts`, `apps/web/test/org-settings.test.tsx`
