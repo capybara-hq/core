@@ -80,9 +80,11 @@ const waitOf = (who: "orgAdmin" | "superAdmin", v: ModelConfigViewer): ModelWait
  * `/admin/models` while only the platform can help (super admins), `/settings/models` while the org
  * can fix it itself (`org_fixable`: a provider the platform offers is off here or waits for the
  * org's config; org admins, a super admin who is not one of them waits like a member). A done step
- * links to the viewer's own models page, if any. `no_models` (providers on, none gives a model) is
- * not done: it leads where {@link noModelsHref} says, else waits with `problem` (which provider
- * and why) before who it waits for.
+ * links to the org's models page (`/settings/models`) for org admins—even when they are also super
+ * admins, since this checklist belongs to the org workspace—else `/admin/models` for a super admin
+ * who is not an org admin, or no link for other members. `no_models` (providers on, none gives a
+ * model) is not done: it leads where {@link noModelsHref} says, else waits with `problem` (which
+ * provider and why) before who it waits for.
  */
 function modelStep(
   r: OrgReadiness,
@@ -92,7 +94,7 @@ function modelStep(
   problem: string | null,
 ): SetupStep {
   const base = { id: "model", label: t("steps.model") };
-  const own = v.superAdmin ? "/admin/models" : v.orgAdmin ? "/settings/models" : undefined;
+  const own = v.orgAdmin ? "/settings/models" : v.superAdmin ? "/admin/models" : undefined;
   if (r.modelProvider === "ready")
     return { ...base, state: "done", ...(own !== undefined ? { href: own } : {}) };
   if (r.modelProvider === "no_models") {

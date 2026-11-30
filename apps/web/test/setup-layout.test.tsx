@@ -403,4 +403,25 @@ describe("the checklist by role", () => {
     renderFrame({ me: memberMe("admin") });
     expect(setupSidebar()?.querySelector('a[href="/admin"]')).toBeNull();
   });
+
+  it("completed model step links to the org models page for org admins (even super admins), else /admin/models for super admins, else no link", () => {
+    const cases: readonly [string, Me, string | null][] = [
+      ["super admin + org owner", ME, "/settings/models"],
+      ["super admin + org admin", memberMe("admin", true), "/settings/models"],
+      ["super admin only (not org admin)", memberMe("member", true), "/admin/models"],
+      ["org admin", memberMe("admin"), "/settings/models"],
+      ["member", memberMe("member"), null],
+    ];
+    for (const [label, me, expectedHref] of cases) {
+      renderFrame({ me, readiness: PROVIDER_ONLY });
+      expect(step(sl.steps.model).getAttribute("data-state"), label).toBe("done");
+      const sidebarItem = [
+        ...(setupSidebar()?.querySelectorAll<HTMLElement>('[data-part="step-item"]') ?? []),
+      ].find((el) => el.textContent?.includes(sl.steps.model));
+      expect(sidebarItem, label).toBeDefined();
+      expect(sidebarItem?.getAttribute("data-state"), label).toBe("done");
+      expect(sidebarItem?.getAttribute("href") ?? null, label).toBe(expectedHref);
+      cleanup();
+    }
+  });
 });
