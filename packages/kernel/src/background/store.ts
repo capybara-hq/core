@@ -546,6 +546,7 @@ export class BackgroundTaskStore {
         .execute(),
       this.db
         .selectFrom("background_tasks")
+        .where("operation_id", "is not", null)
         .select((eb) => eb.fn.countAll().as("n"))
         .where("conversation_id", "=", conversationId)
         .where("status", "<>", "running")

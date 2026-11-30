@@ -124,6 +124,24 @@ describe("BackgroundTaskStore", () => {
     expect(await store.countRunning("nobody")).toBe(0);
   });
 
+  it("finished task pages exclude retired reservations from rows and totals", async () => {
+    const managed = task("bt_managed");
+    await reserve(managed);
+    await finish(managed.id, { status: "completed", exitCode: 0 });
+    await sql`INSERT INTO capybara.background_tasks (
+      id, org_id, conversation_id, sandbox_conversation_id, device_id, run_id, call_id,
+      trigger_account_id, description, command, sid, output_path, status, deadline_at
+    ) VALUES (
+      'bt_retired', ${managed.orgId}, ${managed.conversationId}, ${managed.conversationId},
+      ${managed.deviceId}, ${managed.runId}, 'old-call', ${managed.triggerAccountId},
+      'Retired task', 'true', '1', '/workspace/old.out', 'completed', ${managed.deadlineAt}
+    )`.execute(raw);
+
+    const result = await store.finishedOwnedBy(managed.conversationId, 10);
+    expect(result.rows.map((r) => r.id)).toEqual([managed.id]);
+    expect(result.total).toBe(1);
+  });
+
   it("finish moves running to a final status once; the second call returns no row", async () => {
     await reserve(task("bt_000001"));
     expect(await finish("bt_000001", { status: "failed", exitCode: 2 })).toEqual({
