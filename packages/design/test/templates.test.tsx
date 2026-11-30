@@ -127,6 +127,28 @@ describe("页面模板根节点与页头", () => {
     expect(document.querySelector(".cb-pageheader")).toBeNull();
   });
 
+  it.each([
+    { state: "title only", props: {}, margin: "0px" },
+    { state: "title and subtitle only", props: { subtitle: "Welcome back" }, margin: "0px" },
+    { state: "ordinary body", props: { children: <input aria-label="Email" /> }, margin: "16px" },
+    { state: "loading body", props: { loading: { fields: 2 } }, margin: "16px" },
+  ])("AuthPage spaces its heading for $state", ({ props, margin }) => {
+    const style = document.createElement("style");
+    style.textContent = readFileSync(
+      resolve(import.meta.dirname, "../src/styles/templates.css"),
+      "utf8",
+    );
+    document.head.append(style);
+    try {
+      const { container } = zh(<AuthPage title="Sign in" {...props} />);
+      const heading = container.querySelector(".cb-auth-head");
+      if (heading === null) throw new Error("Missing AuthPage heading");
+      expect(getComputedStyle(heading).marginBottom).toBe(margin);
+    } finally {
+      style.remove();
+    }
+  });
+
   describe("decoration (theme brand coverage §3)", () => {
     const brand = (decoration: "dither" | "none"): design.Brand => ({
       markUrl: null,
