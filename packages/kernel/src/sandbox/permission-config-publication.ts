@@ -241,6 +241,13 @@ export class PermissionConfigPublication {
     projection: unknown;
     fingerprint: string;
   }): PermissionConfigProjection {
+    const stored = row.projection as { version?: unknown } | null;
+    const version = stored?.version;
+    if (version !== 3) {
+      const label =
+        version === undefined ? "1" : typeof version === "number" ? String(version) : "invalid";
+      throw new SandboxScopeDeniedError(`unsupported permission publication version ${label}`);
+    }
     const projection = parsePermissionConfigProjection(row.projection);
     if (sha256(projection) !== row.fingerprint) {
       throw new SandboxScopeDeniedError(

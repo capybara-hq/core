@@ -194,10 +194,12 @@ it("a change to any new key changes the fingerprint", () => {
 it.each([
   [
     "unversioned",
+    "1",
     { autoMode: SETTING, egress: "allowlist", orgHosts: "extend", allowHosts: ["a.example"] },
   ],
   [
     "version 2",
+    "2",
     {
       version: 2,
       fullAccess: SETTING,
@@ -206,19 +208,34 @@ it.each([
       allowHosts: ["a.example"],
     },
   ],
-  ["unknown", { version: 4 }],
-  ["invalid current shape", { ...v3(), extra: true }],
-])("refuses an unsupported publication (%s) at startup and activation", async (_, projection) => {
-  const fingerprint = sha(projection);
-  await storePublication(projection, fingerprint);
-  const before = await authority();
-  const p = publisher();
-  await expect(p.initialize()).rejects.toThrow();
-  await expect(p.initialize({ activation: { expectedActiveHash: fingerprint } })).rejects.toThrow();
-  await expect(p.publish(config(), config({ outsideSandbox: "off" }))).rejects.toThrow();
-  expect(await row()).toEqual({ fingerprint, projection });
-  expect(await authority()).toEqual(before);
-});
+  ["explicit version 1", "1", { version: 1 }],
+  ["unknown", "4", { version: 4 }],
+  ["invalid current shape", undefined, { ...v3(), extra: true }],
+])(
+  "refuses an unsupported publication (%s) at startup and activation",
+  async (_, version, projection) => {
+    const fingerprint = sha(projection);
+    await storePublication(projection, fingerprint);
+    const before = await authority();
+    const p = publisher();
+    for (const operation of [
+      () => p.initialize(),
+      () => p.initialize({ activation: { expectedActiveHash: fingerprint } }),
+      () => p.publish(config(), config({ outsideSandbox: "off" })),
+    ]) {
+      if (version === undefined) {
+        await expect(operation()).rejects.toThrow();
+      } else {
+        await expect(operation()).rejects.toMatchObject({
+          name: "SandboxScopeDeniedError",
+          message: `unsupported permission publication version ${version}`,
+        });
+      }
+    }
+    expect(await row()).toEqual({ fingerprint, projection });
+    expect(await authority()).toEqual(before);
+  },
+);
 
 it("rejects a current publication whose fingerprint does not match its contents", async () => {
   const fingerprint = permissionConfigFingerprint(config());

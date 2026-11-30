@@ -235,8 +235,7 @@ export const needsFullCeiling = (scope: SandboxOperationScope | SandboxBrowseSco
   requiresFullExecution(scope);
 
 /**
- * The devices that follow their org's network default (no network choice of their own and no B1
- * allowlist snapshot), with their org, whatever their provider: what narrowing a default
+ * The devices that follow their org's network default (no network choice of their own), with their org, whatever their provider: what narrowing a default
  * (`devices.network.default` or an org's `deviceNetwork.default`, open to allowlist) moves to the
  * allowlist, so their running open-network work is revoked.
  */
@@ -246,16 +245,12 @@ export async function devicesFollowingDefault(
 ): Promise<Map<string, string>> {
   let q = db
     .selectFrom("devices")
-    .select(["id", "org_id", "outer_network"])
+    .select(["id", "org_id"])
     .where("network_mode", "is", null)
     .where("deleted_at", "is", null);
   if (orgId !== undefined) q = q.where("org_id", "=", orgId);
   const rows = await q.execute();
-  return new Map(
-    rows
-      .filter((r) => (r.outer_network as { kind?: unknown } | null)?.kind !== "allowlist")
-      .map((r) => [r.id, r.org_id]),
-  );
+  return new Map(rows.map((r) => [r.id, r.org_id]));
 }
 
 /**
