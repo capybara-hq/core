@@ -43,6 +43,7 @@ export const PATH_WORDS = {
     "import",
   ],
   org: [
+    "root",
     "agents",
     "skills",
     "connectors",
@@ -97,32 +98,41 @@ export function isPathWord(scope: PathScope, word: string): boolean {
  * segments after the scope, route words (from {@link usePathWord}) or object names; segments with
  * an `href` link. The scope links to its root (home, the new conversation, for an org; `/admin` for
  * the admin console; the personal settings' first page for a personal page), each scope named by
- * its `labels` (the admin console's and the personal settings' names, never `/admin` or `~`).
+ * its `labels` (the admin console's, the personal settings' and the workspace fallback names, never
+ * `/admin` or `~`).
  */
 export function buildPagePath(
   scope: PathScope,
   orgSlug: string | undefined,
   rest: PathSegment[],
-  labels: { admin: string; home: string } = { admin: "Admin console", home: "Personal settings" },
+  labels: { admin: string; home: string; org: string } = {
+    admin: "Admin console",
+    home: "Personal settings",
+    org: "Workspace",
+  },
 ): PathSegment[] {
   const first: PathSegment =
     scope === "home"
       ? { label: labels.home, href: ACCOUNT_HOME }
       : scope === "admin"
         ? { label: labels.admin, href: "/admin" }
-        : { label: orgSlug ?? labels.home, href: orgSlug === undefined ? ACCOUNT_HOME : HOME_PATH };
+        : { label: orgSlug ?? labels.org, href: HOME_PATH };
   return [first, ...rest];
 }
 
 /**
  * {@link buildPagePath} for the signed-in account: the current org's slug from the session. Safe
- * outside a session (gates, error pages): the org scope then uses the personal settings label.
+ * outside a session (gates, error pages): the org scope then uses the workspace root label.
  */
 export function usePagePath(scope: PathScope, ...rest: PathSegment[]): PathSegment[] {
   const me = useContext(SessionContext)?.me;
   const t = useTranslations("path");
   const slug = me?.memberships.find((m) => m.orgId === me.currentOrgId)?.slug;
-  return buildPagePath(scope, slug, rest, { admin: t("admin.root"), home: t("home.root") });
+  return buildPagePath(scope, slug, rest, {
+    admin: t("admin.root"),
+    home: t("home.root"),
+    org: t("org.root"),
+  });
 }
 
 /**

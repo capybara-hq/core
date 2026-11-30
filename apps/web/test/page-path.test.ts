@@ -34,20 +34,28 @@ describe("buildPagePath", () => {
     ]);
   });
 
-  it("names personal pages (and an org page without an org) by the personal settings, never ~", () => {
-    const labels = { admin: "管理后台", home: "个人设置" };
+  it("names personal pages by personal settings and org pages without an org by workspace", () => {
+    const labels = { admin: "管理后台", home: "个人设置", org: "工作区" };
     expect(buildPagePath("home", "capybara", [], labels)).toEqual([
       { label: "个人设置", href: "/account/profile" },
     ]);
     expect(buildPagePath("org", undefined, [{ label: "智能体" }], labels)).toEqual([
-      { label: "个人设置", href: "/account/profile" },
+      { label: "工作区", href: "/" },
       { label: "智能体" },
+    ]);
+    expect(buildPagePath("org", undefined, [{ label: "Skills" }])).toEqual([
+      { label: "Workspace", href: "/" },
+      { label: "Skills" },
     ]);
   });
 
   it("starts the admin console with its name linking to its overview", () => {
     expect(
-      buildPagePath("admin", "capybara", [{ label: "扩展" }], { admin: "管理后台", home: "" }),
+      buildPagePath("admin", "capybara", [{ label: "扩展" }], {
+        admin: "管理后台",
+        home: "",
+        org: "",
+      }),
     ).toEqual([{ label: "管理后台", href: "/admin" }, { label: "扩展" }]);
   });
 });
@@ -69,6 +77,8 @@ describe("route words (names, never URL slugs; maintainer decision 2026-11-28)",
     }
     expect(zh.path.admin.root).toBe("管理后台");
     expect(en.path.admin.root).toBe("Admin console");
+    expect(zh.path.org.root).toBe("工作区");
+    expect(en.path.org.root).toBe("Workspace");
     expect(zh.path.admin.templates).toBe(zh.adminItems.tabs.templates);
     expect(zh.path.admin.market).toBe(zh.catalog.admin.tabs.market);
   });

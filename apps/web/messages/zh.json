@@ -2202,6 +2202,7 @@
       "import": "上传插件包"
     },
     "org": {
+      "root": "工作区",
       "agents": "智能体",
       "skills": "技能",
       "connectors": "连接器",

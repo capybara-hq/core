@@ -11,6 +11,7 @@ import NotFound from "../src/app/(app)/not-found";
 import LoginPage from "../src/app/(auth)/login/page";
 import SetupPage from "../src/app/(auth)/setup/page";
 import { activeNavOf } from "../src/components/shell/nav";
+import { SessionContext } from "../src/components/shell/session";
 import { navigateBrowser } from "../src/lib/browser";
 import type { Me } from "../src/lib/session";
 import { resetNavigation, router } from "./support/navigation";
@@ -257,6 +258,23 @@ describe("(app) 页面模板", () => {
     expect(screen.getAllByRole("heading", { name: zh.errors.page.title })).toHaveLength(1);
     expect(screen.getByRole("heading", { name: zh.errors.page.title, level: 2 })).toBeTruthy();
     expect(screen.getByRole("navigation", { name: "路径" }).textContent).toBe(crumb);
+  });
+
+  it("falls back to the workspace root label on an org error page without a session", () => {
+    resetNavigation("/skills");
+    renderPage(
+      <SessionContext.Provider value={null}>
+        <PageLevelContext.Provider value="deeper">
+          <AppError error={new Error("shell failed")} reset={vi.fn()} />
+        </PageLevelContext.Provider>
+      </SessionContext.Provider>,
+      { locale: "zh" },
+    );
+    const nav = screen.getByRole("navigation", { name: "路径" });
+    expect(nav.textContent).toBe(`${zh.path.org.root}/${zh.path.org.skills}`);
+    expect(within(nav).getByRole("link", { name: zh.path.org.root }).getAttribute("href")).toBe(
+      "/",
+    );
   });
 });
 
