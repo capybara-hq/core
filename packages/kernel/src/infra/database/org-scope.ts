@@ -93,18 +93,25 @@ export function scopeKey(scope: OrgScope | undefined): string {
 
 /**
  * Test seam for RLS phase 4 (spec §7): called by the scoped pool for each query that runs with no
- * scope and names an org-scoped table, with that table and the SQL. A test setup installs one that
- * throws to find unscoped paths; undefined (the default) checks nothing. Only the scoped pool
+ * scope and names an org-scoped table, with that table, the SQL and the call site when available.
+ * The integration setup records unscoped paths; undefined (the default) checks nothing. Only the scoped pool
  * (`db.rls` `scoped` or `enforce`) calls it.
  */
-export type UnscopedQueryCheck = (table: string, sql: string) => void;
+export type UnscopedQueryCheck = (table: string, sql: string, origin?: Error) => void;
 let unscopedCheck: UnscopedQueryCheck | undefined;
+const localQueryCheck = new AsyncLocalStorage<{ check: UnscopedQueryCheck | undefined }>();
 
 export function setUnscopedQueryCheck(check: UnscopedQueryCheck | undefined): void {
   unscopedCheck = check;
 }
 
+/** Lets a pool test exercise an intentional unscoped query without changing another caller's check. */
+export function withUnscopedQueryCheck<T>(check: UnscopedQueryCheck | undefined, fn: () => T): T {
+  return localQueryCheck.run({ check }, fn);
+}
+
 /** @internal the installed check (read by the scoped pool). */
 export function unscopedQueryCheck(): UnscopedQueryCheck | undefined {
-  return unscopedCheck;
+  const local = localQueryCheck.getStore();
+  return local ? local.check : unscopedCheck;
 }

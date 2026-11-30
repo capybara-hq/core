@@ -8,6 +8,7 @@ import type { DerivedKeys, Keyring } from "../ctx/secrets.js";
 import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KEYRING, REDIS } from "../infra/tokens.js";
@@ -95,14 +96,17 @@ export class SessionService {
    * app then asks to choose or create one).
    */
   private async startingOrg(accountId: string): Promise<string | null> {
-    const orgs = await this.db
-      .selectFrom("memberships as m")
-      .innerJoin("orgs as o", "o.id", "m.org_id")
-      .innerJoin("accounts as a", "a.id", "m.account_id")
-      .select(["m.org_id as orgId", "a.last_org_id as lastOrgId"])
-      .where("m.account_id", "=", accountId)
-      .where("o.deleted_at", "is", null)
-      .execute();
+    // org-filter: deployment-wide selection from the account's memberships across organizations.
+    const orgs = await asPlatform("Choose the account's initial org before an org is known", () =>
+      this.db
+        .selectFrom("memberships as m")
+        .innerJoin("orgs as o", "o.id", "m.org_id")
+        .innerJoin("accounts as a", "a.id", "m.account_id")
+        .select(["m.org_id as orgId", "a.last_org_id as lastOrgId"])
+        .where("m.account_id", "=", accountId)
+        .where("o.deleted_at", "is", null)
+        .execute(),
+    );
     const last = orgs.find((o) => o.orgId === o.lastOrgId);
     if (last) return last.orgId;
     return orgs.length === 1 ? (orgs[0]?.orgId ?? null) : null;
@@ -315,7 +319,8 @@ export class SessionService {
     orgId: string | null,
   ): Promise<void> {
     if (orgId === null) return this.setCurrentOrg(sessionId, null);
-    await this.switchIn(sessionId, accountId, orgId);
+    if (orgId === "") throw new ApiError("org.not_found", "Organization not found");
+    await withOrgScope(orgId, () => this.switchIn(sessionId, accountId, orgId));
   }
 
   @Transactional()

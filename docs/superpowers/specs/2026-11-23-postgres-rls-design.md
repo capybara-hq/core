@@ -177,8 +177,11 @@ and inherit the AsyncLocalStorage scope of their caller.
    function and one policy per table; a later table with `org_id` adds its policy in its own
    migration, and `check:org-filter` gains a rule that every org-scoped table has a policy).
    `capybara.rls` stays `off`: no behaviour change.
-4. **Enforce in CI**: the integration and container projects run with `database.rls: enforce`;
-   fix every unscoped path the failures show.
+4. **Enforce in CI** ([#1175](https://github.com/capybara-hq/core/issues/1175)): start by installing
+   the unscoped-query assertion across the integration project in `scoped` mode. Scope the queries
+   it finds and track larger repairs by call site until those paths are fixed. Then run the
+   integration and container projects with `db.rls: enforce`. Add `org_id` and its RLS policy to
+   `conversation_events` with an expand-and-backfill migration.
 5. **Enforce by default**: new kernel config `database.rls` (`enforce` | `off`, default `enforce`,
    not hot), so a deployment can switch it off without a migration if a path was missed. Remove
    the switch once a release has run enforced on prod without incidents (open question 8).
@@ -290,9 +293,11 @@ Made while building phases 2–3 (within the decisions above):
   need `asPlatform` there, and the refusal would have forced them out of their transactions. Queries
   on one connection run one after another, so a re-scope and its query are never split.
 - **The test assertion of phase 2** (an unscoped query on an org-scoped table fails the test) is a
-  seam, `setUnscopedQueryCheck`, called by the scoped pool; phase 4 installs it in the integration
-  setup together with `enforce`, when the unscoped paths it finds get fixed. Turning it on for the
-  whole suite now would be phase 4 itself.
+  seam, `setUnscopedQueryCheck`, called by the scoped pool. The integration project installs it
+  with the policies dark. Its temporary list tracks the specific query sites that still need
+  larger repairs in [#1175](https://github.com/capybara-hq/core/issues/1175). Raw fixture pools keep
+  their configured mode. A deployment-wide marker can annotate the statement that calls
+  `asPlatform`, including when its query has an explicit filter or writes an account-owned row.
 - **HTTP requests** get an empty scope slot in the Fastify `onRequest` hook (where the log context
   starts); `OrgGuard` binds the guarded org, `AuthGuard` binds platform on a `@SuperAdmin` route
   without `@OrgAction`, and an extension route binds its caller's org (or platform for a super

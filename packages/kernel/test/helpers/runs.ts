@@ -22,6 +22,7 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import type { KernelHttp } from "../../src/http/app.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { runJobId } from "../../src/runtime/run-queue.js";
 import { builtinsOff } from "./disabled-tools.js";
@@ -290,11 +291,13 @@ export async function enableExtensions(
   orgId: string,
   ...plugins: string[]
 ): Promise<void> {
-  for (const plugin of plugins) {
-    await sql`INSERT INTO capybara.extension_org_configs (plugin, org_id, enabled)
-      VALUES (${plugin}, ${orgId}, true)
-      ON CONFLICT (plugin, org_id) DO UPDATE SET enabled = true`.execute(db);
-  }
+  await withOrgScope(orgId, async () => {
+    for (const plugin of plugins) {
+      await sql`INSERT INTO capybara.extension_org_configs (plugin, org_id, enabled)
+        VALUES (${plugin}, ${orgId}, true)
+        ON CONFLICT (plugin, org_id) DO UPDATE SET enabled = true`.execute(db);
+    }
+  });
 }
 
 /**

@@ -122,6 +122,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "kernel-integration",
+          setupFiles: ["packages/testing/test/integration-setup.ts"],
           include: ["packages/kernel/test/**/*.test.ts"],
           exclude: [...unitTests, ...containerTests].map(kernelTest),
           globalSetup: ["packages/testing/src/global-setup.ts"],

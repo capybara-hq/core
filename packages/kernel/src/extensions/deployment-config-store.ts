@@ -2,6 +2,7 @@ import type { core } from "zod";
 import { configFields, getPath } from "../config/fields.js";
 import { createSecrets, type Keyring } from "../ctx/secrets.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import type { JsonSchema } from "./config-json-schema.js";
 
 type Obj = Record<string, unknown>;
@@ -135,18 +136,21 @@ export async function readStoredDeploymentConfig(
   const prefix = secretKey(plugin, "");
   const wanted = new Set(opts.secretPaths);
   if (wanted.size === 0) return out;
-  const keys = await db
-    .selectFrom("secrets")
-    .select("key")
-    .where("namespace", "=", SECRETS_NAMESPACE)
-    .where("org_id", "=", DEPLOYMENT_SECRETS_ORG)
-    .execute();
-  const secrets = createSecrets(db, keyring, SECRETS_NAMESPACE);
-  for (const { key } of keys) {
-    if (!key.startsWith(prefix) || !wanted.has(key.slice(prefix.length))) continue;
-    const v = await secrets.get(DEPLOYMENT_SECRETS_ORG, key);
-    if (v !== null) setDeep(out, key.slice(prefix.length), JSON.parse(v));
-  }
+  // org-filter: deployment-wide secrets under the reserved deployment scope.
+  await asPlatform("Read secrets stored under the deployment's reserved scope", async () => {
+    const keys = await db
+      .selectFrom("secrets")
+      .select("key")
+      .where("namespace", "=", SECRETS_NAMESPACE)
+      .where("org_id", "=", DEPLOYMENT_SECRETS_ORG)
+      .execute();
+    const secrets = createSecrets(db, keyring, SECRETS_NAMESPACE);
+    for (const { key } of keys) {
+      if (!key.startsWith(prefix) || !wanted.has(key.slice(prefix.length))) continue;
+      const v = await secrets.get(DEPLOYMENT_SECRETS_ORG, key);
+      if (v !== null) setDeep(out, key.slice(prefix.length), JSON.parse(v));
+    }
+  });
   return out;
 }
 

@@ -24,6 +24,7 @@ import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import { liveSnapshot } from "../../src/evals/snapshot.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { compactionModelPort } from "../../src/runtime/compaction-model.js";
 import { COMPACTION_SETTINGS } from "../../src/runtime/compaction-settings.service.js";
@@ -48,7 +49,7 @@ import {
   resolveAgentTools,
   runCompaction,
   runFinalWrapUp,
-  runModelStep,
+  runModelStep as runModelStepForOrg,
   type StreamSink,
   stepToolsOf,
   TOOLS_UNSUPPORTED_REMINDER,
@@ -141,6 +142,9 @@ function stub(
 }
 
 let stubImpl: ModelProvider = stub([stubInfo("ok")], () => "ok");
+
+const runModelStep: typeof runModelStepForOrg = (deps, input) =>
+  withOrgScope(input.orgId, () => runModelStepForOrg(deps, input));
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);

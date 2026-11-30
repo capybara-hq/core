@@ -3,6 +3,7 @@ import {
   type ControlConnectionProvider,
   type DatabaseConnection,
   type Driver,
+  type KyselyPlugin,
   PostgresDialect,
   type PostgresDialectConfig,
   type QueryCompiler,
@@ -35,6 +36,19 @@ function setScopeQuery(scope: OrgScope | undefined, rls: string, local: boolean)
 const ORG_TABLES_SQL =
   "select table_name from information_schema.columns " +
   "where table_schema = 'capybara' and column_name = 'org_id'";
+const queryOrigins = new WeakMap<object, Error>();
+
+/** Installed only for the test check. Capture the call site before pool checkout loses it. */
+export const captureUnscopedQueryOrigins: KyselyPlugin = {
+  transformQuery({ node, queryId }) {
+    if (!currentScope()) queryOrigins.set(queryId, new Error());
+    return node;
+  },
+  async transformResult({ result }) {
+    return result;
+  },
+};
+
 const TABLE_REF = /"capybara"\."([a-z0-9_]+)"|\bcapybara\.([a-z0-9_]+)/g;
 
 /**
@@ -84,20 +98,20 @@ class ScopedConnection implements DatabaseConnection {
     this.applied = key;
   }
 
-  private async check(scope: OrgScope | undefined, sql: string): Promise<void> {
+  private async check(scope: OrgScope | undefined, query: CompiledQuery): Promise<void> {
     const check = unscopedQueryCheck();
     if (!check || scope) return;
     const tables = await this.orgTables(this.inner);
-    for (const m of sql.matchAll(TABLE_REF)) {
+    for (const m of query.sql.matchAll(TABLE_REF)) {
       const table = m[1] ?? m[2];
-      if (table && tables.has(table)) check(table, sql);
+      if (table && tables.has(table)) check(table, query.sql, queryOrigins.get(query.queryId));
     }
   }
 
   executeQuery<R>(query: CompiledQuery): Promise<QueryResult<R>> {
     const scope = currentScope();
     return this.serial(async () => {
-      await this.check(scope, query.sql);
+      await this.check(scope, query);
       await this.ensure(scope);
       return this.inner.executeQuery<R>(query);
     });
@@ -122,7 +136,7 @@ class ScopedConnection implements DatabaseConnection {
     });
     void this.serial(async () => {
       try {
-        await this.check(scope, query.sql);
+        await this.check(scope, query);
         await this.ensure(scope);
       } catch (error) {
         ready(error ?? new Error("scope setup failed"));

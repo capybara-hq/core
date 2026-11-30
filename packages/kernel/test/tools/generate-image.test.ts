@@ -21,6 +21,7 @@ import { ApiError } from "../../src/errors.js";
 import { RecordedToolPipeline, recordedCalls } from "../../src/evals/recorded-tools.js";
 import type { CaseSnapshot } from "../../src/evals/snapshot.js";
 import { FileDeliveries } from "../../src/files/deliveries.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ModelImages } from "../../src/models/images.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
 import { ProviderListError, ProviderRegistry } from "../../src/runtime/providers.js";
@@ -253,7 +254,7 @@ function direct(
   input: Record<string, unknown>,
   over: Partial<BuiltinCallContext> = {},
 ) {
-  return tool().run(input, {
+  const ctx = {
     orgId,
     accountId: ownerId,
     agentId,
@@ -262,7 +263,8 @@ function direct(
     callId: `call-${randomUUID().slice(0, 8)}`,
     signal: new AbortController().signal,
     ...over,
-  });
+  };
+  return withOrgScope(ctx.orgId, () => tool().run(input, ctx));
 }
 
 const textOf = (r: Awaited<ReturnType<BuiltinTool["run"]>>): string => {

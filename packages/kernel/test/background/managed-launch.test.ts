@@ -36,6 +36,7 @@ import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import type { LockService } from "../../src/infra/lock/lock.service.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
@@ -442,19 +443,23 @@ async function fixture(opts: { project?: string; providerGeneration?: string } =
     signal: new AbortController().signal,
     executionClaim: claim ?? (await claimFor()),
   });
-  const run = async (input: { command: string; timeout?: number }, claim?: ExecutionClaim) =>
-    runInBackgroundManaged(deps, await ctxFor(claim), {
-      ...input,
-      description: "Serve",
-      run_in_background: true,
-    });
+  const run = (input: { command: string; timeout?: number }, claim?: ExecutionClaim) =>
+    withOrgScope(orgId, async () =>
+      runInBackgroundManaged(deps, await ctxFor(claim), {
+        ...input,
+        description: "Serve",
+        run_in_background: true,
+      }),
+    );
   /** A second Bash call of the same run (a sibling task in the same tree). */
   const runCall = async (call: string, input: { command: string }) => {
     await event("tool_call_started", { callId: call, toolKey: "Bash" });
-    return runInBackgroundManaged(
-      deps,
-      { ...(await ctxFor()), callId: call },
-      { ...input, description: "Serve", run_in_background: true },
+    return withOrgScope(orgId, async () =>
+      runInBackgroundManaged(
+        deps,
+        { ...(await ctxFor()), callId: call },
+        { ...input, description: "Serve", run_in_background: true },
+      ),
     );
   };
   const opFor = (call: string) => operationIdFor({ claim: { runId }, callId: call, ordinal: 0 });
@@ -538,11 +543,13 @@ async function narrow(
   subject: { orgId: string; deviceId?: string; rootConversationId?: string },
   level: "device" | "root",
 ) {
-  await k.app.get(TransactionHost).run(async () => {
-    const ceiling = k.app.get(PermissionCeilingWrites);
-    await ceiling.lock(subject, level);
-    await ceiling.publishLocked(subject, level);
-  });
+  await withOrgScope(subject.orgId, () =>
+    k.app.get(TransactionHost).run(async () => {
+      const ceiling = k.app.get(PermissionCeilingWrites);
+      await ceiling.lock(subject, level);
+      await ceiling.publishLocked(subject, level);
+    }),
+  );
 }
 
 const textOf = (r: unknown): string =>
