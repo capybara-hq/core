@@ -245,16 +245,19 @@ services:
       # route. api reads it (it validates the inbound-mode switch and shows each connection's
       # webhook URL); see the gateway service below.
       # CAPYBARA_CHANNELS__WEBHOOK_BASE_URL: https://im.capybara.example.com
+    # "sandbox": plugin UI routes call the sandbox provider (sandbox profile, see sandbox-proxy).
     networks:
       - default
       - frontend
+      - sandbox
 
   worker:
     <<: *kernel
     image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-worker:${CAPYBARA_VERSION:-0.1.0-rc.148}
     environment:
       <<: *kernel-env
-    # "sandbox": the internal network of the optional sandbox-proxy (sandbox profile).
+    # "sandbox": the internal network of the optional sandbox-proxy (sandbox profile); every
+    # kernel role calls the sandbox provider (worker: tool calls).
     networks:
       - default
       - sandbox
@@ -285,10 +288,12 @@ services:
     # ports:
     #   - "127.0.0.1:${CAPYBARA_GATEWAY_PORT:-8081}:8080"
     # "devices": web forwards connected machines' WebSocket (/device/connect) here; the service
-    # name resolves to every gateway replica.
+    # name resolves to every gateway replica. "sandbox": live views (/device/stream) open a relay
+    # into the device through the sandbox provider (sandbox profile, see sandbox-proxy).
     networks:
       - default
       - devices
+      - sandbox
 
   web:
     image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-web:${CAPYBARA_VERSION:-0.1.0-rc.148}
@@ -337,12 +342,13 @@ services:
   # @capybara-hq/plugin-device-docker
   #   docker compose run --rm api extensions install npm:@capybara-hq/plugin-device-docker --yes
   #   docker compose run --rm api extensions enable device-docker
-  # and set its endpoint to tcp://sandbox-proxy:2375 (only worker can reach it).
+  # and set its endpoint to tcp://sandbox-proxy:2375 (only the kernel roles can reach it).
   #
   # sandbox-proxy is the only container that mounts the Docker socket, and it allows only the
   # Engine API calls the plugin uses (the same rules as docker/sandbox-proxy/haproxy.cfg, inlined
   # below). Whoever reaches it nearly controls Docker: it sits only on the internal "sandbox"
-  # network, which only worker joins, and it never publishes a port, not even on 127.0.0.1.
+  # network, which only the kernel roles join (api, worker and gateway: each calls the sandbox
+  # provider), never web, and it never publishes a port, not even on 127.0.0.1.
   sandbox-proxy:
     profiles: ["sandbox"]
     image: haproxy:3.2-alpine@sha256:254e6370f01cd654e0744edf607c67f33777c1b6a9dc0d4b28bcba7171460122
@@ -384,7 +390,7 @@ networks:
   objectstore: {}
   # web and gateway only (/device/connect).
   devices: {}
-  # No route out: only worker and sandbox-proxy are on it.
+  # No route out: only api, worker, gateway and sandbox-proxy are on it.
   sandbox:
     internal: true
 
