@@ -530,10 +530,12 @@ see `.agents/skills/writing-web-ui`). Design basis: overall design §6 principle
   `tool.preExecute` denial reaches the model as the denied call's `tool_result` text, which is already
   in the log, so it needs **no `DriftReason`**. A model-path denial ends the step with a `RunError`
   and puts nothing in a request.
-- The provider boundary fires `model.request` with `purpose: "eval"` for judge, single-step and
-  full-run replay requests, including replay compactions. Policy sees the reconstructed request with
-  media placeholders and the case organization. A denial stops the request before it is sent.
-  Full-run replay retains this mount and uses recorded tool results.
+- The provider boundary runs `model.request` in policy-only mode with `purpose: "eval"` for judge,
+  single-step and full-run replay requests, including replay compactions. The payload carries the
+  case organization and the model request with media placeholders. A denial blocks the provider
+  call and writes `hook.denied` with `detail.purpose: "eval"`. Single-step and judge denials write
+  the audit in the same transaction as the claimed eval result. Full-run replay logs the denial
+  with its conversation events and uses recorded tool results.
 - Full-run replay still enqueues usage to `usage.report` with `conversationKind: "eval"`;
   single-step replays and judge calls are not reported.
 - The trajectory shows denials: `toolCalls[].hookDenied` and `steps[].modelHookDenied`.

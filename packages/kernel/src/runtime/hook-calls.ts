@@ -260,6 +260,36 @@ export function imageDeniedAudit(
   };
 }
 
+/** The audit entry for an eval denial that has no replay conversation. */
+export function evalDeniedAudit(
+  at: {
+    orgId: string;
+    runId: string;
+    caseId: string;
+    resultId: string;
+    evaluation: "step" | "judge";
+  },
+  denial: HookDenial,
+): AuditEntry {
+  const { orgId, resultId, runId, caseId, evaluation } = at;
+  return {
+    orgId,
+    action: "hook.denied",
+    target: resultId,
+    detail: {
+      runId,
+      caseId,
+      evaluation,
+      mount: "model.request",
+      purpose: "eval",
+      plugin: denial.plugin,
+      reason: denial.reason,
+      cause: denial.cause,
+      ...denialAuditDetail(denial),
+    },
+  };
+}
+
 /** Audit entry shape (the argument of `audit()`). */
 export type AuditEntry = Parameters<typeof audit>[1];
 
@@ -273,15 +303,13 @@ export async function recordHookDenial(
   at: DenialSite,
   mount: Extract<AvailableHook, "model.request" | "tool.preExecute">,
   denial: HookDenial,
-  where: { step: number; attempt?: number; callId?: string },
+  where: { step: number; attempt?: number; callId?: string; purpose?: "eval" },
 ): Promise<void> {
   if (await d.eventLog.findByIdem(at.conversationId, at.idemKey)) return;
   const event = hookDeniedEvent(at, mount, denial, where);
-  const written = await d.stepLog.appendAudited(
-    at.conversationId,
-    [event],
-    hookDeniedAudit(at, event.payload, denial),
-  );
+  const entry = hookDeniedAudit(at, event.payload, denial);
+  if (where.purpose) entry.detail = { ...entry.detail, purpose: where.purpose };
+  const written = await d.stepLog.appendAudited(at.conversationId, [event], entry);
   if (written.length > 0) {
     await d.eventLog.notify(at.conversationId, Math.max(...written.map((e) => e.seq)));
   }

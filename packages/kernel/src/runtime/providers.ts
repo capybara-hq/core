@@ -239,10 +239,14 @@ async function authorizeModelRequest(
   hooks: HookRunner | undefined,
   payload: () => ModelRequestHookPayload,
   signal: AbortSignal,
+  policyOnly = false,
 ): Promise<void> {
   signal.throwIfAborted();
   if (!hooks?.has("model.request")) return;
-  const verdict = await hooks.run("model.request", payload(), signal);
+  const request = payload();
+  const verdict = policyOnly
+    ? await hooks.run("model.request", request, signal, { policyOnly: true })
+    : await hooks.run("model.request", request, signal);
   if (!verdict.allowed) throw new ModelRequestDenied(verdict);
   signal.throwIfAborted();
 }
@@ -265,6 +269,7 @@ export async function prepareModelStream(
         : { ...payload, purpose };
     },
     signal,
+    purpose === "eval",
   );
   return (callSignal) => provider.stream(request, { signal: callSignal });
 }

@@ -2131,7 +2131,10 @@ export async function runCompaction(
     };
     const denied = hookDeniedEvent(site, "model.request", verdict, { step, attempt: 1 });
     const entry = hookDeniedAudit(site, denied.payload, verdict);
-    entry.detail = { ...entry.detail, purpose: "compaction" };
+    entry.detail = {
+      ...entry.detail,
+      purpose: input.conversationKind === "eval" ? "eval" : "compaction",
+    };
     const failed: AppendEvent = {
       type: "compaction_failed",
       runId,
@@ -2542,7 +2545,7 @@ async function ladder(
             },
             "model.request",
             verdict,
-            { step, attempt },
+            { step, attempt, ...(input.conversationKind === "eval" && { purpose: "eval" }) },
           );
           throw new RunError("run.hook_denied", modelDeniedText(verdict.plugin, verdict.reason));
         }

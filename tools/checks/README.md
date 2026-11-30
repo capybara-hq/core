@@ -161,4 +161,4 @@ gains it in step 3).
 
 ## Model provider calls
 
-- `check:model-provider-calls` (full on PRs because any kernel source can call the provider directly, included in `pnpm check`): only `models/purposes.ts` and `runtime/providers.ts` may access `stream`, `embed` or `generateImage` on a model provider. The TypeScript checker distinguishes these methods from unrelated methods with the same names. The fixture in `tools/checks/test/model-provider-calls.test.ts` exercises direct and aliased access.
+- `check:model-provider-calls` (full on PRs because any kernel source can call the provider directly, included in `pnpm check`): only `runtime/providers.ts` may access `stream`, `embed` or `generateImage` on a model provider. The TypeScript checker distinguishes these methods from unrelated methods with the same names. The fixture in `tools/checks/test/model-provider-calls.test.ts` exercises direct, optional, computed, aliased and reflective access, including casts that erase the receiver type.

@@ -139,7 +139,11 @@ async function probe(cfg: Record<string, unknown>): Promise<void> {
   expect(res.statusCode, res.body).toBe(200);
 }
 
-type Probe = { counts: Record<string, number>; last: Record<string, unknown> };
+type Probe = {
+  counts: Record<string, number>;
+  last: Record<string, unknown>;
+  evalObserved: number;
+};
 
 /** `purpose`: `last` holds that purpose's last payload (a title call may follow the step). */
 async function counts(purpose?: string): Promise<Probe> {
@@ -168,6 +172,71 @@ async function turn(text: string): Promise<{ conv: string; events: ConversationE
   await postMessage(owner, orgId, conv, text);
   await waitForTerminal(db, conv, 1, 20_000);
   return { conv, events: await eventsOf(db, conv) };
+}
+
+async function createEvalSet(conv: string, runId: string | undefined, name = "Hooks") {
+  const setRes = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/eval-sets`,
+    payload: { agentId, name },
+  });
+  expect(setRes.statusCode, setRes.body).toBe(201);
+  const setId = (setRes.json() as { set: EvalSetView }).set.id;
+  const caseRes = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/eval-sets/${setId}/cases`,
+    payload: { conversationId: conv, runId },
+  });
+  expect(caseRes.statusCode, caseRes.body).toBe(201);
+  return setId;
+}
+
+async function runEval(setId: string, mode: "run" | "step", judge = false) {
+  const runRes = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/eval-sets/${setId}/runs`,
+    payload: { mode, candidate: {}, judge },
+  });
+  expect(runRes.statusCode, runRes.body).toBe(201);
+  const run = (runRes.json() as { run: EvalRunView }).run;
+  const done = await waitFor(
+    async () => {
+      const r = await owner({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/eval-runs/${run.id}`,
+      });
+      const v = (r.json() as { run: EvalRunView }).run;
+      return ["queued", "running"].includes(v.status) ? null : v;
+    },
+    30_000,
+    "eval run finished",
+    100,
+  );
+  expect(done.status).toBe("completed");
+  const results = await owner({
+    method: "GET",
+    url: `/api/v1/orgs/${orgId}/eval-runs/${run.id}/results?limit=10`,
+  });
+  return (results.json() as { results: EvalResultView[] }).results[0];
+}
+
+async function mapJudgeModel() {
+  const mapped = await owner({
+    method: "PUT",
+    url: `/api/v1/orgs/${orgId}/model-purposes/eval`,
+    payload: { target: { model: { provider: "model-fake", model: "fake-1" } } },
+  });
+  expect(mapped.statusCode, mapped.body).toBe(200);
+}
+
+async function denialAudits(target: string) {
+  return db
+    .selectFrom("audit_events")
+    .select("detail")
+    .where("action", "=", "hook.denied")
+    .where("target", "=", target)
+    .where("org_id", "=", orgId)
+    .execute();
 }
 
 const ofType = <T extends ConversationEvent["type"]>(events: ConversationEvent[], type: T) =>
@@ -376,51 +445,11 @@ describe("scope", () => {
     await probe({});
     const { conv } = await turn(`tool:${TOOL}:{"text":"for eval"}`);
     const [src] = await runsOf(db, conv);
-    const setRes = await owner({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/eval-sets`,
-      payload: { agentId, name: "Hooks" },
-    });
-    expect(setRes.statusCode, setRes.body).toBe(201);
-    const setId = (setRes.json() as { set: EvalSetView }).set.id;
-    const caseRes = await owner({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/eval-sets/${setId}/cases`,
-      payload: { conversationId: conv, runId: src?.id },
-    });
-    expect(caseRes.statusCode, caseRes.body).toBe(201);
+    const setId = await createEvalSet(conv, src?.id);
     await sleep(300);
     const before = (await counts()).counts;
-    const runEval = async (mode: "run" | "step"): Promise<EvalResultView | undefined> => {
-      const runRes = await owner({
-        method: "POST",
-        url: `/api/v1/orgs/${orgId}/eval-sets/${setId}/runs`,
-        payload: { mode, candidate: {}, judge: false },
-      });
-      expect(runRes.statusCode, runRes.body).toBe(201);
-      const run = (runRes.json() as { run: EvalRunView }).run;
-      const done = await waitFor(
-        async () => {
-          const r = await owner({
-            method: "GET",
-            url: `/api/v1/orgs/${orgId}/eval-runs/${run.id}`,
-          });
-          const v = (r.json() as { run: EvalRunView }).run;
-          return ["queued", "running"].includes(v.status) ? null : v;
-        },
-        30_000,
-        "eval run finished",
-        100,
-      );
-      expect(done.status).toBe("completed");
-      const results = await owner({
-        method: "GET",
-        url: `/api/v1/orgs/${orgId}/eval-runs/${run.id}/results?limit=10`,
-      });
-      return (results.json() as { results: EvalResultView[] }).results[0];
-    };
 
-    const r = await runEval("run");
+    const r = await runEval(setId, "run");
     expect(r?.status, JSON.stringify(r?.error)).toBe("done");
     const evalEvents = await eventsOf(db, r?.evalConversationId as string);
     expect(evalEvents.some((e) => e.type === "model_call")).toBe(true);
@@ -444,8 +473,17 @@ describe("scope", () => {
     await probe({ denyModelPurposes: ["eval"] });
     try {
       const sent = sentCount;
-      expect((await runEval("run"))?.error).toMatchObject({ code: "run.hook_denied" });
-      expect((await runEval("step"))?.error).toMatchObject({ code: "model.hook_denied" });
+      const deniedRun = await runEval(setId, "run");
+      expect(deniedRun?.error).toMatchObject({ code: "run.hook_denied" });
+      const deniedStep = await runEval(setId, "step");
+      expect(deniedStep?.error).toMatchObject({ code: "model.hook_denied" });
+      for (const target of [deniedRun?.evalConversationId, deniedStep?.id]) {
+        expect(target).toBeTruthy();
+        const rows = await denialAudits(target as string);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.detail).toMatchObject({ purpose: "eval", mount: "model.request" });
+      }
+      expect((await counts()).evalObserved).toBe(0);
       expect(sentCount).toBe(sent);
     } finally {
       await probe({});
@@ -453,12 +491,7 @@ describe("scope", () => {
   });
 
   it("blocks an eval judge request before any tokens are sent", async () => {
-    const mapped = await owner({
-      method: "PUT",
-      url: `/api/v1/orgs/${orgId}/model-purposes/eval`,
-      payload: { target: { model: { provider: "model-fake", model: "fake-1" } } },
-    });
-    expect(mapped.statusCode, mapped.body).toBe(200);
+    await mapJudgeModel();
     await probe({ denyModelPurposes: ["eval"] });
     try {
       const sent = sentCount;
@@ -476,6 +509,34 @@ describe("scope", () => {
         step: 0,
         attempt: 1,
       });
+    } finally {
+      await probe({});
+    }
+  });
+
+  it("audits a denied judge request on the claimed eval result", async () => {
+    await mapJudgeModel();
+    await probe({});
+    const { conv } = await turn("echo:one replay step");
+    const [src] = await runsOf(db, conv);
+    const setId = await createEvalSet(conv, src?.id, "Judge policy");
+    await probe({ denyEvalJudge: true });
+    try {
+      const result = await runEval(setId, "step", true);
+      expect(result).toMatchObject({
+        status: "done",
+        judgeStatus: "error",
+        judge: { error: "model.hook_denied" },
+      });
+      const rows = await denialAudits(result?.id as string);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.detail).toMatchObject({
+        purpose: "eval",
+        evaluation: "judge",
+        mount: "model.request",
+        plugin: "hooks-probe",
+      });
+      expect((await counts()).evalObserved).toBe(0);
     } finally {
       await probe({});
     }

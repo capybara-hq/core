@@ -653,9 +653,9 @@ export async function replayRun(
           yield ev;
         }
       } finally {
-        // 请求已发出但没有正常收完（出错、超时、中止）：按估算计费（与单步回放一致），计完再把错误交给 loop——
-        // loop 的重试 / 兜底请求在下一次检查前就能看到这笔用量（越限即停）。请求里的媒体块已解析成字节，
-        // `estimateTokens` 逐块计入（图片 1600、文档按大小，与构建请求时的 mediaTokens 同一套估算）
+        // Charge the estimated usage for an incomplete request before the loop can retry it.
+        // The request already contains resolved media. estimateTokens applies the same media
+        // accounting used to construct the request.
         if (!charged) {
           await charge(estimateTokens(req.messages, req.system, req.tools) + Math.ceil(chars / 4));
         }

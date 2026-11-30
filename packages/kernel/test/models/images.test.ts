@@ -297,6 +297,28 @@ describe("ModelImages.run", () => {
     expect(JSON.stringify(requests)).not.toContain(PNG_1X1);
   });
 
+  it("passes an image request through policy when conversation scope is unavailable", async () => {
+    const hooks = fakeHooks({ allowed: false, plugin: "dlp", reason: "blocked", cause: "deny" });
+    const calls = countProviderCalls();
+    const who: ImageHookIdentity = { kind: "conversation", scope: null, step: 2, callId: "call-1" };
+    await expect(generate("a cat", who, hooks.runner)).rejects.toBeInstanceOf(ModelRequestDenied);
+    const [request] = hooks.of<ImageRequestHookPayload>("model.request");
+    expect(request).toMatchObject({ orgId, purpose: "image", prompt: "a cat" });
+    for (const field of [
+      "accountId",
+      "agentId",
+      "agentVersion",
+      "conversationId",
+      "runId",
+      "parent",
+      "step",
+      "callId",
+    ]) {
+      expect(request).not.toHaveProperty(field);
+    }
+    expect(calls()).toBe(0);
+  });
+
   it("an extension call's hook payloads carry extension and imagePurpose", async () => {
     const hooks = fakeHooks();
     await generate("a cat", EXT, hooks.runner);

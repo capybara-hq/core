@@ -477,8 +477,8 @@ async function resolveReferences(
 }
 
 /**
- * Runs the prepared call (the hooks fire for a `chat` or `subagent` conversation only). A policy
- * denial is recorded (`hook_denied` with its audit row) and becomes the denial tool error.
+ * Runs the prepared call through model policy. Conversation identity is included when available.
+ * A denial writes `hook_denied` with its audit row and becomes the denial tool error.
  */
 async function generate(
   deps: GenerateImageDeps,
@@ -502,15 +502,7 @@ async function generate(
       prepared,
       {
         kind: "conversation",
-        // without a scope no hook fires (the runner is not passed), so the fields are unused
-        scope: scope ?? {
-          orgId: ctx.orgId,
-          accountId: ctx.accountId,
-          agentId: ctx.agentId,
-          agentVersion: ctx.agentVersion ?? 1,
-          conversationId: ctx.conversationId,
-          runId,
-        },
+        scope,
         step: ctx.step ?? 0,
         callId: ctx.callId,
       },

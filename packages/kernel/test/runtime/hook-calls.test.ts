@@ -92,7 +92,7 @@ describe("hookRequestOf", () => {
   });
 });
 
-/** Sub-agents spec §11: hooks fire for chat and sub-agent conversations, never for eval replays. */
+/** Live conversation identity for hook payloads. */
 describe("hookScope", () => {
   const hooks = { has: () => true, run: async () => ({ allowed: true }) } as unknown as HookRunner;
   const base = {
@@ -113,7 +113,7 @@ describe("hookScope", () => {
     expect(hookScope(hooks, { ...base, conversationKind: "chat" })).toEqual(base);
   });
 
-  it("eval replays fire none, with or without parent; nor without a registry", () => {
+  it("omits conversation scope for a replay or when no registry is present", () => {
     expect(hookScope(hooks, { ...base, conversationKind: "eval", parent })).toBeNull();
     expect(hookScope(undefined, { ...base, conversationKind: "subagent", parent })).toBeNull();
   });

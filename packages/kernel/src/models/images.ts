@@ -76,7 +76,7 @@ export interface PreparedImageCall {
 
 /** Who makes the call, as the hook payloads name it. */
 export type ImageHookIdentity =
-  | { kind: "conversation"; scope: HookScope; step: number; callId: string }
+  | { kind: "conversation"; scope: HookScope | null; step: number; callId: string }
   | { kind: "extension"; extension: string; imagePurpose: string };
 
 /**
@@ -498,6 +498,7 @@ function identityFields(
     return { extension: who.extension, imagePurpose: who.imagePurpose };
   }
   const s = who.scope;
+  if (!s) return {};
   return {
     accountId: s.accountId,
     agentId: s.agentId,
