@@ -29,7 +29,7 @@ const CLASS_QUERY_NAMES = new Set([
 ]);
 
 /**
- * Today's pairs, a ratchet like `BOX_PENDING`: more findings than `max` are all reported, fewer or
+ * Today's pairs, a ratchet: more findings than `max` are all reported, fewer or
  * none (or a missing file) fail as stale, so the list only shrinks as the tasks that move a
  * component onto `ClassForms` land. New code adds no entry.
  */

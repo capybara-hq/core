@@ -22,6 +22,7 @@ import type { Finding } from "./source.js";
  *   topics `concepts` and `setup` aside; using the platform is otherwise covered by operations);
  *   A spec under `docs/superpowers/specs/` dated on or after 2026-11-17 without an
  *   "AGENTS.md rules touched" heading is agent-docs-missing too;
+ * - agent-docs-pre-release-format: a new spec omits the pre-release format replacement rule;
  * - agent-docs-orphan: a topic, or a row (generated or in a hand-written table), for an extension
  *   point or plugin-format field that no longer exists in the code.
  *
@@ -35,6 +36,9 @@ export const AGENT_DOCS_DIR = "packages/plugin-sdk/agent-docs";
 export const SPECS_DIR = "docs/superpowers/specs";
 /** Specs dated on or after this (the date in the file name) must state the AGENTS.md rules they touch. */
 export const SPEC_RULES_FROM = "2026-11-17";
+const PRE_RELEASE_FORMAT_RULE_FROM = "2026-11-30";
+const PRE_RELEASE_FORMAT_RULE =
+  "A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.";
 const SPEC_RULES_HEADING = /^#{2,}\s+AGENTS\.md rules touched\s*$/m;
 const SCHEMAS_DIR = "packages/plugin-sdk/schemas";
 
@@ -344,10 +348,7 @@ export function checkAgentDocs(root: string, opts: AgentDocsOptions = {}): Findi
   return findings;
 }
 
-/**
- * agent-docs-missing: a spec under `docs/superpowers/specs/` dated on or after `SPEC_RULES_FROM`
- * without an "AGENTS.md rules touched" heading (older specs are exempt by the date in the name).
- */
+/** Validates requirements introduced on or before each spec's filename date. */
 function checkSpecRules(root: string): Finding[] {
   const dir = join(root, SPECS_DIR);
   if (!existsSync(dir)) return [];
@@ -355,13 +356,27 @@ function checkSpecRules(root: string): Finding[] {
   for (const name of readdirSync(dir).sort()) {
     const date = /^(\d{4}-\d{2}-\d{2})-.+\.md$/.exec(name)?.[1];
     if (!date || date < SPEC_RULES_FROM) continue;
-    if (SPEC_RULES_HEADING.test(readFileSync(join(dir, name), "utf8"))) continue;
-    out.push({
-      rule: "agent-docs-missing",
-      file: join(dir, name),
-      line: 1,
-      message: `spec dated ${date} needs a "## AGENTS.md rules touched" section naming the rules it touches (or "none" with a reason)`,
-    });
+    const file = join(dir, name);
+    const spec = readFileSync(file, "utf8");
+    if (!SPEC_RULES_HEADING.test(spec)) {
+      out.push({
+        rule: "agent-docs-missing",
+        file,
+        line: 1,
+        message: `spec dated ${date} needs a "## AGENTS.md rules touched" section naming the rules it touches (or "none" with a reason)`,
+      });
+    }
+    if (
+      date >= PRE_RELEASE_FORMAT_RULE_FROM &&
+      !spec.split(/\r?\n/).some((line) => line.trim() === `- ${PRE_RELEASE_FORMAT_RULE}`)
+    ) {
+      out.push({
+        rule: "agent-docs-pre-release-format",
+        file,
+        line: 1,
+        message: `add this rule from the spec template: "${PRE_RELEASE_FORMAT_RULE}"`,
+      });
+    }
   }
   return out;
 }

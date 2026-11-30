@@ -20,7 +20,6 @@ export const SIZE_BRANCH_STALE_RULE = "web-ui-size-branch-stale";
 export const FILTERS_SCOPE_RULE = "web-ui-filters-scope";
 export const TEMPLATE_ONLY_RULE = "web-ui-template-only-props";
 export const DIALOG_FOOTER_RULE = "web-ui-dialog-footer";
-export const DIALOG_FOOTER_STALE_RULE = "web-ui-dialog-footer-stale";
 
 // --- shared helpers --------------------------------------------------------------------------
 
@@ -544,16 +543,6 @@ const FOOTER_SINGLE = new Set(["Button", "LinkButton"]);
 export const DIALOG_FOOTER_MESSAGE =
   "a Dialog `footer` is a fragment or an array of buttons (or one Button): the compact sheet stacks and reverses its direct children, so a wrapper element such as <Stack> or <div> breaks the order and the full-width buttons";
 
-export interface FooterPending {
-  /** Under apps/web/src, `/`-separated. */
-  path: string;
-  /** The task that drops the wrapper. */
-  fix: string;
-}
-
-/** Pages whose Dialog footer is still wrapped; a ratchet, new pages are never added. */
-export const FOOTER_PENDING: readonly FooterPending[] = [];
-
 /** The first wrapper element a footer value can draw, through conditionals and `&&`. */
 function footerWrapper(v: Node | null | undefined): Node | undefined {
   if (!v) return undefined;
@@ -602,24 +591,14 @@ export function dialogFooterFindings(p: ParsedFile): Finding[] {
   return out;
 }
 
-export function dialogFooterTreeFindings(
-  webSrcDir: string,
-  pending: readonly FooterPending[] = FOOTER_PENDING,
-): Finding[] {
-  const raw: Finding[] = [];
+export function dialogFooterTreeFindings(webSrcDir: string): Finding[] {
+  const out: Finding[] = [];
   for (const { file, isTest } of listSourceFiles(webSrcDir)) {
     if (isTest) continue;
     const p = parseFile(file);
-    if (!isParseError(p)) raw.push(...dialogFooterFindings(p));
+    if (!isParseError(p)) out.push(...dialogFooterFindings(p));
   }
-  return applyPathRatchet(
-    raw,
-    pending,
-    webSrcDir,
-    DIALOG_FOOTER_STALE_RULE,
-    "wrapped Dialog footer",
-    "FOOTER_PENDING in tools/checks/src/web-ui-responsive.ts",
-  );
+  return out;
 }
 
 // --- web-ui-load-more ------------------------------------------------------------------------
