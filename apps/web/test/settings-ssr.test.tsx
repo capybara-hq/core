@@ -575,7 +575,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
 /** The pages that read through the query cache: path, the role they need, whether a setup step. */
 const ROUTE_GATES: [string, "member" | "admin", boolean][] = [
   ["/settings/organization", "member", false],
-  ["/settings/sandbox", "member", false],
+  ["/settings/sandbox", "member", true],
   ["/settings/members", "member", true],
   ["/settings/models", "admin", true],
   // a setup step since the 2026-11-07 acceptance: connecting a channel needs its extension on

@@ -1,0 +1,216 @@
+import { type MouseEvent, useId, useState } from "react";
+import { Button, IconButton } from "../controls/button";
+import { Icon } from "../icons/icon";
+import type { IconName } from "../icons/paths";
+import { Text } from "../layout/index";
+import { BottomSheet } from "../overlays/bottom-sheet";
+import { inAppHref } from "../overlays/drawer";
+import { Popover } from "../overlays/menus";
+import { popOverlaysThen } from "../overlays/use-overlay-history";
+import { LinkPendingMark, useDesignLink, useDesignT } from "../provider";
+
+export type OnboardingChecklistProps = {
+  title: string;
+  /** The localized completed / total count. */
+  progress: string;
+  /** The localized completion sentence used inside the overlay. */
+  summary: string;
+  description: string;
+  dismissLabel: string;
+  closeLabel: string;
+  items: readonly { id: string; label: string; href: string; done: boolean; icon?: IconName }[];
+  onDismiss(): void;
+  dismissing?: boolean;
+};
+
+type ControlProps = {
+  data: OnboardingChecklistProps;
+  onOpen?: () => void;
+  rail?: boolean;
+  expanded?: boolean;
+};
+
+export function OnboardingChecklistEntry(props: ControlProps) {
+  return checklistTrigger(props);
+}
+
+function checklistTrigger({ data, onOpen, rail, expanded }: ControlProps) {
+  const label = `${data.title} ${data.progress}`;
+  const completed = data.items.filter((item) => item.done).length;
+  return rail ? (
+    <IconButton
+      part="onboarding-checklist-entry"
+      className="cb-onboarding-rail"
+      label={label}
+      title={label}
+      icon={<Icon name="list-checks" size={16} />}
+    />
+  ) : (
+    <button
+      type="button"
+      className="cb-onboarding-entry"
+      data-part="onboarding-checklist-entry"
+      aria-label={label}
+      aria-haspopup="dialog"
+      {...(expanded !== undefined ? { "aria-expanded": expanded } : {})}
+      {...(onOpen ? { onClick: onOpen } : {})}
+    >
+      <span className="cb-onboarding-entry-label">
+        <Icon name="list-checks" size={16} />
+        <span>{data.title}</span>
+        <span className="cb-onboarding-count">{data.progress}</span>
+      </span>
+      <progress
+        data-part="onboarding-checklist-progress"
+        aria-hidden="true"
+        max={data.items.length || 1}
+        value={completed}
+      />
+    </button>
+  );
+}
+
+function ChecklistBody({
+  data,
+  descriptionId,
+  onPick,
+}: {
+  data: OnboardingChecklistProps;
+  descriptionId: string;
+  onPick(href: string, event: MouseEvent<HTMLUListElement>): void;
+}) {
+  const Link = useDesignLink();
+  const t = useDesignT();
+  return (
+    <div className="cb-onboarding-body">
+      <span className="cb-onboarding-count">{data.summary}</span>
+      <p id={descriptionId}>
+        <Text variant="prose" tone="muted">
+          {data.description}
+        </Text>
+      </p>
+      <ul
+        className="cb-onboarding-list"
+        onClickCapture={(event) => {
+          const href = inAppHref(event);
+          if (href !== null) onPick(href, event);
+        }}
+      >
+        {data.items.map((item) => (
+          <li key={item.id} data-state={item.done ? "done" : undefined}>
+            <Link
+              className="cb-onboarding-link"
+              href={item.href}
+              data-part="onboarding-checklist-item"
+            >
+              <span className="cb-onboarding-link-icon" aria-hidden="true">
+                <Icon name={item.done ? "check" : (item.icon ?? "circle")} size={16} />
+              </span>
+              {item.done ? <s>{item.label}</s> : <span>{item.label}</span>}
+              {item.done ? <span className="cb-sr-only">{t("checklist.completed")}</span> : null}
+              <span className="cb-onboarding-link-arrow" aria-hidden="true">
+                <Icon name="chevron-right" size={14} />
+              </span>
+              <LinkPendingMark />
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function ChecklistActions({ data, onClose }: { data: OnboardingChecklistProps; onClose(): void }) {
+  return (
+    <div className="cb-onboarding-actions">
+      <Button
+        variant="ghost"
+        part="onboarding-checklist-dismiss"
+        loading={data.dismissing === true}
+        onClick={data.onDismiss}
+      >
+        {data.dismissLabel}
+      </Button>
+      <Button part="onboarding-checklist-close" onClick={onClose}>
+        {data.closeLabel}
+      </Button>
+    </div>
+  );
+}
+
+export function OnboardingChecklistPopover({
+  data,
+  rail,
+}: {
+  data: OnboardingChecklistProps;
+  rail: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const titleId = useId();
+  const descriptionId = useId();
+  // Radix needs a direct anchor node so it can pass the trigger attributes and ref.
+  const trigger = checklistTrigger({ data, rail });
+  return (
+    <Popover
+      trigger={trigger}
+      open={open}
+      onOpenChange={setOpen}
+      side="right"
+      align="end"
+      labelledBy={titleId}
+      describedBy={descriptionId}
+      part="onboarding-checklist-popover"
+      flush
+    >
+      <header className="cb-onboarding-head">
+        <h2 id={titleId}>{data.title}</h2>
+      </header>
+      <ChecklistBody data={data} descriptionId={descriptionId} onPick={() => setOpen(false)} />
+      <footer className="cb-onboarding-foot">
+        <ChecklistActions data={data} onClose={() => setOpen(false)} />
+      </footer>
+    </Popover>
+  );
+}
+
+export function OnboardingChecklistSheet({
+  data,
+  open,
+  onOpenChange,
+  onLeave,
+  onNavigate,
+}: {
+  data: OnboardingChecklistProps;
+  open: boolean;
+  onOpenChange(open: boolean): void;
+  onLeave(): void;
+  onNavigate: ((href: string) => void) | undefined;
+}) {
+  const descriptionId = useId();
+  const pick = (href: string, event: MouseEvent<HTMLUListElement>) => {
+    const navigate = () => {
+      if (onNavigate) onNavigate(href);
+      else window.location.assign(href);
+    };
+    // Traverse back past both sheets before the pick. A router push made first would race Back.
+    if (popOverlaysThen(navigate)) event.preventDefault();
+    else if (onNavigate) {
+      event.preventDefault();
+      navigate();
+    }
+    onOpenChange(false);
+    onLeave();
+  };
+  return (
+    <BottomSheet
+      title={data.title}
+      describedBy={descriptionId}
+      part="onboarding-checklist-sheet"
+      open={open}
+      onOpenChange={onOpenChange}
+      footer={<ChecklistActions data={data} onClose={() => onOpenChange(false)} />}
+    >
+      <ChecklistBody data={data} descriptionId={descriptionId} onPick={pick} />
+    </BottomSheet>
+  );
+}

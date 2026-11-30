@@ -32,6 +32,7 @@ export {
   NavDrawer,
   type NavDrawerProps,
 } from "./nav-drawer";
+export type { OnboardingChecklistProps } from "./onboarding-checklist";
 export {
   assertHeader,
   type HeaderAction,

@@ -54,6 +54,8 @@ export type AccountSheetProps = {
    * no row.
    */
   more?: AccountSheetMoreItem[];
+  /** The compact native strip uses the account sheet for the workspace checklist entry. */
+  onboardingEntry?: ReactNode;
 };
 
 /** One entry of the account sheet's "Skills, connectors, devices…" level. */
@@ -84,7 +86,14 @@ function closingAfter(items: MenuItem[], after: () => void): MenuItem[] {
  * under it (Decision 25); a row that goes somewhere leaves the entry (the navigation is pending)
  * and also closes the drawer.
  */
-export function AccountSheet({ open, onOpenChange, data, onDone, more }: AccountSheetProps) {
+export function AccountSheet({
+  open,
+  onOpenChange,
+  data,
+  onDone,
+  more,
+  onboardingEntry,
+}: AccountSheetProps) {
   const t = useDesignT();
   const history = useOverlayHistory(open, () => onOpenChange(false));
   // The "Skills, connectors, devices…" level: in the same sheet (one history entry, no second
@@ -195,6 +204,7 @@ export function AccountSheet({ open, onOpenChange, data, onDone, more }: Account
                 part="account-profile"
               />
             </SheetGroup>
+            {onboardingEntry}
             {hasMore ? (
               <SheetGroup part="account-more-group">
                 {/* a chevron row without onSelect opens something in place: no pick */}

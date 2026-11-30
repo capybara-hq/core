@@ -305,6 +305,8 @@
   bottom: 0;
   display: flex;
   flex: none;
+  flex-direction: column;
+  gap: var(--cb-space-2);
   margin: 0 calc(-1 * var(--cb-space-3));
   padding: var(--cb-space-2) var(--cb-space-3) var(--cb-space-3);
   background: var(--cb-bg);

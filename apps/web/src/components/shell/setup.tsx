@@ -15,7 +15,7 @@ import {
 } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { createContext, type ReactNode, useContext } from "react";
-import { type OrgReadiness, setupReady } from "../../lib/agents";
+import { type OptionalStepId, type OrgReadiness, setupReady } from "../../lib/agents";
 import {
   type ModelConfigViewer,
   modelConfigHref,
@@ -131,9 +131,25 @@ const OPTIONAL_STEPS = {
   skills: { href: "/skills", icon: "skills" },
   connections: { href: "/account/connections", icon: "lock" },
   device: { href: "/devices", icon: "cpu" },
-} as const satisfies Record<string, { href: string; icon: IconName }>;
+} as const satisfies Record<OptionalStepId, { href: string; icon: IconName }>;
 
-type OptionalStepId = keyof typeof OPTIONAL_STEPS;
+type OptionalSetupStep = SetupStep & {
+  id: OptionalStepId;
+  href: string;
+  icon: IconName;
+  state: "todo" | "done";
+  optional: true;
+};
+
+/** Step destinations and adjacent pages where their setup can finish. */
+export function isOnboardingDestination(pathname: string): boolean {
+  return (
+    Object.values(OPTIONAL_STEPS).some((step) => under(pathname, step.href)) ||
+    under(pathname, "/channels") ||
+    under(pathname, "/extensions") ||
+    under(pathname, "/plugins")
+  );
+}
 
 /**
  * The setup sidebar's steps (web-SSR spec §4), by what the viewer may do (cosmetic; the kernel
@@ -144,7 +160,7 @@ type OptionalStepId = keyof typeof OPTIONAL_STEPS;
  * model exists, guests wait for an admin. Optional steps cover organization setup for its admins
  * and personal setup for members.
  */
-export function useSetupSteps(me: Me, r: OrgReadiness): SetupStep[] {
+export function useSetupSteps(me: Me, r: OrgReadiness) {
   const t = useTranslations("setupLayout");
   const problem = useModelProblem(r);
   const hasModel = r.modelProvider === "ready";
@@ -179,19 +195,19 @@ export function useSetupSteps(me: Me, r: OrgReadiness): SetupStep[] {
               state: "waiting",
               reason: t("agent.needsModel"),
             };
-  const later = (id: OptionalStepId): SetupStep => ({
+  const later = (id: OptionalStepId): OptionalSetupStep => ({
     id,
     label: t(`steps.${id}`),
-    state: "todo",
+    state: r.optional?.[id] === true ? "done" : "todo",
     optional: true,
     ...OPTIONAL_STEPS[id],
   });
-  const optional: OptionalStepId[] = canUpdateOrg(me)
+  const optionalIds: OptionalStepId[] = canUpdateOrg(me)
     ? ["members", "sandbox", "connectors", "channels", "skills"]
     : navLevelOf(me) === "member"
       ? ["connections", "device"]
       : [];
-  return [model, agent, ...optional.map(later)];
+  return { required: [model, agent], optional: optionalIds.map(later) };
 }
 
 /** The setup sidebar's current item for a route: `home`, the step whose page it is, or none. */
@@ -235,19 +251,21 @@ function noModelsDescription(
 export function SetupHome({
   me,
   readiness,
+  required,
+  optional,
   onRefresh,
   refreshing = false,
 }: {
   me: Me;
   readiness: OrgReadiness;
+  required: SetupStep[];
+  optional: OptionalSetupStep[];
   onRefresh(): void;
   /** The refresh is waiting for the server. */
   refreshing?: boolean;
 }) {
   const t = useTranslations();
-  const all = useSetupSteps(me, readiness);
-  const required = all.filter((s) => !s.optional);
-  const optional = all.filter((s) => s.optional);
+  const optionalDone = optional.filter((s) => s.state === "done").length;
   const superAdmin = setupRoleOf(me) === "superAdmin";
   // The platform offers a provider the org can switch on or configure: that is the org admins'
   // work (Settings → Models), never the super admins' deployment work.
@@ -333,17 +351,29 @@ export function SetupHome({
       )}
       {optional.length > 0 ? (
         <Stack gap={8}>
-          <Text variant="h2">{t("home.setup.later")}</Text>
+          <Text variant="h2">
+            {t("home.setup.laterProgress", { done: optionalDone, total: optional.length })}
+          </Text>
+          <Text variant="prose" tone="muted">
+            {t("home.setup.laterFollowUp")}
+          </Text>
           <ObjectList label={t("home.setup.later")}>
-            {optional.map((s) => (
-              <ObjectRow
-                key={s.id}
-                mark={{ icon: s.icon ?? "circle" }}
-                name={s.label}
-                {...(s.href !== undefined ? { href: s.href } : {})}
-                description={t(`home.setup.laterHint.${s.id as OptionalStepId}`)}
-              />
-            ))}
+            {optional.map((s) => {
+              const done = s.state === "done";
+              return (
+                <ObjectRow
+                  key={s.id}
+                  mark={done ? { icon: "check", tone: "ok" } : { icon: s.icon }}
+                  name={s.label}
+                  href={s.href}
+                  description={t(`home.setup.laterHint.${s.id}`)}
+                  state={{
+                    label: t(done ? "home.setup.laterDone" : "home.setup.laterAction"),
+                    tone: done ? "ok" : "muted",
+                  }}
+                />
+              );
+            })}
           </ObjectList>
         </Stack>
       ) : null}

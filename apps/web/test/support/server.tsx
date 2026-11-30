@@ -5,6 +5,7 @@ import { setApiTransport } from "../../src/lib/api";
 import type { Me } from "../../src/lib/session";
 import { type Call, json, stubApi } from "./api";
 import { router } from "./navigation";
+import { READY } from "./readiness";
 import { ME, pageElement, renderPage } from "./render";
 
 /** `METHOD path` (with or without the query) → the response. */
@@ -53,15 +54,7 @@ export function expectNoFirstPaintFetch(): Call[] {
  * The reads every workspace page's gate makes (`workspace()`): `/me` for `me` and its current org's
  * readiness (ready unless given).
  */
-export function sessionRoutes(
-  me: Me = ME,
-  readiness: OrgReadiness = {
-    modelProvider: "ready",
-    orgFixableProviders: [],
-    unusableProviders: [],
-    agents: 1,
-  },
-): Routes {
+export function sessionRoutes(me: Me = ME, readiness: OrgReadiness = READY): Routes {
   return {
     "GET /api/v1/me": () => json(200, me),
     ...(me.currentOrgId !== null

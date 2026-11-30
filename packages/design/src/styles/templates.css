@@ -892,6 +892,10 @@ a.cb-item-list-title:hover {
   background: color-mix(in srgb, var(--cb-warn) 15%, transparent);
   color: var(--cb-warn);
 }
+.cb-object-mark[data-tone="ok"] {
+  background: color-mix(in srgb, var(--cb-ok) 15%, transparent);
+  color: var(--cb-ok);
+}
 .cb-object-text {
   display: flex;
   flex: 1;

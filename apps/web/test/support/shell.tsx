@@ -14,7 +14,6 @@ import zh from "../../messages/zh.json";
 import { AppFrame } from "../../src/components/shell/AppFrame";
 import { ThemeRoot } from "../../src/components/theme-root";
 import { withProductName } from "../../src/i18n/product";
-import type { OrgReadiness } from "../../src/lib/agents";
 import { makeQueryClient, reviveDehydrated } from "../../src/lib/query/client";
 import {
   conversationGroupsQuery,
@@ -27,33 +26,10 @@ import { orgThemesQuery, platformThemeQuery } from "../../src/lib/query/themes";
 import type { ShellData } from "../../src/lib/server/session";
 import type { Me } from "../../src/lib/session";
 import { Link } from "./navigation";
+import { READY } from "./readiness";
 import { ME } from "./render";
 
-export const READY: OrgReadiness = {
-  modelProvider: "ready",
-  orgFixableProviders: [],
-  unusableProviders: [],
-  agents: 1,
-};
-export const NOT_READY: OrgReadiness = {
-  modelProvider: "none",
-  orgFixableProviders: [],
-  unusableProviders: [],
-  agents: 0,
-};
-/** No model yet, but the platform offers one an org admin can switch on here. */
-export const ORG_FIXABLE: OrgReadiness = {
-  modelProvider: "org_fixable",
-  orgFixableProviders: [{ provider: "anthropic", reason: "not_enabled" }],
-  unusableProviders: [],
-  agents: 0,
-};
-export const PROVIDER_ONLY: OrgReadiness = {
-  modelProvider: "ready",
-  orgFixableProviders: [],
-  unusableProviders: [],
-  agents: 0,
-};
+export { NOT_READY, OPTIONAL_PENDING, ORG_FIXABLE, PROVIDER_ONLY, READY } from "./readiness";
 
 /**
  * The shell data the `(app)` layout would read for `me` (`getShell()`): a ready org with no

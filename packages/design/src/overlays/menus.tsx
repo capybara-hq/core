@@ -70,6 +70,10 @@ export function Popover({
   onOpenChange,
   flush,
   part,
+  side = "bottom",
+  align = "start",
+  labelledBy,
+  describedBy,
 }: {
   trigger: ReactElement<Record<string, unknown>>;
   active?: boolean;
@@ -81,6 +85,10 @@ export function Popover({
   /** Controlled open state: a choice inside closes the popover (the calendar's 「+N」 list). */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  side?: RP.PopoverContentProps["side"];
+  align?: RP.PopoverContentProps["align"];
+  labelledBy?: string;
+  describedBy?: string;
 }) {
   return (
     <RP.Root {...(open !== undefined ? { open } : {})} {...(onOpenChange ? { onOpenChange } : {})}>
@@ -96,8 +104,11 @@ export function Popover({
           data-cap-part="menu"
           {...(flush ? { "data-flush": "true" } : {})}
           {...(part ? { "data-part": part } : {})}
+          aria-labelledby={labelledBy}
+          aria-describedby={describedBy}
+          side={side}
           sideOffset={4}
-          align="start"
+          align={align}
           collisionPadding={COLLISION_PADDING}
         >
           <BoxScope kind="popover">{children}</BoxScope>

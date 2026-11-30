@@ -13,6 +13,11 @@ import {
   type ConversationListActions,
   type ConversationListItem,
 } from "./conversation-list";
+import {
+  OnboardingChecklistEntry,
+  type OnboardingChecklistProps,
+  OnboardingChecklistSheet,
+} from "./onboarding-checklist";
 
 /** The drawer's recent conversations (design spec §6.54): the newest first, by time. */
 export interface DrawerRecent {
@@ -72,6 +77,7 @@ export type NavDrawerProps = {
   open: boolean;
   onOpenChange(open: boolean): void;
   data: DrawerNavData;
+  onboardingChecklist?: OnboardingChecklistProps;
   /** The route, for the current section row. */
   pathname?: string | undefined;
   /**
@@ -94,23 +100,35 @@ const under = (pathname: string, href: string) =>
  * (`[data-native-nav]`, interaction model §10.2) the entries its pill holds are hidden: the
  * sections (`data-nav-section`), and search, New conversation and the recents (`data-nav-pill`).
  */
-export function NavDrawer({ open, onOpenChange, data, pathname, onNavigate }: NavDrawerProps) {
+export function NavDrawer({
+  open,
+  onOpenChange,
+  data,
+  pathname,
+  onNavigate,
+  onboardingChecklist,
+}: NavDrawerProps) {
   const t = useDesignT();
   const Link = useDesignLink();
   const [level, setLevel] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [checklistOpen, setChecklistOpen] = useState(false);
   // A closed drawer starts at its list again, with no sheet.
   useEffect(() => {
     if (open) return;
     setLevel(false);
     setAccountOpen(false);
   }, [open]);
+  const canOpenChecklist = open && onboardingChecklist !== undefined;
+  useEffect(() => {
+    if (!canOpenChecklist) setChecklistOpen(false);
+  }, [canOpenChecklist]);
   const search = () => {
     onOpenChange(false);
     data.onSearch?.();
   };
   const recent = data.recent;
-  return (
+  const menu = (
     <Drawer
       open={open}
       onOpenChange={onOpenChange}
@@ -230,6 +248,13 @@ export function NavDrawer({ open, onOpenChange, data, pathname, onNavigate }: Na
             />
           </div>
           <div className="cb-navdrawer-foot" data-part="drawer-foot">
+            {onboardingChecklist ? (
+              <OnboardingChecklistEntry
+                data={onboardingChecklist}
+                expanded={checklistOpen}
+                onOpen={() => setChecklistOpen(true)}
+              />
+            ) : null}
             <button
               type="button"
               className="cb-navdrawer-account"
@@ -266,5 +291,19 @@ export function NavDrawer({ open, onOpenChange, data, pathname, onNavigate }: Na
         }}
       />
     </Drawer>
+  );
+  return (
+    <>
+      {menu}
+      {onboardingChecklist ? (
+        <OnboardingChecklistSheet
+          data={onboardingChecklist}
+          open={canOpenChecklist && checklistOpen}
+          onOpenChange={setChecklistOpen}
+          onLeave={() => onOpenChange(false)}
+          onNavigate={onNavigate}
+        />
+      ) : null}
+    </>
   );
 }

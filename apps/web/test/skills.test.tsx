@@ -967,9 +967,9 @@ describe("the skills pages render on the server (web-SSR spec §6)", () => {
   });
 
   it.each(["/skills", "/skills/s1"])(
-    "%s: a guest gets no access and nothing is read; no org renders nothing; setup goes home",
+    "%s: keeps membership gates and lets organization admins enter during setup",
     async (path) => {
-      const guest = await renderRouteWithCache(path, routes, { me: GUEST });
+      const guest = await renderRouteWithCache(path, routes, { me: GUEST, readiness: NOT_READY });
       expect(new Set(guest.calls.map((c) => c.url))).toEqual(
         new Set(["/api/v1/me", "/api/v1/orgs/o1/readiness"]),
       );
@@ -981,7 +981,8 @@ describe("the skills pages render on the server (web-SSR spec §6)", () => {
       cleanup();
       expectNoFirstPaintFetch();
       await renderRouteWithCache(path, routes, { readiness: NOT_READY });
-      await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/"));
+      expect(template(path === "/skills" ? "ListPage" : "DetailPage")).not.toBeNull();
+      expect(router.replace).not.toHaveBeenCalled();
     },
   );
 });

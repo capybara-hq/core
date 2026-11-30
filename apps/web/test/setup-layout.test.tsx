@@ -5,11 +5,12 @@ import zh from "../messages/zh.json";
 import { setupRouteOf } from "../src/components/shell/setup";
 import { navigateBrowser } from "../src/lib/browser";
 import type { Me } from "../src/lib/session";
-import { bodyOf, noContent, stubApi } from "./support/api";
+import { bodyOf, json, noContent, stubApi } from "./support/api";
 import { pathname, resetNavigation, router } from "./support/navigation";
 import { ME } from "./support/render";
 import {
   NOT_READY,
+  OPTIONAL_PENDING,
   ORG_FIXABLE,
   PROVIDER_ONLY,
   READY,
@@ -279,6 +280,104 @@ describe("optional setup steps", () => {
   });
 });
 
+describe("onboarding progress", () => {
+  const progress = { ...OPTIONAL_PENDING, connections: true, members: true };
+  const active = { ...READY, optional: progress, checklistDismissed: false };
+  const entry = (done: number, total: number) =>
+    screen.getByRole("button", { name: `上手清单 ${done} / ${total}` });
+  const dismissPath = "/api/v1/orgs/o1/readiness/dismiss";
+  const readinessPath = "/api/v1/orgs/o1/readiness";
+
+  it("marks completed optional steps on the setup home and sidebar while keeping their links", () => {
+    renderFrame({ me: memberMe("member"), readiness: { ...NOT_READY, optional: progress } });
+    const list = within(screen.getByRole("list", { name: zh.home.setup.later }));
+    const completed = list.getByRole("link", { name: sl.steps.connections });
+    expect(completed.getAttribute("href")).toBe("/account/connections");
+    const row = completed.closest("li") as HTMLElement;
+    expect(within(row).getByText("已完成")).toBeTruthy();
+    expect(row.querySelector('[data-icon="check"]')).not.toBeNull();
+    expect(list.getByText("去设置")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "可以稍后再做 · 已完成 1 / 2" })).toBeTruthy();
+    expect(screen.getByText("建好智能体后，这份清单会留在侧栏的“上手清单”里。")).toBeTruthy();
+    const sidebarItem = setupSidebar()?.querySelector('[data-rove="connections"]');
+    expect(sidebarItem?.getAttribute("data-state")).toBe("done");
+    expect(sidebarItem?.querySelector('[data-icon="check"]')).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /上手清单/ })).toBeNull();
+  });
+
+  it("carries optional progress into the workspace when the agent is created", () => {
+    const me = memberMe("member");
+    const view = renderFrame({ me, readiness: { ...PROVIDER_ONLY, optional: progress } });
+    expect(setupPage()).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /上手清单/ })).toBeNull();
+    view.update(shellOf(me, { readiness: active }));
+    expect(setupPage()).toBeNull();
+    expect(entry(1, 2)).toBeTruthy();
+  });
+
+  it.each([
+    ["admin", 5, "邀请成员", "添加技能"],
+    ["member", 2, "连接个人账号", "连接自己的电脑"],
+  ] as const)(
+    "shows the %s checklist and links in the ready workspace",
+    async (role, total, done, todo) => {
+      renderFrame({ me: memberMe(role), readiness: active });
+      await userEvent.click(entry(1, total));
+      const dialog = within(screen.getByRole("dialog", { name: "上手清单" }));
+      expect(dialog.getByRole("link", { name: new RegExp(done) })).toBeTruthy();
+      expect(dialog.getByRole("link", { name: new RegExp(todo) })).toBeTruthy();
+    },
+  );
+
+  it.each([
+    ["all steps are done", "member", { ...active, optional: { ...progress, device: true } }],
+    ["dismissed", "admin", { ...active, checklistDismissed: true }],
+    ["guest", "guest", active],
+  ] as const)("hides the workspace entry when %s", (_why, role, readiness) => {
+    renderFrame({ me: memberMe(role), readiness });
+    expect(workSidebar()).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /上手清单/ })).toBeNull();
+  });
+
+  it("persists dismissal and refreshes the organization readiness", async () => {
+    let dismissed = false;
+    const calls = stubApi({
+      [`POST ${dismissPath}`]: () => {
+        dismissed = true;
+        return noContent();
+      },
+      [`GET ${readinessPath}`]: () => json(200, { ...active, checklistDismissed: dismissed }),
+    });
+    const me = memberMe("member");
+    renderFrame({ me, readiness: active });
+    await userEvent.click(entry(1, 2));
+    await userEvent.click(screen.getByRole("button", { name: "不再显示" }));
+    await vi.waitFor(() => expect(screen.queryByRole("button", { name: /上手清单/ })).toBeNull());
+    expect(calls.map(({ method, url }) => `${method} ${url}`)).toEqual([
+      `POST ${dismissPath}`,
+      `GET ${readinessPath}`,
+    ]);
+    cleanup();
+    renderFrame({ me, readiness: { ...active, checklistDismissed: dismissed } });
+    expect(screen.queryByRole("button", { name: /上手清单/ })).toBeNull();
+  });
+
+  it("refreshes completion after returning from a checklist destination", async () => {
+    resetNavigation("/devices");
+    const me = memberMe("member");
+    const calls = stubApi({
+      [`GET ${readinessPath}`]: () =>
+        json(200, { ...active, optional: { ...progress, device: true } }),
+    });
+    const view = renderFrame({ me, readiness: active });
+    expect(entry(1, 2)).toBeTruthy();
+    pathname.current = "/";
+    view.update(shellOf(me, { readiness: active }));
+    await vi.waitFor(() => expect(screen.queryByRole("button", { name: /上手清单/ })).toBeNull());
+    expect(calls.filter((c) => c.url === readinessPath)).toHaveLength(1);
+  });
+});
+
 describe("the checklist by role", () => {
   it("a super admin deploys the model service on the admin console's models page", async () => {
     renderFrame();
@@ -312,6 +411,7 @@ describe("the checklist by role", () => {
     renderFrame({
       me: memberMe("admin"),
       readiness: {
+        ...NOT_READY,
         modelProvider: "org_fixable",
         orgFixableProviders: [{ provider: "anthropic", reason: "needs_config" }],
         unusableProviders: [],

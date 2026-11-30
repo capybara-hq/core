@@ -16,6 +16,11 @@ import { popOverlaysThen } from "../overlays/use-overlay-history";
 import { useDesignT } from "../provider";
 import { AccountSheet } from "./account-sheet";
 import type { DrawerNavData } from "./nav-drawer";
+import {
+  OnboardingChecklistEntry,
+  type OnboardingChecklistProps,
+  OnboardingChecklistSheet,
+} from "./onboarding-checklist";
 import type { ShellPrimary } from "./shell-page";
 
 /** The pill's top item without a page primary: the new conversation (interaction model §10.3). */
@@ -24,6 +29,7 @@ export const NEW_CONVERSATION_ACTION = "new-conversation";
 export type NativeStripInput = {
   nativeNav: NativeNavHandle | undefined;
   drawer: DrawerNavData | undefined;
+  onboardingChecklist: OnboardingChecklistProps | undefined;
   pathname: string | undefined;
   /** The page is a chat surface: the chats section is current. */
   surface: boolean;
@@ -59,7 +65,13 @@ export function useNativeStrip(input: NativeStripInput): ReactNode {
   const t = useDesignT();
   const haptics = useHaptics();
   const [accountOpen, setAccountOpen] = useState(false);
+  const [checklistOpen, setChecklistOpen] = useState(false);
   const { nativeNav, drawer, reference } = input;
+  const checklist = input.compact ? input.onboardingChecklist : undefined;
+  const canOpenChecklist = accountOpen && checklist !== undefined;
+  useEffect(() => {
+    if (!canOpenChecklist) setChecklistOpen(false);
+  }, [canOpenChecklist]);
   const hasNav = nativeNav !== undefined;
   // the pill carries a primary with a label (an empty one leaves the new conversation)
   const primary = input.compact && input.primary?.label ? input.primary : undefined;
@@ -214,12 +226,32 @@ export function useNativeStrip(input: NativeStripInput): ReactNode {
   if (!hasNav || drawer === undefined) return null;
   // the drawer is not drawn beside the strip: its More entries join the account sheet (D11)
   return (
-    <AccountSheet
-      open={accountOpen}
-      onOpenChange={setAccountOpen}
-      data={drawer.account}
-      more={drawer.more}
-    />
+    <>
+      <AccountSheet
+        open={accountOpen}
+        onOpenChange={setAccountOpen}
+        data={drawer.account}
+        more={drawer.more}
+        onboardingEntry={
+          checklist ? (
+            <OnboardingChecklistEntry
+              data={checklist}
+              expanded={checklistOpen}
+              onOpen={() => setChecklistOpen(true)}
+            />
+          ) : null
+        }
+      />
+      {checklist ? (
+        <OnboardingChecklistSheet
+          data={checklist}
+          open={canOpenChecklist && checklistOpen}
+          onOpenChange={setChecklistOpen}
+          onLeave={() => setAccountOpen(false)}
+          onNavigate={input.onNavigate}
+        />
+      ) : null}
+    </>
   );
 }
 

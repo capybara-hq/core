@@ -103,6 +103,10 @@
     "setup": {
       "progress": "{done} of {total} done",
       "later": "Can wait",
+      "laterProgress": "Can wait · {done} of {total} done",
+      "laterFollowUp": "Once you create an agent, this checklist will stay under “Getting started” in the sidebar.",
+      "laterDone": "Done",
+      "laterAction": "Go to setup",
       "laterHint": {
         "members": "Invite your colleagues to join this organization and use agents together.",
         "sandbox": "With a sandbox enabled, agents can run commands and read and write files.",
@@ -2271,6 +2275,13 @@
     "allConversations": "All conversations"
   },
   "shell": {
+    "onboarding": {
+      "title": "Getting started",
+      "progress": "{done} / {total}",
+      "description": "Finish setting up your workspace whenever you’re ready.",
+      "dismiss": "Don’t show again",
+      "close": "Close"
+    },
     "noOrg": "Select organization",
     "createOrg": "Create organization…",
     "accountSettings": "Personal settings",

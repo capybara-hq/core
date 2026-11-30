@@ -205,6 +205,7 @@ describe("the agent pages render on the server (web-SSR spec §6)", () => {
   it("/agents/new: no model while a provider is on but its list fails says so, names it and links to the fix", async () => {
     const browser = expectNoFirstPaintFetch();
     const noModels = {
+      ...NOT_READY,
       modelProvider: "no_models" as const,
       orgFixableProviders: [],
       unusableProviders: [

@@ -45,7 +45,7 @@ import { type SkillUpload, useSkillUpload } from "./use-skill-upload";
  * invalidates them.
  */
 export default function SkillsView() {
-  const ws = useWorkspace({ min: "member" });
+  const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <Skills orgId={ws.orgId} />;

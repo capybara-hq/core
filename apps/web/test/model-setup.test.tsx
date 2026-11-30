@@ -10,7 +10,7 @@ import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api"
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
-import { renderFrame, shellOf } from "./support/shell";
+import { NOT_READY, renderFrame, shellOf } from "./support/shell";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -21,12 +21,14 @@ vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 // this org has not switched on (or that waits for the org's config).
 
 const NOT_ENABLED: OrgReadiness = {
+  ...NOT_READY,
   modelProvider: "org_fixable",
   orgFixableProviders: [{ provider: "anthropic", reason: "not_enabled" }],
   unusableProviders: [],
   agents: 0,
 };
 const MODEL_READY: OrgReadiness = {
+  ...NOT_READY,
   modelProvider: "ready",
   orgFixableProviders: [],
   unusableProviders: [],
@@ -286,6 +288,7 @@ describe("setup steps for the model by role", () => {
     renderFrame(
       shellOf(ME, {
         readiness: {
+          ...NOT_READY,
           modelProvider: "none",
           orgFixableProviders: [],
           unusableProviders: [],
@@ -300,6 +303,7 @@ describe("setup steps for the model by role", () => {
     renderFrame(
       shellOf(orgAdmin, {
         readiness: {
+          ...NOT_READY,
           modelProvider: "none",
           orgFixableProviders: [],
           unusableProviders: [],
@@ -315,6 +319,7 @@ describe("setup steps for the model by role", () => {
 
 /** A provider on in the org whose platform key the vendor rejects (the Test1 case). */
 const AUTH_FAILED = (orgCanFix: boolean): OrgReadiness => ({
+  ...NOT_READY,
   modelProvider: "no_models",
   orgFixableProviders: [],
   unusableProviders: [
@@ -330,6 +335,7 @@ const AUTH_FAILED = (orgCanFix: boolean): OrgReadiness => ({
 });
 /** A provider that lists, but no chat model is on in the org (the org switched them off). */
 const NO_CHAT: OrgReadiness = {
+  ...NOT_READY,
   modelProvider: "no_models",
   orgFixableProviders: [],
   unusableProviders: [
@@ -597,6 +603,7 @@ describe("/settings/models: model services", () => {
 
   it("a service the platform cannot run: its state, a disabled switch and no other action for an org admin", async () => {
     orgKernel([anthropic({ available: false, reason: "needs_deployment_config" })], {
+      ...NOT_READY,
       modelProvider: "none",
       orgFixableProviders: [],
       unusableProviders: [],
@@ -605,6 +612,7 @@ describe("/settings/models: model services", () => {
     await renderRouteWithCache("/settings/models", lastStubRoutes(), {
       me: orgAdmin,
       readiness: {
+        ...NOT_READY,
         modelProvider: "none",
         orgFixableProviders: [],
         unusableProviders: [],
@@ -704,6 +712,7 @@ describe("/settings/models: model services", () => {
     "no model service on the platform: %s gets the deploy link: %s",
     async (_who, me, link) => {
       orgKernel([SEARCH], {
+        ...NOT_READY,
         modelProvider: "none",
         orgFixableProviders: [],
         unusableProviders: [],
@@ -712,6 +721,7 @@ describe("/settings/models: model services", () => {
       await renderRouteWithCache("/settings/models", lastStubRoutes(), {
         me,
         readiness: {
+          ...NOT_READY,
           modelProvider: "none",
           orgFixableProviders: [],
           unusableProviders: [],

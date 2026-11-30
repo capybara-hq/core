@@ -15,7 +15,15 @@ import { conversationListQuery } from "../src/lib/query/shell";
 import { stubApi } from "./support/api";
 import { pathname as currentPath, resetNavigation, router } from "./support/navigation";
 import { ME } from "./support/render";
-import { frameElement, renderFrame, shellClient, shellOf } from "./support/shell";
+import {
+  frameElement,
+  NOT_READY,
+  OPTIONAL_PENDING,
+  READY,
+  renderFrame,
+  shellClient,
+  shellOf,
+} from "./support/shell";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -97,10 +105,37 @@ describe("the floating row in the frame", () => {
     expect(bar().querySelectorAll("button, a")).toHaveLength(1);
   });
 
+  it("opens the workspace onboarding checklist from the compact drawer", async () => {
+    renderFrame(
+      shellOf(ME, {
+        readiness: {
+          ...READY,
+          optional: { ...OPTIONAL_PENDING, members: true },
+          checklistDismissed: false,
+        },
+      }),
+    );
+    const user = userEvent.setup();
+    const menu = screen.getByRole("button", { name: /^打开菜单/ });
+    await user.click(menu);
+    const drawer = drawerEl() as HTMLElement;
+    await user.click(within(drawer).getByRole("button", { name: "上手清单 1 / 5" }));
+    const sheet = screen.getByRole("dialog", { name: "上手清单" });
+    expect(sheet.getAttribute("data-part")).toBe("onboarding-checklist-sheet");
+    expect(within(sheet).getByText("已完成 1 / 5")).toBeTruthy();
+    expect(within(sheet).getByRole("link", { name: "添加技能" }).getAttribute("href")).toBe(
+      "/skills",
+    );
+    await user.click(within(sheet).getByRole("button", { name: "收起" }));
+    expect(screen.queryByRole("dialog", { name: "上手清单" })).toBeNull();
+    expect(within(drawer).getByRole("button", { name: "上手清单 1 / 5" })).toBeTruthy();
+  });
+
   it("the setup frame has no bottom navigation and no drawer", () => {
     renderFrame(
       shellOf(ME, {
         readiness: {
+          ...NOT_READY,
           modelProvider: "none",
           orgFixableProviders: [],
           unusableProviders: [],

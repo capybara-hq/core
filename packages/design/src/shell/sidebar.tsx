@@ -23,6 +23,7 @@ import { Menu, type MenuItem } from "../overlays/index";
 import { LinkPendingMark, useDesignLink, useDesignT } from "../provider";
 import { SIZES } from "../tokens";
 import { DragFill } from "./drag-fill";
+import { OnboardingChecklistPopover, type OnboardingChecklistProps } from "./onboarding-checklist";
 import { type PreferenceBarProps, ThemeToggle } from "./preference-bar";
 import { Conversations, type SidebarConversations, useRoving } from "./sidebar-conversations";
 import { type SizeClass, useSizeClass } from "./size-class";
@@ -147,6 +148,7 @@ export type SidebarBrandVariant = { collapsed: boolean; panel: "full" | "rail" }
 
 export type SidebarProps = {
   context: SidebarContext;
+  onboardingChecklist?: OnboardingChecklistProps;
   /**
    * Drawn in the brand row instead of the Logo (a plugin's `shell.brand` contribution), called once
    * per drawn panel with that panel's variant (`collapsed` in the rail); the row keeps its size and
@@ -566,6 +568,9 @@ function SidebarPanel({
         </div>
       ) : null}
       {middle}
+      {ctx.kind === "work" && !inDrawer && p.onboardingChecklist ? (
+        <OnboardingChecklistPopover data={p.onboardingChecklist} rail={rail} />
+      ) : null}
       {ctx.kind !== "admin" && ctx.adminHref !== undefined ? (
         <AdminEntry href={ctx.adminHref} rail={rail} />
       ) : null}

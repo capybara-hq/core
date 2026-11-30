@@ -179,6 +179,21 @@ export const SETUP_COPY = {
   waiting: "等待中",
 };
 
+/** A workspace that can run, with one completed onboarding step. */
+export const ONBOARDING_CHECKLIST_FIXTURE = {
+  title: "上手清单",
+  progress: "1 / 3",
+  summary: "已完成 1 / 3",
+  description: "有空时完成这些设置，让智能体更好地协助你。",
+  dismissLabel: "不再显示",
+  closeLabel: "收起",
+  items: [
+    { id: "agent", label: "添加智能体", done: true, icon: "agent" },
+    { id: "skill", label: "安装技能", done: false, icon: "skills" },
+    { id: "device", label: "连接设备", done: false, icon: "cpu" },
+  ],
+} as const;
+
 /** Extension pages: the 更多 group lists them after its fixed items. */
 export const EXTENSION_PAGES_FIXTURE: { id: string; label: string; href: string }[] = [
   { id: "board", label: "任务看板", href: "/p/example-board/board" },

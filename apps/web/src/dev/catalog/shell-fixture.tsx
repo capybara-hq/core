@@ -11,6 +11,7 @@ import {
   MANY_GROUPS_FIXTURE,
   MANY_GROUPS_MORE,
   NAV_FIXTURE,
+  ONBOARDING_CHECKLIST_FIXTURE,
   ORG_SWITCHER_FIXTURE,
   SETUP_STEPS_FIXTURE,
 } from "@capybara-hq/design/fixtures";
@@ -50,6 +51,7 @@ export type SidebarFixture = {
   accountMenu?: boolean;
   /** Draw the 更多 flyout open. */
   moreOpen?: boolean;
+  onboarding?: boolean;
   /** Draw the conversation filter open with this query and state. */
   filter?: { q: string; state: "all" | "running" | "waiting" };
   /** Draw the archived list in place of the conversations. */
@@ -154,6 +156,18 @@ export function sidebarProps(o: SidebarFixture, href: (id: string) => string): S
       ...(o.accountMenu ? { menuOpen: true } : {}),
     },
     ...(o.moreOpen ? { moreOpen: true } : {}),
+    ...(o.onboarding
+      ? {
+          onboardingChecklist: {
+            ...ONBOARDING_CHECKLIST_FIXTURE,
+            items: ONBOARDING_CHECKLIST_FIXTURE.items.map((step) => ({
+              ...step,
+              href: href(step.id),
+            })),
+            onDismiss: noop,
+          },
+        }
+      : {}),
     onOpenCommands: noop,
   };
 }
