@@ -240,10 +240,10 @@ is never in the log. Decided question 2 keeps them.
 - **Queue** `cap-kernel-suggestions` (no `:`), registered like `cap-kernel-titles`; producer on
   any role (the run worker), consumer only on the `worker` role through an `@Processor` in
   `runtime/run-processors.ts` and started under `WorkerModule`, as titles are.
-- **Job** `suggest-<runId>` (run ids are UUIDs: no `:`), data `{ orgId, conversationId, runId,
-  finishedAt }`, `attempts: 1`, `removeOnComplete: true`, `removeOnFail: true`. The worker uses
-  `orgId` to scope its reads and the usage write. The deterministic id makes a double enqueue (the same run completing twice is impossible, but a replayed
-  `completed()` after a crash is not) a no-op. Worker concurrency `PROMPT_SUGGESTION_CONCURRENCY
+- **Job** `suggest-<runId>` (run ids are UUIDs: no `:`), data `{ conversationId, runId,
+  finishedAt }`, `attempts: 1`, `removeOnComplete: true`, `removeOnFail: true`. The worker looks up the
+  conversation's org before reading the run or writing usage. Replaying `completed()` after a
+  crash uses the same job id, so enqueueing a queued job again is a no-op. Worker concurrency `PROMPT_SUGGESTION_CONCURRENCY
   = 4` per replica (a constant; the calls are short and mostly cached).
 - **Enqueue is a hint.** `completed()` runs after the terminal state committed and the enqueue is
   `void`-ed and never throws (it logs). A lost enqueue costs one suggestion; per AGENTS.md this is

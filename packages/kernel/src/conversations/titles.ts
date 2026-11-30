@@ -15,6 +15,7 @@ import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
@@ -33,6 +34,7 @@ import { UsageReportJobs, UsageReportJobsModule } from "../runtime/usage-report-
 import { HIDDEN_FORMAT_RE } from "../text.js";
 import { type AppendEvent, EventLog, EventLogModule } from "./event-log.js";
 import { type ConversationEvent, typedInvocation } from "./events.js";
+import { resolveConversationOrg } from "./job-org.js";
 
 /**
  * Model-generated conversation titles (UI refresh B, spec §5.1 "Titles").
@@ -237,7 +239,7 @@ export async function runTitleJob(
   const exchange = await firstExchange(d.eventLog, conversationId);
   if (!exchange) return;
   if (d.signal?.aborted) return;
-  // org-filter: the title processor runs in the org carried by the kernel-written job
+  // org-filter: the title processor runs in the org resolved from the job's conversation
   const claimed = await d.db
     .updateTable("conversations")
     .set({ title_attempts: attempt + 1 })
@@ -465,7 +467,6 @@ function observeTitle(
 }
 
 export interface TitleJob {
-  orgId: string;
   conversationId: string;
   attempt: number;
 }
@@ -606,7 +607,7 @@ export class TitleQueue {
       if (attempt > 0 && (await this.queue.getJob(titleJobId(conversationId, attempt - 1)))) return;
       await this.queue.add(
         JOB,
-        { orgId, conversationId, attempt },
+        { conversationId, attempt },
         {
           jobId: titleJobId(conversationId, attempt),
           attempts: 1,
@@ -633,7 +634,12 @@ export class TitleQueue {
 
   /** One title job (the `@Processor` calls it). */
   async process(j: Job<TitleJob>): Promise<void> {
-    await this.generator.run(j.data.conversationId, j.data.attempt, this.stopping.signal);
+    const { conversationId, attempt } = j.data;
+    const orgId = await resolveConversationOrg(this.kdb.db, conversationId);
+    if (!orgId) return;
+    await withOrgScope(orgId, () =>
+      this.generator.run(conversationId, attempt, this.stopping.signal),
+    );
   }
 
   /** Stops: no more enqueues, the call in flight is aborted, the worker closes. */

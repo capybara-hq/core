@@ -21,6 +21,7 @@ import { IdentityModule } from "../identity/identity.module.js";
 import { SettingsService } from "../identity/settings.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
@@ -47,6 +48,7 @@ import {
 import { UsageReportJobs, UsageReportJobsModule } from "../runtime/usage-report-jobs.js";
 import { type AppendEvent, EventLog, EventLogModule } from "./event-log.js";
 import type { ConversationEvent, EventPayload } from "./events.js";
+import { resolveConversationOrg } from "./job-org.js";
 import {
   buildSuggestionRequest,
   cleanSuggestion,
@@ -116,7 +118,6 @@ async function suggestionUsageExists(
 
 /** The job's data. `finishedAt`: when the run finished (epoch ms), for the staleness guard. */
 export interface PromptSuggestionJob {
-  orgId: string;
   conversationId: string;
   runId: string;
   finishedAt: number;
@@ -554,7 +555,7 @@ export class PromptSuggestionQueue {
       // org-filter: conversationId is the finished run's, passed by the kernel, not caller input
       const due = await this.kdb.db
         .selectFrom("conversations as c")
-        .select("c.org_id")
+        .select("c.id")
         .where("c.id", "=", conversationId)
         .where("c.kind", "=", "chat")
         .where("c.source", "=", "web")
@@ -562,7 +563,7 @@ export class PromptSuggestionQueue {
       if (!due || (await suggestionUsageExists(this.kdb.db, conversationId, runId))) return;
       await this.queue.add(
         JOB,
-        { orgId: due.org_id, conversationId, runId, finishedAt: Date.now() },
+        { conversationId, runId, finishedAt: Date.now() },
         {
           jobId: promptSuggestionJobId(runId),
           attempts: 1,
@@ -589,11 +590,11 @@ export class PromptSuggestionQueue {
 
   /** One suggestion job (the `@Processor` calls it). */
   async process(j: Job<PromptSuggestionJob>): Promise<void> {
-    await this.generator.run(
-      j.data.conversationId,
-      j.data.runId,
-      j.data.finishedAt,
-      this.stopping.signal,
+    const { conversationId, runId, finishedAt } = j.data;
+    const orgId = await resolveConversationOrg(this.kdb.db, conversationId);
+    if (!orgId) return;
+    await withOrgScope(orgId, () =>
+      this.generator.run(conversationId, runId, finishedAt, this.stopping.signal),
     );
   }
 

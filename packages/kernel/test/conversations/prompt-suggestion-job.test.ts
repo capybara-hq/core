@@ -1,6 +1,6 @@
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { getQueueToken } from "@nestjs/bullmq";
-import type { Queue } from "bullmq";
+import { Job, type Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROMPT_SUGGESTION_TIMEOUT_MS } from "../../src/conversations/prompt-suggestion-request.js";
@@ -20,11 +20,12 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { HookRegistry } from "../../src/extensions/hooks.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import type { HookRunner } from "../../src/runtime/hook-calls.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
+import { PromptSuggestionProcessor } from "../../src/runtime/run-processors.js";
 import { UsageReportJobs } from "../../src/runtime/usage-report-jobs.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { truncateTables } from "../helpers/db.js";
@@ -160,6 +161,22 @@ function denySuggestions(): void {
 }
 
 describe("prompt suggestion job", () => {
+  it("resolves the org of a queued suggestion job from its conversation", async () => {
+    const conversationId = await createConv(owner, orgId, agentId);
+    const data = { conversationId, runId: crypto.randomUUID(), finishedAt: Date.now() };
+    const run = vi
+      .spyOn(k.app.get(PromptSuggestionGenerator), "run")
+      .mockImplementation(async () => {
+        expect(currentScope()).toEqual({ kind: "org", orgId });
+      });
+    const processor = k.app.get(PromptSuggestionProcessor);
+    await processor.process(new Job(queue(), "suggest", data));
+    await processor.process(
+      new Job(queue(), "suggest", { ...data, conversationId: crypto.randomUUID() }),
+    );
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
   it("a completed web run enqueues suggest-<runId>, logs owed usage and stores the cleaned text", async () => {
     const adds = vi.spyOn(queue(), "add");
     const owe = vi.spyOn(k.app.get(UsageReportJobs), "oweEvents");
@@ -172,7 +189,11 @@ describe("prompt suggestion job", () => {
     );
     expect(stored).toMatchObject({ runId, afterSeq: seq, text: "Run the tests" });
     expect(adds.mock.calls.map((c) => c[2]?.jobId)).toEqual([promptSuggestionJobId(runId)]);
-    expect(adds.mock.calls[0]?.[1]).toMatchObject({ orgId, conversationId: id, runId });
+    expect(adds.mock.calls[0]?.[1]).toEqual({
+      conversationId: id,
+      runId,
+      finishedAt: expect.any(Number),
+    });
     expect(promptSuggestionJobId(runId)).toBe(`suggest-${runId}`);
     expect(await redis.ttl(promptSuggestionKey(id))).toBeGreaterThan(
       PROMPT_SUGGESTION_TTL_SECONDS - 60,
