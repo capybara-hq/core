@@ -10,6 +10,7 @@ export function roleAtLeast(role: OrgRole, min: OrgRole): boolean {
 /** 组织级动作；路由用 `@OrgAction(action)` 声明所需动作。 */
 export type OrgAction =
   | "org.read"
+  | "org.onboarding.dismiss"
   | "org.update"
   | "org.delete"
   | "org.transfer"
@@ -43,6 +44,7 @@ export type OrgAction =
 /** 每个动作所需的最低角色。 */
 export const ACTION_MIN_ROLE: Record<OrgAction, OrgRole> = {
   "org.read": "guest",
+  "org.onboarding.dismiss": "guest",
   "org.members.read": "member",
   "org.update": "admin",
   "org.members.manage": "admin",

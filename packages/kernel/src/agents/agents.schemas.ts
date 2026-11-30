@@ -158,4 +158,5 @@ export const AGENT_ROUTES: readonly RouteSchemas[] = [
     params: AgentPathParams,
   },
   { route: "GET /api/v1/orgs/:orgId/readiness" },
+  { route: "POST /api/v1/orgs/:orgId/readiness/dismiss" },
 ];

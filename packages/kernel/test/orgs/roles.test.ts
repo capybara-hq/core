@@ -17,6 +17,7 @@ const O = "owner";
 /** 每个动作允许的角色（与 brief 的定义逐一对应）。 */
 const EXPECTED: Record<OrgAction, OrgRole[]> = {
   "org.read": [G, M, A, O],
+  "org.onboarding.dismiss": [G, M, A, O],
   "org.members.read": [M, A, O],
   "org.update": [A, O],
   "org.members.manage": [A, O],
@@ -59,7 +60,7 @@ describe("roles", () => {
     expect(roleAtLeast("guest", "member")).toBe(false);
   });
 
-  it("ACTION_MIN_ROLE covers all 30 actions", () => {
+  it("ACTION_MIN_ROLE covers all 31 actions", () => {
     expect(Object.keys(ACTION_MIN_ROLE).sort()).toEqual(Object.keys(EXPECTED).sort());
   });
 
@@ -68,8 +69,8 @@ describe("roles", () => {
       (action) => [role, action, EXPECTED[action].includes(role)] as const,
     ),
   );
-  it("the truth table has 4×30 = 120 combinations", () => {
-    expect(cases.length).toBe(120);
+  it("the truth table has 4×31 = 124 combinations", () => {
+    expect(cases.length).toBe(124);
   });
   it.each(cases)("can(%s, %s) = %s", (role, action, allowed) => {
     expect(can(role, action)).toBe(allowed);

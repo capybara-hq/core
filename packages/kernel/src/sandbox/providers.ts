@@ -13,8 +13,9 @@ import { guardProviderConnection } from "./unreachable.js";
  */
 export const isInProcessName = (name: string): boolean => name.startsWith("@");
 
-/** Only this provider's machine journal can attest a local retirement. */
-export const LOCAL_RETIREMENT_PROVIDER = "device-local";
+/** The provider for the platform's local devices and their retirement journal. */
+export const LOCAL_DEVICE_PROVIDER = "device-local";
+export const LOCAL_RETIREMENT_PROVIDER = LOCAL_DEVICE_PROVIDER;
 export const RETIREMENT_GENERATION = /^[1-9][0-9]{0,15}$/;
 
 /** The optional provider identity is immutable evidence about this exact committed handle. */

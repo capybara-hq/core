@@ -498,6 +498,13 @@ export class ToolRegistry {
     return undefined;
   }
 
+  /** Kinds implemented by currently loaded extensions, without opening a connector session. */
+  loadedConnectorKinds(): string[] {
+    return [
+      ...new Set(this.extensions.list("connector").map(({ impl }) => (impl as Connector).kind)),
+    ];
+  }
+
   /** 同 {@link findConnector}，未安装时抛错。 */
   connector(kind: string): Connector {
     const c = this.findConnector(kind);

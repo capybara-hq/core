@@ -1,5 +1,6 @@
 import { Module } from "@nestjs/common";
 import { AttachmentsModule } from "../conversations/attachments.module.js";
+import { DeviceProviderSelectionModule } from "../devices/device-provider-selection.module.js";
 import { EvalBudgetModule } from "../evals/budget.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { LifecycleHooksModule } from "../extensions/lifecycle-hooks.js";
@@ -14,6 +15,7 @@ import { AgentLookupModule } from "./agent-lookup.js";
 import { AgentProfileService } from "./agent-profile.service.js";
 import { AgentsService } from "./agents.service.js";
 import { AgentsFromTemplate } from "./from-template.service.js";
+import { OnboardingChecklist } from "./onboarding-checklist.js";
 import { OrgAgentTemplates } from "./org-templates.js";
 import { PendingConnectorRequests } from "./pending-connector-requests.js";
 import { PendingConnectorsService } from "./pending-connectors.service.js";
@@ -32,6 +34,7 @@ import { AgentTemplatesService } from "./templates.js";
 @Module({
   imports: [
     AgentLookupModule,
+    DeviceProviderSelectionModule,
     // avatar uploads
     AttachmentsModule,
     OrgLockModule,
@@ -58,6 +61,7 @@ import { AgentTemplatesService } from "./templates.js";
     PendingConnectorRequests,
     PendingConnectorsService,
     ReadinessService,
+    OnboardingChecklist,
   ],
   exports: [
     AgentLookupModule,

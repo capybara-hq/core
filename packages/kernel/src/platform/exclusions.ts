@@ -87,6 +87,11 @@ export const PLATFORM_EXCLUSIONS: readonly {
   },
   // agents
   {
+    route: "POST /api/v1/orgs/:orgId/readiness/dismiss",
+    category: "human-only",
+    reason: "A person hides the onboarding checklist in their own workspace",
+  },
+  {
     route: "GET /api/v1/orgs/:orgId/agents/:agentId/avatar",
     category: "transport",
     reason: "Streams avatar image bytes",

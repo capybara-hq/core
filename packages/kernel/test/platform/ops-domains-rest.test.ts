@@ -655,8 +655,20 @@ describe("agents: delete, versions, readiness and pending connectors", () => {
       versions: { version: number }[];
     };
     expect(v.versions.map((x) => x.version)).toEqual([1]);
-    const r = (await run("agents.readiness", {}, c)) as { modelProvider: string; agents: number };
-    expect(r).toMatchObject({ modelProvider: "ready", agents: 1 });
+    expect(await run("agents.readiness", {}, c)).toMatchObject({
+      modelProvider: "ready",
+      agents: 1,
+      optional: {
+        members: false,
+        sandbox: false,
+        connectors: false,
+        channels: false,
+        skills: false,
+        connections: false,
+        device: false,
+      },
+      checklistDismissed: false,
+    });
     // another person's private agent is not found
     const theirs = await agentOf(env.bossId, "private", "Theirs");
     await expect(run("agents.versions", { agentId: theirs }, c)).rejects.toThrow(/agents\.list/);
