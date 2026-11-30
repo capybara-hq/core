@@ -219,6 +219,16 @@ describe("(app) 页面模板", () => {
     ).toBe("/trajectories");
   });
 
+  it("a missing admin model provider links back to the models list", () => {
+    resetNavigation("/admin/models/missing-provider");
+    renderPage(<NotFound />, { locale: "zh" });
+    const path = screen.getByRole("navigation", { name: "路径" });
+    expect(path.textContent).toBe(`${zh.path.admin.root}/${zh.path.admin.models}/missing-provider`);
+    expect(
+      within(path).getByRole("link", { name: zh.path.admin.models }).getAttribute("href"),
+    ).toBe("/admin/models");
+  });
+
   it("not-found keeps the personal settings scope and links to the translated parent page", () => {
     resetNavigation("/account/shares/missing");
     renderPage(<NotFound />, { locale: "zh" });

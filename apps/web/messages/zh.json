@@ -4263,21 +4263,16 @@
     },
     "providers": {
       "label": "供应商",
-      "provider": "供应商",
-      "count": "模型",
-      "failed": "失败",
       "option": "{name} · {count} 个模型",
       "optionFailed": "{name} · 列模型失败"
     },
     "admin": {
       "title": "模型",
       "providers": {
-        "title": "供应商与模型",
         "description": "已安装的模型供应商及其模型。价格为每百万 token 的单价，币种 {currency}（在部署设置中修改）；轨迹与评测里的成本都按这里的价格估算。"
       },
       "providerError": "供应商 {provider} 列模型失败，其他供应商不受影响。",
       "noProviders": "还没有模型服务。从插件市场安装一个模型服务插件，再在这里配置它。",
-      "noModels": "这个供应商没有模型。",
       "columns": {
         "model": "模型",
         "capabilities": "能力",
@@ -4314,7 +4309,18 @@
         "description": "内核与扩展按用途取模型。这里设部署默认，各组织的管理员可以在组织设置里覆盖。不设模型白名单。"
       },
       "toMarket": "浏览插件市场",
+      "detail": {
+        "extension": "扩展详情",
+        "configure": "配置连接",
+        "configurePlatform": "配置平台连接",
+        "checkConfig": "检查连接配置",
+        "orgConfigured": "平台没有为 {provider} 配置连接，各组织在本组织设置里填写自己的连接，所以平台这里没有模型可列。想让所有组织共用一套连接，就在这里配置。",
+        "unavailable": "此模型服务尚未就绪，请在扩展详情中查看状态。"
+      },
       "setup": {
+        "modelCount": "{count, number} 个模型",
+        "orgConfigured": "组织各自配置",
+        "connectionFailed": "连接失败",
         "title": "模型服务",
         "description": "平台上的模型服务插件：在这里配置它的连接，各组织在本组织启用后即可使用。市场里还没安装的模型服务也列在这里。",
         "configure": "配置",
@@ -4384,7 +4390,6 @@
       "retiring": "即将下线",
       "following": "跟随平台",
       "orgConfigured": "本组织配置",
-      "orgsConfigure": "组织各自配置",
       "configure": "配置",
       "enabled": "启用",
       "none": "这个供应商没有可用的模型。",

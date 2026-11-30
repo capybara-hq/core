@@ -650,6 +650,9 @@
 .cb-item-list-status[data-tone="accent"] {
   color: var(--cb-accent);
 }
+.cb-item-list-status[data-tone="fail"] {
+  color: var(--cb-fail);
+}
 .cb-item-list-text {
   display: flex;
   flex: 1;

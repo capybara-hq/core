@@ -1,7 +1,9 @@
+import type { AdminExtension } from "./admin-extensions";
 import type { ModelInfo, ModelKind, ModelParameter, ParamValue, ProviderModels } from "./agents";
 import { ApiClientError, apiFetch } from "./api";
 import type { LocalizedName } from "./catalog";
 import type { ModelRef } from "./conversations";
+import { pointsOf } from "./extension-capabilities";
 import { modelLabel } from "./extension-label";
 
 /**
@@ -44,6 +46,11 @@ export interface AdminProvider {
   /** 内核给的英文说明（不含上游错误原文）。 */
   error?: string;
   models: AdminModelInfo[];
+}
+
+/** A loaded provider or an installed extension declaring the model-provider point. */
+export function isModelService(extension: AdminExtension, provider?: AdminProvider): boolean {
+  return provider !== undefined || pointsOf(extension.permissions).includes("model-provider");
 }
 
 /** 一个模型的价格（每百万 token）；缓存读 / 写价为 null 时按输入价计。 */

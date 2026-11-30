@@ -8,6 +8,7 @@ import zh from "../messages/zh.json";
 import { activeNavOf } from "../src/components/shell/nav";
 import type { Me } from "../src/lib/session";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
+import { modelServiceExtension } from "./support/model-services";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -113,13 +114,21 @@ const pluginView = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-const ADMIN_MODELS = { providers: [ALPHA, BROKEN], prices: [PRICE], currency: "EUR" };
+const OWN = { provider: "org-owned", plugin: "own", status: "org_configured", models: [] };
+const ADMIN_MODELS = { providers: [ALPHA, BROKEN, OWN], prices: [PRICE], currency: "EUR" };
+const MODEL_SERVICES = [
+  modelServiceExtension("alpha"),
+  modelServiceExtension("broken"),
+  modelServiceExtension("own"),
+  modelServiceExtension("pending", { status: "pending_config" }),
+];
 
 function adminRoutes(extra: Record<string, (c: Call) => Response> = {}) {
   return stubApi({
     "GET /api/v1/admin/models": () => json(200, ADMIN_MODELS),
     "GET /api/v1/admin/model-purposes": () => json(200, { purposes: [evalView(), pluginView()] }),
-    "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
+    "GET /api/v1/admin/extensions": () =>
+      json(200, { extensions: MODEL_SERVICES, drainSeconds: 30 }),
     "GET /api/v1/admin/marketplaces/entries": () => json(200, { items: [] }),
     ...extra,
   });
@@ -189,73 +198,138 @@ describe("导航", () => {
   });
 });
 
-describe("/admin/models（ListPage）", () => {
-  it.each(LOCALES)("供应商、模型的能力、上下文长度与价格（%s）", async (locale) => {
-    const m = msgs[locale];
-    adminRoutes();
-    const { container } = await renderRouteWithCache("/admin/models", lastStubRoutes(), { locale });
-    // One frame: no inner navigation (the sidebar's admin context navigates)
-    expect(template("ListPage")).not.toBeNull();
-    expect(container.querySelector(".cb-settings-nav")).toBeNull();
-    const table = await screen.findByRole("table", { name: "alpha" });
-    const large = within(table).getByText("Alpha Large").closest("tr") as HTMLElement;
-    // Capabilities are text, not badges (「工具 · 图片 · 推理」), one no-break unit per item
-    const caps = [m.models.capability.tools, m.models.capability.vision];
-    // the model name wraps too; the capabilities cell is the wrapping list
-    const capsCell = [...large.querySelectorAll('td[data-wrap="true"]')].find((td) =>
-      td.querySelector('[data-part="cell-list-item"]'),
-    ) as HTMLElement;
-    expect(capsCell.textContent).toBe([...caps, m.models.capability.reasoning].join(" · "));
-    expect(
-      [...capsCell.querySelectorAll('[data-part="cell-list-item"]')].map((i) => i.textContent),
-    ).toEqual([`${caps[0]} ·`, `${caps[1]} ·`, m.models.capability.reasoning]);
-    // Capabilities are never cut to 「工具 ·…」: the cell wraps instead of an ellipsis
-    expect(capsCell.getAttribute("data-wrap")).toBe("true");
-    // The price columns are narrowed to their figures so the table fits the 1120 content width
-    for (const k of ["input", "output", "cacheRead", "cacheWrite"] as const) {
-      const th = within(table).getByRole("columnheader", { name: m.models.admin.columns[k] });
-      expect(th.style.width).toBe("80px");
-    }
-    // The model column keeps a 240 px minimum so names are not cut to 「deepseek/dee」
-    const head = within(table).getByRole("columnheader", { name: m.models.admin.columns.model });
-    expect(head.style.width).toBe("240px");
-    expect(within(large).getByText("200,000")).toBeTruthy();
-    expect(within(large).getByText("3")).toBeTruthy();
-    expect(within(large).getByText("15")).toBeTruthy();
-    expect(within(large).getByText("0.3")).toBeTruthy();
-    expect(within(large).getByText(m.models.admin.sameAsInput)).toBeTruthy();
-    const small = within(table).getByText("Alpha Small").closest("tr") as HTMLElement;
-    expect(within(small).getAllByText("—").length).toBeGreaterThanOrEqual(2);
-    // 币种来自部署设置，价格标为估算依据（C2）
-    expect(
-      screen.getByText(fill(m.models.admin.providers.description, { currency: "EUR" })),
-    ).toBeTruthy();
-  });
+describe("Admin model services and provider details", () => {
+  it.each(LOCALES)(
+    "shows the provider’s model capabilities, context windows and prices (%s)",
+    async (locale) => {
+      const m = msgs[locale];
+      adminRoutes();
+      const { container } = await renderRouteWithCache("/admin/models/alpha", lastStubRoutes(), {
+        locale,
+      });
+      // The sidebar provides navigation; the provider has its own detail frame.
+      expect(template("DetailPage")).not.toBeNull();
+      expect(container.querySelector(".cb-settings-nav")).toBeNull();
+      const table = await screen.findByRole("table", { name: "alpha" });
+      const large = within(table).getByText("Alpha Large").closest("tr") as HTMLElement;
+      // Each capability is a non-breaking unit of text.
+      const caps = [m.models.capability.tools, m.models.capability.vision];
+      // the model name wraps too; the capabilities cell is the wrapping list
+      const capsCell = [...large.querySelectorAll('td[data-wrap="true"]')].find((td) =>
+        td.querySelector('[data-part="cell-list-item"]'),
+      ) as HTMLElement;
+      expect(capsCell.textContent).toBe([...caps, m.models.capability.reasoning].join(" · "));
+      expect(
+        [...capsCell.querySelectorAll('[data-part="cell-list-item"]')].map((i) => i.textContent),
+      ).toEqual([`${caps[0]} ·`, `${caps[1]} ·`, m.models.capability.reasoning]);
+      // The capability cell wraps to show every capability.
+      expect(capsCell.getAttribute("data-wrap")).toBe("true");
+      // The price columns are narrowed to their figures so the table fits the 1120 content width
+      for (const k of ["input", "output", "cacheRead", "cacheWrite"] as const) {
+        const th = within(table).getByRole("columnheader", { name: m.models.admin.columns[k] });
+        expect(th.style.width).toBe("80px");
+      }
+      // The model column keeps a 240 px minimum so names are not cut to 「deepseek/dee」
+      const head = within(table).getByRole("columnheader", { name: m.models.admin.columns.model });
+      expect(head.style.width).toBe("240px");
+      expect(within(large).getByText("200,000")).toBeTruthy();
+      expect(within(large).getByText("3")).toBeTruthy();
+      expect(within(large).getByText("15")).toBeTruthy();
+      expect(within(large).getByText("0.3")).toBeTruthy();
+      expect(within(large).getByText(m.models.admin.sameAsInput)).toBeTruthy();
+      const small = within(table).getByText("Alpha Small").closest("tr") as HTMLElement;
+      expect(within(small).getAllByText("—").length).toBeGreaterThanOrEqual(2);
+      // The price note uses the currency from deployment settings.
+      expect(
+        screen.getByText(fill(m.models.admin.providers.description, { currency: "EUR" })),
+      ).toBeTruthy();
+    },
+  );
 
-  it.each(LOCALES)("某个供应商出错：显示错误，不影响其他供应商（%s）", async (locale) => {
+  it.each(LOCALES)("shows a failed connection and opens its configuration (%s)", async (locale) => {
     const m = msgs[locale];
     adminRoutes();
-    await renderRouteWithCache("/admin/models", lastStubRoutes(), { locale });
-    expect(await screen.findByRole("table", { name: "alpha" })).toBeTruthy();
-    // The list marks the failed provider; its error is the detail once it is opened
-    const list = screen.getByRole("table", { name: m.models.providers.label });
-    const row = within(list).getByText("broken").closest("tr") as HTMLElement;
-    expect(within(row).getByText(m.models.providers.failed)).toBeTruthy();
-    const user = userEvent.setup();
-    await user.click(row);
-    expect(row.getAttribute("aria-current")).toBe("true");
-    expect(window.location.search).toBe("?provider=broken");
-    expect(screen.queryByRole("table", { name: "alpha" })).toBeNull();
-    expect(screen.getByRole("heading", { level: 3, name: "broken" })).toBeTruthy();
-    // One sentence in the reader's language, the kernel's text behind 「原始错误」 (ErrorDetail)
+    await renderRouteWithCache("/admin/models/broken", lastStubRoutes(), { locale });
+    expect(screen.getByRole("heading", { level: 1, name: "broken" })).toBeTruthy();
     expect(
       screen.getByText(fill(m.models.admin.providerError, { provider: "broken" })),
     ).toBeTruthy();
     expect(screen.queryByText(BROKEN.error)).toBeNull();
+    const user = userEvent.setup();
     await user.click(screen.getByRole("button", { expanded: false }));
     expect(screen.getByText(BROKEN.error)).toBeTruthy();
-    expect(screen.queryByRole("table", { name: "broken" })).toBeNull();
-    expect(screen.queryByRole("textbox", { name: m.models.catalog.search })).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+    await user.click(screen.getByRole("button", { name: m.models.admin.detail.checkConfig }));
+    expect(await screen.findByRole("dialog", { name: "broken" })).toBeTruthy();
+  });
+
+  it.each(LOCALES)(
+    "explains organization-managed connections and offers platform setup (%s)",
+    async (locale) => {
+      const m = msgs[locale];
+      adminRoutes({
+        "GET /api/v1/admin/extensions/own/config": () =>
+          json(200, {
+            plugin: "own",
+            version: "1.0.0",
+            configurable: true,
+            schema: {
+              type: "object",
+              properties: { endpoint: { type: "string", title: "Endpoint" } },
+            },
+            fields: [
+              { path: "endpoint", secret: false, hot: true, source: "unset", readonly: false },
+            ],
+            valid: true,
+            validated: true,
+            issues: [],
+          }),
+        "GET /api/v1/admin/extensions/own/org-overrides": () => json(200, { overrides: [] }),
+      });
+      resetNavigation("/admin/models/own");
+      await renderRouteWithCache("/admin/models/own", lastStubRoutes(), { locale });
+      const d = m.models.admin.detail;
+      expect(screen.getByText(fill(d.orgConfigured, { provider: "own" }))).toBeTruthy();
+      const header = within(screen.getByRole("banner"));
+      expect(header.getByRole("link", { name: m.path.admin.models }).getAttribute("href")).toBe(
+        "/admin/models",
+      );
+      expect(header.getByText("own · v1.0.0")).toBeTruthy();
+      expect(header.getByRole("link", { name: d.extension }).getAttribute("href")).toBe(
+        "/admin/extensions/own",
+      );
+      expect(screen.queryByRole("table")).toBeNull();
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: d.configurePlatform }));
+      const dialog = await screen.findByRole("dialog", { name: "own" });
+      expect(await within(dialog).findByRole("textbox", { name: /Endpoint/ })).toBeTruthy();
+      await user.keyboard("{Escape}");
+      await user.click(header.getByRole("button", { name: d.configure }));
+      expect(await screen.findByRole("dialog", { name: "own" })).toBeTruthy();
+    },
+  );
+
+  it.each(["unknown", "market-only"])(
+    "returns not-found for an uninstalled provider: %s",
+    async (plugin) => {
+      adminRoutes({
+        "GET /api/v1/admin/marketplaces/entries": () =>
+          json(200, { items: [{ name: "market-only" }] }),
+      });
+      const route = `/admin/models/${plugin}`;
+      await expect(renderRouteWithCache(route, lastStubRoutes())).rejects.toThrow(
+        "NEXT_HTTP_ERROR_FALLBACK;404",
+      );
+    },
+  );
+
+  it("uses the admin access gate before resolving the provider", async () => {
+    adminRoutes();
+    const { calls } = await renderRouteWithCache("/admin/models/unknown", lastStubRoutes(), {
+      me: NOT_ADMIN,
+    });
+    expect(template("StatusPage")?.getAttribute("data-kind")).toBe("no-access");
+    expect(calls.some((call) => call.url.includes("/admin/"))).toBe(false);
   });
 
   it.each(LOCALES)(
@@ -276,7 +350,7 @@ describe("/admin/models（ListPage）", () => {
         "PUT /api/v1/admin/model-prices": () =>
           json(200, { prices: [PRICE, next], currency: "EUR" }),
       });
-      await renderRouteWithCache("/admin/models", lastStubRoutes(), { locale });
+      await renderRouteWithCache("/admin/models/alpha", lastStubRoutes(), { locale });
       const table = await screen.findByRole("table", { name: "alpha" });
       const row = () => within(table).getByText("Alpha Small").closest("tr") as HTMLElement;
       const user = userEvent.setup();
@@ -319,7 +393,7 @@ describe("/admin/models（ListPage）", () => {
         json(200, { ...ADMIN_MODELS, prices: [{ ...PRICE, cacheWritePerMTokByTtl: { 300: 0 } }] }),
       "PUT /api/v1/admin/model-prices": () => json(200, { prices: [PRICE], currency: "EUR" }),
     });
-    await renderRouteWithCache("/admin/models", lastStubRoutes());
+    await renderRouteWithCache("/admin/models/alpha", lastStubRoutes());
     const table = await screen.findByRole("table", { name: "alpha" });
     const row = within(table).getByText("Alpha Large").closest("tr") as HTMLElement;
     expect(within(row).getByText("300 s · 0")).toBeTruthy();
@@ -342,10 +416,10 @@ describe("/admin/models（ListPage）", () => {
     );
   });
 
-  it("价格不合法：保存不可用、不发请求；留空输出价也不行", async () => {
+  it("disables saving invalid prices or prices without an output rate", async () => {
     const p = en.models.admin.price;
     const calls = adminRoutes();
-    await renderRouteWithCache("/admin/models", lastStubRoutes());
+    await renderRouteWithCache("/admin/models/alpha", lastStubRoutes());
     const table = await screen.findByRole("table", { name: "alpha" });
     const row = within(table).getByText("Alpha Small").closest("tr") as HTMLElement;
     const user = userEvent.setup();
@@ -361,11 +435,11 @@ describe("/admin/models（ListPage）", () => {
     expect(calls.filter((c) => c.method === "PUT")).toEqual([]);
   });
 
-  it("清除价格 → PUT price: null", async () => {
+  it("clears a model’s prices with a null price", async () => {
     const calls = adminRoutes({
       "PUT /api/v1/admin/model-prices": () => json(200, { prices: [], currency: "EUR" }),
     });
-    await renderRouteWithCache("/admin/models", lastStubRoutes());
+    await renderRouteWithCache("/admin/models/alpha", lastStubRoutes());
     const table = await screen.findByRole("table", { name: "alpha" });
     const row = () => within(table).getByText("Alpha Large").closest("tr") as HTMLElement;
     const user = userEvent.setup();
@@ -580,23 +654,37 @@ describe("one box is enough (acceptance item AB)", () => {
     noNested();
   });
 
-  it("/admin/models 模型: the providers beside the open one's kinds, no card around them", async () => {
+  it("lists installed providers once and opens a separate detail from the title link", async () => {
     adminRoutes();
-    await renderRouteWithCache("/admin/models", lastStubRoutes());
-    const list = await screen.findByRole("table", { name: en.models.providers.label });
-    const grid = list.closest('[data-columns="list-detail"]') as HTMLElement;
-    expect(grid.getAttribute("data-divided")).toBe("true");
-    // no form card around the grid: it sits on the page ground (Model services above is its own section)
-    expect(grid.closest('[data-part="form-card"]')).toBeNull();
-    // one row per provider, the first open
-    const rows = within(list).getAllByRole("row").slice(1);
-    expect(rows.map((r) => r.getAttribute("data-row-key"))).toEqual(["alpha", "broken"]);
-    expect(rows[0]?.getAttribute("aria-current")).toBe("true");
-    expect(within(rows[0] as HTMLElement).getByText("2")).toBeTruthy();
-    // the detail: the name as an h3, then a divided subsection per kind over its table
-    const detail = grid.children[1] as HTMLElement;
-    expect(within(detail).getByRole("heading", { level: 3, name: "alpha" })).toBeTruthy();
-    const chat = within(detail).getByRole("region", { name: en.models.kind.chat });
+    const { navigate } = await renderRouteWithCache("/admin/models", lastStubRoutes());
+    const list = screen.getByRole("list", { name: en.models.admin.setup.title });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(4);
+    expect(within(rows[0] as HTMLElement).getByText("2 models")).toBeTruthy();
+    expect(
+      within(rows[1] as HTMLElement)
+        .getByText(en.models.admin.setup.connectionFailed)
+        .getAttribute("data-tone"),
+    ).toBe("fail");
+    expect(
+      within(rows[2] as HTMLElement).getByText(en.models.admin.setup.orgConfigured),
+    ).toBeTruthy();
+    expect(
+      within(rows[3] as HTMLElement).getByText(en.admin.extensions.status.pending_config),
+    ).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(
+      screen.queryByText(fill(en.models.admin.providers.description, { currency: "EUR" })),
+    ).toBeNull();
+    const href = within(list).getByRole("link", { name: "alpha" }).getAttribute("href");
+    expect(href).toBe("/admin/models/alpha");
+    expect(within(rows[0] as HTMLElement).getByText("alpha · v1.0.0")).toBeTruthy();
+    expect(document.querySelector('[data-columns="list-detail"]')).toBeNull();
+
+    await navigate(href as string);
+    expect(screen.queryByRole("list", { name: en.models.admin.setup.title })).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "alpha" })).toBeTruthy();
+    const chat = screen.getByRole("region", { name: en.models.kind.chat });
     expect(chat.getAttribute("data-variant")).toBe("divided");
     // its count and bulk switches sit in the heading row, not in a table toolbar
     expect(chat.querySelector('[data-part="table-toolbar"]')).toBeNull();
@@ -615,24 +703,17 @@ describe("one box is enough (acceptance item AB)", () => {
     noNested();
   });
 
-  it("/admin/models while loading: the providers grid with loading tables", async () => {
+  it("loads one service list without a split pane or an inline model table", async () => {
     stubApi({
       "GET /api/v1/admin/models": () => new Promise<Response>(() => {}),
-      "GET /api/v1/admin/model-purposes": () => new Promise<Response>(() => {}),
+      "GET /api/v1/admin/model-purposes": () => json(200, { purposes: [] }),
       "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
       "GET /api/v1/admin/marketplaces/entries": () => json(200, { items: [] }),
     });
     await renderRouteEmptyCache("/admin/models", lastStubRoutes());
-    const grid = await vi.waitFor(() => {
-      const el = document.querySelector('[data-columns="list-detail"]');
-      if (el === null) throw new Error("no loading grid yet");
-      return el as HTMLElement;
-    });
-    expect(grid.getAttribute("data-divided")).toBe("true");
-    expect(grid.querySelectorAll('[data-part="table"]')).toHaveLength(2);
-    // the loaded chat table's header is there (drawn, hidden from the accessibility tree)
-    const heads = [...grid.querySelectorAll("th")].map((th) => th.textContent);
-    expect(heads).toContain(en.models.admin.columns.input);
+    expect(await screen.findByText(en.models.admin.setup.title)).toBeTruthy();
+    expect(document.querySelectorAll('[data-part="form-section"]')).toHaveLength(1);
+    expect(document.querySelector('[data-part="table"]')).toBeNull();
     noNested();
   });
 
@@ -699,9 +780,9 @@ describe("provider icons (maintainer decision 2026-11-08)", () => {
         }),
     });
     await renderRouteWithCache("/admin/models", lastStubRoutes());
-    const table = await screen.findByRole("table", { name: en.models.providers.label });
-    const tiles = [...table.querySelectorAll<HTMLElement>(".cb-cell-initial")];
-    expect(tiles).toHaveLength(2);
+    const list = await screen.findByRole("list", { name: en.models.admin.setup.title });
+    const tiles = [...list.querySelectorAll<HTMLElement>('[data-part="object-mark"]')];
+    expect(tiles).toHaveLength(4);
     const img = tiles[0]?.querySelector('img[data-part="mark-image"]');
     expect(img?.getAttribute("src")).toBe(icon);
     expect(img?.getAttribute("alt")).toBe("");

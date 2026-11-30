@@ -29,10 +29,9 @@ const saveAll = (page: import("@playwright/test").Page) =>
 const MODEL_FAKE = "模拟模型";
 
 /**
- * The 模型 tab with model-fake open (`?provider=<plugin>`), and the 用途默认 tab (`?tab=purposes`)
- * of the admin and org models pages.
+ * The model service detail and the purpose defaults of the admin and org models pages.
  */
-const ADMIN_MODELS = "/admin/models?provider=model-fake";
+const ADMIN_MODELS = "/admin/models/model-fake";
 const ADMIN_PURPOSES = "/admin/models?tab=purposes";
 const ORG_PURPOSES = "/settings/models?tab=purposes";
 
@@ -50,15 +49,18 @@ const chatTable = (page: import("@playwright/test").Page) =>
 const evalRow = (page: import("@playwright/test").Page) =>
   page.getByRole("region", { name: "评测评委", exact: true });
 
-test("后台定价与 eval 部署默认 → 组织设置页覆盖并恢复默认", async ({ page }) => {
+test("admin model pricing and eval defaults carry into organization settings", async ({ page }) => {
   await signIn(page);
 
-  // 1. Admin -> models, 模型 tab with model-fake open: fake-1 in its chat table, edit the price
-  // from the row menu
-  await page.goto(ADMIN_MODELS);
-  await expect(page.locator('[data-template="ListPage"]')).toBeVisible();
-  // controls used before hydration have no React handlers yet: what they do would be lost
+  // Edit fake-1 from the model service detail after following its list link.
+  await page.goto("/admin/models");
   await hydrated(page);
+  await page
+    .getByRole("list", { name: M.admin.setup.title })
+    .getByRole("link", { name: MODEL_FAKE })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`${ADMIN_MODELS}$`));
+  await expect(page.locator('[data-template="DetailPage"]')).toBeVisible();
   const row = chatTable(page).getByRole("row").filter({ hasText: "fake-1" });
   await row.getByRole("button", { name: RECORD_ROW_MENU }).click();
   await page.getByRole("menuitem", { name: M.admin.menu.editPrice }).click();
@@ -123,4 +125,25 @@ test("后台定价与 eval 部署默认 → 组织设置页覆盖并恢复默认
   await priced.getByRole("button", { name: RECORD_ROW_MENU }).click();
   await page.getByRole("menuitem", { name: M.admin.menu.clearPrice }).click();
   await expect(priced.getByRole("cell", { name: "8", exact: true })).toHaveCount(0);
+});
+
+test("the compact model list opens the provider detail and missing providers show the 404 page", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await page.goto("/admin/models");
+  await hydrated(page);
+
+  const list = page.getByRole("list", { name: M.admin.setup.title });
+  const provider = list.getByRole("link", { name: MODEL_FAKE });
+  await expect(provider).toBeVisible();
+  await provider.click();
+  await expect(page).toHaveURL(new RegExp(`${ADMIN_MODELS}$`));
+  await expect(list).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1, name: MODEL_FAKE })).toBeVisible();
+  await expect(chatTable(page)).toBeVisible();
+
+  await page.goto("/admin/models/unknown-model-service");
+  await expect(page.locator('[data-template="StatusPage"][data-kind="404"]')).toBeVisible();
 });

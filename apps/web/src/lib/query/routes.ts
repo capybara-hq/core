@@ -402,6 +402,14 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
         : [],
   },
   {
+    pattern: "/admin/models/[plugin]",
+    // The installed service, its models and prices, and labels for purposes affected by a switch.
+    queries: ({ me }) =>
+      superAdmin(me)
+        ? [q(adminModelsQuery()), q(adminExtensionsQuery()), q(adminPurposesQuery())]
+        : [],
+  },
+  {
     pattern: "/admin/orgs",
     // The orgs and the deployment settings (their overrides).
     queries: ({ me }) =>

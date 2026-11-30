@@ -631,7 +631,7 @@ describe("/admin/models: 模型服务", () => {
 
   beforeEach(() => resetNavigation("/admin/models"));
 
-  it("lists the deployed services with 配置 (their deployment config in a Sheet) and the marketplace's model services not installed yet with 安装", async () => {
+  it("links installed services to details and keeps their configure and marketplace install actions", async () => {
     const calls = adminKernel(
       [deployed(), { ...deployed(), name: "search", displayName: null, permissions: [] }],
       [
@@ -651,7 +651,7 @@ describe("/admin/models: 模型服务", () => {
     const anthropicRow = within(list).getByText("Anthropic models").closest("li") as HTMLElement;
     expect(
       within(anthropicRow).getByRole("link", { name: "Anthropic models" }).getAttribute("href"),
-    ).toBe("/admin/extensions/anthropic");
+    ).toBe("/admin/models/anthropic");
     expect(within(anthropicRow).getByText(en.admin.extensions.status.pending_config)).toBeTruthy();
     const user = userEvent.setup();
     await user.click(

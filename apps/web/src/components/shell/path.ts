@@ -169,6 +169,7 @@ export const APP_PAGES: readonly string[] = [
   "/admin/extensions/[name]",
   "/admin/inbox",
   "/admin/models",
+  "/admin/models/[plugin]",
   "/admin/orgs",
   "/admin/p/[plugin]/[id]",
   "/admin/plugins",

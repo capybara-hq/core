@@ -2,15 +2,12 @@
 
 import {
   Button,
-  CellTitle,
   type Column,
   DataTable,
   DateTime,
   EmptyState,
-  Grid,
   Icon,
   Input,
-  initialOf,
   type MenuItem,
   ObjectMark,
   Select,
@@ -110,7 +107,7 @@ function useKindColumns<M extends AdminModelInfo>(): (kind: ModelKind) => Column
  * kind's rows on screen) in the heading row and a switch per model. The switches change the
  * provider's disabled list: `onChange` gets only the ids whose state changes (`disable` /
  * `enable`); ids the page does not show keep their stored state. Used by `/settings/models` (the
- * org's list) and `/admin/models` (the platform's, with price columns through `extras`).
+ * org's list) and `/admin/models/[plugin]` (the platform's, with price columns through `extras`).
  */
 export function ModelCatalog<M extends AdminModelInfo>({
   provider,
@@ -127,7 +124,7 @@ export function ModelCatalog<M extends AdminModelInfo>({
 }: {
   /** The provider's name for the tables' accessible names. */
   provider: string;
-  title: string;
+  title?: string;
   /**
    * The provider's plugin icon, drawn as the mark before the picker (the select has no pictures);
    * null: the title's initial (spec §6.17).
@@ -364,16 +361,16 @@ export function ModelCatalog<M extends AdminModelInfo>({
     <Stack gap={16}>
       {picker !== undefined ? (
         <Stack direction="row" gap={12} align="center" wrap>
-          {image !== undefined && <ObjectMark text={title} image={image} size={28} />}
+          {image !== undefined && <ObjectMark text={title ?? provider} image={image} size={28} />}
           {picker}
           {description}
         </Stack>
-      ) : (
+      ) : title !== undefined || description !== undefined ? (
         <Stack gap={4}>
-          <Text variant="h3">{title}</Text>
+          {title !== undefined && <Text variant="h3">{title}</Text>}
           {description}
         </Stack>
-      )}
+      ) : null}
       {unlisted === undefined ? filters : null}
       {body}
     </Stack>
@@ -393,80 +390,6 @@ export interface ProviderRow {
   count?: number;
   /** Listing its models failed. */
   failed?: boolean;
-}
-
-/**
- * The models tab of the models pages: the providers beside the open one's models
- * (`Grid columns="list-detail" divided`, stacked below 640). On the left one row per provider
- * (its display name over its plugin id, its model count, or 「失败」 when its list failed); the
- * open one is the URL's `?provider=`, the first by default. On the right `children`: the open
- * provider's {@link ModelCatalog}.
- */
-export function ModelProviders({
-  providers,
-  selected,
-  onSelect,
-  open,
-  onBack,
-  children,
-}: {
-  providers: ProviderRow[];
-  selected: string | undefined;
-  onSelect(plugin: string): void;
-  /** Whether a provider is open (the URL's `?provider=`): below the grid's fit the list is the page until it is. */
-  open?: boolean;
-  onBack?(): void;
-  children: ReactNode;
-}) {
-  const t = useTranslations("models.providers");
-  const columns: Column<ProviderRow>[] = [
-    {
-      key: "provider",
-      header: t("provider"),
-      cell: (p) => (
-        <CellTitle
-          title={p.name}
-          initial={initialOf(p.name)}
-          image={p.icon ?? null}
-          mono
-          {...(p.id !== undefined && p.id !== p.name ? { description: p.id } : {})}
-        />
-      ),
-    },
-    {
-      key: "count",
-      header: t("count"),
-      align: "right",
-      cell: (p) =>
-        p.failed ? (
-          <Text variant="small" tone="fail" icon="circle-x">
-            {t("failed")}
-          </Text>
-        ) : (
-          (p.count ?? "—")
-        ),
-    },
-  ];
-  return (
-    <Grid
-      columns="list-detail"
-      divided
-      {...(open !== undefined ? { open, label: t("label") } : {})}
-      {...(onBack ? { onBack } : {})}
-    >
-      <DataTable<ProviderRow>
-        label={t("label")}
-        rowHeight="roomy"
-        columns={columns}
-        rows={providers}
-        rowKey={(p) => p.plugin}
-        rowLabel={(p) => p.name}
-        {...(selected !== undefined ? { activeKey: selected } : {})}
-        onOpen={(p) => onSelect(p.plugin)}
-      />
-      {children}
-    </Grid>
-  );
 }
 
 /**
@@ -501,22 +424,17 @@ export function ProviderSelect({
   );
 }
 
-/**
- * The models tab while its read is on the way: the same grid, the providers table loading on the
- * left and, on the right, the name's slot over a loading chat table with the loaded table's
- * header (`columns`, the page's chat columns); with `picker`, only the picker's slot over the
- * table.
- */
+/** The model catalog heading and chat table while its read is loading. */
 export function ModelProvidersLoading({
   columns,
   picker = false,
 }: {
   columns: { key: string; header: string }[];
-  /** The page picks the provider with a select (no providers column): its slot over the table. */
+  /** Use the width of the provider picker for the heading placeholder. */
   picker?: boolean;
 }) {
   const t = useTranslations("models");
-  const detail = (
+  return (
     <Stack gap={16}>
       <SkeletonText width={picker ? 240 : 160} />
       <DataTable<AdminModelInfo>
@@ -527,23 +445,5 @@ export function ModelProvidersLoading({
         state="loading"
       />
     </Stack>
-  );
-  if (picker) return detail;
-  return (
-    <Grid columns="list-detail" divided>
-      <DataTable<ProviderRow>
-        label={t("providers.label")}
-        rowHeight="roomy"
-        columns={(["provider", "count"] as const).map((key) => ({
-          key,
-          header: t(`providers.${key}`),
-          cell: () => null,
-        }))}
-        rows={[]}
-        rowKey={(p) => p.plugin}
-        state="loading"
-      />
-      {detail}
-    </Grid>
   );
 }

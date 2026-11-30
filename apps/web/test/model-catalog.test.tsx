@@ -10,6 +10,7 @@ import { ModelCatalog } from "../src/components/ModelCatalog";
 import { listModels, type ModelInfo, type ModelKind } from "../src/lib/agents";
 import { type AdminModelInfo, pickerOptions, targetName } from "../src/lib/models";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
+import { modelServiceExtension } from "./support/model-services";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { renderPage } from "./support/render";
@@ -406,37 +407,29 @@ describe("/settings/models: the org's catalog", () => {
 });
 
 describe("/admin/models: the platform's switches", () => {
-  it("a switch sends its model to the admin route; an org-configured provider says so", async () => {
-    resetNavigation("/admin/models");
+  it("a platform switch sends only the selected model to the admin route", async () => {
+    resetNavigation("/admin/models/alpha");
     const calls = stubApi({
       "GET /api/v1/admin/models": () =>
         json(200, {
-          providers: [
-            { ...CATALOG_ALPHA, models: CATALOG_ALPHA.models },
-            { provider: "own", plugin: "own", status: "org_configured", models: [] },
-          ],
+          providers: [CATALOG_ALPHA],
           prices: [],
           currency: "EUR",
         }),
       "GET /api/v1/admin/model-purposes": () => json(200, { purposes: [] }),
-      "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
+      "GET /api/v1/admin/extensions": () =>
+        json(200, { extensions: [modelServiceExtension("alpha")], drainSeconds: 30 }),
       "GET /api/v1/admin/marketplaces/entries": () => json(200, { items: [] }),
       "PATCH /api/v1/admin/models/alpha/disabled": () =>
         json(200, { affected: { agents: [], purposes: [] } }),
     });
-    await renderRouteWithCache("/admin/models", lastStubRoutes());
+    await renderRouteWithCache("/admin/models/alpha", lastStubRoutes());
     const user = userEvent.setup();
     await user.click(await screen.findByRole("switch", { name: "Alpha Large" }));
     await vi.waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
     const patch = calls.find((c) => c.method === "PATCH");
     expect(patch?.url).toBe("/api/v1/admin/models/alpha/disabled");
     expect(bodyOf(patch)).toEqual({ disable: ["alpha-large"], enable: [] });
-    // the org-configured provider says so in the detail once it is opened
-    expect(screen.queryByText(en.models.catalog.orgsConfigure)).toBeNull();
-    const list = screen.getByRole("table", { name: en.models.providers.label });
-    await user.click(within(list).getByText("own"));
-    expect(screen.getByText(en.models.catalog.orgsConfigure)).toBeTruthy();
-    expect(screen.queryByRole("switch")).toBeNull();
   });
 });
 
@@ -488,27 +481,35 @@ function adminMixed(extra: Record<string, (c: Call) => Response> = {}) {
         currency: "EUR",
       }),
     "GET /api/v1/admin/model-purposes": () => json(200, { purposes: [] }),
-    "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
+    "GET /api/v1/admin/extensions": () =>
+      json(200, {
+        extensions: [
+          modelServiceExtension("alpha"),
+          modelServiceExtension("mixed", { displayName: { en: "Mixed", zh: "Mixed" } }),
+          modelServiceExtension("down"),
+        ],
+        drainSeconds: 30,
+      }),
     "GET /api/v1/admin/marketplaces/entries": () => json(200, { items: [] }),
     ...extra,
   });
 }
 
 const tabOf = (name: string) => screen.getByRole("tab", { name });
-const providerList = () => screen.getByRole("table", { name: en.models.providers.label });
 
 describe("the models pages' tabs and provider selection", () => {
   it.each(["/admin/models", "/settings/models"] as const)(
-    "%s: 模型 is the default tab; 用途默认 is ?tab=purposes and back",
+    "%s defaults to Models and switches to Purpose defaults through the URL",
     async (path) => {
       resetNavigation(path);
       if (path === "/admin/models") adminMixed();
       else orgRoutes("following");
       await renderRouteWithCache(path, lastStubRoutes());
-      // the admin page lists the providers in a column; the org page picks one with a select
-      const role = path === "/admin/models" ? "table" : "combobox";
-      const providers = () => screen.queryByRole(role, { name: en.models.providers.label });
-      expect(await screen.findByRole(role, { name: en.models.providers.label })).toBeTruthy();
+      const admin = path === "/admin/models";
+      const role = admin ? "list" : "combobox";
+      const name = admin ? en.models.admin.setup.title : en.models.providers.label;
+      const providers = () => screen.queryByRole(role, { name });
+      expect(await screen.findByRole(role, { name })).toBeTruthy();
       expect(tabOf(en.models.tabs.models).getAttribute("aria-selected")).toBe("true");
       // the purposes tab's description heads it
       const purposesText =
@@ -525,46 +526,11 @@ describe("the models pages' tabs and provider selection", () => {
     },
   );
 
-  it("?provider= opens that provider; an unknown one opens the first; a row click selects", async () => {
-    resetNavigation("/admin/models");
-    adminMixed();
-    const { unmount } = await renderRouteWithCache(
-      "/admin/models?provider=mixed",
-      lastStubRoutes(),
-    );
-    expect(await screen.findByRole("heading", { level: 3, name: "Mixed" })).toBeTruthy();
-    const active = () =>
-      within(providerList())
-        .getAllByRole("row")
-        .filter((r) => r.getAttribute("aria-current") === "true")
-        .map((r) => r.getAttribute("data-row-key"));
-    expect(active()).toEqual(["mixed"]);
-    unmount();
-
-    adminMixed();
-    await renderRouteWithCache("/admin/models?provider=nope", lastStubRoutes());
-    expect(await screen.findByRole("heading", { level: 3, name: "alpha" })).toBeTruthy();
-    expect(active()).toEqual(["alpha"]);
-    // each row: the name, the plugin id when it differs, the count or the failure
-    const row = (key: string) =>
-      within(providerList())
-        .getAllByRole("row")
-        .find((r) => r.getAttribute("data-row-key") === key) as HTMLElement;
-    expect(row("mixed").textContent).toContain("Mixed");
-    expect(row("mixed").textContent).toContain("mixed");
-    expect(within(row("mixed")).getByText("4")).toBeTruthy();
-    expect(within(row("down")).getByText(en.models.providers.failed)).toBeTruthy();
-    const user = userEvent.setup();
-    await user.click(row("mixed"));
-    expect(window.location.search).toBe("?provider=mixed");
-    expect(screen.getByRole("heading", { level: 3, name: "Mixed" })).toBeTruthy();
-  });
-
   it("the open provider's models are grouped by kind in order, each with its kind's columns", async () => {
     resetNavigation("/admin/models");
     adminMixed();
-    await renderRouteWithCache("/admin/models?provider=mixed", lastStubRoutes());
-    await screen.findByRole("heading", { level: 3, name: "Mixed" });
+    await renderRouteWithCache("/admin/models/mixed", lastStubRoutes());
+    await screen.findByRole("heading", { level: 1, name: "Mixed" });
     const k = en.models.kind;
     const regions = [...document.querySelectorAll('[data-part="subsection"]')].map(
       (r) => r.querySelector('[data-part="subsection-title"]')?.textContent,
@@ -612,7 +578,7 @@ describe("the models pages' tabs and provider selection", () => {
     const calls = adminMixed({
       "PUT /api/v1/admin/model-prices": () => json(200, { prices: [], currency: "EUR" }),
     });
-    await renderRouteWithCache("/admin/models?provider=mixed", lastStubRoutes());
+    await renderRouteWithCache("/admin/models/mixed", lastStubRoutes());
     const table = await screen.findByRole("table", { name: `Mixed · ${en.models.kind.embedding}` });
     const row = within(table).getByText("Embed One").closest("tr") as HTMLElement;
     const user = userEvent.setup();
@@ -641,7 +607,7 @@ describe("the models pages' tabs and provider selection", () => {
   it("a search with no match is a compact empty state", async () => {
     resetNavigation("/admin/models");
     adminMixed();
-    await renderRouteWithCache("/admin/models?provider=mixed", lastStubRoutes());
+    await renderRouteWithCache("/admin/models/mixed", lastStubRoutes());
     const user = userEvent.setup();
     await user.type(
       await screen.findByRole("textbox", { name: en.models.catalog.search }),
