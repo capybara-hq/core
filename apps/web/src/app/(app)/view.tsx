@@ -12,7 +12,12 @@ import { useWorkspace } from "../../lib/query/workspace";
  * The workspace home shows the new conversation composer once the org can run. The person
  * can edit any text draft or attached library files before the first send creates the conversation.
  */
-type Props = { preferredAgent: string | null; draft: string | null; fileIds: readonly string[] };
+type Props = {
+  preferredAgent: string | null;
+  draft: string | null;
+  draftSource: "onboarding" | null;
+  fileIds: readonly string[];
+};
 
 export default function NewChatView(props: Props) {
   const ws = useWorkspace({ setup: "home" });
@@ -27,6 +32,16 @@ function NewChat({ orgId, ...props }: Props & { orgId: string }) {
   return <Composer orgId={orgId} {...props} />;
 }
 
-function Composer({ orgId, preferredAgent, draft, fileIds }: Props & { orgId: string }) {
-  return <ConversationPage {...useNewConversationPage(orgId, preferredAgent, draft, fileIds)} />;
+function Composer({
+  orgId,
+  preferredAgent,
+  draft,
+  draftSource,
+  fileIds,
+}: Props & { orgId: string }) {
+  return (
+    <ConversationPage
+      {...useNewConversationPage(orgId, preferredAgent, draft, fileIds, draftSource)}
+    />
+  );
 }

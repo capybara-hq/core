@@ -187,9 +187,11 @@ export const ONBOARDING_CHECKLIST_FIXTURE = {
   description: "有空时完成这些设置，让智能体更好地协助你。",
   dismissLabel: "不再显示",
   closeLabel: "收起",
+  assistLabel: "让智能体帮我",
+  selfLabel: "我自己做",
   items: [
     { id: "agent", label: "添加智能体", done: true, icon: "agent" },
-    { id: "skill", label: "安装技能", done: false, icon: "skills" },
+    { id: "skill", label: "安装技能", done: false, assist: true, icon: "skills" },
     { id: "device", label: "连接设备", done: false, icon: "cpu" },
   ],
 } as const;

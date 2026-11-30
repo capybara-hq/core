@@ -1835,6 +1835,7 @@
       "unknownOutcome": "未收到回应，更改可能已保存，也可能未保存。显示的是上次确认的值。",
       "modeHint": "⇧Tab 切换"
     },
+    "onboardingDraft": "来自上手清单 · 确认后按发送",
     "firstSend": {
       "unconfirmed": "之前的消息没有收到回应，可能已经创建了对话。",
       "conflict": "之前的消息未按原样被接受：设备的权限可能已变化，请检查权限选择。",
@@ -2267,9 +2268,20 @@
     "onboarding": {
       "title": "上手清单",
       "progress": "{done} / {total}",
-      "description": "有空时完成这些设置，让智能体更好地协助你。",
+      "description": "有空时完成这些设置，可以自己去设置，也可以交给智能体。",
       "dismiss": "不再显示",
-      "close": "收起"
+      "close": "收起",
+      "assist": "让智能体帮我",
+      "self": "自己设置",
+      "draft": {
+        "members": "帮我邀请几位同事加入这个组织。",
+        "sandbox": "我想让你能在电脑上执行命令、处理文件，帮我把需要的设置打开。",
+        "connectors": "我想把平时用的工具接进来，让你能直接用上里面的数据。",
+        "channels": "我想在飞书或 Slack 里直接找你，帮我设置一下。",
+        "skills": "平台上有哪些技能适合我们？帮我挑几个打开。",
+        "connections": "帮我把我自己的 GitHub 等账号连接上。",
+        "device": "我想让你在我的电脑上工作，告诉我怎么连接。"
+      }
     },
     "noOrg": "选择组织",
     "createOrg": "新建组织…",

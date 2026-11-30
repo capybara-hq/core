@@ -1847,6 +1847,7 @@
       "unknownOutcome": "No answer arrived, so the change may or may not have been saved. The value shown is the last confirmed one.",
       "modeHint": "⇧Tab to switch"
     },
+    "onboardingDraft": "From the getting-started checklist · review, then send",
     "firstSend": {
       "unconfirmed": "Your earlier message got no answer, so it may already have started a conversation.",
       "conflict": "Your earlier message was not accepted as it was: the device's permissions may have changed. Check the permission choice.",
@@ -2279,9 +2280,20 @@
     "onboarding": {
       "title": "Getting started",
       "progress": "{done} / {total}",
-      "description": "Finish setting up your workspace whenever you’re ready.",
+      "description": "Whenever you're ready, set these up yourself or ask an agent to help.",
       "dismiss": "Don’t show again",
-      "close": "Close"
+      "close": "Close",
+      "assist": "Ask an agent to help",
+      "self": "Set it up myself",
+      "draft": {
+        "members": "Help me invite a few colleagues to this organization.",
+        "sandbox": "I'd like you to be able to run commands and work with files. Please turn on what's needed.",
+        "connectors": "I'd like to connect the tools we use every day so you can work with their data.",
+        "channels": "I'd like to reach you from Lark or Slack. Please set it up.",
+        "skills": "Which skills on the platform suit us? Please pick a few and turn them on.",
+        "connections": "Help me connect my own accounts, such as GitHub.",
+        "device": "I'd like you to work on my computer. Tell me how to connect it."
+      }
     },
     "noOrg": "Select organization",
     "createOrg": "Create organization…",

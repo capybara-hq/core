@@ -48,7 +48,7 @@ import { useAppMutation } from "../../lib/query/mutation";
 import { matchRoute } from "../../lib/query/routes";
 import { meQuery, readinessQuery } from "../../lib/query/shell";
 import { markSigningOut, resetSession } from "../../lib/query/workspace";
-import { HOME_PATH } from "../../lib/routes";
+import { draftConversationPath, HOME_PATH } from "../../lib/routes";
 import { logout, type Me, type Membership, setCurrentOrg } from "../../lib/session";
 import { broadcastSession, useSessionSync } from "../../lib/session-sync";
 import { useNativeNavHandle, useSwitchProfile } from "../../lib/shell";
@@ -94,6 +94,7 @@ import {
   setupRouteOf,
   useSetupSteps,
 } from "./setup";
+import { useOnboardingAssist } from "./use-onboarding-assist";
 
 /** The local time zone, e.g. `UTC+8`, `UTC-3:30` (the account menu's foot, layered shell §6). */
 function timeZoneLabel(): string {
@@ -590,26 +591,38 @@ function ShellFrame({
     !readiness.checklistDismissed &&
     optional.length > 0;
   const optionalDone = optional.filter((step) => step.state === "done").length;
-  const onboardingChecklist: OnboardingChecklistProps | undefined =
-    ready && !adminContext && canShowChecklist && optionalDone < optional.length
-      ? {
-          title: t("shell.onboarding.title"),
-          progress: t("shell.onboarding.progress", { done: optionalDone, total: optional.length }),
-          summary: t("home.setup.progress", { done: optionalDone, total: optional.length }),
-          description: t("shell.onboarding.description"),
-          dismissLabel: t("shell.onboarding.dismiss"),
-          closeLabel: t("shell.onboarding.close"),
-          items: optional.map(({ id, label, href, icon, state }) => ({
+  const showChecklist =
+    ready && !adminContext && canShowChecklist && optionalDone < optional.length;
+  const assist = useOnboardingAssist(showChecklist ? orgId : null);
+  const onboardingChecklist: OnboardingChecklistProps | undefined = showChecklist
+    ? {
+        title: t("shell.onboarding.title"),
+        progress: t("shell.onboarding.progress", { done: optionalDone, total: optional.length }),
+        summary: t("home.setup.progress", { done: optionalDone, total: optional.length }),
+        description: t("shell.onboarding.description"),
+        dismissLabel: t("shell.onboarding.dismiss"),
+        closeLabel: t("shell.onboarding.close"),
+        assistLabel: t("shell.onboarding.assist"),
+        selfLabel: t("shell.onboarding.self"),
+        onOpen: assist.onOpen,
+        items: optional.map(({ id, label, href, icon, state }) => {
+          const done = state === "done";
+          return {
             id,
             label,
-            href,
             icon,
-            done: state === "done",
-          })),
-          dismissing: dismissChecklist.isPending,
-          onDismiss: () => dismissChecklist.mutate(orgId),
-        }
-      : undefined;
+            done,
+            ...(!done && { selfHref: href }),
+            ...(!done &&
+              assist.available && {
+                assistHref: draftConversationPath(t(`shell.onboarding.draft.${id}`), "onboarding"),
+              }),
+          };
+        }),
+        dismissing: dismissChecklist.isPending,
+        onDismiss: () => dismissChecklist.mutate(orgId),
+      }
+    : undefined;
   // A route that is no setup route never gets here while in setup: the layout redirects it on the
   // server, and `useWorkspace()` does for client navigations.
   // While in setup, read readiness again every 30 s, on focus and on every navigation (a step page

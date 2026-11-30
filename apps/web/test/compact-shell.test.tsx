@@ -123,7 +123,8 @@ describe("the floating row in the frame", () => {
     const sheet = screen.getByRole("dialog", { name: "上手清单" });
     expect(sheet.getAttribute("data-part")).toBe("onboarding-checklist-sheet");
     expect(within(sheet).getByText("已完成 1 / 5")).toBeTruthy();
-    expect(within(sheet).getByRole("link", { name: "添加技能" }).getAttribute("href")).toBe(
+    const skills = within(sheet).getByText("添加技能").closest("li") as HTMLElement;
+    expect(within(skills).getByRole("link", { name: "自己设置" }).getAttribute("href")).toBe(
       "/skills",
     );
     await user.click(within(sheet).getByRole("button", { name: "收起" }));

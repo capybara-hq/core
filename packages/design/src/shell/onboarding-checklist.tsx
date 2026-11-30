@@ -1,5 +1,5 @@
 import { type MouseEvent, useId, useState } from "react";
-import { Button, IconButton } from "../controls/button";
+import { Button, IconButton, LinkButton } from "../controls/button";
 import { Icon } from "../icons/icon";
 import type { IconName } from "../icons/paths";
 import { Text } from "../layout/index";
@@ -18,7 +18,18 @@ export type OnboardingChecklistProps = {
   description: string;
   dismissLabel: string;
   closeLabel: string;
-  items: readonly { id: string; label: string; href: string; done: boolean; icon?: IconName }[];
+  assistLabel: string;
+  selfLabel: string;
+  items: readonly {
+    id: string;
+    label: string;
+    done: boolean;
+    icon?: IconName;
+    selfHref?: string;
+    assistHref?: string;
+  }[];
+  /** Called each time the checklist is opened. */
+  onOpen?(): void;
   onDismiss(): void;
   dismissing?: boolean;
 };
@@ -30,8 +41,15 @@ type ControlProps = {
   expanded?: boolean;
 };
 
-export function OnboardingChecklistEntry(props: ControlProps) {
-  return checklistTrigger(props);
+export function OnboardingChecklistEntry({ data, onOpen, ...props }: ControlProps) {
+  return checklistTrigger({
+    ...props,
+    data,
+    onOpen: () => {
+      onOpen?.();
+      data.onOpen?.();
+    },
+  });
 }
 
 function checklistTrigger({ data, onOpen, rail, expanded }: ControlProps) {
@@ -70,16 +88,75 @@ function checklistTrigger({ data, onOpen, rail, expanded }: ControlProps) {
   );
 }
 
+function ChecklistRow({
+  item,
+  assistLabel,
+  selfLabel,
+  doneLabel,
+  stacked,
+}: {
+  item: OnboardingChecklistProps["items"][number];
+  assistLabel: string;
+  selfLabel: string;
+  doneLabel: string;
+  stacked: boolean;
+}) {
+  const Link = useDesignLink();
+  const labelId = useId();
+  return (
+    <li
+      className="cb-onboarding-row"
+      data-part="onboarding-checklist-item"
+      data-state={item.done ? "done" : undefined}
+    >
+      <span className="cb-onboarding-row-label">
+        <Icon name={item.done ? "check" : (item.icon ?? "circle")} size={16} />
+        {item.done ? <s id={labelId}>{item.label}</s> : <span id={labelId}>{item.label}</span>}
+      </span>
+      {item.done ? (
+        <span className="cb-onboarding-done">{doneLabel}</span>
+      ) : (
+        <div className="cb-onboarding-row-actions" data-part="onboarding-checklist-item-actions">
+          {item.assistHref ? (
+            <LinkButton
+              href={item.assistHref}
+              variant="secondary"
+              density="dense"
+              aria-describedby={labelId}
+            >
+              <Icon name="agent" size={14} />
+              <span>{assistLabel}</span>
+            </LinkButton>
+          ) : null}
+          {item.selfHref &&
+            (stacked ? (
+              <LinkButton href={item.selfHref} density="dense" aria-describedby={labelId}>
+                <span>{selfLabel}</span>
+              </LinkButton>
+            ) : (
+              <Link className="cb-onboarding-link" href={item.selfHref} aria-describedby={labelId}>
+                <span>{selfLabel}</span>
+                <Icon name="chevron-right" size={14} />
+                <LinkPendingMark />
+              </Link>
+            ))}
+        </div>
+      )}
+    </li>
+  );
+}
+
 function ChecklistBody({
   data,
   descriptionId,
+  stacked = false,
   onPick,
 }: {
   data: OnboardingChecklistProps;
   descriptionId: string;
+  stacked?: boolean;
   onPick(href: string, event: MouseEvent<HTMLUListElement>): void;
 }) {
-  const Link = useDesignLink();
   const t = useDesignT();
   return (
     <div className="cb-onboarding-body">
@@ -91,29 +168,21 @@ function ChecklistBody({
       </p>
       <ul
         className="cb-onboarding-list"
+        data-layout={stacked ? "stacked" : "inline"}
         onClickCapture={(event) => {
           const href = inAppHref(event);
           if (href !== null) onPick(href, event);
         }}
       >
         {data.items.map((item) => (
-          <li key={item.id} data-state={item.done ? "done" : undefined}>
-            <Link
-              className="cb-onboarding-link"
-              href={item.href}
-              data-part="onboarding-checklist-item"
-            >
-              <span className="cb-onboarding-link-icon" aria-hidden="true">
-                <Icon name={item.done ? "check" : (item.icon ?? "circle")} size={16} />
-              </span>
-              {item.done ? <s>{item.label}</s> : <span>{item.label}</span>}
-              {item.done ? <span className="cb-sr-only">{t("checklist.completed")}</span> : null}
-              <span className="cb-onboarding-link-arrow" aria-hidden="true">
-                <Icon name="chevron-right" size={14} />
-              </span>
-              <LinkPendingMark />
-            </Link>
-          </li>
+          <ChecklistRow
+            key={item.id}
+            item={item}
+            assistLabel={data.assistLabel}
+            selfLabel={data.selfLabel}
+            doneLabel={t("checklist.completed")}
+            stacked={stacked}
+          />
         ))}
       </ul>
     </div>
@@ -154,7 +223,10 @@ export function OnboardingChecklistPopover({
     <Popover
       trigger={trigger}
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) data.onOpen?.();
+      }}
       side="right"
       align="end"
       labelledBy={titleId}
@@ -210,7 +282,7 @@ export function OnboardingChecklistSheet({
       onOpenChange={onOpenChange}
       footer={<ChecklistActions data={data} onClose={() => onOpenChange(false)} />}
     >
-      <ChecklistBody data={data} descriptionId={descriptionId} onPick={pick} />
+      <ChecklistBody data={data} descriptionId={descriptionId} onPick={pick} stacked />
     </BottomSheet>
   );
 }

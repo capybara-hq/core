@@ -14,15 +14,21 @@ export default async function NewChatPage({
   searchParams: Promise<{
     agent?: string | string[];
     draft?: string | string[];
+    draftSource?: string | string[];
     files?: string | string[];
   }>;
 }) {
-  const { agent, draft, files } = await searchParams;
+  const { agent, draft, draftSource, files } = await searchParams;
   const text = first(draft)?.slice(0, MAX_DRAFT_PARAM);
+  const seed = text?.trim() ? text : null;
+  const source = seed !== null && first(draftSource) === "onboarding" ? "onboarding" : null;
   return (
     <NewChatView
+      // An explicit checklist pick opens a fresh composer, including from the workspace home.
+      key={source === "onboarding" ? `onboarding:${seed}` : undefined}
       preferredAgent={first(agent) ?? null}
-      draft={text?.trim() ? text : null}
+      draft={seed}
+      draftSource={source}
       fileIds={libraryDraftFileIds(files)}
     />
   );

@@ -15,6 +15,7 @@ import type { LibraryFileView } from "../src/lib/library-files";
 import { agentsQuery } from "../src/lib/query/agents";
 import { keys } from "../src/lib/query/keys";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
+import { draftConversationPath } from "../src/lib/routes";
 import { bodyOf, json, stubApi } from "./support/api";
 import { draftText, sendComposer, typeComposer } from "./support/composer";
 import {
@@ -401,6 +402,18 @@ describe("?draft= (a setup guide's 让智能体协助)", () => {
     expect(router.replace).not.toHaveBeenCalled();
     // the agent the home picks (the most recent one)
     expect(input().getAttribute("aria-placeholder")).toBe("What should Beta do?");
+  });
+
+  it("opens a checklist draft on the home route without sending and marks its source", async () => {
+    const calls = stubApi(routes());
+    const { navigate } = await renderRouteWithCache("/", routes());
+    expect(screen.queryByText(en.chat.onboardingDraft)).toBeNull();
+    const draft = en.shell.onboarding.draft.sandbox;
+    await navigate(draftConversationPath(draft, "onboarding"));
+    expect(await screen.findByText(en.chat.onboardingDraft)).toBeTruthy();
+    await vi.waitFor(() => expect(draftText()).toBe(draft));
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    expect(router.replace).not.toHaveBeenCalled();
   });
 
   it("a blank draft leaves the composer empty", async () => {

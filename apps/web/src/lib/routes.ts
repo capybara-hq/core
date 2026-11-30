@@ -68,5 +68,8 @@ export const MAX_DRAFT_PARAM = 4000;
  * person reads it and sends it themselves. A draft carries no secret (the callers build it from
  * names and ids only).
  */
-export const draftConversationPath = (draft: string): string =>
-  `${HOME_PATH}?${new URLSearchParams({ draft: draft.slice(0, MAX_DRAFT_PARAM) })}`;
+export function draftConversationPath(draft: string, draftSource?: "onboarding"): string {
+  const query = new URLSearchParams({ draft: draft.slice(0, MAX_DRAFT_PARAM) });
+  if (draftSource !== undefined) query.set("draftSource", draftSource);
+  return `${HOME_PATH}?${query}`;
+}

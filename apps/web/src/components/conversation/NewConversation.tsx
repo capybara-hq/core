@@ -19,13 +19,10 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "../../i18n/navigation";
-import { type Agent, avatarValue } from "../../lib/agents";
-import {
-  type ConversationGroup,
-  type FirstMessageRequest,
-  submitFirstMessage,
-} from "../../lib/conversations";
+import { avatarValue } from "../../lib/agents";
+import { type FirstMessageRequest, submitFirstMessage } from "../../lib/conversations";
 import { type GreetingLines, greetingBucket, pickGreeting } from "../../lib/greeting";
+import { orderAgents } from "../../lib/new-conversation-agent";
 import { canEditAgent } from "../../lib/org-settings";
 import { agentsQuery } from "../../lib/query/agents";
 import { retryOnMountOf } from "../../lib/query/client";
@@ -73,31 +70,6 @@ import { useDeviceChoice, useSelection } from "./useSelection";
 const SUMMARY_CHARS = 40;
 
 /**
- * The agents in the row's order: by this person's most recent conversation with each (the sidebar's
- * groups, most recent first), then by name. Returns the order and the ids that have a recent
- * conversation (the panel's 「最近用过」), most recent first.
- */
-export function orderAgents(
-  agents: Agent[],
-  groups: readonly Pick<ConversationGroup, "agent">[],
-  locale: string,
-): { ordered: Agent[]; recent: string[] } {
-  const usable = new Set(agents.map((a) => a.id));
-  const recent: string[] = [];
-  for (const g of groups) {
-    if (usable.has(g.agent.id) && !recent.includes(g.agent.id)) recent.push(g.agent.id);
-  }
-  const rank = new Map(recent.map((id, i) => [id, i]));
-  const ordered = [...agents].sort((a, b) => {
-    const ra = rank.get(a.id) ?? Number.POSITIVE_INFINITY;
-    const rb = rank.get(b.id) ?? Number.POSITIVE_INFINITY;
-    if (ra !== rb) return ra - rb;
-    return a.definition.name.localeCompare(b.definition.name, locale);
-  });
-  return { ordered, recent };
-}
-
-/**
  * A new conversation (`/`, the home, spec §5.2, agent profile design §4): the greeting, the agents row,
  * the selected agent's quick actions (the composer's zap menu; on a phone also listed on the page)
  * and the composer (no agent picker: the row picks). The agent
@@ -131,6 +103,7 @@ export function useNewConversationPage(
   preferredAgent: string | null,
   draft: string | null,
   fileIds: readonly string[],
+  draftSource: "onboarding" | null,
 ): ConversationPageProps {
   const t = useTranslations("chat");
   const locale = useLocale() === "zh" ? "zh" : "en";
@@ -145,7 +118,6 @@ export function useNewConversationPage(
   const groupsQ = conversationGroupsQuery(orgId);
   const groups = useQuery({ ...groupsQ, retryOnMount: retryOnMountOf(groupsQ.queryKey) });
   // A failed groups read leaves no recent agent: the first one is picked.
-  const recent = groups.data?.groups[0]?.agent.id ?? null;
   const recentKnown = groups.data !== undefined || groups.error !== null;
   const [picked, setPicked] = useState<string | null>(null);
   const [error, setError] = useState<string>();
@@ -158,7 +130,7 @@ export function useNewConversationPage(
   const agent =
     usable.find((a) => a.id === picked) ??
     usable.find((a) => a.id === preferredAgent) ??
-    (recentKnown ? (usable.find((a) => a.id === recent) ?? usable[0]) : undefined);
+    (recentKnown ? usable[0] : undefined);
   const composer = useRef<ComposerControl>(null);
   const pending = usePendingSends(undefined);
   // Sent: the conversation layout, the pending bubble then the working line (spec §2.1).
@@ -508,6 +480,11 @@ export function useNewConversationPage(
         {sent && blocked ? (
           <Text variant="small" tone="muted">
             {t("sendAfterCreate")}
+          </Text>
+        ) : null}
+        {!sent && draftSource === "onboarding" ? (
+          <Text variant="small" tone="muted">
+            {t("onboardingDraft")}
           </Text>
         ) : null}
         <ComposerBar

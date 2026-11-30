@@ -162,7 +162,8 @@ export function sidebarProps(o: SidebarFixture, href: (id: string) => string): S
             ...ONBOARDING_CHECKLIST_FIXTURE,
             items: ONBOARDING_CHECKLIST_FIXTURE.items.map((step) => ({
               ...step,
-              href: href(step.id),
+              ...(!step.done ? { selfHref: href(step.id) } : {}),
+              ...("assist" in step ? { assistHref: href(`assist-${step.id}`) } : {}),
             })),
             onDismiss: noop,
           },

@@ -1,9 +1,13 @@
 import { cleanup, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { setupRouteOf } from "../src/components/shell/setup";
 import { navigateBrowser } from "../src/lib/browser";
+import { agentsQuery } from "../src/lib/query/agents";
+import { orgSettingsQuery } from "../src/lib/query/settings";
+import { draftConversationPath } from "../src/lib/routes";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, noContent, stubApi } from "./support/api";
 import { pathname, resetNavigation, router } from "./support/navigation";
@@ -315,19 +319,115 @@ describe("onboarding progress", () => {
     expect(entry(1, 2)).toBeTruthy();
   });
 
+  const agentPath = "/api/v1/orgs/o1/agents";
+  const settingsPath = "/api/v1/orgs/o1/settings";
+  const assistant = { id: "alpha", definition: { name: "Alpha" } };
+  const policyRoutes = {
+    [`GET ${agentPath}`]: () => json(200, { agents: [assistant] }),
+    [`GET ${settingsPath}`]: () => json(200, { settings: { platformTool: "on" } }),
+  };
+
   it.each([
-    ["admin", 5, "邀请成员", "添加技能"],
-    ["member", 2, "连接个人账号", "连接自己的电脑"],
+    ["admin", 5, "邀请成员", "添加技能", "/skills"],
+    ["member", 2, "连接个人账号", "连接自己的电脑", "/devices"],
   ] as const)(
-    "shows the %s checklist and links in the ready workspace",
-    async (role, total, done, todo) => {
+    "shows the %s checklist with a status for completed steps",
+    async (role, total, done, todo, href) => {
+      stubApi(policyRoutes);
       renderFrame({ me: memberMe(role), readiness: active });
       await userEvent.click(entry(1, total));
       const dialog = within(screen.getByRole("dialog", { name: "上手清单" }));
-      expect(dialog.getByRole("link", { name: new RegExp(done) })).toBeTruthy();
-      expect(dialog.getByRole("link", { name: new RegExp(todo) })).toBeTruthy();
+      const completed = within(dialog.getByText(done).closest("li") as HTMLElement);
+      expect(completed.getByText("已完成")).toBeTruthy();
+      expect(completed.queryByRole("link")).toBeNull();
+      const pending = within(dialog.getByText(todo).closest("li") as HTMLElement);
+      expect(pending.getByRole("link", { name: "自己设置" }).getAttribute("href")).toBe(href);
     },
   );
+
+  it.each([
+    ["zh", "admin", ["members", "sandbox", "connectors", "channels", "skills"]],
+    ["en", "admin", ["members", "sandbox", "connectors", "channels", "skills"]],
+    ["zh", "member", ["connections", "device"]],
+    ["en", "member", ["connections", "device"]],
+  ] as const)("opens localized drafts and self links in %s for %s", async (locale, role, ids) => {
+    const calls = stubApi(policyRoutes);
+    const m = locale === "zh" ? zh : en;
+    const labels = m.shell.onboarding;
+    render(
+      shellOf(memberMe(role), { readiness: { ...active, optional: OPTIONAL_PENDING } }),
+      undefined,
+      { locale },
+    );
+    expect(calls).toEqual([]);
+    await userEvent.click(
+      screen.getByRole("button", { name: `${labels.title} 0 / ${ids.length}` }),
+    );
+    const dialog = within(screen.getByRole("dialog", { name: labels.title }));
+    const links = await dialog.findAllByRole("link", { name: labels.assist });
+    expect(links).toHaveLength(ids.length);
+    ids.forEach((id, i) => {
+      const href = links[i]?.getAttribute("href") ?? "";
+      const draft = labels.draft[id];
+      expect(href).toBe(draftConversationPath(draft, "onboarding"));
+      const url = new URL(href, "https://example.test");
+      expect(url.pathname).toBe("/");
+      expect(url.searchParams.get("draft")).toBe(draft);
+      expect(url.searchParams.get("draftSource")).toBe("onboarding");
+      expect(href).not.toContain(draft);
+      const row = within(dialog.getByText(m.setupLayout.steps[id]).closest("li") as HTMLElement);
+      expect(row.getByRole("link", { name: labels.self })).toBeTruthy();
+    });
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
+  });
+
+  it.each([
+    ["the org turns Platform off", "off", {}],
+    ["the org makes Platform read-only", "read-only", {}],
+    ["the org setting is unknown", undefined, {}],
+    [
+      "the default agent excludes Platform",
+      "on",
+      { disabledTools: [{ kind: "builtin", name: "Platform" }] },
+    ],
+    ["the default agent denies Platform", "on", { toolPolicies: { Platform: "deny" } }],
+  ] as const)("only offers self setup when %s", async (_why, platformTool, definition) => {
+    stubApi({
+      [`GET ${settingsPath}`]: () => json(200, { settings: { platformTool } }),
+      [`GET ${agentPath}`]: () =>
+        json(200, {
+          agents: [assistant, { id: "recent", definition: { name: "Recent", ...definition } }],
+        }),
+    });
+    const { client } = render(
+      shellOf(memberMe("member"), {
+        readiness: active,
+        groups: {
+          groups: [
+            {
+              agent: {
+                id: "recent",
+                name: "Recent",
+                profile: { avatar: null, updatedAt: "2026-11-30T00:00:00.000Z" },
+              },
+              latestAt: "2026-11-30T00:00:00.000Z",
+              conversations: [],
+              more: false,
+            },
+          ],
+          next: null,
+        },
+      }),
+    );
+    await userEvent.click(entry(1, 2));
+    await vi.waitFor(() => {
+      expect(client.getQueryState(agentsQuery("o1").queryKey)?.status).toBe("success");
+      expect(client.getQueryState(orgSettingsQuery("o1").queryKey)?.status).toBe("success");
+    });
+    const dialog = within(screen.getByRole("dialog", { name: "上手清单" }));
+    expect(dialog.queryByRole("link", { name: "让智能体帮我" })).toBeNull();
+    expect(dialog.getByRole("link", { name: "自己设置" }).getAttribute("href")).toBe("/devices");
+  });
 
   it.each([
     ["all steps are done", "member", { ...active, optional: { ...progress, device: true } }],
@@ -342,6 +442,7 @@ describe("onboarding progress", () => {
   it("persists dismissal and refreshes the organization readiness", async () => {
     let dismissed = false;
     const calls = stubApi({
+      ...policyRoutes,
       [`POST ${dismissPath}`]: () => {
         dismissed = true;
         return noContent();
@@ -353,10 +454,11 @@ describe("onboarding progress", () => {
     await userEvent.click(entry(1, 2));
     await userEvent.click(screen.getByRole("button", { name: "不再显示" }));
     await vi.waitFor(() => expect(screen.queryByRole("button", { name: /上手清单/ })).toBeNull());
-    expect(calls.map(({ method, url }) => `${method} ${url}`)).toEqual([
-      `POST ${dismissPath}`,
-      `GET ${readinessPath}`,
-    ]);
+    expect(
+      calls
+        .filter(({ url }) => url.startsWith(readinessPath))
+        .map(({ method, url }) => `${method} ${url}`),
+    ).toEqual([`POST ${dismissPath}`, `GET ${readinessPath}`]);
     cleanup();
     renderFrame({ me, readiness: { ...active, checklistDismissed: dismissed } });
     expect(screen.queryByRole("button", { name: /上手清单/ })).toBeNull();
