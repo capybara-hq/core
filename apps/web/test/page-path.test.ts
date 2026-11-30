@@ -107,8 +107,8 @@ describe("header tabs are one level (maintainer decision 2026-11-28)", () => {
   it("each tab route of a head stands at the head's first tab's level", () => {
     for (const tabs of heads) {
       for (const tab of tabs) {
-        const { admin, rest } = routeSegments(tab.href ?? "");
-        const path = buildPagePath(admin ? "admin" : "org", "acme", rest);
+        const { scope, rest } = routeSegments(tab.href ?? "");
+        const path = buildPagePath(scope, "acme", rest);
         const stands = headPath(path, tabs, tab.id);
         expect(stands.length, tab.href).toBeLessThanOrEqual(2);
       }
@@ -182,7 +182,10 @@ describe("routeSegments", () => {
       { label: "members", href: "/settings/members" },
       { label: "x" },
     ]);
-    expect(routeSegments("/account/grants/x").rest[0]).toEqual({ label: "account" });
+    expect(routeSegments("/account/grants/x")).toEqual({
+      scope: "home",
+      rest: [{ label: "grants", href: "/account/grants" }, { label: "x" }],
+    });
     expect(routeSegments("/evals/runs/r1/x").rest).toEqual([
       { label: "evals", href: "/evals" },
       { label: "runs" },
@@ -204,7 +207,7 @@ describe("routeSegments", () => {
   it("keeps the admin scope in the links and shortens UUIDs", () => {
     const id = "0b5c3a4e-1111-4222-8333-944455556666";
     expect(routeSegments(`/admin/extensions/${id}/x`)).toEqual({
-      admin: true,
+      scope: "admin",
       rest: [
         { label: "extensions", href: "/admin/extensions" },
         { label: "0b5c3a4e", href: `/admin/extensions/${id}` },

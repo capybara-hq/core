@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, Stack, StatusPage } from "@capybara-hq/design";
+import { Button, PageLevelContext, Stack, StatusPage } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useTransition } from "react";
 import { useRouter } from "../i18n/navigation";
@@ -29,7 +29,6 @@ export function ErrorFrame({ reset, safeReload = false }: { reset(): void; safeR
   const tc = useTranslations("clientExtensions");
   const router = useRouter();
   const [pending, startTransition] = useTransition();
-  // The page's own path (`<slug> / trajectories`), not `~`: the head says where the error is.
   const path = useRoutePath();
   const retry = useCallback(
     () =>
@@ -48,33 +47,35 @@ export function ErrorFrame({ reset, safeReload = false }: { reset(): void; safeR
     return () => clearTimeout(timer);
   }, [retry]);
   return (
-    <StatusPage
-      header={{ path, title: t("title") }}
-      kind="maintenance"
-      title={t("title")}
-      description={t("description")}
-      action={
-        safeReload ? (
-          <Stack direction="row" gap={8} justify="center" wrap>
+    <PageLevelContext.Provider value="deeper">
+      <StatusPage
+        header={{ path, title: path.at(-1)?.label ?? t("title"), titleHidden: path.length > 1 }}
+        kind="maintenance"
+        title={t("title")}
+        description={t("description")}
+        action={
+          safeReload ? (
+            <Stack direction="row" gap={8} justify="center" wrap>
+              <Button variant="primary" loading={pending} onClick={retry}>
+                {t("retry")}
+              </Button>
+              <Button
+                onClick={() =>
+                  window.location.assign(
+                    withSafeUi(`${location.pathname}${location.search}${location.hash}`),
+                  )
+                }
+              >
+                {tc("safeReload")}
+              </Button>
+            </Stack>
+          ) : (
             <Button variant="primary" loading={pending} onClick={retry}>
               {t("retry")}
             </Button>
-            <Button
-              onClick={() =>
-                window.location.assign(
-                  withSafeUi(`${location.pathname}${location.search}${location.hash}`),
-                )
-              }
-            >
-              {tc("safeReload")}
-            </Button>
-          </Stack>
-        ) : (
-          <Button variant="primary" loading={pending} onClick={retry}>
-            {t("retry")}
-          </Button>
-        )
-      }
-    />
+          )
+        }
+      />
+    </PageLevelContext.Provider>
   );
 }
