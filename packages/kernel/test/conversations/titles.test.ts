@@ -27,6 +27,7 @@ import {
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { HookRegistry } from "../../src/extensions/hooks.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { type ModelPurposesService, PurposeAttemptError } from "../../src/models/purposes.js";
@@ -271,12 +272,12 @@ describe("title job (kernel, fake model)", () => {
     expect((await titleUsage(conv)).map((u) => (u.payload as { model?: string }).model)).toEqual(
       Array(TITLE_MAX_ATTEMPTS).fill("eval-1"),
     );
-    expect(await titleAttemptDue(db, conv)).toBeNull();
+    expect(await titleAttemptDue(db, orgId, conv)).toBeNull();
   });
 
   it("no assistant text yet → no job due; a renamed conversation is never due", async () => {
     const conv = await createConv(owner.req, orgId, agentId);
-    expect(await titleAttemptDue(db, conv)).toBeNull();
+    expect(await titleAttemptDue(db, orgId, conv)).toBeNull();
     await postMessage(owner.req, orgId, conv, "echo:hi");
     await waitForTerminal(db, conv, 1, 20_000);
     const res = await owner.req({
@@ -285,7 +286,7 @@ describe("title job (kernel, fake model)", () => {
       payload: { title: "Mine" },
     });
     expect(res.statusCode).toBe(200);
-    expect(await titleAttemptDue(db, conv)).toBeNull();
+    expect(await titleAttemptDue(db, orgId, conv)).toBeNull();
   });
 });
 
@@ -352,22 +353,22 @@ describe("runTitleJob (direct)", () => {
     await db.updateTable("conversations").set({ title_attempts: 1 }).where("id", "=", id).execute();
     await queue.add(
       "title",
-      { conversationId: id, attempt: 0 },
+      { orgId, conversationId: id, attempt: 0 },
       {
         jobId: titleJobId(id, 0),
         delay: 3_600_000,
       },
     );
     try {
-      await k.app.get(TitleQueue).maybeEnqueue(id);
+      await withOrgScope(orgId, () => k.app.get(TitleQueue).maybeEnqueue(orgId, id));
       expect(await queue.getJob(titleJobId(id, 1))).toBeUndefined();
     } finally {
       await (await queue.getJob(titleJobId(id, 0)))?.remove();
     }
     // once that attempt is gone (it failed), the next completed run enqueues the next attempt
-    await k.app.get(TitleQueue).maybeEnqueue(id);
+    await withOrgScope(orgId, () => k.app.get(TitleQueue).maybeEnqueue(orgId, id));
     const next = await queue.getJob(titleJobId(id, 1));
-    expect(next).toBeDefined();
+    expect(next?.data).toEqual({ orgId, conversationId: id, attempt: 1 });
     await next?.remove().catch(() => {});
   });
 

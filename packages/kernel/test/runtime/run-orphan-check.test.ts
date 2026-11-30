@@ -378,7 +378,7 @@ describe("run-orphan-check", () => {
         queue: RUN_QUEUE_NAME,
         job_name: "run",
         job_id: runJobId(owed.conv, owed.seq),
-        data: JSON.stringify({ runId: owed.runId, conversationId: owed.conv }),
+        data: JSON.stringify({ runId: owed.runId, conversationId: owed.conv, orgId }),
         org_id: orgId,
         next_attempt_at: sql<Date>`now() + interval '1 hour'`,
       })
@@ -477,7 +477,7 @@ describe("run-orphan-check", () => {
           queue: RUN_QUEUE_NAME,
           job_name: "run",
           job_id: runJobId(owed.conv, owed.seq),
-          data: JSON.stringify({ runId: owed.runId, conversationId: owed.conv }),
+          data: JSON.stringify({ runId: owed.runId, conversationId: owed.conv, orgId }),
           org_id: orgId,
           next_attempt_at: later,
         },
@@ -537,7 +537,7 @@ describe("run-orphan-check", () => {
       )
       INSERT INTO capybara.outbox (queue, job_name, job_id, data, org_id, next_attempt_at)
       SELECT ${RUN_QUEUE_NAME}, 'run', 'run-' || conversation_id || '-1',
-        jsonb_build_object('runId', id, 'conversationId', conversation_id), ${orgId},
+        jsonb_build_object('runId', id, 'conversationId', conversation_id, 'orgId', ${orgId}::text), ${orgId},
         now() + interval '1 hour'
       FROM r`.execute(db);
     const { runId } = await runningOrphan();
@@ -572,7 +572,7 @@ describe("run-orphan-check", () => {
       )
       INSERT INTO capybara.outbox (queue, job_name, job_id, data, org_id, next_attempt_at)
       SELECT ${RUN_QUEUE_NAME}, 'run', 'run-' || conversation_id || '-1',
-        jsonb_build_object('runId', id, 'conversationId', conversation_id), ${orgId},
+        jsonb_build_object('runId', id, 'conversationId', conversation_id, 'orgId', ${orgId}::text), ${orgId},
         now() + interval '1 hour'
       FROM r`.execute(db);
     // a queued run whose job the outbox gave up on (dead): the super admin's, not a lost job
@@ -584,7 +584,7 @@ describe("run-orphan-check", () => {
         queue: RUN_QUEUE_NAME,
         job_name: "run",
         job_id: runJobId(dead.conv, dead.seq),
-        data: JSON.stringify({ runId: dead.runId, conversationId: dead.conv }),
+        data: JSON.stringify({ runId: dead.runId, conversationId: dead.conv, orgId }),
         org_id: orgId,
         attempts: 20,
         dead_at: sql<Date>`now()`,
@@ -632,7 +632,7 @@ describe("run-orphan-check", () => {
           queue: RUN_QUEUE_NAME,
           job_name: "run",
           job_id: jobId,
-          data: JSON.stringify({ runId: dead.runId, conversationId: dead.conv }),
+          data: JSON.stringify({ runId: dead.runId, conversationId: dead.conv, orgId }),
           org_id: orgId,
           attempts: 20,
           dead_at: sql<Date>`now()`,

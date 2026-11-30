@@ -302,7 +302,7 @@ describe("sub-agent work owed in its transactions", () => {
       {
         queue: SUBAGENT_RUN_QUEUE_NAME,
         job_id: jobId,
-        data: { runId: out.childRunId, conversationId: out.childConversationId },
+        data: { runId: out.childRunId, conversationId: out.childConversationId, orgId },
         org_id: orgId,
         in_seconds: null,
       },
@@ -313,6 +313,7 @@ describe("sub-agent work owed in its transactions", () => {
     expect((await subQueue.getJob(jobId))?.data).toEqual({
       runId: out.childRunId,
       conversationId: out.childConversationId,
+      orgId,
     });
     await subQueue.resume();
     await waitFor(

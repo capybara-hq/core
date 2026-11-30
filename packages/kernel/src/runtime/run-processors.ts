@@ -10,7 +10,7 @@ import {
   PromptSuggestionQueue,
   PromptSuggestionsModule,
 } from "../conversations/prompt-suggestions.js";
-import { TITLE_QUEUE, TitleQueue, TitlesModule } from "../conversations/titles.js";
+import { TITLE_QUEUE, type TitleJob, TitleQueue, TitlesModule } from "../conversations/titles.js";
 import { configuredProcessor } from "../infra/queue/configured-processor.js";
 import { runJob } from "../infra/queue/run-job.js";
 import {
@@ -118,14 +118,12 @@ export class UsageReportProcessor extends WorkerHost<Worker<UsageReportJob>> {
 
 /** The consumer of `cap-kernel-titles`: {@link TitleQueue}. */
 @Injectable()
-export class TitleProcessor extends WorkerHost<
-  Worker<{ conversationId: string; attempt: number }>
-> {
+export class TitleProcessor extends WorkerHost<Worker<TitleJob>> {
   constructor(@Inject(TitleQueue) private readonly titles: TitleQueue) {
     super();
   }
 
-  process(job: Job<{ conversationId: string; attempt: number }>): Promise<void> {
+  process(job: Job<TitleJob>): Promise<void> {
     return runJob(TITLE_QUEUE, job, () => this.titles.process(job));
   }
 

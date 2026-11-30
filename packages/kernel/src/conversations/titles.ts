@@ -164,16 +164,16 @@ export interface TitleDeps {
 }
 
 /** The attempt number to enqueue for this conversation, or null when no title job is due. */
-// org-filter: called by the kernel after a message it wrote (the title queue), with that
-// conversation's id, never with a request id
 export async function titleAttemptDue(
   db: KernelSchemaDb,
+  orgId: string,
   conversationId: string,
 ): Promise<number | null> {
   const row = await db
     .selectFrom("conversations as c")
     .select("c.title_attempts")
     .where("c.id", "=", conversationId)
+    .where("c.org_id", "=", orgId)
     .where("c.kind", "=", "chat")
     .where("c.title", "is", null)
     .where("c.title_source", "is", null)
@@ -237,7 +237,7 @@ export async function runTitleJob(
   const exchange = await firstExchange(d.eventLog, conversationId);
   if (!exchange) return;
   if (d.signal?.aborted) return;
-  // org-filter: the job payload id is kernel-written (TitleQueue); the row's org is returned here
+  // org-filter: the title processor runs in the org carried by the kernel-written job
   const claimed = await d.db
     .updateTable("conversations")
     .set({ title_attempts: attempt + 1 })
@@ -464,7 +464,8 @@ function observeTitle(
   );
 }
 
-interface TitleJob {
+export interface TitleJob {
+  orgId: string;
   conversationId: string;
   attempt: number;
 }
@@ -593,10 +594,10 @@ export class TitleQueue {
   }
 
   /** Enqueues the next title attempt when one is due. Never throws (logs instead). */
-  async maybeEnqueue(conversationId: string): Promise<void> {
+  async maybeEnqueue(orgId: string, conversationId: string): Promise<void> {
     if (this.closed) return;
     try {
-      const attempt = await titleAttemptDue(this.kdb.db, conversationId);
+      const attempt = await titleAttemptDue(this.kdb.db, orgId, conversationId);
       if (attempt === null) return;
       // The previous attempt claims its number before calling the model, so a run completing
       // while that call is in flight would see the next attempt due and pay for a second title
@@ -605,7 +606,7 @@ export class TitleQueue {
       if (attempt > 0 && (await this.queue.getJob(titleJobId(conversationId, attempt - 1)))) return;
       await this.queue.add(
         JOB,
-        { conversationId, attempt },
+        { orgId, conversationId, attempt },
         {
           jobId: titleJobId(conversationId, attempt),
           attempts: 1,

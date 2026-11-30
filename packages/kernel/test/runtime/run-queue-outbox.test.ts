@@ -196,7 +196,7 @@ describe("RunQueue.ensureRun through the outbox", () => {
         queue: RUN_QUEUE_NAME,
         job_name: "run",
         job_id: jobId,
-        data: { runId: run?.id, conversationId: convId },
+        data: { runId: run?.id, conversationId: convId, orgId },
         org_id: orgId,
       }),
     ]);
@@ -204,7 +204,7 @@ describe("RunQueue.ensureRun through the outbox", () => {
 
     await relayPass();
     const job = await runs.getJob(jobId);
-    expect(job?.data).toEqual({ runId: run?.id, conversationId: convId });
+    expect(job?.data).toEqual({ runId: run?.id, conversationId: convId, orgId });
     // a run job keeps its own options: one attempt, removed once done (not the queue defaults)
     expect(job?.opts).toMatchObject({ attempts: 1, removeOnComplete: true, removeOnFail: true });
     expect(await owedRows(convId)).toEqual([]);
@@ -230,7 +230,7 @@ describe("RunQueue.ensureRun through the outbox", () => {
     expect(await owedRows(convId)).toEqual([
       expect.objectContaining({
         job_id: runJobId(convId, Number(run?.trigger_seq)),
-        data: { runId: run?.id, conversationId: convId },
+        data: { runId: run?.id, conversationId: convId, orgId },
       }),
     ]);
 
@@ -307,11 +307,18 @@ describe("RunQueue.ensureRun through the outbox", () => {
       .executeTakeFirstOrThrow();
     expect(row).toEqual({ trigger_seq: String(seq), job_id: again, status: "queued" });
     expect(await owedRows(convId)).toEqual([
-      expect.objectContaining({ job_id: again, data: { runId: second, conversationId: convId } }),
+      expect.objectContaining({
+        job_id: again,
+        data: { runId: second, conversationId: convId, orgId },
+      }),
     ]);
     await fastPathFailed(convId);
     await relayPass();
-    expect((await runs.getJob(again))?.data).toEqual({ runId: second, conversationId: convId });
+    expect((await runs.getJob(again))?.data).toEqual({
+      runId: second,
+      conversationId: convId,
+      orgId,
+    });
   });
 
   it("a sub-agent's run started by ensureRun owes its job on the sub-agent queue", async () => {
@@ -346,7 +353,7 @@ describe("RunQueue.ensureRun through the outbox", () => {
         queue: SUBAGENT_RUN_QUEUE_NAME,
         job_name: "run",
         job_id: runJobId(child, msg?.seq as number),
-        data: { runId, conversationId: child },
+        data: { runId, conversationId: child, orgId },
         org_id: orgId,
       }),
     ]);

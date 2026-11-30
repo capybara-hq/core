@@ -249,7 +249,7 @@ describe("decisions resume their run in the decision's transaction", () => {
       {
         queue: RUN_QUEUE_NAME,
         job_id: jobId,
-        data: { runId, conversationId: convId },
+        data: { runId, conversationId: convId, orgId },
         org_id: orgId,
       },
     ]);

@@ -274,7 +274,7 @@ describe("offboarding owes its run stops and device destroys", () => {
     try {
       const job = await runs.add(
         RUN_JOB,
-        { runId, conversationId: conv },
+        { runId, conversationId: conv, orgId },
         { jobId: runJobId(conv, 0), delay: 3_600_000 },
       );
 

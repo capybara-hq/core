@@ -374,7 +374,7 @@ describe("context@1 providers at run start", () => {
     // a hand-made run: its job is added directly (the kernel owes it through the outbox)
     await k.app
       .get<Queue>(getQueueToken(RUN_QUEUE_NAME))
-      .add(RUN_JOB, { runId, conversationId: conv }, { jobId: `run-eval-${runId}` });
+      .add(RUN_JOB, { runId, conversationId: conv, orgId }, { jobId: `run-eval-${runId}` });
     const ends = await waitForTerminal(db, conv, 1, 20_000);
     expect(ends[0]?.runId).toBe(runId);
     expect(calls()).toEqual([]);

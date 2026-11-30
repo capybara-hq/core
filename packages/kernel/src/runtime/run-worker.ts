@@ -25,6 +25,7 @@ import { SettingsService } from "../identity/settings.js";
 import { waitWithin } from "../infra/close-within.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
@@ -249,8 +250,12 @@ export class RunWorker {
    */
   onCompleted(job: Job<RunJobData>, result: ProcessResult): void {
     if (result !== "ensure") return;
-    const { conversationId, runId } = job.data;
-    this.track(this.ensureAfterRun(conversationId, runId));
+    const { conversationId, runId, orgId } = job.data;
+    this.track(
+      Promise.resolve()
+        .then(() => withOrgScope(orgId, () => this.ensureAfterRun(conversationId, runId)))
+        .catch((err) => this.log.error("cannot run completion follow-up", { runId, err })),
+    );
   }
 
   /** A job failed (the worker's `failed` event). */
@@ -258,9 +263,11 @@ export class RunWorker {
     this.log.error("run job failed", { jobId: job?.id, runId: job?.data.runId, err });
     if (job) {
       this.track(
-        this.onJobFailed(job.data, err).catch((e) =>
-          this.log.error("cannot mark failed run job", { runId: job.data.runId, err: e }),
-        ),
+        Promise.resolve()
+          .then(() => withOrgScope(job.data.orgId, () => this.onJobFailed(job.data, err)))
+          .catch((e) =>
+            this.log.error("cannot mark failed run job", { runId: job.data.runId, err: e }),
+          ),
       );
     }
   }
@@ -1047,7 +1054,7 @@ export class RunWorker {
             false,
             idleCompaction,
           );
-          this.completed(conversationId, runId, outcome.kind);
+          this.completed(conv.org_id, conversationId, runId, outcome.kind);
           break;
         }
         default: {
@@ -1068,7 +1075,7 @@ export class RunWorker {
             true,
             idleCompaction,
           );
-          this.completed(conversationId, runId, outcome.kind);
+          this.completed(conv.org_id, conversationId, runId, outcome.kind);
         }
       }
       return "finished";
@@ -1215,13 +1222,14 @@ export class RunWorker {
   }
 
   private completed(
+    orgId: string,
     conversationId: string,
     runId: string,
     kind: "completed" | "max_steps" | "max_duration" | "budget" | "max_output",
   ): void {
     // a completed run enqueues the conversation's title job and, for completed / max_steps, its
     // prompt suggestion job; both are hints after the commit and never throw
-    void this.titles.maybeEnqueue(conversationId);
+    void this.titles.maybeEnqueue(orgId, conversationId);
     void this.suggestions.maybeEnqueue(conversationId, runId, kind);
   }
 

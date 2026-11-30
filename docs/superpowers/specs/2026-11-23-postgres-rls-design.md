@@ -104,6 +104,8 @@ A new `infra/database/org-scope.ts`: an AsyncLocalStorage holding `{ kind: "org"
 | Queue consumers (`runJob`) | the job's org (`outbox.org_id` already records it; job data carries `orgId` for org work), else platform with the job name as reason |
 | `@LockedCron` / `@LockedInterval` sweeps | platform; a sweep that handles each org's rows in turn enters `withOrgScope` per org |
 | Run execution (`RunExecution.withClaim`) | the run's org |
+| BullMQ run completion and failure events | the run job's org, re-entered in each event callback |
+| Background task finish and sub-agent delivery events | the event's org, carried from the committed row |
 | Gateway long connections (channels, dial-in) | platform for connection management; each inbound event enters its org once resolved |
 | Extension calls made for an org (`ctx` of an org-bound call) | that org |
 | Migrator, CLI admin commands, bootstrap | platform |
