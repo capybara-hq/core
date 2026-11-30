@@ -28,7 +28,6 @@ import {
   KernelReadUnsupported,
 } from "../../src/sandbox/kernel-read.js";
 import { sandboxBusy } from "../../src/sandbox/leases.js";
-import { recreateRequired, retirementPending } from "../../src/sandbox/sandbox.service.js";
 import { TOOL_VIEW_DIFF_MAX_TEXT_BYTES } from "../../src/tools/view.js";
 
 const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
@@ -676,8 +675,6 @@ describe("readWriteBase", () => {
       new KernelReadNotAdmitted(new Error("refused")),
       new KernelReadUnsupported(),
       sandboxBusy(),
-      retirementPending(),
-      recreateRequired(),
       new ApiError("device.unavailable", "off"),
       new ApiError("device.not_found", "gone"),
       new ToolError("bad path"),
@@ -700,7 +697,6 @@ describe("readWriteBase", () => {
       new KernelReadNotAdmitted(new Error("refused")),
       new KernelReadUnsupported(),
       sandboxBusy(),
-      retirementPending(),
       new ApiError("device.unavailable", "off"),
       new ApiError("device.not_found", "gone"),
     ]) {

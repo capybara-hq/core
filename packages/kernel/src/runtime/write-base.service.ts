@@ -152,8 +152,8 @@ function utf8(data: Uint8Array): string | null {
 /**
  * The failures that only mean "no base now": the device's instance is not running, the read was
  * not admitted (the run moved on, the authority refused it) or its runtime cannot enforce a
- * read-only read, the sandbox is busy, the device is gone, its provider is off, or the model's path is malformed (`Write` refuses it with the same
- * `ToolError`).
+ * read-only read, the sandbox is busy, the device is gone, its provider is off, or the model's
+ * path is malformed (`Write` refuses it with the same `ToolError`).
  */
 export function expectedNoBase(err: unknown): boolean {
   if (
