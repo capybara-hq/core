@@ -18,7 +18,6 @@ import {
   type HookRunner,
   hookDeniedAudit,
   hookDeniedEvent,
-  hookRequestOf,
   hookScope,
 } from "../../../runtime/hook-calls.js";
 import { appendCounted } from "../../../runtime/model-call.js";
@@ -226,19 +225,14 @@ export async function extractAnswer(
       ctx.signal,
       {
         ...target,
-        beforeSend: async (target, request) => {
-          const base = hookBase(target);
-          if (base && deps.hooks?.has("model.request")) {
-            const verdict = await deps.hooks.run(
-              "model.request",
-              { ...base, request: hookRequestOf(request, deps.log) },
-              ctx.signal,
-            );
-            if (!verdict.allowed) {
-              await recordDenial(deps, ctx, runId, step, verdict);
-              throw new ExtractionDenied();
-            }
-          }
+        hooks: deps.hooks,
+        scope,
+        step,
+        onDenied: async (verdict) => {
+          await recordDenial(deps, ctx, runId, step, verdict);
+          throw new ExtractionDenied();
+        },
+        beforeSend: async (target) => {
           sent = { ...target, at: Date.now() };
         },
       },

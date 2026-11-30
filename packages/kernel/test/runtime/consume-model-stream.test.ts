@@ -51,8 +51,8 @@ describe("consumeModelStream", () => {
     ];
     const seen: string[] = [];
     const out = consumeModelStream(
-      paced(events),
-      request,
+      (signal) => paced(events).stream(request, { signal }),
+      request.model,
       IDLE_MS,
       new AbortController().signal,
       (ev) => seen.push(ev.type),
@@ -71,8 +71,8 @@ describe("consumeModelStream", () => {
       { type: "tool_call_delta", id: "c1", input: ':"a.txt"' },
     ];
     const out = consumeModelStream(
-      paced(events, true),
-      request,
+      (signal) => paced(events, true).stream(request, { signal }),
+      request.model,
       IDLE_MS,
       new AbortController().signal,
       () => {},

@@ -21,7 +21,6 @@ import {
   fireObserve,
   hookDeniedAudit,
   hookDeniedEvent,
-  hookRequestOf,
   hookScope,
 } from "../../runtime/hook-calls.js";
 import { appendCounted } from "../../runtime/model-call.js";
@@ -722,23 +721,18 @@ export async function callReviewModel(
       },
       signal,
       {
+        hooks: deps.hooks,
+        scope,
+        step: args.step,
+        onDenied: async (verdict) => {
+          const { detail: _rawDetail, ...denialFacts } = verdict;
+          const denial = call.privateInput
+            ? { ...denialFacts, reason: "A policy hook refused the review request." }
+            : verdict;
+          await recordDenial(deps, args, call, outcomes, denial);
+          throw new ReviewDenied(denial.reason);
+        },
         beforeSend: async (target, request) => {
-          const base = hookBase(target);
-          if (base && deps.hooks?.has("model.request")) {
-            const verdict = await deps.hooks.run(
-              "model.request",
-              { ...base, request: hookRequestOf(request, deps.log) },
-              signal,
-            );
-            if (!verdict.allowed) {
-              const { detail: _rawDetail, ...denialFacts } = verdict;
-              const denial = call.privateInput
-                ? { ...denialFacts, reason: "A policy hook refused the review request." }
-                : verdict;
-              await recordDenial(deps, args, call, outcomes, denial);
-              throw new ReviewDenied(denial.reason);
-            }
-          }
           await args.beforeSend?.(target, request);
           sent = { ...target, at: Date.now() };
         },

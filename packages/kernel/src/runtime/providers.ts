@@ -1,16 +1,20 @@
 import { createHash } from "node:crypto";
 import {
   assertValidDeclarations,
+  type EmbeddingRequestHookPayload,
   type EmbedRequest,
   type EmbedResult,
   type ExtensionManifest,
   type ExtensionPointRef,
+  type HookScope,
   type ImageGenerateRequest,
   type ImageGenerateResult,
+  type ImageRequestHookPayload,
   isModelError,
   isValidImageGenerationInfo,
   type Logger,
   type ModelCallOptions,
+  type ModelCallRequestHookPayload,
   type ModelEmbeddingInfo,
   ModelError,
   type ModelErrorKind,
@@ -18,6 +22,7 @@ import {
   type ModelKind,
   type ModelProvider,
   type ModelRequest,
+  type ModelRequestHookPayload,
   type ModelStreamEvent,
   parseExtensionPoint,
   validateModelCache,
@@ -37,6 +42,7 @@ import { Cacheable } from "../infra/cache/cacheable.decorator.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import { ModelEnablement, ModelEnablementModule, modelKey } from "../models/enablement.js";
+import { type HookDenial, type HookRunner, hookRequestOf } from "./hook-calls.js";
 
 /** 供应商模型列表在 Redis 中的缓存时长（秒）。 */
 const MODELS_TTL_SECONDS = 600;
@@ -207,6 +213,114 @@ function bindProvider(impl: ModelProvider, call: ModelCallOptions): BoundProvide
       });
   }
   return bound;
+}
+
+export class ModelRequestDenied extends ApiError {
+  constructor(readonly verdict: HookDenial) {
+    super("model.hook_denied", verdict.reason);
+  }
+}
+
+interface RequestSite {
+  orgId: string;
+  provider: string;
+  model: string;
+  hooks: HookRunner | undefined;
+}
+
+export interface ChatRequestSite extends RequestSite {
+  purpose: ModelCallRequestHookPayload["purpose"] | "eval";
+  scope?: HookScope | null | undefined;
+  step: number;
+  attempt: number;
+}
+
+async function authorizeModelRequest(
+  hooks: HookRunner | undefined,
+  payload: () => ModelRequestHookPayload,
+  signal: AbortSignal,
+  policyOnly = false,
+): Promise<void> {
+  signal.throwIfAborted();
+  if (!hooks?.has("model.request")) return;
+  const request = payload();
+  const verdict = policyOnly
+    ? await hooks.run("model.request", request, signal, { policyOnly: true })
+    : await hooks.run("model.request", request, signal);
+  if (!verdict.allowed) throw new ModelRequestDenied(verdict);
+  signal.throwIfAborted();
+}
+
+/** Opens one provider stream after the exact request has passed policy. */
+export async function prepareModelStream(
+  provider: BoundProvider,
+  request: ModelRequest,
+  site: ChatRequestSite,
+  signal: AbortSignal,
+  log?: Pick<Logger, "warn">,
+): Promise<(signal: AbortSignal) => AsyncIterable<ModelStreamEvent>> {
+  const { hooks, scope, purpose, ...fields } = site;
+  await authorizeModelRequest(
+    hooks,
+    () => {
+      const payload = { ...fields, request: hookRequestOf(request, log) };
+      return scope && purpose !== "eval"
+        ? { ...scope, ...payload, purpose }
+        : { ...payload, purpose };
+    },
+    signal,
+    purpose === "eval",
+  );
+  return (callSignal) => provider.stream(request, { signal: callSignal });
+}
+
+/** Wraps a stream for metering within the provider boundary. */
+export function mapProviderStream(
+  provider: BoundProvider,
+  map: (
+    request: ModelRequest,
+    stream: () => AsyncIterable<ModelStreamEvent>,
+  ) => AsyncIterable<ModelStreamEvent>,
+): BoundProvider {
+  return {
+    ...provider,
+    stream: (request, opts) => map(request, () => provider.stream(request, opts)),
+  };
+}
+
+export function supportsEmbedding(provider: BoundProvider): boolean {
+  return typeof provider.embed === "function";
+}
+
+/** Authorizes all input texts before the caller splits them into provider batches. */
+export async function prepareEmbedding(
+  provider: BoundProvider,
+  payload: EmbeddingRequestHookPayload,
+  hooks: HookRunner | undefined,
+  signal: AbortSignal,
+): Promise<NonNullable<BoundProvider["embed"]>> {
+  const embed = provider.embed?.bind(provider);
+  if (!embed) throw new ApiError("model.unconfigured", "The model cannot embed");
+  await authorizeModelRequest(hooks, () => payload, signal);
+  return embed;
+}
+
+export async function prepareImageGeneration(
+  provider: BoundProvider,
+  payload: () => ImageRequestHookPayload,
+  hooks: HookRunner | undefined,
+  signal: AbortSignal,
+  ref: ModelRef,
+): Promise<NonNullable<BoundProvider["generateImage"]>> {
+  const generate = provider.generateImage?.bind(provider);
+  if (!generate) {
+    throw new ApiError(
+      "model.unconfigured",
+      `Model ${ref.provider}/${ref.model} cannot generate images`,
+    );
+  }
+  await authorizeModelRequest(hooks, payload, signal);
+  return generate;
 }
 
 /**

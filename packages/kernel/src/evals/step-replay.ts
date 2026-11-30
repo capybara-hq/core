@@ -15,13 +15,14 @@ import {
 import type { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import type { CompactionSettingsService } from "../runtime/compaction-settings.service.js";
 import { estimateTokens } from "../runtime/context/tokens.js";
+import type { HookRunner } from "../runtime/hook-calls.js";
 import {
   consumeModelStream,
   deltaChars,
   type MediaSourceDeps,
   MediaUnavailableError,
 } from "../runtime/model-call.js";
-import type { ProviderRegistry } from "../runtime/providers.js";
+import { type ProviderRegistry, prepareModelStream } from "../runtime/providers.js";
 import {
   type DriftReason,
   loadSnapshotMedia,
@@ -82,6 +83,7 @@ export interface ReplayOutput {
 
 export interface StepReplayDeps {
   registry: Pick<ProviderRegistry, "resolve">;
+  hooks?: HookRunner;
   config: Pick<KernelConfigService, "get">;
   /** 附件来源（与运行时同一个，按组织 + 对话取）；不给时媒体一律按「不再可用」占位。 */
   media?: MediaSourceDeps;
@@ -300,11 +302,24 @@ export async function replayStep(
     ...(media !== undefined && { mediaInfo: media.mediaInfo, media: media.media }),
   });
   const idleMs = info.streamIdleTimeoutMs ?? d.config.get().runtime.streamIdleMs;
+  const stream = await prepareModelStream(
+    provider,
+    request,
+    {
+      ...candidate.model,
+      orgId: s.orgId,
+      purpose: "eval",
+      hooks: d.hooks,
+      step: call.step,
+      attempt: 1,
+    },
+    signal,
+  );
   const started = Date.now();
   let streamedChars = 0;
   let out: Awaited<ReturnType<typeof consumeModelStream>>;
   try {
-    out = await consumeModelStream(provider, request, idleMs, signal, (ev) => {
+    out = await consumeModelStream(stream, request.model, idleMs, signal, (ev) => {
       streamedChars += deltaChars(ev);
     });
   } catch (err) {

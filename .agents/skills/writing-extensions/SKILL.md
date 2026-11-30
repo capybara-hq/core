@@ -305,9 +305,8 @@ registered in `setup` with `ctx.setup.check(id, { place, run })` (SDK `setup-che
 `ctx.hooks.on(mount, handler, { mode })`, only during `setup`, on mount points declared in
 `permissions.hooks` (and, for `mode: "policy"`, in `permissions.policyHooks`). Hooks observe or deny;
 they never rewrite a request or a result. They fire only for organizations that enabled the extension,
-in chat conversations and in sub-agents' conversations, and **never in eval replays** (embedding
-calls included: a replay makes none); `usage.report` and an extension's embedding `model.request`
-(below) also fire outside conversations. Payloads are deep-frozen copies.
+in chat and sub-agent conversations. `model.request` and `usage.report` also cover calls outside
+conversations, including model requests in eval replays. Payloads are deep-frozen copies.
 
 - **Registration.** The five mount points are `model.request`, `model.response`, `tool.preExecute`,
   `tool.postExecute` and `usage.report` (`HOOKS_AVAILABLE`); `session.*` and `agent.preStep` still
@@ -345,7 +344,10 @@ calls included: a replay makes none); `usage.report` and an extension's embeddin
   or timeout) and, on a tool call or a model step, a `hook_denied` event in the conversation log; it
   is sticky: a resumed or retried step or call is denied again without rerunning the hooks. An abort
   (the user stopped the run) is never a denial.
-- **`model.request`** fires once per attempt of a step (`purpose: "step"`), once per compaction
+- **`model.request`** fires at the model provider boundary in `runtime/providers.ts`
+  (`check:model-provider-calls`). The brokered `model-provider@2` point is unavailable through
+  `ctx.extensionPoints.get` and `list`. The hook fires once per attempt of a step
+  (`purpose: "step"`), once per compaction
   call (`purpose: "compaction"`, `attempt` 1) and once per conversation title call (`purpose:
   "title"`, `runId` "", `step` 0, `attempt` 1): compaction and titles send conversation content to a
   provider, so DLP and budget policies see them too. A denied compaction only skips compaction (the
@@ -354,6 +356,13 @@ calls included: a replay makes none); `usage.report` and an extension's embeddin
   `hook_denied` event: it is not a run step). The payload's request carries **no media bytes and no attachment
   ids**: every image or document block is a placeholder
   `{ type: "media_omitted", kind, mediaType, size }`.
+- **Organization-scoped requests.** Evals have no live conversation identity. Compaction,
+  command or site-access review, vision, web extraction and image generation also use this scope
+  when live conversation identity is unavailable. These payloads keep the request's purpose,
+  `orgId`, `provider` and `model` and omit `accountId`, `agentId`, `agentVersion`,
+  `conversationId`, `runId` and `parent`. Chat request payloads still carry `step` and
+  `attempt`. Extension image and embedding requests identify the calling extension and its
+  declared purpose.
 - **`model.request` for embeddings.** An extension's `ctx.models.embed` call fires `model.request`
   once per call, after the org's model is resolved and before the first batch is sent, so DLP sees
   the texts sent to embedding vendors (`packages/kernel/src/models/embeddings.ts`). The payload is
@@ -361,9 +370,8 @@ calls included: a replay makes none); `usage.report` and an extension's embeddin
   `embeddingPurpose`, `provider`, `model`, `input` (every text of the call, before batching),
   `dimensions?` / `inputType?` as the extension gave them, and **no conversation fields**
   (`accountId`, `agentId`, `agentVersion`, `conversationId`, `runId`, `parent`, `step`, `attempt`,
-  `request` absent). `ModelRequestHookPayload` is the union of it and the chat call's
-  `ModelCallRequestHookPayload`: narrow on `purpose` before reading `request`, and accept the absent
-  fields (a policy hook that throws on them denies every embedding call). A denial (deny, error,
+  `request` absent). Narrow `ModelRequestHookPayload` on `purpose` before reading `request` and
+  handle absent conversation fields in organization-scoped requests. A denial (deny, error,
   timeout, not loaded, needs config) makes `embed` reject with the `ApiError` `code: "model.hook_denied"` (403) (message
   `Model request blocked by the "<plugin>" policy hook: <reason>`), sends nothing, records no usage
   and writes one `hook.denied` audit row (no actor, `target` the calling extension,
@@ -406,8 +414,11 @@ calls included: a replay makes none); `usage.report` and an extension's embeddin
   parent run and still dedupe by `eventId`. The parent's `Agent` call fires `tool.preExecute` (deny
   it to refuse a dispatch; the input includes `subagent_type`) and, once the sub-agent finished,
   `tool.postExecute` with its result. A policy denial inside a sub-agent fails only that sub-agent.
-- **`usage.report` also covers full-run eval replays** (`conversationKind: "eval"`); single-step
-  replays and judge calls are not reported, and no other hook fires in a replay.
+- **Evals.** Judges and both replay modes run `model.request` policy hooks with
+  `purpose: "eval"`. The organization-scoped payload includes the request, provider, model,
+  step and attempt. A denied request is recorded as `hook.denied` with `detail.purpose: "eval"`
+  before any provider call. Single-step and judge denials audit the eval result. Full-run replay
+  also logs its denial in the replay conversation and reports usage with `conversationKind: "eval"`.
 - **`context@1` providers** (`ContextProvider`, `plugin-context.service.ts`, `runtime/context/plugin-context.ts`; memory spec §6) add text to the model's context at run start. They are called only in `chat` conversations (not eval replays or sub-agents), once per run, for orgs where the extension is enabled with valid config, with the effective org `config`. A call fails open: it is limited to `CONTEXT_LIMITS` (2 s, 32 KB), and a timeout, error or oversize result adds nothing. The text goes into the log as a `plugin_context` event (no `DriftReason`) only when its hash differs from the last one recorded for that plugin; a provider loaded on a replica that no longer serves the org yields an empty event (not when its status could not be read, and not when the plugin is not loaded on this replica), so the text is dropped rather than stale.
 - Hooks live on the extension instance: an upgrade or disable drains in-flight hook calls like tool
   calls, and a policy hook whose instance was revoked mid-call reruns once on the extension's new

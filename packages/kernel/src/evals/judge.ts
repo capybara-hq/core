@@ -2,6 +2,7 @@ import { isModelError, type ModelUsage } from "@capybara-hq/plugin-sdk";
 import { ApiError } from "../errors.js";
 import { ExtensionUnloadedError } from "../extensions/inflight.js";
 import { type ModelPurposesService, PurposeAttemptError } from "../models/purposes.js";
+import type { HookDenial, HookRunner } from "../runtime/hook-calls.js";
 import { usageTokens } from "./budget.js";
 import { textTokens } from "./plan.js";
 
@@ -131,7 +132,12 @@ const failureCode = (err: unknown): string => {
  * 的 {@link JUDGE_PROVIDER_UNAVAILABLE} 由 worker 重试）。
  */
 export async function judge(
-  d: { purposes: Pick<ModelPurposesService, "chat">; maxOutputTokens?: number },
+  d: {
+    purposes: Pick<ModelPurposesService, "chat">;
+    hooks?: HookRunner | undefined;
+    onDenied?: (verdict: HookDenial) => Promise<void>;
+    maxOutputTokens?: number;
+  },
   orgId: string,
   input: { userRequest: string; baseline: string; candidate: string; rubric: string | null },
   signal: AbortSignal,
@@ -160,6 +166,7 @@ export async function judge(
         maxOutputTokens: d.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
       },
       signal,
+      { hooks: d.hooks, ...(d.onDenied && { onDenied: d.onDenied }) },
     );
   } catch (err) {
     // 中止（停机）：交给调用方（任务回到队列）；已发出的请求由调用方按 PurposeAttemptError 的估算计费

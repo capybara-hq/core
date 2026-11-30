@@ -424,7 +424,7 @@ run is unaffected (it already ended).
 Nothing model-visible changes: no `model_call`, no `reminder`, no new event type. The only new log
 entry is a `usage` event with a purpose and no run, which request building skips, step consumers
 skip, and snapshots copy as data. Step and full-run replays run in `eval` conversations and never
-enqueue (§2), and replays fire no hooks. The zero-drift fixtures are untouched, and the job's use of
+enqueue (§2). Replay model calls pass through model policy with purpose `eval`. The zero-drift fixtures are untouched, and the job's use of
 `reconstructRequest` adds a production consumer of the zero-drift guarantee rather than a new
 request builder.
 

@@ -9,6 +9,7 @@ import { EventLog } from "../conversations/event-log.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { ExtensionUnloadedError } from "../extensions/inflight.js";
+import { audit } from "../identity/audit.js";
 import { waitWithin } from "../infra/close-within.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -18,9 +19,10 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { ModelPurposesService, PurposeAttemptError } from "../models/purposes.js";
 import { KyselyCheckpointSaver } from "../runtime/checkpointer.js";
+import { type AuditEntry, evalDeniedAudit, type HookDenial } from "../runtime/hook-calls.js";
 import type { LoopDeps } from "../runtime/langgraph-loop.js";
 import { MediaUnavailableError, RunError } from "../runtime/model-call.js";
-import { ProviderListError, ProviderRegistry } from "../runtime/providers.js";
+import { ModelRequestDenied, ProviderListError, ProviderRegistry } from "../runtime/providers.js";
 import { EVAL_QUOTA, ORG_QUOTA_LEASE_MS, type OrgQuota } from "../runtime/quota.js";
 import { RunFinish } from "../runtime/run-finish.js";
 import { AgentLoops, RunSteps } from "../runtime/run-steps.js";
@@ -114,6 +116,7 @@ interface Failure {
   code: string;
   message: string;
   retryAfterMs?: number;
+  denial?: HookDenial;
 }
 
 /** 供应商插件在调用途中被撤销（错误本身或其 cause）。 */
@@ -123,7 +126,7 @@ const isPluginUnloaded = (err: unknown): boolean =>
 
 /**
  * The loop deps of a full-run replay: the run's own step deps without anything live that a replay
- * must never trigger, then the replay's overrides. Removed: plugin hooks (P-18), sub-agent and
+ * must never trigger, then the replay's overrides. Model-request hooks are retained. Removed: other hooks, sub-agent and
  * compaction progress on a live stream, fork dispatch (run-replay passes the recorded reports), the
  * in-context summary's live snapshot and the live permission context recorder (permission context
  * replay spec B4): a replay gets only the recorded feeder `overrides.permissionContext`, and none
@@ -135,7 +138,7 @@ export function replayLoopDeps(
 ): LoopDeps {
   const {
     db: _snapshot,
-    hooks: _noHooks,
+    hooks,
     subagentProgress: _noProgress,
     compactionProgress: _noCompactionProgress,
     skillForks: _noForks,
@@ -151,6 +154,7 @@ export function replayLoopDeps(
   // instead, so the loop always resolves the context-aware handle
   return {
     ...replayDeps,
+    ...(hooks !== undefined && { modelRequestHooks: hooks }),
     get db() {
       return stepDeps.db;
     },
@@ -160,6 +164,9 @@ export function replayLoopDeps(
 
 /** 回放出错的分类（与运行时的降级梯子同一套码）。 */
 function classify(err: unknown): Failure {
+  if (err instanceof ModelRequestDenied) {
+    return { retryable: false, code: err.code, message: err.message, denial: err.verdict };
+  }
   if (isModelError(err)) {
     return {
       retryable: isRetryableKind(err.kind),
@@ -315,6 +322,7 @@ export class EvalWorker {
         registry,
         config,
         compactionSettings: stepDeps.compactionSettings,
+        ...(stepDeps.hooks !== undefined && { hooks: stepDeps.hooks }),
         ...(stepDeps.media !== undefined && { media: stepDeps.media }),
       },
       // 整轮回放（C6）：同一个 loop 工厂（同一 LangGraphLoop），只换工具管线（RecordedToolPipeline，
@@ -331,8 +339,7 @@ export class EvalWorker {
         registry,
         ...(stepDeps.media !== undefined && { media: stepDeps.media }),
         checkpoints,
-        // explicitly without plugin hooks: eval replays never fire them (P-18); nor do they
-        // publish sub-agent progress on a live conversation's stream
+        // Replays run model-request hooks without publishing progress on a live conversation.
         loop: (d) => loops.create(replayLoopDeps(stepDeps, d)),
         ...(hooks !== undefined && { hooks }),
       },
@@ -456,16 +463,10 @@ export class EvalWorker {
     resultId: string,
     claim: string,
     error: { code: string; message: string },
+    denial?: AuditEntry,
   ): Promise<boolean> {
     const db = this.d.db;
-    const w = await db
-      .updateTable("eval_results")
-      .set({ status: "error", error: JSON.stringify(error), updated_at: sql`now()` })
-      .where("id", "=", resultId)
-      .where("status", "=", "running")
-      .where("claimed_by", "=", claim)
-      .executeTakeFirst();
-    if (Number(w.numUpdatedRows) === 0) return true;
+    if (!(await this.writeResultErrorIn(resultId, claim, error, denial))) return true;
     const { tripped } = await recordOutcome(
       db,
       data.runId,
@@ -478,6 +479,26 @@ export class EvalWorker {
       return true;
     }
     return false;
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  private async writeResultErrorIn(
+    resultId: string,
+    claim: string,
+    error: { code: string; message: string },
+    denial?: AuditEntry,
+  ): Promise<boolean> {
+    const db = this.d.db;
+    const w = await db
+      .updateTable("eval_results")
+      .set({ status: "error", error: JSON.stringify(error), updated_at: sql`now()` })
+      .where("id", "=", resultId)
+      .where("status", "=", "running")
+      .where("claimed_by", "=", claim)
+      .executeTakeFirst();
+    if (Number(w.numUpdatedRows) === 0) return false;
+    if (denial) await audit(db, denial);
+    return true;
   }
 
   /** 回放一个用例的全部未结束结果（按调用顺序）。 */
@@ -608,7 +629,11 @@ export class EvalWorker {
       }
       if (!out) {
         const f = failure as Failure;
-        if (await this.resultError(data, r.id, claim, { code: f.code, message: f.message })) {
+        const entry =
+          f.denial && evalDeniedAudit({ ...data, resultId: r.id, evaluation: "step" }, f.denial);
+        if (
+          await this.resultError(data, r.id, claim, { code: f.code, message: f.message }, entry)
+        ) {
           return;
         }
         continue;
@@ -704,11 +729,16 @@ export class EvalWorker {
     }
     await this.d.runReplay.hooks?.beforeJudge?.(data.runId);
     let v: Awaited<ReturnType<typeof judge>>;
+    let denial: HookDenial | undefined;
     for (let attempt = 0; ; attempt++) {
       try {
         v = await judge(
           {
             purposes: this.d.purposes,
+            hooks: this.d.replay.hooks,
+            onDenied: async (verdict) => {
+              denial = verdict;
+            },
             maxOutputTokens: this.d.config.get().evals.judgeMaxOutputTokens,
           },
           data.orgId,
@@ -751,20 +781,33 @@ export class EvalWorker {
             ...(v.model !== undefined && { model: v.model }),
           }
         : v;
-    await db
+    const entry = denial && evalDeniedAudit({ ...data, resultId, evaluation: "judge" }, denial);
+    await this.writeJudgeResultIn(resultId, claim, stored, "error" in v ? "error" : "done", entry);
+    if (signal.aborted) throw new Aborted();
+    return capped ? "capped" : "ok";
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  private async writeJudgeResultIn(
+    resultId: string,
+    claim: string,
+    stored: object,
+    status: "error" | "done",
+    denial?: AuditEntry,
+  ): Promise<void> {
+    const written = await this.d.db
       .updateTable("eval_results")
       .set({
         judge: JSON.stringify(stored),
-        judge_status: "error" in v ? "error" : "done",
+        judge_status: status,
         updated_at: sql`now()`,
       })
       .where("id", "=", resultId)
       .where("status", "=", "done")
       .where("judge_status", "=", "pending")
       .where("claimed_by", "=", claim)
-      .execute();
-    if (signal.aborted) throw new Aborted();
-    return capped ? "capped" : "ok";
+      .executeTakeFirst();
+    if (denial && Number(written.numUpdatedRows) > 0) await audit(this.d.db, denial);
   }
 
   /**

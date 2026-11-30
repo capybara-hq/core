@@ -97,7 +97,6 @@ import {
   type HookRunner,
   hookDeniedAudit,
   hookDeniedEvent,
-  hookRequestOf,
   hookScope,
   recordHookDenial,
 } from "./hook-calls.js";
@@ -109,7 +108,13 @@ import {
   permissionContextFailureKind,
   permissionContextKindOfCode,
 } from "./permission-context-errors.js";
-import { type BoundProvider, ProviderListError, type ProviderRegistry } from "./providers.js";
+import {
+  type BoundProvider,
+  ModelRequestDenied,
+  ProviderListError,
+  type ProviderRegistry,
+  prepareModelStream,
+} from "./providers.js";
 import { ExecutionRevoked } from "./run-execution.js";
 import type { StepLog } from "./step-log.js";
 import { budgetRunOf, subagentBudgetUsedUp } from "./subagents/limits.js";
@@ -271,6 +276,8 @@ export interface ModelStepDeps {
    * `conversationKind: "chat"` on the step input.
    */
   hooks?: HookRunner;
+  /** Model-request hooks retained separately when replay omits other hook mounts. */
+  modelRequestHooks?: HookRunner;
   /**
    * The request boundary of the recorded permission context (permission context replay spec B2):
    * before each agent-history request construction, record (live) or feed (full-run replay) the
@@ -1948,35 +1955,38 @@ export async function runCompaction(
               retry,
               params: summarizer.params,
             });
-      if (hookBase && deps.hooks?.has("model.request")) {
-        let verdict: Awaited<ReturnType<HookRunner["run"]>>;
-        try {
-          verdict = await deps.hooks.run(
-            "model.request",
-            { ...hookBase, attempt: retry ? 2 : 1, request: hookRequestOf(request, deps.log) },
-            signal,
-          );
-        } catch (e) {
-          // run() rejects only when the run's signal aborted: an abort, never a deny
-          if (signal.aborted) {
-            // an aborted attempt leaves no partial summary: drop the progress key now rather than
-            // leaving the writer-local throttle entry behind until the TTL (folded review Minor)
-            deps.compactionProgress?.clear(runId);
-            throw new StepAborted();
-          }
-          throw e;
+      let stream: Awaited<ReturnType<typeof prepareModelStream>>;
+      try {
+        stream = await prepareModelStream(
+          provider,
+          request,
+          {
+            ...ref,
+            orgId: input.orgId,
+            purpose: input.conversationKind === "eval" ? "eval" : "compaction",
+            scope,
+            step,
+            attempt: retry ? 2 : 1,
+            hooks: deps.modelRequestHooks ?? deps.hooks,
+          },
+          signal,
+          deps.log,
+        );
+      } catch (err) {
+        if (signal.aborted) {
+          deps.compactionProgress?.clear(runId);
+          throw new StepAborted();
         }
-        if (!verdict.allowed) {
-          denial = { verdict, chunk: chunkNo };
-          break;
-        }
+        if (!(err instanceof ModelRequestDenied)) throw err;
+        denial = { verdict: err.verdict, chunk: chunkNo };
+        break;
       }
       const sentAt = Date.now();
       try {
         let partial = "";
         const out = await consumeModelStream(
-          provider,
-          request,
+          stream,
+          request.model,
           info.streamIdleTimeoutMs ?? runtime.streamIdleMs,
           signal,
           (ev) => {
@@ -2121,7 +2131,10 @@ export async function runCompaction(
     };
     const denied = hookDeniedEvent(site, "model.request", verdict, { step, attempt: 1 });
     const entry = hookDeniedAudit(site, denied.payload, verdict);
-    entry.detail = { ...entry.detail, purpose: "compaction" };
+    entry.detail = {
+      ...entry.detail,
+      purpose: input.conversationKind === "eval" ? "eval" : "compaction",
+    };
     const failed: AppendEvent = {
       type: "compaction_failed",
       runId,
@@ -2498,46 +2511,43 @@ async function ladder(
         sentMedia = (meta.media ?? []).flatMap((m) =>
           m.outcome === "bytes" ? [m.attachmentId] : [],
         );
-        // model.request before model_call: a denied request is never logged as sent nor sent (a denial
-        // logged before a crash is sticky: runStep checks it before compaction)
-        if (scope && deps.hooks?.has("model.request")) {
-          let verdict: Awaited<ReturnType<HookRunner["run"]>>;
-          try {
-            verdict = await deps.hooks.run(
-              "model.request",
-              {
-                ...scope,
-                purpose: "step",
-                step,
-                attempt,
-                provider: rung.ref.provider,
-                model: rung.ref.model,
-                request: hookRequestOf(sentRequest, deps.log),
-              },
-              signal,
-            );
-          } catch (e) {
-            // run() rejects only when the run's signal aborted: an abort, never a deny
-            if (signal.aborted) throw new StepAborted();
-            throw e;
-          }
-          if (!verdict.allowed) {
-            await recordHookDenial(
-              deps,
-              {
-                orgId: input.orgId,
-                conversationId,
-                runId,
-                ...(input.accountId !== undefined && { accountId: input.accountId }),
-                ...(input.agentId !== undefined && { agentId: input.agentId }),
-                idemKey: idem.hookDenied(runId, step, attempt),
-              },
-              "model.request",
-              verdict,
-              { step, attempt },
-            );
-            throw new RunError("run.hook_denied", modelDeniedText(verdict.plugin, verdict.reason));
-          }
+        // Record the request only after policy allowed it, before opening the provider stream.
+        let stream: Awaited<ReturnType<typeof prepareModelStream>>;
+        try {
+          stream = await prepareModelStream(
+            provider,
+            sentRequest,
+            {
+              ...rung.ref,
+              orgId: input.orgId,
+              purpose: input.conversationKind === "eval" ? "eval" : "step",
+              scope,
+              step,
+              attempt,
+              hooks: deps.modelRequestHooks ?? deps.hooks,
+            },
+            signal,
+            deps.log,
+          );
+        } catch (err) {
+          if (signal.aborted) throw new StepAborted();
+          if (!(err instanceof ModelRequestDenied)) throw err;
+          const { verdict } = err;
+          await recordHookDenial(
+            deps,
+            {
+              orgId: input.orgId,
+              conversationId,
+              runId,
+              ...(input.accountId !== undefined && { accountId: input.accountId }),
+              ...(input.agentId !== undefined && { agentId: input.agentId }),
+              idemKey: idem.hookDenied(runId, step, attempt),
+            },
+            "model.request",
+            verdict,
+            { step, attempt, ...(input.conversationKind === "eval" && { purpose: "eval" }) },
+          );
+          throw new RunError("run.hook_denied", modelDeniedText(verdict.plugin, verdict.reason));
         }
         // 请求里的工具定义（含目录里的）按指纹存进 tool_specs，与 model_call 同一事务
         // （请求可由日志 + tool_specs 还原）
@@ -2576,8 +2586,8 @@ async function ladder(
         let outcome: StreamOutcome;
         try {
           outcome = await consumeModelStream(
-            provider,
-            sentRequest,
+            stream,
+            sentRequest.model,
             info.streamIdleTimeoutMs ?? runtime.streamIdleMs,
             signal,
             (ev) => {
@@ -2962,8 +2972,8 @@ export function trustedUsage(
  * after the model replied.
  */
 export async function consumeModelStream(
-  provider: BoundProvider,
-  request: ModelRequest,
+  stream: (signal: AbortSignal) => AsyncIterable<ModelStreamEvent>,
+  model: string,
   idleMs: number,
   signal: AbortSignal,
   onDelta: (ev: Exclude<ModelStreamEvent, { type: "message_complete" }>) => void,
@@ -2996,7 +3006,7 @@ export async function consumeModelStream(
   let it: AsyncIterator<ModelStreamEvent> | undefined;
   try {
     arm();
-    it = provider.stream(request, { signal: local.signal })[Symbol.asyncIterator]();
+    it = stream(local.signal)[Symbol.asyncIterator]();
     for (;;) {
       const next = it.next();
       next.catch(() => {});
@@ -3008,7 +3018,7 @@ export async function consumeModelStream(
         return {
           content: ev.content,
           stopReason: ev.stopReason,
-          usage: trustedUsage(ev.usage, request.model, log),
+          usage: trustedUsage(ev.usage, model, log),
         };
       }
       onDelta(ev);

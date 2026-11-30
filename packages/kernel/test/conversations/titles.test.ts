@@ -31,6 +31,7 @@ import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { type ModelPurposesService, PurposeAttemptError } from "../../src/models/purposes.js";
 import type { HookRunner } from "../../src/runtime/hook-calls.js";
+import { ModelRequestDenied, prepareModelStream } from "../../src/runtime/providers.js";
 import { evalModelState, resetEvalModel } from "../fixtures/plugins/model-eval/index.js";
 import { eventLogFor, legacyDbFor } from "../helpers/conversations.js";
 import { truncateTables } from "../helpers/db.js";
@@ -450,9 +451,19 @@ describe("runTitleJob (direct)", () => {
     seen: { sent: number; text?: string },
     reply: () => Promise<Awaited<ReturnType<ModelPurposesService["chat"]>>>,
   ): Pick<ModelPurposesService, "chat"> => ({
-    chat: async (_org, _purpose, req, _signal, opts = {}) => {
-      const request = { ...req, model: "fake-1", params: {} };
-      await opts.beforeSend?.({ provider: "model-fake", model: "fake-1" }, request);
+    chat: async (orgId, purpose, req, signal, opts) => {
+      const target = { provider: "model-fake", model: "fake-1" };
+      const request = { ...req, model: target.model, params: {} };
+      await prepareModelStream(
+        { async *stream() {} },
+        request,
+        { ...target, orgId, purpose, hooks: opts.hooks, scope: opts.scope, step: 0, attempt: 1 },
+        signal,
+      ).catch(async (err: unknown) => {
+        if (err instanceof ModelRequestDenied) await opts.onDenied?.(err.verdict);
+        throw err;
+      });
+      await opts.beforeSend?.(target, request);
       seen.sent++;
       const first = req.messages[0];
       if (first?.role === "user" && first.content[0]?.type === "text") {
@@ -474,7 +485,7 @@ describe("runTitleJob (direct)", () => {
     let defaults: unknown;
     const warned: string[] = [];
     const purposes: Pick<ModelPurposesService, "chat"> = {
-      chat: async (_org, _purpose, _req, _signal, opts = {}) => {
+      chat: async (_org, _purpose, _req, _signal, opts) => {
         defaults = opts.paramDefaults;
         // a thinking model that spent the whole budget on thinking
         return { content: [], stopReason: "max_tokens" as const, usage, provider: "p", model: "m" };

@@ -9,12 +9,15 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { judge } from "../../src/evals/judge.js";
 import { reconstructRequest } from "../../src/evals/reconstruct.js";
 import type { EvalResultView, EvalRunView } from "../../src/evals/runs.service.js";
 import type { EvalSetView } from "../../src/evals/sets.service.js";
 import { takeSnapshot } from "../../src/evals/snapshot.js";
 import type { TrajectoryDetail } from "../../src/evals/trajectory.service.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { ModelPurposesService } from "../../src/models/purposes.js";
 import { hookRequestOf } from "../../src/runtime/hook-calls.js";
 import { type BoundProvider, ProviderRegistry } from "../../src/runtime/providers.js";
 import { hookDeniedText } from "../../src/tools/pipeline.js";
@@ -41,7 +44,7 @@ import {
 /**
  * T15: model and tool hooks in the runtime, with the `hooks-probe` test plugin (all five mount points,
  * counts in ctx.kv) and model-fake. Hooks observe or deny, never rewrite; denials are logged as
- * `hook_denied`; eval replays never fire hooks.
+ * `hook_denied`; eval model requests pass through policy.
  */
 
 const HOOKS_PROBE = fileURLToPath(
@@ -136,7 +139,11 @@ async function probe(cfg: Record<string, unknown>): Promise<void> {
   expect(res.statusCode, res.body).toBe(200);
 }
 
-type Probe = { counts: Record<string, number>; last: Record<string, unknown> };
+type Probe = {
+  counts: Record<string, number>;
+  last: Record<string, unknown>;
+  evalObserved: number;
+};
 
 /** `purpose`: `last` holds that purpose's last payload (a title call may follow the step). */
 async function counts(purpose?: string): Promise<Probe> {
@@ -165,6 +172,71 @@ async function turn(text: string): Promise<{ conv: string; events: ConversationE
   await postMessage(owner, orgId, conv, text);
   await waitForTerminal(db, conv, 1, 20_000);
   return { conv, events: await eventsOf(db, conv) };
+}
+
+async function createEvalSet(conv: string, runId: string | undefined, name = "Hooks") {
+  const setRes = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/eval-sets`,
+    payload: { agentId, name },
+  });
+  expect(setRes.statusCode, setRes.body).toBe(201);
+  const setId = (setRes.json() as { set: EvalSetView }).set.id;
+  const caseRes = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/eval-sets/${setId}/cases`,
+    payload: { conversationId: conv, runId },
+  });
+  expect(caseRes.statusCode, caseRes.body).toBe(201);
+  return setId;
+}
+
+async function runEval(setId: string, mode: "run" | "step", judge = false) {
+  const runRes = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/eval-sets/${setId}/runs`,
+    payload: { mode, candidate: {}, judge },
+  });
+  expect(runRes.statusCode, runRes.body).toBe(201);
+  const run = (runRes.json() as { run: EvalRunView }).run;
+  const done = await waitFor(
+    async () => {
+      const r = await owner({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/eval-runs/${run.id}`,
+      });
+      const v = (r.json() as { run: EvalRunView }).run;
+      return ["queued", "running"].includes(v.status) ? null : v;
+    },
+    30_000,
+    "eval run finished",
+    100,
+  );
+  expect(done.status).toBe("completed");
+  const results = await owner({
+    method: "GET",
+    url: `/api/v1/orgs/${orgId}/eval-runs/${run.id}/results?limit=10`,
+  });
+  return (results.json() as { results: EvalResultView[] }).results[0];
+}
+
+async function mapJudgeModel() {
+  const mapped = await owner({
+    method: "PUT",
+    url: `/api/v1/orgs/${orgId}/model-purposes/eval`,
+    payload: { target: { model: { provider: "model-fake", model: "fake-1" } } },
+  });
+  expect(mapped.statusCode, mapped.body).toBe(200);
+}
+
+async function denialAudits(target: string) {
+  return db
+    .selectFrom("audit_events")
+    .select("detail")
+    .where("action", "=", "hook.denied")
+    .where("target", "=", target)
+    .where("org_id", "=", orgId)
+    .execute();
 }
 
 const ofType = <T extends ConversationEvent["type"]>(events: ConversationEvent[], type: T) =>
@@ -369,54 +441,19 @@ describe("scope", () => {
     }
   });
 
-  it("an eval full-run replay fires no hooks", async () => {
+  it("full-run and single-step replays enforce model policy with eval purpose", async () => {
     await probe({});
     const { conv } = await turn(`tool:${TOOL}:{"text":"for eval"}`);
     const [src] = await runsOf(db, conv);
-    const setRes = await owner({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/eval-sets`,
-      payload: { agentId, name: "Hooks" },
-    });
-    expect(setRes.statusCode, setRes.body).toBe(201);
-    const setId = (setRes.json() as { set: EvalSetView }).set.id;
-    const caseRes = await owner({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/eval-sets/${setId}/cases`,
-      payload: { conversationId: conv, runId: src?.id },
-    });
-    expect(caseRes.statusCode, caseRes.body).toBe(201);
+    const setId = await createEvalSet(conv, src?.id);
     await sleep(300);
     const before = (await counts()).counts;
-    const runRes = await owner({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/eval-sets/${setId}/runs`,
-      payload: { mode: "run", candidate: {}, judge: false },
-    });
-    expect(runRes.statusCode, runRes.body).toBe(201);
-    const run = (runRes.json() as { run: EvalRunView }).run;
-    const done = await waitFor(
-      async () => {
-        const r = await owner({ method: "GET", url: `/api/v1/orgs/${orgId}/eval-runs/${run.id}` });
-        const v = (r.json() as { run: EvalRunView }).run;
-        return ["queued", "running"].includes(v.status) ? null : v;
-      },
-      30_000,
-      "eval run finished",
-      100,
-    );
-    expect(done.status).toBe("completed");
-    const results = await owner({
-      method: "GET",
-      url: `/api/v1/orgs/${orgId}/eval-runs/${run.id}/results?limit=10`,
-    });
-    const [r] = (results.json() as { results: EvalResultView[] }).results;
+
+    const r = await runEval(setId, "run");
     expect(r?.status, JSON.stringify(r?.error)).toBe("done");
-    // the replay made model calls (in the eval conversation), yet no hook fired
     const evalEvents = await eventsOf(db, r?.evalConversationId as string);
     expect(evalEvents.some((e) => e.type === "model_call")).toBe(true);
-    // model and tool hooks never fire in replays; usage.report does (the replay logs usage, P-17),
-    // with conversationKind "eval"
+    // The replay sends model requests and reports their usage with eval scope.
     const after = await waitFor(
       async () => {
         const c = await counts();
@@ -425,11 +462,83 @@ describe("scope", () => {
       15_000,
       "eval usage reported",
     );
-    const { "usage.report": _afterUsage, ...afterRest } = after.counts;
-    const { "usage.report": _beforeUsage, ...beforeRest } = before;
-    expect(afterRest).toEqual(beforeRest);
+    expect(after.counts["model.request"]).toBeGreaterThan(before["model.request"] ?? 0);
+    expect((await counts("eval")).last["model.request"]).toMatchObject({ purpose: "eval", orgId });
+    for (const mount of ["model.response", "tool.preExecute", "tool.postExecute"]) {
+      expect(after.counts[mount]).toBe(before[mount]);
+    }
     expect((after.last["usage.report"] as { conversationKind: string }).conversationKind).toBe(
       "eval",
     );
+    await probe({ denyModelPurposes: ["eval"] });
+    try {
+      const sent = sentCount;
+      const deniedRun = await runEval(setId, "run");
+      expect(deniedRun?.error).toMatchObject({ code: "run.hook_denied" });
+      const deniedStep = await runEval(setId, "step");
+      expect(deniedStep?.error).toMatchObject({ code: "model.hook_denied" });
+      for (const target of [deniedRun?.evalConversationId, deniedStep?.id]) {
+        expect(target).toBeTruthy();
+        const rows = await denialAudits(target as string);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.detail).toMatchObject({ purpose: "eval", mount: "model.request" });
+      }
+      expect((await counts()).evalObserved).toBe(0);
+      expect(sentCount).toBe(sent);
+    } finally {
+      await probe({});
+    }
+  });
+
+  it("blocks an eval judge request before any tokens are sent", async () => {
+    await mapJudgeModel();
+    await probe({ denyModelPurposes: ["eval"] });
+    try {
+      const sent = sentCount;
+      const verdict = await judge(
+        { purposes: k.app.get(ModelPurposesService), hooks: k.app.get(ExtensionHost).hooks },
+        orgId,
+        { userRequest: "Choose a response", baseline: "first", candidate: "second", rubric: null },
+        new AbortController().signal,
+      );
+      expect(verdict).toEqual({ error: "model.hook_denied", tokens: 0 });
+      expect(sentCount).toBe(sent);
+      expect((await counts("eval")).last["model.request"]).toMatchObject({
+        purpose: "eval",
+        orgId,
+        step: 0,
+        attempt: 1,
+      });
+    } finally {
+      await probe({});
+    }
+  });
+
+  it("audits a denied judge request on the claimed eval result", async () => {
+    await mapJudgeModel();
+    await probe({});
+    const { conv } = await turn("echo:one replay step");
+    const [src] = await runsOf(db, conv);
+    const setId = await createEvalSet(conv, src?.id, "Judge policy");
+    await probe({ denyEvalJudge: true });
+    try {
+      const result = await runEval(setId, "step", true);
+      expect(result).toMatchObject({
+        status: "done",
+        judgeStatus: "error",
+        judge: { error: "model.hook_denied" },
+      });
+      const rows = await denialAudits(result?.id as string);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.detail).toMatchObject({
+        purpose: "eval",
+        evaluation: "judge",
+        mount: "model.request",
+        plugin: "hooks-probe",
+      });
+      expect((await counts()).evalObserved).toBe(0);
+    } finally {
+      await probe({});
+    }
   });
 });

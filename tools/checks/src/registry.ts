@@ -326,4 +326,13 @@ export const CHECKS: readonly CheckEntry[] = [
     description: "Applied migrations are immutable and new ones are numbered above the base.",
     inAll: false,
   },
+  {
+    name: "model-provider-calls",
+    cli: "model-provider-calls",
+    ciMode: "full",
+    reason:
+      "A change anywhere in kernel source can call a provider directly. The type checker examines only provider method names.",
+    description: "Model provider calls pass through the request hook boundary.",
+    inAll: true,
+  },
 ];

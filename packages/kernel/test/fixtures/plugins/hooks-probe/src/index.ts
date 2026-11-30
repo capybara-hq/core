@@ -15,6 +15,7 @@ interface ProbeConfig {
   denyModel?: boolean;
   /** The model.request policy hook denies the calls of these purposes only (e.g. `web_fetch`). */
   denyModelPurposes?: string[];
+  denyEvalJudge?: boolean;
   /** Mount points whose hook throws. */
   throwIn?: AvailableHook[];
   /** Hooks of the mount points in `sleepIn` wait this long (they stop early when aborted). */
@@ -103,11 +104,21 @@ export default defineExtension({
       "model.request",
       async (p, signal) => {
         const cfg = await prelude("model.request", p.orgId, p, signal);
-        return cfg.denyModel || cfg.denyModelPurposes?.includes(p.purpose)
+        const judge = p.purpose === "eval" && p.step === 0;
+        return cfg.denyModel ||
+          cfg.denyModelPurposes?.includes(p.purpose) ||
+          (judge && cfg.denyEvalJudge)
           ? { deny: "nope" }
           : undefined;
       },
       { mode: "policy" },
+    );
+    ctx.hooks.on(
+      "model.request",
+      async (p) => {
+        if (p.purpose === "eval") await ctx.kv.incr(`eval-observed:${p.orgId}`, TTL);
+      },
+      { mode: "observe" },
     );
     ctx.hooks.on(
       "tool.preExecute",
@@ -199,7 +210,11 @@ export default defineExtension({
         );
         if (raw !== null) last[m] = JSON.parse(raw);
       }
-      return Response.json({ counts, last });
+      return Response.json({
+        counts,
+        last,
+        evalObserved: Number((await ctx.kv.get(`eval-observed:${orgId}`)) ?? 0),
+      });
     });
     ctx.http.route("GET", "/usage", async (req) => {
       const ids = (new URL(req.url).searchParams.get("eventIds") ?? "").split(",").filter(Boolean);

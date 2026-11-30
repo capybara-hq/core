@@ -318,7 +318,7 @@ consumer decides). Nothing lets an org say "use this one".
   (like `title`); no `DriftReason`.
 - Both specs are fixed text, stored in `tool_specs` by `specHash` like every builtin; the date
   lives in the recorded result (§3.1). No new `DriftReason`.
-- The extraction call fires hooks live; replays fire none (existing rule).
+- The extraction call fires hooks live. Replays reuse its recorded result and send their own model requests through policy with purpose `eval`.
 
 ## 9. Claude Code compatibility
 

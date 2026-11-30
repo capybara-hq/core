@@ -322,6 +322,25 @@ describe("HookRegistry.run: policy hooks", () => {
 });
 
 describe("HookRegistry.run: observe hooks", () => {
+  it("policy-only dispatch skips observation and its config lookup", async () => {
+    const effective = vi.fn(
+      async (_org: string, plugin: string): Promise<EffectiveConfig> => ({
+        ok: true,
+        config: { plugin },
+        source: "platform",
+      }),
+    );
+    const { r, plugin } = setup({ effective });
+    const observe = vi.fn();
+    plugin("alpha").on("model.request", observe, { mode: "observe" });
+    plugin("beta").on("model.request", () => ({ deny: "no" }), { mode: "policy" });
+
+    const out = await r.run("model.request", modelReq(), signal(), { policyOnly: true });
+    expect(out).toMatchObject({ allowed: false, plugin: "beta" });
+    expect(effective.mock.calls.map(([, name]) => name)).toEqual(["beta"]);
+    expect(observe).not.toHaveBeenCalled();
+  });
+
   it("are fire-and-forget: run never waits for them, and they run even when the call is denied", async () => {
     const { r, plugin } = setup();
     let release: () => void = () => {};

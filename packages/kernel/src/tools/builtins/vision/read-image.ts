@@ -17,7 +17,6 @@ import {
   type HookRunner,
   hookDeniedAudit,
   hookDeniedEvent,
-  hookRequestOf,
   hookScope,
 } from "../../../runtime/hook-calls.js";
 import { appendCounted } from "../../../runtime/model-call.js";
@@ -167,19 +166,14 @@ export async function readImageWithVisionModel(
       },
       signal,
       {
-        beforeSend: async (target, request) => {
-          const base = hookBase(target);
-          if (base && deps.hooks?.has("model.request")) {
-            const verdict = await deps.hooks.run(
-              "model.request",
-              { ...base, request: hookRequestOf(request, deps.log) },
-              signal,
-            );
-            if (!verdict.allowed) {
-              await recordDenial(deps, ctx, runId, step, verdict);
-              throw new VisionDenied();
-            }
-          }
+        hooks: deps.hooks,
+        scope,
+        step,
+        onDenied: async (verdict) => {
+          await recordDenial(deps, ctx, runId, step, verdict);
+          throw new VisionDenied();
+        },
+        beforeSend: async (target) => {
           sent = { ...target, at: Date.now() };
         },
       },

@@ -581,7 +581,8 @@ Extensions can observe or deny tool calls through `ctx.hooks` (see "Hooks" in `.
   one transaction. The denial is sticky per call: a resumed step reuses it and does not rerun hooks.
 - `tool.postExecute` is observe-only and gets the result the model sees, that is, after output
   spilling (`content` is the spilled or truncated text, not the raw output).
-- Hooks fire only for chat conversations and sub-agents (with `parent` set), never in eval replays (`RecordedToolPipeline` runs none).
+- Tool hooks fire for chat conversations and sub-agents (with `parent` set). The replay
+  tool pipeline only reuses recorded results. Its model requests go through model policy.
 
 ## The `Platform` builtin tool
 

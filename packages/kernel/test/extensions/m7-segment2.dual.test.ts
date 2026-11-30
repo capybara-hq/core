@@ -35,8 +35,8 @@ import { enableExtensions, eventsOf, PW, waitFor, waitForTerminal } from "../hel
  *    `model.response` (one per model call), `tool.preExecute` / `tool.postExecute` once each, and one
  *    `usage.report` per `usage` event, each `eventId` exactly once.
  * 3. The probe denies `plugin__fake-tools-ui__write` (its org config): the tool result is `hookDeniedText`, the
- *    trajectory shows the denial, and a single-step eval replay of the run has `drift: []` (replay
- *    runs no hooks).
+ *    trajectory shows the denial. Each single-step replay request passes model policy with purpose
+ *    `eval`, and the replay has `drift: []`.
  * 4. The probe is disabled on the deployment: a full turn later, and after the usage queue has
  *    delivered that turn's events to another subscriber (`hooks-probe-b`, the barrier), the probe's
  *    counters have not moved.
@@ -221,6 +221,7 @@ describe("M7 segment 2: plugin hooks and usage.report (dual replica)", () => {
   let conv: string;
   /** Terminal events seen so far in {@link conv}. */
   let turns = 0;
+  let replayModelRequests = 0;
 
   const send = async (i: 0 | 1, text: string) => {
     const r = await at(i, "POST", `${base}/conversations/${conv}/messages`, { text });
@@ -481,8 +482,10 @@ describe("M7 segment 2: plugin hooks and usage.report (dual replica)", () => {
     expect(results.map((r) => r.modelCallSeq).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual(calls);
     expect(results.map((r) => [r.status, r.drift])).toEqual(results.map(() => ["done", []]));
     expect(done.summary).toMatchObject({ drifted: 0 });
-    // replay runs no hooks (model.request is a policy hook: it would have run before each request)
-    expect((await counts(PROBE))["model.request"]).toBe(modelRequests);
+    replayModelRequests = calls.length;
+    expect((await counts(PROBE))["model.request"]).toBe(modelRequests + replayModelRequests);
+    const probe = await ok(0, "GET", `/plugins/${PROBE}/counts?orgId=${orgId}&purpose=eval`);
+    expect((probe.last as Json)["model.request"]).toMatchObject({ orgId, purpose: "eval" });
   });
 
   it("4. probe disabled on the deployment: its counters stay put through a full turn and its usage deliveries", async () => {
@@ -497,13 +500,13 @@ describe("M7 segment 2: plugin hooks and usage.report (dual replica)", () => {
     const sofar = await usageIds();
     await waitFor(() => deliveredOnce(PROBE, sofar), 30_000, "probe caught up");
     // the observe hooks are fire-and-forget: wait for every expected call (one model.request /
-    // model.response per model_call and per prompt suggestion call; two tool calls, the denied
-    // one had no tool.postExecute)
+    // model.response per live model call, plus model.request for each replay step. The denied
+    // tool call never reaches tool.postExecute.
     const sofarEvents = await eventsOf(db, conv);
     const modelCallsSoFar =
       ofType(sofarEvents, "model_call").length + suggestionUsage(sofarEvents).length;
     const expected = {
-      "model.request": modelCallsSoFar,
+      "model.request": modelCallsSoFar + replayModelRequests,
       "model.response": modelCallsSoFar,
       "tool.preExecute": 2,
       "tool.postExecute": 1,

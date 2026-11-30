@@ -16,6 +16,7 @@ import {
   type ModelResponseHookPayload,
   POLICY_HOOKS,
   type ToolPreHookPayload,
+  type UnscopedModelCallRequestHookPayload,
   validatePermissions,
 } from "../src/index.js";
 
@@ -106,7 +107,7 @@ describe("hook mount points", () => {
     expectTypeOf<ModelRequestHookPayload["conversationId"]>().toEqualTypeOf<string | undefined>();
     expectTypeOf<
       Exclude<ModelRequestHookPayload, Embedding | ImageRequestHookPayload>
-    >().toEqualTypeOf<ModelCallRequestHookPayload>();
+    >().toEqualTypeOf<ModelCallRequestHookPayload | UnscopedModelCallRequestHookPayload>();
   });
 
   it("purpose image narrows the model hook payloads to the image ones", () => {
