@@ -3,7 +3,7 @@
 // the pending binding) with no browser read; a client navigation with nothing cached draws
 // AuthPage's loading shape. /setup keeps its layout's status. A sign-in tells the other tabs
 // (§3.2), drops the cache, then navigates the whole document (ruling R4).
-import { act, cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import enCatalog from "../messages/en.json";
@@ -13,6 +13,7 @@ import { withProductName } from "../src/i18n/product";
 import { authSourcesQuery } from "../src/lib/query/auth";
 import { json, noContent, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
+import { withPageUrl } from "./support/page";
 import { renderAuthRouteWithCache, renderRouteEmptyCache } from "./support/query";
 import { ME, testQueryClient } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes, renderServer } from "./support/server";
@@ -87,6 +88,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(window, "capybaraShell");
 });
 
 describe("/login", () => {
@@ -153,6 +155,45 @@ describe("/login", () => {
 });
 
 describe("/setup", () => {
+  it("/setup: a shell opens setup in the system browser and checks again before going to sign-in", async () => {
+    resetNavigation("/setup");
+    const open = vi.fn().mockResolvedValue(undefined);
+    Object.assign(window, {
+      capybaraShell: { version: 1, capabilities: { "openExternal@1": { open } }, on: vi.fn() },
+    });
+    let needsSetup = true;
+    const browser = stubApi({ "GET /api/v1/setup": () => json(200, { needsSetup }) });
+    renderServer(
+      <ServerSetupStatusProvider value={true}>{await SetupPage({})}</ServerSetupStatusProvider>,
+    );
+    expect(screen.queryByRole("button", { name: en.setup.submit })).toBeNull();
+    expect(screen.queryByLabelText(en.setup.setupTokenLabel)).toBeNull();
+    expect(
+      screen.getByText("This platform is not set up yet. Complete setup in your browser."),
+    ).toBeTruthy();
+    const openSetup = screen.getByRole("button", { name: "Open setup in browser" });
+    withPageUrl("https://platform.example/setup?error=validation_failed", () =>
+      fireEvent.click(openSetup),
+    );
+    expect(open).toHaveBeenCalledExactlyOnceWith("https://platform.example/setup");
+    expect(browser).toEqual([]);
+
+    const check = screen.getByRole("button", { name: "I've finished setup, check again" });
+    const user = userEvent.setup();
+    await user.click(check);
+    await vi.waitFor(() => expect(browser).toHaveLength(1));
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Open setup in browser" })).toBeTruthy();
+
+    needsSetup = false;
+    await user.click(check);
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledExactlyOnceWith("/login"));
+    expect(browser.map(({ method, url }) => [method, url])).toEqual([
+      ["GET", "/api/v1/setup"],
+      ["GET", "/api/v1/setup"],
+    ]);
+  });
+
   it("/setup: a first render from the layout's status makes no browser read; setting up tells the other tabs and drops the cache", async () => {
     const browser = stubApi({
       "POST /api/v1/setup": () => json(200, { account: { id: "a1" } }),
@@ -163,6 +204,7 @@ describe("/setup", () => {
       <ServerSetupStatusProvider value={true}>{await SetupPage({})}</ServerSetupStatusProvider>,
       { client },
     );
+    expect(screen.queryByRole("button", { name: "Open setup in browser" })).toBeNull();
     await settle();
     expect(browser).toEqual([]);
     let cachedAtNavigation = -1;

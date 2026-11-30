@@ -82,7 +82,13 @@
     "submit": "完成初始化",
     "alreadyDone": "系统已完成初始化。",
     "goToLogin": "前往登录",
-    "setupTokenHint": "仅当部署配置了初始化令牌时需要。"
+    "setupTokenHint": "仅当部署配置了初始化令牌时需要。",
+    "browserHandoff": {
+      "intro": "这个平台还没完成初始化，请在浏览器中完成设置。",
+      "open": "在浏览器中打开设置",
+      "checkAgain": "我已完成，重新检查",
+      "openFailed": "无法在浏览器中打开设置，请重试。"
+    }
   },
   "home": {
     "createOrg": {

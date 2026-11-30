@@ -72,7 +72,8 @@ export const createOrg = (name: string) =>
 export const setCurrentOrg = (orgId: string | null) =>
   apiFetch<void>("/api/v1/me/current-org", { method: "PUT", body: JSON.stringify({ orgId }) });
 
-export const getSetupStatus = () => apiFetch<{ needsSetup: boolean }>("/api/v1/setup");
+export const getSetupStatus = () =>
+  apiFetch<{ needsSetup: boolean }>("/api/v1/setup", { cache: "no-store" });
 
 /** 完成初始化向导；成功后内核直接登录（设会话 Cookie）。 */
 export const completeSetup = (input: SetupInput) =>

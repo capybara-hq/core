@@ -82,7 +82,13 @@
     "submit": "Complete setup",
     "alreadyDone": "Setup has already been completed.",
     "goToLogin": "Go to sign in",
-    "setupTokenHint": "Only needed if the deployment configured a setup token."
+    "setupTokenHint": "Only needed if the deployment configured a setup token.",
+    "browserHandoff": {
+      "intro": "This platform is not set up yet. Complete setup in your browser.",
+      "open": "Open setup in browser",
+      "checkAgain": "I've finished setup, check again",
+      "openFailed": "Could not open setup in your browser. Try again."
+    }
   },
   "home": {
     "createOrg": {
