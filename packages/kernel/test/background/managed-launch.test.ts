@@ -585,7 +585,6 @@ describe("managed background launch identity", () => {
     expect(row.launch_state).toBe("acknowledged");
     expect(row.execution_ref).toEqual(f.provider.launched.get(f.operationId));
     expect(new Date(row.sandbox_created_at ?? 0).getTime()).toBe(GENERATION);
-    expect(row.sid).toBeNull();
     const i = await f.intent();
     expect(i?.state).toBe("background-running");
     expect(i?.execution_ref).toEqual(row.execution_ref);
@@ -970,7 +969,10 @@ describe("managed background launch identity", () => {
         trigger_account_id: owner.id,
         description: "other",
         command: "other",
-        sid: "123",
+        launch_state: "pending",
+        operation_id: randomUUID(),
+        working_root: "/work",
+        retain_until: new Date(Date.now() + 86_400_000),
         output_path: "/work/.capybara/tasks/bt_aaaaaa.out",
         deadline_at: new Date(Date.now() + 60_000),
         sandbox_created_at: new Date(GENERATION),
@@ -1612,6 +1614,7 @@ describe("exact revocation of running background authority (8.4 B3)", () => {
         device_id: f.deviceId,
         provider: PROVIDER,
         instance_generation: String(GENERATION),
+        confirmed: true,
       };
       await f.db
         .insertInto("device_instance_destructions")
@@ -1654,21 +1657,17 @@ describe("exact revocation of running background authority (8.4 B3)", () => {
         instance_generation: String(GENERATION),
       })
       .execute();
-    const registry = k.app.get(DeviceProviders);
-    const entry = registry.forDevice(PROVIDER);
-    if (!entry) throw new Error("missing fixture provider");
-    const lookup = vi.spyOn(registry, "forDevice");
-    lookup.mockReturnValue(undefined);
+    // Historical best-effort records carry no attestation even when a provider is loaded.
     await reconcileJob().revoke(f.operationId);
     expect((await f.intent())?.revoke_acknowledged).toBe(false);
-    // Old dial-in records could be written after a best-effort destroy on an offline device.
-    lookup.mockReturnValue({
-      ...entry,
-      impl: { ...entry.impl, dialIn: { onHello: async () => ({ ok: true }) } },
-    });
-    await reconcileJob().revoke(f.operationId);
-    expect((await f.intent())?.revoke_acknowledged).toBe(false);
-    lookup.mockRestore();
+    await f.db
+      .updateTable("device_instance_destructions")
+      .set({ confirmed: true })
+      .where("device_id", "=", f.deviceId)
+      .where("provider", "=", PROVIDER)
+      .where("instance_generation", "=", String(GENERATION))
+      .execute();
+    vi.spyOn(k.app.get(DeviceProviders), "forDevice").mockReturnValue(undefined);
     await reconcileJob().revoke(f.operationId);
     expect((await f.intent())?.revoke_acknowledged).toBe(true);
     expect(f.provider.stops).toEqual([]);

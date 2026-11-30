@@ -8,7 +8,7 @@ import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BackgroundTaskFinisher } from "../../src/background/finish.js";
-import { newTaskId, taskOutputPath } from "../../src/background/launch.js";
+import { newTaskId } from "../../src/background/launch.js";
 import {
   BACKGROUND_PRUNE_JOB,
   BackgroundTaskPollJob,
@@ -42,6 +42,7 @@ import {
   launchManaged,
   type ManagedLauncher,
 } from "../helpers/background-fake.js";
+import { taskReservation } from "../helpers/background-reservation.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -193,31 +194,19 @@ type Conv = ManagedLauncher & { deviceId: string };
  * A new conversation (seeded in the database) bound to a device of its own, its actor an org
  * member (a managed call's actor must be one), with a running claimed run.
  */
-/** A legacy row of `c` (no launch writes one any more: rows from before the cutover). */
-function legacyRow(c: Conv, id: string, startedAt: Date) {
-  return {
-    id,
-    orgId: c.orgId,
-    conversationId: c.conversationId,
-    sandboxConversationId: c.conversationId,
-    deviceId: c.deviceId,
-    runId: "run-x",
-    callId: "call-x",
-    triggerAccountId: c.accountId,
-    description: "d",
-    command: "true",
-    sid: null,
-    outputPath: taskOutputPath(id),
-    startedAt,
-    deadlineAt: new Date(startedAt.getTime() + 3_600_000),
-    sandboxCreatedAt: null,
-  };
-}
-
-/** A legacy reservation that never started (its launch died before the cutover). */
-async function legacyReservation(c: Conv, startedAt: Date): Promise<string> {
+async function pendingReservation(c: Conv, startedAt: Date): Promise<string> {
   const id = newTaskId();
-  await store.insert(legacyRow(c, id, startedAt), "reserved");
+  await store.reserveManaged(
+    taskReservation({
+      id,
+      orgId: c.orgId,
+      conversationId: c.conversationId,
+      deviceId: c.deviceId,
+      triggerAccountId: c.accountId,
+      startedAt,
+    }),
+    20,
+  );
   return id;
 }
 
@@ -401,7 +390,6 @@ describe("polling", () => {
     expect(await store.get(t.id)).toMatchObject({
       status: "lost",
       lostReason: "sandbox_suspended",
-      killPending: false,
     });
     // the poll neither resumed the sandbox nor ran anything in it
     const st = await db
@@ -441,7 +429,6 @@ describe("polling", () => {
     expect(await store.get(t.id)).toMatchObject({
       status: "lost",
       lostReason: "sandbox_recreated",
-      killPending: false,
     });
   });
 
@@ -484,9 +471,9 @@ describe("polling", () => {
     expect((await status()).status).toBe("suspended");
   });
 
-  it("skips a legacy reservation that never started", async () => {
+  it("skips a pending reservation that never started", async () => {
     const c = await conversation();
-    const id = await legacyReservation(c, new Date());
+    const id = await pendingReservation(c, new Date());
     expect(await job.pollOnce()).toBe(0);
     expect((await store.get(id))?.status).toBe("running");
     await settleRow(id);
@@ -496,7 +483,7 @@ describe("polling", () => {
     const c = await conversation();
     // only an abandoned reservation of its own: its frame comes from the abandoned path alone
     const lone = await conversation();
-    const reserve = (startedAt: Date, conv = c) => legacyReservation(conv, startedAt);
+    const reserve = (startedAt: Date, conv = c) => pendingReservation(conv, startedAt);
     const limit = launchAbandonedAfterMs(k.app.get(KernelConfigService).get());
     // derived from config: twice the launch call's pipeline limit, so well over the lease wait
     const cfg = k.app.get(KernelConfigService).get();
@@ -514,14 +501,6 @@ describe("polling", () => {
     await sql`UPDATE capybara.background_tasks
       SET stopping_at = now() - ${STOP_CLAIM_TTL_MS + 1000}::integer * interval '1 millisecond'
       WHERE id = ${staleClaim}`.execute(raw);
-    // a legacy launch that had started (its sid and instance recorded) is no reservation
-    const completing = newTaskId();
-    await store.insert({
-      ...legacyRow(c, completing, old),
-      sid: "424242",
-      sandboxCreatedAt: new Date(),
-    });
-
     const publish = vi.spyOn(k.app.get(EventLog), "publishChanged");
     await job.pollOnce();
     // a client that listed the reservations as running refreshes (M4)
@@ -530,7 +509,6 @@ describe("polling", () => {
     expect(await store.get(abandoned)).toMatchObject({
       status: "failed",
       lostReason: "launch_abandoned",
-      sid: null,
     });
     expect((await store.get(abandoned))?.finishedAt).not.toBeNull();
     // no event: the command never started and the model never saw the task's id
@@ -543,9 +521,6 @@ describe("polling", () => {
     expect(await finishedEvents(c.conversationId, staleClaim)).toEqual([]);
     expect((await store.get(young))?.status).toBe("running");
     expect((await store.get(claimed))?.status).toBe("running");
-    // the started legacy row keeps its sid and is never failed as abandoned
-    expect((await store.get(completing))?.sid).toBe("424242");
-    expect((await store.get(completing))?.lostReason).not.toBe("launch_abandoned");
     for (const id of [young, claimed]) await settleRow(id);
   });
 });
@@ -644,9 +619,9 @@ describe("stopping", () => {
     expect(await alive(c, t)).toBe(true);
   });
 
-  it("a stop of a legacy reservation only claims it (the poller fails it as abandoned)", async () => {
+  it("a stop of a pending reservation only claims it (the poller fails it as abandoned)", async () => {
     const c = await conversation();
-    const id = await legacyReservation(c, new Date());
+    const id = await pendingReservation(c, new Date());
     const row = await stopper.stop((await store.get(id)) as BackgroundTaskRow, "person");
     expect(row.status).toBe("running");
     expect(row.stoppingAt).toBeInstanceOf(Date);

@@ -32,8 +32,7 @@ export interface BackgroundTaskRow {
    */
   sandboxConversationId: string;
   /**
-   * The device the task runs in (the root conversation's when it was launched): its instance
-   * is where the task's processes are. Null only for tasks from before devices (all finished).
+   * The device bound to the root conversation when this task was launched.
    */
   deviceId: string | null;
   runId: string;
@@ -41,15 +40,6 @@ export interface BackgroundTaskRow {
   triggerAccountId: string;
   description: string;
   command: string;
-  /**
-   * A legacy row's recorded session id; null on every managed row (a task is never identified by
-   * a SID). Kept for the retirement gate's enumeration and display only.
-   */
-  sid: string | null;
-  /**
-   * The output file: absolute on a managed row; a legacy row reserved but never started kept a
-   * relative one (`taskOutputFile` in launch.ts).
-   */
   outputPath: string;
   status: BackgroundTaskStatus;
   lostReason: string | null;
@@ -59,21 +49,19 @@ export interface BackgroundTaskRow {
   deadlineAt: Date;
   /** The sandbox instance the task started in; null until a managed start is acknowledged. */
   sandboxCreatedAt: Date | null;
-  /** Marked lost while its process may still exist. */
-  killPending: boolean;
   /** The bytes `TaskOutput` has already returned. */
   readOffset: number;
   /** When a stop claimed the task ({@link BackgroundTaskStore.claimStop}); null otherwise. */
   stoppingAt: Date | null;
-  /** `legacy` for SID-launched rows; a managed launch's durable state otherwise (0152). */
+  /** The launch's durable state. */
   launchState: BackgroundLaunchState;
-  /** A managed task's stable start operation (null for legacy rows). */
+  /** A managed task's stable start operation. */
   operationId: string | null;
   /** A managed task's trusted working root, persisted before dispatch. */
   workingRoot: string | null;
   /** A managed task's output retention deadline, part of its start input. */
   retainUntil: Date | null;
-  /** The exact typed start result; never inferred from a SID, PID or path. */
+  /** The exact execution reference returned by the provider. */
   executionRef: SandboxExecutionRef | null;
   /** A managed task's held instance (its handle id), bound at dispatch. */
   instanceId: string | null;
@@ -98,10 +86,6 @@ export type CancelFailure = "unreachable" | "failed";
 
 /** Who asked for a managed task's stop: their wake rule holds for its later finish. */
 export type CancelRequester = "tool" | "person" | "conversation_deleted" | "subagent_end";
-
-/** Whether `task` is a managed (exact-ref) task rather than a legacy SID one. */
-export const isManagedTask = (task: Pick<BackgroundTaskRow, "launchState">): boolean =>
-  task.launchState !== "legacy";
 
 /** A managed launch's reservation: everything known before the start is dispatched. */
 export interface ManagedTaskReservation {
@@ -131,28 +115,6 @@ export type ManagedReservation =
   | { kind: "existing"; row: BackgroundTaskRow }
   | { kind: "full" };
 
-export type BackgroundTaskInsert = Omit<
-  BackgroundTaskRow,
-  | "status"
-  | "finishedAt"
-  | "exitCode"
-  | "lostReason"
-  | "killPending"
-  | "readOffset"
-  | "stoppingAt"
-  | "launchState"
-  | "operationId"
-  | "workingRoot"
-  | "retainUntil"
-  | "executionRef"
-  | "instanceId"
-  | "instanceGeneration"
-  | "cancelRequestedAt"
-  | "cancelRequestedBy"
-  | "cancelFailure"
-  | "cancelFailureDetail"
->;
-
 const toRow = (r: Selectable<BackgroundTasksTable>): BackgroundTaskRow => ({
   id: r.id,
   orgId: r.org_id,
@@ -164,7 +126,6 @@ const toRow = (r: Selectable<BackgroundTasksTable>): BackgroundTaskRow => ({
   triggerAccountId: r.trigger_account_id,
   description: r.description,
   command: r.command,
-  sid: r.sid,
   outputPath: r.output_path,
   status: r.status,
   lostReason: r.lost_reason,
@@ -173,7 +134,6 @@ const toRow = (r: Selectable<BackgroundTasksTable>): BackgroundTaskRow => ({
   finishedAt: r.finished_at === null ? null : new Date(r.finished_at),
   deadlineAt: new Date(r.deadline_at),
   sandboxCreatedAt: r.sandbox_created_at === null ? null : new Date(r.sandbox_created_at),
-  killPending: r.kill_pending,
   readOffset: Number(r.read_offset),
   stoppingAt: r.stopping_at === null ? null : new Date(r.stopping_at),
   launchState: r.launch_state,
@@ -206,9 +166,7 @@ const unclaimed = sql<boolean>`(stopping_at IS NULL OR stopping_at < now() - ${S
  *
  * A launch reserves its managed row ({@link BackgroundTaskStore.reserveManaged}: `running`,
  * `pending`) before the start is dispatched; the operation facade then moves its durable launch
- * state. No launch writes a legacy (SID) row any more: those left from before are only finished
- * here and retired by `RetireLegacyTasksJob`; a legacy reservation that never started is failed
- * by the poller ({@link BackgroundTaskStore.failAbandonedLaunches}).
+ * state. The poller fails abandoned pending reservations.
  */
 @Injectable()
 export class BackgroundTaskStore {
@@ -235,7 +193,7 @@ export class BackgroundTaskStore {
       .selectAll()
       .where("run_id", "=", row.runId)
       .where("call_id", "=", row.callId)
-      .where("launch_state", "<>", "legacy")
+      .where("operation_id", "is not", null)
       .executeTakeFirst();
     if (previous) return { kind: "existing", row: toRow(previous) };
     if ((await this.countRunning(row.sandboxConversationId)) >= maxTasks) return { kind: "full" };
@@ -252,7 +210,6 @@ export class BackgroundTaskStore {
         trigger_account_id: row.triggerAccountId,
         description: row.description,
         command: row.command,
-        sid: null,
         output_path: row.outputPath,
         started_at: row.startedAt,
         deadline_at: row.deadlineAt,
@@ -331,7 +288,7 @@ export class BackgroundTaskStore {
 
   /**
    * Finishes as `failed` (`lost_reason` `launch_abandoned`) every reservation that started before
-   * `before`, never dispatched (a managed `pending` row, or a legacy row that never got its sid)
+   * `before`, never dispatched (still pending)
    * and is not claimed by a live stop: the launch that reserved it died (a crashed replica). A
    * stop's claim older than {@link STOP_CLAIM_TTL_MS} does not hold it: a stop only claims a
    * reservation and leaves the rest to the launch, so a dead launch would keep it (and its slot of
@@ -355,12 +312,11 @@ export class BackgroundTaskStore {
           stopping_at: null,
           // a managed reservation that never dispatched settles; dispatch is conditional on
           // `pending`, so a launch racing this update either wins or is refused before effects
-          launch_state: sql<BackgroundLaunchState>`CASE WHEN launch_state = 'pending' THEN 'terminal' ELSE launch_state END`,
+          launch_state: "terminal",
         })
         .where("status", "=", "running")
-        .where("sid", "is", null)
         // never a dispatched, acknowledged or cancel-pending managed task
-        .where("launch_state", "in", ["legacy", "pending"])
+        .where("launch_state", "=", "pending")
         .where(unclaimed)
         .where("started_at", "<", before)
         .returning(["id", "conversation_id", "sandbox_conversation_id"])
@@ -373,41 +329,8 @@ export class BackgroundTaskStore {
     });
   }
 
-  /**
-   * Inserts a legacy row: no launch writes one any more; only rows from before (and tests of their
-   * retirement) exist. `legacyDispatch` (0157) defaults to `unknown`: a row is "never dispatched"
-   * only when its reservation says so.
-   */
-  async insert(
-    row: BackgroundTaskInsert,
-    legacyDispatch: "unknown" | "reserved" = "unknown",
-  ): Promise<void> {
-    await this.db
-      .insertInto("background_tasks")
-      .values({
-        legacy_dispatch: legacyDispatch,
-        id: row.id,
-        org_id: row.orgId,
-        conversation_id: row.conversationId,
-        sandbox_conversation_id: row.sandboxConversationId,
-        device_id: row.deviceId,
-        run_id: row.runId,
-        call_id: row.callId,
-        trigger_account_id: row.triggerAccountId,
-        description: row.description,
-        command: row.command,
-        sid: row.sid,
-        output_path: row.outputPath,
-        started_at: row.startedAt,
-        deadline_at: row.deadlineAt,
-        sandbox_created_at: row.sandboxCreatedAt,
-      })
-      .execute();
-  }
-
   /** The managed task launched by start operation `operationId`, if its row still exists. */
-  // org-filter: by start operation id read from a kernel-written row (operation intent or
-  // retirement marker), not caller input
+  // org-filter: by start operation id read from the kernel-written operation intent
   async byOperation(operationId: string): Promise<BackgroundTaskRow | undefined> {
     const r = await this.db
       .selectFrom("background_tasks")
@@ -438,6 +361,7 @@ export class BackgroundTaskStore {
   async get(id: string): Promise<BackgroundTaskRow | undefined> {
     const r = await this.db
       .selectFrom("background_tasks")
+      .where("operation_id", "is not", null)
       .selectAll()
       .where("id", "=", id)
       .executeTakeFirst();
@@ -450,6 +374,7 @@ export class BackgroundTaskStore {
   async runningIn(sandboxConversationId: string): Promise<BackgroundTaskRow[]> {
     const rows = await this.db
       .selectFrom("background_tasks")
+      .where("operation_id", "is not", null)
       .selectAll()
       .where("sandbox_conversation_id", "=", sandboxConversationId)
       .where("status", "=", RUNNING_TASK_STATUS)
@@ -457,30 +382,6 @@ export class BackgroundTaskStore {
       .orderBy("id", "asc")
       .execute();
     return rows.map(toRow);
-  }
-
-  /**
-   * Every running legacy task that started in an instance and no live stop claimed, across
-   * sandboxes, oldest first: what the poller finishes once its instance is gone (never by an
-   * exec). A legacy reservation that never started is failed as abandoned, a claimed task is left
-   * to its stop.
-   */
-  // org-filter: deployment-wide background-task poller sweep across all orgs; each row is
-  // handled in its own org
-  async runningLegacy(): Promise<BackgroundTaskRow[]> {
-    return asPlatform("deployment-wide background-task poller sweep across all orgs", async () => {
-      const rows = await this.db
-        .selectFrom("background_tasks")
-        .selectAll()
-        .where("status", "=", "running")
-        .where("launch_state", "=", "legacy")
-        .where("sandbox_created_at", "is not", null)
-        .where(unclaimed)
-        .orderBy("started_at", "asc")
-        .orderBy("id", "asc")
-        .execute();
-      return rows.map(toRow);
-    });
   }
 
   /**
@@ -579,7 +480,7 @@ export class BackgroundTaskStore {
       })
       .where("id", "=", id)
       .where("status", "=", "running")
-      .where("launch_state", "<>", "legacy")
+      .where("operation_id", "is not", null)
       .execute();
   }
 
@@ -602,7 +503,7 @@ export class BackgroundTaskStore {
       })
       .where("id", "=", id)
       .where("status", "=", "running")
-      .where("launch_state", "<>", "legacy")
+      .where("operation_id", "is not", null)
       .execute();
   }
 
@@ -612,6 +513,7 @@ export class BackgroundTaskStore {
   async runningOwnedBy(conversationId: string): Promise<BackgroundTaskRow[]> {
     const rows = await this.db
       .selectFrom("background_tasks")
+      .where("operation_id", "is not", null)
       .selectAll()
       .where("conversation_id", "=", conversationId)
       .where("status", "=", "running")
@@ -634,6 +536,7 @@ export class BackgroundTaskStore {
     const [rows, count] = await Promise.all([
       this.db
         .selectFrom("background_tasks")
+        .where("operation_id", "is not", null)
         .selectAll()
         .where("conversation_id", "=", conversationId)
         .where("status", "<>", "running")
@@ -657,6 +560,7 @@ export class BackgroundTaskStore {
   async countRunning(sandboxConversationId: string): Promise<number> {
     const r = await this.db
       .selectFrom("background_tasks")
+      .where("operation_id", "is not", null)
       .select((eb) => eb.fn.countAll().as("n"))
       .where("sandbox_conversation_id", "=", sandboxConversationId)
       .where("status", "=", "running")
@@ -671,6 +575,7 @@ export class BackgroundTaskStore {
     if (conversationIds.length === 0) return [];
     const rows = await this.db
       .selectFrom("background_tasks")
+      .where("operation_id", "is not", null)
       .selectAll()
       .where("conversation_id", "in", conversationIds)
       .orderBy("started_at", "desc")
@@ -680,9 +585,9 @@ export class BackgroundTaskStore {
   }
 
   /**
-   * Conditional `running` to a final status; false when the row was no longer running (another
+   * Conditional `running` to a final status; no row when the task was no longer running (another
    * path finished it first), or, with `opts.unclaimed` (the poller), when a live stop claimed it.
-   * The caller's transaction also appends the finished event.
+   * The returned requester is the one recorded when the conditional update won.
    */
   @Transactional({ propagation: "mandatory" })
   async finish(
@@ -691,10 +596,9 @@ export class BackgroundTaskStore {
       status: Exclude<BackgroundTaskStatus, "running">;
       exitCode?: number | null;
       lostReason?: string;
-      killPending?: boolean;
     },
-    opts: { unclaimed?: boolean; managed?: "terminal" | "cancel-pending" } = {},
-  ): Promise<boolean> {
+    opts: { unclaimed?: boolean; launchState: "terminal" | "cancel-pending" },
+  ): Promise<{ cancel_requested_by: CancelRequester | null } | undefined> {
     // org-filter: by task id: callers check ownership first (ownedTask: the calling
     // conversation; TasksService.owned: org and conversation scope) or pass the id of a row
     // they already read
@@ -706,18 +610,14 @@ export class BackgroundTaskStore {
         exit_code: to.exitCode ?? null,
         lost_reason: to.lostReason ?? null,
         stopping_at: null,
-        ...(to.killPending !== undefined && { kill_pending: to.killPending }),
         // a managed task's settlement: `terminal` only on verified evidence; an uncertain end
         // (lost) keeps its owed cancellation record
-        ...(opts.managed !== undefined && {
-          launch_state: sql<BackgroundLaunchState>`CASE WHEN launch_state = 'legacy' THEN 'legacy' ELSE ${opts.managed} END`,
-        }),
+        launch_state: opts.launchState,
       })
       .where("id", "=", id)
       .where("status", "=", "running");
     if (opts.unclaimed) q = q.where(unclaimed);
-    const r = await q.executeTakeFirst();
-    return Number(r.numUpdatedRows) > 0;
+    return q.returning("cancel_requested_by").executeTakeFirst();
   }
 
   /** Moves the read offset forward only (a concurrent reader never moves it back). */
@@ -732,20 +632,9 @@ export class BackgroundTaskStore {
       .execute();
   }
 
-  // org-filter: by task id: callers check ownership first (ownedTask: the calling conversation;
-  // TasksService.owned: org and conversation scope) or pass the id of a row they already read
-  async clearKill(ids: string[]): Promise<void> {
-    if (ids.length === 0) return;
-    await this.db
-      .updateTable("background_tasks")
-      .set({ kill_pending: false })
-      .where("id", "in", ids)
-      .execute();
-  }
-
   /**
    * Deletes finished tasks that ended before `before`; a running one is never deleted, nor a
-   * managed record whose launch or cancellation is still uncertain (only `legacy` and settled
+   * managed record whose launch or cancellation is still uncertain (only settled
    * `terminal` rows go).
    */
   // org-filter: deployment-wide retention sweep across all orgs (finished rows past their age)
@@ -754,7 +643,7 @@ export class BackgroundTaskStore {
       const r = await this.db
         .deleteFrom("background_tasks")
         .where("status", "<>", "running")
-        .where("launch_state", "in", ["legacy", "terminal"])
+        .where("launch_state", "=", "terminal")
         .where("finished_at", "<", before)
         .executeTakeFirst();
       return Number(r.numDeletedRows);

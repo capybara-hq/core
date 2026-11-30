@@ -8,9 +8,8 @@ import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { oweEnsureRun } from "../runtime/run-jobs.js";
 import { OPERATION_REVOKE } from "../sandbox/operation-intents.js";
-import { taskOutputFile } from "./launch.js";
 import { LAST_LINES_MAX_CHARS } from "./session.js";
-import { type BackgroundTaskRow, BackgroundTaskStore, isManagedTask } from "./store.js";
+import { type BackgroundTaskRow, BackgroundTaskStore, type CancelRequester } from "./store.js";
 
 /** Where a task ends (as {@link BackgroundTaskStore.finish} takes it). */
 export type BackgroundFinish = Parameters<BackgroundTaskStore["finish"]>[1];
@@ -21,6 +20,19 @@ export type BackgroundFinish = Parameters<BackgroundTaskStore["finish"]>[1];
  * stopped background sub-agent).
  */
 export type BackgroundStoppedBy = "person" | "deletion" | "subagent_end";
+
+/** The finish options of a stop asked for by `by`: who stopped it decides whether it may wake. */
+export function stoppedByOpts(by: CancelRequester | null): { stoppedBy?: BackgroundStoppedBy } {
+  const stoppedBy: BackgroundStoppedBy | undefined =
+    by === "person"
+      ? "person"
+      : by === "conversation_deleted"
+        ? "deletion"
+        : by === "subagent_end"
+          ? "subagent_end"
+          : undefined;
+  return stoppedBy === undefined ? {} : { stoppedBy };
+}
 
 /** The idempotency key of a task's `background_task_finished` event. */
 export const finishedEventKey = (taskId: string): string => `background_task_finished:${taskId}`;
@@ -71,12 +83,8 @@ export class BackgroundTaskFinisher {
     reported: boolean,
     opts: { unclaimed?: boolean; stoppedBy?: BackgroundStoppedBy; keepOwed?: boolean } = {},
   ): Promise<boolean> {
-    const managed = isManagedTask(task)
-      ? to.status === "lost" || opts.keepOwed
-        ? ("cancel-pending" as const)
-        : ("terminal" as const)
-      : undefined;
-    if (managed !== undefined && task.operationId !== null)
+    const launchState = to.status === "lost" || opts.keepOwed ? "cancel-pending" : "terminal";
+    if (task.operationId !== null)
       await this.db
         .selectFrom("sandbox_operation_intents")
         .select("operation_id")
@@ -84,14 +92,13 @@ export class BackgroundTaskFinisher {
         .where("org_id", "=", task.orgId)
         .forUpdate()
         .executeTakeFirst();
-    if (
-      !(await this.store.finish(task.id, to, {
-        ...(opts.unclaimed !== undefined && { unclaimed: opts.unclaimed }),
-        ...(managed !== undefined && { managed }),
-      }))
-    )
-      return false;
-    if (managed === "terminal" && task.operationId !== null)
+    const finished = await this.store.finish(task.id, to, {
+      ...(opts.unclaimed !== undefined && { unclaimed: opts.unclaimed }),
+      launchState,
+    });
+    if (!finished) return false;
+    const stoppedBy = stoppedByOpts(finished.cancel_requested_by).stoppedBy ?? opts.stoppedBy;
+    if (launchState === "terminal" && task.operationId !== null)
       await this.db
         .updateTable("sandbox_operation_intents")
         .set({ state: "completed", updated_at: new Date() })
@@ -101,8 +108,8 @@ export class BackgroundTaskFinisher {
         .execute();
     // A lost end (supervision lost, instance gone or replaced) is no proof the process is gone:
     // its running authority is retired and the exact cancellation is owed to the revoke worker,
-    // which acknowledges it only on a verified stop (an unresolvable one waits for retirement).
-    if (managed === "cancel-pending" && task.operationId !== null) {
+    // which acknowledges it only on an exact stop, exit or confirmed incarnation destruction.
+    if (launchState === "cancel-pending" && task.operationId !== null) {
       const retired = await this.db
         .updateTable("sandbox_operation_intents")
         .set({ state: "revoked", outcome_unknown: true, updated_at: new Date() })
@@ -134,16 +141,16 @@ export class BackgroundTaskFinisher {
             lastLines.length > LAST_LINES_MAX_CHARS
               ? lastLines.slice(-LAST_LINES_MAX_CHARS)
               : lastLines,
-          outputPath: taskOutputFile(task.outputPath),
+          outputPath: task.outputPath,
           reported,
           ...(to.lostReason !== undefined && { lostReason: to.lostReason }),
-          ...(opts.stoppedBy !== undefined && { stoppedBy: opts.stoppedBy }),
+          ...(stoppedBy !== undefined && { stoppedBy }),
         },
       },
     ]);
     // a finish that may wake the conversation owes the ensure-run backstop with its event: the
     // wake after the commit (`BackgroundWake`) may never happen (transactional outbox spec §6)
-    if (event && !reported && opts.stoppedBy === undefined) {
+    if (event && !reported && stoppedBy === undefined) {
       await oweEnsureRun(this.outbox, task.conversationId, event.seq, task.orgId);
     }
     const conversations = [...new Set([task.conversationId, task.sandboxConversationId])];

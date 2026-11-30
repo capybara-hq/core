@@ -15,7 +15,7 @@ import { loadPeople, type PersonRef } from "../identity/account-avatar.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { rootConversationOf } from "../runtime/subagents/child.js";
-import { retirementPending, SandboxService } from "../sandbox/sandbox.service.js";
+import { SandboxService } from "../sandbox/sandbox.service.js";
 import { UUID_RE } from "../ui/registry.js";
 import { finishedEventKey } from "./finish.js";
 import { TASK_ID_RE } from "./launch.js";
@@ -36,7 +36,6 @@ import {
   type BackgroundTaskStatus,
   BackgroundTaskStore,
   type CancelFailure,
-  isManagedTask,
   STOP_CLAIM_TTL_MS,
 } from "./store.js";
 
@@ -92,8 +91,7 @@ export interface BackgroundTaskView {
  * `suspended` (the instance is suspended; reading never resumes it), `rebuilt` (the instance the
  * task ran in is gone, and its files with it), `output_missing` (the instance runs but the output
  * is gone), `no_access` (the conversation's owner may no longer use the device), `unavailable`
- * (the device's provider is not loaded), `read_failed` (the exact read failed, or the task is a
- * finished legacy one, whose output is never read live).
+ * (the device's provider is not loaded), `read_failed` (the exact read failed).
  */
 export type OutputUnavailableReason =
   | "starting"
@@ -244,7 +242,7 @@ export class BackgroundTasks {
    * A person's stop. Returns the row after the stop: `running` with `stopping` true when another
    * stop already claimed the task (or the task is a reservation still launching, which its launch
    * then kills), or when the device has not applied it yet (`stopWaiting`, the stop owed and
-   * delivered by the poller); a legacy task's retirement refusal throws. Writes the `background_task.stopped` audit event.
+   * delivered by the poller). Writes the `background_task.stopped` audit event.
    */
   async stop(
     orgId: string,
@@ -255,8 +253,6 @@ export class BackgroundTasks {
     auditDetail?: Record<string, unknown>,
   ): Promise<BackgroundTaskView> {
     const task = await this.owned(orgId, conversationId, accountId, taskId);
-    // the stopper refuses a running legacy task's stop with the retirement refusal while its
-    // instance runs (it is never signalled)
     const after = await this.stopper.stop(task, "person");
     await audit(this.db.db, {
       actorAccountId: accountId,
@@ -302,7 +298,7 @@ export class BackgroundTasks {
     tail: number,
   ): Promise<BackgroundTaskOutput> {
     const task = await this.owned(orgId, conversationId, accountId, taskId);
-    const read = await this.readLive(orgId, task, tail);
+    const read = await this.readManaged(orgId, task, tail);
     if (read.kind === "ok") return { ...read.value, source: "live" };
     const unavailable: OutputUnavailable = {
       reason: read.reason,
@@ -331,18 +327,6 @@ export class BackgroundTasks {
       .where("org_id", "=", orgId)
       .executeTakeFirst();
     return row?.provider ?? null;
-  }
-
-  /** Reads the output from the task's running instance, or says why it cannot. */
-  private async readLive(orgId: string, task: BackgroundTaskRow, tail: number): Promise<LiveRead> {
-    if (isManagedTask(task)) return this.readManaged(orgId, task, tail);
-    // a legacy task's output is never read by an exec: a running one is the retirement gate's
-    // (its actionable refusal), a finished one answers with its finish summary
-    if (task.status === "running") throw retirementPending();
-    return {
-      kind: "unavailable",
-      reason: task.sandboxCreatedAt === null ? "not_started" : "read_failed",
-    };
   }
 
   /**

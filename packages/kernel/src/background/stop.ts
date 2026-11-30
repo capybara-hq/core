@@ -8,16 +8,8 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { isDeviceProgramRestarted } from "../sandbox/request-not-sent.js";
-import {
-  type IfRunningResult,
-  retirementPending,
-  SandboxService,
-} from "../sandbox/sandbox.service.js";
-import {
-  type BackgroundFinish,
-  type BackgroundStoppedBy,
-  BackgroundTaskFinisher,
-} from "./finish.js";
+import { type IfRunningResult, SandboxService } from "../sandbox/sandbox.service.js";
+import { type BackgroundFinish, BackgroundTaskFinisher, stoppedByOpts } from "./finish.js";
 import {
   exactRefOf,
   lastLinesByRef,
@@ -31,7 +23,6 @@ import {
   BackgroundTaskStore,
   type CancelFailure,
   type CancelRequester,
-  isManagedTask,
 } from "./store.js";
 
 /**
@@ -101,11 +92,10 @@ export const BACKGROUND_STOP_ATTEMPT_MS = Symbol("BACKGROUND_STOP_ATTEMPT_MS");
 export type StopReason = "tool" | "person" | "subagent_end" | "conversation_deleted" | "revoked";
 
 /** How a task whose sandbox is not running ends (`ifRunning`'s `not_running` status). */
-export function notRunningAs(status: string, killPending: boolean): BackgroundFinish {
+export function notRunningAs(status: string): BackgroundFinish {
   return {
     status: "lost",
     lostReason: status === "suspended" ? "sandbox_suspended" : "sandbox_gone",
-    killPending,
   };
 }
 
@@ -113,29 +103,12 @@ export function notRunningAs(status: string, killPending: boolean): BackgroundFi
 export const RECREATED: BackgroundFinish = {
   status: "lost",
   lostReason: "sandbox_recreated",
-  killPending: false,
 };
-
-/** The finish options of a stop asked for by `by`: who stopped it decides whether it may wake. */
-function stoppedByOpts(by: CancelRequester | null): { stoppedBy?: BackgroundStoppedBy } {
-  const stoppedBy: BackgroundStoppedBy | undefined =
-    by === "person"
-      ? "person"
-      : by === "conversation_deleted"
-        ? "deletion"
-        : by === "subagent_end"
-          ? "subagent_end"
-          : undefined;
-  return stoppedBy === undefined ? {} : { stoppedBy };
-}
 
 /**
  * Stops background tasks (spec 2026-11-05-background-bash-design §2.3, §4.3, permission runtime
  * cutover phase 8.3): a managed task by its exact ref on its exact instance only, through
- * `SandboxService.ifRunning` (it never creates or resumes a sandbox). A legacy (SID) task is never
- * signalled: while its instance runs it belongs to the retirement gate (`RetireLegacyTasksJob`),
- * and its stop is refused with that gate's actionable refusal; once its instance is gone or
- * replaced it finishes `lost` without any exec or signal.
+ * `SandboxService.ifRunning` (it never creates or resumes a sandbox).
  */
 @Injectable()
 export class BackgroundTaskStopper {
@@ -168,10 +141,9 @@ export class BackgroundTaskStopper {
    * The stop first claims the task (`stopping_at`), so the poller leaves it alone while the stop
    * takes effect and the stop's finish is its only one. A stop that loses the claim to another
    * live stop still records its asker on a managed task, so the later finish keeps their wake
-   * rule. A legacy reservation that never started (no instance) is only claimed: the poller fails
-   * it as abandoned. A managed task's stop is owed before the device is asked and never throws for
+   * rule. A managed task's stop is owed before the device is asked and never throws for
    * the device: one that cannot settle within its attempt stays owed (`cancel-pending`, why in
-   * `cancelFailure`) for the poller. A legacy task's retirement refusal, a malformed ref and a
+   * `cancelFailure`) for the poller. A malformed ref and a
    * failed write give the claim up and throw, the task staying `running`. `how.reported`: the
    * caller's own result tells the model this finish (a managed task's cancellation settled from a
    * TaskOutput read).
@@ -185,45 +157,13 @@ export class BackgroundTaskStopper {
     if (!(await this.store.claimStop(task.id))) {
       // another live stop holds the claim (a poller attempt, a second click): this asker's wake
       // rule still holds for the finish whoever settles it
-      if (why !== "revoked" && isManagedTask(task))
-        await this.store.requestCancel(task.id, why, false);
+      if (why !== "revoked") await this.store.requestCancel(task.id, why, false);
       return (await this.store.get(task.id)) ?? task;
     }
     // read after the claim: an acknowledgement recording the ref before the claim is seen here,
     // one recording it after sees the claim (both are single-row updates of the same row)
     const cur = (await this.store.get(task.id)) ?? task;
-    if (isManagedTask(cur)) return this.stopManaged(cur, why, signal, how.reported);
-    if (cur.status !== "running" || cur.sandboxCreatedAt === null) return cur;
-    const started = { ...cur, sandboxCreatedAt: cur.sandboxCreatedAt };
-    const reported = why === "tool";
-    // a person's stop never wakes the conversation (background Bash §3, fix round 1), nor does
-    // the stop of a conversation being deleted or of a sub-agent that ended (agent map spec §5.3)
-    const stoppedBy: BackgroundStoppedBy | undefined =
-      why === "person"
-        ? "person"
-        : why === "conversation_deleted"
-          ? "deletion"
-          : why === "subagent_end"
-            ? "subagent_end"
-            : undefined;
-    const opts = stoppedBy === undefined ? {} : { stoppedBy };
-    let r: IfRunningResult<never>;
-    try {
-      r = await this.legacyInstance(started, signal);
-    } catch (err) {
-      await this.store
-        .releaseStop(cur.id)
-        .catch((e: unknown) =>
-          this.log.warn("cannot release a background task stop", { taskId: cur.id, err: e }),
-        );
-      throw err;
-    }
-    if (r.kind === "not_running") {
-      await this.finisher.finish(cur, notRunningAs(r.status, true), "", reported, opts);
-    } else if (r.kind === "other_instance") {
-      await this.finisher.finish(cur, RECREATED, "", reported, opts);
-    }
-    return (await this.store.get(cur.id)) ?? cur;
+    return this.stopManaged(cur, why, signal, how.reported);
   }
 
   /**
@@ -272,7 +212,7 @@ export class BackgroundTaskStopper {
    */
   async settleRevokedUnconfirmed(task: BackgroundTaskRow): Promise<void> {
     const cur = (await this.store.get(task.id)) ?? task;
-    if (cur.status !== "running" || cur.executionRef !== null || !isManagedTask(cur)) return;
+    if (cur.status !== "running" || cur.executionRef !== null) return;
     if (cur.launchState !== "dispatched" && cur.launchState !== "cancel-pending") return;
     await this.finishRevoked(cur, { status: "stopped" });
   }
@@ -373,32 +313,11 @@ export class BackgroundTaskStopper {
       // never resumed for a stop: a suspended instance keeps the cancellation owed; a missing or
       // destroyed one is lost like an acknowledged task's (the uncertain record is retained)
       if (r.status === "suspended") return pending(null);
-      await this.finisher.finish(cur, notRunningAs(r.status, false), "", reported, opts);
+      await this.finisher.finish(cur, notRunningAs(r.status), "", reported, opts);
     } else {
       await this.finisher.finish(cur, RECREATED, "", reported, opts);
     }
     return (await this.store.get(cur.id)) ?? cur;
-  }
-
-  /**
-   * A legacy task's own instance, never signalled: a running one refuses with the retirement
-   * gate's refusal before any provider call (the gate retires it and its processes whole); one
-   * that is not running or was replaced is reported, so the task finishes without any exec or
-   * signal. A task from before devices has none.
-   */
-  private async legacyInstance(
-    cur: BackgroundTaskRow & { sandboxCreatedAt: Date },
-    signal: AbortSignal | undefined,
-  ): Promise<IfRunningResult<never>> {
-    if (cur.deviceId === null) return { kind: "not_running", status: "gone" };
-    return this.sandbox.ifRunning(
-      cur.deviceId,
-      { createdAt: cur.sandboxCreatedAt },
-      async () => {
-        throw retirementPending();
-      },
-      signal,
-    );
   }
 
   /**
@@ -449,7 +368,7 @@ export class BackgroundTaskStopper {
   /**
    * Stops `tasks` side by side. A stop that fails while the sandbox runs leaves its task running
    * (logged): a managed task stays owed to the poller and ends at its own deadline at the latest;
-   * a legacy task stays with the retirement gate until its instance is destroyed or quarantined
+   * a managed cancellation stays owed until its exact execution ends
    * (no deadline ends it in the kernel's view).
    */
   private async stopAll(tasks: BackgroundTaskRow[], why: StopReason): Promise<void> {

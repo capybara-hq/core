@@ -4,7 +4,7 @@ import {
   lastLinesByRef,
   onManagedInstance,
 } from "../../../background/managed.js";
-import { type BackgroundTaskRow, isManagedTask } from "../../../background/store.js";
+import type { BackgroundTaskRow } from "../../../background/store.js";
 import type { BuiltinResult, BuiltinTool } from "../../registry.js";
 import {
   clip,
@@ -15,14 +15,7 @@ import {
   unavailableWhenNoSandbox,
 } from "./common.js";
 import { assertDeviceOfRunAccount } from "./device-owner.js";
-import {
-  ownedTask,
-  recheckDevice,
-  retirementRefusal,
-  statusLine,
-  type TaskEnv,
-  taskEnv,
-} from "./task-output.js";
+import { ownedTask, recheckDevice, statusLine, type TaskEnv, taskEnv } from "./task-output.js";
 
 const SPEC: ToolSpec = {
   name: "TaskStop",
@@ -61,25 +54,21 @@ async function lastLinesOf(
   signal: AbortSignal,
 ): Promise<string | null> {
   if (task.sandboxCreatedAt === null) return null;
-  if (isManagedTask(task)) {
-    // by the exact ref only: never an exec or a file read after a stop
-    if (task.executionRef === null) return null;
-    try {
-      const r = await onManagedInstance(
-        env.ifRunning,
-        task,
-        (bg, h, ref, sig) => lastLinesByRef(bg, h, ref, sig),
-        signal,
-      );
-      if (r.kind !== "ran") return null;
-      // retained output that cannot be read is labelled, never shown as no output
-      return r.value ?? LAST_LINES_UNAVAILABLE;
-    } catch {
-      return LAST_LINES_UNAVAILABLE;
-    }
+  // by the exact ref only: never an exec or a file read after a stop
+  if (task.executionRef === null) return null;
+  try {
+    const r = await onManagedInstance(
+      env.ifRunning,
+      task,
+      (bg, h, ref, sig) => lastLinesByRef(bg, h, ref, sig),
+      signal,
+    );
+    if (r.kind !== "ran") return null;
+    // retained output that cannot be read is labelled, never shown as no output
+    return r.value ?? LAST_LINES_UNAVAILABLE;
+  } catch {
+    return LAST_LINES_UNAVAILABLE;
   }
-  // a legacy (SID) task's output is never read by an exec: its lines are labelled unavailable
-  return LAST_LINES_UNAVAILABLE;
 }
 
 /** The result text: what happened, the status line and the last lines. */
@@ -162,10 +151,7 @@ export function taskStopTool(deps: SandboxToolDeps): BuiltinTool {
       try {
         after = await env.tasks.stopper.stop(task, "tool", ctx.signal);
       } catch (e) {
-        // a managed task's stop never throws for the device (it stays owed): what is left is a
-        // running legacy task's retirement refusal, in its own words, a malformed recorded ref or
-        // a failed write that recorded nothing
-        const mapped = retirementRefusal(e, env);
+        const mapped = mapSandboxError(e, env.log);
         if (mapped instanceof ToolError) throw mapped;
         const why = e instanceof Error ? e.message : String(e);
         throw new ToolError(

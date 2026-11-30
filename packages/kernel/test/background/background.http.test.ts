@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { newTaskId, taskOutputPath } from "../../src/background/launch.js";
+import { newTaskId } from "../../src/background/launch.js";
 import { BackgroundTaskPollJob } from "../../src/background/poll.job.js";
 import { type BackgroundTaskRow, BackgroundTaskStore } from "../../src/background/store.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -15,6 +15,7 @@ import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { fakeWorkspaceDir } from "../fixtures/plugins/device-fake/index.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
 import { launchManaged } from "../helpers/background-fake.js";
+import { taskReservation } from "../helpers/background-reservation.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { asUser, cookieJar } from "../helpers/http.js";
@@ -447,28 +448,19 @@ describe("background task routes", () => {
     const c = await conversation();
     const id = newTaskId();
     const startedAt = new Date();
-    await store.insert({
-      id,
-      orgId: c.orgId,
-      conversationId: c.conversationId,
-      sandboxConversationId: c.conversationId,
-      deviceId: c.deviceId,
-      runId: "run-x",
-      callId: "call-x",
-      triggerAccountId: c.accountId,
-      description: "Never started",
-      command: "true",
-      sid: null,
-      outputPath: taskOutputPath(id),
-      startedAt,
-      deadlineAt: new Date(startedAt.getTime() + 60_000),
-      sandboxCreatedAt: null,
-    });
-    // a managed launch refused before it was dispatched: settled, never started
+    await store.reserveManaged(
+      taskReservation({
+        id,
+        orgId: c.orgId,
+        conversationId: c.conversationId,
+        deviceId: c.deviceId,
+        triggerAccountId: c.accountId,
+        startedAt,
+      }),
+      1,
+    );
     await sql`UPDATE capybara.background_tasks SET status = 'failed', finished_at = now(),
-      launch_state = 'terminal', operation_id = ${`op-${id}`}, working_root = '/workspace',
-      retain_until = now() + interval '1 day', output_path = ${`/workspace/${taskOutputPath(id)}`},
-      lost_reason = 'launch refused: the device refused the start'
+      launch_state = 'terminal', lost_reason = 'launch refused: the device refused the start'
       WHERE id = ${id}`.execute(raw);
     const no = await owner({ method: "GET", url: `${base(c.conversationId)}/${id}/output` });
     expect([no.statusCode, code(no)]).toEqual([409, "background_task.output_unavailable"]);

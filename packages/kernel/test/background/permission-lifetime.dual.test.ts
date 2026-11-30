@@ -203,6 +203,7 @@ describe("managed background tasks across two replicas", () => {
       .values({
         device_id: f.deviceId,
         provider: MANAGED_PROVIDER,
+        confirmed: true,
         instance_generation: String(MANAGED_GENERATION),
       })
       .execute();
@@ -223,6 +224,51 @@ describe("managed background tasks across two replicas", () => {
     const jobs = writes.flatMap((spy) => spy.mock.calls.map(([job]) => job.name));
     expect(jobs).not.toContain("ensure-run");
     for (const spy of writes) spy.mockRestore();
+  });
+
+  it("a person claiming a destroyed task before its finish commits suppresses the wake", async () => {
+    const f = await fixture();
+    await a.app.get(TransactionHost).run(async () => {
+      const ceiling = a.app.get(PermissionCeilingWrites);
+      const subject = { orgId: f.orgId, deviceId: f.deviceId };
+      await ceiling.lock(subject, "device");
+      await ceiling.publishLocked(subject, "device");
+    });
+    await f.db
+      .insertInto("device_instance_destructions")
+      .values({
+        device_id: f.deviceId,
+        provider: MANAGED_PROVIDER,
+        confirmed: true,
+        instance_generation: String(MANAGED_GENERATION),
+      })
+      .execute();
+    const finisher = a.app.get(BackgroundTaskFinisher);
+    const finish = finisher.finish.bind(finisher);
+    const entered = barrier();
+    const resume = barrier();
+    const intercepted = vi.spyOn(finisher, "finish").mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await resume.promise;
+      return finish(...args);
+    });
+    const settling = reconciler(a).revoke(f.operationId);
+    try {
+      await Promise.race([
+        entered.promise,
+        settling.then(() => {
+          throw new Error("No finish attempted");
+        }),
+      ]);
+      await b.app.get(BackgroundTaskStore).requestCancel(f.taskId, "person", false);
+    } finally {
+      resume.resolve();
+      await settling;
+      intercepted.mockRestore();
+    }
+    expect((await f.finishedEvents()).map((event) => event.payload)).toEqual([
+      expect.objectContaining({ status: "lost", stoppedBy: "person" }),
+    ]);
   });
 
   it("an HTTP read on one replica ends at its probed total while the other reads and finishes", async () => {

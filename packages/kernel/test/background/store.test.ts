@@ -3,7 +3,7 @@ import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { BackgroundLaunchLock } from "../../src/background/launch-lock.js";
-import { type BackgroundTaskInsert, BackgroundTaskStore } from "../../src/background/store.js";
+import { BackgroundTaskStore, type ManagedTaskReservation } from "../../src/background/store.js";
 import { ConversationEventSchema } from "../../src/conversations/events.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
@@ -12,6 +12,7 @@ import {
   effectiveWakeOnBackgroundTask,
   parseOrgSettings,
 } from "../../src/orgs/settings.service.js";
+import { seedAcknowledgedTask } from "../helpers/background-reservation.js";
 import { truncateTables } from "../helpers/db.js";
 import { handlesFor, orgSettingsFor } from "../helpers/identity.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
@@ -48,28 +49,33 @@ const T0 = new Date("2026-11-05T10:00:00.000Z");
 /** The device the tasks run in (the column has no foreign key). */
 const ENV = "env-1";
 
-const task = (id: string, over: Partial<BackgroundTaskInsert> = {}): BackgroundTaskInsert => ({
+const task = (id: string, over: Partial<ManagedTaskReservation> = {}): ManagedTaskReservation => ({
   id,
   orgId: seed.orgId,
   conversationId: seed.conversationId,
   sandboxConversationId: seed.conversationId,
   deviceId: ENV,
   runId: "run-1",
-  callId: "call-1",
+  callId: id,
   triggerAccountId: seed.accountId,
   description: "Run the test suite",
   command: "pnpm test",
-  sid: "4242",
-  outputPath: `.capybara/tasks/${id}.out`,
+  operationId: id,
+  workingRoot: "/workspace",
+  retainUntil: new Date(T0.getTime() + 86_400_000),
+  outputPath: `/workspace/.capybara/tasks/${id}.out`,
   startedAt: T0,
   deadlineAt: new Date(T0.getTime() + 3600_000),
-  sandboxCreatedAt: new Date("2026-11-05T09:00:00.000Z"),
   ...over,
 });
 
+const reserve = (row: ManagedTaskReservation) => store.reserveManaged(row, 20);
+
 /** `finish` is a mandatory-transaction method: call it the way the finisher does, in one. */
 const finish = (id: string, to: Parameters<BackgroundTaskStore["finish"]>[1]) =>
-  handlesFor(raw).txHost.run(() => store.finish(id, to));
+  handlesFor(raw).txHost.run(() =>
+    store.finish(id, to, { launchState: to.status === "lost" ? "cancel-pending" : "terminal" }),
+  );
 
 async function childConversation(id: string): Promise<string> {
   await sql`INSERT INTO capybara.conversations (id, org_id, agent_id, account_id)
@@ -78,23 +84,19 @@ async function childConversation(id: string): Promise<string> {
 }
 
 describe("BackgroundTaskStore", () => {
-  it("insert then get round-trips every field", async () => {
+  it("reserve then get round-trips every field", async () => {
     const t = task("bt_aaaaaa");
-    await store.insert(t);
+    await reserve(t);
     expect(await store.get("bt_aaaaaa")).toEqual({
       ...t,
       status: "running",
       lostReason: null,
       exitCode: null,
       finishedAt: null,
-      killPending: false,
+      sandboxCreatedAt: null,
       readOffset: 0,
       stoppingAt: null,
-      // a legacy insert carries no managed launch identity
-      launchState: "legacy",
-      operationId: null,
-      workingRoot: null,
-      retainUntil: null,
+      launchState: "pending",
       executionRef: null,
       instanceId: null,
       instanceGeneration: null,
@@ -108,10 +110,10 @@ describe("BackgroundTaskStore", () => {
 
   it("countRunning and runningIn count only running rows of that sandbox conversation", async () => {
     const other = await childConversation("conv-other");
-    await store.insert(task("bt_000001"));
-    await store.insert(task("bt_000002"));
-    await store.insert(task("bt_000003"));
-    await store.insert(task("bt_000004", { conversationId: other, sandboxConversationId: other }));
+    await reserve(task("bt_000001"));
+    await reserve(task("bt_000002"));
+    await reserve(task("bt_000003"));
+    await reserve(task("bt_000004", { conversationId: other, sandboxConversationId: other }));
     await finish("bt_000003", { status: "completed", exitCode: 0 });
     expect(await store.countRunning(seed.conversationId)).toBe(2);
     expect(await store.countRunning(other)).toBe(1);
@@ -122,36 +124,36 @@ describe("BackgroundTaskStore", () => {
     expect(await store.countRunning("nobody")).toBe(0);
   });
 
-  it("finish moves running to a final status once; the second call returns false", async () => {
-    await store.insert(task("bt_000001"));
-    expect(await finish("bt_000001", { status: "failed", exitCode: 2 })).toBe(true);
-    expect(await finish("bt_000001", { status: "completed", exitCode: 0 })).toBe(false);
+  it("finish moves running to a final status once; the second call returns no row", async () => {
+    await reserve(task("bt_000001"));
+    expect(await finish("bt_000001", { status: "failed", exitCode: 2 })).toEqual({
+      cancel_requested_by: null,
+    });
+    expect(await finish("bt_000001", { status: "completed", exitCode: 0 })).toBeUndefined();
     const row = await store.get("bt_000001");
     expect(row).toMatchObject({ status: "failed", exitCode: 2, lostReason: null });
     expect(row?.finishedAt).toBeInstanceOf(Date);
   });
 
-  it("finish records the lost reason and the pending kill; clearKill clears it", async () => {
-    await store.insert(task("bt_000001"));
-    await store.insert(task("bt_000002"));
-    await finish("bt_000001", { status: "lost", lostReason: "process_gone", killPending: true });
-    await finish("bt_000002", { status: "stopped" });
+  it("a lost task keeps its reason and its owed cancellation", async () => {
+    await seedAcknowledgedTask(raw, task("bt_000001"));
+    await finish("bt_000001", { status: "lost", lostReason: "supervision_lost" });
     expect(await store.get("bt_000001")).toMatchObject({
       status: "lost",
-      lostReason: "process_gone",
-      killPending: true,
+      lostReason: "supervision_lost",
+      launchState: "cancel-pending",
     });
-    await store.clearKill(["bt_000001"]);
-    expect((await store.get("bt_000001"))?.killPending).toBe(false);
   });
 
   it("finish outside a transaction throws (mandatory propagation)", async () => {
-    await store.insert(task("bt_000001"));
-    await expect(store.finish("bt_000001", { status: "completed" })).rejects.toThrow(/mandatory/);
+    await reserve(task("bt_000001"));
+    await expect(
+      store.finish("bt_000001", { status: "completed" }, { launchState: "terminal" }),
+    ).rejects.toThrow(/mandatory/);
   });
 
   it("advanceOffset only moves forward", async () => {
-    await store.insert(task("bt_000001"));
+    await reserve(task("bt_000001"));
     await store.advanceOffset("bt_000001", 100);
     await store.advanceOffset("bt_000001", 40);
     expect((await store.get("bt_000001"))?.readOffset).toBe(100);
@@ -159,14 +161,14 @@ describe("BackgroundTaskStore", () => {
 
   it("listFor returns the rows of the given conversations, newest first", async () => {
     const child = await childConversation("conv-child");
-    await store.insert(task("bt_000001", { startedAt: new Date(T0.getTime() + 1000) }));
-    await store.insert(
+    await reserve(task("bt_000001", { startedAt: new Date(T0.getTime() + 1000) }));
+    await reserve(
       task("bt_000002", {
         conversationId: child,
         startedAt: new Date(T0.getTime() + 3000),
       }),
     );
-    await store.insert(task("bt_000003", { startedAt: new Date(T0.getTime() + 2000) }));
+    await reserve(task("bt_000003", { startedAt: new Date(T0.getTime() + 2000) }));
     const rows = await store.listFor([seed.conversationId, child]);
     expect(rows.map((r) => r.id)).toEqual(["bt_000002", "bt_000003", "bt_000001"]);
     expect((await store.listFor([child])).map((r) => r.id)).toEqual(["bt_000002"]);
@@ -175,8 +177,8 @@ describe("BackgroundTaskStore", () => {
 
   it("deleting the conversation deletes its rows", async () => {
     const child = await childConversation("conv-child");
-    await store.insert(task("bt_000001"));
-    await store.insert(task("bt_000002", { conversationId: child }));
+    await reserve(task("bt_000001"));
+    await reserve(task("bt_000002", { conversationId: child }));
     await sql`DELETE FROM capybara.conversations WHERE id = ${child}`.execute(raw);
     expect(await store.get("bt_000002")).toBeUndefined();
     expect(await store.get("bt_000001")).toBeDefined();
@@ -185,9 +187,9 @@ describe("BackgroundTaskStore", () => {
   });
 
   it("pruneFinished deletes old finished rows only, never a running one", async () => {
-    await store.insert(task("bt_000001"));
-    await store.insert(task("bt_000002"));
-    await store.insert(task("bt_000003"));
+    await reserve(task("bt_000001"));
+    await reserve(task("bt_000002"));
+    await reserve(task("bt_000003"));
     await finish("bt_000001", { status: "completed", exitCode: 0 });
     await finish("bt_000002", { status: "timed_out" });
     await sql`UPDATE capybara.background_tasks SET finished_at = now() - interval '40 days'

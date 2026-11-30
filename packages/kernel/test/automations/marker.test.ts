@@ -10,7 +10,7 @@ import { AutomationStore } from "../../src/automations/store.js";
 import type { ScheduleMarker } from "../../src/automations/types.js";
 import { unattendedTaskRunOf } from "../../src/automations/unattended.js";
 import { BackgroundTaskFinisher } from "../../src/background/finish.js";
-import { newTaskId, taskOutputPath } from "../../src/background/launch.js";
+import { newTaskId } from "../../src/background/launch.js";
 import { BackgroundTaskStore } from "../../src/background/store.js";
 import { ConversationsService } from "../../src/conversations/conversations.service.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
@@ -22,6 +22,7 @@ import { takeSnapshot, toEvents } from "../../src/evals/snapshot.js";
 import { buildModelRequest } from "../../src/runtime/context/build.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
+import { seedAcknowledgedTask } from "../helpers/background-reservation.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -204,22 +205,14 @@ async function finishTaskOf(conv: string, runId: string): Promise<void> {
   const bg = k.app.get(BackgroundTaskStore);
   const id = newTaskId();
   const startedAt = new Date(Date.now() - 5_000);
-  await bg.insert({
+  await seedAcknowledgedTask(raw, {
     id,
     orgId,
     conversationId: conv,
     sandboxConversationId: conv,
-    deviceId: null,
     runId,
-    callId: "call-x",
     triggerAccountId: ownerId,
-    description: `Task ${id}`,
-    command: "true",
-    sid: "4242",
-    outputPath: taskOutputPath(id),
     startedAt,
-    deadlineAt: new Date(startedAt.getTime() + 3_600_000),
-    sandboxCreatedAt: new Date(),
   });
   const task = await bg.get(id);
   if (!task) throw new Error("task row missing");
