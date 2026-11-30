@@ -1,5 +1,4 @@
-import { existsSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { relative, sep } from "node:path";
 import { type Finding, isParseError, listSourceFiles, type Node, parseFile } from "./source.js";
 
 /**
@@ -12,25 +11,12 @@ import { type Finding, isParseError, listSourceFiles, type Node, parseFile } fro
  * component (a `Button`, a `Select`) is that component's business and is not seen.
  */
 export const SHEET_PARTS_RULE = "design-sheet-parts";
-export const SHEET_PARTS_STALE_RULE = "design-sheet-parts-stale-pending";
 
 /** The files that draw the parts. */
 export const SHEET_PARTS_FILES = ["overlays/sheet-parts.tsx", "overlays/bottom-sheet.tsx"];
 
 const SHEETS = new Set(["BottomSheet", "BottomSheetContent"]);
 const RAW_ROWS = new Set(["button", "a", "li"]);
-
-/** Today's raw rows, a ratchet like `DUAL_RENDER_PENDING`; new code adds no entry. */
-export interface SheetPartsPending {
-  /** Under packages/design/src, `/`-separated. */
-  path: string;
-  /** How many raw rows the file may still draw. */
-  max: number;
-  /** The task that moves them onto the parts. */
-  fix: string;
-}
-
-export const SHEET_PARTS_PENDING: readonly SheetPartsPending[] = [];
 
 function openingName(el: Node): string | undefined {
   const name = (el.openingElement as Node).name as Node;
@@ -76,54 +62,15 @@ export function sheetPartsFindings(file: string, program: Node, lineOf: (o: numb
   return out;
 }
 
-/** The rule over `packages/design/src`, with the ratchet. */
-export function sheetPartsTreeFindings(
-  designSrcDir: string,
-  pending: readonly SheetPartsPending[] = SHEET_PARTS_PENDING,
-): Finding[] {
+/** Every raw sheet row in the design source tree. */
+export function sheetPartsTreeFindings(designSrcDir: string): Finding[] {
   const rel = (f: string) => relative(designSrcDir, f).split(sep).join("/");
-  const raw: Finding[] = [];
+  const out: Finding[] = [];
   for (const { file, isTest } of listSourceFiles(designSrcDir)) {
     if (isTest || SHEET_PARTS_FILES.includes(rel(file))) continue;
     const p = parseFile(file);
-    if (isParseError(p)) raw.push(p);
-    else raw.push(...sheetPartsFindings(file, p.program, p.lineOf));
-  }
-  const where = "SHEET_PARTS_PENDING in tools/checks/src/design-sheet-parts.ts";
-  const hidden = new Map<SheetPartsPending, Finding[]>();
-  const out: Finding[] = [];
-  for (const f of raw) {
-    const e = pending.find((p) => p.path === rel(f.file));
-    if (e) hidden.set(e, [...(hidden.get(e) ?? []), f]);
-    else out.push(f);
-  }
-  for (const e of pending) {
-    const file = join(designSrcDir, ...e.path.split("/"));
-    const found = hidden.get(e) ?? [];
-    if (!existsSync(file)) {
-      out.push({
-        file,
-        line: 1,
-        rule: SHEET_PARTS_STALE_RULE,
-        message: `"${e.path}": the file does not exist; remove the entry from ${where}`,
-      });
-    } else if (found.length === 0) {
-      out.push({
-        file,
-        line: 1,
-        rule: SHEET_PARTS_STALE_RULE,
-        message: `no raw sheet row left in "${e.path}": remove the entry from ${where} (the list only shrinks)`,
-      });
-    } else if (found.length > e.max) {
-      out.push(...found);
-    } else if (found.length < e.max) {
-      out.push({
-        file,
-        line: 1,
-        rule: SHEET_PARTS_STALE_RULE,
-        message: `${found.length} raw sheet row(s) left in "${e.path}", the entry allows ${e.max}: lower max in ${where} (the list only shrinks)`,
-      });
-    }
+    if (isParseError(p)) out.push(p);
+    else out.push(...sheetPartsFindings(file, p.program, p.lineOf));
   }
   return out;
 }

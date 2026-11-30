@@ -1,6 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join, resolve } from "node:path";
 import type { Finding } from "./source.js";
 
 /**
@@ -26,12 +25,8 @@ import type { Finding } from "./source.js";
  *
  * The boundary rule for the move of the official plugins out of core (package ecosystem spec §6.3),
  * `test-plugins-official`: a test root of a package outside `plugins/` loads no official plugin
- * except those that stay in core ({@link CORE_PLUGINS}) and the {@link OFFICIAL_EXCEPTIONS}, each
- * with its reason. A real plugin's behaviour is tested in `plugins/<name>/test`; the kernel side of
- * a contract is tested on a core fake (`@capybara-hq/testing` fixtures). An exception whose file is
- * gone or no longer loads one of its plugins is reported (`test-plugins-stale-exception`), so the
- * list only shrinks. The other half, that a
- * plugin's own tests reach nothing in core (`plugin-test-imports`), is a plugin-scoped check of
+ * except those that stay in core. The kernel side of a contract uses the testing package's fakes.
+ * A plugin's own tests reach nothing in core (`plugin-test-imports`), is a plugin-scoped check of
  * `@capybara-hq/plugin-tools` (`capybara-plugin check`), which core runs through `pluginChecks`.
  */
 
@@ -40,25 +35,9 @@ export const TEST_PLUGINS_FILE = "tools/ci/test-plugins.json";
 /** Official plugins that stay in core and that core tests may load (spec §6.1). */
 export const CORE_PLUGINS = ["model-fake"];
 
-/** A core test file allowed to load official plugins while they still live in core. */
-export interface OfficialException {
-  /** Repo-relative path of the test file. */
-  file: string;
-  plugins: string[];
-  reason: string;
-}
-
-/**
- * Empty since the official plugins moved to capybara-hq/plugins: core tests load only model-fake
- * and the fakes of `@capybara-hq/testing`. An entry needs a reason and is reported once stale.
- */
-export const OFFICIAL_EXCEPTIONS: OfficialException[] = [];
-
 export interface TestPluginsOptions {
   /** Defaults to {@link CORE_PLUGINS}. */
   allowedInCore?: string[];
-  /** Defaults to {@link OFFICIAL_EXCEPTIONS}. */
-  exceptions?: OfficialException[];
 }
 const IGNORE_FILE = "test-plugins-check: ignore-file";
 const TEST_ROOTS = ["test", "e2e"];
@@ -152,7 +131,6 @@ export function findPluginRefs(
 
 export function checkTestPlugins(root: string, opts: TestPluginsOptions = {}): Finding[] {
   const allowedInCore = new Set(opts.allowedInCore ?? CORE_PLUGINS);
-  const exceptions = opts.exceptions ?? OFFICIAL_EXCEPTIONS;
   const findings: Finding[] = [];
   const mappingFile = join(root, TEST_PLUGINS_FILE);
   const mapping = existsSync(mappingFile)
@@ -170,8 +148,6 @@ export function checkTestPlugins(root: string, opts: TestPluginsOptions = {}): F
   };
 
   const used = new Map<string, Set<string>>();
-  /** Plugins each test file references (repo-relative path -> plugin dir names). */
-  const loadsByFile = new Map<string, Set<string>>();
   for (const pkg of packages) {
     for (const sub of TEST_ROOTS) {
       const key = `${pkg.dir}/${sub}`;
@@ -180,12 +156,7 @@ export function checkTestPlugins(root: string, opts: TestPluginsOptions = {}): F
       for (const file of listFiles(join(root, pkg.dir, sub))) {
         const source = readFileSync(file, "utf8");
         if (source.includes(IGNORE_FILE)) continue;
-        const rel = relative(root, file);
-        const excepted = new Set(
-          exceptions.filter((e) => e.file === rel).flatMap((e) => e.plugins),
-        );
         const refs = findPluginRefs(file, source, root, pluginByPackage);
-        loadsByFile.set(rel, new Set(refs.filter((r) => !r.dynamic).map((r) => r.plugin)));
         for (const r of refs) {
           if (r.dynamic) {
             findings.push({
@@ -202,11 +173,7 @@ export function checkTestPlugins(root: string, opts: TestPluginsOptions = {}): F
           if (target === undefined || target.dir === pkg.dir) continue;
           if (!used.has(key)) used.set(key, new Set());
           used.get(key)?.add(r.plugin);
-          if (
-            !pkg.dir.startsWith("plugins/") &&
-            !allowedInCore.has(r.plugin) &&
-            !excepted.has(r.plugin)
-          ) {
+          if (!pkg.dir.startsWith("plugins/") && !allowedInCore.has(r.plugin)) {
             findings.push({
               file,
               line: r.line,
@@ -266,27 +233,6 @@ export function checkTestPlugins(root: string, opts: TestPluginsOptions = {}): F
           message: `"${key}": ${problem}`,
         });
       }
-    }
-  }
-  // An exception that no longer loads (one of) its plugins, or whose file is gone, is stale.
-  const exceptionsFile = fileURLToPath(import.meta.url);
-  const exceptionsText = readFileSync(exceptionsFile, "utf8");
-  for (const e of exceptions) {
-    const at = exceptionsText.indexOf(`file: "${e.file}"`);
-    const where = { file: exceptionsFile, line: at < 0 ? 1 : lineAt(exceptionsText, at) };
-    const stale = (what: string) =>
-      findings.push({
-        ...where,
-        rule: "test-plugins-stale-exception",
-        message: `the official-plugin exception for ${what}: remove it from OFFICIAL_EXCEPTIONS`,
-      });
-    const loads = loadsByFile.get(e.file);
-    if (loads === undefined) {
-      stale(`${e.file} no longer exists (or is no test file)`);
-      continue;
-    }
-    for (const p of e.plugins) {
-      if (!loads.has(p)) stale(`${e.file} no longer loads plugins/${p}`);
     }
   }
   return findings;

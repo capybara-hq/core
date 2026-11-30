@@ -5,20 +5,10 @@ import { describe, expect, it } from "vitest";
 // design 是浏览器包（无扩展名导入）；names.ts 无 React 依赖，直接按相对路径取常量。
 import { PAGE_TEMPLATES } from "../../../packages/design/src/templates/names.js";
 import { isParseError, parseFile } from "../src/source.js";
-import {
-  BOX_PENDING,
-  type BoxPending,
-  checkWebUi,
-  QUERY_PENDING,
-  type QueryPending,
-  type ResponsiveLists,
-  type SsrPending,
-  WEB_UI_TEMPLATES,
-} from "../src/web-ui.js";
+import { checkWebUi, WEB_UI_TEMPLATES } from "../src/web-ui.js";
 import {
   dialogFooterFindings,
   dialogFooterTreeFindings,
-  type FooterPending,
   filtersScopeFindings,
   filtersScopeTreeFindings,
   loadMoreFindings,
@@ -30,26 +20,12 @@ import {
   templateOnlyPropsFindings,
 } from "../src/web-ui-responsive.js";
 
-const run = (
-  name: string,
-  pending: SsrPending[] = [],
-  queryPending: QueryPending[] = [],
-  boxPending: BoxPending[] = [],
-  responsive: ResponsiveLists = {
-    sizeAllowed: [],
-    footerPending: [],
-    dualPending: [],
-  },
-) => {
+const run = (name: string) => {
   const dir = fileURLToPath(new URL(`../fixtures/web-ui/${name}`, import.meta.url));
-  return checkWebUi(
-    join(dir, "apps/web/src"),
-    join(dir, "packages/design/src"),
-    pending,
-    queryPending,
-    boxPending,
-    responsive,
-  );
+  return checkWebUi(join(dir, "apps/web/src"), join(dir, "packages/design/src"), {
+    sizeAllowed: [],
+    dualPending: [],
+  });
 };
 
 describe("checkWebUi", () => {
@@ -240,8 +216,7 @@ describe("checkWebUi", () => {
   });
 
   describe("server-rendered pages (web-ssr-*)", () => {
-    const at = (name: string, pending: SsrPending[] = []) =>
-      run(name, pending).map((x) => [x.rule, x.file.split("/").at(-1), x.line]);
+    const at = (name: string) => run(name).map((x) => [x.rule, x.file.split("/").at(-1), x.line]);
     it("web-ssr-loading-file flags a loading.tsx", () =>
       expect(at("ssr-loading-file")).toEqual([["web-ssr-loading-file", "loading.tsx", 1]]));
     it("web-ssr-client-page flags a use-client page under (app)", () =>
@@ -252,21 +227,6 @@ describe("checkWebUi", () => {
       expect(run("ssr-template-view")).toEqual([]));
     it("a server page whose ./view has no template fails web-ui-template", () =>
       one("ssr-template-view-missing", "web-ui-template"));
-    it("SSR_PENDING exempts a listed file from the web-ssr rules", () =>
-      expect(
-        run("ssr-pending", [{ path: "app/(app)/x/page.tsx", reason: "not migrated" }]),
-      ).toEqual([]));
-    it("an unlisted client page still fails", () =>
-      expect(run("ssr-pending").map((x) => x.rule)).toEqual(["web-ssr-client-page"]));
-    it("web-ssr-stale-pending: a listed file without a violation fails", () => {
-      const f = run("ssr-pending-stale", [{ path: "app/(app)/x/page.tsx", reason: "r" }]);
-      expect(f.map((x) => x.rule)).toEqual(["web-ssr-stale-pending"]);
-    });
-    it("web-ssr-stale-pending: a listed file that does not exist fails", () => {
-      const f = run("ssr-pending-stale", [{ path: "app/(app)/gone/page.tsx", reason: "r" }]);
-      expect(f.map((x) => x.rule)).toEqual(["web-ssr-stale-pending"]);
-      expect(f[0]?.message).toContain("does not exist");
-    });
   });
 
   it("web-lib-client-hook flags a hook imported by a lib module without use client", () => {
@@ -279,8 +239,7 @@ describe("checkWebUi", () => {
   });
 
   describe("query cache rules (web-query-*)", () => {
-    const at = (name: string, queryPending: QueryPending[] = []) =>
-      run(name, [], queryPending).map((x) => [x.rule, x.file.split("/").at(-1), x.line]);
+    const at = (name: string) => run(name).map((x) => [x.rule, x.file.split("/").at(-1), x.line]);
     it("web-query-no-direct-read flags lib reads, useLoad and apiFetch outside fn", () =>
       expect(at("query-direct-read")).toEqual([
         ["web-query-no-direct-read", "view.tsx", 16],
@@ -317,28 +276,12 @@ describe("checkWebUi", () => {
       expect(f[1]?.message).toContain("/z");
     });
     it("query-ok passes", () => expect(run("query-ok")).toEqual([]));
-    it("QUERY_PENDING exempts a listed file from the web-query rules", () =>
-      expect(
-        run("query-direct-read", [], [{ path: "app/(app)/x/view.tsx", reason: "later" }]),
-      ).toEqual([]));
-    it("web-query-stale-pending: a listed file without a violation fails", () => {
-      const f = run("query-pending-stale", [], [{ path: "app/(app)/x/page.tsx", reason: "r" }]);
-      expect(f.map((x) => x.rule)).toEqual(["web-query-stale-pending"]);
-    });
-    it("web-query-stale-pending: a listed file that does not exist fails", () => {
-      const f = run("query-pending-stale", [], [{ path: "app/(app)/gone/view.tsx", reason: "r" }]);
-      expect(f.map((x) => x.rule)).toEqual(["web-query-stale-pending"]);
-      expect(f[0]?.message).toContain("does not exist");
-    });
-    it("every QUERY_PENDING entry has a reason that names its task", () => {
-      for (const e of QUERY_PENDING) expect(e.reason).toMatch(/Task \d+/);
-    });
   });
 
   describe('web-ui-box-in-box (spec §1 "One box is enough")', () => {
     /** The findings of one fixture file (`boxes.tsx`: direct and through components). */
-    const at = (boxPending: BoxPending[] = [], file = "boxes.tsx") =>
-      run("box-in-box", [], [], boxPending)
+    const at = (file = "boxes.tsx") =>
+      run("box-in-box")
         .filter((x) => x.file.endsWith(`/${file}`))
         .map((x) => [x.rule, x.line, x.message.split(":")[0]]);
     it("flags a box inside a box: direct, through components, imports, re-exports and attributes", () =>
@@ -356,7 +299,7 @@ describe("checkWebUi", () => {
         ["web-ui-box-in-box", 63, "<OverviewSection> inside <Card>"],
       ]));
     it("follows identifiers and calls: a const (a .map result), a helper, hook render functions, renamed children and slot props", () =>
-      expect(at([], "follow.tsx")).toEqual([
+      expect(at("follow.tsx")).toEqual([
         ["web-ui-box-in-box", 51, "<cards> (draws Card) inside <FormSection>"],
         ["web-ui-box-in-box", 53, "<renderCard> (draws Card) inside <Card>"],
         // a hook in another file, then one in the same file passed to .map
@@ -371,7 +314,7 @@ describe("checkWebUi", () => {
         ["web-ui-box-in-box", 72, "<Card> inside <AgentMapDialog>"],
       ]));
     it("a CardGrid or an ObjectCard inside a box is a second box; the cards of a grid are judged by the grid alone (spec §6.34)", () =>
-      expect(at([], "cards.tsx")).toEqual([
+      expect(at("cards.tsx")).toEqual([
         ["web-ui-box-in-box", 15, "<CardGrid> inside <Card>"],
         ["web-ui-box-in-box", 20, "<ObjectCard> inside <Sheet>"],
         ["web-ui-box-in-box", 23, "<Grid> (draws CardGrid) inside <Card>"],
@@ -388,72 +331,27 @@ describe("checkWebUi", () => {
       ).split("\n");
       const portals = src.findIndex((l) => l.startsWith("export function Portals")) + 1;
       expect(portals).toBeGreaterThan(1);
-      expect(at([], "follow.tsx").filter((r) => Number(r[1]) >= portals)).toEqual([]);
+      expect(at("follow.tsx").filter((r) => Number(r[1]) >= portals)).toEqual([]);
     });
     it("recursive hooks finish and read their cycles as nothing; a parameter shadows an outer name; a Callout is not a second box; traits cut by a cycle are not kept", () =>
       // useSelf returns what it returns itself, usePing / usePong each other's: before the guard
       // either one crashed the whole check with a RangeError. `{cards}` in `.map((cards) => …)`
       // is the parameter, not the module-level `cards`; a Callout inside a Card draws its unboxed
       // form (it adapts inside a box like a CodeBlock).
-      expect(at([], "hooks.tsx")).toEqual([
+      expect(at("hooks.tsx")).toEqual([
         ["web-ui-box-in-box", 30, "<drawn> (draws Card) inside <FormSection>"],
         ["web-ui-box-in-box", 34, "<card> (draws Card) inside <FormSection>"],
         // Loop1's traits first read inside the Loop1 / Loop2 cycle are not kept
         ["web-ui-box-in-box", 68, "<Loop1> (draws Card) inside <FormSection>"],
       ]));
     it("a pane resets the box for a followed component too: what a TranscriptFrame holds is on the page ground, while a component drawing a Card without a pane is still an inner box", () =>
-      expect(at([], "pane.tsx")).toEqual([
+      expect(at("pane.tsx")).toEqual([
         ["web-ui-box-in-box", 33, "<Nested> (draws Card) inside <AgentMapDialog>"],
       ]));
     it("names the fix", () => {
       const f = run("box-in-box");
       expect(f[0]?.message).toContain("ItemList");
       expect(f[3]?.message).toContain("flush");
-    });
-    const entry = (inner: string, max: number): BoxPending => ({
-      path: "components/boxes.tsx",
-      inner,
-      max,
-      fix: "P1",
-    });
-    it("a pending entry hides up to max findings of its file and inner box", () => {
-      const f = at([entry("Card", 2)]).map((r) => r[2]);
-      expect(f).not.toContain("<Card> inside <FormSection>");
-      expect(f).not.toContain("<Card> inside <Card>");
-      expect(f).toContain("<PurposeCard> (draws Card) inside <Card>");
-    });
-    it("the ratchet: more findings than max are all reported with the allowance", () => {
-      const f = run("box-in-box", [], [], [entry("Card", 1)]).filter((x) =>
-        x.message.includes("allows 1"),
-      );
-      expect(f.map((x) => x.line)).toEqual([37, 58]);
-      expect(f[0]?.message).toContain('(pending "components/boxes.tsx" <Card> allows 1, found 2)');
-    });
-    it("web-ui-box-stale-pending: fewer findings than max say lower max, none say remove", () => {
-      const f = at([entry("Card", 3), entry("LinkCard", 1)]).filter(
-        (r) => r[0] === "web-ui-box-stale-pending",
-      );
-      expect(f.map((r) => r[2])).toEqual([
-        '2 box-in-box finding(s) left for "components/boxes.tsx" <Card>',
-        'no box-in-box finding left for "components/boxes.tsx" <LinkCard>',
-      ]);
-      expect(run("box-in-box", [], [], [entry("Card", 3)]).at(-1)?.message).toContain(
-        "lower max to 2 in BOX_PENDING",
-      );
-    });
-    it("web-ui-box-stale-pending: an entry whose file is gone", () => {
-      const f = run(
-        "box-in-box",
-        [],
-        [],
-        [{ path: "components/gone.tsx", inner: "Card", max: 1, fix: "P1" }],
-      ).filter((x) => x.rule === "web-ui-box-stale-pending");
-      expect(f.map((x) => x.message)).toEqual([
-        '"components/gone.tsx" <Card>: the file does not exist; remove the entry from BOX_PENDING in tools/checks/src/box-in-box.ts',
-      ]);
-    });
-    it("BOX_PENDING is empty since AB wave 2: the ratchet only shrinks and new code adds no entry", () => {
-      expect(BOX_PENDING).toEqual([]);
     });
   });
 });
@@ -570,21 +468,9 @@ describe("responsive guards (spec §5.3, §7)", () => {
       const f = dialogFooterFindings(parse("dialog-footer.tsx"));
       expect(f.some((x) => x.line >= 40)).toBe(false);
     });
-
-    it("the tree: a pending entry hides it; a clean or missing entry fails as stale", () => {
-      const pend = (path: string): FooterPending => ({ path, fix: "test" });
-      expect(dialogFooterTreeFindings(tree, []).map((x) => x.file.slice(tree.length + 1))).toEqual([
+    it("reports the wrapped footer in the source tree", () => {
+      expect(dialogFooterTreeFindings(tree).map((x) => x.file.slice(tree.length + 1))).toEqual([
         "pages/footer.tsx",
-      ]);
-      expect(dialogFooterTreeFindings(tree, [pend("pages/footer.tsx")])).toEqual([]);
-      const f = dialogFooterTreeFindings(tree, [
-        pend("pages/footer.tsx"),
-        pend("pages/clean.tsx"),
-        pend("pages/gone.tsx"),
-      ]);
-      expect(f.map((x) => x.rule)).toEqual([
-        "web-ui-dialog-footer-stale",
-        "web-ui-dialog-footer-stale",
       ]);
     });
   });
