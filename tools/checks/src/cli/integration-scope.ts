@@ -11,7 +11,7 @@ import { report, root } from "./report.js";
 
 const path = "packages/testing/test/integration-scope-exceptions.json";
 // The reviewed seed for the PR that introduces the list. Once main has it, only the PR base counts.
-const initialBaseline = "feb205c8332dd272dd0962c30fb5ba6e6a1ea862";
+const initialBaseline = "2bdde8c431599e510b5ce57b79f29bcfeacf95fc";
 const { values } = parseArgs({
   options: {
     base: { type: "string" },
