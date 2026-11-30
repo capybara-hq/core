@@ -69,7 +69,7 @@ it("queues only existing owed stops and leaves previous destruction evidence unc
     {
       job_id: "sandbox-operation-revoke-owed-stop",
       queue: "cap-kernel-maintenance",
-      data: { operationId: "owed", attempt: 0 },
+      data: { operationId: "owed", orgId: seed.orgId, attempt: 0 },
       org_id: seed.orgId,
     },
   ]);

@@ -13,7 +13,7 @@ SELECT
   'cap-kernel-maintenance',
   'sandbox-operation-revoke',
   'sandbox-operation-revoke-' || intent.operation_id || '-stop',
-  jsonb_build_object('operationId', intent.operation_id, 'attempt', 0),
+  jsonb_build_object('operationId', intent.operation_id, 'orgId', intent.org_id, 'attempt', 0),
   intent.org_id
 FROM sandbox_operation_intents AS intent
 JOIN background_tasks AS task
