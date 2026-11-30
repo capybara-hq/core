@@ -25,6 +25,7 @@ import {
   type FooterPending,
   filtersScopeTreeFindings,
   loadMoreTreeFindings,
+  resolveWebModule,
   SIZE_BRANCH_ALLOWED,
   type SizeBranchAllowed,
   sizeBranchTreeFindings,
@@ -845,6 +846,7 @@ const QUERY_RULES = {
   freshness: "web-query-freshness",
   pageRead: "web-query-page-read",
   routeTable: "web-query-route-table",
+  routeClientImport: "web-query-route-client-import",
   stale: "web-query-stale-pending",
 } as const;
 const QUERY_SPEC = "docs/superpowers/specs/2026-11-03-web-query-cache-design.md §8";
@@ -1154,12 +1156,31 @@ function queryFindings(
   return out;
 }
 
+/** Value imports of a client module become client references when the server prefetches a route. */
+function routeTableClientImportFindings(p: ParsedFile, webSrcDir: string): Finding[] {
+  const out: Finding[] = [];
+  for (const st of (p.program.body as Node[] | undefined) ?? []) {
+    if (st.type !== "ImportDeclaration" || st.importKind === "type") continue;
+    const specifiers = st.specifiers as Node[];
+    if (specifiers.length > 0 && specifiers.every((sp) => sp.importKind === "type")) continue;
+    const spec = String((st.source as Node).value);
+    const target = resolveWebModule(spec, p.file, webSrcDir);
+    if (target === undefined) continue;
+    const imported = parseFile(target);
+    if (!isParseError(imported) && isUseClient(imported)) {
+      out.push({
+        file: p.file,
+        line: p.lineOf(st.start),
+        rule: QUERY_RULES.routeClientImport,
+        message: `${spec} starts with "use client": the route table runs on the server. Move query definitions into a shared module and keep hooks in a client module.`,
+      });
+    }
+  }
+  return out;
+}
+
 /** The `pattern` / `none` of every entry of `lib/query/routes.ts`, read from the source. */
-function routeEntries(webSrcDir: string): Map<string, { none: Node | undefined }> | undefined {
-  const file = join(webSrcDir, ROUTES_FILE);
-  if (!existsSync(file)) return undefined;
-  const p = parseFile(file);
-  if (isParseError(p)) return undefined;
+function routeEntries(p: ParsedFile): Map<string, { none: Node | undefined }> {
   const entries = new Map<string, { none: Node | undefined }>();
   walk(p.program, (n) => {
     if (n.type !== "ObjectExpression") return;
@@ -1174,9 +1195,12 @@ function routeEntries(webSrcDir: string): Map<string, { none: Node | undefined }
 
 /** web-query-route-table: every page has a ROUTES entry, and an entry without queries says why. */
 function routeTableFindings(webSrcDir: string): Finding[] {
-  const entries = routeEntries(webSrcDir);
-  if (entries === undefined) return [];
-  const out: Finding[] = [];
+  const routesFile = join(webSrcDir, ROUTES_FILE);
+  if (!existsSync(routesFile)) return [];
+  const p = parseFile(routesFile);
+  if (isParseError(p)) return [];
+  const entries = routeEntries(p);
+  const out = routeTableClientImportFindings(p, webSrcDir);
   for (const { file, isTest } of listSourceFiles(webSrcDir)) {
     const segs = relative(webSrcDir, file).split(sep);
     if (isTest || segs[0] !== "app" || (segs[1] !== "(app)" && segs[1] !== "(auth)")) continue;

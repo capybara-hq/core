@@ -19,12 +19,11 @@ import { ACCOUNT_HOME, useAccountNav } from "../../../../components/settings-nav
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { PUSH_CATEGORIES, type PushRegistrationView } from "../../../../lib/push";
 import { usePageQuery } from "../../../../lib/query/page-query";
+import { pushPreferencesQuery, pushRegistrationsQuery } from "../../../../lib/query/push";
 import {
-  pushPreferencesQuery,
-  pushRegistrationsQuery,
   useRemovePushRegistration,
   useSetPushPreference,
-} from "../../../../lib/query/push";
+} from "../../../../lib/query/push-mutations";
 import { meQuery } from "../../../../lib/query/shell";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 import { usePushRegistration } from "../../../../lib/use-push-registration";

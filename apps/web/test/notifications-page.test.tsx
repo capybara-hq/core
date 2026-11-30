@@ -69,8 +69,18 @@ describe("/account/notifications", () => {
           return noContent();
         },
       });
-      await renderRouteWithCache("/account/notifications", lastStubRoutes(), { locale });
+      const { calls: serverCalls } = await renderRouteWithCache(
+        "/account/notifications",
+        lastStubRoutes(),
+        { locale },
+      );
+      const reads = serverCalls.filter((call) => call.url === REGS || call.url === PREFS);
+      expect(reads.map(({ method, url }) => `${method} ${url}`).sort()).toEqual([
+        `GET ${PREFS}`,
+        `GET ${REGS}`,
+      ]);
       const table = await screen.findByRole("table", { name: m.devices.title });
+      expect(calls).toEqual([]);
       expect(
         within(table).getByText(new RegExp(`Phone r1 · ${m.devices.thisDevice}`)),
       ).toBeTruthy();

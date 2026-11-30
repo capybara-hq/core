@@ -316,6 +316,13 @@ describe("checkWebUi", () => {
       expect(f[1]?.file).toContain("/z/");
       expect(f[1]?.message).toContain("/z");
     });
+    it("web-query-route-client-import flags value imports from client modules in the route table", () => {
+      const findings = run("query-route-client-import");
+      expect(
+        findings.map((finding) => [finding.rule, finding.file.split("/").at(-1), finding.line]),
+      ).toEqual([["web-query-route-client-import", "routes.ts", 3]]);
+      expect(findings[0]?.message).toContain("./client-query");
+    });
     it("query-ok passes", () => expect(run("query-ok")).toEqual([]));
     it("QUERY_PENDING exempts a listed file from the web-query rules", () =>
       expect(
