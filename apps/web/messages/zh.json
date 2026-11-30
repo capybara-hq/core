@@ -1531,9 +1531,10 @@
     "description": "本组织能用的技能。平台统一启用的不能停用；其他平台技能由组织管理员启用或停用。",
     "filters": {
       "plugin": "插件",
-      "allPlugins": "全部插件",
-      "noPlugin": "本组织（不来自插件）",
-      "noMatch": "没有这个插件的技能"
+      "allPlugins": "全部",
+      "noPlugin": "本组织",
+      "noMatch": "这个插件没有技能。",
+      "noOrgSkills": "本组织还没有上传技能。"
     }
   },
   "chat": {

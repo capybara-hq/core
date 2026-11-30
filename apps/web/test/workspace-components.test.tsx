@@ -89,6 +89,7 @@ const OFFERED = [
 
 const skillRoutes = (over: Routes = {}): Routes => ({
   [`GET ${ORG}/skills`]: () => json(200, { skills: LIBRARY }),
+  [`GET ${ORG}/catalog`]: () => json(200, { items: [] }),
   [`GET ${ORG}/components?kind=skill`]: () => json(200, { components: OFFERED }),
   ...over,
 });

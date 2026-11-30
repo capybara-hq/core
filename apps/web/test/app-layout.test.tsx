@@ -74,6 +74,7 @@ function shellRoutes(readiness: typeof READY, extra: Parameters<typeof serverRou
     // what the setup step /agents/new prefetches (the agent form's reads)
     [`GET ${O}/models`]: () => json(200, { providers: [] }),
     [`GET ${O}/models/catalog`]: () => json(200, { providers: [] }),
+    [`GET ${O}/catalog`]: () => json(200, { items: [] }),
     [`GET ${O}/extensions`]: () => json(200, { extensions: [] }),
     [`GET ${O}/connectors`]: () => json(200, { connectors: [] }),
     [`GET ${O}/components?kind=connector_template`]: () => json(200, { components: [] }),

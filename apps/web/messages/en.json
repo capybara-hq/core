@@ -1531,9 +1531,10 @@
     "description": "The skills this organization can use. Skills the platform turns on for everyone cannot be turned off; org admins turn the other platform skills on or off.",
     "filters": {
       "plugin": "Plugin",
-      "allPlugins": "All plugins",
-      "noPlugin": "This org (no plugin)",
-      "noMatch": "No skills from this plugin"
+      "allPlugins": "All",
+      "noPlugin": "This organization",
+      "noMatch": "This plugin has no skills.",
+      "noOrgSkills": "This organization has not uploaded any skills yet."
     }
   },
   "chat": {

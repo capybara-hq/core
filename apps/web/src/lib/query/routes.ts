@@ -1447,11 +1447,15 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/skills",
-    // Members up: the library and the platform skills offered to the org (a section).
+    // Members up: the library, offered skills and plugin names for the source filter.
     queries: ({ orgId, me }) =>
       orgId === null || !atLeast(me, "member")
         ? []
-        : [q(skillsQuery(orgId)), q(orgComponentsQuery(orgId, { kind: "skill" }))],
+        : [
+            q(skillsQuery(orgId)),
+            q(orgComponentsQuery(orgId, { kind: "skill" })),
+            q(orgCatalogQuery(orgId)),
+          ],
   },
   {
     pattern: "/skills/[id]",
