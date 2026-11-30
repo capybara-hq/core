@@ -4280,6 +4280,7 @@
     },
     "admin": {
       "title": "Models",
+      "pageDescription": "Model service connections, models and pricing, and the default model for each purpose. Organization admins can override purpose defaults in their organization settings.",
       "providers": {
         "description": "Installed model providers and their models. Prices are per million tokens in {currency} (change it in Deployment settings); costs in trajectories and evals are estimated from these prices."
       },
@@ -4317,9 +4318,6 @@
         "saved": "Saved the price for \"{model}\".",
         "cleared": "Cleared the price for \"{model}\"."
       },
-      "purposes": {
-        "description": "The kernel and extensions pick models by purpose. Set the deployment default here; org admins can override it in their org settings. There is no model allowlist."
-      },
       "toMarket": "Browse the marketplace",
       "detail": {
         "extension": "Extension details",
@@ -4347,7 +4345,7 @@
     },
     "org": {
       "pageTitle": "Models",
-      "description": "The kernel and extensions pick models by purpose. Each purpose uses the deployment default set by the super admins; you can override it for this org or restore the default.",
+      "pageDescription": "Models available to this organization and the model used for each purpose. Purpose defaults come from the platform. You can override or restore them for this organization.",
       "noProviders": "The platform has no model services yet. Super admins deploy them under Admin → Models.",
       "toAdminModels": "Set up model services",
       "providers": {
@@ -4369,7 +4367,6 @@
       "caching": "Caching"
     },
     "purpose": {
-      "declaredByPlugin": "From {plugin}",
       "model": "Model",
       "modelInvalid": "The selected model is not available.",
       "unset": "Not set",
@@ -4380,16 +4377,7 @@
       "paramsAllDefault": "Parameters · all default",
       "paramsCustomized": "Parameters · {n} customized",
       "save": "Save",
-      "savedAll": "{n, plural, one {Saved # purpose.} other {Saved # purposes.}}",
-      "subagentHint": "Used by sub-agents dispatched on this tier. When it is not set, they run on the model of the agent that dispatches them.",
-      "hint": {
-        "eval": "The eval judge uses it to compare baseline and candidate and give pass / fail. When it is not set, evals cannot use a judge.",
-        "titles": "Generates titles for new conversations. When it is not set, the model of the conversation's latest run is used.",
-        "webFetch": "The web fetch tool uses it to extract what is asked from a fetched page. When it is not set, the model of the calling conversation's latest run is used (for a sub-agent's call, the sub-agent's).",
-        "review": "The command-review classifier uses it to judge commands before they run. When it is not set, no classifier runs and a command it would be unsure about is asked about.",
-        "vision": "Reads images for a model that cannot view them, through the Read tool (a pasted image too, by its file id). Only models that can view images are listed. When it is not set, those models cannot read images.",
-        "compaction": "When not set, the conversation's own model writes summaries. When set, this model writes every summary (automatic, manual and idle) from the conversation's transcript, which is sent to this model's provider. Pick a model with a large window, a low price and a tested summary quality."
-      }
+      "savedAll": "{n, plural, one {Saved # purpose.} other {Saved # purposes.}}"
     },
     "catalog": {
       "title": "Models",

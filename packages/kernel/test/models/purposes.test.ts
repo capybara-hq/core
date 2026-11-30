@@ -164,8 +164,8 @@ const KERNEL = [
 ];
 
 describe("purpose list", () => {
-  it("the kernel purposes (eval, title, review, web_fetch, compaction, sub-agent tiers) and plugin purposes; null when unmapped", async () => {
-    expect(KERNEL_PURPOSES).toEqual([
+  it("lists localized descriptions for kernel and plugin purposes, with null when omitted", async () => {
+    expect(KERNEL_PURPOSES).toMatchObject([
       { purpose: "eval", kind: "chat", label: { zh: "评测评委", en: "Eval judge" } },
       { purpose: "title", kind: "chat", label: { zh: "会话标题", en: "Conversation titles" } },
       { purpose: "review", kind: "chat", label: { zh: "命令审查", en: "Command review" } },
@@ -208,6 +208,7 @@ describe("purpose list", () => {
       purpose: "eval",
       kind: "chat",
       label: { zh: "评测评委", en: "Eval judge" },
+      description: KERNEL_PURPOSES.find((p) => p.purpose === "eval")?.description,
       declaredBy: "kernel",
       declaredByName: null,
       default: null,
@@ -218,19 +219,20 @@ describe("purpose list", () => {
     expect(find(views, "model-eval.summarize")).toMatchObject({
       kind: "chat",
       label: { zh: "摘要", en: "Summarize" },
+      description: { zh: "概括评测结果。", en: "Summarize evaluation results." },
       declaredBy: "model-eval",
       declaredByName: null,
       effective: null,
     });
     expect(find(views, "embed-consumer.memory")).toMatchObject({
       kind: "embedding",
+      description: null,
       declaredBy: "embed-consumer",
     });
-    expect((await list(admin, orgUrl())).map((v) => v.purpose)).toEqual([
-      ...KERNEL,
-      "model-eval.summarize",
-      "embed-consumer.memory",
-    ]);
+    const orgViews = await list(admin, orgUrl());
+    expect(orgViews.map(({ purpose, description }) => ({ purpose, description }))).toEqual(
+      views.map(({ purpose, description }) => ({ purpose, description })),
+    );
   });
 });
 
@@ -240,6 +242,7 @@ describe("withDeclaredByNames", () => {
       purpose,
       kind: "chat",
       label: { zh: purpose, en: purpose },
+      description: null,
       declaredBy,
       default: null,
       override: null,

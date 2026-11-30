@@ -499,29 +499,30 @@ const tabOf = (name: string) => screen.getByRole("tab", { name });
 
 describe("the models pages' tabs and provider selection", () => {
   it.each(["/admin/models", "/settings/models"] as const)(
-    "%s defaults to Models and switches to Purpose defaults through the URL",
+    "%s keeps its page description when switching tabs through the URL",
     async (path) => {
       resetNavigation(path);
       if (path === "/admin/models") adminMixed();
       else orgRoutes("following");
-      await renderRouteWithCache(path, lastStubRoutes());
+      const { container } = await renderRouteWithCache(path, lastStubRoutes());
       const admin = path === "/admin/models";
       const role = admin ? "list" : "combobox";
       const name = admin ? en.models.admin.setup.title : en.models.providers.label;
       const providers = () => screen.queryByRole(role, { name });
       expect(await screen.findByRole(role, { name })).toBeTruthy();
       expect(tabOf(en.models.tabs.models).getAttribute("aria-selected")).toBe("true");
-      // the purposes tab's description heads it
-      const purposesText =
-        path === "/admin/models" ? en.models.admin.purposes.description : en.models.org.description;
-      expect(screen.queryByText(purposesText)).toBeNull();
+      const description = admin ? en.models.admin.pageDescription : en.models.org.pageDescription;
+      const part = admin ? "page-header-description" : "settings-description";
+      const pageDescription = () => container.querySelector(`[data-part="${part}"]`)?.textContent;
+      expect(pageDescription()).toBe(description);
       const user = userEvent.setup();
       await user.click(tabOf(en.models.tabs.purposes));
       expect(window.location.search).toBe("?tab=purposes");
-      expect(screen.getByText(purposesText)).toBeTruthy();
+      expect(pageDescription()).toBe(description);
       expect(providers()).toBeNull();
       await user.click(tabOf(en.models.tabs.models));
       expect(window.location.search).toBe("");
+      expect(pageDescription()).toBe(description);
       expect(providers()).toBeTruthy();
     },
   );

@@ -82,6 +82,29 @@ describe("validatePermissions", () => {
       }),
     ).not.toEqual([]);
   });
+  it("accepts an optional bilingual purpose description", () => {
+    const purpose = { purpose: "slack.x", kind: "chat", label: { zh: "摘要", en: "Summary" } };
+    expect(validatePermissions("slack", { models: [purpose] })).toEqual([]);
+    expect(
+      validatePermissions("slack", {
+        models: [{ ...purpose, description: { zh: "概括消息。", en: "Summarize messages." } }],
+      }),
+    ).toEqual([]);
+  });
+
+  it.each([null, { zh: "中文" }, { zh: 3, en: "Description" }, { zh: " ", en: "Description" }])(
+    "rejects a malformed purpose description: %j",
+    (description) => {
+      expect(
+        validatePermissions("slack", {
+          models: [
+            { purpose: "slack.x", kind: "chat", label: { zh: "摘要", en: "Summary" }, description },
+          ],
+        }).join(),
+      ).toContain("description");
+    },
+  );
+
   it("rejects duplicate purposes", () => {
     const m = { purpose: "slack.x", kind: "chat", label: { zh: "a", en: "b" } };
     expect(validatePermissions("slack", { models: [m, m] }).join()).toMatch(/duplicate/);

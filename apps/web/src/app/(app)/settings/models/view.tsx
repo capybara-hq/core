@@ -102,7 +102,7 @@ type Header = {
   title: string;
   tabs: NonNullable<PageHeaderProps["tabs"]>;
   activeTab: ModelsTab;
-  description?: string;
+  description: string;
 };
 
 /** The Model services rows while they load: a name over its id and version. */
@@ -138,8 +138,7 @@ function OrgModels({
       onSelect: () => setTab(id),
     })),
     activeTab: tab,
-    // The purposes tab's one description: each purpose is its own section under it
-    ...(tab === "purposes" ? { description: t("org.description") } : {}),
+    description: t("org.pageDescription"),
   };
   const reads = [purposes, models, catalog, extensions] as const;
   if (reads.some((r) => r.kind === "notFound")) return <NotFound />;

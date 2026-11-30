@@ -83,8 +83,7 @@ function AdminModelsRead({ me, initialTab }: { me: Me; initialTab: ModelsTab }) 
       onSelect: () => setTab(id),
     })),
     activeTab: tab,
-    // The purposes tab's one description: each purpose is its own section under it
-    ...(tab === "purposes" ? { description: t("admin.purposes.description") } : {}),
+    description: t("admin.pageDescription"),
   };
   const reads = [models, purposes, extensions] as const;
   if (reads.some((r) => r.kind === "notFound")) return <NotFound />;

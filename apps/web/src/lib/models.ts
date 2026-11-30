@@ -84,6 +84,7 @@ export interface PurposeView {
   purpose: string;
   kind: "chat" | "embedding" | "image_generation";
   label: { zh: string; en: string };
+  description: { zh: string; en: string } | null;
   /** What the target model must support beyond its kind (`vision`: it must view images). */
   requires?: { vision?: true };
   /** `kernel` 或声明它的插件名。 */

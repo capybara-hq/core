@@ -90,10 +90,14 @@ const target = (model: string, params: Record<string, unknown> = {}) => ({
   params,
 });
 
+const EVAL_DESCRIPTION = { zh: "评委用途说明。", en: "Details for the judge purpose." };
+const PLUGIN_DESCRIPTION = { zh: "概括组织笔记。", en: "Summarize organization notes." };
+
 const evalView = (over: Record<string, unknown> = {}) => ({
   purpose: "eval",
   kind: "chat",
   label: { zh: "评测评委", en: "Eval judge" },
+  description: EVAL_DESCRIPTION,
   declaredBy: "kernel",
   declaredByName: null,
   default: null,
@@ -106,6 +110,7 @@ const pluginView = (over: Record<string, unknown> = {}) => ({
   purpose: "notes.summarize",
   kind: "chat",
   label: { zh: "摘要", en: "Summarize" },
+  description: PLUGIN_DESCRIPTION,
   declaredBy: "notes",
   declaredByName: { zh: "笔记", en: "Notes" },
   default: null,
@@ -458,7 +463,7 @@ describe("Admin model services and provider details", () => {
   });
 
   it.each(LOCALES)(
-    "用途默认映射：插件用途旁注、eval 未映射提示；设默认 → PUT，提示消失（%s）",
+    "renders localized purpose descriptions and clears the judge warning after saving (%s)",
     async (locale) => {
       const m = msgs[locale];
       const calls = adminRoutes({
@@ -472,15 +477,9 @@ describe("Admin model services and provider details", () => {
       // The eval row carries the warning (a warn line with its icon), not a line above the rows
       expect((await purposeBox("eval")).getByText(m.models.evalUnmapped)).toBeTruthy();
       const plugin = await purposeBox("notes.summarize");
-      // An extension's purpose names the extension by its display name
-      expect(
-        plugin.getByText(
-          fill(m.models.purpose.declaredByPlugin, { plugin: locale === "zh" ? "笔记" : "Notes" }),
-        ),
-      ).toBeTruthy();
+      expect(plugin.getByText(PLUGIN_DESCRIPTION[locale])).toBeTruthy();
       const ev = await purposeBox("eval");
-      // A kernel purpose has no source line, only what happens while it is unset
-      expect(ev.getByText(m.models.purpose.hint.eval)).toBeTruthy();
+      expect(ev.getByText(EVAL_DESCRIPTION[locale])).toBeTruthy();
       // Purpose ids are internal: never on the page
       expect(document.querySelector('[data-part="item-list-code"]')).toBeNull();
       expect(document.body.textContent).not.toContain("notes.summarize");
@@ -554,6 +553,18 @@ describe("Admin model services and provider details", () => {
     expect(actionRow().getByText(fill(UNSAVED.en, { n: 1 }))).toBeTruthy();
   });
 
+  it("omits the description line for a plugin purpose without a description", async () => {
+    adminRoutes({
+      "GET /api/v1/admin/model-purposes": () =>
+        json(200, { purposes: [pluginView({ description: null })] }),
+    });
+    await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes());
+    expect(await screen.findByRole("heading", { name: "Summarize" })).toBeTruthy();
+    const section = purposeRow("notes.summarize");
+    expect(section).not.toBeNull();
+    expect(section?.querySelector(".cb-form-section-description")).toBeNull();
+  });
+
   it("非超级管理员：没有访问权限，不请求后台接口", async () => {
     const calls = stubApi({});
     await renderRouteWithCache("/admin/models", lastStubRoutes(), { me: NOT_ADMIN });
@@ -565,7 +576,7 @@ describe("Admin model services and provider details", () => {
 describe("one box is enough (acceptance item AB)", () => {
   const noNested = () => expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
 
-  it("/admin/models 用途默认: one section per purpose, siblings, in columns from three", async () => {
+  it("/admin/models: purpose sections are siblings and use columns from three", async () => {
     const three = [
       evalView(),
       evalView({ purpose: "title", label: { zh: "会话标题", en: "Conversation titles" } }),
@@ -586,10 +597,10 @@ describe("one box is enough (acceptance item AB)", () => {
     expect(new Set(sections.map((s) => s.parentElement)).size).toBe(1);
     expect(sections.some((s) => s.getAttribute("data-layout") === "stacked")).toBe(false);
     expect(formSectionLayout(sections[0] as HTMLElement)).toBe("columns");
-    // the tab's description is the page head's, the purpose's line is its section's
-    expect(screen.getByText(en.models.admin.purposes.description)).toBeTruthy();
+    // The page description and the purpose description appear in their respective headings.
+    expect(screen.getByText(en.models.admin.pageDescription)).toBeTruthy();
     const head = sections[0]?.querySelector('[data-part="form-section-head"]') as HTMLElement;
-    expect(within(head).getByText(en.models.purpose.hint.eval)).toBeTruthy();
+    expect(within(head).getByText(EVAL_DESCRIPTION.en)).toBeTruthy();
     // the warning stays in the purpose's card, the model select in it
     const card = sections[0]?.querySelector('[data-part="form-card"]') as HTMLElement;
     expect(within(card).getByText(en.models.evalUnmapped)).toBeTruthy();
@@ -717,7 +728,7 @@ describe("one box is enough (acceptance item AB)", () => {
     noNested();
   });
 
-  it("/settings/models 用途默认: one section per purpose, stacked beside the settings nav", async () => {
+  it("/settings/models: purpose sections stack beside the settings navigation", async () => {
     resetNavigation("/settings/models");
     stubApi({
       "GET /api/v1/orgs/o1/model-purposes": () => json(200, { purposes: [evalView()] }),
@@ -732,7 +743,7 @@ describe("one box is enough (acceptance item AB)", () => {
     const card = section.querySelector('[data-part="form-card"]') as HTMLElement;
     expect(card.querySelector('[data-part="card"]')).toBeNull();
     expect(formSectionLayout(section)).toBe("stacked");
-    expect(screen.getByText(en.models.org.description)).toBeTruthy();
+    expect(screen.getByText(en.models.org.pageDescription)).toBeTruthy();
     noNested();
   });
 
@@ -817,10 +828,11 @@ describe("provider icons (maintainer decision 2026-11-08)", () => {
 });
 
 describe("sub-agent model tiers on the purposes page", () => {
-  it.each(LOCALES)("the three tiers are listed with the fallback hint (%s)", async (locale) => {
-    const m = msgs[locale];
+  it.each(LOCALES)("the three tiers show the description from the API (%s)", async (locale) => {
+    const description = { zh: "派发档位说明。", en: "Details for the dispatch tier." };
     resetNavigation("/settings/models");
-    const tier = (purpose: string, en: string) => evalView({ purpose, label: { zh: en, en } });
+    const tier = (purpose: string, en: string) =>
+      evalView({ purpose, label: { zh: en, en }, description });
     stubApi({
       "GET /api/v1/orgs/o1/model-purposes": () =>
         json(200, {
@@ -843,19 +855,23 @@ describe("sub-agent model tiers on the purposes page", () => {
         return el;
       });
     for (const p of ["subagent_fast", "subagent_standard", "subagent_capable"]) {
-      expect((await box(p)).textContent).toContain(m.models.purpose.subagentHint);
+      expect((await box(p)).textContent).toContain(description[locale]);
     }
-    expect((await box("eval")).textContent).not.toContain(m.models.purpose.subagentHint);
+    expect((await box("eval")).textContent).not.toContain(description[locale]);
   });
 
-  it.each(LOCALES)("the title purpose says what happens while it is unset (%s)", async (locale) => {
-    const m = msgs[locale];
+  it.each(LOCALES)("the title purpose shows the description from the API (%s)", async (locale) => {
+    const description = { zh: "会话标题用途说明。", en: "Details for conversation titles." };
     resetNavigation("/settings/models");
     stubApi({
       "GET /api/v1/orgs/o1/model-purposes": () =>
         json(200, {
           purposes: [
-            evalView({ purpose: "title", label: { zh: "会话标题", en: "Conversation titles" } }),
+            evalView({
+              purpose: "title",
+              label: { zh: "会话标题", en: "Conversation titles" },
+              description,
+            }),
           ],
         }),
       "GET /api/v1/orgs/o1/models": () => json(200, { providers: [ALPHA] }),
@@ -863,7 +879,7 @@ describe("sub-agent model tiers on the purposes page", () => {
       "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
     });
     await renderRouteWithCache("/settings/models?tab=purposes", lastStubRoutes(), { locale });
-    expect((await purposeBox("title")).getByText(m.models.purpose.hint.titles)).toBeTruthy();
+    expect((await purposeBox("title")).getByText(description[locale])).toBeTruthy();
   });
 });
 
@@ -978,6 +994,7 @@ describe("the image purpose", () => {
     purpose: "image",
     kind: "image_generation",
     label: { zh: "图片生成", en: "Image generation" },
+    description: { zh: "图片生成用途说明。", en: "Details for image generation." },
     declaredBy: "kernel",
     declaredByName: null,
     default: null,
@@ -1024,10 +1041,12 @@ describe("the image purpose", () => {
 });
 
 describe("the compaction purpose", () => {
+  const description = { zh: "摘要压缩用途说明。", en: "Details for compaction." };
   const compactionView = (over: Record<string, unknown> = {}) => ({
     purpose: "compaction",
     kind: "chat",
     label: { zh: "摘要压缩", en: "Compaction" },
+    description,
     declaredBy: "kernel",
     declaredByName: null,
     default: null,
@@ -1036,7 +1055,7 @@ describe("the compaction purpose", () => {
     ...over,
   });
 
-  it.each(LOCALES)("lists it with its hint and saves it (%s)", async (locale) => {
+  it.each(LOCALES)("lists it with its API description and saves it (%s)", async (locale) => {
     const calls = adminRoutes({
       "GET /api/v1/admin/model-purposes": () => json(200, { purposes: [compactionView()] }),
       "PUT /api/v1/admin/model-purposes/compaction": (c) => {
@@ -1046,7 +1065,7 @@ describe("the compaction purpose", () => {
     });
     await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes(), { locale });
     const box = await purposeBox("compaction");
-    expect(box.getByText(msgs[locale].models.purpose.hint.compaction)).toBeTruthy();
+    expect(box.getByText(description[locale])).toBeTruthy();
     const user = userEvent.setup();
     await pickOption(
       box.getByRole("combobox", { name: msgs[locale].models.purpose.model }),
@@ -1058,15 +1077,6 @@ describe("the compaction purpose", () => {
       expect(
         calls.some((c) => c.method === "PUT" && c.url.endsWith("/model-purposes/compaction")),
       ).toBe(true),
-    );
-  });
-
-  it("the hint copy is the spec's", () => {
-    expect(
-      en.models.purpose.hint.compaction.startsWith("When not set, the conversation's own model"),
-    ).toBe(true);
-    expect(zh.models.purpose.hint.compaction.startsWith("未设置时由会话自己的模型写摘要。")).toBe(
-      true,
     );
   });
 });
