@@ -171,13 +171,13 @@ export class ChannelJobs implements OnApplicationShutdown {
     const row = await this.db
       .selectFrom("channel_deliveries")
       .innerJoin("conversations", "conversations.id", "channel_deliveries.conversation_id")
-      .select(["conversations.last_seq", "conversations.org_id"])
+      .select("conversations.last_seq")
       .where("channel_deliveries.conversation_id", "=", conversationId)
       .executeTakeFirst();
     if (!row || this.closed) return;
     await this.queue.add(
       DELIVER_JOB,
-      { orgId: row.org_id, conversationId },
+      { conversationId },
       {
         ...OUTBOX_JOBS.deliver.opts,
         jobId: opts.followUp
@@ -218,21 +218,22 @@ export class ChannelJobs implements OnApplicationShutdown {
       queue: CHANNEL_QUEUE_NAME,
       name: RESUME_JOB,
       jobId: resumeJobId(connectionId, at),
-      data: { orgId, connectionId },
+      data: { connectionId },
       orgId,
     });
   }
 
   /**
-   * The {@link RESUME_JOB} job: 连接重新可投递（轮换了凭据 / 重新启用）：给该连接投递进度落后于会话日志的会话各排一个出站任务，
-   * 补投停用或凭据失效期间落下的内容（不必等下一条消息）。
+   * The {@link RESUME_JOB} job: queues a delivery for each conversation of this connection's org
+   * that fell behind while the connection was disabled or its credentials were invalid.
    */
-  async resumeConnection(connectionId: string): Promise<void> {
+  async resumeConnection(connectionId: string, orgId: string): Promise<void> {
     const rows = await this.db
       .selectFrom("channel_deliveries")
       .innerJoin("conversations", "conversations.id", "channel_deliveries.conversation_id")
       .select("channel_deliveries.conversation_id")
       .where("channel_deliveries.connection_id", "=", connectionId)
+      .where("conversations.org_id", "=", orgId)
       .whereRef("channel_deliveries.last_seq", "<", "conversations.last_seq")
       .execute();
     for (const r of rows) await this.enqueue(r.conversation_id, { followUp: true });

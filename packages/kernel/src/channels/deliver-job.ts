@@ -15,7 +15,6 @@ export const deliverJobId = (conversationId: string, seq: number) =>
   `deliver-${conversationId}-${seq}`;
 
 export interface DeliverJobData {
-  orgId: string;
   conversationId: string;
 }
 
@@ -26,7 +25,6 @@ export const resumeJobId = (connectionId: string, at: Date) =>
   `channel-resume-${connectionId}-${at.getTime()}`;
 
 export interface ResumeJobData {
-  orgId: string;
   connectionId: string;
 }
 
@@ -43,7 +41,7 @@ export function oweDelivery(
     queue: CHANNEL_QUEUE_NAME,
     name: DELIVER_JOB,
     jobId: deliverJobId(d.conversationId, d.seq),
-    data: { orgId: d.orgId, conversationId: d.conversationId },
+    data: { conversationId: d.conversationId },
     orgId: d.orgId,
   });
 }
