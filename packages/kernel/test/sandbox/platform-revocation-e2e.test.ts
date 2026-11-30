@@ -1141,6 +1141,145 @@ it("lost supervision replaces only a confirmed non-dial-in instance on its exist
   }
 });
 
+/** A revoked managed start whose execution still requires exact cancellation. */
+async function owedStart(
+  f: Awaited<ReturnType<typeof machineDevice>>,
+  generation: string,
+  provider = PROVIDER,
+) {
+  const id = await seedIntent(f, {
+    generation,
+    provider,
+    method: "backgroundStart",
+    state: "background-running",
+  });
+  await db()
+    .updateTable("sandbox_operation_intents")
+    .set({ state: "revoked" })
+    .where("operation_id", "=", id)
+    .execute();
+  return id;
+}
+
+const revokeAcknowledged = async (id: string) =>
+  (
+    await db()
+      .selectFrom("sandbox_operation_intents")
+      .select("revoke_acknowledged")
+      .where("operation_id", "=", id)
+      .executeTakeFirstOrThrow()
+  ).revoke_acknowledged;
+
+const destructionReceipts = (deviceId: string) =>
+  db()
+    .selectFrom("device_instance_destructions")
+    .select(["provider", "instance_generation", "confirmed"])
+    .where("device_id", "=", deviceId)
+    .execute();
+
+it("a limits replacement keeps the revoked start's instance until its destroy is confirmed", async () => {
+  const f = await machineDevice();
+  const sandbox = k.app.get(SandboxService);
+  await sandbox.ensureRunning(f.ctx, signal());
+  const read = () =>
+    db()
+      .selectFrom("device_instances")
+      .select(["handle", "fs_handle", "created_at"])
+      .where("device_id", "=", f.deviceId)
+      .executeTakeFirstOrThrow();
+  const before = await read();
+  const generation = String(before.created_at.getTime());
+  const op = await owedStart(f, generation);
+  const entry = k.app.get(DeviceProviders).forDevice(PROVIDER);
+  if (!entry) throw new Error("missing fixture provider");
+  const destroy = vi
+    .spyOn(entry.impl, "destroy")
+    .mockRejectedValueOnce(new Error("destroy unavailable"));
+  try {
+    // A device with unknown applied limits needs to recreate on its existing files.
+    await db()
+      .updateTable("device_instances")
+      .set({ instance_limits: null })
+      .where("device_id", "=", f.deviceId)
+      .execute();
+    await expect(sandbox.ensureRunning(f.ctx, signal())).rejects.toThrow("destroy unavailable");
+    expect(await read()).toEqual(before);
+    expect(f.frames.filter((frame) => frame.op === "create")).toHaveLength(1);
+    expect(await destructionReceipts(f.deviceId)).toEqual([]);
+    expect(await revokeAcknowledged(op)).toBe(false);
+
+    await sandbox.ensureRunning(f.ctx, signal());
+    expect(destroy.mock.calls.map(([handle]) => handle)).toEqual([before.handle, before.handle]);
+    expect((await read()).fs_handle).toEqual(before.fs_handle);
+    expect((await read()).created_at.getTime()).toBeGreaterThan(before.created_at.getTime());
+    expect(await destructionReceipts(f.deviceId)).toEqual([
+      { provider: PROVIDER, instance_generation: generation, confirmed: true },
+    ]);
+    await revokeJobRan(revokeJobId(op, "-destroyed"));
+    expect(await revokeAcknowledged(op)).toBe(true);
+  } finally {
+    destroy.mockRestore();
+  }
+});
+
+it("device deletion retries the previous handle and records destruction only for the proven generation", async () => {
+  const f = await machineDevice();
+  const sandbox = k.app.get(SandboxService);
+  await sandbox.ensureRunning(f.ctx, signal());
+  const instance = await sandbox.currentInstance(f.deviceId);
+  if (!instance) throw new Error("missing running instance");
+  const generation = String(instance.createdAt.getTime());
+  const previous = `@previous-${randomUUID()}`;
+  const handle = { id: "old-instance" };
+  const currentOp = await owedStart(f, generation);
+  const previousOp = await owedStart(f, generation, previous);
+  await db()
+    .updateTable("device_instances")
+    .set({ prev_provider: previous, prev_handle: JSON.stringify(handle) })
+    .where("device_id", "=", f.deviceId)
+    .execute();
+  await db()
+    .updateTable("devices")
+    .set({ deleted_at: new Date() })
+    .where("id", "=", f.deviceId)
+    .execute();
+  const registry = k.app.get(DeviceProviders);
+  const entry = registry.forDevice(PROVIDER);
+  if (!entry) throw new Error("missing fixture provider");
+  const destroy = vi
+    .fn<DeviceProvider["destroy"]>()
+    .mockRejectedValueOnce(new Error("old destroy unavailable"))
+    .mockResolvedValue(undefined);
+  const prevRow = () =>
+    db()
+      .selectFrom("device_instances")
+      .select(["prev_provider", "prev_handle"])
+      .where("device_id", "=", f.deviceId)
+      .executeTakeFirst();
+  await expect(sandbox.destroyDevice(f.deviceId)).rejects.toThrow(
+    `provider ${previous} is not loaded`,
+  );
+  expect(await prevRow()).toEqual({ prev_provider: previous, prev_handle: handle });
+  registry.register({ ...entry, plugin: previous, impl: { ...entry.impl, destroy } });
+  await expect(sandbox.destroyDevice(f.deviceId)).rejects.toThrow("old destroy unavailable");
+  expect(await prevRow()).toEqual({ prev_provider: previous, prev_handle: handle });
+  expect(await destructionReceipts(f.deviceId)).toEqual([
+    { provider: PROVIDER, instance_generation: generation, confirmed: true },
+  ]);
+  await revokeJobRan(revokeJobId(currentOp, "-destroyed"));
+  expect(await revokeAcknowledged(currentOp)).toBe(true);
+
+  await sandbox.destroyDevice(f.deviceId);
+  expect(destroy.mock.calls.map(([h]) => h)).toEqual([handle, handle]);
+  expect(await prevRow()).toBeUndefined();
+  // An intent sharing the current timestamp cannot supply the previous handle’s missing generation.
+  await k.app.get(SandboxOperationReconcileJob).revoke(previousOp);
+  expect(await revokeAcknowledged(previousOp)).toBe(false);
+  expect(await destructionReceipts(f.deviceId)).toEqual([
+    { provider: PROVIDER, instance_generation: generation, confirmed: true },
+  ]);
+});
+
 it("a deleted device's revoke waits for confirmed destruction and its outbox job", async () => {
   const f = await machineDevice();
   const sandbox = k.app.get(SandboxService);

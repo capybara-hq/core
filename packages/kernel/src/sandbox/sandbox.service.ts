@@ -3898,32 +3898,7 @@ export class SandboxService {
       return null;
     }
     this.log.info("sandbox limits changed; recreating the instance on the kept files", facts);
-    // the provider answered gone: destroyed with confirmation and recorded before the rebuild
-    if (gone) await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
-    else {
-      // still the holder (a fenced write), so a holder whose lease ended meanwhile never destroys
-      // what a newer one uses; the destroy's token is then this holder's latest
-      await this.fenced(held, id, fence, {});
-      let destroyed = false;
-      try {
-        await p.impl.destroy(handle, signal, { token: fence.gen });
-        destroyed = true;
-      } catch (err) {
-        if (isStaleFenceError(err))
-          throw await this.staleHolder(held, id, p.plugin, fence, "destroy", err);
-        // `create` replaces an instance of the same name anyway
-        if (signal.aborted) throw err;
-        this.log.warn("cannot destroy the sandbox instance before recreating it", {
-          deviceId: id,
-          err,
-        });
-      }
-      // A confirmed non-dial-in destroy wakes the old incarnation's owed revocations.
-      if (destroyed) {
-        if (!(await held.renew())) throw new SandboxLockLostError(id);
-        await this.recordDestruction(row, p);
-      }
-    }
+    await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
     return await this.lifecycleStep("recreate", id, p, signal, () =>
       this.create(ctx, p, held, row, fence, signal, want),
     );
@@ -4061,9 +4036,8 @@ export class SandboxService {
   }
 
   /**
-   * Destroys an instance an earlier kernel recorded in `prev_*` (left by a provider replaced back
-   * then) with that provider: still loaded and destroyed → false; otherwise warns and returns true
-   * (the record must be kept).
+   * Destroy the exact previous handle before its row can be cleared or deleted. An earlier
+   * kernel recorded no generation for this handle, so its destruction cannot acknowledge an intent.
    */
   private async retire(
     id: string,
@@ -4071,32 +4045,22 @@ export class SandboxService {
     handle: SandboxHandle,
     signal: AbortSignal,
     fence: Fence,
-  ): Promise<boolean> {
+  ): Promise<void> {
     const old = this.providers.forDevice(provider)?.impl;
-    if (old) {
-      try {
-        await old.destroy(
-          handle,
-          AbortSignal.any([signal, AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS)]),
-          tokenOf(fence),
-        );
-        return false;
-      } catch (err) {
-        // the previous provider's instance carries a higher token: this holder is stale
-        if (isStaleFenceError(err)) throw new SandboxLockLostError(id, "generation");
-        this.log.warn("cannot destroy a sandbox instance recorded from a previous provider", {
-          deviceId: id,
-          provider,
-          err,
-        });
-        return true;
-      }
+    if (!old)
+      throw new Error(
+        `cannot destroy device ${id}'s previous instance: provider ${provider} is not loaded`,
+      );
+    try {
+      await old.destroy(
+        handle,
+        AbortSignal.any([signal, AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS)]),
+        tokenOf(fence),
+      );
+    } catch (err) {
+      if (isStaleFenceError(err)) throw new SandboxLockLostError(id, "generation");
+      throw err;
     }
-    this.log.warn(
-      "a sandbox instance recorded from a previous provider that is not loaded may leak",
-      { deviceId: id, provider },
-    );
-    return true;
   }
 
   /**
@@ -4113,7 +4077,6 @@ export class SandboxService {
   ): Promise<Patch> {
     const id = row.device_id;
     assertOwnRow(row, p);
-    let prev: Patch = {};
     try {
       if (row.handle) {
         await p.impl.destroy(row.handle, signal, tokenOf(fence));
@@ -4129,11 +4092,10 @@ export class SandboxService {
       throw err;
     }
     if (row.prev_handle && row.prev_provider) {
-      if (!(await this.retire(id, row.prev_provider, row.prev_handle, signal, fence))) {
-        prev = { prev_provider: null, prev_handle: null };
-      }
+      await this.retire(id, row.prev_provider, row.prev_handle, signal, fence);
+      return { prev_provider: null, prev_handle: null };
     }
-    return prev;
+    return {};
   }
 
   /** A dial-in destroy can return while the machine is offline or already on another generation. */
