@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Kysely } from "kysely";
 import { expect } from "vitest";
 import { type BackgroundTaskRow, BackgroundTaskStore } from "../../src/background/store.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { ExecutionClaim } from "../../src/runtime/run-execution.js";
 import { BuiltinTools } from "../../src/tools/builtins/builtin-tools.js";
 import type { BuiltinTool } from "../../src/tools/registry.js";
@@ -111,5 +112,7 @@ export async function launchManaged(
   const text = "content" in r ? (r.content[0] as { text: string }).text : "";
   const id = /Started background task (bt_[a-z2-7]{6})/.exec(text)?.[1];
   expect(id, text).toBeDefined();
-  return (await k.app.get(BackgroundTaskStore).get(id as string)) as BackgroundTaskRow;
+  return (await withOrgScope(by.orgId, () =>
+    k.app.get(BackgroundTaskStore).get(id as string),
+  )) as BackgroundTaskRow;
 }

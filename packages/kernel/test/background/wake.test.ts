@@ -26,6 +26,7 @@ import { createDb } from "../../src/db/pool.js";
 import { reconstructRequest } from "../../src/evals/reconstruct.js";
 import { takeSnapshot, toEvents } from "../../src/evals/snapshot.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   OUTBOX_DISPATCH_FAILS,
   OutboxDispatcher,
@@ -241,7 +242,7 @@ async function runningTask(conversationId: string, account = ownerId) {
     triggerAccountId: account,
     startedAt,
   });
-  const task = await store.get(id);
+  const task = await withOrgScope(orgId, () => store.get(id));
   if (!task) throw new Error("task row missing");
   return task;
 }
@@ -267,13 +268,15 @@ async function finishTask(
     triggerAccountId: opts.account ?? ownerId,
     startedAt,
   });
-  const task = await store.get(id);
+  const task = await withOrgScope(orgId, () => store.get(id));
   if (!task) throw new Error("task row missing");
-  const done = await finisher.finish(
-    task,
-    { status: "completed", exitCode: 0 },
-    `out of ${id}\n`,
-    opts.reported ?? false,
+  const done = await withOrgScope(orgId, () =>
+    finisher.finish(
+      task,
+      { status: "completed", exitCode: 0 },
+      `out of ${id}\n`,
+      opts.reported ?? false,
+    ),
   );
   expect(done).toBe(true);
   return (await eventsOf(db, conversationId)).find(
@@ -669,7 +672,7 @@ describe("fix round 1", () => {
   it("a person's stop on an idle conversation wakes nothing; the next message's run absorbs it", async () => {
     const conv = await idleConversation("SCENARIO person stop");
     const task = await runningTask(conv);
-    await k.app.get(BackgroundTaskStopper).stop(task, "person");
+    await withOrgScope(orgId, () => k.app.get(BackgroundTaskStopper).stop(task, "person"));
     const f = await finishedEvent(conv, task.id);
     expect(f.payload).toMatchObject({ reported: false, stoppedBy: "person" });
     await expectNoWake(conv, 1);

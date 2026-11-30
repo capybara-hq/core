@@ -14,6 +14,7 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { ApiError } from "../../src/errors.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { CLAUDE_CODE_TOOL_MAP } from "../../src/runtime/context/claude-tools.js";
 import type { ExecutionClaim } from "../../src/runtime/run-execution.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -64,7 +65,7 @@ let sandbox: SandboxService;
 let store: BackgroundTaskStore;
 let tools: readonly BuiltinTool[];
 /** The devices a test used (destroyed after it: their tasks die with them). */
-let used: string[] = [];
+let used: { orgId: string; deviceId: string }[] = [];
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -98,7 +99,8 @@ afterAll(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const e of used) await sandbox.destroyDevice(e).catch(() => {});
+  for (const { orgId, deviceId } of used)
+    await withOrgScope(orgId, () => sandbox.destroyDevice(deviceId)).catch(() => {});
   used = [];
   await sql`UPDATE capybara.background_tasks SET status = 'lost', finished_at = now()
     WHERE status = 'running'`.execute(raw);
@@ -121,7 +123,7 @@ async function conversation(): Promise<Conv> {
     .set({ device_id: deviceId })
     .where("id", "=", s.conversationId)
     .execute();
-  used.push(deviceId);
+  used.push({ orgId: s.orgId, deviceId });
   // a managed call's actor must be an active member of the org
   await db
     .insertInto("memberships")
@@ -168,7 +170,7 @@ async function start(ctx: BuiltinCallContext, command: string): Promise<Backgrou
   const r = await call("Bash", { command, description: "Run it", run_in_background: true }, ctx);
   const id = /Started background task (bt_[a-z2-7]{6})/.exec(textOf(r))?.[1];
   expect(id, textOf(r)).toBeDefined();
-  return (await store.get(id as string)) as BackgroundTaskRow;
+  return (await withOrgScope(ctx.orgId, () => store.get(id as string))) as BackgroundTaskRow;
 }
 
 /** The task's output file as the fake provider holds it ("" before it exists). */
@@ -221,16 +223,18 @@ const finishedEvents = async (conversationId: string, taskId: string): Promise<F
 
 /** A managed reservation whose start has not been dispatched. */
 async function reservation(c: Conv, id: string): Promise<void> {
-  await store.reserveManaged(
-    taskReservation({
-      id,
-      orgId: c.orgId,
-      conversationId: c.conversationId,
-      deviceId: c.deviceId,
-      triggerAccountId: c.accountId,
-      description: "Launching",
-    }),
-    10,
+  await withOrgScope(c.orgId, () =>
+    store.reserveManaged(
+      taskReservation({
+        id,
+        orgId: c.orgId,
+        conversationId: c.conversationId,
+        deviceId: c.deviceId,
+        triggerAccountId: c.accountId,
+        description: "Launching",
+      }),
+      10,
+    ),
   );
 }
 
@@ -296,14 +300,14 @@ describe("TaskOutput", () => {
     expect(first).toMatch(/^Status: running \(\d+s\)/);
     expect(first).toContain("\na\n");
     expect(first).not.toContain("b");
-    expect((await store.get(t.id))?.readOffset).toBe(2);
+    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.readOffset).toBe(2);
     await writeFile(join(await workspaceDir(c), "go"), "");
     const second = textOf(await output(c, { task_id: t.id, timeout: 10_000 }));
     expect(second).toMatch(/^Status: completed, exit code 0, after \d+s/);
     expect(second).toContain("\nb\n");
     expect(second).not.toMatch(/\na\n/);
     // the finish this read observed is reported: its event says so, and the row is completed
-    expect(await store.get(t.id)).toMatchObject({
+    expect(await withOrgScope(t.orgId, () => store.get(t.id))).toMatchObject({
       status: "completed",
       exitCode: 0,
       readOffset: 4,
@@ -333,7 +337,7 @@ describe("TaskOutput", () => {
     expect(took).toBeLessThan(6000);
     expect(text).toMatch(/^Status: running \(\d+s\)/);
     expect(text).toContain("[No new output.]");
-    expect((await store.get(t.id))?.status).toBe("running");
+    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.status).toBe("running");
   });
 
   it("never waits past the run's time left", async () => {
@@ -358,11 +362,11 @@ describe("TaskOutput", () => {
     expect(text.length).toBeGreaterThan(SPILL);
     expect(text.length).toBeLessThan(SPILL + 500);
     expect(text).toContain(`${20_000_000 - SPILL} more bytes`);
-    expect((await store.get(t.id))?.readOffset).toBe(SPILL);
+    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.readOffset).toBe(SPILL);
     // the next read continues after it
     const next = textOf(await output(c, { task_id: t.id, block: false }));
     expect(next.match(/x{100,}/)?.[0]).toHaveLength(SPILL);
-    expect((await store.get(t.id))?.readOffset).toBe(2 * SPILL);
+    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.readOffset).toBe(2 * SPILL);
   });
 
   it("a multi-byte character cut by the cap is completed, never split across reads", async () => {
@@ -373,7 +377,7 @@ describe("TaskOutput", () => {
     const text = textOf(await output(c, { task_id: t.id, timeout: 30_000 }));
     expect(text.match(/€+/)?.[0]).toHaveLength(16_667);
     expect(text).not.toContain("\uFFFD");
-    expect((await store.get(t.id))?.readOffset).toBe(16_667 * 3);
+    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.readOffset).toBe(16_667 * 3);
     const next = textOf(await output(c, { task_id: t.id, block: false }));
     expect(next.match(/€+/)?.[0]).toHaveLength(17_000 - 16_667);
   });
@@ -389,12 +393,16 @@ describe("TaskOutput", () => {
   it("a task whose sandbox was suspended is lost, its output unavailable, nothing resumed", async () => {
     const c = await conversation();
     const t = await start(ctxOf(c), "sleep 300");
-    expect(await sandbox.suspendIdle(new Date(Date.now() + 2 * 86_400_000))).toBeGreaterThan(0);
+    expect(
+      await asPlatform("run the idle suspension sweep", () =>
+        sandbox.suspendIdle(new Date(Date.now() + 2 * 86_400_000)),
+      ),
+    ).toBeGreaterThan(0);
     const r = await output(c, { task_id: t.id });
     expect(isError(r)).toBe(false);
     expect(textOf(r)).toMatch(/^Status: lost \(the sandbox was suspended\)/);
     expect(textOf(r)).toContain("Output unavailable");
-    expect(await store.get(t.id)).toMatchObject({
+    expect(await withOrgScope(t.orgId, () => store.get(t.id))).toMatchObject({
       status: "lost",
       lostReason: "sandbox_suspended",
     });
@@ -428,7 +436,7 @@ describe("TaskOutput", () => {
         expect((e as Error).message).toContain("call TaskList to see this conversation's tasks");
       }
     }
-    expect((await store.get(t.id))?.status).toBe("running");
+    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.status).toBe("running");
   });
 
   it("a sub-agent's agentId gets the sub-agent text (TaskOutput as an answer, TaskStop as an error); other ids stay not found", async () => {
@@ -492,7 +500,7 @@ describe("the device access re-check", () => {
     }
     expect(forTool).toHaveBeenCalledWith(c.orgId, c.conversationId);
     // nothing was read or stopped
-    expect((await store.get(t.id))?.status).toBe("running");
+    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.status).toBe("running");
     forTool.mockRestore();
     expect(isError(await output(c, { task_id: t.id, block: false }))).toBe(false);
   });
@@ -555,7 +563,7 @@ describe("TaskOutput: leases, reservations, reporting", () => {
     await waitFor(async () => fakeExited(c, t), 10_000, "the task's exit");
     vi.spyOn(store, "advanceOffset").mockRejectedValueOnce(new Error("database down"));
     await expect(output(c, { task_id: t.id })).rejects.toThrow("database down");
-    expect((await store.get(t.id))?.status).toBe("running");
+    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.status).toBe("running");
     expect(await finishedEvents(c.conversationId, t.id)).toHaveLength(0);
     expect(await k.app.get(BackgroundTaskPollJob).pollOnce()).toBe(1);
     const events = await finishedEvents(c.conversationId, t.id);
@@ -582,7 +590,7 @@ describe("TaskOutput: leases, reservations, reporting", () => {
     expect(textOf(r)).toMatch(
       /^Status: lost \(the sandbox was recreated[^\n]*\n\[Output unavailable/,
     );
-    expect((await store.get(t.id))?.status).toBe("lost");
+    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.status).toBe("lost");
   });
 });
 
@@ -596,7 +604,7 @@ describe("TaskStop", () => {
     expect(textOf(r)).toContain(`Background task ${t.id} ("Run it") was stopped.`);
     expect(textOf(r)).toMatch(/Status: stopped after \d+s/);
     expect(textOf(r)).toContain("Last lines:\nstarted");
-    expect((await store.get(t.id))?.status).toBe("stopped");
+    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.status).toBe("stopped");
     expect((await finishedEvents(c.conversationId, t.id))[0]?.payload).toMatchObject({
       status: "stopped",
       reported: true,
@@ -607,7 +615,7 @@ describe("TaskStop", () => {
     const c = await conversation();
     const t = await start(ctxOf(c), "echo fin");
     await output(c, { task_id: t.id });
-    expect((await store.get(t.id))?.status).toBe("completed");
+    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.status).toBe("completed");
     const r = await stop(c, { task_id: t.id });
     expect(isError(r)).toBe(false);
     expect(textOf(r)).toContain(`Background task ${t.id} ("Run it") had already finished.`);
@@ -618,11 +626,11 @@ describe("TaskStop", () => {
   it("a task another stop already claimed is stopping, not a failure", async () => {
     const c = await conversation();
     const t = await start(ctxOf(c), "sleep 30");
-    expect(await store.claimStop(t.id)).toBe(true);
+    expect(await withOrgScope(t.orgId, () => store.claimStop(t.id))).toBe(true);
     const r = await stop(c, { task_id: t.id });
     expect(isError(r)).toBe(false);
     expect(textOf(r)).toContain(`Background task ${t.id} ("Run it") is stopping`);
-    expect((await store.get(t.id))?.status).toBe("running");
+    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.status).toBe("running");
   });
 
   it("a task still being launched is stopping, not a failure", async () => {
@@ -735,7 +743,7 @@ describe("TaskList", () => {
     const failed = await start(ctxOf(c), "echo out; exit 3");
     // TaskOutput observes the end: the failed task is finished
     await output(c, { task_id: failed.id, timeout: 10_000 });
-    expect((await store.get(failed.id))?.status).toBe("failed");
+    expect((await withOrgScope(failed.orgId, () => store.get(failed.id)))?.status).toBe("failed");
 
     const text = textOf(await list(c));
     expect(text).toMatch(/^Background tasks: 1 running, 1 finished\.\n/);
