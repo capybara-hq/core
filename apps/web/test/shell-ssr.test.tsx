@@ -255,7 +255,7 @@ describe("the setup sidebar's steps per role (web-SSR spec §4)", () => {
       { id: "sandbox", state: "todo", href: "/settings/sandbox", optional: true, text: s.sandbox },
       { id: "connectors", state: "todo", href: "/connectors", optional: true, text: s.connectors },
       { id: "channels", state: "todo", href: "/channels/new", optional: true, text: s.channels },
-      { id: "skills", state: "todo", href: "/plugins", optional: true, text: s.skills },
+      { id: "skills", state: "todo", href: "/skills", optional: true, text: s.skills },
     ]);
   });
 
@@ -269,13 +269,14 @@ describe("the setup sidebar's steps per role (web-SSR spec §4)", () => {
       ["sandbox", "todo", "/settings/sandbox"],
       ["connectors", "todo", "/connectors"],
       ["channels", "todo", "/channels/new"],
-      ["skills", "todo", "/plugins"],
+      ["skills", "todo", "/skills"],
     ]);
     expect(r[0]?.text).toBe(`${s.model}${sl.model.needsDeploymentAdmin}`);
   });
 
   it("providers deployed but none on in the org: org admins turn one on, members wait for them", () => {
     const notEnabled = {
+      ...NOT_READY,
       modelProvider: "org_fixable" as const,
       orgFixableProviders: [{ provider: "anthropic", reason: "not_enabled" as const }],
       unusableProviders: [],

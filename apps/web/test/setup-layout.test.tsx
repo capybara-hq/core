@@ -105,7 +105,7 @@ describe("setup layout scope", () => {
 
   it("a workspace route that is not a step never shows its page or the shell while not ready", () => {
     // The layout redirects it to / on the server (app-layout.test); the frame never navigates.
-    resetNavigation("/skills");
+    resetNavigation("/settings/organization");
     renderFrame();
     expect(screen.queryByText("page body")).toBeNull();
     expect(setupPage()).not.toBeNull();
@@ -172,11 +172,13 @@ describe("setup layout scope", () => {
       "/connectors",
       "/connectors/install",
       "/connectors/c1",
+      "/skills",
+      "/skills/s1",
       "/devices",
       "/devices/d1",
     ])
       expect(setupRouteOf(p), p).toBe("step");
-    for (const p of ["/agents", "/skills", "/chat/c1", "/settings/organization"])
+    for (const p of ["/agents", "/skillsx", "/chat/c1", "/settings/organization"])
       expect(setupRouteOf(p), p).toBe("redirect");
     expect(setupRouteOf("/admin")).toBe("outside");
     expect(setupRouteOf("/admin/extensions")).toBe("outside");
@@ -240,7 +242,7 @@ describe("optional setup steps", () => {
         ["sandbox", "让智能体能动手", "/settings/sandbox", "terminal"],
         ["connectors", "接入工具和数据", "/connectors", "connector"],
         ["channels", "连接渠道", "/channels/new", "channel"],
-        ["skills", "添加技能", "/plugins", "skills"],
+        ["skills", "添加技能", "/skills", "skills"],
       ],
     ],
     [
@@ -423,7 +425,7 @@ describe("the checklist by role", () => {
     // which Next's router re-applied forever (a blank page navigating to / in a loop)
     resetNavigation("/channels/new");
     const view = renderFrame();
-    pathname.current = "/skills";
+    pathname.current = "/settings/organization";
     view.update(shellOf(ME, { readiness: NOT_READY }));
     expect(router.replace).toHaveBeenCalledWith("/");
     expect(router.refresh).not.toHaveBeenCalled();

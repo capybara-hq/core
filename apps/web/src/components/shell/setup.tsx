@@ -128,7 +128,7 @@ const OPTIONAL_STEPS = {
   sandbox: { href: "/settings/sandbox", icon: "terminal" },
   connectors: { href: "/connectors", icon: "connector" },
   channels: { href: "/channels/new", icon: "channel" },
-  skills: { href: "/plugins", icon: "skills" },
+  skills: { href: "/skills", icon: "skills" },
   connections: { href: "/account/connections", icon: "lock" },
   device: { href: "/devices", icon: "cpu" },
 } as const satisfies Record<string, { href: string; icon: IconName }>;

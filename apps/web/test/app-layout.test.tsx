@@ -84,6 +84,7 @@ function shellRoutes(readiness: typeof READY, extra: Parameters<typeof serverRou
     [`GET ${O}/devices/d1`]: () => json(404, { error: { code: "not_found" } }),
     [`GET ${O}/devices/d1/projects`]: () => json(200, { projects: [] }),
     [`GET ${O}/skills`]: () => json(200, { skills: [] }),
+    [`GET ${O}/skills/s1`]: () => json(404, { error: { code: "not_found" } }),
     [`GET ${O}/agent-templates`]: () => json(200, { templates: [] }),
     [`GET ${O}/agents`]: () => json(200, { agents: [] }),
     [`GET ${O}/members`]: () => json(200, { members: [] }),
@@ -109,7 +110,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("the (app) layout's setup redirect", () => {
   it("a route that is no setup route goes to / while the org is not ready", async () => {
     shellRoutes(NOT_READY);
-    await expect(layoutAt("/skills?tab=mine")).rejects.toThrow("REDIRECT /");
+    await expect(layoutAt("/agents?tab=mine")).rejects.toThrow("REDIRECT /");
   });
 
   it("setup routes (home, steps) and the admin console render; a ready org renders anything", async () => {
@@ -122,6 +123,8 @@ describe("the (app) layout's setup redirect", () => {
       "/connectors",
       "/connectors/install",
       "/connectors/c1",
+      "/skills",
+      "/skills/s1",
       "/devices",
       "/devices/d1",
       "/admin/extensions",

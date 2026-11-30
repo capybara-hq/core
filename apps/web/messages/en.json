@@ -108,7 +108,7 @@
         "sandbox": "With a sandbox enabled, agents can run commands and read and write files.",
         "connectors": "Connect services like GitHub and Jira so agents can use real data.",
         "channels": "Use agents in messaging apps like Feishu and Slack.",
-        "skills": "Add skills and agent templates from the plugin catalog.",
+        "skills": "Turn on skills the platform offers, or upload your own.",
         "connections": "Authorize your own accounts, such as GitHub, for agents to use when they act on your behalf.",
         "device": "Let agents work on your computer and in your browser."
       }
