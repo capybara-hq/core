@@ -24,7 +24,7 @@ import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { estimateTokens } from "../runtime/context/tokens.js";
 import { consumeModelStream, deltaChars } from "../runtime/model-call.js";
-import { ProviderListError, ProviderRegistry } from "../runtime/providers.js";
+import { type ListedModelInfo, ProviderListError, ProviderRegistry } from "../runtime/providers.js";
 import { StorageService } from "../storage/storage.service.js";
 import { IMAGE_PURPOSE, imagePurposeState } from "./image-usable.js";
 
@@ -52,6 +52,10 @@ interface KernelPurpose {
   purpose: string;
   kind: PurposeKind;
   requires?: PurposeRequires;
+  /** Absent when the purpose falls back or degrades safely when unset. */
+  fallback?: "none";
+  /** Warning shown when `fallback` is `"none"`, the purpose is unset, and selectable models exist. */
+  unsetWarning?: { zh: string; en: string };
   label: { zh: string; en: string };
   description: { zh: string; en: string };
 }
@@ -70,6 +74,11 @@ export const KERNEL_PURPOSES: readonly KernelPurpose[] = [
   {
     purpose: "eval",
     kind: "chat",
+    fallback: "none",
+    unsetWarning: {
+      zh: "还没有设置评测评委：评测不能使用评委。",
+      en: "No eval judge is set: evals cannot use a judge.",
+    },
     label: { zh: "评测评委", en: "Eval judge" },
     description: {
       zh: "比较基线与候选的回复，判定是否通过。未设置时，评测不能使用评委。",
@@ -147,6 +156,11 @@ export const KERNEL_PURPOSES: readonly KernelPurpose[] = [
   {
     purpose: "image",
     kind: "image_generation",
+    fallback: "none",
+    unsetWarning: {
+      zh: "有可用的图片生成模型，但还没设置：智能体不能生成图片。",
+      en: "Image generation models are available, but no model is set: agents cannot generate images.",
+    },
     label: { zh: "图片生成", en: "Image generation" },
     description: {
       zh: "智能体生成图片时使用。未设置时，智能体不能生成图片。",
@@ -161,6 +175,11 @@ export const KERNEL_PURPOSES: readonly KernelPurpose[] = [
     purpose: "vision",
     kind: "chat",
     requires: { vision: true },
+    fallback: "none",
+    unsetWarning: {
+      zh: "有模型看不了图片，还没设置识图：这些模型无法读取图片。",
+      en: "Some models cannot view images, and no vision model is set: those models cannot read images.",
+    },
     label: { zh: "识图", en: "Vision" },
     description: {
       zh: "替看不了图片的模型读取图片，只列出能看图片的模型。未设置时，这些模型无法读取图片。",
@@ -182,11 +201,13 @@ export interface PurposeView {
   description: { zh: string; en: string } | null;
   /** What the target model must support beyond its kind; absent = nothing. */
   requires?: PurposeRequires;
-  /** `kernel` 或声明它的插件名。 */
+  /** `kernel` or the declaring extension's name. */
   declaredBy: string;
   default: PurposeTarget | null;
   override: PurposeTarget | null;
   effective: PurposeTarget | null;
+  /** Warning when a no-fallback purpose is unset and selectable models exist; null otherwise. */
+  unsetWarning: { zh: string; en: string } | null;
 }
 
 /**
@@ -248,7 +269,26 @@ interface Declared {
   label: { zh: string; en: string };
   description: { zh: string; en: string } | null;
   requires?: PurposeRequires;
+  fallback?: "none";
+  unsetWarning?: { zh: string; en: string };
   declaredBy: string;
+}
+
+/** Whether enabled models exist that warrant warning about an unset no-fallback purpose. */
+function hasUnsetWarningCandidates(
+  decl: Pick<Declared, "kind" | "requires">,
+  enabledModels: readonly ListedModelInfo[],
+): boolean {
+  if (decl.requires?.vision === true) {
+    const hasVision = enabledModels.some(
+      (m) => m.kind === decl.kind && m.capabilities.vision === true,
+    );
+    const hasNonVision = enabledModels.some(
+      (m) => m.kind === decl.kind && m.capabilities.vision !== true,
+    );
+    return hasVision && hasNonVision;
+  }
+  return enabledModels.some((m) => m.kind === decl.kind);
 }
 
 const unknownPurpose = (purpose: string) =>
@@ -284,7 +324,10 @@ export class ModelPurposesService {
     @Inject(ExtensionRegistry) private readonly extensions: ExtensionRegistry,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(ProviderRegistry)
-    private readonly providers: Pick<ProviderRegistry, "resolve" | "platformInfo">,
+    private readonly providers: Pick<
+      ProviderRegistry,
+      "resolve" | "platformInfo" | "listWithStatus"
+    >,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
     @Inject(OrgLock) private readonly orgLock: OrgLock,
@@ -293,7 +336,7 @@ export class ModelPurposesService {
     @Inject(KERNEL_LOGGER) private readonly log: Pick<Logger, "warn">,
   ) {}
 
-  /** 全部已声明的用途：内核的在前，其后按插件加载顺序。 */
+  /** All declared purposes: kernel purposes first, then extensions in load order. */
   private declared(): Declared[] {
     const out: Declared[] = KERNEL_PURPOSES.map((p) => ({
       purpose: p.purpose,
@@ -301,6 +344,8 @@ export class ModelPurposesService {
       label: { ...p.label },
       description: { ...p.description },
       ...(p.requires !== undefined && { requires: { ...p.requires } }),
+      ...(p.fallback !== undefined && { fallback: p.fallback }),
+      ...(p.unsetWarning !== undefined && { unsetWarning: { ...p.unsetWarning } }),
       declaredBy: "kernel",
     }));
     const seen = new Set(out.map((p) => p.purpose));
@@ -341,19 +386,51 @@ export class ModelPurposesService {
       .execute();
   }
 
+  private async enabledModels(orgId: string | undefined): Promise<ListedModelInfo[]> {
+    const statuses =
+      orgId === undefined
+        ? await this.providers.listWithStatus()
+        : await this.providers.listWithStatus(orgId);
+    return statuses.flatMap((p) =>
+      p.status === "ok" ? p.models.filter((m) => m.disabled !== true) : [],
+    );
+  }
+
   private async views(decl: Declared[], orgId: string | undefined): Promise<PurposeView[]> {
     const rows = await this.rows(
       decl.map((p) => p.purpose),
       orgId,
     );
-    return decl.map((p) => {
+    const entries = decl.map((p) => {
       const def = targetOf(rows.find((r) => r.purpose === p.purpose && r.org_id === null));
       const ovr =
         orgId === undefined
           ? null
           : targetOf(rows.find((r) => r.purpose === p.purpose && r.org_id === orgId));
-      return { ...p, default: def, override: ovr, effective: ovr ?? def };
+      const effective = ovr ?? def;
+      const unset = (orgId === undefined ? def : effective) === null;
+      return { p, def, ovr, effective, needsWarningCheck: p.fallback === "none" && unset };
     });
+    const enabledModels = entries.some((e) => e.needsWarningCheck)
+      ? await this.enabledModels(orgId)
+      : [];
+    return entries.map(({ p, def, ovr, effective, needsWarningCheck }) => ({
+      purpose: p.purpose,
+      kind: p.kind,
+      label: p.label,
+      description: p.description,
+      ...(p.requires !== undefined && { requires: p.requires }),
+      declaredBy: p.declaredBy,
+      default: def,
+      override: ovr,
+      effective,
+      unsetWarning:
+        needsWarningCheck &&
+        p.unsetWarning !== undefined &&
+        hasUnsetWarningCandidates(p, enabledModels)
+          ? { ...p.unsetWarning }
+          : null,
+    }));
   }
 
   /** 全部用途与映射；不给 `orgId` = 部署级视图（`override` 一律为 null）。 */
@@ -548,15 +625,18 @@ export class ModelPurposesService {
    */
   async resolve(orgId: string, purpose: string): Promise<PurposeTarget> {
     const decl = this.find(purpose);
-    const [view] = await this.views([decl], orgId);
-    if (!view?.effective) {
+    const rows = await this.rows([purpose], orgId);
+    const def = targetOf(rows.find((r) => r.purpose === purpose && r.org_id === null));
+    const ovr = targetOf(rows.find((r) => r.purpose === purpose && r.org_id === orgId));
+    const effective = ovr ?? def;
+    if (!effective) {
       throw new ApiError(
         "model.unconfigured",
         `No model is configured for the "${purpose}" purpose`,
       );
     }
     try {
-      const { info } = await this.providers.resolve(orgId, view.effective.model, {
+      const { info } = await this.providers.resolve(orgId, effective.model, {
         kind: decl.kind,
       });
       if (decl.requires?.vision === true && !info.capabilities.vision) {
@@ -566,7 +646,7 @@ export class ModelPurposesService {
         );
       }
     } catch (e) {
-      if (e instanceof ProviderListError) return view.effective;
+      if (e instanceof ProviderListError) return effective;
       if (e instanceof ApiError && e.code === "agent.model_unavailable") {
         throw new ApiError(
           "model.unconfigured",
@@ -575,7 +655,7 @@ export class ModelPurposesService {
       }
       throw e;
     }
-    return view.effective;
+    return effective;
   }
 
   /** The target a {@link chat} call on `purpose` uses: the mapping, else `fallback` when unmapped. */

@@ -99,6 +99,8 @@ export interface PurposeView {
   default: PurposeTarget | null;
   override: PurposeTarget | null;
   effective: PurposeTarget | null;
+  /** Warning when a no-fallback purpose is unset and selectable models exist; null otherwise. */
+  unsetWarning: { zh: string; en: string } | null;
 }
 
 /** 内核用途：评测评委（C9）。未映射时评测不能开评委。 */

@@ -10,6 +10,9 @@ const zh = JSON.parse(
   readFileSync(new URL("../messages/zh.json", import.meta.url), "utf8"),
 ) as typeof import("../messages/zh.json");
 
+/** Kernel-provided unset warning for the eval purpose (zh). */
+const EVAL_UNSET_WARNING = "还没有设置评测评委：评测不能使用评委。";
+
 /** DataTable 行菜单的触发按钮名称（设计系统文案 table.rowActions，zh）。 */
 const M = zh.models;
 const P = M.purpose;
@@ -75,12 +78,12 @@ test("admin model pricing and eval defaults carry into organization settings", a
   // 2. 用途默认 tab: eval unmapped -> set the deployment default to fake-1, the notice goes
   await page.goto(ADMIN_PURPOSES);
   await hydrated(page);
-  await expect(page.getByText(M.evalUnmapped)).toBeVisible();
+  await expect(page.getByText(EVAL_UNSET_WARNING)).toBeVisible();
   const evalCard = evalRow(page);
   await selectOption(evalCard.getByRole("combobox", { name: P.model }), "model-fake/fake-1");
   await saveAll(page);
   await expect(page.getByText(fill(P.savedAll, { n: 1 }))).toBeVisible();
-  await expect(page.getByText(M.evalUnmapped)).toHaveCount(0);
+  await expect(page.getByText(EVAL_UNSET_WARNING)).toHaveCount(0);
 
   // After a reload the mapping and the price are still there (stored in PG)
   await page.reload();
@@ -118,7 +121,7 @@ test("admin model pricing and eval defaults carry into organization settings", a
   await hydrated(page);
   await selectOption(evalRow(page).getByRole("combobox", { name: P.model }), "");
   await saveAll(page);
-  await expect(page.getByText(M.evalUnmapped)).toBeVisible();
+  await expect(page.getByText(EVAL_UNSET_WARNING)).toBeVisible();
   await page.goto(ADMIN_MODELS);
   await hydrated(page);
   const priced = chatTable(page).getByRole("row").filter({ hasText: "fake-1" });

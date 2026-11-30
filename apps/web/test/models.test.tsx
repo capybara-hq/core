@@ -92,6 +92,10 @@ const target = (model: string, params: Record<string, unknown> = {}) => ({
 
 const EVAL_DESCRIPTION = { zh: "评委用途说明。", en: "Details for the judge purpose." };
 const PLUGIN_DESCRIPTION = { zh: "概括组织笔记。", en: "Summarize organization notes." };
+const EVAL_UNSET_WARNING = {
+  zh: "还没有设置评测评委：评测不能使用评委。",
+  en: "No eval judge is set: evals cannot use a judge.",
+};
 
 const evalView = (over: Record<string, unknown> = {}) => ({
   purpose: "eval",
@@ -103,6 +107,7 @@ const evalView = (over: Record<string, unknown> = {}) => ({
   default: null,
   override: null,
   effective: null,
+  unsetWarning: EVAL_UNSET_WARNING,
   ...over,
 });
 
@@ -116,6 +121,7 @@ const pluginView = (over: Record<string, unknown> = {}) => ({
   default: null,
   override: null,
   effective: null,
+  unsetWarning: null,
   ...over,
 });
 
@@ -469,13 +475,19 @@ describe("Admin model services and provider details", () => {
       const calls = adminRoutes({
         "PUT /api/v1/admin/model-purposes/eval": (c) => {
           const t = (bodyOf(c) as { target: unknown }).target;
-          return json(200, { purpose: evalView({ default: t, effective: t }) });
+          return json(200, {
+            purpose: evalView({
+              default: t,
+              effective: t,
+              unsetWarning: t === null ? EVAL_UNSET_WARNING : null,
+            }),
+          });
         },
       });
       await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes(), { locale });
-      expect(await screen.findByText(m.models.evalUnmapped)).toBeTruthy();
+      expect(await screen.findByText(EVAL_UNSET_WARNING[locale])).toBeTruthy();
       // The eval row carries the warning (a warn line with its icon), not a line above the rows
-      expect((await purposeBox("eval")).getByText(m.models.evalUnmapped)).toBeTruthy();
+      expect((await purposeBox("eval")).getByText(EVAL_UNSET_WARNING[locale])).toBeTruthy();
       const plugin = await purposeBox("notes.summarize");
       expect(plugin.getByText(PLUGIN_DESCRIPTION[locale])).toBeTruthy();
       const ev = await purposeBox("eval");
@@ -513,7 +525,7 @@ describe("Admin model services and provider details", () => {
       );
       // Only the changed purpose is written
       expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1);
-      await vi.waitFor(() => expect(screen.queryByText(m.models.evalUnmapped)).toBeNull());
+      await vi.waitFor(() => expect(screen.queryByText(EVAL_UNSET_WARNING[locale])).toBeNull());
       expect(await screen.findByText(SAVED_ONE[locale])).toBeTruthy();
       await vi.waitFor(() => expect(document.querySelector('[data-part="action-row"]')).toBeNull());
     },
@@ -603,7 +615,7 @@ describe("one box is enough (acceptance item AB)", () => {
     expect(within(head).getByText(EVAL_DESCRIPTION.en)).toBeTruthy();
     // the warning stays in the purpose's card, the model select in it
     const card = sections[0]?.querySelector('[data-part="form-card"]') as HTMLElement;
-    expect(within(card).getByText(en.models.evalUnmapped)).toBeTruthy();
+    expect(within(card).getByText(EVAL_UNSET_WARNING.en)).toBeTruthy();
     expect(within(card).getByRole("combobox", { name: en.models.purpose.model })).toBeTruthy();
     // no model chosen: no parameters to fold
     expect(ev.queryByRole("button", { name: /Parameters/ })).toBeNull();
@@ -738,7 +750,7 @@ describe("one box is enough (acceptance item AB)", () => {
     });
     await renderRouteWithCache("/settings/models?tab=purposes", lastStubRoutes());
     const ev = await purposeBox("eval");
-    expect(ev.getByText(en.models.evalUnmapped)).toBeTruthy();
+    expect(ev.getByText(EVAL_UNSET_WARNING.en)).toBeTruthy();
     const section = purposeRow("eval") as HTMLElement;
     const card = section.querySelector('[data-part="form-card"]') as HTMLElement;
     expect(card.querySelector('[data-part="card"]')).toBeNull();
@@ -900,11 +912,11 @@ describe("/settings/models（组织管理员）", () => {
     },
   );
 
-  it("部署默认未设置、组织也未覆盖：显示 eval 未映射提示", async () => {
+  it("shows the unset warning from the API when neither deployment default nor org override is set", async () => {
     resetNavigation("/settings/models");
     orgRoutes([evalView()]);
     await renderRouteWithCache("/settings/models?tab=purposes", lastStubRoutes());
-    expect(await screen.findByText(en.models.evalUnmapped)).toBeTruthy();
+    expect(await screen.findByText(EVAL_UNSET_WARNING.en)).toBeTruthy();
     const ev = await purposeBox("eval");
     expect(ev.getByRole("combobox", { name: en.models.purpose.model }).textContent).toContain(
       fill(en.models.purpose.useDefault, { target: en.models.purpose.unset }),
@@ -936,6 +948,10 @@ describe("the image purpose", () => {
       },
     ],
   };
+  const IMAGE_WARNING = {
+    zh: "有可用的图片生成模型，但还没设置：智能体不能生成图片。",
+    en: "Image generation models are available, but no model is set: agents cannot generate images.",
+  };
   const imageView = (over: Record<string, unknown> = {}) => ({
     purpose: "image",
     kind: "image_generation",
@@ -946,6 +962,7 @@ describe("the image purpose", () => {
     default: null,
     override: null,
     effective: null,
+    unsetWarning: null,
     ...over,
   });
   const routes = (view: Record<string, unknown>) =>
@@ -963,26 +980,26 @@ describe("the image purpose", () => {
     expect(labels.some((l) => l.includes("Alpha"))).toBe(false);
   });
 
-  it.each(LOCALES)("the hint shows with image models and no mapping (%s)", async (locale) => {
-    routes(imageView());
+  it.each(LOCALES)("shows unsetWarning in the viewer locale when present (%s)", async (locale) => {
+    routes(imageView({ unsetWarning: IMAGE_WARNING }));
     await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes(), { locale });
     const box = await purposeBox("image");
-    expect(box.getByText(msgs[locale].models.imageUnmapped)).toBeTruthy();
+    expect(box.getByText(IMAGE_WARNING[locale])).toBeTruthy();
   });
 
-  it("the hint is gone once mapped, and absent without image models", async () => {
-    const t = { model: { provider: "pix", model: "pix-1" }, params: {} };
-    routes(imageView({ default: t, effective: t }));
+  it("hides the warning when unsetWarning is null", async () => {
+    routes(imageView({ unsetWarning: null }));
     await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes(), { locale: "en" });
     const box = await purposeBox("image");
-    expect(box.queryByText(en.models.imageUnmapped)).toBeNull();
+    expect(box.queryByText(IMAGE_WARNING.en)).toBeNull();
     cleanup();
     adminRoutes({
-      "GET /api/v1/admin/model-purposes": () => json(200, { purposes: [evalView(), imageView()] }),
+      "GET /api/v1/admin/model-purposes": () =>
+        json(200, { purposes: [evalView({ unsetWarning: null }), imageView()] }),
     });
     await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes(), { locale: "en" });
-    await purposeBox("image");
-    expect(screen.queryByText(en.models.imageUnmapped)).toBeNull();
+    expect((await purposeBox("eval")).queryByText(EVAL_UNSET_WARNING.en)).toBeNull();
+    expect((await purposeBox("image")).queryByText(IMAGE_WARNING.en)).toBeNull();
   });
 });
 
@@ -998,6 +1015,7 @@ describe("the compaction purpose", () => {
     default: null,
     override: null,
     effective: null,
+    unsetWarning: null,
     ...over,
   });
 

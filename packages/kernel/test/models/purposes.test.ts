@@ -214,6 +214,10 @@ describe("purpose list", () => {
       default: null,
       override: null,
       effective: null,
+      unsetWarning: {
+        zh: "还没有设置评测评委：评测不能使用评委。",
+        en: "No eval judge is set: evals cannot use a judge.",
+      },
     });
     // the fixture plugin has no display name
     expect(find(views, "model-eval.summarize")).toMatchObject({
@@ -247,6 +251,7 @@ describe("withDeclaredByNames", () => {
       default: null,
       override: null,
       effective: null,
+      unsetWarning: null,
     });
     const asked: string[][] = [];
     const names = {
@@ -772,5 +777,136 @@ describe("purpose availability for a member", () => {
     expect(await imageAvailable(alice)).toBe(true);
     await mapTo("fake-image-3");
     expect((await listed()).n.maximum).toBe(3);
+  });
+});
+
+describe("unsetWarning rules", () => {
+  const disablePlatform = async (provider: string, disable: string[]) => {
+    const res = await ent({
+      method: "PATCH",
+      url: `/api/v1/admin/models/${encodeURIComponent(provider)}/disabled`,
+      payload: { disable },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+  };
+  const disableOrg = async (provider: string, disable: string[]) => {
+    const res = await admin({
+      method: "PATCH",
+      url: `/api/v1/orgs/${orgId}/models/${encodeURIComponent(provider)}/disabled`,
+      payload: { disable },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+  };
+
+  it("returns null for fallback kernel purposes and plugin-declared purposes", async () => {
+    const adminViews = await list(ent, adminUrl());
+    const orgViews = await list(admin, orgUrl());
+    for (const views of [adminViews, orgViews]) {
+      for (const purpose of [
+        "title",
+        "review",
+        "web_fetch",
+        "compaction",
+        "subagent_fast",
+        "subagent_standard",
+        "subagent_capable",
+        "model-eval.summarize",
+        "embed-consumer.memory",
+      ]) {
+        expect(find(views, purpose)?.unsetWarning, purpose).toBeNull();
+      }
+    }
+  });
+
+  it("eval warns when unset with enabled chat models and clears when mapped or no chat model is enabled", async () => {
+    const expected = {
+      zh: "还没有设置评测评委：评测不能使用评委。",
+      en: "No eval judge is set: evals cannot use a judge.",
+    };
+    expect(find(await list(ent, adminUrl()), "eval")?.unsetWarning).toEqual(expected);
+    expect(find(await list(admin, orgUrl()), "eval")?.unsetWarning).toEqual(expected);
+
+    // Org override clears only the org view; deployment view still checks default
+    const orgMapped = await put(admin, orgUrl("eval"), J);
+    expect(orgMapped.unsetWarning).toBeNull();
+    expect(find(await list(ent, adminUrl()), "eval")?.unsetWarning).toEqual(expected);
+
+    // Deployment default clears both views (and clearing org override still keeps effective set)
+    expect((await put(ent, adminUrl("eval"), J)).unsetWarning).toBeNull();
+    expect((await put(admin, orgUrl("eval"), null)).unsetWarning).toBeNull();
+
+    // Clear deployment default again, then disable all chat models in the org only
+    expect((await put(ent, adminUrl("eval"), null)).unsetWarning).toEqual(expected);
+    await disableOrg("model-fake", ["fake-1", "fake-vision"]);
+    await disableOrg("model-eval", ["eval-1", "eval-2", "eval-v", "eval-j"]);
+    expect(find(await list(admin, orgUrl()), "eval")?.unsetWarning).toBeNull();
+    expect(find(await list(ent, adminUrl()), "eval")?.unsetWarning).toEqual(expected);
+
+    // Disable all chat models on the platform: deployment view also stops warning
+    await disablePlatform("model-fake", ["fake-1", "fake-vision"]);
+    await disablePlatform("model-eval", ["eval-1", "eval-2", "eval-v", "eval-j"]);
+    expect(find(await list(ent, adminUrl()), "eval")?.unsetWarning).toBeNull();
+  });
+
+  it("image warns when unset with enabled image_generation models and clears when mapped or none are enabled", async () => {
+    const expected = {
+      zh: "有可用的图片生成模型，但还没设置：智能体不能生成图片。",
+      en: "Image generation models are available, but no model is set: agents cannot generate images.",
+    };
+    expect(find(await list(ent, adminUrl()), "image")?.unsetWarning).toEqual(expected);
+    expect(find(await list(admin, orgUrl()), "image")?.unsetWarning).toEqual(expected);
+
+    // Mapping clears the warning
+    const mapped = await put(admin, orgUrl("image"), {
+      model: { provider: "model-fake", model: "fake-image" },
+      params: {},
+    });
+    expect(mapped.unsetWarning).toBeNull();
+    expect((await put(admin, orgUrl("image"), null)).unsetWarning).toEqual(expected);
+
+    // Disabling all image_generation models in the org clears the org warning only
+    await disableOrg("model-fake", ["fake-image", "fake-image-1", "fake-image-3"]);
+    expect(find(await list(admin, orgUrl()), "image")?.unsetWarning).toBeNull();
+    expect(find(await list(ent, adminUrl()), "image")?.unsetWarning).toEqual(expected);
+
+    // Disabling them on the platform clears the deployment warning too
+    await disablePlatform("model-fake", ["fake-image", "fake-image-1", "fake-image-3"]);
+    expect(find(await list(ent, adminUrl()), "image")?.unsetWarning).toBeNull();
+  });
+
+  it("vision warns only when unset with both vision and non-vision enabled chat models", async () => {
+    const expected = {
+      zh: "有模型看不了图片，还没设置识图：这些模型无法读取图片。",
+      en: "Some models cannot view images, and no vision model is set: those models cannot read images.",
+    };
+    // Both fake-vision (vision: true) and fake-1 / eval-* (vision: false) are enabled
+    expect(find(await list(ent, adminUrl()), "vision")?.unsetWarning).toEqual(expected);
+    expect(find(await list(admin, orgUrl()), "vision")?.unsetWarning).toEqual(expected);
+
+    // Mapping clears the warning
+    const mapped = await put(admin, orgUrl("vision"), {
+      model: { provider: "model-fake", model: "fake-vision" },
+      params: {},
+    });
+    expect(mapped.unsetWarning).toBeNull();
+    expect((await put(admin, orgUrl("vision"), null)).unsetWarning).toEqual(expected);
+
+    // Disabling all vision models in the org clears the org warning (no selectable vision model)
+    await disableOrg("model-fake", ["fake-vision"]);
+    await disableOrg("model-eval", ["eval-v"]);
+    expect(find(await list(admin, orgUrl()), "vision")?.unsetWarning).toBeNull();
+    expect(find(await list(ent, adminUrl()), "vision")?.unsetWarning).toEqual(expected);
+
+    // Re-enable fake-vision in the org and disable all non-vision chat models instead:
+    // every remaining chat model can already view images, so no warning
+    const reenable = await admin({
+      method: "PATCH",
+      url: `/api/v1/orgs/${orgId}/models/model-fake/disabled`,
+      payload: { enable: ["fake-vision"], disable: ["fake-1"] },
+    });
+    expect(reenable.statusCode, reenable.body).toBe(200);
+    await disableOrg("model-eval", ["eval-1", "eval-2", "eval-j"]);
+    expect(find(await list(admin, orgUrl()), "vision")?.unsetWarning).toBeNull();
+    expect(find(await list(ent, adminUrl()), "vision")?.unsetWarning).toEqual(expected);
   });
 });

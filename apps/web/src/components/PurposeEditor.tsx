@@ -12,17 +12,10 @@ import {
 } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
-import {
-  findModel,
-  IMAGE_TOOL_PURPOSE,
-  keepDeclared,
-  type ParamValue,
-  type ProviderModels,
-} from "../lib/agents";
+import { findModel, keepDeclared, type ParamValue, type ProviderModels } from "../lib/agents";
 import { labelLocale, modelLabel } from "../lib/extension-label";
 import {
   decodeModel,
-  EVAL_PURPOSE,
   encodeModel,
   type PurposeTarget,
   type PurposeView,
@@ -216,7 +209,6 @@ function PurposeEditor({
   error?: PurposeError;
 }) {
   const t = useTranslations("models.purpose");
-  const tm = useTranslations("models");
   const locale = useLocale();
   const lang = labelLocale(locale);
   const saved = savedOf(view, scope);
@@ -224,6 +216,7 @@ function PurposeEditor({
   const decl = ref === null ? [] : (findModel(providers, ref)?.parameters ?? []);
   const label = (view.label as Record<string, string | undefined>)[locale] || view.label.en;
   const description = view.description?.[lang];
+  const unsetWarning = view.unsetWarning?.[lang];
 
   const defaultText =
     view.default === null ? t("unset") : targetName(providers, view.default.model, lang);
@@ -251,18 +244,6 @@ function PurposeEditor({
     });
   }
 
-  // The eval purpose without a model (the deployment default, or what the org ends up with):
-  // evals cannot use a judge. A warn line in the eval's box, never folded into its parameters.
-  const evalUnmapped =
-    view.purpose === EVAL_PURPOSE &&
-    (scope === "deployment" ? view.default : view.effective) === null;
-
-  // The image purpose with image models on offer but no target: the tool stays hidden until mapped
-  const imageUnmapped =
-    view.purpose === IMAGE_TOOL_PURPOSE &&
-    (scope === "deployment" ? view.default : view.effective) === null &&
-    providersOfKind(providers, "image_generation").some((p) => p.models.length > 0);
-
   // The parameters fold away; a save that fails on one opens them, so its error is seen
   const [paramsOpen, setParamsOpen] = useState(false);
   useEffect(() => {
@@ -286,14 +267,9 @@ function PurposeEditor({
       {...(description !== undefined ? { description } : {})}
     >
       <Stack gap={12}>
-        {imageUnmapped ? (
+        {unsetWarning !== undefined ? (
           <Text variant="small" tone="warn" icon="circle-alert">
-            {tm("imageUnmapped")}
-          </Text>
-        ) : null}
-        {evalUnmapped ? (
-          <Text variant="small" tone="warn" icon="circle-alert">
-            {tm("evalUnmapped")}
+            {unsetWarning}
           </Text>
         ) : null}
         <Field label={t("model")} {...(error?.model === true ? { error: t("modelInvalid") } : {})}>
