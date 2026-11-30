@@ -259,13 +259,6 @@ export {
 } from "./infra/cli/kernel-cli.module.js";
 export { rewrapMasterKeys } from "./infra/cli/master-key-rewrap.js";
 export {
-  type CutoverReplica,
-  type PermissionCutoverReport,
-  permissionCutoverFreeze,
-  permissionCutoverReport,
-  permissionCutoverSnapshot,
-} from "./infra/cli/permission-cutover.js";
-export {
   asPlatform,
   currentScope,
   type OrgScope,

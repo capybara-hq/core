@@ -26,6 +26,11 @@ describe("parseCli", () => {
     expect(USAGE).not.toMatch(/enterprise/i);
   });
 
+  it("rejects the retired permission cutover command", () => {
+    expect(() => parseCli(["permissions", "cutover", "report"])).toThrow(UsageError);
+    expect(USAGE).not.toContain("permissions cutover");
+  });
+
   it("admin create", () => {
     expect(parseCli(["admin", "create", "--login", "root", "--display-name", "Root"])).toEqual({
       command: "admin-create",
