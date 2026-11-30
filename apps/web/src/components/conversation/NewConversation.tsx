@@ -17,9 +17,9 @@ import {
 } from "@capybara-hq/design";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useRouter } from "../../i18n/navigation";
-import { avatarValue } from "../../lib/agents";
+import { avatarValue, setupReady } from "../../lib/agents";
 import { type FirstMessageRequest, submitFirstMessage } from "../../lib/conversations";
 import { type GreetingLines, greetingBucket, pickGreeting } from "../../lib/greeting";
 import { orderAgents } from "../../lib/new-conversation-agent";
@@ -35,11 +35,13 @@ import { devicesQuery } from "../../lib/query/devices";
 import { keys } from "../../lib/query/keys";
 import { libraryFileQuery } from "../../lib/query/library";
 import { useAppMutation } from "../../lib/query/mutation";
-import { conversationGroupsQuery } from "../../lib/query/shell";
+import { conversationGroupsQuery, readinessQuery } from "../../lib/query/shell";
+import { useWorkspace } from "../../lib/query/workspace";
 import { useErrorMessage } from "../../lib/use-error-message";
 import { DeviceCreateDialog } from "../DeviceCreateDialog";
 import { ExtensionSlot } from "../extension-ui/ExtensionSlot";
 import { FormError } from "../form-error";
+import { NoAccess } from "../NoAccess";
 import { useSession } from "../shell/session";
 import { useDeviceName } from "../use-device-name";
 import {
@@ -65,6 +67,29 @@ import { PROFILE_KEY, usePermissionChoice } from "./PermissionPicker";
 import { PlanningBlock } from "./Thread";
 import type { SendResult } from "./useConversation";
 import { useDeviceChoice, useSelection } from "./useSelection";
+
+/** The new composer belongs to the current workspace and only mounts once the org can run. */
+export function NewConversationWorkspace({ children }: { children: (orgId: string) => ReactNode }) {
+  const ws = useWorkspace({ setup: "home" });
+  if (ws.kind === "pending" || ws.kind === "noOrg") return null;
+  if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
+  return (
+    <ReadyConversation key={ws.orgId} orgId={ws.orgId}>
+      {children}
+    </ReadyConversation>
+  );
+}
+
+function ReadyConversation({
+  orgId,
+  children,
+}: {
+  orgId: string;
+  children: (orgId: string) => ReactNode;
+}) {
+  const readiness = useQuery(readinessQuery(orgId)).data;
+  return readiness !== undefined && setupReady(readiness) ? children(orgId) : null;
+}
 
 /** How much of an attempt's text its recovery line quotes. */
 const SUMMARY_CHARS = 40;
@@ -94,7 +119,7 @@ const SUMMARY_CHARS = 40;
  * conversation's cache, and the URL changes without waiting for the sidebar's groups. A failed
  * create goes back to the new conversation with the draft in the composer.
  *
- * `draft` (`?draft=`, a setup guide's 让智能体协助) is the composer's first text: read once at
+ * `draft` (from a setup guide or the onboarding checklist) is the composer's first text: read once at
  * mount (a later address change leaves the text alone), never sent until the person sends it, and
  * never focused into on a touch device (the composer only takes the text).
  */

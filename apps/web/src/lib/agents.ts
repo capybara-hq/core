@@ -522,14 +522,17 @@ export type UnusableProvider = {
   orgCanFix: boolean;
 } & ({ reason: "list_failed"; errorKind: ModelListErrorKind } | { reason: "no_chat_models" });
 
-export type OptionalStepId =
-  | "members"
-  | "sandbox"
-  | "connectors"
-  | "channels"
-  | "skills"
-  | "connections"
-  | "device";
+export const OPTIONAL_STEP_IDS = [
+  "members",
+  "sandbox",
+  "connectors",
+  "channels",
+  "skills",
+  "connections",
+  "device",
+] as const;
+
+export type OptionalStepId = (typeof OPTIONAL_STEP_IDS)[number];
 
 /**
  * Whether the org can run (`GET /orgs/:id/readiness`): `ready` when the org has a chat model an

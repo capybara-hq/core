@@ -7,7 +7,6 @@ import { setupRouteOf } from "../src/components/shell/setup";
 import { navigateBrowser } from "../src/lib/browser";
 import { agentsQuery } from "../src/lib/query/agents";
 import { orgSettingsQuery } from "../src/lib/query/settings";
-import { draftConversationPath } from "../src/lib/routes";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, noContent, stubApi } from "./support/api";
 import { pathname, resetNavigation, router } from "./support/navigation";
@@ -350,36 +349,33 @@ describe("onboarding progress", () => {
     ["en", "admin", ["members", "sandbox", "connectors", "channels", "skills"]],
     ["zh", "member", ["connections", "device"]],
     ["en", "member", ["connections", "device"]],
-  ] as const)("opens localized drafts and self links in %s for %s", async (locale, role, ids) => {
-    const calls = stubApi(policyRoutes);
-    const m = locale === "zh" ? zh : en;
-    const labels = m.shell.onboarding;
-    render(
-      shellOf(memberMe(role), { readiness: { ...active, optional: OPTIONAL_PENDING } }),
-      undefined,
-      { locale },
-    );
-    expect(calls).toEqual([]);
-    await userEvent.click(
-      screen.getByRole("button", { name: `${labels.title} 0 / ${ids.length}` }),
-    );
-    const dialog = within(screen.getByRole("dialog", { name: labels.title }));
-    const links = await dialog.findAllByRole("link", { name: labels.assist });
-    expect(links).toHaveLength(ids.length);
-    ids.forEach((id, i) => {
-      const href = links[i]?.getAttribute("href") ?? "";
-      const draft = labels.draft[id];
-      expect(href).toBe(draftConversationPath(draft, "onboarding"));
-      const url = new URL(href, "https://example.test");
-      expect(url.pathname).toBe("/");
-      expect(url.searchParams.get("draft")).toBe(draft);
-      expect(url.searchParams.get("draftSource")).toBe("onboarding");
-      expect(href).not.toContain(draft);
-      const row = within(dialog.getByText(m.setupLayout.steps[id]).closest("li") as HTMLElement);
-      expect(row.getByRole("link", { name: labels.self })).toBeTruthy();
-    });
-    expect(calls.every((call) => call.method === "GET")).toBe(true);
-  });
+  ] as const)(
+    "shows checklist step paths and self links in %s for %s",
+    async (locale, role, ids) => {
+      const calls = stubApi(policyRoutes);
+      const m = locale === "zh" ? zh : en;
+      const labels = m.shell.onboarding;
+      render(
+        shellOf(memberMe(role), { readiness: { ...active, optional: OPTIONAL_PENDING } }),
+        undefined,
+        { locale },
+      );
+      expect(calls).toEqual([]);
+      await userEvent.click(
+        screen.getByRole("button", { name: `${labels.title} 0 / ${ids.length}` }),
+      );
+      const dialog = within(screen.getByRole("dialog", { name: labels.title }));
+      const links = await dialog.findAllByRole("link", { name: labels.assist });
+      expect(links).toHaveLength(ids.length);
+      ids.forEach((id, i) => {
+        const href = links[i]?.getAttribute("href") ?? "";
+        expect(href).toBe(`/onboarding/${id}`);
+        const row = within(dialog.getByText(m.setupLayout.steps[id]).closest("li") as HTMLElement);
+        expect(row.getByRole("link", { name: labels.self })).toBeTruthy();
+      });
+      expect(calls.every((call) => call.method === "GET")).toBe(true);
+    },
+  );
 
   it.each([
     ["the org turns Platform off", "off", {}],

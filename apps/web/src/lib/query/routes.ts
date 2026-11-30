@@ -223,6 +223,37 @@ const superAdmin = (me: Me | null): boolean => me?.account.isSuperAdmin === true
 /** The admin 插件 head's counts: the plugins waiting for a confirmation and the pending requests. */
 const pluginsHead = () => [q(pendingPluginsQuery()), q(deploymentRequestsQuery())];
 
+// The sidebar's groups name the agent most recently talked to (the shell reads them too).
+const newConversationQueries: RouteEntry["queries"] = ({ orgId }) =>
+  orgId === null ? [] : [q(conversationGroupsQuery(orgId))];
+
+// The composer reads wait for the shell's readiness and are made only for a ready org.
+async function prefetchNewConversation(
+  qc: QueryClient,
+  orgId: string | null,
+  fileIds: readonly string[],
+): Promise<void> {
+  if (orgId === null) return;
+  const readiness = await qc.fetchQuery({ ...readinessQuery(orgId), retry: false });
+  if (!setupReady(readiness)) return;
+  await Promise.all(
+    [
+      q(agentsQuery(orgId)),
+      q(modelsQuery(orgId)),
+      q(attachmentLimitsQuery(orgId)),
+      q(devicesQuery(orgId)),
+      ...fileIds.map((id) => q(libraryFileQuery(orgId, id))),
+    ].map((o) => qc.prefetchQuery({ ...o, retry: false })),
+  );
+  // the projects of the device the composer starts on (its device picker binds one)
+  const devices = qc.getQueryData<DeviceList>(devicesQuery(orgId).queryKey);
+  const deviceId = devices === undefined ? undefined : chosenDeviceId(devices);
+  if (deviceId === undefined) return;
+  await qc.prefetchQuery({ ...q(deviceProjectsQuery(orgId, deviceId)), retry: false });
+  // The initial project is free mode, exactly as the composer starts; no device is provisioned.
+  await qc.prefetchQuery({ ...q(permissionPreviewQuery(orgId, deviceId)), retry: false });
+}
+
 /**
  * Every `page.tsx` under `app/(app)` and `app/(auth)`, one entry each (a test walks the app dir).
  * Patterns are string literals: the query checks read them statically.
@@ -817,34 +848,16 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     // The new conversation, the workspace home (`/chat` redirects here, maintainer decision
     // 2026-11-07).
     pattern: "/",
-    // The sidebar's groups name the agent most recently talked to (the shell reads them too).
-    queries: ({ orgId }) => (orgId === null ? [] : [q(conversationGroupsQuery(orgId))]),
-    // Until the org can run, the frame draws the setup home here: the composer's reads wait for
-    // readiness (the shell's read of it, shared) and are made only for a ready org.
+    queries: newConversationQueries,
     // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
-    then: async ({ orgId, search }, qc) => {
-      if (orgId === null) return;
-      const readiness = await qc.fetchQuery({ ...readinessQuery(orgId), retry: false });
-      if (!setupReady(readiness)) return;
-      await Promise.all(
-        [
-          q(agentsQuery(orgId)),
-          q(modelsQuery(orgId)),
-          q(attachmentLimitsQuery(orgId)),
-          q(devicesQuery(orgId)),
-          ...libraryDraftFileIds(search.getAll("files")).map((id) =>
-            q(libraryFileQuery(orgId, id)),
-          ),
-        ].map((o) => qc.prefetchQuery({ ...o, retry: false })),
-      );
-      // the projects of the device the composer starts on (its device picker binds one)
-      const devices = qc.getQueryData<DeviceList>(devicesQuery(orgId).queryKey);
-      const deviceId = devices === undefined ? undefined : chosenDeviceId(devices);
-      if (deviceId === undefined) return;
-      await qc.prefetchQuery({ ...q(deviceProjectsQuery(orgId, deviceId)), retry: false });
-      // The initial project is free mode, exactly as the composer starts; no device is provisioned.
-      await qc.prefetchQuery({ ...q(permissionPreviewQuery(orgId, deviceId)), retry: false });
-    },
+    then: ({ orgId, search }, qc) =>
+      prefetchNewConversation(qc, orgId, libraryDraftFileIds(search.getAll("files"))),
+  },
+  {
+    pattern: "/onboarding/[step]",
+    queries: newConversationQueries,
+    // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
+    then: ({ orgId }, qc) => prefetchNewConversation(qc, orgId, []),
   },
   {
     pattern: "/chat/[conversationId]",

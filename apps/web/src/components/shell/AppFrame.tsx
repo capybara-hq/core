@@ -48,7 +48,7 @@ import { useAppMutation } from "../../lib/query/mutation";
 import { matchRoute } from "../../lib/query/routes";
 import { meQuery, readinessQuery } from "../../lib/query/shell";
 import { markSigningOut, resetSession } from "../../lib/query/workspace";
-import { draftConversationPath, HOME_PATH } from "../../lib/routes";
+import { HOME_PATH, onboardingConversationPath } from "../../lib/routes";
 import { logout, type Me, type Membership, setCurrentOrg } from "../../lib/session";
 import { broadcastSession, useSessionSync } from "../../lib/session-sync";
 import { useNativeNavHandle, useSwitchProfile } from "../../lib/shell";
@@ -615,7 +615,7 @@ function ShellFrame({
             ...(!done && { selfHref: href }),
             ...(!done &&
               assist.available && {
-                assistHref: draftConversationPath(t(`shell.onboarding.draft.${id}`), "onboarding"),
+                assistHref: onboardingConversationPath(id),
               }),
           };
         }),

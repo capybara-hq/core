@@ -11,6 +11,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useCallback } from "react";
 import { useRouter } from "../../i18n/navigation";
+import { isNewConversationSurface } from "../../lib/chat-surface";
 import { NAV_PRIMARY_MAX, type NavigationSetting } from "../../lib/org-settings";
 import { adminInboxCountQuery } from "../../lib/query/admin";
 import { retryOnMountOf } from "../../lib/query/client";
@@ -209,13 +210,13 @@ const decode = (s: string) => {
 };
 
 /**
- * The nav item the route belongs to: the new conversation (`/`, the home) is New conversation
+ * The nav item the route belongs to: the new composer (home or a checklist link) is New conversation
  * (`new`), `/settings/*` is Organization settings, trajectories are Evals, an extension page
  * `/p/<plugin>/<id>` is its Extensions item `ext:<plugin>/<id>`; a conversation (`/chat/<id>`) is
  * none (its sidebar row is current instead).
  */
 export function activeNavOf(pathname: string): string {
-  if (pathname === "/") return "new";
+  if (isNewConversationSurface(pathname)) return "new";
   if (under(pathname, "/chat")) return "";
   const ext = /^\/p\/([^/]+)\/([^/]+)/.exec(pathname);
   if (ext?.[1] !== undefined && ext[2] !== undefined)
