@@ -18,6 +18,7 @@ import type { KernelSchemaDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
 import { reconstructRequest } from "../../../src/evals/reconstruct.js";
 import { takeSnapshot, toEvents } from "../../../src/evals/snapshot.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../../src/runtime/maintenance-queue.js";
 import { ProviderRegistry } from "../../../src/runtime/providers.js";
 import { RunQueue } from "../../../src/runtime/run-queue.js";
@@ -577,13 +578,15 @@ describe("waking on sub-agent deliveries", () => {
     // the parent's wake from the child's finish ends too
     await waitForTerminal(db, conv, 2, 30_000);
     // the finished child's task was not stopped: it can still wake the child
-    const task = await store.get(id);
+    const task = await withOrgScope(orgId, () => store.get(id));
     if (!task) throw new Error("task row missing");
     expect(task.status).toBe("running");
     expect(
-      await k.app
-        .get(BackgroundTaskFinisher)
-        .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+      await withOrgScope(orgId, () =>
+        k.app
+          .get(BackgroundTaskFinisher)
+          .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+      ),
     ).toBe(true);
     const finished = (await eventsOf(db, child.conversationId)).find(
       (e) => e.type === "background_task_finished",
@@ -1012,12 +1015,14 @@ async function finishChildTask(
     startedAt,
   });
   if (opts.finish === false) return { taskId: id };
-  const task = await store.get(id);
+  const task = await withOrgScope(orgId, () => store.get(id));
   if (!task) throw new Error("task row missing");
   expect(
-    await k.app
-      .get(BackgroundTaskFinisher)
-      .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+    await withOrgScope(orgId, () =>
+      k.app
+        .get(BackgroundTaskFinisher)
+        .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+    ),
   ).toBe(true);
   const finished = (await eventsOf(db, child.conversationId)).find(
     (e) => e.type === "background_task_finished" && e.payload.taskId === id,
