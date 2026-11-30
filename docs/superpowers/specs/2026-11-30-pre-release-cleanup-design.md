@@ -1,8 +1,8 @@
 # Pre-release compatibility cleanup
 
 Existing release-candidate deployments upgrade in place and retain accounts, organizations,
-conversations, files, and collaboration data, subject to the conversation handling decision
-below. This batch removes dedicated rc compatibility paths
+files, collaboration data, and conversations outside the incompatible histories listed below.
+This batch removes dedicated rc compatibility paths
 and contracts the retired schema in one migration. Operators recreate devices and review and
 resave permission settings under the current keys as part of the rollout.
 
@@ -21,7 +21,7 @@ The evidence below was checked against core `992325853` and plugins `f92dbb755`,
 | `legacy-compat-layers` | `files/library-backfill.ts`, its scheduling/dispatch and blob-sweep gate, `file_shares.object_key` and `shares/share-objects.ts` (the latter still queries that column). Remove rc `attachments` rows with `purpose = 'chat'` and the expiry sweep's special case in `conversations/attachments.service.ts:1177`. Remove the retired `extension_org_configs.config` column and org secrets with the `plugin-config:` prefix. Remove the `tier:` grant rows and special readers/refusals in `automations/grant-rules.ts:219` and callers. | Keep file and share blob references, retention and fenced deletion. Keep attachment purposes `skill-package`, `agent-avatar` and `read`. Keep extension enablement, org override copies and their secret namespaces. Network and Git grants retain their existing rules. |
 | `template-connectors-three-convergers` | `catalog/template-connector-reconcile.ts`, startup use, `orgsMissing()` and the `templateConnectorsReconciled` marker. | The queued ensure and current connector-kind sweep remain active. |
 | `trigger-sweep-heal-ladders` | The pre-acceptance pending-directed re-dispatch and its give-up branch in `automations/events/sweep.job.ts:44,110–116,360–380`. | Keep transactional dispatch and acceptance, offer expiry, retention, and current lost coalesce-window recovery. |
-| `replay-forces-compat` | After migrating stored history, remove `LegacyDevicePathsPayload` and rc renderers in `runtime/context/device-paths.ts:16–168`, the old device-paths union arm, permission-context upconversion and `readDirectories` stripping in `conversations/events.ts:312–322,466,1527`. Remove the pre-depth fallback and pre-0195 compact-origin fallback in `runtime/run-worker.ts:720,1116`. | Convertible conversations remain usable and rebuild the same model requests. The maintainer selects the handling of incompatible conversations. Current-format logs retain zero drift. |
+| `replay-forces-compat` | After migrating stored history, remove `LegacyDevicePathsPayload` and rc renderers in `runtime/context/device-paths.ts:16–168`, the old device-paths union arm, permission-context upconversion and `readDirectories` stripping in `conversations/events.ts:312–322,466,1527`. Remove the pre-depth fallback and pre-0195 compact-origin fallback in `runtime/run-worker.ts:720,1116`. | Converted conversations remain usable and rebuild the same model requests. Current-format logs retain zero drift. |
 | `legacy-compat-layers` | The pre-0.1.0 version and protocol notes in `docs/deploy/upgrade.md`. | Keep the general upgrade procedure and current permission configuration rollout. |
 
 ## Retained conversation history
@@ -35,32 +35,35 @@ migration changes stored history once. Subsequent writes and reads use the curre
 | `permission_context` v1 and old scope fields | Materialize the existing reader's normalized payload. Set v1 to v2 with `sandbox: null`. For the old `scope.location` form, map `local` to `operation` and `cloud` to `instance`, preserve an explicit boundary as the reader does, and remove the filesystem read roots. Strip `sandbox.location` as the existing reader does. Preserve every canonical value used in rendering and hashing. |
 | `permission_reviewed.permissionScope` and `approval_requested.command.permissionScope` | Remove `readDirectories` at those exact payload paths, preserving the remaining audit and display fields. |
 | Pre-0195 compact runs and old sub-agent depths | Set `runs.compact_origin = 'manual'` only for compact runs with null origin. Preserve the existing manual `run_started` event convention and untouched ordinary and idle runs. Backfill a missing child depth from its recorded parent chain. |
-| Unmarked `device_paths` | Classify conversations with roots-only, tier/isolation or auto/sandbox mode payloads, including the old string `network: "none"`, as candidates for the decision below. Even roots-only payloads render a different system line than managed paths. A managed event would also require new identity and working-root data and can change the position and metadata of the contribution. The current structured `{ kind: "none" }` network in permission context remains valid. |
-| Incompatible payloads or inconsistent ancestry | Classify a conversation containing a `permission_context`, `permission_reviewed`, `approval_requested` or marked `device_paths` that fails the current schema after the applicable rewrite. Classify a child when its recorded parent chain cannot establish a depth that preserves the old reader's request. |
+| Unmarked `device_paths` | Select conversations with any unmarked shape, including roots-only, tier/isolation, auto/sandbox mode and the old string `network: "none"`. Even roots-only payloads render a different system line than managed paths. The current structured `{ kind: "none" }` network in permission context remains valid. |
+| Incompatible payloads or inconsistent ancestry | Select a conversation containing a `permission_context`, `permission_reviewed`, `approval_requested` or marked `device_paths` that fails the current schema after the applicable rewrite. Select a child when its recorded parent chain cannot establish a depth that preserves the old reader's request. |
 
-Report the read-only inventory for production and local dev in the design PR before
-implementation approval. Publish aggregate counts only. The maintainer selects one outcome
-before approving slice 1.
+The maintainer selected deletion of the incompatible conversations identified by the read-only
+inventory in [PR #1180](https://github.com/capybara-hq/core/pull/1180). The inventory found
+36 direct matches in production and 24 in local dev, before expanding to descendants. In 0206,
+use the same classification predicates as the inventory and recursively include descendants
+of each match. Delete the resulting conversation metadata and dependent rows, including
+events, runs, inbox items, pending messages and approvals. Use foreign-key cascades where
+defined and remove the remaining owned rows in dependency order. Preserve unrelated
+conversations and shared data. Every explicit deletion has an immediately preceding
+`-- capybara:allow-destructive <reason>` comment.
 
-- **Zero candidates in both environments.** Ship only the SQL rewrite. Omit the read-only
-  reason, archive event envelope, admission checks and UI prompt. The migration verifies the
-  zero-candidate assumption before applying the rewrite.
-- **A small count and explicit maintainer approval to delete.** The migration deletes only the
-  approved population of incompatible conversations, using the identified classification and
-  the required destructive-statement exemption. The migration fails if it finds candidates
-  outside the approved scope. Omit the archive mechanism.
-- **Otherwise.** Keep the read-only archive. Set
-  `conversations.history_read_only_reason = 'incompatible_rc_history'` and the ordinary archive
-  timestamp. Replace each incompatible control event in its existing sequence position with a
-  display-only `archived_history_event` carrying the original type and opaque payload.
-  The transcript stays viewable through ordinary access checks. The envelope stays out of
-  model requests. Show an en/zh prompt to start a new conversation and refuse continuations,
-  including sending, resuming, retrying and compacting, through API and worker entry points.
-  Ordinary unarchive cannot clear the reason.
+Files and blobs stay under their current reference and sweep paths. The migration removes
+conversation metadata and its reference edges only. It issues no object-store deletes and
+leaves account-owned file rows and objects shared with surviving records available.
+
+With writers stopped and before applying 0206, export the transcripts for that same deletion
+set, including descendants, using read-only queries. Keep the exports outside the repository
+under `/var/backups/capybara/0206-history/` on the production host and
+`${HOME}/Library/Application Support/Capybara/ops-backups/0206-history/` on the local dev
+host. Store the transcript and its conversation identifiers in operator-only files. Confirm
+operators can retrieve the export and that it covers the deletion set before migrating.
+Publish the criteria and actual export locations in the release notes.
 
 Verify each mechanical rewrite using synthetic histories and model requests generated by the
 reader on pre-change `origin/main`. Compare the serialized model requests byte for byte before
-and after migration, including after compaction. Verify the selected outcome separately.
+and after migration, including after compaction. Verify that only the selected data is
+deleted and that unaffected conversations still open and continue.
 
 ## One contract migration
 
@@ -80,16 +83,18 @@ preceding `-- capybara:allow-destructive <reason>` comment. Applied migrations s
 
 Upgrade production and the local dev stack in place, keeping the existing PostgreSQL, Redis
 and object storage intact. Preserve accounts, organizations, files, collaboration data, and
-conversation history according to the decision above.
+conversation history outside the deletion set.
 
 1. Stop the rc kernel replicas and device clients.
 2. Correct the deployment configuration using the slice 2 pre-release findings.
-3. Run the new version's normal migration chain on the existing database through
+3. Export and verify the selected transcripts as described above.
+4. Run the new version's normal migration chain on the existing database through
    `0206_normalize_conversation_history.sql` and `0207_pre_release_cleanup.sql`. The first
-   migrates retained history and the second deletes the obsolete rc rows listed above.
-4. Recreate devices on their intended providers and pair the local devices again. Check
+   deletes the selected conversation metadata and converts retained history. The second
+   removes the other obsolete rc rows listed above.
+5. Recreate devices on their intended providers and pair the local devices again. Check
    permission settings against the current keys and resave them.
-5. In each environment, verify one newly created device and one newly paired local device
+6. In each environment, verify one newly created device and one newly paired local device
    through their normal entry points, then resume use.
 
 Publish this sequence in the release notes accompanying slice 6.

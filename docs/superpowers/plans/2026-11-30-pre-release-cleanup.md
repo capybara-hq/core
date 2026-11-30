@@ -13,13 +13,11 @@
 ## Global constraints
 
 - Begin implementation after maintainer approval of the design and plan. Follow the slice order.
-  The design PR must include the production and local dev history counts and the maintainer's
-  selected outcome for incompatible conversations before approving slice 1.
   Start each from current `origin/main` in one `pnpm wt:new <branch> --from origin/main` worktree
   after its prerequisite lands. Open one issue-linked draft PR per slice for maintainer review.
 - Existing rc deployments upgrade in place with their PostgreSQL, Redis and object storage
   intact. Retain accounts, organizations, files, collaboration data and conversation history
-  subject to the approved history outcome. Keep no rc compatibility readers or conversion
+  outside the scoped history deletion. Keep no rc compatibility readers or conversion
   jobs. Applied migrations stay immutable.
 - Use Conventional Commits and a changeset for every published package touched. Run
   `pnpm gen:sdk-api` for SDK API changes, commit the report, and run
@@ -186,10 +184,12 @@ Kernel file and test paths in the slices are relative to `packages/kernel/` unle
 
 ## 5. Current-format replay and runtime
 
-The history inventory belongs to the design review, before slice 1. See the aggregate counts
-and selected outcome in [the design PR](https://github.com/capybara-hq/core/pull/1180).
+The design review selected the scoped deletion. The inventory in
+[PR #1180](https://github.com/capybara-hq/core/pull/1180) found 36 direct matches in
+production and 24 in local dev, before including descendants.
 
-- [ ] Read `replay-evals`, `writing-migrations`, `writing-kernel-api` and `writing-web-ui`.
+- [ ] Read `replay-evals`, `writing-migrations`, `writing-kernel-api` and
+  `writing-object-store-providers`.
   Record the pre-change `origin/main` commit. Before editing, run
   `pnpm exec vitest run packages/kernel/test/evals/reconstruct.test.ts` and use that commit's
   reader and request builder to generate synthetic pre-migration request fixtures. Keep the
@@ -205,25 +205,24 @@ and selected outcome in [the design PR](https://github.com/capybara-hq/core/pull
   `(conversation_id, seq)`, idempotency keys, run links and timestamps. Verify bytes against the pre-change baseline,
   including that an ordinary run's null origin and an idle run's origin are untouched.
   Apply the migration before running the kernel with the strict readers.
-- [ ] Classify incompatible histories using the forms listed in the spec. Implement the
-  outcome approved on the design PR. For zero candidates, verify the migration stops if it
-  encounters one and otherwise only rewrites SQL. For approved deletion, delete only the
-  approved conversations in the migration and test that a new or out-of-scope candidate
-  blocks the deletion and that other conversations and shared data survive. Both outcomes
-  omit the archive schema, event, guards and UI changes.
-- [ ] If the archive outcome is selected, set
-  `history_read_only_reason = 'incompatible_rc_history'` and the existing archive timestamp.
-  Replace incompatible control events in place with a display-only `archived_history_event`
-  envelope with their original type and opaque payload. Keep threads and file links readable
-  with normal access checks. Enforce the archival reason in
-  `src/conversations/conversations.service.ts`,
-  `src/conversations/queue.ts`, `src/runtime/run-queue.ts` and the worker/resume entry
-  points. Existing ordinary archives can be unarchived, so the timestamp alone cannot
-  govern write admission. Settle already-owed runs through the abort path before they can
-  construct a request. Expose the reason to the chat view and render a localized link to a
-  new conversation in place of the composer. Test archived-list and direct viewing,
-  denial of send/unarchive/retry/resume/compaction, no model call for a queued archived
-  run, and continuation of a successfully migrated conversation.
+- [ ] At the start of 0206, derive the target conversation IDs using the inventory's exact
+  classification predicates and expand to descendants recursively. Use that same set for
+  every deletion. Inspect the schema at that migration boundary. Reuse cascades for
+  descendant conversations, events, runs, approvals and queue rows where present. Delete
+  conversation-owned inbox items and other dependents without a cascade by their exact
+  links, including permission call grants that would block an FK and their dependent rows.
+  Settle outstanding work with the existing abort and revocation paths before the
+  maintenance window so needed cleanup obligations are fulfilled. Add
+  `-- capybara:allow-destructive <reason>` immediately above every explicit deletion.
+  Delete metadata and conversation reference edges only. Leave account-owned files and
+  blob objects to the existing reference and sweep paths.
+- [ ] Add a migration test with matching conversations, a matched child and its surviving
+  parent, descendants of a match, convertible histories and unaffected histories. Assert
+  exact set equality for the removed conversations and their dependent rows. Include
+  inbox items, approvals, permission grants, queue rows and files/blobs referenced by
+  surviving records. Prove no surviving row is deleted because of a matching title or
+  similar payload. Reconstruct converted requests byte for byte from the recorded main
+  baseline and verify unaffected conversations can still open and continue.
 - [ ] Delete the legacy `device_paths` schema and rendering from `src/conversations/events.ts`
   and `src/runtime/context/device-paths.ts`. Read recorded permission context directly with the
   strict current schema and remove the old expansion preprocessing. Update the eval recorder
@@ -233,8 +232,16 @@ and selected outcome in [the design PR](https://github.com/capybara-hq/core/pull
   row's explicit origin. Exercise a manual and an idle compact run plus a nested child run.
   Keep the current event convention where omitted `run_started.compactOrigin` denotes manual
   compaction. A compact run row missing its origin fails as invalid rather than becoming manual.
-- [ ] For a standalone slice 5 release, follow the same stop-and-migrate order before bringing
-  up its new kernel replicas.
+- [ ] Before the release that applies 0206, stop the writers and run the read-only transcript
+  export in production and local dev. Select the same candidate set and descendants as the
+  migration. Save the transcripts and a manifest outside the repo in operator-only files
+  under `/var/backups/capybara/0206-history/` on production and
+  `${HOME}/Library/Application Support/Capybara/ops-backups/0206-history/` on local dev.
+  Verify the manifest and export coverage before applying 0206. If direct-match counts or
+  reasons differ from the reviewed inventory, have the maintainer confirm the new scope
+  before rollout.
+  The release notes state the selection criteria, descendant deletion and actual export
+  locations. A standalone slice 5 release uses the same stop, export and migrate order.
 - [ ] Amend permission context replay, idle compaction and the replay skill. Rerun the
   reconstruction suite and `test/evals/recorded-permission-context.test.ts`,
   `test/runtime/device-paths.test.ts`, `test/runtime/permission-context.test.ts`,
@@ -271,8 +278,9 @@ and selected outcome in [the design PR](https://github.com/capybara-hq/core/pull
   general upgrade procedure and the current permission publication workflow. Put the in-place
   upgrade sequence from the spec in the release notes accompanying slice 6. Keep the existing
   PostgreSQL, Redis and storage. Cover stopping the rc replicas and device clients, correcting
-  config using the slice 2 pre-release findings, migrating the existing database through the
-  slice 5 history normalization and the slice 6 contract,
+  config using the slice 2 pre-release findings, exporting the selected transcripts before
+  0206, migrating the existing database through the slice 5 history migration and the slice
+  6 contract, publishing the deletion criteria and operator export paths,
   recreating devices, pairing local devices again and checking and resaving permissions under
   the current keys. In production and local dev, verify one newly created device and one newly
   paired local device before resuming use. Run
