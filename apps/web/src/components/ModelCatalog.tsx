@@ -9,9 +9,7 @@ import {
   Icon,
   Input,
   type MenuItem,
-  ObjectMark,
   Select,
-  SkeletonText,
   Stack,
   Subsection,
   Switch,
@@ -112,35 +110,17 @@ function useKindColumns<M extends AdminModelInfo>(): (kind: ModelKind) => Column
 export function ModelCatalog<M extends AdminModelInfo>({
   provider,
   title,
-  description,
   models,
   canSwitch = true,
-  unlisted,
   pending = false,
   onChange,
   extras,
-  picker,
-  image,
 }: {
   /** The provider's name for the tables' accessible names. */
   provider: string;
   title?: string;
-  /**
-   * The provider's plugin icon, drawn as the mark before the picker (the select has no pictures);
-   * null: the title's initial (spec §6.17).
-   */
-  image?: string | null;
-  /** Under the title: the provider's id, its configuration state. */
-  description?: ReactNode;
   models: M[];
   canSwitch?: boolean;
-  /** The provider has no list here (its error, a note): shown in place of the models. */
-  unlisted?: ReactNode;
-  /**
-   * The provider picker in place of the h3 name (the org page, where the settings nav leaves no
-   * room for a providers column): the description sits beside it.
-   */
-  picker?: ReactNode;
   /** A change is being saved: the switches wait. */
   pending?: boolean;
   onChange(change: ModelDisableChange): void;
@@ -280,9 +260,7 @@ export function ModelCatalog<M extends AdminModelInfo>({
     ) : null;
 
   const body =
-    unlisted !== undefined ? (
-      unlisted
-    ) : models.length === 0 ? (
+    models.length === 0 ? (
       <EmptyState size="compact" text={t("none")} />
     ) : shown.length === 0 ? (
       <EmptyState size="compact" text={t("noMatch")} />
@@ -359,91 +337,9 @@ export function ModelCatalog<M extends AdminModelInfo>({
 
   return (
     <Stack gap={16}>
-      {picker !== undefined ? (
-        <Stack direction="row" gap={12} align="center" wrap>
-          {image !== undefined && <ObjectMark text={title ?? provider} image={image} size={28} />}
-          {picker}
-          {description}
-        </Stack>
-      ) : title !== undefined || description !== undefined ? (
-        <Stack gap={4}>
-          {title !== undefined && <Text variant="h3">{title}</Text>}
-          {description}
-        </Stack>
-      ) : null}
-      {unlisted === undefined ? filters : null}
+      {title !== undefined && <Text variant="h3">{title}</Text>}
+      {filters}
       {body}
-    </Stack>
-  );
-}
-
-/** One row of the providers list: the provider's name, its id, its model count or its failure. */
-export interface ProviderRow {
-  /** The provider's plugin: the row's key and the `?provider=` value. */
-  plugin: string;
-  name: string;
-  /** Its plugin's icon (a kernel icon route); null or absent: the name's initial. */
-  icon?: string | null;
-  /** Muted under the name when it is not the name. */
-  id?: string;
-  /** The models it lists; absent when it has no list here. */
-  count?: number;
-  /** Listing its models failed. */
-  failed?: boolean;
-}
-
-/**
- * The provider picker of a models tab without a providers column (the org page, beside the
- * settings nav): one option per provider, its display name with its model count, a failed one
- * marked 失败; the value is the URL's `?provider=`. Passed to {@link ModelCatalog} as `picker`.
- */
-export function ProviderSelect({
-  providers,
-  selected,
-  onSelect,
-}: {
-  providers: ProviderRow[];
-  selected: string;
-  onSelect(plugin: string): void;
-}) {
-  const t = useTranslations("models.providers");
-  return (
-    <Select
-      aria-label={t("label")}
-      value={selected}
-      onChange={(e) => onSelect(e.target.value)}
-      options={providers.map((p) => ({
-        value: p.plugin,
-        label: p.failed
-          ? t("optionFailed", { name: p.name })
-          : p.count === undefined
-            ? p.name
-            : t("option", { name: p.name, count: p.count }),
-      }))}
-    />
-  );
-}
-
-/** The model catalog heading and chat table while its read is loading. */
-export function ModelProvidersLoading({
-  columns,
-  picker = false,
-}: {
-  columns: { key: string; header: string }[];
-  /** Use the width of the provider picker for the heading placeholder. */
-  picker?: boolean;
-}) {
-  const t = useTranslations("models");
-  return (
-    <Stack gap={16}>
-      <SkeletonText width={picker ? 240 : 160} />
-      <DataTable<AdminModelInfo>
-        label={t("kind.chat")}
-        columns={columns.map((c) => ({ ...c, cell: () => null }))}
-        rows={[]}
-        rowKey={(m) => m.id}
-        state="loading"
-      />
     </Stack>
   );
 }

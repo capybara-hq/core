@@ -38,6 +38,7 @@ import { useAppMutation } from "../lib/query/mutation";
 import { useErrorMessage } from "../lib/use-error-message";
 import { FormError } from "./form-error";
 import { ModelServiceSheet } from "./ModelServiceSheet";
+import { useModelServiceStatus } from "./model-service-status";
 
 /** A marketplace entry that brings a model provider (its declared `provides:model-provider@N`). */
 const providesModels = (e: MarketplaceEntry): boolean =>
@@ -58,6 +59,7 @@ export function AdminModelServices({
   orgId: string | null;
 }) {
   const t = useTranslations("models.admin");
+  const providerStatus = useModelServiceStatus();
   const ts = useTranslations("admin.extensions.status");
   const locale = useLocale();
   const lang = labelLocale(locale);
@@ -127,23 +129,13 @@ export function AdminModelServices({
   const deployed: ItemListRow[] = services.map((p) => {
     const label = extensionLabel(p, lang);
     const provider = providersByPlugin.get(p.name);
-    let status: ItemListRow["status"] = {
-      label: ts(p.status),
-      ...(p.status !== "enabled" && p.status !== "disabled" ? { tone: "accent" } : {}),
-    };
-    if (p.status === "enabled" && provider !== undefined) {
-      switch (provider.status) {
-        case "ok":
-          status = { label: t("setup.modelCount", { count: provider.models.length }) };
-          break;
-        case "org_configured":
-          status = { label: t("setup.orgConfigured") };
-          break;
-        case "error":
-          status = { label: t("setup.connectionFailed"), tone: "fail" };
-          break;
-      }
-    }
+    const status: ItemListRow["status"] =
+      p.status === "enabled" && provider !== undefined
+        ? providerStatus(provider)
+        : {
+            label: ts(p.status),
+            ...(p.status !== "enabled" && p.status !== "disabled" ? { tone: "accent" } : {}),
+          };
     // disabled on the deployment and not held off by another provider of a single-provider point
     const canEnable = p.desired?.state === "disabled" && p.enableBlocked === undefined;
     return {

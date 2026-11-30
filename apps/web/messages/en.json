@@ -4273,10 +4273,10 @@
       "models": "Models",
       "purposes": "Purpose defaults"
     },
-    "providers": {
-      "label": "Providers",
-      "option": "{name} · {count, plural, one {# model} other {# models}}",
-      "optionFailed": "{name} · failed to list models"
+    "serviceStatus": {
+      "modelCount": "{count, plural, one {# model} other {# models}}",
+      "orgConfigured": "Orgs configure their own",
+      "connectionFailed": "Connection failed"
     },
     "admin": {
       "title": "Models",
@@ -4328,9 +4328,6 @@
         "unavailable": "This model service is not ready. Check its status in the extension details."
       },
       "setup": {
-        "modelCount": "{count, plural, one {# model} other {# models}}",
-        "orgConfigured": "Orgs configure their own",
-        "connectionFailed": "Connection failed",
         "title": "Model services",
         "description": "The platform's model service plugins: configure their connection here; each organization can use one once it turns it on. Model services in the marketplace that are not installed yet are listed here too.",
         "configure": "Configure",
@@ -4344,6 +4341,12 @@
       }
     },
     "org": {
+      "detail": {
+        "enable": "Enable in this organization",
+        "disabled": "{provider} is not enabled in this organization.",
+        "needsConfig": "Complete this organization’s configuration to use {provider}.",
+        "checkConfig": "Check configuration"
+      },
       "pageTitle": "Models",
       "pageDescription": "Models available to this organization and the model used for each purpose. Purpose defaults come from the platform. You can override or restore them for this organization.",
       "noProviders": "The platform has no model services yet. Super admins deploy them under Admin → Models.",
@@ -4388,9 +4391,6 @@
       "turnAllOff": "Turn all off",
       "turnAllOn": "Turn all on",
       "retiring": "Retiring",
-      "following": "Following the platform",
-      "orgConfigured": "This org's configuration",
-      "configure": "Configure",
       "enabled": "Enabled",
       "none": "This provider has no models available.",
       "noMatch": "No models match.",

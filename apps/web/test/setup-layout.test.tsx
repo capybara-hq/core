@@ -154,6 +154,7 @@ describe("setup layout scope", () => {
     // redirected there by next.config first, so the frame never sees it)
     expect(setupRouteOf("/")).toBe("home");
     expect(setupRouteOf("/chat")).toBe("redirect");
+    expect(setupRouteOf("/settings/models/model-fake")).toBe("step");
     for (const p of [
       "/settings/models",
       "/settings/members",

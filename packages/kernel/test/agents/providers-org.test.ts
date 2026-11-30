@@ -212,8 +212,44 @@ describe("org-bound model provider calls", () => {
     const status = (await registry.listWithStatus(orgA)).find(
       (p) => p.provider === "model-org-key",
     );
-    expect(status?.status).toBe("error");
-    expect(status?.error).toMatch(/needs configuration in this organization/);
+    const expected = {
+      provider: "model-org-key",
+      plugin: "model-org-key",
+      status: "needs_config",
+      models: [],
+    };
+    expect(status).toEqual(expected);
+    expect(calls.filter((c) => c.plugin === "model-org-key" && c.opts.orgId === orgA)).toEqual([]);
+    const response = await owner({ method: "GET", url: `/api/v1/orgs/${orgA}/models/catalog` });
+    expect(response.statusCode).toBe(200);
+    const listed = response
+      .json()
+      .providers.find((p: { plugin: string }) => p.plugin === "model-org-key");
+    expect(listed).toMatchObject(expected);
+    expect(listed).not.toHaveProperty("error");
+  });
+
+  it("reports a rejected organization key as a list failure", async () => {
+    const overrides = `/api/v1/orgs/${orgC}/extensions/model-org-key/overrides`;
+    await put(overrides, { values: { apiKey: "bad-test-key" } });
+    try {
+      const result = (await registry.catalog(orgC)).find((p) => p.plugin === "model-org-key");
+      expect(result).toMatchObject({
+        status: "error",
+        models: [],
+        error: "Model provider model-org-key failed to list its models",
+        errorKind: "auth",
+      });
+      expect(
+        calls.filter((c) => c.plugin === "model-org-key" && c.site === "listModels"),
+      ).toHaveLength(1);
+      const response = await owner({ method: "GET", url: `/api/v1/orgs/${orgC}/models/catalog` });
+      expect(response.statusCode).toBe(200);
+      expect(response.json().providers).toContainEqual(expect.objectContaining(result ?? {}));
+    } finally {
+      const response = await owner({ method: "DELETE", url: overrides });
+      expect(response.statusCode).toBe(200);
+    }
   });
 
   it("the admin view lists with the platform config; a provider the platform left without its key is org_configured", async () => {

@@ -672,6 +672,7 @@ a.cb-pageheader-path-seg:hover {
   ):not(
     :has(
       > [data-head-primary]:not([data-form="fab"]),
+      > [data-part="page-header-controls"],
       > .cb-class-form[data-class-form="compact"] > *
     )
   ) {

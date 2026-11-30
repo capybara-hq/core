@@ -476,7 +476,7 @@ export class AdminOperations implements OnModuleInit {
       defineOperation({
         id: "models.platform-list",
         description:
-          "The platform's model catalog (super admin). Without provider: one row per model provider with its state (ok, error with the reason, org_configured: each org configures it), its plugin and how many models it lists and how many the platform disabled. With provider: that provider's models, one row each (id, name, kind, disabled), paged by 50 (pass the returned next as params.cursor).",
+          "The platform's model catalog (super admin). Without provider: one row per model provider with its state (ok, error with the reason, org_configured: each org configures it; check that org's status with models.catalog), its plugin and how many models it lists and how many the platform disabled. With provider: that provider's models, one row each (id, name, kind, disabled), paged by 50 (pass the returned next as params.cursor).",
         input: z.object({ provider: ProviderId.optional(), cursor: Cursor.optional() }).strict(),
         example: {},
         authz: { superAdmin: true },

@@ -1271,6 +1271,13 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
           ],
   },
   {
+    pattern: "/settings/models/[plugin]",
+    queries: ({ orgId, me }) =>
+      orgId === null || !atLeast(me, "admin")
+        ? []
+        : [q(modelsCatalogQuery(orgId)), q(orgExtensionsQuery(orgId)), q(orgPurposesQuery(orgId))],
+  },
+  {
     pattern: "/settings/organization",
     queries: ({ orgId, me }) =>
       orgId === null || !atLeast(me, "member")

@@ -608,7 +608,7 @@ describe("one box is enough (acceptance item AB)", () => {
     // no model chosen: no parameters to fold
     expect(ev.queryByRole("button", { name: /Parameters/ })).toBeNull();
     // the models tab is not drawn
-    expect(screen.queryByRole("table", { name: en.models.providers.label })).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
     noNested();
   });
 
@@ -674,11 +674,11 @@ describe("one box is enough (acceptance item AB)", () => {
     expect(within(rows[0] as HTMLElement).getByText("2 models")).toBeTruthy();
     expect(
       within(rows[1] as HTMLElement)
-        .getByText(en.models.admin.setup.connectionFailed)
+        .getByText(en.models.serviceStatus.connectionFailed)
         .getAttribute("data-tone"),
     ).toBe("fail");
     expect(
-      within(rows[2] as HTMLElement).getByText(en.models.admin.setup.orgConfigured),
+      within(rows[2] as HTMLElement).getByText(en.models.serviceStatus.orgConfigured),
     ).toBeTruthy();
     expect(
       within(rows[3] as HTMLElement).getByText(en.admin.extensions.status.pending_config),
@@ -746,35 +746,6 @@ describe("one box is enough (acceptance item AB)", () => {
     expect(screen.getByText(en.models.org.pageDescription)).toBeTruthy();
     noNested();
   });
-
-  it("/settings/models 模型: the org's providers beside the open one's models", async () => {
-    resetNavigation("/settings/models");
-    stubApi({
-      "GET /api/v1/orgs/o1/model-purposes": () => json(200, { purposes: [evalView()] }),
-      "GET /api/v1/orgs/o1/models": () => json(200, { providers: [ALPHA] }),
-      "GET /api/v1/orgs/o1/models/catalog": () => json(200, { providers: [ALPHA, BROKEN] }),
-      "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
-    });
-    await renderRouteWithCache("/settings/models", lastStubRoutes());
-    // beside the settings nav there is no providers column: a select picks the provider
-    const picker = await screen.findByRole("combobox", { name: en.models.providers.label });
-    expect(document.querySelector('[data-columns="list-detail"]')).toBeNull();
-    expect(screen.queryByRole("table", { name: en.models.providers.label })).toBeNull();
-    expect(screen.queryByRole("heading", { level: 3, name: "alpha" })).toBeNull();
-    expect(picker.textContent).toContain("alpha · 2 models");
-    expect(screen.getByRole("table", { name: "alpha" })).toBeTruthy();
-    // a failed provider is marked among the options and shows its error once picked
-    const user = userEvent.setup();
-    await pickOption(picker, "broken", user);
-    expect(window.location.search).toBe("?provider=broken");
-    expect(screen.getByRole("combobox", { name: en.models.providers.label }).textContent).toContain(
-      fill(en.models.providers.optionFailed, { name: "broken" }),
-    );
-    expect(
-      screen.getByText(fill(en.models.admin.providerError, { provider: "broken" })),
-    ).toBeTruthy();
-    noNested();
-  });
 });
 
 describe("provider icons (maintainer decision 2026-11-08)", () => {
@@ -799,31 +770,6 @@ describe("provider icons (maintainer decision 2026-11-08)", () => {
     expect(img?.getAttribute("alt")).toBe("");
     expect(tiles[1]?.querySelector("img")).toBeNull();
     expect(tiles[1]?.textContent).toBe("B");
-  });
-
-  it("/settings/models: the provider select is led by the open provider's icon", async () => {
-    resetNavigation("/settings/models");
-    const icon = "/api/v1/orgs/o1/catalog/i1/icon?v=1.0.0";
-    stubApi({
-      "GET /api/v1/orgs/o1/model-purposes": () => json(200, { purposes: [evalView()] }),
-      "GET /api/v1/orgs/o1/models": () => json(200, { providers: [ALPHA] }),
-      "GET /api/v1/orgs/o1/models/catalog": () =>
-        json(200, { providers: [{ ...ALPHA, icon }, BROKEN] }),
-      "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
-    });
-    await renderRouteWithCache("/settings/models", lastStubRoutes());
-    await screen.findByRole("combobox", { name: en.models.providers.label });
-    const mark = document.querySelector('[data-part="object-mark"]') as HTMLElement;
-    expect(mark.querySelector("img")?.getAttribute("src")).toBe(icon);
-    // the failed one has no icon: the initial
-    await pickOption(
-      screen.getByRole("combobox", { name: en.models.providers.label }),
-      "broken",
-      userEvent.setup(),
-    );
-    const after = document.querySelector('[data-part="object-mark"]') as HTMLElement;
-    expect(after.querySelector("img")).toBeNull();
-    expect(after.textContent).toBe("B");
   });
 });
 

@@ -337,23 +337,17 @@ function orgRoutes(state: "following" | "copy", extra: Record<string, (c: Call) 
 }
 
 describe("/settings/models: the org's catalog", () => {
-  it.each([
-    ["following", "zh", zh.models.catalog.following],
-    ["copy", "zh", zh.models.catalog.orgConfigured],
-    ["following", "en", en.models.catalog.following],
-    ["copy", "en", en.models.catalog.orgConfigured],
-  ] as const)(
-    "a provider %s shows its state; 配置 opens its Sheet on this page (%s)",
-    async (state, locale, text) => {
-      orgRoutes(state);
-      await renderRouteWithCache("/settings/models", lastStubRoutes(), { locale });
-      expect(await screen.findByText(text)).toBeTruthy();
+  it.each(["zh", "en"] as const)(
+    "the detail header opens the provider’s configuration (%s)",
+    async (locale) => {
+      orgRoutes("following");
+      await renderRouteWithCache("/settings/models/alpha", lastStubRoutes(), { locale });
       const m = locale === "zh" ? zh : en;
-      // no way out to the Extensions page: the config is on this page
-      expect(screen.queryByRole("link", { name: m.models.catalog.configure })).toBeNull();
+      const banner = within(screen.getByRole("banner"));
+      expect(banner.getByText("alpha · v1.0.0")).toBeTruthy();
       await userEvent
         .setup()
-        .click(screen.getByRole("button", { name: m.models.catalog.configure }));
+        .click(banner.getByRole("button", { name: m.models.org.providers.configure }));
       expect(await screen.findByRole("dialog", { name: "alpha" })).toBeTruthy();
     },
   );
@@ -370,7 +364,7 @@ describe("/settings/models: the org's catalog", () => {
             })
           : json(200, { affected: { agents: [], purposes: [] } }),
     });
-    await renderRouteWithCache("/settings/models", lastStubRoutes());
+    await renderRouteWithCache("/settings/models/alpha", lastStubRoutes());
     const user = userEvent.setup();
     await user.click(await screen.findByRole("switch", { name: "Alpha Large" }));
     const puts = () => calls.filter((c) => c.method === "PATCH");
@@ -506,8 +500,8 @@ describe("the models pages' tabs and provider selection", () => {
       else orgRoutes("following");
       const { container } = await renderRouteWithCache(path, lastStubRoutes());
       const admin = path === "/admin/models";
-      const role = admin ? "list" : "combobox";
-      const name = admin ? en.models.admin.setup.title : en.models.providers.label;
+      const role = "list";
+      const name = admin ? en.models.admin.setup.title : en.models.org.providers.title;
       const providers = () => screen.queryByRole(role, { name });
       expect(await screen.findByRole(role, { name })).toBeTruthy();
       expect(tabOf(en.models.tabs.models).getAttribute("aria-selected")).toBe("true");

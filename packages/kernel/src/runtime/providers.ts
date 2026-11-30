@@ -209,17 +209,22 @@ function bindProvider(impl: ModelProvider, call: ModelCallOptions): BoundProvide
   return bound;
 }
 
+export type PlatformProviderState = "ok" | "error" | "org_configured";
+export type OrgProviderState = "ok" | "error" | "needs_config";
+
 /**
- * 一个供应商在后台的视图：供应商名即插件名；`status: "error"` 时 `models` 为空、`error` 为内核的说明。
- * `org_configured` (the platform view only): the platform config leaves a required overridable
- * field empty, so each org configures the provider itself; no list.
+ * A provider's model listing. Configuration states have no models or failure detail:
+ * `org_configured` is the platform view of an org-managed connection and `needs_config` means
+ * the organization's effective configuration is incomplete.
  */
-export interface ProviderStatus {
+export interface ProviderStatus<
+  State extends PlatformProviderState | OrgProviderState = PlatformProviderState | OrgProviderState,
+> {
   provider: string;
   plugin: string;
-  status: "ok" | "error" | "org_configured";
+  status: State;
+  /** The kernel's diagnostic for a failed list. */
   error?: string;
-  /** With `error` from a failed list (not a provider that needs configuration): why it failed. */
   errorKind?: ListErrorKind;
   models: ListedModelInfo[];
 }
@@ -516,7 +521,7 @@ export class ProviderRegistry {
    * {@link listWithStatus} for the org, with every model the platform left on, each carrying
    * `disabled` for the org's own list. Reads the same cached lists (no extra provider call).
    */
-  async catalog(orgId: string): Promise<ProviderStatus[]> {
+  async catalog(orgId: string): Promise<ProviderStatus<OrgProviderState>[]> {
     const [statuses, platform, org] = await Promise.all([
       this.statuses(orgId),
       this.enablement.disabled(null),
@@ -541,7 +546,6 @@ export class ProviderRegistry {
     const out: ProviderChatUsability[] = [];
     for (const p of await this.catalog(orgId)) {
       if (p.status === "error") {
-        // a provider that needs configuration here is not past the gate
         if (p.errorKind !== undefined) {
           out.push({ provider: p.provider, state: "list_failed", errorKind: p.errorKind });
         }
@@ -564,6 +568,8 @@ export class ProviderRegistry {
    * from the platform's list only).
    * See {@link statuses} for the statuses.
    */
+  listWithStatus(): Promise<ProviderStatus<PlatformProviderState>[]>;
+  listWithStatus(orgId: string): Promise<ProviderStatus<OrgProviderState>[]>;
   async listWithStatus(orgId?: string): Promise<ProviderStatus[]> {
     const [statuses, platform, org] = await Promise.all([
       this.statuses(orgId),
@@ -587,11 +593,13 @@ export class ProviderRegistry {
    * model listing fails (including passing `models.listTimeoutMs`) gets `error` with empty
    * `models` without affecting the others, and is not asked again for
    * {@link LIST_FAILURE_TTL_SECONDS} seconds. For an org only the providers it enabled are
-   * listed (one it did not enable is absent); one that needs configuration there gets `error`. The
+   * listed (one it did not enable is absent); one that needs configuration there gets `needs_config`. The
    * platform view of a provider whose platform config leaves a required overridable field empty
    * gets `org_configured`. `error` is only the kernel's own English message (the upstream error
    * text is never exposed; it goes to a warn log). No disabled list applied.
    */
+  private statuses(orgId: string): Promise<ProviderStatus<OrgProviderState>[]>;
+  private statuses(orgId: string | undefined): Promise<ProviderStatus[]>;
   private async statuses(orgId: string | undefined): Promise<ProviderStatus[]> {
     const on = orgId === undefined ? new Set<string>() : await this.enablement.enabledIn(orgId);
     const providers = this.providers().filter((p) => orgId === undefined || on.has(p.plugin));
@@ -623,12 +631,8 @@ export class ProviderRegistry {
     return settled.map((r, i): ProviderStatus => {
       const provider = (providers[i] as { plugin: string }).plugin;
       if (r.status === "fulfilled") {
-        if (r.value === "org_configured") {
-          return { provider, plugin: provider, status: "org_configured", models: [] };
-        }
-        if (r.value === "needs_config") {
-          const error = `Model provider ${provider} needs configuration in this organization`;
-          return { provider, plugin: provider, status: "error", error, models: [] };
+        if (typeof r.value === "string") {
+          return { provider, plugin: provider, status: r.value, models: [] };
         }
         return { provider, plugin: provider, status: "ok", models: r.value };
       }

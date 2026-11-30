@@ -17,7 +17,7 @@ export function setupRouteOf(pathname: string): "outside" | "home" | "step" | "r
   if (under(pathname, "/admin")) return "outside";
   if (pathname === "/") return "home";
   if (
-    pathname === "/settings/models" ||
+    under(pathname, "/settings/models") ||
     pathname === "/settings/members" ||
     // connecting a channel needs its extension switched on (扩展), and creating one opens its page
     pathname === "/extensions" ||

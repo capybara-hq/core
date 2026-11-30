@@ -217,6 +217,7 @@ export const APP_PAGES: readonly string[] = [
   "/settings/audit",
   "/settings/members",
   "/settings/models",
+  "/settings/models/[plugin]",
   "/settings/navigation",
   "/settings/organization",
   "/settings/sandbox",

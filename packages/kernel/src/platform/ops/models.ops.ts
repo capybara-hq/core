@@ -225,7 +225,7 @@ export class ModelsOperations implements OnModuleInit {
       defineOperation({
         id: "models.catalog",
         description:
-          "Read the org's model catalog (org admins): every installed model provider with its status for this org and the models the platform left on, each marked enabled or disabled by the org's own list. Use it before models.set-disabled. Optionally one provider. Pages by 50 providers: pass the returned next as params.cursor.",
+          "Read the org's model catalog (org admins): each enabled provider's status (ok, needs_config for an incomplete org connection, or error for a failed list) and the models the platform left on, each marked enabled or disabled by the org's own list. Use it before models.set-disabled. Optionally one provider. Pages by 50 providers: pass the returned next as params.cursor.",
         input: z.object({ provider: Provider.optional(), cursor: Cursor.optional() }).strict(),
         example: {},
         authz: { orgAction: "org.models.manage" },
@@ -242,8 +242,8 @@ export class ModelsOperations implements OnModuleInit {
               name: names.get(p.plugin)?.en ?? p.plugin,
               state: p.status,
               ...(p.error !== undefined && { reason: p.error.slice(0, 300) }),
-              ...(p.status === "org_configured" && {
-                next: "The platform left this provider without a key, so this org needs its own: configure it on the org's models settings page of the web app.",
+              ...(p.status === "needs_config" && {
+                next: "Complete this organization's connection settings on the model provider's detail page in the web app.",
               }),
               models: p.models.map((m) => ({
                 id: m.id,

@@ -43,7 +43,11 @@ import {
 } from "../models/purposes.js";
 import { type Member, MembersService } from "../orgs/members.service.js";
 import { type Org, OrgsService } from "../orgs/orgs.service.js";
-import { ProviderRegistry, type ProviderStatus } from "../runtime/providers.js";
+import {
+  type PlatformProviderState,
+  ProviderRegistry,
+  type ProviderStatus,
+} from "../runtime/providers.js";
 import {
   AccountListQuery,
   AccountParams,
@@ -219,7 +223,10 @@ export class AdminController {
    */
   @Get("models")
   async getModels(): Promise<{
-    providers: (ProviderStatus & { displayName: LocalizedName | null; icon: string | null })[];
+    providers: (ProviderStatus<PlatformProviderState> & {
+      displayName: LocalizedName | null;
+      icon: string | null;
+    })[];
     prices: ModelPrice[];
     currency: string;
   }> {

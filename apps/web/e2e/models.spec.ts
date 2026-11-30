@@ -147,3 +147,27 @@ test("the compact model list opens the provider detail and missing providers sho
   await page.goto("/admin/models/unknown-model-service");
   await expect(page.locator('[data-template="StatusPage"][data-kind="404"]')).toBeVisible();
 });
+
+test("the compact organization model list opens a separate detail with its organization switch", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await page.goto("/settings/models");
+  await hydrated(page);
+
+  const list = page.getByRole("list", { name: M.org.providers.title });
+  await list.getByRole("link", { name: MODEL_FAKE }).click();
+  await expect(page).toHaveURL(/\/settings\/models\/model-fake$/);
+  await expect(list).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1, name: MODEL_FAKE })).toBeVisible();
+  await expect(
+    page.getByRole("switch", {
+      name: M.org.providers.enableLabel.replace("{plugin}", MODEL_FAKE),
+    }),
+  ).toBeVisible();
+  await expect(chatTable(page)).toBeVisible();
+  await expect(
+    page.getByRole("columnheader", { name: M.admin.columns.input, exact: true }),
+  ).toHaveCount(0);
+});
