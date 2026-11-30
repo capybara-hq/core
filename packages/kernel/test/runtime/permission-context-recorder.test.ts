@@ -8,6 +8,7 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   runOutsideTransaction,
   TransactionHost,
@@ -182,7 +183,11 @@ const runErrorCode = async (p: Promise<unknown>) => {
   return (error as RunError).code;
 };
 const scopeRevisionOf = async (f: ContextFixture) =>
-  (await k.app.get(PermissionFacts).scope(f.orgId, f.deviceId, null, null)).scopeRevision;
+  (
+    await withOrgScope(f.orgId, () =>
+      k.app.get(PermissionFacts).scope(f.orgId, f.deviceId, null, null),
+    )
+  ).scopeRevision;
 
 describe("recorded permission context recorder", () => {
   it("records the supported restricted base authority under a real claim once, then dedupes", async () => {
@@ -227,15 +232,17 @@ describe("recorded permission context recorder", () => {
     expect(first?.idemKey).toBe(permissionContextIdemKey(must(first).payload, 0));
     expect(notify).toHaveBeenCalledWith(f.rootId, first?.seq);
     // the base rights equal what admission resolves for a new operation of this run
-    const admitted = await k.app.get(SandboxOperationAuthority).resolve(
-      {
-        orgId: f.orgId,
-        deviceId: f.deviceId,
-        holderConversationId: f.rootId,
-        actor: { accountId: f.accountId, conversationId: f.rootId, runId: f.runId },
-      },
-      "exec",
-      signal(),
+    const admitted = await withOrgScope(f.orgId, () =>
+      k.app.get(SandboxOperationAuthority).resolve(
+        {
+          orgId: f.orgId,
+          deviceId: f.deviceId,
+          holderConversationId: f.rootId,
+          actor: { accountId: f.accountId, conversationId: f.rootId, runId: f.runId },
+        },
+        "exec",
+        signal(),
+      ),
     );
     expect(admitted.filesystem).toEqual({
       kind: "scoped",
@@ -1056,9 +1063,8 @@ describe("permission context projection", () => {
     await record(f);
     const payload = must((await contexts(raw, f.rootId))[0]).payload;
     expect(payload.availability.state).toBe(state);
-    const admission = await k.app
-      .get(SandboxOperationAuthority)
-      .resolve(
+    const admission = await withOrgScope(f.orgId, () =>
+      k.app.get(SandboxOperationAuthority).resolve(
         {
           orgId: f.orgId,
           deviceId: f.deviceId,
@@ -1067,11 +1073,11 @@ describe("permission context projection", () => {
         },
         "exec",
         signal(),
-      )
-      .then(
-        () => ({ admitted: true as const }),
-        (e: unknown) => ({ refused: e instanceof Error ? e.message : String(e) }),
-      );
+      ),
+    ).then(
+      () => ({ admitted: true as const }),
+      (e: unknown) => ({ refused: e instanceof Error ? e.message : String(e) }),
+    );
     if (payload.availability.state === "supported") expect(admission).toEqual({ admitted: true });
     else expect(admission).toEqual({ refused: payload.availability.reason });
   });
@@ -1098,15 +1104,17 @@ describe("permission context projection", () => {
     expect(await runErrorCode(record(f))).toBe(PERMISSION_CONTEXT_RUN_ERRORS.actor.code);
     expect(await contexts(raw, f.rootId)).toEqual([]);
     await expect(
-      k.app.get(SandboxOperationAuthority).resolve(
-        {
-          orgId: f.orgId,
-          deviceId: f.deviceId,
-          holderConversationId: f.rootId,
-          actor: { accountId: f.accountId, conversationId: f.rootId, runId: f.runId },
-        },
-        "exec",
-        signal(),
+      withOrgScope(f.orgId, () =>
+        k.app.get(SandboxOperationAuthority).resolve(
+          {
+            orgId: f.orgId,
+            deviceId: f.deviceId,
+            holderConversationId: f.rootId,
+            actor: { accountId: f.accountId, conversationId: f.rootId, runId: f.runId },
+          },
+          "exec",
+          signal(),
+        ),
       ),
     ).rejects.toMatchObject({ code: "conversation.not_found" });
   });
@@ -1134,15 +1142,17 @@ describe("permission context projection", () => {
     // admission then waits for its shared authority locks
     const admission = host
       .run(() =>
-        k.app.get(SandboxOperationAuthority).resolve(
-          {
-            orgId: f.orgId,
-            deviceId: f.deviceId,
-            holderConversationId: f.rootId,
-            actor: { accountId: f.accountId, conversationId: f.rootId, runId: f.runId },
-          },
-          "exec",
-          signal(),
+        withOrgScope(f.orgId, () =>
+          k.app.get(SandboxOperationAuthority).resolve(
+            {
+              orgId: f.orgId,
+              deviceId: f.deviceId,
+              holderConversationId: f.rootId,
+              actor: { accountId: f.accountId, conversationId: f.rootId, runId: f.runId },
+            },
+            "exec",
+            signal(),
+          ),
         ),
       )
       .then(
@@ -1233,15 +1243,17 @@ describe("permission context projection", () => {
       },
     });
     // the same hosts admission grants this run, and nothing in the root's own log
-    const admitted = await k.app.get(SandboxOperationAuthority).resolve(
-      {
-        orgId: f.orgId,
-        deviceId: f.deviceId,
-        holderConversationId: child,
-        actor: { accountId: f.accountId, conversationId: child, runId: run.runId },
-      },
-      "exec",
-      signal(),
+    const admitted = await withOrgScope(f.orgId, () =>
+      k.app.get(SandboxOperationAuthority).resolve(
+        {
+          orgId: f.orgId,
+          deviceId: f.deviceId,
+          holderConversationId: child,
+          actor: { accountId: f.accountId, conversationId: child, runId: run.runId },
+        },
+        "exec",
+        signal(),
+      ),
     );
     expect(admitted.network).toEqual({ kind: "allowlist", hosts: ["api.example.com"] });
     expect(await contexts(raw, f.rootId)).toEqual([]);
@@ -1267,15 +1279,17 @@ describe("permission context projection", () => {
       return { ...device, hostCeiling: { kind: "hosts", hosts: ["api.example.com"] } };
     });
     await recordUnder(k, run.claim, { ...inputOf(f), runId: run.runId });
-    const admitted = await k.app.get(SandboxOperationAuthority).resolve(
-      {
-        orgId: f.orgId,
-        deviceId: f.deviceId,
-        holderConversationId: f.rootId,
-        actor: { accountId: f.accountId, conversationId: f.rootId, runId: run.runId },
-      },
-      "exec",
-      signal(),
+    const admitted = await withOrgScope(f.orgId, () =>
+      k.app.get(SandboxOperationAuthority).resolve(
+        {
+          orgId: f.orgId,
+          deviceId: f.deviceId,
+          holderConversationId: f.rootId,
+          actor: { accountId: f.accountId, conversationId: f.rootId, runId: run.runId },
+        },
+        "exec",
+        signal(),
+      ),
     );
     const [event] = await contexts(raw, f.rootId);
     expect(event?.payload.execution).toBe("scheduled");

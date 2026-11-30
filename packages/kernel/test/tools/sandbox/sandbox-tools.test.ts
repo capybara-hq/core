@@ -17,6 +17,7 @@ import { EventLog } from "../../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { createLogger } from "../../../src/log.js";
 import { SandboxService } from "../../../src/sandbox/sandbox.service.js";
 import { StorageService } from "../../../src/storage/storage.service.js";
@@ -1220,7 +1221,7 @@ describe("sandbox tools", () => {
       expect((await call(a, "Bash", write, 1)).content).toContain(SANDBOX_STARTED_NOTICE);
       // b joins the running instance: no notice
       expect((await call(b, "Bash", write, 1)).content).toBe("[exit code: 0]");
-      await k.app.get(SandboxService).resetFileSystem(env);
+      await withOrgScope(orgId, () => k.app.get(SandboxService).resetFileSystem(env));
       const ls = { description: "Test step", command: "ls -A /workspace; echo done" };
       for (const conv of [a, b]) {
         const r = await call(conv, "Bash", ls, 2);
@@ -1349,7 +1350,9 @@ describe("a sandbox provider that refuses the open tier", () => {
     expect(ok.isError).toBe(false);
     // the device's instance is recreated in auto mode (the open public network); the provider
     // refuses it
-    await k.app.get(SandboxService).resetFileSystem(await envOf(conv));
+    await withOrgScope(orgId, async () =>
+      k.app.get(SandboxService).resetFileSystem(await envOf(conv)),
+    );
     await setFakeSandboxRefuseOpenEgress(root, true);
     const failedBefore = logLines.filter((l) => l.includes('"msg":"tool call failed"')).length;
     const r = await call(conv, "Bash", { description: "Test step", command: "echo open" }, 2);

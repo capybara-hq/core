@@ -20,6 +20,7 @@ import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { DeviceRequestNotSentError, isDeviceRequestNotSent } from "../../src/dial-in/relay.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   runOutsideTransaction,
   TransactionHost,
@@ -600,7 +601,9 @@ describe("managed device context writer in the real common.ts route", () => {
 
   it("refuses outside the run's inherited claim wrapper even with plausible input", async () => {
     const f = await seed();
-    const err = await failure(inSandboxOperations(depsOf(), ctxOf(f), async () => "ran"));
+    const err = await failure(
+      withOrgScope(f.orgId, () => inSandboxOperations(depsOf(), ctxOf(f), async () => "ran")),
+    );
     expect((err as ToolError).message).toBe(MANAGED_DEVICE_CONTEXT_FAILED_TEXT);
     expect(order).toEqual([]);
     expect(await managedPaths(f)).toEqual([]);
@@ -713,13 +716,12 @@ describe("cloud installed evidence in the real lifecycle", () => {
     actor: { accountId: f.accountId, conversationId: f.conversationId, runId: f.runId },
   });
   const admission = (f: Fixture) =>
-    k.app
-      .get(SandboxOperationAuthority)
-      .resolve(use(f), "exec", new AbortController().signal)
-      .then(
-        () => "admitted",
-        (e: unknown) => (e instanceof Error ? e.message : String(e)),
-      );
+    withOrgScope(f.orgId, () =>
+      k.app.get(SandboxOperationAuthority).resolve(use(f), "exec", new AbortController().signal),
+    ).then(
+      () => "admitted",
+      (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    );
   const availability = async (f: Fixture, version: string) =>
     (await readRuntimeReport(f.db, f.deviceId, CLOUD, version)).state;
 
@@ -830,7 +832,11 @@ describe("cloud installed evidence in the real lifecycle", () => {
     const opsBefore = (await readFakeSandboxOps(root)).length;
     expect(await availability(f, "v1")).toBe("supported");
     expect(
-      (await k.app.get(PermissionFacts).scope(f.orgId, f.deviceId, null, null)).availability.state,
+      (
+        await withOrgScope(f.orgId, () =>
+          k.app.get(PermissionFacts).scope(f.orgId, f.deviceId, null, null),
+        )
+      ).availability.state,
     ).toBe("supported");
     expect(await admission(f)).toBe("admitted");
     // readers never probe, resume or provision

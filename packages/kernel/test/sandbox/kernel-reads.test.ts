@@ -21,6 +21,7 @@ import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { ProjectKnowledgeService } from "../../src/runtime/project/knowledge.service.js";
 import { type ExecutionClaim, RunExecution } from "../../src/runtime/run-execution.js";
@@ -451,7 +452,9 @@ describe("a run start's project knowledge read (withKernelRead)", () => {
   it("sends a restricted read scope under Full access: a symlinked AGENTS.md is not followed", async () => {
     const f = await seed();
     await bindProject(f);
-    const consent = await k.app.get(PermissionFacts).scope(f.orgId, f.deviceId, APP, "app");
+    const consent = await withOrgScope(f.orgId, () =>
+      k.app.get(PermissionFacts).scope(f.orgId, f.deviceId, APP, "app"),
+    );
     await f.db
       .updateTable("conversations")
       .set({
@@ -540,11 +543,13 @@ describe("a run start's project knowledge read (withKernelRead)", () => {
       .execute();
     const sandbox = k.app.get(SandboxService);
     await expect(
-      sandbox.withKernelRead(
-        ctxOf(f, run),
-        { claim: run.claim, purpose: "project_root", root: APP },
-        (h, p, _info, signal) => p.stat(h, APP, signal),
-        new AbortController().signal,
+      withOrgScope(f.orgId, () =>
+        sandbox.withKernelRead(
+          ctxOf(f, run),
+          { claim: run.claim, purpose: "project_root", root: APP },
+          (h, p, _info, signal) => p.stat(h, APP, signal),
+          new AbortController().signal,
+        ),
       ),
     ).rejects.toThrow();
     expect(seen.filter((s) => s.route === "operation")).toEqual([]);
@@ -637,7 +642,9 @@ const ctxOf = (f: Fixture, run: { runId: string }) => ({
 
 /** Full access with consent for the bound project (a Full-only runtime admits nothing else). */
 async function fullAccess(f: Fixture): Promise<void> {
-  const consent = await k.app.get(PermissionFacts).scope(f.orgId, f.deviceId, APP, "app");
+  const consent = await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionFacts).scope(f.orgId, f.deviceId, APP, "app"),
+  );
   await f.db
     .updateTable("conversations")
     .set({
@@ -774,12 +781,14 @@ describe("a write base read (withKernelRead, purpose write_base)", () => {
   const signal = new AbortController().signal;
   /** Starts the device's instance for its owner, as a project picker does. */
   const start = (f: Fixture) =>
-    k.app
-      .get(SandboxService)
-      .ensureRunningForOwner(
-        { orgId: f.orgId, deviceId: f.deviceId, accountId: f.accountId },
-        new AbortController().signal,
-      );
+    withOrgScope(f.orgId, () =>
+      k.app
+        .get(SandboxService)
+        .ensureRunningForOwner(
+          { orgId: f.orgId, deviceId: f.deviceId, accountId: f.accountId },
+          new AbortController().signal,
+        ),
+    );
   /** One write base read of `path` under the run's claim fence. */
   const readBase = <T>(
     f: Fixture,
@@ -1262,13 +1271,15 @@ describe("device projects over HTTP (owner browse after ensureRunningForOwner)",
   it("an owner browse of a device without a running instance answers device.not_running", async () => {
     const f = await seed();
     await expect(
-      k.app
-        .get(SandboxService)
-        .withBrowse(
-          { orgId: f.orgId, deviceId: f.deviceId, accountId: f.accountId },
-          async (b, signal) => b.stat(WS, signal),
-          new AbortController().signal,
-        ),
+      withOrgScope(f.orgId, () =>
+        k.app
+          .get(SandboxService)
+          .withBrowse(
+            { orgId: f.orgId, deviceId: f.deviceId, accountId: f.accountId },
+            async (b, signal) => b.stat(WS, signal),
+            new AbortController().signal,
+          ),
+      ),
     ).rejects.toMatchObject({ code: "device.not_running" });
   });
 });

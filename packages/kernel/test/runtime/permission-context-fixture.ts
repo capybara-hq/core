@@ -7,6 +7,7 @@ import {
 import type { Kysely } from "kysely";
 import type { PermissionContextV2 } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { PermissionContextRecorder } from "../../src/runtime/permission-context.service.js";
 import { type ExecutionClaim, RunExecution } from "../../src/runtime/run-execution.js";
@@ -180,9 +181,9 @@ export async function toCloudDevice(
     })
     .where("id", "=", f.deviceId)
     .execute();
-  const policy = await k.app
-    .get(PermissionFacts)
-    .devicePolicy({ orgId: f.orgId, deviceId: f.deviceId });
+  const policy = await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionFacts).devicePolicy({ orgId: f.orgId, deviceId: f.deviceId }),
+  );
   const desired: AppliedLimits = {
     mode: policy.mode,
     network: { kind: policy.network.kind, hosts: [...policy.network.hosts] },
@@ -313,7 +314,9 @@ export async function seedContext(k: TestKernel, raw: Kysely<unknown>, seed: Con
     .where("id", "=", s.conversationId)
     .execute();
   if (seed.profile === "full-access" && seed.device !== false) {
-    const preview = await k.app.get(PermissionFacts).scope(s.orgId, deviceId, null, null);
+    const preview = await withOrgScope(s.orgId, () =>
+      k.app.get(PermissionFacts).scope(s.orgId, deviceId, null, null),
+    );
     await db
       .updateTable("conversations")
       .set({
