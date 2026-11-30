@@ -199,8 +199,7 @@ Every provider must follow these; the kernel's behaviour below assumes them. How
   ref on its exact recorded generation, through `SandboxService.ifRunning` (a shared lease only on a running instance of that
   generation, never creating, resuming or rebuilding one): `status`, `readOutput` (an append-only prefix, at most 65,536 bytes
   a read), `tail` and `stop` (a persisted pending cancellation when unreachable, applied before an explicit resume runs
-  work). No session id, PID or shell script is built or signalled (`test/background/legacy-removal.test.ts` scans the whole
-  kernel for the SID tools). A task holds no lease while it runs and counts against `sandbox.background.maxTasks`; a revoked
+  work). A task holds no lease while it runs and counts against `sandbox.background.maxTasks`; a revoked
   start is cancelled by its operation id (`revokeOperation`), and confirmed destruction of its exact incarnation can settle the owed revocation.
 - **Cloud installed evidence** (B-15, `sandbox/permission-runtime-reports.ts`): a cloud device has no installed binding.
   Under the lifecycle lease the kernel reads `permissionSupport(handle)` (bounded at 30 s) from a just-created instance
