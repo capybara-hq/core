@@ -3,7 +3,6 @@
 import {
   Badge,
   Button,
-  Callout,
   Card,
   ContentSection,
   DetailPage,
@@ -179,15 +178,6 @@ function CatalogItemDetail({
         ...(owned && { status: <Badge>{tp("chips.ownUpload")}</Badge> }),
         // while one runs (a switch-off preview from the menu too) the other buttons wait
         ...(headActions.length > 0 ? { actions: lockWhileRunning(headActions, busy) } : {}),
-        ...(item.awaitingConfirmation !== true && item.pendingVersion != null
-          ? {
-              notice: (
-                <Callout tone="warn">
-                  {tp("chips.pendingVersion", { version: versionLabel(item.pendingVersion) })}
-                </Callout>
-              ),
-            }
-          : {}),
       }}
       facts={
         <Stack gap={12}>

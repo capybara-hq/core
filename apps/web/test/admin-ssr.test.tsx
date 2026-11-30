@@ -273,7 +273,6 @@ const ROUTES: Routes = {
         scope_sync_failed: 1,
         extension_disabled: 0,
         ownership_transferred: 0,
-        org_upload_pending: 0,
       },
     }),
   "GET /api/v1/admin/inbox/count": () => json(200, { total: 2 }),

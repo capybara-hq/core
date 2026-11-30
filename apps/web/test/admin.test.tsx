@@ -58,7 +58,6 @@ const BY_TYPE = {
   scope_sync_failed: 2,
   extension_disabled: 0,
   ownership_transferred: 1,
-  org_upload_pending: 0,
 };
 const OV_INBOX = { items: [], truncated: false, total: 6, byType: BY_TYPE };
 const ATTENTION = {
@@ -2020,8 +2019,6 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
     shownToOthers: false,
     owner: ACME,
     shareable: false,
-    awaitingConfirmation: false,
-    pendingVersion: null,
     enabledOrgs: 1,
     pending: false,
     permissionsHash: null,
@@ -2074,20 +2071,11 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
     versions,
     hasIcon: false,
   });
-  // a new version waiting, and a first upload waiting
-  const UPDATE = item({
-    pending: true,
-    permissionsHash: "pd1",
-    pendingVersion: "1.1.0",
-    versions: ["1.1.0", "1.0.0"],
-  });
   const FIRST = item({
     id: NEW_ID,
     name: "acme-files",
-    awaitingConfirmation: true,
     pending: true,
     permissionsHash: "pd2",
-    pendingVersion: "0.1.0",
     latestVersion: "0.1.0",
     versions: ["0.1.0"],
     enabledOrgs: 0,
@@ -2171,7 +2159,6 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
     const listed = item({
       disabled: true,
       contentChanged: true,
-      pendingVersion: "1.1.0",
       versions: ["1.1.0", "1.0.0"],
     });
     stubApi({
@@ -2188,7 +2175,6 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
     expect(notice.closest(".cb-pageheader-notice")).not.toBeNull();
     for (const note of [
       P.detail.notShareableNote,
-      fill(P.detail.pendingVersionNote, { version: "v1.1.0" }),
       P.detail.disabledNote,
       P.detail.contentChanged,
     ]) {
@@ -2204,11 +2190,10 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
     expect(document.querySelectorAll('[data-part="callout"]')).toHaveLength(1);
   });
 
-  it("detail of a shared org plugin: the full scope dialog, the owner kept; no 更新到 a pending version", async () => {
+  it("keeps the org owner in the scope dialog for a shared plugin", async () => {
     const shared = item({
       shareable: true,
       pending: true,
-      pendingVersion: "1.1.0",
       versions: ["1.1.0", "1.0.0"],
     });
     stubApi({
@@ -2218,7 +2203,7 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
     await renderRouteWithCache(`/admin/plugins/${ID}`, lastStubRoutes());
     expect(await screen.findByRole("heading", { level: 1, name: "acme-crm" })).toBeTruthy();
     expect(screen.queryByText(P.detail.notShareableNote)).toBeNull();
-    // the owner uploads versions; the waiting one is confirmed in 待确认
+    // The owner uploads new versions of its plugin.
     expect(
       screen.queryByRole("button", { name: fill(P.detail.actions.update, { version: "v1.1.0" }) }),
     ).toBeNull();
@@ -2231,95 +2216,20 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
     expect(owner.disabled).toBe(true);
   });
 
-  it("待确认: an org upload shows the owner org, new plugin or from → to, the extension notice; 确认 sends the digest", async () => {
-    const calls = stubApi({
-      ...routes([UPDATE, FIRST], [UPDATE, FIRST]),
-      [`GET /api/v1/admin/catalog/items/${ID}`]: () =>
-        json(200, detail(UPDATE, [version("1.1.0", ["crm.write"]), version("1.0.0", ["search"])])),
-      [`POST /api/v1/admin/catalog/items/${ID}/confirm`]: () =>
-        json(200, { ...UPDATE, pending: false, pendingVersion: null }),
-    });
-    await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
-    const list = await screen.findByRole("list", { name: P.pending.listLabel });
-    const row = (name: string) => within(list).getAllByText(name)[0]?.closest("li") as HTMLElement;
-    const upd = row("acme-crm");
-    expect(within(upd).getByText(fill(P.pending.upload.by, { org: "Acme" }))).toBeTruthy();
-    // the meta line joins its parts
-    const meta = (row: HTMLElement, text: string) =>
-      within(row).getByText(
-        (_, el) => el?.children.length === 0 && (el.textContent ?? "").includes(text),
-      );
-    expect(meta(upd, fill(P.pending.upload.update, { from: "v1.0.0", to: "v1.1.0" }))).toBeTruthy();
-    expect(within(upd).getByText(P.pending.upload.extension)).toBeTruthy();
-    const first = row("acme-files");
-    expect(within(first).getByText(fill(P.pending.upload.by, { org: "Beta" }))).toBeTruthy();
-    expect(meta(first, P.pending.upload.newPlugin)).toBeTruthy();
-    const user = userEvent.setup();
-    await user.click(within(upd).getByRole("button", { name: P.pending.upload.confirm }));
-    const dialog = await screen.findByRole("dialog");
-    // the permission review of the waiting version, not the running one
-    expect(await within(dialog).findByText(/crm\.write/)).toBeTruthy();
-    await user.click(within(dialog).getByRole("button", { name: P.pending.confirm }));
-    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/confirm"))).toBe(true));
-    expect(bodyOf(calls.find((c) => c.url.endsWith("/confirm")))).toEqual({
-      permissionsHash: "pd1",
-    });
-  });
-
-  it("待确认: an org item whose pending version carries no extension to confirm is not an upload row", async () => {
-    // a stale pending version with nothing waiting (not pending, not awaiting): no 确认 of a digest
-    const STALE = item({ pending: false, pendingVersion: "1.1.0", versions: ["1.1.0", "1.0.0"] });
-    stubApi(routes([STALE, FIRST], [STALE, FIRST]));
-    await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
-    const list = await screen.findByRole("list", { name: P.pending.listLabel });
-    const row = (name: string) =>
-      within(list).queryAllByText(name)[0]?.closest("li") as HTMLElement | undefined;
-    const first = row("acme-files") as HTMLElement;
-    expect(within(first).getByText(P.pending.upload.extension)).toBeTruthy();
-    const stale = row("acme-crm");
-    if (stale !== undefined) {
-      expect(within(stale).queryByText(P.pending.upload.extension)).toBeNull();
-      expect(within(stale).queryByText(fill(P.pending.upload.by, { org: "Acme" }))).toBeNull();
-    }
-  });
-
-  it("待确认: 拒绝 an org upload posts the reason", async () => {
-    const calls = stubApi({
-      ...routes([FIRST], [FIRST]),
-      [`POST /api/v1/admin/catalog/items/${NEW_ID}/reject`]: () =>
-        new Response(null, { status: 204 }),
-    });
-    await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
-    const list = await screen.findByRole("list", { name: P.pending.listLabel });
-    const first = within(list).getAllByText("acme-files")[0]?.closest("li") as HTMLElement;
-    const user = userEvent.setup();
-    await user.click(within(first).getByRole("button", { name: P.pending.reject }));
-    const dialog = await screen.findByRole("dialog");
-    expect(
-      within(dialog).getByText(
-        fill(P.pending.upload.rejectTitle, { org: "Beta", name: "acme-files" }),
-      ),
-    ).toBeTruthy();
-    await user.type(within(dialog).getByRole("textbox"), "Too broad");
-    await user.click(within(dialog).getByRole("button", { name: P.pending.reject }));
-    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/reject"))).toBe(true));
-    expect(bodyOf(calls.find((c) => c.url.endsWith("/reject")))).toEqual({ reason: "Too broad" });
-    expect(
-      await screen.findByText(fill(P.pending.upload.rejected, { name: "acme-files" })),
-    ).toBeTruthy();
-  });
-
-  it("the platform inbox: an org upload waiting and an ownership transfer, which 知道了 dismisses", async () => {
+  it("the platform inbox opens an ownership transfer and dismisses its notice", async () => {
     const I = en.admin.inbox;
     const calls = stubApi({
       "GET /api/v1/admin/inbox": () =>
         json(200, {
           items: [
             {
-              type: "org_upload_pending",
+              type: "permission_confirmation",
               id: NEW_ID,
               createdAt: T,
-              item: { ...FIRST, displayName: { zh: "文件助手", en: "Acme files" } },
+              item: {
+                ...item({ owner: { kind: "platform" }, latestVersion: "0.1.0", pending: true }),
+                displayName: { zh: "文件助手", en: "Acme files" },
+              },
             },
             {
               type: "ownership_transferred",
@@ -2347,19 +2257,12 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
     });
     window.history.replaceState(null, "", "/admin/inbox");
     await renderRouteWithCache("/admin/inbox", lastStubRoutes());
-    // the selected item's card says who uploaded what
-    expect(
-      (await screen.findAllByText(fill(I.orgUpload.title, { org: "Beta", name: "Acme files" })))
-        .length,
-    ).toBeGreaterThan(0);
-    // a row leads with the plugin's display name, its version beside it, whole; the kind and the
-    // org second (the list's row, spec §6.47)
     const table = screen.getByRole("list", { name: I.listLabel });
     const name = within(table).getByText("Acme files", { selector: '[data-part="list-title"]' });
     expect(name.getAttribute("title")).toBe("Acme files");
     const upload = name.closest("li") as HTMLElement;
     expect(within(upload).getByText("v0.1.0").getAttribute("data-part")).toBe("list-trailing");
-    expect(within(upload).getByText(`${I.orgUpload.label} · Beta`)).toBeTruthy();
+    expect(within(upload).getByText(I.permission.label)).toBeTruthy();
     const transferred = fill(I.transferred.title, {
       name: "brand-voice",
       why: fill(I.transferred.reason.org_deleted, { org: "Acme" }),
@@ -2390,9 +2293,6 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
   it("zh copy of the owner, the share gate and the inbox", () => {
     expect(zh.catalog.admin.chips.owner).toBe("归属：{org}");
     expect(zh.adminComponents.share.notShareable).toBe("该组织未开放共享");
-    expect(zh.catalog.admin.pending.upload.by).toBe("{org} 上传");
-    expect(zh.catalog.admin.pending.upload.update).toBe("更新 {from} → {to}");
-    expect(zh.admin.inbox.orgUpload.title).toBe("{org} 上传了 {name}，等待确认");
     expect(zh.admin.inbox.transferred.dismiss).toBe("知道了");
   });
 });
@@ -2439,7 +2339,6 @@ describe("/admin/inbox?type=（按类型过滤）", () => {
           permission_confirmation: 0,
           scope_sync_failed: 2,
           ownership_transferred: 1,
-          org_upload_pending: 0,
         },
       }),
     "GET /api/v1/admin/inbox/count": () => json(200, { total: 3 }),

@@ -1912,39 +1912,6 @@ function noticeLine(
         ],
       };
     }
-    case "upload_confirmed": {
-      const version = v(d.version);
-      return {
-        label: tnn("uploadConfirmedLabel"),
-        name,
-        version: version === "" ? null : version,
-        subtitle: "",
-        title: tnn("uploadConfirmedTitle", { name, version }),
-        hint: tnn("uploadConfirmedHint"),
-        rows: [
-          { k: tnn("item"), v: name },
-          { k: tnn("version"), v: version },
-        ],
-      };
-    }
-    case "upload_rejected": {
-      const version = v(d.version);
-      // the reason is said only when the super admin gave one
-      const reason = typeof d.reason === "string" && d.reason.trim() !== "" ? d.reason : null;
-      return {
-        label: tnn("uploadRejectedLabel"),
-        name,
-        version: version === "" ? null : version,
-        subtitle: "",
-        title: tnn("uploadRejectedTitle", { name, version }),
-        hint: tnn("uploadRejectedHint"),
-        rows: [
-          { k: tnn("item"), v: name },
-          { k: tnn("version"), v: version },
-          ...(reason !== null ? [{ k: tnn("reason"), v: reason }] : []),
-        ],
-      };
-    }
     default:
       return unknown;
   }

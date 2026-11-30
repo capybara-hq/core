@@ -326,7 +326,7 @@
       "marketplace_browse_disabled": "部署设置关闭了组织浏览市场。",
       "not_shareable": "所属组织没有把它设为可共享，不能展示或关联给其他组织。",
       "owner_required": "不能把所属组织从它自己的列表中移除。",
-      "item_pending": "这个插件正在等待超级管理员确认，暂时不能修改。",
+      "org_upload_code": "请移除扩展及其浏览器客户端代码后重新上传，或请超级管理员在平台导入该插件包。",
       "extension_enabled": "这个插件的扩展仍在部署上启用：请先在扩展页停用它，再删除插件。",
       "item_removed": "这个插件已被删除。",
       "preview_stale": "删除这个插件的影响在预览之后发生了变化，请重新预览后再确认。",
@@ -600,7 +600,6 @@
       "switch_stale": "影响在你确认前变了，请重新查看后再确认。",
       "builtin": "内置插件的范围不能更改，也不能停用。",
       "scope_stale": "影响在你确认前变了，请重新预览后再确认。",
-      "extension_upload_pending": "这个插件带扩展，已提交，等待超级管理员确认后才能使用。",
       "imported_not_updated": "新版本已加入插件的版本列表，但平台更新失败，平台仍在原版本。可在插件页再次更新。"
     },
     "lock": {
@@ -2509,12 +2508,6 @@
       "sharedItemUpdatedLabel": "共享项更新",
       "sharedItemUpdatedTitle": "{owner} 更新了 {name}：{from} → {to}",
       "sharedItemUpdatedHint": "所有者更新了本组织正在使用的项目。",
-      "uploadConfirmedLabel": "上传已确认",
-      "uploadConfirmedTitle": "超级管理员已确认 {name} {version}",
-      "uploadConfirmedHint": "超级管理员已确认该版本。",
-      "uploadRejectedLabel": "上传被拒绝",
-      "uploadRejectedTitle": "超级管理员未通过 {name} {version}",
-      "uploadRejectedHint": "超级管理员拒绝了该版本。",
       "unknownLabel": "通知",
       "unknownTitle": "来自平台的通知",
       "item": "项目",
@@ -4446,7 +4439,6 @@
           "scope_sync_failed": "范围同步失败",
           "extension_disabled": "扩展已停用",
           "ownership_transferred": "所有权转移",
-          "org_upload_pending": "组织上传待确认",
           "push_auth_failed": "推送凭据无效"
         },
         "reasons": {
@@ -4645,12 +4637,6 @@
         "since": "停用时间",
         "hint": "这个插件的范围要求它启用，但它的扩展在平台上已停用，所以范围同步不会在还没有它的组织中安装它。在插件页启用扩展（如果另一个已启用的扩展提供同一个单一提供者扩展点，先停用那一个）；启用后会重新同步插件的范围。"
       },
-      "orgUpload": {
-        "label": "上传待确认",
-        "title": "{org} 上传了 {name}，等待确认",
-        "hint": "这次上传包含扩展。在插件页的待确认中审阅权限后确认或拒绝，确认前它什么都不能用。",
-        "newPlugin": "新插件"
-      },
       "transferred": {
         "label": "已转为平台所有",
         "title": "{name} 已转为平台所有（{why}）",
@@ -4710,9 +4696,6 @@
         "catalogRemoved": "移除了插件",
         "catalogScopeChanged": "修改了插件范围",
         "catalogShownChanged": "修改了插件对组织的显示",
-        "catalogUploadConfirmed": "确认了组织上传的插件",
-        "catalogUploadRejected": "拒绝了组织上传的插件",
-        "catalogUploadWithdrawn": "撤回了组织上传的插件",
         "catalogOwnershipTransferred": "将共享项转为平台所有",
         "pluginPlatformUpdated": "更新了平台插件",
         "pluginPlatformUpdateFailed": "平台插件更新失败",
@@ -5571,8 +5554,6 @@
         "disabledToast": "已停用「{name}」。",
         "disabledNote": "已在整个平台停用，范围保留；启用后按原范围恢复。",
         "notShareableNote": "该组织未开放共享：可以缩小范围或停用，不能向其他组织显示或关联给其他组织。",
-        "awaitingNote": "它的第一个版本在待确认中等待超级管理员确认，确认前什么都不能用。",
-        "pendingVersionNote": "该组织上传的版本 {version} 在待确认中等待超级管理员确认。",
         "ownerValue": "{org}（新版本由该组织上传）",
         "uiComponents": "提供界面组件：{ids}。",
         "dependencyVersions": "平台上有 {versions}。",
@@ -5976,17 +5957,6 @@
         "rejectTitle": "拒绝 {org} 的申请",
         "reason": "原因",
         "reasonHelp": "可选；申请人会看到。",
-        "upload": {
-          "by": "{org} 上传",
-          "newPlugin": "新插件",
-          "update": "更新 {from} → {to}",
-          "extension": "包含扩展：确认后它的代码会在内核进程里运行，作用于整个平台。",
-          "confirm": "确认",
-          "confirmHint": "这个版本由 {org} 上传。扩展的代码在内核进程里运行，作用于整个平台，与范围无关。",
-          "rejectTitle": "拒绝 {org} 上传的 {name}",
-          "reasonHelp": "可选；上传的组织会看到。",
-          "rejected": "已拒绝「{name}」。"
-        },
         "grantsTitle": "将授予的权限"
       }
     },
@@ -6445,8 +6415,7 @@
       "not_offered": "未开放，可申请",
       "requested": "已申请，等待处理",
       "unavailable": "平台已停用",
-      "notDeployed": "扩展未安装到平台",
-      "awaiting": "等待超级管理员确认"
+      "notDeployed": "扩展未安装到平台"
     },
     "action": {
       "enable": "启用",
@@ -6454,12 +6423,10 @@
       "request": "申请",
       "requestEnable": "申请启用",
       "requestImport": "申请安装",
-      "withdraw": "撤回",
       "delete": "删除"
     },
     "chips": {
       "upgrade": "可更新 {version}",
-      "pendingVersion": "新版本 {version} 等待超级管理员确认",
       "ownUpload": "本组织上传"
     },
     "meta": {
@@ -6476,7 +6443,6 @@
       "undo": "撤销",
       "disabled": "已停用「{name}」。",
       "requested": "申请已提交。",
-      "withdrawn": "已撤回「{name}」的上传。",
       "shareOn": "「{name}」已设为可共享。",
       "shareOff": "「{name}」已关闭可共享。"
     },
@@ -6520,12 +6486,10 @@
       "scope": "范围",
       "shareable": "可共享",
       "newVersion": "这是本组织插件「{name}」的新版本，可共享沿用插件现在的设置。",
-      "extensionNotice": "此插件包含扩展，扩展代码在平台内核进程中运行。超级管理员确认后才会启用。",
       "updateTitle": "更新预览",
       "confirm": "确认上传",
       "cancel": "取消",
       "back": "重新选择",
-      "pending": "已提交，等待超级管理员确认",
       "installed": "已上传「{name}」。",
       "updated": "已将「{name}」更新到 {version}。",
       "skillUploaded": "已上传技能「{name}」。",

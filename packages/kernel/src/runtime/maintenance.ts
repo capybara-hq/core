@@ -16,8 +16,6 @@ import {
 } from "../automations/job-ids.js";
 import { BackgroundModule } from "../background/background.module.js";
 import { BG_WAKE_JOB, type BgWakeJobData } from "../background/wake-rules.js";
-import { OWNED_PLUGIN_CLEANUP_JOB, type OwnedPluginCleanupData } from "../catalog/job-ids.js";
-import { OwnedPluginCleanup, OwnedPluginCleanupModule } from "../catalog/owned-plugin-cleanup.js";
 import { EventLogModule } from "../conversations/event-log.js";
 import {
   ConversationNoticeDelivery,
@@ -124,8 +122,7 @@ export const MAINTENANCE_CONCURRENCY = 5;
  * `sandbox-reset-files` → {@link SandboxService}, `drift-connector` → {@link ToolDrift}, `directory-sync` →
  * {@link DirectorySync}, `run-stop` → {@link Offboarding.stopRun}, `bg-wake` and `ensure-run` → {@link RunQueue.ensureRun}, `stop-tree` →
  * {@link processStopTree} and `deliver-to-parent` → {@link processDeliverToParent} (both in
- * runtime/subagents/tree-jobs.ts, over {@link Waits}), `owned-plugin-cleanup` →
- * {@link OwnedPluginCleanup}, `automation-fire` and `automation-settle` → {@link AutomationFirer}, `automation-coalesce` → {@link EventCoalescer}, `share-object-delete` → {@link ShareObjects}, `blob-delete`, `file-staging-delete` and `file-release` →
+ * runtime/subagents/tree-jobs.ts, over {@link Waits}), `automation-fire` and `automation-settle` → {@link AutomationFirer}, `automation-coalesce` → {@link EventCoalescer}, `share-object-delete` → {@link ShareObjects}, `blob-delete`, `file-staging-delete` and `file-release` →
  * {@link BlobObjects}, `file-library-hash`, `file-library-hash-org` → {@link FileLibraryHashJob},
  * `file-library-backfill` → {@link FileLibraryBackfill}, `platform-icon-delete` →
  * {@link PlatformIconObjects}, `device-conversation-notice` → {@link ConversationNoticeDelivery},
@@ -155,7 +152,6 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(RunDeletion) private readonly deletion: Pick<RunDeletion, "stopOrg" | "stopTree">,
     @Inject(Offboarding) private readonly offboarding: Pick<Offboarding, "stopRun">,
     @Inject(RunQueue) private readonly runs: Pick<RunQueue, "ensureRun">,
-    @Inject(OwnedPluginCleanup) private readonly ownedCleanup: Pick<OwnedPluginCleanup, "run">,
     @Inject(AutomationFirer)
     private readonly automations: Pick<AutomationFirer, "fire" | "settle">,
     @Inject(ScheduledRuns) private readonly scheduled: Pick<ScheduledRuns, "runNow">,
@@ -266,10 +262,6 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       case DELIVER_TO_PARENT_JOB:
         await processDeliverToParent(this.waits, job.data as DeliverToParentJobData);
         return;
-      // a removed org-owned plugin's extension (plugin scope phase 3, P3-20)
-      case OWNED_PLUGIN_CLEANUP_JOB:
-        await this.ownedCleanup.run((job.data as OwnedPluginCleanupData).itemId);
-        return;
       // one task run of an automation (scheduled tasks spec §6)
       case AUTOMATION_FIRE_JOB:
         await this.automations.fire((job.data as AutomationFireJobData).taskRunId);
@@ -374,8 +366,6 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     SandboxModule,
     ToolsModule,
     OrgsModule,
-    // the removed org plugins' cleanup job (worker-only through this module)
-    OwnedPluginCleanupModule,
     // the automation fire job and the scanner (worker-only through this module)
     AutomationFireModule,
     // the trigger event dispatch job (worker-only through this module)

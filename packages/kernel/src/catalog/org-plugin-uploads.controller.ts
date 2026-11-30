@@ -1,4 +1,4 @@
-import { Controller, Delete, Get, HttpCode, Inject, Post, Put, Req } from "@nestjs/common";
+import { Controller, Get, HttpCode, Inject, Post, Put, Req } from "@nestjs/common";
 import type { z } from "zod";
 import { ApiError } from "../errors.js";
 import {
@@ -11,7 +11,6 @@ import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
 import type { ActorOpts } from "./catalog.service.js";
-import { CatalogScopeService } from "./catalog-scope.service.js";
 import {
   OrgPluginUploads,
   type OrgUploadResult,
@@ -49,7 +48,7 @@ export class OrgPluginUploadsController {
   /**
    * Prepares an upload (the tgz as the raw body, `application/octet-stream`, at most
    * `packages.maxBytes`): `{ stagingId, review, update }`, the staging kept 24 hours for this org.
-   * The checks of the platform import, plus: `customSkills` = deny with skills or agent templates,
+   * Code is refused (403 `catalog.org_upload_code`). The checks of the platform import, plus: `customSkills` = deny with skills or agent templates,
    * or `customConnectors` = deny with connector templates -> 403 `catalog.custom_disabled`
    * (ruling P3-15'); a name live for another owner -> 409 `plugin.name_taken` (details
    * `[{ owner }]`); a dependency the org cannot use -> 409 `plugin.dependency_unavailable`
@@ -92,13 +91,7 @@ export class OrgPluginUploadsController {
   /**
    * Confirms the org's staged upload (201 `{ item, outcome }`): a new item owned by the org, scope
    * `named: [org]`, not shown to other orgs, `shareable` as sent (default false), installed in the
-   * org by the scope sync (`installed`); a new version of its own item (`updated`). The checks of
-   * prepare run again under the item name's lock (the first confirm of a name wins). A package
-   * with an extension waits for the super admin (`pending`, ruling P3-10): stored, its extension
-   * name claimed (another package's -> 409 `extension.name_conflict` naming the owner), nothing
-   * installed or usable until confirmed in 待确认; a later upload replaces the pending version
-   * (P3-11). A version without an extension for an item whose first version still waits replaces
-   * that upload and is installed at once (`installed`).
+   * org by the scope sync (`installed`); a new version of its own item (`updated`).
    */
   @Post(":stagingId/confirm")
   @HttpCode(201)
@@ -125,16 +118,13 @@ export class OrgPluginUploadsController {
 
 /**
  * The org's own plugins (`/api/v1/orgs/:orgId/owned-plugins/*`, spec §14, P3-17 to P3-19): the
- * owner org's admin withdraws a pending upload, toggles 可共享 and deletes the plugin after a
+ * owner org's admin changes sharing and deletes the plugin after a
  * preview. Another org's or a platform plugin -> 404. Writes re-check the org admin under the org
  * row lock.
  */
 @Controller("api/v1/orgs/:orgId/owned-plugins")
 export class OrgOwnedPluginsController {
-  constructor(
-    @Inject(CatalogScopeService) private readonly scope: CatalogScopeService,
-    @Inject(OwnedItems) private readonly owned: OwnedItems,
-  ) {}
+  constructor(@Inject(OwnedItems) private readonly owned: OwnedItems) {}
 
   /**
    * Sets 可共享 (ruling P3-2: the plugin and its component rows in one transaction; turning it
@@ -196,23 +186,5 @@ export class OrgOwnedPluginsController {
       body.previewHash,
       actorOpts(actor),
     );
-  }
-
-  /**
-   * Withdraws the org's pending upload of the plugin (ruling P3-10, no notice): a first version
-   * is removed (its name free again), a new version's pending state cleared (the platform version
-   * keeps running). Another org's or a platform plugin -> 404; nothing pending -> 409
-   * `extension.not_pending`. 204.
-   */
-  @Delete(":id/pending")
-  @HttpCode(204)
-  @OrgAction("catalog.upload")
-  async withdraw(
-    @CurrentPrincipal() principal: Principal,
-    @CurrentOrg() org: OrgContext,
-    @ZParam(OrgOwnedPluginParamsDto) params: z.infer<typeof OwnedParams>,
-  ): Promise<void> {
-    const actor = requireUser(principal);
-    await this.scope.withdraw(org.orgId, actor.account.id, params.id, actorOpts(actor));
   }
 }

@@ -202,13 +202,13 @@ const pendingExtension = (v: AdminExtensionView) => ({
   next: `${CONFIRM_ON_WEB} (Extensions → ${enName(v)})`,
 });
 
-/** A catalog plugin waiting for a permission confirmation (or this org's upload): a compact row. */
+/** A catalog plugin waiting for a permission confirmation: a compact row. */
 const pendingPlugin = (i: CatalogItemView) => ({
   id: i.id,
   name: i.name,
   state: "pending",
   kind: "plugin" as const,
-  version: i.pendingVersion ?? i.latestVersion,
+  version: i.latestVersion,
   owner: i.owner.kind === "org" ? i.owner.name : "platform",
   next: `${CONFIRM_ON_WEB} (plugins, pending tab)`,
 });
@@ -288,7 +288,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.pending-permissions",
         description:
-          "List what waits for a super admin to confirm extension permissions (super admin): extensions whose permissions changed since they were approved (state pending_approval, with the permission keys added and removed and whether they are sensitive) and catalog plugins waiting for a confirmation, including this org's uploads with an extension. State and permission keys only, never config values. Other orgs' own plugins are only counted (otherOrgItems, otherOrgExtensions). Confirming is done by you in the admin console. Pages by 50: pass the returned next as params.cursor.",
+          "List what waits for a super admin to confirm extension permissions (super admin): extensions whose permissions changed since they were approved (state pending_approval, with the permission keys added and removed and whether they are sensitive) and catalog plugins waiting for a confirmation. State and permission keys only, never config values. Other orgs' own plugins are only counted (otherOrgItems, otherOrgExtensions). Confirming is done by you in the admin console. Pages by 50: pass the returned next as params.cursor.",
         input: z.object({ cursor: Cursor.optional() }).strict(),
         example: {},
         authz: { superAdmin: true },

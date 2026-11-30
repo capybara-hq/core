@@ -5,17 +5,12 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { ExtensionAdminOps } from "../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../extensions/admin-view.js";
-import { PluginInstallLock } from "../extensions/locks.js";
 import { audit } from "../identity/audit.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
-import { addOrgNotice, itemDisplayName, notifyItemShared } from "../inbox/org-notices.js";
+import { notifyItemShared } from "../inbox/org-notices.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import { OutboxService } from "../infra/outbox/outbox.service.js";
-import { KERNEL_LOGGER } from "../infra/tokens.js";
-import type { KernelLogger } from "../log.js";
-import { OrgLock } from "../orgs/org-lock.js";
 import {
   assertNotPlatformDefault,
   type ThemeAfter,
@@ -23,7 +18,7 @@ import {
   themesPreview,
 } from "../themes/theme-usage.js";
 import { type ActorOpts, type CatalogItemView, CatalogService } from "./catalog.service.js";
-import { assertOrgsExist, markVersionApplied } from "./catalog-items.js";
+import { assertOrgsExist } from "./catalog-items.js";
 import { nameConflictError } from "./component-scope.service.js";
 import {
   agentsUsing,
@@ -40,27 +35,14 @@ import {
   themeIdClashes,
 } from "./component-state.js";
 import { LIVE_INSTALL_STATUSES } from "./install-status.js";
-import { oweOwnedPluginCleanup } from "./job-ids.js";
-import { CatalogItemLock } from "./locks.js";
 import {
-  assertNotAwaiting,
   assertOwnerListed,
   assertShareable,
   assertShareableTarget,
-  itemRemovedError,
   newlySharedWith,
-  ownerOf,
-  ownersOf,
-  PLATFORM_OWNER,
-  packageOwner,
-  pendingDigest,
-  releaseExtensionClaim,
 } from "./ownership.js";
-import { PlanStale, PlatformComponents, type PreparedSync } from "./platform-components.js";
 import { type PluginConfirmResult, PluginImport } from "./plugin-import.js";
 import { PluginInstaller } from "./plugin-install.js";
-import { PlatformPluginUpdater } from "./plugin-upgrade.js";
-import { cancelPendingRequests } from "./request-rules.js";
 import { type PluginScope, wantedOn } from "./scope.js";
 import { addScopeOrg } from "./scope-orgs.js";
 import { PluginScopeSync } from "./scope-sync.js";
@@ -128,7 +110,7 @@ interface Target {
 interface ItemRow {
   id: string;
   name: string;
-  awaiting_confirmation: boolean;
+
   scope: PluginScope;
   builtin: boolean;
   disabled: boolean;
@@ -139,13 +121,6 @@ interface ItemRow {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const notFound = () => new ApiError("catalog.item_not_found", "Catalog item not found");
-const notPending = (name: string) =>
-  new ApiError("extension.not_pending", `Plugin ${name} has no upload waiting for confirmation`);
-const pendingStale = (name: string) =>
-  new ApiError(
-    "extension.approval_stale",
-    `The pending upload of ${name} changed since it was reviewed; review it again`,
-  );
 const builtinError = () =>
   new ApiError(
     "plugin.builtin",
@@ -215,22 +190,10 @@ export class CatalogScopeService {
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
     @Inject(CatalogService) private readonly catalog: CatalogService,
     @Inject(PluginImport) private readonly pluginImport: PluginImport,
-    /** A confirmed first version's platform components (written in the confirming commit). */
-    @Inject(PlatformComponents) private readonly platform: PlatformComponents,
-    /** The import's item name lock, taken by the confirming commit before the item row. */
-    @Inject(CatalogItemLock) private readonly itemLock: CatalogItemLock,
     @Inject(PluginInstaller) private readonly installer: PluginInstaller,
     @Inject(ExtensionAdmin) private readonly extensions: ExtensionAdmin,
     @Inject(ExtensionAdminOps) private readonly ops: ExtensionAdminOps,
     @Inject(PluginScopeSync) private readonly sync: PluginScopeSync,
-    @Inject(PlatformPluginUpdater) private readonly updater: PlatformPluginUpdater,
-    /** The owner org's lock: an org admin withdrawing its pending upload (ruling P3-10). */
-    @Inject(OrgLock) private readonly orgLock: OrgLock,
-    /** The per-name install lock a reject / withdraw releases the name claim under (M1). */
-    @Inject(PluginInstallLock) private readonly installLock: PluginInstallLock,
-    /** Owes the scope syncs and the removed org plugin's cleanup (P3-21, pre-flight F9). */
-    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
-    @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
   ) {}
 
@@ -260,9 +223,6 @@ export class CatalogScopeService {
    * store from the import). Nothing waiting (a covered snapshot a person approved already, an item
    * without an extension) -> 409 `extension.not_pending`. The item's scope sync is owed by the
    * approval of an enabled extension, or by the enable.
-   *
-   * An org-owned item is confirmed only while an upload of it waits (ruling P3-10, see
-   * {@link confirmOrgUpload}); otherwise -> 409 `extension.not_pending`.
    */
   async confirmPermissions(
     actor: string,
@@ -273,22 +233,16 @@ export class CatalogScopeService {
     if (!UUID_RE.test(itemId)) throw notFound();
     const item = await this.db
       .selectFrom("catalog_items")
-      .select([
-        "id",
-        "name",
-        "latest_version",
-        "builtin",
-        "owner_org_id",
-        "awaiting_confirmation",
-        "pending_version",
-        "scope",
-      ])
+      .select(["id", "name", "latest_version", "builtin", "owner_org_id", "scope"])
       .where("id", "=", itemId)
       .where("deleted_at", "is", null)
       .executeTakeFirst();
     if (!item) throw notFound();
     if (item.owner_org_id !== null) {
-      return this.confirmOrgUpload(actor, { id: item.id, name: item.name }, permissionsHash, opts);
+      throw new ApiError(
+        "extension.not_pending",
+        `Plugin ${item.name} has no extension to confirm`,
+      );
     }
     const version = await this.db
       .selectFrom("catalog_item_versions")
@@ -338,523 +292,6 @@ export class CatalogScopeService {
     // An occupied single-provider point leaves it installed disabled (the admin view says why)
     if (disabled) await this.ops.enableUnlessOccupied(item.name, actor, opts.actorTokenId);
     return (await this.catalog.get(itemId)).item;
-  }
-
-  /**
-   * The super admin's confirmation of an org upload's pending version (rulings P3-10, P3-11,
-   * P3-21): `permissionsHash` must be the digest of that version's package ({@link pendingDigest};
-   * another -> 409 `extension.approval_stale`, also for a version a later upload replaced); no
-   * pending version (withdrawn, rejected, replaced by one without an extension) -> 409
-   * `extension.not_pending`.
-   *
-   * A first version: its platform components planned and their files copied (keyed by content),
-   * its extension installed, its permissions approved, enabled, then (one transaction) the item
-   * stops waiting, its platform component rows are written and the owner is told
-   * (`upload_confirmed`) and the scope sync is owed in that commit. Each step re-reads
-   * the item under its row lock: removed meanwhile -> 409 `catalog.item_removed`, the pending
-   * version replaced -> `extension.approval_stale`; the extension this confirmation installed is
-   * then taken out again. A new version: the platform update to it
-   * ({@link PlatformPluginUpdater.updateToPending}, which installs or upgrades the extension,
-   * clears the pending state, tells the owner and the orgs using a shared plugin), then its
-   * permissions approved.
-   */
-  private async confirmOrgUpload(
-    actor: string,
-    item: { id: string; name: string },
-    permissionsHash: string,
-    opts: ActorOpts,
-  ): Promise<CatalogItemView> {
-    // Every step under the item's update lock (ruling P3-35): a second confirmation waits its
-    // turn out as 409 plugin.install_in_progress and never undoes the first one's install
-    await this.updater.withItemLock(item.id, () =>
-      this.confirmLocked(actor, item.id, item.name, permissionsHash, opts),
-    );
-    return (await this.catalog.get(item.id)).item;
-  }
-
-  /**
-   * {@link confirmOrgUpload} under the item lock.
-   */
-  private async confirmLocked(
-    actor: string,
-    itemId: string,
-    name: string,
-    permissionsHash: string,
-    opts: ActorOpts,
-  ): Promise<void> {
-    // Read again under the lock (the caller's read was outside it)
-    const item = await this.db
-      .selectFrom("catalog_items")
-      .select([
-        "deleted_at",
-        "owner_org_id",
-        "awaiting_confirmation",
-        "pending_version",
-        "pending_by",
-        "pending_at",
-        "package_name",
-        "platform_synced_version",
-      ])
-      .where("id", "=", itemId)
-      .executeTakeFirst();
-    if (!item || item.deleted_at !== null || item.owner_org_id === null) {
-      throw itemRemovedError(name);
-    }
-    const version = item.pending_version;
-    if (version === null) throw notPending(name);
-    const row = await this.db
-      .selectFrom("catalog_item_versions")
-      .select("extension_sha256")
-      .where("item_id", "=", itemId)
-      .where("version", "=", version)
-      .executeTakeFirst();
-    const sha = row?.extension_sha256 ?? null;
-    if (sha === null) throw notPending(name);
-    const reviewHash = await this.extensions.packageReviewHash(sha);
-    if (reviewHash === null || pendingDigest(sha, reviewHash) !== permissionsHash) {
-      throw pendingStale(name);
-    }
-    // An install of this name that is not this item's (left by an earlier item, of another
-    // package or of the same package name under another owner): the org's code never inherits its
-    // deployment config, secrets or data (rulings P3-36, P3-51). This item's own install, or one
-    // its owner's removed item of the same package left, is upgraded in place.
-    const install = await this.db
-      .selectFrom("extension_installs as x")
-      .innerJoin("extension_packages as p", "p.sha256", "x.sha256")
-      .leftJoin("catalog_items as ci", "ci.id", "x.catalog_item_id")
-      .select(["x.sha256", "x.catalog_item_id", "p.package_name", "ci.owner_org_id"])
-      .where("x.name", "=", name)
-      .executeTakeFirst();
-    const own =
-      install === undefined ||
-      (install.package_name === item.package_name &&
-        (install.catalog_item_id === itemId ||
-          (install.catalog_item_id !== null && install.owner_org_id === item.owner_org_id)));
-    if (install !== undefined && !own) {
-      // who holds it: the install's own item's owner, else the package's (none: the platform)
-      const holderOrg = install.catalog_item_id === null ? null : install.owner_org_id;
-      const holder =
-        install.catalog_item_id !== null
-          ? ownerOf(holderOrg, await ownersOf(this.db, holderOrg === null ? [] : [holderOrg]))
-          : install.package_name !== item.package_name
-            ? await packageOwner(this.db, install.package_name, name)
-            : PLATFORM_OWNER;
-      throw new ApiError(
-        "extension.name_conflict",
-        install.package_name !== item.package_name
-          ? `Extension ${name} is installed from package ${install.package_name}; the upload's package ${item.package_name ?? "(none)"} cannot take it over`
-          : `Extension ${name} is installed for another plugin of package ${install.package_name}; this upload cannot take it over`,
-        [{ owner: holder }],
-      );
-    }
-    if (!item.awaiting_confirmation) {
-      const pending = {
-        version,
-        by: item.pending_by,
-        at: item.pending_at,
-      };
-      // A new version: applied (unless an earlier confirmation applied it and stopped before the
-      // approval), then its permissions approved; an approval that fails puts the pending state
-      // back, so the version shows in 待确认 again (ruling P3-37)
-      try {
-        if (item.platform_synced_version !== version) {
-          await this.updater.updateToPendingLocked(actor, itemId, version, opts);
-        } else {
-          await this.clearPending(itemId, version);
-        }
-        try {
-          await this.approvePackage(actor, name, sha, reviewHash, opts);
-        } catch (e) {
-          await this.restorePending(itemId, pending);
-          throw e;
-        }
-      } catch (e) {
-        throw await this.removalOr(e, itemId, name);
-      }
-      return;
-    }
-    await this.stillPending(itemId, name, version);
-    let installedHere = false;
-    try {
-      // Planned and copied before any transaction; the rows are written by the confirming commit
-      const components = await this.platform.prepareSync(itemId, version, { confirming: true });
-      if (install?.sha256 !== sha) {
-        await this.ops.install(name, sha, actor, opts.actorTokenId, {
-          catalogItemId: itemId,
-          liveItem: true,
-        });
-        installedHere = install === undefined;
-      }
-      await this.stillPending(itemId, name, version);
-      await this.approvePackage(actor, name, sha, reviewHash, opts);
-      await this.stillPending(itemId, name, version);
-      // An occupied single-provider point leaves it installed disabled (the admin view says why)
-      await this.ops.enableUnlessOccupied(name, actor, opts.actorTokenId);
-      await this.finishFirstVersion(actor, itemId, version, components, opts);
-    } catch (e) {
-      // Taken out only when this confirmation did not win: the item gone or still waiting
-      if (installedHere && !(await this.confirmed(itemId))) {
-        await this.takeOut(itemId, name, actor, opts);
-      }
-      throw await this.removalOr(e, itemId, name);
-    }
-  }
-
-  /** The item is live and its first version confirmed (no longer awaiting). */
-  private async confirmed(itemId: string): Promise<boolean> {
-    const row = await this.db
-      .selectFrom("catalog_items")
-      .select(["deleted_at", "awaiting_confirmation"])
-      .where("id", "=", itemId)
-      .executeTakeFirst();
-    return row !== undefined && row.deleted_at === null && !row.awaiting_confirmation;
-  }
-
-  /**
-   * The error a failed confirmation step answers with: 409 `catalog.item_removed` when the item is
-   * gone or soft-deleted by now, whichever step failed (the removal's cleanup job may take the
-   * extension out under the confirmation, so a step answers `extension.not_found`), the original
-   * error logged; else (or when the item cannot be read) the original error.
-   */
-  private async removalOr(e: unknown, itemId: string, name: string): Promise<unknown> {
-    if (e instanceof ApiError && e.code === "catalog.item_removed") return e;
-    let removed: boolean;
-    try {
-      const row = await this.db
-        .selectFrom("catalog_items")
-        .select("deleted_at")
-        .where("id", "=", itemId)
-        .executeTakeFirst();
-      removed = row === undefined || row.deleted_at !== null;
-    } catch (err) {
-      this.log.warn("cannot read the item of a failed confirmation", { itemId, err });
-      return e;
-    }
-    if (!removed) return e;
-    if (e instanceof ApiError) {
-      this.log.info("a confirmation step failed after its item was removed", {
-        itemId,
-        name,
-        code: e.code,
-      });
-    } else {
-      this.log.warn("a confirmation step failed after its item was removed", {
-        itemId,
-        name,
-        err: e,
-      });
-    }
-    return itemRemovedError(name);
-  }
-
-  /** Clears the pending state of a version an earlier confirmation applied already. */
-  @Transactional()
-  private async clearPending(itemId: string, version: string): Promise<void> {
-    await this.db
-      .updateTable("catalog_items")
-      .set({ pending_version: null, pending_by: null, pending_at: null })
-      .where("id", "=", itemId)
-      .where("pending_version", "=", version)
-      .execute();
-  }
-
-  /**
-   * Puts a confirmed new version's pending state back after its approval failed (ruling P3-37):
-   * the version applied, its permissions still waiting, 待确认 shows it again. Not when another
-   * upload is pending meanwhile.
-   */
-  @Transactional()
-  private async restorePending(
-    itemId: string,
-    p: { version: string; by: string | null; at: Date | string | null },
-  ): Promise<void> {
-    await this.db
-      .updateTable("catalog_items")
-      .set({ pending_version: p.version, pending_by: p.by, pending_at: p.at })
-      .where("id", "=", itemId)
-      .where("deleted_at", "is", null)
-      .where("pending_version", "is", null)
-      .execute();
-  }
-
-  /** Approves the permissions of the installed package `sha` (already covered: nothing to do). */
-  private async approvePackage(
-    actor: string,
-    name: string,
-    sha: string,
-    reviewHash: string,
-    opts: ActorOpts,
-  ): Promise<void> {
-    try {
-      await this.extensions.approve(actor, name, { sha256: sha, reviewHash }, opts);
-    } catch (e) {
-      if (!(e instanceof ApiError && e.code === "extension.not_pending")) throw e;
-    }
-  }
-
-  /**
-   * An extension a confirmation installed whose item was removed or replaced meanwhile is taken
-   * out again (disabled, uninstalled; P3-21), and the name claim released when the item is gone
-   * (ruling P3-37), in one transaction ({@link takeOutIn}). Inline (a failure is logged): when the
-   * take-out fails, a removed item's cleanup job (`owned-plugin-cleanup-<itemId>`, idempotent) is
-   * owed instead, so the job retries it (pre-flight F9). That owe is the last resort: when it
-   * fails too (PG unavailable) nothing retries the take-out, and it is logged as an error.
-   */
-  private async takeOut(
-    itemId: string,
-    name: string,
-    actor: string,
-    opts: ActorOpts,
-  ): Promise<void> {
-    try {
-      await this.takeOutIn(itemId, name, actor, opts);
-      return;
-    } catch (err) {
-      this.log.error("taking out the extension of a removed org upload failed", { name, err });
-    }
-    try {
-      await this.oweCleanupIfGone(itemId);
-    } catch (err) {
-      this.log.error("owing the owned plugin cleanup failed; the take-out is not retried", {
-        itemId,
-        err,
-      });
-    }
-  }
-
-  /**
-   * {@link takeOut}'s transaction, in the global lock order (ruling P3-50): the super admin lock,
-   * the item row, then the extension's install lock (taken by the disable): disabled,
-   * uninstalled, and the name claim released when the item is gone.
-   */
-  @Transactional()
-  private async takeOutIn(
-    itemId: string,
-    name: string,
-    actor: string,
-    opts: ActorOpts,
-  ): Promise<void> {
-    await this.adminLock.lockAndAuthorize(actor);
-    const row = await this.db
-      .selectFrom("catalog_items")
-      .select(["deleted_at", "package_name"])
-      .where("id", "=", itemId)
-      .forUpdate()
-      .executeTakeFirst();
-    await this.ops.disable(name, actor, opts.actorTokenId);
-    await this.ops.uninstall(name, actor, opts.actorTokenId);
-    if (row === undefined || row.deleted_at !== null) {
-      await releaseExtensionClaim(this.db, name, row?.package_name ?? null);
-    }
-  }
-
-  /**
-   * Owes the cleanup of a removed item; a live item owes nothing (a removal committing later owes
-   * its own).
-   */
-  @Transactional()
-  private async oweCleanupIfGone(itemId: string): Promise<void> {
-    const gone = await this.db
-      .selectFrom("catalog_items")
-      .select("id")
-      .where("id", "=", itemId)
-      .where("deleted_at", "is not", null)
-      .executeTakeFirst();
-    if (gone !== undefined) await oweOwnedPluginCleanup(this.outbox, itemId);
-  }
-
-  /** The item is still live and pending with `version` (row lock), else 409 (P3-21). */
-  @Transactional()
-  private async stillPending(itemId: string, name: string, version: string): Promise<void> {
-    await this.pendingRow(itemId, name, version);
-  }
-
-  /** {@link stillPending} in the caller's transaction; returns the owner org. */
-  private async pendingRow(itemId: string, name: string, version: string): Promise<string> {
-    const row = await this.db
-      .selectFrom("catalog_items")
-      .select(["deleted_at", "pending_version", "owner_org_id"])
-      .where("id", "=", itemId)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!row || row.deleted_at !== null || row.owner_org_id === null) {
-      throw itemRemovedError(name);
-    }
-    if (row.pending_version !== version) throw pendingStale(name);
-    return row.owner_org_id;
-  }
-
-  /**
-   * A confirmed first version: the item stops waiting, its platform component rows are written
-   * from `components` (a component changed since they were planned -> 409
-   * `extension.approval_stale`: confirm again), the owner is told (`upload_confirmed`). The
-   * import's item name lock before the item row, as an import's commit takes them (ruling P3-50).
-   */
-  @Transactional()
-  private async finishFirstVersion(
-    actor: string,
-    itemId: string,
-    version: string,
-    components: PreparedSync,
-    opts: ActorOpts,
-  ): Promise<void> {
-    await this.adminLock.lockAndAuthorize(actor);
-    const named = await this.db
-      .selectFrom("catalog_items")
-      .select("name")
-      .where("id", "=", itemId)
-      .executeTakeFirstOrThrow();
-    await this.itemLock.lock(named.name);
-    const owner = await this.pendingRow(itemId, named.name, version);
-    await this.db
-      .updateTable("catalog_items")
-      .set({
-        awaiting_confirmation: false,
-        pending_version: null,
-        pending_by: null,
-        pending_at: null,
-        // the confirmed version is the item's latest (ruling P3-34)
-        latest_version: version,
-        updated_at: sql<Date>`now()` as unknown as Date,
-      })
-      .where("id", "=", itemId)
-      .execute();
-    await markVersionApplied(this.db, itemId, version);
-    try {
-      await this.platform.applySyncIn(components);
-    } catch (e) {
-      if (e instanceof PlanStale) throw pendingStale(named.name);
-      throw e;
-    }
-    await addOrgNotice(this.db, owner, "upload_confirmed", {
-      itemId,
-      name: named.name,
-      displayName: await itemDisplayName(this.db, itemId),
-      version,
-    });
-    await audit(this.db, {
-      actorAccountId: actor,
-      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
-      action: "catalog.upload_confirmed",
-      target: itemId,
-      detail: { name: named.name, version, ownerOrgId: owner },
-    });
-    // The item became usable: its commit owes the scope sync (the extension was enabled before,
-    // so a replica that has not loaded it yet retries the chunk job)
-    await this.sync.enqueueItem(itemId);
-  }
-
-  /**
-   * The super admin rejects an org upload's pending version (ruling P3-10, `reason` shown to the
-   * owner in `upload_rejected`): a first version is removed (soft delete, its requests
-   * cancelled), a new version's pending state cleared (the version stays imported, never applied);
-   * the extension name claim is released when nothing is installed under it (pre-flight F10).
-   * Nothing pending, or a platform-owned item (pre-flight F11) -> 409 `extension.not_pending`.
-   */
-  async reject(
-    actor: string,
-    itemId: string,
-    reason: string | null,
-    opts: ActorOpts = {},
-  ): Promise<void> {
-    if (!UUID_RE.test(itemId)) throw notFound();
-    await this.dropPending(actor, itemId, { kind: "reject", reason }, opts);
-  }
-
-  /**
-   * The owner org withdraws its pending upload (ruling P3-10): as {@link reject}, without a
-   * notice. Another org's or a platform item -> 404; nothing pending -> 409
-   * `extension.not_pending`.
-   */
-  async withdraw(
-    orgId: string,
-    actor: string,
-    itemId: string,
-    opts: ActorOpts = {},
-  ): Promise<void> {
-    if (!UUID_RE.test(itemId)) throw notFound();
-    await this.dropPending(actor, itemId, { kind: "withdraw", orgId }, opts);
-  }
-
-  @Transactional()
-  private async dropPending(
-    actor: string,
-    itemId: string,
-    how: { kind: "reject"; reason: string | null } | { kind: "withdraw"; orgId: string },
-    opts: ActorOpts,
-  ): Promise<void> {
-    if (how.kind === "reject") await this.adminLock.lockAndAuthorize(actor);
-    else await this.orgLock.lockAndAuthorize(how.orgId, actor, "catalog.upload");
-    const t = this.db;
-    const item = await t
-      .selectFrom("catalog_items")
-      .select([
-        "id",
-        "name",
-        "owner_org_id",
-        "awaiting_confirmation",
-        "pending_version",
-        "package_name",
-      ])
-      .where("id", "=", itemId)
-      .where("deleted_at", "is", null)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!item) throw notFound();
-    if (how.kind === "withdraw" && item.owner_org_id !== how.orgId) throw notFound();
-    if (item.owner_org_id === null || item.pending_version === null) throw notPending(item.name);
-    const now = sql<Date>`now()` as unknown as Date;
-    await t
-      .updateTable("catalog_items")
-      .set({
-        pending_version: null,
-        pending_by: null,
-        pending_at: null,
-        updated_at: now,
-        // A first version is removed: the name is free again (P3-10)
-        ...(item.awaiting_confirmation && { deleted_at: now }),
-      })
-      .where("id", "=", itemId)
-      .execute();
-    if (item.awaiting_confirmation) {
-      await cancelPendingRequests(t, { itemId }, actor, "item_removed", opts);
-    }
-    if (how.kind === "reject") {
-      // never usable afterwards, whoever owns the item later (ruling P3-52)
-      await t
-        .updateTable("catalog_item_versions")
-        .set({ rejected_at: now })
-        .where("item_id", "=", itemId)
-        .where("version", "=", item.pending_version)
-        .execute();
-    }
-    // Under the per-name install lock, as CatalogService.removeIn: a confirm's install still
-    // committing is seen, so its claim is never released under it
-    await this.installLock.lock(item.name);
-    await releaseExtensionClaim(t, item.name, item.package_name);
-    if (how.kind === "reject") {
-      await addOrgNotice(t, item.owner_org_id, "upload_rejected", {
-        itemId,
-        name: item.name,
-        displayName: await itemDisplayName(t, itemId),
-        version: item.pending_version,
-        reason: how.reason,
-      });
-    }
-    await audit(t, {
-      actorAccountId: actor,
-      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
-      action: how.kind === "reject" ? "catalog.upload_rejected" : "catalog.upload_withdrawn",
-      target: itemId,
-      detail: {
-        name: item.name,
-        version: item.pending_version,
-        ownerOrgId: item.owner_org_id,
-        removed: item.awaiting_confirmation,
-        ...(how.kind === "reject" && { reason: how.reason }),
-        ...opts.auditDetail,
-      },
-    });
   }
 
   /** The preview of a scope change or a disable (nothing written). */
@@ -921,14 +358,12 @@ export class CatalogScopeService {
     // A builtin item is `all`: the flag is irrelevant there but harmless, so it is not refused
     const item = await this.db
       .selectFrom("catalog_items")
-      .select(["name", "shown_to_others", "owner_org_id", "shareable", "awaiting_confirmation"])
+      .select(["name", "shown_to_others", "owner_org_id", "shareable"])
       .where("id", "=", itemId)
       .where("deleted_at", "is", null)
       .forUpdate()
       .executeTakeFirst();
     if (!item) throw notFound();
-    // A first version waiting for the super admin is nobody's to show yet (P3-9)
-    assertNotAwaiting(item);
     // Showing goes through the share gate (P3-16); hiding is always allowed
     if (shown) assertShareable(item);
     if (item.shown_to_others === shown) return;
@@ -956,7 +391,6 @@ export class CatalogScopeService {
   ): Promise<void> {
     await this.adminLock.lockAndAuthorize(actor);
     const item = await this.item(itemId, true);
-    assertNotAwaiting(item);
     const t = await this.targetOf(item, target);
     const from = await this.listed(itemId);
     // The owner stays listed (P3-17); widening goes through the share gate (P3-16)
@@ -1114,7 +548,6 @@ export class CatalogScopeService {
     opts: ActorOpts & { requestId?: string } = {},
   ): Promise<boolean> {
     const item = await this.item(itemId, true);
-    assertNotAwaiting(item);
     const changed = await addScopeOrg(this.db, actor, item, orgId, opts);
     if (changed) await this.enqueue(itemId);
     return changed;
@@ -1166,7 +599,6 @@ export class CatalogScopeService {
         "latest_version",
         "owner_org_id",
         "shareable",
-        "awaiting_confirmation",
       ])
       .where("id", "=", itemId)
       .where("deleted_at", "is", null);

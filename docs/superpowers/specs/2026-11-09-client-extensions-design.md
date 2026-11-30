@@ -450,10 +450,8 @@ the full sidebar each get their own node and a plugin never has to render one el
 - The org enablement page and the admin extension detail show a 客户端代码 group, highlighted, with
   the build's files and sizes (§9.1). `capybara extensions review` / `approve` mark both keys
   `(sensitive)`.
-- **Org uploads (decided, 2026-11-09, D2)**: an org may upload a plugin carrying client code; it is
-  a plugin with an extension, so it waits for the super admin (`awaiting_confirmation`, the
-  existing branch of the component management spec §4.2) and its permission snapshot needs
-  approval. Nothing is delivered before both (C9).
+- **Org uploads (D2)**: org uploads accept declarative content. A super admin imports packages
+  with a browser client bundle through the platform import and reviews their permissions there.
 - An upgrade that changes only the client bundle and adds no key loads like any server-code
   change (the keys, not the bytes, are reviewed); an upgrade adding a component blocks until
   approved.
@@ -886,8 +884,7 @@ interface ClientExtensionsResponse {
   extension, the install's current package when a replica serves it, else the newest build a replica
   still serves. So an upgrade pending approval, or one whose migration / setup / import failed,
   **keeps the old build served and listed**; the new build appears once a replica serves it; with no
-  live replica nothing is served (fails closed). An org upload awaiting the super admin has no
-  install, so nothing of it is served. Replaces the draft's "current package of a running
+  live replica nothing is served (fails closed). Replaces the draft's "current package of a running
   extension" (§17).
 - **The route never redirects** (no trailing-slash or case redirect): the document CSP allows
   scripts from this path prefix only (§9.5), and a redirect would leave it. The file is named from

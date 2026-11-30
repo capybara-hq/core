@@ -112,7 +112,7 @@ async function waitForLiveInEveryOrg(itemId: string): Promise<string[]> {
         .execute(),
       item: await env.db
         .selectFrom("catalog_items")
-        .select(["scope", "disabled", "awaiting_confirmation", "latest_version"])
+        .select(["scope", "disabled", "latest_version"])
         .where("id", "=", itemId)
         .executeTakeFirst(),
       audit: await env.db.selectFrom("audit_events").select(["action", "org_id"]).execute(),

@@ -83,7 +83,6 @@ const TABS = ["components", "orgs", "versions"] as const;
 type Tab = (typeof TABS)[number];
 
 /** An org's upload whose first version waits for the super admin (no platform action yet). */
-const awaitingOf = (item: CatalogItem): boolean => item.awaitingConfirmation === true;
 
 /**
  * `/admin/plugins/[itemId]`: one plugin (super admins, DetailPage; spec §9). Head: the name, the
@@ -264,17 +263,13 @@ function PluginDetail({ detail, orgId }: { detail: CatalogItemDetail; orgId: str
     name,
     platformRelease?.client != null,
   );
-  const suggests =
-    detail.suggestedAppearance != null && !deleted && !item.disabled && !awaitingOf(item);
+  const suggests = detail.suggestedAppearance != null && !deleted && !item.disabled;
 
   const owner = ownerOrgOf(item);
-  // An org's upload: its org uploads its versions (ruling P3-12); a first version waiting for the
-  // confirmation takes no scope change or disable (409 catalog.item_pending, ruling P3-9)
-  const awaiting = item.awaitingConfirmation === true;
   // The platform moves between versions (更新到, a 版本 row's move): a live, enabled platform plugin
-  const movable = owner === null && !deleted && !item.disabled && !awaiting;
+  const movable = owner === null && !deleted && !item.disabled;
   const actions = [
-    ...(item.builtin || deleted || awaiting
+    ...(item.builtin || deleted
       ? []
       : [
           {
@@ -351,11 +346,6 @@ function PluginDetail({ detail, orgId }: { detail: CatalogItemDetail; orgId: str
   // What needs attention, said once above the tabs as one notice (not repeated per tab)
   const notes = [
     ...(shareGated(item) ? [t("detail.notShareableNote")] : []),
-    ...(awaiting
-      ? [t("detail.awaitingNote")]
-      : item.pendingVersion !== null && item.pendingVersion !== undefined
-        ? [t("detail.pendingVersionNote", { version: versionLabel(item.pendingVersion) })]
-        : []),
     ...(item.disabled ? [t("detail.disabledNote")] : []),
     ...(item.contentChanged ? [t("detail.contentChanged")] : []),
     ...(deleted ? [td("admin.detail.deleted")] : []),

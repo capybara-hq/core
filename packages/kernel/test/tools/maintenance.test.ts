@@ -196,7 +196,6 @@ describe("MaintenanceProcessor (the one consumer)", () => {
           return null;
         },
       },
-      { run: async (id) => void calls.push(["owned-cleanup", id]) },
       {
         fire: async (id) => void calls.push(["automation-fire", id]),
         settle: async (d) => void calls.push(["automation-settle", d]),
@@ -263,7 +262,6 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     await processor.process(job("stop-tree", { runId: "r1" }));
     await processor.process(job("stop-tree", { conversationId: "c3", byAccountId: "a1" }));
     await processor.process(job("deliver-to-parent", { childRunId: "r2" }));
-    await processor.process(job("owned-plugin-cleanup", { itemId: "i1" }));
     await processor.process(job("automation-fire", { taskRunId: "tr1" }));
     await processor.process(job("automation-settle", { taskRunId: "tr1", check: 2 }));
     const shareObject = { orgId: "o", shareId: "s1", generation: 1, objectKey: "shares/s1/1" };
@@ -310,7 +308,6 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       ["stop-descendants", "r1"],
       ["stop-deleted-tree", "c3", "a1"],
       ["deliver", "r2"],
-      ["owned-cleanup", "i1"],
       ["automation-fire", "tr1"],
       ["automation-settle", { taskRunId: "tr1", check: 2 }],
       ["share-object-delete", shareObject],

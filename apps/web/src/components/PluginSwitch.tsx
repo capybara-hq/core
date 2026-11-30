@@ -16,12 +16,10 @@ import { ApiClientError, issueLines } from "../lib/api";
 import {
   displayNameOf,
   type OrgCatalogItem,
-  ownedBy,
   requestCatalogItem,
   type SwitchPreview,
   setOrgPluginSwitch,
   type UninstallPreview,
-  withdrawPending,
 } from "../lib/catalog";
 import { pluginChangeKeys } from "../lib/query/catalog";
 import { retryOnMountOf } from "../lib/query/client";
@@ -54,8 +52,6 @@ export function usePluginState(): (item: OrgCatalogItem) => PluginStateLabel {
       : { label: t("on"), tone: "ok" };
   };
   return (i) => {
-    // The org's own upload waiting for the super admin (P3-9): nothing of it is usable yet
-    if (i.awaitingConfirmation === true) return { label: t("awaiting"), tone: "warn" };
     if (i.request !== null) return { label: t("requested"), tone: "muted" };
     switch (i.state) {
       case "unavailable":
@@ -98,7 +94,7 @@ export function reviewsFirst(item: OrgCatalogItem): boolean {
 
 /** One action on a plugin: a link, or a call. `danger` (停用) belongs in a row's menu. */
 export interface PluginAction {
-  id: "enable" | "disable" | "request" | "requestEnable" | "withdraw";
+  id: "enable" | "disable" | "request" | "requestEnable";
   label: string;
   href?: string;
   onSelect?(): void;
@@ -210,10 +206,6 @@ export function usePluginActions({ orgId, admin }: { orgId: string; admin: boole
       ),
     invalidates: () => pluginChangeKeys(orgId),
   });
-  const pull = useAppMutation({
-    fn: (itemId: string) => withdrawPending(orgId, itemId),
-    invalidates: () => pluginChangeKeys(orgId),
-  });
   const ask = useAppMutation({
     fn: (v: { itemId: string; kind: "access" | "enable" }) =>
       requestCatalogItem(orgId, v.itemId, v.kind, ""),
@@ -318,28 +310,11 @@ export function usePluginActions({ orgId, admin }: { orgId: string; admin: boole
       return t("toast.requested");
     });
 
-  const withdraw = (i: OrgCatalogItem) =>
-    run({ itemId: i.id, id: "withdraw" }, async () => {
-      await pull.mutateAsync(i.id);
-      return t("toast.withdrawn", { name: nameOf(i) });
-    });
-
   const actionsOf = (i: OrgCatalogItem): PluginAction[] =>
     baseActions(i).map((a) =>
       running?.itemId === i.id && running.id === a.id ? { ...a, loading: true } : a,
     );
   const baseActions = (i: OrgCatalogItem): PluginAction[] => {
-    // The org's own upload waiting for the super admin: 撤回 (org admins), nothing else while
-    // its first version waits (P3-10)
-    const pending =
-      admin && ownedBy(i, orgId) && (i.awaitingConfirmation === true || i.pendingVersion != null);
-    const withdrawAction: PluginAction[] = pending
-      ? [{ id: "withdraw", label: t("action.withdraw"), onSelect: () => void withdraw(i) }]
-      : [];
-    if (i.awaitingConfirmation === true) return withdrawAction;
-    return [...stateActions(i), ...withdrawAction];
-  };
-  const stateActions = (i: OrgCatalogItem): PluginAction[] => {
     if (i.request !== null || i.state === "unavailable") return [];
     if (!admin) {
       return i.state === "off" && i.scope === "optional" && !i.builtin

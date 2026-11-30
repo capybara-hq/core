@@ -761,3 +761,11 @@ function readThemes(
   }
   return { themes, themePaths, themeProblems };
 }
+
+export function assertDeclarativeUpload(manifest: PluginManifest): void {
+  if (manifest.extension === undefined) return;
+  throw new ApiError(
+    "catalog.org_upload_code",
+    "Remove the extension and its browser client code before uploading to an organization, or ask a super admin to import the package on the platform.",
+  );
+}

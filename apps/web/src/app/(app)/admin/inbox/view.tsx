@@ -32,7 +32,6 @@ import {
 } from "../../../../lib/admin-inbox";
 import {
   displayNameOf,
-  ownerOrgOf,
   requesterOf,
   requestSubject,
   requestVersion,
@@ -243,12 +242,6 @@ function rowOf(
         trailing: versionLabel(item.disabled.extension.version),
         description: t("extensionDisabled.label"),
       };
-    case "org_upload_pending":
-      return {
-        title: displayNameOf(item.item, locale),
-        trailing: versionLabel(item.item.pendingVersion ?? item.item.latestVersion),
-        description: `${t("orgUpload.label")} · ${ownerOrgOf(item.item)?.name ?? ""}`,
-      };
     case "push_auth_failed":
       return {
         title: t("pushAuth.title", { plugin: item.notice.detail.plugin }),
@@ -275,11 +268,6 @@ function titleOf(item: PlatformInboxItem, t: Translate, locale: string): string 
       return `${t("sync.label")} · ${displayNameOf(item.failure.item, locale)}`;
     case "extension_disabled":
       return `${t("extensionDisabled.label")} · ${displayNameOf(item.disabled.item, locale)}`;
-    case "org_upload_pending":
-      return t("orgUpload.title", {
-        org: ownerOrgOf(item.item)?.name ?? "",
-        name: displayNameOf(item.item, locale),
-      });
     case "push_auth_failed":
       return t("pushAuth.title", { plugin: item.notice.detail.plugin });
     case "ownership_transferred":
@@ -380,26 +368,6 @@ function detailOf(
         title: titleOf(item, t, locale),
         status: <StatusMark status="waiting" label={t("waiting")} />,
         content: <Text variant="prose">{t("extensionDisabled.hint")}</Text>,
-      };
-    }
-    case "org_upload_pending": {
-      const i = item.item;
-      const version = i.pendingVersion ?? i.latestVersion;
-      return {
-        facts: [
-          { label: t("org"), value: ownerOrgOf(i)?.name ?? "—" },
-          { label: t("plugin"), value: i.name },
-          {
-            label: t("permission.version"),
-            value: i.awaitingConfirmation
-              ? `${versionLabel(version)} · ${t("orgUpload.newPlugin")}`
-              : `${versionLabel(i.latestVersion)} → ${versionLabel(version)}`,
-          },
-          { label: t("time"), value: <DateTime value={item.createdAt} /> },
-        ],
-        title: titleOf(item, t, locale),
-        status: <StatusMark status="waiting" label={t("waiting")} />,
-        content: <Text variant="prose">{t("orgUpload.hint")}</Text>,
       };
     }
     case "push_auth_failed":

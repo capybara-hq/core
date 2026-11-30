@@ -383,7 +383,7 @@ async function resolveOne(
       "disabled",
       "platform_synced_version",
       "marketplace_id",
-      "awaiting_confirmation",
+
       "owner_org_id",
       "latest_version",
     ])
@@ -398,13 +398,9 @@ async function resolveOne(
     );
   }
   if (item.disabled) throw dependencyDisabled(d.name);
-  // An org upload waiting for the super admin is no dependency target (ruling P3-9)
-  if (item.awaiting_confirmation) {
-    throw unresolved(d.name, d.version, "it waits for a super admin to confirm its extension");
-  }
   const versions = await db
     .selectFrom("catalog_item_versions")
-    .select(["version", "manifest", "imported_at", "applied_at", "rejected_at"])
+    .select(["version", "manifest", "imported_at", "applied_at"])
     .where("item_id", "=", item.id)
     .execute();
   let v: (typeof versions)[number] | undefined;

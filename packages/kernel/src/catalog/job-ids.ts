@@ -1,5 +1,3 @@
-import type { OutboxService } from "../infra/outbox/outbox.service.js";
-
 /** The catalog's job names and ids (a leaf module: type imports only). */
 
 /**
@@ -48,35 +46,3 @@ export const TEMPLATE_CONNECTOR_REFUSAL_WARNED_PREFIX = "cap:kernel:template-con
 
 /** How long a refusal stays warned about: a day, then it is warned about once more. */
 export const TEMPLATE_CONNECTOR_REFUSAL_WARNED_TTL_MS = 86_400_000;
-
-/**
- * The one-off job that takes out the extension of a removed org-owned plugin (spec §14, P3-20,
- * P3-21; `OwnedPluginCleanup.run`), on `cap-kernel-maintenance`.
- */
-export const OWNED_PLUGIN_CLEANUP_JOB = "owned-plugin-cleanup";
-
-/** The data of an {@link OWNED_PLUGIN_CLEANUP_JOB}. */
-export interface OwnedPluginCleanupData {
-  itemId: string;
-}
-
-/** The cleanup job id of one removed item (no `:`: item ids are UUIDs). */
-export const ownedPluginCleanupJobId = (itemId: string): string =>
-  `${OWNED_PLUGIN_CLEANUP_JOB}-${itemId}`;
-
-/**
- * Owes the cleanup of removed item `itemId` in the transaction in context (transactional outbox
- * spec §8.1): the removal and its cleanup commit together. Platform work (no org: the owner org
- * may be the one being deleted). The job's options are its outbox registry entry's.
- */
-export function oweOwnedPluginCleanup(
-  outbox: Pick<OutboxService, "add">,
-  itemId: string,
-): Promise<boolean> {
-  return outbox.add<OwnedPluginCleanupData>({
-    queue: "cap-kernel-maintenance",
-    name: OWNED_PLUGIN_CLEANUP_JOB,
-    jobId: ownedPluginCleanupJobId(itemId),
-    data: { itemId },
-  });
-}
