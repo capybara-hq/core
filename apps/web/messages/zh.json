@@ -189,6 +189,33 @@
       "queue_item_not_found": "这条排队消息已发出或已删除。",
       "read_only": "这是子智能体的会话，不能在这里发消息。",
       "project_file_unavailable": {
+        "default": "引用的项目文件已不可用。请确认它仍在项目中，移除后再试。",
+        "no_project": "这个会话没有绑定设备项目，无法引用项目文件。请移除它们，或在项目中开始会话。"
+      },
+      "busy": "这个会话正在运行，请等它结束后再试。",
+      "reference_unavailable": {
+        "default": "引用的会话已不可用。请移除它后再试。",
+        "empty": "引用的会话还没有消息。请移除它后再试。"
+      },
+      "reference_self": "不能在会话里引用这个会话本身。请移除这个引用。",
+      "connector_unavailable": {
+        "default": "消息中的连接器不能使用，移除后再试。",
+        "not_found": "这个连接器已不存在或已停用",
+        "needs_config": "需要管理员先完成配置",
+        "not_offered": "这个智能体不能使用它"
+      }
+    },
+    "background_task": {
+      "not_found": "这个后台任务不存在或已被清理。",
+      "output_unavailable": "现在读不到输出。打开任务可查看原因。"
+    },
+    "outbox": {
+      "not_found": "这个后台任务已不存在。"
+    },
+    "run": {
+      "delivery_failed": "回复未能开始。请重新发送消息后再试。",
+      "not_active": "当前没有进行中的回复。",
+      "model_unavailable": "模型不可用。",
       "provider_unavailable": "模型供应商列表暂时读不到。",
       "provider_error": "模型供应商出错。",
       "storage_unavailable": "附件存储暂时不可用。",
@@ -419,9 +446,6 @@
         "host_not_addable": "无法把这些主机加入这台设备的清单：组织的主机清单已不包含它们。请拒绝这个请求，或请组织管理员（平台清单外的主机请超级管理员）允许该主机。"
       },
       "outside_sandbox_not_allowed": "平台、你的组织、设备所有者或该设备的提供方不允许此设备在沙箱外运行。",
-        "default": "旧版本启动的后台任务可能仍在这台设备之前的实例上运行，且已无法确认该实例已被销毁。请删除这台设备后重新创建。",
-        "local_retirement": "尚未确认已连接机器上之前的后台任务已停止。请打开设备页面并选择「再次检查」。"
-      },
       "provider_unavailable": "这台设备的提供方在本组织未开启、未安装，或不接受机器连接。请联系组织管理员开启。",
       "provider_required": "请选择一个设备提供方；如果没有可选的，请联系组织管理员开启一个。",
       "provider_dial_in": "这种设备由那台电脑登录时创建：请按 新建设备 里的指南操作。"

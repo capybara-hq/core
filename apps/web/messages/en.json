@@ -189,6 +189,33 @@
       "queue_item_not_found": "The queued message has already been sent or removed.",
       "read_only": "This is a sub-agent's conversation; it doesn't take messages.",
       "project_file_unavailable": {
+        "default": "A referenced project file is no longer available. Check that it still exists in the project, then remove it and try again.",
+        "no_project": "This conversation has no device project, so it can't reference project files. Remove them, or start the conversation in a project."
+      },
+      "busy": "The conversation is busy. Wait for the current run to finish.",
+      "reference_unavailable": {
+        "default": "A referenced conversation is no longer available. Remove it and try again.",
+        "empty": "A referenced conversation has no messages yet. Remove it and try again."
+      },
+      "reference_self": "A conversation can't reference itself. Remove that reference.",
+      "connector_unavailable": {
+        "default": "A connector in this message can't be used. Remove it and try again.",
+        "not_found": "This connector no longer exists or is turned off",
+        "needs_config": "An admin needs to finish setting it up",
+        "not_offered": "This agent can't use it"
+      }
+    },
+    "background_task": {
+      "not_found": "The background task does not exist or has been cleaned up.",
+      "output_unavailable": "The output can't be read now. Open the task to see why."
+    },
+    "outbox": {
+      "not_found": "The background job no longer exists."
+    },
+    "run": {
+      "delivery_failed": "The reply could not start. Send a new message to try again.",
+      "not_active": "There is no reply in progress.",
+      "model_unavailable": "The model is unavailable.",
       "provider_unavailable": "The model provider list is temporarily unavailable.",
       "provider_error": "The model provider returned an error.",
       "storage_unavailable": "Attachment storage is temporarily unavailable.",
@@ -419,9 +446,6 @@
         "host_not_addable": "The hosts can't be added to this device's list: the organization's hosts no longer include them. Deny the request, or ask an org admin (or a super admin for a host outside the platform's list) to allow the host."
       },
       "outside_sandbox_not_allowed": "Running outside the sandbox is not allowed for this device by your platform, your organization, its owner or its provider.",
-        "default": "Background work started by an earlier version may still be running on an earlier instance of this device, and that instance can no longer be verified as destroyed. Delete this device and create it again.",
-        "local_retirement": "Earlier background work on the connected machine has not been confirmed stopped. Open the device page and choose Check again."
-      },
       "provider_unavailable": "This device's provider is off in this organization, not installed, or takes no machines. Ask an org admin to switch it on.",
       "provider_required": "Choose a device provider. If none is offered, ask an org admin to switch one on.",
       "provider_dial_in": "Devices of this type are created when the computer signs in: follow the guide in New device."
