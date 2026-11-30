@@ -16,7 +16,6 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { RunExecution, withExclusiveAdmission } from "../../src/runtime/run-execution.js";
-import { CloudPermissionSnapshots } from "../../src/sandbox/cloud-permission-snapshot.js";
 import {
   type AuthoritySubject,
   PermissionAuthorityLock,
@@ -308,50 +307,6 @@ describe("ceiling writers reached from a tool step lock in the ordered prelude",
         .execute();
     }
   });
-});
-
-// The cloud snapshot job locks the device row before the device permission lock, as the device
-// writers do (`lockOwn`, then the lock): the other way round it deadlocked with a device deletion.
-describe("the cloud permission snapshot and a device writer", () => {
-  it.each(["snapshot", "reconcile"] as const)(
-    "%s waits for the device row a deletion holds before its permission lock",
-    async (job) => {
-      const f = await seed();
-      await f.db
-        .updateTable("devices")
-        .set({ permission_reconcile_required: true })
-        .where("id", "=", f.deviceId)
-        .execute();
-      const devices = k.app.get(DevicesService);
-      const real = seam(devices).lockOwn?.bind(devices);
-      if (!real) throw new Error("no device row lock to pause");
-      const held = deferred();
-      const go = deferred();
-      // the deletion (an HTTP request) holds the device row, paused before its permission lock
-      vi.spyOn(seam(devices), "lockOwn").mockImplementationOnce(async (...args: unknown[]) => {
-        const row = await real(...args);
-        held.resolve();
-        await go.promise;
-        return row;
-      });
-      const removal = devices.remove(f.orgId, f.accountId, f.deviceId);
-      await held.promise;
-      let settled = false;
-      const snapshots = k.app.get(CloudPermissionSnapshots);
-      const other = (
-        job === "snapshot"
-          ? snapshots.snapshot(f.orgId, f.deviceId)
-          : snapshots.reconcile(f.orgId, f.deviceId)
-      ).finally(() => {
-        settled = true;
-      });
-      await expect.poll(async () => settled || (await waitingLocks()) > 0).toBe(true);
-      go.resolve();
-      const [a, b] = await Promise.allSettled([removal, other]);
-      expect(a.status === "rejected" ? String(a.reason) : "fulfilled").toBe("fulfilled");
-      expect(b.status === "rejected" ? String(b.reason) : b.value).toEqual({ state: "skipped" });
-    },
-  );
 });
 
 // An admin network allowance add locks the target org's row before the super admin lock: a fenced

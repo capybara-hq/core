@@ -439,7 +439,6 @@
       "list_unsupported": "这台设备无法列出项目文件。",
       "projects_unavailable": "现在无法向设备确认该目录，请稍后重试。",
       "not_running": "设备在读取前已停止。请重试，系统会先启动它。",
-      "permission_reconcile_required": "该设备的沙箱限制需要重新确立，确立之前不会运行任何命令。请在设备页面重建文件后再试。",
       "network_not_allowed": {
         "default": "该网络比你的组织、平台或提供方对此设备允许的更宽，或有主机不在组织的清单里。",
         "network_closed": "无法添加这些主机：这台设备的沙箱网络现已关闭。请拒绝这个请求，或先在设备的网络设置中打开网络。",
@@ -447,7 +446,6 @@
         "host_not_addable": "无法把这些主机加入这台设备的清单：组织的主机清单已不包含它们。请拒绝这个请求，或请组织管理员（平台清单外的主机请超级管理员）允许该主机。"
       },
       "outside_sandbox_not_allowed": "平台、你的组织、设备所有者或该设备的提供方不允许此设备在沙箱外运行。",
-      "recreate_required": {
         "default": "旧版本启动的后台任务可能仍在这台设备之前的实例上运行，且已无法确认该实例已被销毁。请删除这台设备后重新创建。",
         "local_retirement": "尚未确认已连接机器上之前的后台任务已停止。请打开设备页面并选择「再次检查」。"
       },
@@ -1921,7 +1919,6 @@
       "suspended": "已暂停",
       "notStarted": "未启动",
       "filesLost": "文件已丢失",
-      "blocked": "需要处理",
       "unavailable": "不可用",
       "online": "在线",
       "offline": "离线"
@@ -1947,13 +1944,6 @@
     "detail": {
       "providerOffNote": "这台设备的设备类型（{provider}）在这个组织里没有启用，文件保留着。",
       "filesLostNote": "该设备的文件已在提供方丢失。重建文件后才能再次使用。",
-      "reconcileNote": "该设备的沙箱限制需要重新确立，确立之前不会运行任何命令。重建文件即可应用它们，工作区会被清空。",
-      "recreateRequiredNote": "这台设备之前的实例启动的后台任务可能仍在运行，且已无法确认它们已停止，因此这台设备上不会再运行任何操作。删除这台设备并重新添加后即可使用。",
-      "checkRetirement": "再次检查",
-      "localRetirementNote": "需要确认这台机器上之前的后台任务已停止，才能使用此设备。请连接机器并选择「再次检查」。",
-      "localRetirementBlocked": "机器无法确认之前的后台任务已停止。请连接机器后重试。如果机器没有相关记录，请使用其他设备或重新设置此设备。",
-      "localRetirementBusy": "设备正忙。请等待当前操作结束后再次检查。",
-      "retirementPendingNote": "这台设备之前的实例尚未确认已停止，在此之前设备上不会运行任何操作。系统会自动重试。",
       "rename": "重命名",
       "renameTitle": "重命名设备",
       "renameSubmit": "保存",

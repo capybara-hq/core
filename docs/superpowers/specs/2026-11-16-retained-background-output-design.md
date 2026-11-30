@@ -262,7 +262,7 @@ evidence and remains stable after durable finalization, without effect/append re
 path discovery or silent truncation. If durability cannot be established, return lost/unknown
 rather than a successful regressed snapshot.
 
-Task 8 must preserve exact refs/cursors and access/retirement obligations through this uncertainty.
+Task 8 must preserve exact refs and cursors, access checks, and current revoke obligations through this uncertainty.
 A transient lost/unknown observation caused by an indeterminate final commit is not permanent
 proof that an independently evidenced completion can never be recovered. Public SDK unions and
 signatures remain unchanged; this amendment does not accept or activate the cross-layer adapters.

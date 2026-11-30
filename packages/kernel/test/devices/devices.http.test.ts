@@ -203,7 +203,6 @@ describe("devices API", () => {
       online: null,
       machine: null,
       filesLost: false,
-      retirement: null,
       instance: null,
       limits: { network: { kind: expect.any(String), hosts: expect.any(Array) } },
       sandbox: {
@@ -220,6 +219,8 @@ describe("devices API", () => {
     // the kernel-internal tier is not part of the view
     expect(env.limits).not.toHaveProperty("mode");
     expect(env).not.toHaveProperty("mode");
+    expect(env).not.toHaveProperty("retirement");
+    expect(env).not.toHaveProperty("reconcileRequired");
     expect(typeof env.createdAt).toBe("string");
 
     const l = await list(m.req);
@@ -299,44 +300,11 @@ describe("devices API", () => {
     }
   });
 
-  it("only a device owner's web session can initiate a retirement check", async () => {
+  it("does not expose the retired machine proof endpoint", async () => {
     const me = await member();
-    const env = await create(me.req, "Retirement check");
-    const url = `${base()}/${env.id}/retirement/check`;
-    const req = { method: "POST" as const, url };
-    const csrf = { "x-capybara-csrf": "1" };
-    const { token: pat } = await apiTokensFor(db).createPersonal(me.id, { name: "cli" });
-    const { token: service } = await apiTokensFor(db).createService(orgId, {
-      name: "retirement-check",
-      role: "admin",
-      createdBy: ownerId,
-    });
-
-    expect((await k.http.inject({ ...req, headers: csrf })).statusCode).toBe(401);
-    expect(
-      errCode(
-        await k.http.inject({ ...req, headers: { ...csrf, authorization: `Bearer ${pat}` } }),
-      ),
-    ).toBe("auth.session_required");
-    expect(
-      errCode(
-        await k.http.inject({ ...req, headers: { ...csrf, authorization: `Bearer ${service}` } }),
-      ),
-    ).toBe("forbidden");
-    expect(errCode(await owner(req))).toBe("device.not_found");
-    const anotherOrg = await createOrg(me.req, "another-organization");
-    expect(
-      errCode(
-        await me.req({
-          method: "POST",
-          url: `/api/v1/orgs/${anotherOrg}/devices/${env.id}/retirement/check`,
-        }),
-      ),
-    ).toBe("device.not_found");
-
-    const cloud = await me.req(req);
-    expect(cloud.statusCode).toBe(200);
-    expect(cloud.json()).toEqual({ status: "blocked" });
+    const env = await create(me.req, "Current device");
+    const response = await me.req({ method: "POST", url: `${base()}/${env.id}/retirement/check` });
+    expect(response.statusCode).toBe(404);
   });
 
   it("another member gets not_found for my device", async () => {
@@ -567,34 +535,6 @@ describe("devices API", () => {
         .where("job_id", "=", deviceDestroyJobId(id))
         .execute(),
     ).toEqual([]);
-  });
-
-  it("a device a retirement obligation blocks says so: quarantined needs a recreate, a failed try is pending", async () => {
-    const me = await member();
-    const env = await create(me.req, "Blocked");
-    const view = async () =>
-      (
-        (await me.req({ method: "GET", url: `${base()}/${env.id}` })).json() as {
-          device: DeviceView;
-        }
-      ).device.retirement;
-    const obligation = (generation: string, state: "open" | "quarantined", attempts: number) =>
-      sql`INSERT INTO capybara.device_retirement_obligations (device_id, org_id, provider,
-          instance_generation, state, attempts)
-        VALUES (${env.id}, ${orgId}, 'device-fake', ${generation}, ${state}, ${attempts})`.execute(
-        raw,
-      );
-    // an obligation not tried yet clears at the next use: nothing to show
-    await obligation("1000", "open", 0);
-    expect(await view()).toBeNull();
-    await sql`UPDATE capybara.device_retirement_obligations SET attempts = 1
-      WHERE device_id = ${env.id}`.execute(raw);
-    expect(await view()).toBe("pending");
-    await obligation("2000", "quarantined", 1);
-    expect(await view()).toBe("recreateRequired");
-    // the list says the same
-    const l = await list(me.req);
-    expect(l.items.find((d) => d.id === env.id)?.retirement).toBe("recreateRequired");
   });
 
   it("reset files after files_lost", async () => {

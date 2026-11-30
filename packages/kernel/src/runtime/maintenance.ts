@@ -1,5 +1,5 @@
 import { OnWorkerEvent, WorkerHost } from "@nestjs/bullmq";
-import { Inject, Injectable, Module, Optional } from "@nestjs/common";
+import { Inject, Injectable, Module } from "@nestjs/common";
 import type { Job, Worker } from "bullmq";
 import { EventCoalescer } from "../automations/events/coalesce.js";
 import { TriggerDispatcher, TriggerDispatchModule } from "../automations/events/dispatcher.js";
@@ -56,7 +56,6 @@ import type { KernelLogger } from "../log.js";
 import { DIRECTORY_SYNC_JOB, DirectorySync, type SyncJobData } from "../orgs/directory-sync.js";
 import { Offboarding, RUN_STOP_JOB, type RunStopJobData } from "../orgs/offboarding.js";
 import { OrgsModule } from "../orgs/orgs.module.js";
-import { CloudPermissionSnapshots } from "../sandbox/cloud-permission-snapshot.js";
 import {
   runSandboxDestroyFor,
   runSandboxResetFiles,
@@ -176,9 +175,6 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(EventCoalescer) private readonly coalescer: Pick<EventCoalescer, "flush">,
     @Inject(IdleCompactionJob) private readonly idleCompaction: Pick<IdleCompactionJob, "fire">,
     @Inject(LoopbackGrants) private readonly loopback: Pick<LoopbackGrants, "refresh">,
-    @Optional()
-    @Inject(CloudPermissionSnapshots)
-    private readonly snapshots?: Pick<CloudPermissionSnapshots, "reconcileDevice">,
   ) {
     super();
   }
@@ -221,7 +217,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         await runSandboxDestroyFor(this.sandbox, this.log, job);
         return;
       case SANDBOX_RESET_FILES_JOB:
-        await runSandboxResetFiles(this.sandbox, job, this.snapshots);
+        await runSandboxResetFiles(this.sandbox, job);
         return;
       case DRIFT_CONNECTOR_JOB: {
         const { orgId, connectorId, trigger } = job.data as DriftConnectorJobData;

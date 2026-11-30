@@ -80,9 +80,7 @@ const dev = (over: Record<string, unknown> = {}) => {
     online: dialIn ? true : null,
     machine: dialIn ? MACHINE : null,
     sandbox: sandbox(),
-    reconcileRequired: false,
     filesLost: false,
-    retirement: null,
     instance: null,
     limits: { cpu: 2, memoryMb: 2048, diskMb: 10240, network: { kind: "open-public", hosts: [] } },
     createdAt: T,
@@ -450,79 +448,9 @@ describe("重建文件", () => {
     expect(screen.getByText(E.detail.filesLostNoReset)).toBeTruthy();
   });
 
-  it("offered when the report allows it and something waits for a reset", async () => {
-    await renderDevice(dev({ provider: "device-local", reconcileRequired: true }));
+  it("offers a file reset while a sandbox change is waiting for it", async () => {
+    await renderDevice(dev({ sandbox: { ...dev().sandbox, pendingFilesReset: true } }));
     expect(await screen.findByRole("button", { name: E.detail.resetFiles })).toBeTruthy();
-    expect(screen.getByText(E.detail.reconcileNote)).toBeTruthy();
-  });
-
-  it("a device a retirement blocks says it needs attention and what helps, without a reset", async () => {
-    await renderDevice(dev({ provider: "device-local", retirement: "recreateRequired" }));
-    expect(await screen.findByText(E.detail.localRetirementNote)).toBeTruthy();
-    expect(screen.getByRole("button", { name: E.detail.checkRetirement })).toBeTruthy();
-    expect(screen.getAllByText(E.state.blocked).length).toBeGreaterThan(0);
-    expect(screen.queryByRole("button", { name: E.detail.resetFiles })).toBeNull();
-    cleanup();
-    await renderDevice(dev({ provider: "device-local", retirement: "pending" }));
-    expect(await screen.findByText(E.detail.retirementPendingNote)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: E.detail.checkRetirement })).toBeNull();
-  });
-
-  it("checks retirement on the owner's device and refreshes it after proof arrives", async () => {
-    const blocked = dev({
-      provider: "device-local",
-      retirement: "recreateRequired",
-      online: false,
-    });
-    const key = `POST ${BASE}/e1/retirement/check`;
-    let current = blocked;
-    let reply!: (response: Response) => void;
-    const pending = new Promise<Response>((resolve) => {
-      reply = resolve;
-    });
-    const { client } = await renderDevice(blocked, {
-      routes: {
-        [`GET ${BASE}/e1`]: () => json(200, { device: current }),
-        [key]: () => pending,
-      },
-    });
-    client.setQueryData(keys.org("o1").devices(), { items: [blocked] });
-    const user = userEvent.setup();
-    const button = await screen.findByRole("button", { name: E.detail.checkRetirement });
-    await user.click(button);
-    await vi.waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(true));
-    expect(lastCall(key)).toBeDefined();
-    current = dev({ provider: "device-local" });
-    reply(json(200, { status: "clear" }));
-    await vi.waitFor(() => {
-      expect(screen.queryByRole("button", { name: E.detail.checkRetirement })).toBeNull();
-      expect(screen.queryByText(E.detail.localRetirementNote)).toBeNull();
-      expect(client.getQueryState(keys.org("o1").devices())?.isInvalidated).toBe(true);
-    });
-  });
-
-  it.each(["blocked", "busy"] as const)("keeps the action available after %s", async (status) => {
-    const device = dev({ provider: "device-local", retirement: "recreateRequired" });
-    await renderDevice(device, {
-      routes: { [`POST ${BASE}/e1/retirement/check`]: () => json(200, { status }) },
-    });
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: E.detail.checkRetirement }));
-    expect(
-      await screen.findByText(
-        status === "blocked" ? E.detail.localRetirementBlocked : E.detail.localRetirementBusy,
-      ),
-    ).toBeTruthy();
-    expect(
-      (screen.getByRole("button", { name: E.detail.checkRetirement }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(false);
-  });
-
-  it("leaves a cloud quarantine on its existing recovery instructions", async () => {
-    await renderDevice(dev({ retirement: "recreateRequired" }));
-    expect(await screen.findByText(E.detail.recreateRequiredNote)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: E.detail.checkRetirement })).toBeNull();
   });
 
   it("never without a report, nor while the provider is off", async () => {
@@ -584,14 +512,12 @@ describe("polling after a file reset", () => {
   const at = 1_000_000;
   const state = (over: Record<string, unknown> = {}) => ({
     filesLost: false,
-    reconcileRequired: false,
     sandbox: { pendingFilesReset: false },
     ...over,
   });
 
   it("polls while a reset is pending and stops once nothing waits for it", () => {
     expect(resetPollInterval(state({ filesLost: true }), at, at + 1)).toBe(RESET_POLL_MS);
-    expect(resetPollInterval(state({ reconcileRequired: true }), at, at + 1)).toBe(RESET_POLL_MS);
     expect(resetPollInterval(state({ sandbox: { pendingFilesReset: true } }), at, at + 1)).toBe(
       RESET_POLL_MS,
     );
@@ -601,7 +527,7 @@ describe("polling after a file reset", () => {
   });
 
   it("never polls forever: a marker that stays set stops polling at the deadline", () => {
-    const marked = state({ reconcileRequired: true });
+    const marked = state({ sandbox: { pendingFilesReset: true } });
     expect(resetPollInterval(marked, at, at + RESET_POLL_DEADLINE_MS - 1)).toBe(RESET_POLL_MS);
     expect(resetPollInterval(marked, at, at + RESET_POLL_DEADLINE_MS)).toBe(false);
   });

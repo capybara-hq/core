@@ -239,91 +239,20 @@ next person message would pick it up.
 - Rows are deleted with their conversation. Finished rows are pruned after
   `tools.outputRetentionDays`.
 
-### 4.2 Launch: no sandbox contract change
+### 4.2 Managed launch
 
-- The command must outlive the exec. sandbox@1 has no detach primitive, but `exec` waits only for
-  its process and its stdio. So the launch is one short exec under the call's shared lease. It:
-  1. runs with `cwd: /workspace`. Every path is relative (`.capybara/tasks/<id>.*`), so a provider
-     that maps `/workspace` (sandbox-fake) needs no rewriting inside the script;
-  2. writes the command to `.capybara/tasks/<id>.sh`. The command arrives base64 in the exec, so
-     nothing is quoted by hand;
-  3. runs `setsid nohup sh -c 'timeout -s KILL <s> bash <id>.sh; echo $? > <id>.exit' > <id>.out 2>&1 < /dev/null & echo $!`.
-     The command runs in `bash`, the shell a foreground `Bash` call uses (sandbox-docker and
-     sandbox-e2b run `/bin/bash -c`), so bash syntax works the same in the background. `$!` is
-     written to `<id>.sid` before it is printed, so a launch that ends before its output comes back
-     (aborted, timed out) still leaves the id of what it started, which the launch then kills;
-  4. reads the pid. It is the session id (`sid`). GNU `timeout` without `--foreground` puts itself
-     in a process group of its own, so the command does not run in the `setsid` process group.
-     The session holds every process: stopping uses `pkill -s <sid>` and liveness uses
-     `pgrep -s <sid>`, the same approach as sandbox-docker's `KILL_TREE`.
-- This works on every provider that runs `sh` and `bash` with `setsid`, `nohup`, `timeout`, `pkill`,
-  `pgrep` and `base64`:
-  sandbox-docker and sandbox-e2b. A provider without them fails the launch with a readable error.
-- **macOS devices** (no `setsid`, no GNU `timeout`, `pgrep` / `pkill` without `-s`; inside the OS
-  sandbox a command can neither list processes nor signal another command's processes). Every
-  script starts with a mode test: where `pgrep -s 0` works (exit 0 or 1) it uses the session as
-  above; elsewhere the process group:
-  - the launch runs a small perl launcher (`perl` ships with macOS) under `nohup`. It calls
-    `setsid()` to leave the exec's group, starts `bash <id>.sh` as the leader of a new process
-    group, writes that group id to `<id>.sid` (the launch waits for it and prints it) and watches
-    the group every 0.1 s from outside it: the command's exit status goes to `<id>.exit` and what
-    it left running is SIGKILLed; at the time limit it writes 137 and SIGKILLs the group;
-  - liveness is `kill(0, -<sid>)`, where "not permitted" (a group of another sandboxed command)
-    still means the group exists;
-  - a stop or kill appends the signal to `.capybara/tasks/g<sid>.ctl`; the launcher, which may
-    signal its own group, sends it to the group and writes no exit file afterwards.
-  The programs needed there are `bash`, `perl`, `nohup` and `base64`.
-- **sandbox-fake** (the test fixture, which runs on the host) changes:
-  - it puts small node shims for `setsid`, `timeout`, `pkill -s` and `pgrep -s` first on its PATH,
-    so the tests also run on macOS;
-  - it kills a sandbox's processes on `suspend` and `destroy`, which also emulates Docker.
-- **Consequences:**
-  - the exec wrapper's `timeout`, abort, `killTagged` and `killAll` don't reach the task. Its
-    deadline is its own `timeout -s KILL`, and stopping it is `pkill -s <sid>` (§2.3);
-  - the task holds no lease slot while it runs.
+The provider starts commands through the managed background operation under the device lease.
+The kernel records the launch intent before dispatch and binds the provider's execution
+reference to the exact device and instance generation. Recovery queries that same operation
+after a lost acknowledgement. The task holds no lease slot once it starts.
 
-### 4.3 Status: a poller on the worker
+### 4.3 Status and cancellation on the worker
 
-- `BackgroundTaskPollJob` is a `@LockedInterval("background-task-poll", cfg => cfg.sandbox.background.pollSeconds * 1000)`,
-  default 10 s. It is provided under `WorkerModule`.
-- For each sandbox with running tasks, it goes through a new `SandboxService` entry,
-  `ifRunning(conversationId, fn)`. It takes a shared lease only when the row is `running` and its
-  instance is the one the tasks started in, and it never creates or resumes a sandbox. Otherwise it
-  returns `not_running` or `other_instance`. `withSandbox` would resume, so it doesn't fit. A
-  provider whose `exec` auto-starts a stopped instance behind a `running` row does no harm: the
-  tasks are then found gone (`process_gone`).
-- That exec reports, for every task, whether `<id>.exit` exists, its content, and whether
-  `pgrep -s <sid>` finds a process.
-- **Outcomes:**
-  - an exit file means `completed` (exit 0) or `failed`; exit 137 past the deadline means
-    `timed_out`. A task ends when its command exits: processes it left running in its session
-    (`server &`) are killed in the same exec (the looping session kill) before it finishes, and a
-    task whose session could not be confirmed empty is checked again next poll;
-  - no exit file and no process means `lost` (`process_gone`);
-  - another instance (a rebuild) means `lost` (`sandbox_recreated`);
-  - a sandbox that is suspended or gone means `lost` (`sandbox_suspended` / `sandbox_gone`).
-  - a reservation (`sid` null, no live stop claim) older than `launchAbandonedAfterMs` means `failed`
-    (`launch_abandoned`): the launching process died before it started the command. The threshold is
-    twice the pipeline's limit for a background `Bash` call (the 30 s launch exec plus the tool
-    timeout, `sandbox.lockWaitSeconds` and the setup margin), never under 2 minutes: 690 s with
-    the defaults (30 + 60 + 75 + 180 s, doubled), derived from config, not a constant.
-- **A lost task whose process may live on** gets `kill_pending = true`. This is the case for E2B,
-  whose pause keeps processes, and for a suspended sandbox. Right after any resume of that sandbox,
-  `SandboxService` (under the exclusive lease, next to its existing `killAll`) runs
-  `pkill -KILL -s <sid>` for each `kill_pending` task of that instance and clears the flag. A
-  rebuilt instance has no such processes, so its flags are simply cleared.
-- **Each change** is one transaction: the conditional update from `running` to the new status,
-  and the `background_task_finished` event, appended in the same transaction (`EventLog.append`
-  joins it). After the commit come the notify, the `changed: "background"` frame and, when §3
-  applies, `ensureRun`. A crash between the update and the append can't lose the event.
-- **Keep-alive:** each poll takes and releases a lease, so `last_used_at` stays fresh, and a
-  sandbox with running tasks is never idle-suspended. `maxRunningMinutes` (120) still suspends it;
-  its tasks then become `lost` (`sandbox_suspended`). The Bash description says so.
-- **Stops:** a sub-agent's running tasks are stopped (`pkill -s`, while the sandbox still runs)
-  when its run ends (*my call*). Nobody can read
-  or stop them through the child's model after that. Deleting a conversation stops its tasks. A
-  person can stop any task in the panel. Stopping or aborting a run does not stop its tasks: the
-  same as Claude Code, where Esc leaves background shells running.
+The locked background poller reads status and output by exact execution reference and retries
+owed cancellations on the recorded instance. The current operation reconciler handles revoked
+starts. A stop, observed exit, or confirmed destruction of the recorded incarnation can settle
+the obligation. A replaced instance, lost supervision or temporary outage cannot establish an
+end. Preserve the original terminal event and the requester's wake rule when a retry settles.
 
 ### 4.4 Replay and evals
 
