@@ -90,6 +90,18 @@ export async function clientPlugin(o: {
   });
 }
 
+/** Stages a client plugin through the platform import without confirming it. */
+export async function stageClientPlugin(env: OrgEnv, bytes: Uint8Array): Promise<string> {
+  const r = await env.root({
+    method: "POST",
+    url: "/api/v1/admin/catalog/import/file",
+    headers: { "content-type": "application/octet-stream" },
+    payload: Buffer.from(bytes),
+  });
+  expect(r.statusCode, r.body).toBe(200);
+  return (r.json() as { stagingId: string }).stagingId;
+}
+
 /** Imports a client plugin as the super admin and waits until this replica runs `version`. */
 export async function importClientPlugin(
   env: OrgEnv,
