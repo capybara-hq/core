@@ -18,6 +18,7 @@ import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
+import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
 import { enableExtensions, startKernel, type TestKernel } from "../helpers/runs.js";
 
 // `GET /api/v1/orgs/:orgId/readiness` (acceptance round 2, finding 2): whether the org can run
@@ -71,7 +72,11 @@ afterAll(async () => {
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
-async function boot(extensions: string[], extensionConfig: Record<string, unknown> = {}) {
+async function boot(
+  extensions: string[],
+  extensionConfig: Record<string, unknown> = {},
+  bootstrap?: Awaited<ReturnType<typeof bootstrapFixture>>,
+) {
   await redis.flushdb();
   const k = await startKernel(
     KernelConfigSchema.parse({
@@ -84,7 +89,13 @@ async function boot(extensions: string[], extensionConfig: Record<string, unknow
       extensionPermissions: { autoApprove: true },
       extensionConfig,
     }),
-    { env: {}, logger: createLogger("error", { write: () => {} }) },
+    {
+      env: {},
+      logger: createLogger("error", { write: () => {} }),
+      ...(bootstrap
+        ? { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest }
+        : {}),
+    },
   );
   await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.audit_events");
   return k;
@@ -286,6 +297,58 @@ describe("org readiness", () => {
       });
     } finally {
       await k.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("requires a device for a dial-in provider and counts an on-demand provider without one", async () => {
+    const root = await mkdtemp(join(tmpdir(), "capybara-readiness-sandbox-"));
+    const local = "device-local";
+    const bootstrap = await bootstrapFixture([
+      { bytes: await fakeDialInPkg({ name: local }), required: false },
+    ]);
+    try {
+      const k = await boot([DEVICE], { "device-fake": { root } }, bootstrap);
+      try {
+        const { owner, req, orgId } = await ownerOrg(k);
+        const otherOrg = await createOrg(req, "Beta");
+        await enableExtensions(raw, orgId, local);
+        await enableExtensions(raw, otherOrg, local);
+        expect((await readiness(req, orgId)).optional.sandbox).toBe(false);
+
+        const peer = await accounts.createLocal({
+          login: "peer",
+          displayName: "Peer",
+          password: PW,
+        });
+        await members.add(orgId, peer.id, "member", owner.id);
+        const id = randomUUID();
+        await db
+          .insertInto("devices")
+          .values({
+            id,
+            org_id: orgId,
+            owner_kind: "personal",
+            owner_account_id: peer.id,
+            provider: local,
+          })
+          .execute();
+        expect((await readiness(req, orgId)).optional.sandbox).toBe(true);
+        expect((await readiness(req, otherOrg)).optional.sandbox).toBe(false);
+
+        await db
+          .updateTable("devices")
+          .set({ deleted_at: new Date() })
+          .where("id", "=", id)
+          .execute();
+        expect((await readiness(req, orgId)).optional.sandbox).toBe(false);
+        await enableExtensions(raw, otherOrg, "device-fake");
+        expect((await readiness(req, otherOrg)).optional.sandbox).toBe(true);
+      } finally {
+        await k.close();
+      }
+    } finally {
+      await bootstrap.cleanup();
       await rm(root, { recursive: true, force: true });
     }
   });

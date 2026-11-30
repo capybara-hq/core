@@ -5,7 +5,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { can } from "../orgs/roles.js";
-import { LOCAL_DEVICE_PROVIDER } from "../sandbox/providers.js";
+import { LOCAL_DEVICE_PROVIDER, servesDialIn } from "../sandbox/providers.js";
 import { hasNonBuiltinSkill } from "../skills/usable.js";
 import { connectorReady } from "../tools/connector-setup.js";
 import { connectorCredentialExists } from "../tools/credentials.js";
@@ -61,7 +61,7 @@ export class OnboardingChecklist {
     const [personal, org, sandbox, skills] = await Promise.all([
       this.personalSteps(orgId, viewer),
       admin ? this.adminSteps(orgId, viewer) : undefined,
-      admin ? this.devices.onInOrg(orgId).then((providers) => providers.length > 0) : false,
+      admin ? this.sandboxReady(orgId) : false,
       can(membership.role, "skills.read") && hasNonBuiltinSkill(this.db.db, orgId),
     ]);
     return {
@@ -79,6 +79,27 @@ export class OnboardingChecklist {
       .where("account_id", "=", viewer)
       .where("checklist_dismissed", "=", false)
       .execute();
+  }
+
+  private async sandboxReady(orgId: string): Promise<boolean> {
+    const providers = await this.devices.onInOrg(orgId);
+    if (providers.some((provider) => !servesDialIn(provider))) return true;
+    if (providers.length === 0) return false;
+
+    return (
+      (await this.db
+        .selectFrom("devices")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where(
+          "provider",
+          "in",
+          providers.map(({ plugin }) => plugin),
+        )
+        .where("deleted_at", "is", null)
+        .limit(1)
+        .executeTakeFirst()) !== undefined
+    );
   }
 
   private personalSteps(orgId: string, viewer: string) {
