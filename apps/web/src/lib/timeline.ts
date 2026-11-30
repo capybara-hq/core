@@ -188,16 +188,17 @@ export interface BackgroundTaskLive {
 }
 
 /**
- * Whether a background task ended without being known to have run: its launch was given up,
- * abandoned, revoked or refused (the kernel's `launch_unknown`, `launch_abandoned`,
- * `launch_revoked`, `launch refused: …` reasons), not a task that ran and was lost later
- * (`supervision_lost`, `sandbox_recreated`).
+ * An unresolved launch is not confirmed by its own failed start or an unknown stop outcome.
+ * These reasons only affect calls whose original tool result did not confirm the start.
  */
-const neverRan = (t: {
+const launchUnconfirmed = (t: {
   status: BackgroundTaskStatus;
   lostReason?: string | null | undefined;
 }): boolean =>
-  (t.status === "lost" || t.status === "failed") && (t.lostReason ?? "").startsWith("launch");
+  (t.status === "lost" || t.status === "failed") &&
+  ((t.lostReason ?? "").startsWith("launch") ||
+    t.lostReason === "stop_unconfirmed" ||
+    t.lostReason === "stop_confirmed");
 
 /** A list status of a run that is still going. */
 const isActiveView = (s: string) => s === "queued" || s === "running" || s === "waiting";
@@ -2348,10 +2349,9 @@ export function buildEventTimeline(
       case "background_task_finished": {
         const p = e.payload;
         if (!taskDescriptions.has(p.taskId)) taskDescriptions.set(p.taskId, p.description);
-        settleLaunch(p.taskId, !neverRan(p));
+        settleLaunch(p.taskId, !launchUnconfirmed(p));
         const current = live.backgroundTasks?.get(p.taskId);
-        const endUnknown =
-          p.lostReason === "stop_unconfirmed" || current?.lostReason === "stop_unconfirmed";
+        const endUnknown = (current ?? p).lostReason === "stop_unconfirmed";
         out.push({
           kind: "background",
           key,
@@ -2509,7 +2509,7 @@ export function buildEventTimeline(
   for (const taskId of [...reconciling.keys()]) {
     const t = live.backgroundTasks?.get(taskId);
     if (t === undefined || (t.status === "running" && t.starting === true)) continue;
-    settleLaunch(taskId, !neverRan(t));
+    settleLaunch(taskId, !launchUnconfirmed(t));
   }
   // What the log does not say yet: live calls, and a child waiting or queued again.
   for (const [id, s] of subagentRows) {
