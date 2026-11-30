@@ -1346,7 +1346,9 @@ describe("ctx.deviceAccess.answerHandoff across a conversation tree", () => {
     expect(a.conversationId).not.toBe(b.conversationId);
     // callId is unique only within a run: both sub-agents wait under the same one
     expect(a.callId).toBe(b.callId);
-    // the parent (the root) waits on a question of the same call id and tool too
+    // Plant the matching root question after the dispatch run finishes. Its terminal write
+    // cancels any questions already pending on that run.
+    await waitForTerminal(db, s.conversationId);
     const inRoot = await plantQuestion(s.conversationId, b, await runOf(s.conversationId));
     // a sub-agent's scope answers only its own descendants: not its sibling, not its parent
     for (const handoffConversationId of [b.conversationId, s.conversationId]) {
