@@ -110,6 +110,7 @@ before refreshing the bootstrap pin through the release workflow.
 
 ## AGENTS.md rules touched
 
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
 - Pre-0.1.0 format handling, reviewed design and plan, one worktree and one issue-linked draft per
   slice. Amend each existing governing spec with the behavior change that supersedes it.
 - Kernel org scope, fenced device lifecycle, transactional outbox, worker-only jobs and exact
