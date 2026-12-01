@@ -26,6 +26,7 @@ import {
   type DeviceServiceStatus,
   deviceServiceFilesDigest,
   encodeServiceMessage,
+  type ProjectReachAuthority,
   SandboxPermissionUnsupportedError,
   SandboxScopeDeniedError,
   ServiceMessageDecoder,
@@ -156,6 +157,12 @@ export interface ServiceLaunch {
    * launcher with the owner's ceiling; absent, the service gets no network (fail closed).
    */
   network?: DeviceServiceNetwork;
+  reach?: ServiceReach;
+}
+
+interface ServiceReach {
+  authority: ProjectReachAuthority;
+  checkGeneration(): void;
 }
 
 /** A running service process. */
@@ -224,6 +231,7 @@ interface Running {
   network: string;
   /** The device's network as the launch was asked for (before the owner's ceiling). */
   launchNetwork: DeviceServiceNetwork | undefined;
+  reach?: ServiceReach;
   /** The spec it was launched with, its files left out: a restart runs exactly this again. */
   spec: Omit<LocalServiceSpec, "files">;
   /**
@@ -472,7 +480,7 @@ export class ServiceSupervisor {
     spec: LocalServiceSpec,
     network: DeviceServiceNetwork | undefined,
     signal: AbortSignal,
-    opts: { ifRunning?: boolean; filesDigest?: string } = {},
+    opts: { ifRunning?: boolean; filesDigest?: string; reach?: ServiceReach } = {},
   ): Promise<DeviceServiceStatus> {
     signal.throwIfAborted();
     // an ifRunning ensure reads only the name (the kernel sends `{ name, entry: "", args: [],
@@ -480,7 +488,11 @@ export class ServiceSupervisor {
     if (opts.ifRunning) checkName(spec.name);
     else checkSpec(spec);
     const name = spec.name;
+    if (opts.reach && opts.reach.authority.ceiling !== "machine" && network?.loopbackPorts) {
+      network = { ...network, loopbackPorts: [] };
+    }
     const run = this.serialize(name, async () => {
+      opts.reach?.checkGeneration();
       // a process that removed its socket is on its way out: it is not running for this ensure
       await this.settleExiting(name);
       // the effective network now (the owner's ceiling may have narrowed since the start)
@@ -491,7 +503,15 @@ export class ServiceSupervisor {
       const wanted = opts.ifRunning
         ? undefined
         : (opts.filesDigest ?? (spec.files ? deviceServiceFilesDigest(spec.files) : undefined));
-      if (current?.network === key && (wanted === undefined || wanted === current.filesDigest))
+      const revision = opts.reach && current ? await launcher?.ceilingRevision?.() : undefined;
+      opts.reach?.checkGeneration();
+      if (
+        current?.network === key &&
+        current.reach?.authority.instanceGeneration === opts.reach?.authority.instanceGeneration &&
+        current.reach?.authority.ceiling === opts.reach?.authority.ceiling &&
+        (!opts.reach || revision === current.proc.ceilingRevision) &&
+        (wanted === undefined || wanted === current.filesDigest)
+      )
         return this.status(name);
       if (!current && opts.ifRunning) return this.status(name);
       // under ifRunning a running service is restarted with the new network from the spec it was
@@ -502,6 +522,7 @@ export class ServiceSupervisor {
       if (launch === undefined) return this.status(name);
       if (!opts.ifRunning && spec.files === undefined)
         await this.checkStoredDigest(name, opts.filesDigest);
+      opts.reach?.checkGeneration();
       if (current) {
         current.stopping = true;
         await current.proc.stop(SERVICE_STOP_GRACE_MS);
@@ -509,6 +530,7 @@ export class ServiceSupervisor {
       }
       return this.controlledStart(name, (startSignal) =>
         this.start(launch, network, key, startSignal, {
+          ...(opts.reach && { reach: opts.reach }),
           ...(opts.ifRunning ? { storedCode: true, runningDigest: current?.filesDigest } : {}),
           ...(opts.filesDigest !== undefined && { filesDigest: opts.filesDigest }),
         }),
@@ -573,26 +595,25 @@ export class ServiceSupervisor {
    * in its code directory, as an `ifRunning` restart does. A service this program stopped stays
    * stopped; one another caller started meanwhile is answered as it is.
    */
-  private revive(name: string, was: Running): Promise<Running> {
-    return this.serialize(name, async () => {
-      await this.settleExiting(name);
-      const current = this.running.get(name);
-      if (current) return current;
-      if (was.stopping) throw new ServiceNotRunningError(name);
-      const launcher = this.o.launcher();
-      const key = launcher?.networkKey
-        ? await launcher.networkKey(was.launchNetwork)
-        : networkKey(was.launchNetwork);
-      await this.controlledStart(name, (startSignal) =>
-        this.start({ ...was.spec }, was.launchNetwork, key, startSignal, {
-          storedCode: true,
-          runningDigest: was.filesDigest,
-        }),
-      );
-      const started = this.running.get(name);
-      if (!started) throw new ServiceNotRunningError(name);
-      return started;
-    });
+  private async revive(name: string, was: Running): Promise<Running> {
+    await this.settleExiting(name);
+    const current = this.running.get(name);
+    if (current) return current;
+    if (was.stopping) throw new ServiceNotRunningError(name);
+    const launcher = this.o.launcher();
+    const key = launcher?.networkKey
+      ? await launcher.networkKey(was.launchNetwork)
+      : networkKey(was.launchNetwork);
+    await this.controlledStart(name, (startSignal) =>
+      this.start({ ...was.spec }, was.launchNetwork, key, startSignal, {
+        storedCode: true,
+        runningDigest: was.filesDigest,
+        ...(was.reach && { reach: was.reach }),
+      }),
+    );
+    const started = this.running.get(name);
+    if (!started) throw new ServiceNotRunningError(name);
+    return started;
   }
 
   async stop(name: string, signal: AbortSignal, graceMs = SERVICE_STOP_GRACE_MS): Promise<void> {
@@ -612,34 +633,38 @@ export class ServiceSupervisor {
    * ceiling revision changed since its launch, or either cannot be read now (fail closed). Called
    * with every owner reconcile (the connection's periodic policy check): a sandbox grant is fixed
    * when the worker starts, so a narrowed ceiling must end the process, and the next `ensure`
-   * starts it again under the new one. A service whose start is in flight is left to that start.
+   * starts it again under the new one. Wait for in-flight launches and socket revivals before
+   * checking each name so an acknowledged reconcile accounts for their grants too.
    */
   async reconcile(signal: AbortSignal): Promise<void> {
-    const launcher = this.o.launcher();
-    const stale: string[] = [];
-    for (const [name, r] of this.running) {
-      if (this.starting.has(name)) continue;
-      let holds = false;
-      try {
-        const key = launcher?.networkKey
-          ? await launcher.networkKey(r.launchNetwork)
-          : networkKey(r.launchNetwork);
-        const revision = launcher?.ceilingRevision ? await launcher.ceilingRevision() : undefined;
-        holds = key === r.network && revision === r.proc.ceilingRevision;
-      } catch {
-        holds = false;
-      }
-      if (!holds && this.running.get(name) === r) stale.push(name);
-    }
     signal.throwIfAborted();
+    const names = new Set([...this.running.keys(), ...this.starting.keys()]);
     await Promise.all(
-      stale.map(async (name) => {
-        const r = this.running.get(name);
-        if (!r || this.starting.has(name)) return;
-        r.stopping = true;
-        await r.proc.stop(SERVICE_STOP_GRACE_MS);
-        await r.gone;
-      }),
+      [...names].map((name) =>
+        this.serialize(name, async () => {
+          signal.throwIfAborted();
+          const r = this.running.get(name);
+          if (!r) return;
+          const launcher = this.o.launcher();
+          let holds = false;
+          try {
+            r.reach?.checkGeneration();
+            const key = launcher?.networkKey
+              ? await launcher.networkKey(r.launchNetwork)
+              : networkKey(r.launchNetwork);
+            const revision = launcher?.ceilingRevision
+              ? await launcher.ceilingRevision()
+              : undefined;
+            holds = key === r.network && revision === r.proc.ceilingRevision;
+          } catch {
+            holds = false;
+          }
+          if (holds) return;
+          r.stopping = true;
+          await r.proc.stop(SERVICE_STOP_GRACE_MS);
+          await r.gone;
+        }),
+      ),
     );
   }
 
@@ -734,29 +759,37 @@ export class ServiceSupervisor {
     signal: AbortSignal,
   ): Promise<Socket> {
     signal.throwIfAborted();
-    const inFlight = this.starting.get(name);
-    if (inFlight)
-      await withSignal(
-        inFlight.catch(() => {}),
-        signal,
-      );
-    const r = this.running.get(name);
-    if (!r) throw new ServiceNotRunningError(name);
-    let conn: Socket;
-    try {
-      conn = await this.dial(r, signal);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ECONNREFUSED") throw error;
-      conn = await this.dial(await withSignal(this.revive(name, r), signal), signal);
-    }
-    conn.write(encodeServiceMessage(Buffer.from(JSON.stringify({ kind }))));
-    return conn;
+    // Keep a socket revival and an authority refresh in order. A request must never revive
+    // a wider launch after a refresh has acknowledged that the service is stopped.
+    const run = this.serialize(name, async () => {
+      signal.throwIfAborted();
+      const r = this.running.get(name);
+      if (!r) throw new ServiceNotRunningError(name);
+      let conn: Socket;
+      try {
+        conn = await this.dial(r, signal);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ECONNREFUSED") throw error;
+        conn = await this.dial(await this.revive(name, r), signal);
+      }
+      conn.write(encodeServiceMessage(Buffer.from(JSON.stringify({ kind }))));
+      return conn;
+    });
+    return withSignal(run, signal);
   }
 
   /** Opens a connection to the socket of `r`, tracked until it closes. */
   private async dial(r: Running, signal: AbortSignal): Promise<Socket> {
     signal.throwIfAborted();
+    if (r.reach) {
+      const revision = await this.o.launcher()?.ceilingRevision?.();
+      if (revision !== r.proc.ceilingRevision)
+        throw new SandboxScopeDeniedError(
+          "The owner ceiling changed; refresh the service before connecting",
+        );
+      r.reach.checkGeneration();
+    }
     const conn = await new Promise<Socket>((resolve, reject) => {
       const c = createConnection(r.socket);
       const onAbort = () => {
@@ -766,7 +799,13 @@ export class ServiceSupervisor {
       signal.addEventListener("abort", onAbort, { once: true });
       c.once("connect", () => {
         signal.removeEventListener("abort", onAbort);
-        resolve(c);
+        try {
+          r.reach?.checkGeneration();
+          resolve(c);
+        } catch (error) {
+          c.destroy();
+          reject(error);
+        }
       });
       c.once("error", (error) => {
         signal.removeEventListener("abort", onAbort);
@@ -788,8 +827,14 @@ export class ServiceSupervisor {
      * code already in its code directory, which it was launched from; nothing there is checked
      * against a digest or written.
      */
-    o: { filesDigest?: string; storedCode?: boolean; runningDigest?: string | undefined },
+    o: {
+      reach?: ServiceReach;
+      filesDigest?: string;
+      storedCode?: boolean;
+      runningDigest?: string | undefined;
+    },
   ): Promise<DeviceServiceStatus> {
+    o.reach?.checkGeneration();
     const filesDigest = o.filesDigest;
     const launcher = this.o.launcher();
     if (!launcher)
@@ -901,6 +946,7 @@ export class ServiceSupervisor {
     key: string,
     signal: AbortSignal,
     o: {
+      reach?: ServiceReach;
       filesDigest?: string;
       storedCode?: boolean;
       runningDigest?: string | undefined;
@@ -939,6 +985,7 @@ export class ServiceSupervisor {
     const realDownloads = await resolvedInside(downloads, this.o.workspace);
     const realCode = await resolvedInside(codeDir, serviceCodeRoot(this.o.deviceDir));
     const realInstall = await resolvedInside(install.dir, o.installRoot);
+    o.reach?.checkGeneration();
     const proc = await launcher.launch(
       {
         name: spec.name,
@@ -959,6 +1006,7 @@ export class ServiceSupervisor {
         ],
         unixSockets: [realState, ...(paths.alias ? [paths.alias] : [])],
         tmpDir,
+        ...(o.reach && { reach: o.reach }),
         ...(network && { network }),
       },
       signal,
@@ -968,6 +1016,7 @@ export class ServiceSupervisor {
       proc,
       network: key,
       launchNetwork: network,
+      ...(o.reach && { reach: o.reach }),
       spec: launched,
       filesDigest: o.storedCode
         ? o.runningDigest
@@ -997,9 +1046,11 @@ export class ServiceSupervisor {
         signal,
         exited: () => exited,
       });
+      o.reach?.checkGeneration();
     } catch (error) {
       await proc.stop(0).catch(() => {});
       await record.gone;
+      if (error instanceof SandboxScopeDeniedError) throw error;
       const tail = proc.output().trim().slice(-1000);
       throw new Error(
         `The device service ${spec.name} did not start: ${(error as Error).message}${tail ? `; its output ends: ${tail}` : ""}`,

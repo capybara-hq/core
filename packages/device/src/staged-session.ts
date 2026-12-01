@@ -537,6 +537,8 @@ export function serveStagedSession(
         // before the deadline (clamped), so the kernel hears why instead of nothing
         const done = serveServiceOp(services, envelope.body, ctl.signal, {
           deadlineMs: envelope.deadlineMs,
+          instanceGeneration: () =>
+            binder ? binder.current()?.binding.instanceGeneration : report.body.instanceGeneration,
         })
           .then((answer) => deliver({ type: "res", id, ...answer } as DeviceResponse))
           .catch(fail)
