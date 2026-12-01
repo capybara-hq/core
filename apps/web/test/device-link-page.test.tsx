@@ -95,6 +95,11 @@ describe("/devices/link", () => {
       expect(confirm.getAttribute("data-variant")).toBe("primary");
       await userEvent.setup().click(confirm);
       expect(await screen.findByText(m.doneTitle)).toBeTruthy();
+      expect(screen.getByText(m.doneHint)).toBeTruthy();
+      expect(container.querySelector('[data-part="auth-card"]')?.getAttribute("data-result")).toBe(
+        "success",
+      );
+      expect(container.querySelector('[data-part="auth-actions"]')).not.toBeNull();
       const post = calls.find((c) => c.method === "POST");
       expect(post?.url).toBe("/api/v1/device/confirm");
       expect(post?.headers.get("x-capybara-csrf")).toBe("1");
@@ -270,8 +275,11 @@ describe("/devices/link", () => {
       [`GET ${PENDING}`]: () =>
         json(404, { error: { code: "device_sign_in.code_invalid", message: "unknown" } }),
     });
-    await renderAuthRouteWithCache(PAGE, lastStubRoutes());
+    const { container } = await renderAuthRouteWithCache(PAGE, lastStubRoutes());
     expect(await screen.findByText(D.invalidTitle)).toBeTruthy();
+    expect(container.querySelector('[data-part="auth-card"]')?.getAttribute("data-result")).toBe(
+      "danger",
+    );
     expect(screen.getByRole("alert").textContent).toBe(en.errors.device_sign_in.code_invalid);
     expect(screen.getByText(D.invalidHint)).toBeTruthy();
     expect(screen.queryByRole("button", { name: D.confirm })).toBeNull();
@@ -306,9 +314,12 @@ describe("/devices/link", () => {
 
   it("deny refuses the code and says so", async () => {
     const calls = stubApi({ ...ROUTES, "POST /api/v1/device/deny": () => noContent() });
-    await renderAuthRouteWithCache(PAGE, lastStubRoutes());
+    const { container } = await renderAuthRouteWithCache(PAGE, lastStubRoutes());
     await userEvent.setup().click(await screen.findByRole("button", { name: D.deny }));
     expect(await screen.findByText(D.deniedTitle)).toBeTruthy();
+    expect(container.querySelector('[data-part="auth-card"]')?.getAttribute("data-result")).toBe(
+      "neutral",
+    );
     const post = calls.find((c) => c.method === "POST");
     expect(post?.url).toBe("/api/v1/device/deny");
     expect(bodyOf(post)).toEqual({ userCode: CODE });

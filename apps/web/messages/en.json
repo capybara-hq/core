@@ -3788,7 +3788,7 @@
     "confirm": "Connect",
     "deny": "Deny",
     "doneTitle": "Connected",
-    "doneHint": "Go back to the terminal; the machine is ready to use.",
+    "doneHint": "This machine is connected. You can go back to the terminal.",
     "openDevice": "Open device",
     "deniedTitle": "Denied",
     "deniedHint": "This machine will not be connected.",

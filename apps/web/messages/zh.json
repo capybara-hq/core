@@ -3776,7 +3776,7 @@
     "confirm": "确认连接",
     "deny": "拒绝",
     "doneTitle": "已连接",
-    "doneHint": "回到终端，这台机器已经可以使用了。",
+    "doneHint": "这台机器已连接，可以回到终端继续了。",
     "openDevice": "查看设备",
     "deniedTitle": "已拒绝",
     "deniedHint": "这台机器不会连接。",

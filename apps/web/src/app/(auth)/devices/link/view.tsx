@@ -185,29 +185,28 @@ function ConfirmDevice({ code, org }: { code: string; org?: string | undefined }
   if (failure) {
     const over = startOver(failure);
     return (
-      <AuthPage title={over ? t("invalidTitle") : t("title")} preferences={preferences}>
-        <Stack gap={16}>
-          <FormError message={errorMessage(failure)} />
-          {over ? (
-            <Text variant="prose" tone="muted">
-              {t("invalidHint")}
-            </Text>
-          ) : (
-            <Button
-              variant="primary"
-              density="prominent"
-              onClick={() => {
-                if (pending.error) void pending.refetch();
-                if (me.error) void me.refetch();
-              }}
-            >
-              {tc("retry")}
-            </Button>
-          )}
-          <Button density="prominent" onClick={home}>
-            {t("goHome")}
+      <AuthPage
+        title={over ? t("invalidTitle") : t("title")}
+        {...(over ? { subtitle: t("invalidHint") } : {})}
+        result={{ tone: "danger" }}
+        preferences={preferences}
+      >
+        <FormError message={errorMessage(failure)} />
+        {!over && (
+          <Button
+            variant="primary"
+            density="prominent"
+            onClick={() => {
+              if (pending.error) void pending.refetch();
+              if (me.error) void me.refetch();
+            }}
+          >
+            {tc("retry")}
           </Button>
-        </Stack>
+        )}
+        <Button density="prominent" onClick={home}>
+          {t("goHome")}
+        </Button>
       </AuthPage>
     );
   }
@@ -217,6 +216,7 @@ function ConfirmDevice({ code, org }: { code: string; org?: string | undefined }
       <AuthPage
         title={outcome.kind === "confirmed" ? t("doneTitle") : t("deniedTitle")}
         subtitle={outcome.kind === "confirmed" ? t("doneHint") : t("deniedHint")}
+        result={{ tone: outcome.kind === "confirmed" ? "success" : "neutral" }}
         preferences={preferences}
       >
         {outcome.kind === "confirmed" && inCurrentOrg ? (
