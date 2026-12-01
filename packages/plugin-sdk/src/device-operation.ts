@@ -1,3 +1,4 @@
+import type { DeviceProjectReach } from "./device-protocol.js";
 import {
   type DeviceProvider,
   type ExecResult,
@@ -168,6 +169,22 @@ export type SandboxNetworkScope =
   /** Only with `filesystem: { kind: "device" }` (and the reverse): the escalated (outside) call. */
   | { readonly kind: "environment" };
 
+/** The maximum project reach granted over authenticated transport for one bound generation. */
+export interface ProjectReachAuthority {
+  readonly ceiling: DeviceProjectReach;
+  readonly instanceGeneration: string;
+}
+
+const projectReachOrder = { workspace: 0, paths: 1, machine: 2 } as const;
+
+/** Intersects two project reach ceilings. */
+export function narrowerProjectReach(
+  left: DeviceProjectReach,
+  right: DeviceProjectReach,
+): DeviceProjectReach {
+  return projectReachOrder[left] <= projectReachOrder[right] ? left : right;
+}
+
 /** An operation locator for idempotent admission and revocation, never a credential. */
 export interface SandboxOperationRef {
   readonly operationId: string;
@@ -182,6 +199,7 @@ export interface SandboxOperationRef {
  */
 export interface SandboxOperationScope extends SandboxOperationRef {
   readonly deviceId: string;
+  readonly projectReach?: ProjectReachAuthority;
   readonly rootConversationId: string;
   readonly profileRevision: number;
   readonly ceilingRevision: string;
@@ -288,6 +306,7 @@ export interface SandboxOperation {
 export interface SandboxPreparationScope {
   readonly operationId: string;
   readonly deviceId: string;
+  readonly projectReach?: ProjectReachAuthority;
   readonly purpose: "skills" | "attachments";
   readonly writeRoots: readonly string[];
   readonly tag: string;
@@ -299,6 +318,7 @@ export type SandboxPreparation = Pick<SandboxOperation, "readFile" | "writeFile"
 /** Owner-authenticated browsing, independent of a conversation or its profile/consent. */
 export interface SandboxBrowseScope extends SandboxOperationRef {
   readonly deviceId: string;
+  readonly projectReach?: ProjectReachAuthority;
   readonly accountId: string;
   readonly ceilingRevision: string;
   readonly readRoots: readonly string[];
@@ -530,6 +550,17 @@ function operationRef(v: Record<string, unknown>): SandboxOperationRef {
   };
 }
 
+/** Validates the ceiling and generation and returns an immutable copy. */
+export function parseProjectReachAuthority(value: unknown): ProjectReachAuthority {
+  const v = record(value, ["ceiling", "instanceGeneration"], "project reach authority");
+  const { ceiling, instanceGeneration } = v;
+  if (ceiling !== "workspace" && ceiling !== "paths" && ceiling !== "machine")
+    return invalid("projectReach.ceiling", "expected workspace, paths or machine");
+  if (typeof instanceGeneration !== "string" || !/^[0-9]{1,16}$/.test(instanceGeneration))
+    return invalid("projectReach.instanceGeneration", "expected an instance generation");
+  return Object.freeze({ ceiling, instanceGeneration });
+}
+
 /** Pure structural validation and a frozen copy; no clock lookup or authority resolution. */
 export function parseSandboxOperationRef(value: unknown): SandboxOperationRef {
   return Object.freeze(
@@ -551,6 +582,7 @@ export function parseSandboxOperationScope(value: unknown): SandboxOperationScop
       "operationId",
       "admitBeforeMs",
       "deviceId",
+      "projectReach",
       "rootConversationId",
       "profileRevision",
       "ceilingRevision",
@@ -581,6 +613,9 @@ export function parseSandboxOperationScope(value: unknown): SandboxOperationScop
   return Object.freeze({
     ...operationRef(v),
     deviceId: id(v.deviceId, "deviceId"),
+    ...(Object.hasOwn(v, "projectReach") && {
+      projectReach: parseProjectReachAuthority(v.projectReach),
+    }),
     rootConversationId: id(v.rootConversationId, "rootConversationId"),
     profileRevision: integer(v.profileRevision, 0, "profileRevision"),
     ceilingRevision: id(v.ceilingRevision, "ceilingRevision"),
@@ -600,6 +635,7 @@ export function parseSandboxBrowseScope(value: unknown): SandboxBrowseScope {
       "operationId",
       "admitBeforeMs",
       "deviceId",
+      "projectReach",
       "accountId",
       "ceilingRevision",
       "readRoots",
@@ -610,6 +646,9 @@ export function parseSandboxBrowseScope(value: unknown): SandboxBrowseScope {
   return Object.freeze({
     ...operationRef(v),
     deviceId: id(v.deviceId, "deviceId"),
+    ...(Object.hasOwn(v, "projectReach") && {
+      projectReach: parseProjectReachAuthority(v.projectReach),
+    }),
     accountId: id(v.accountId, "accountId"),
     ceilingRevision: id(v.ceilingRevision, "ceilingRevision"),
     readRoots: roots(v.readRoots, "readRoots"),
@@ -621,7 +660,7 @@ export function parseSandboxBrowseScope(value: unknown): SandboxBrowseScope {
 export function parseSandboxPreparationScope(value: unknown): SandboxPreparationScope {
   const v = record(
     value,
-    ["operationId", "deviceId", "purpose", "writeRoots", "tag"],
+    ["operationId", "deviceId", "projectReach", "purpose", "writeRoots", "tag"],
     "preparation scope",
   );
   if (v.purpose !== "skills" && v.purpose !== "attachments")
@@ -629,6 +668,9 @@ export function parseSandboxPreparationScope(value: unknown): SandboxPreparation
   return Object.freeze({
     operationId: id(v.operationId, "operationId"),
     deviceId: id(v.deviceId, "deviceId"),
+    ...(Object.hasOwn(v, "projectReach") && {
+      projectReach: parseProjectReachAuthority(v.projectReach),
+    }),
     purpose: v.purpose,
     writeRoots: roots(v.writeRoots, "writeRoots"),
     tag: tag(v.tag),

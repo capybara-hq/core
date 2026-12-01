@@ -1195,6 +1195,7 @@ export interface DeviceProvider {
     ensureService?(h: SandboxHandle, spec: DeviceServiceSpec, signal: AbortSignal, opts?: {
         ifRunning?: boolean;
         loopbackPorts?: readonly number[];
+        projectReach?: ProjectReachAuthority;
     }): Promise<DeviceServiceStatus>;
     exec(h: SandboxHandle, args: {
         command: string;
@@ -3192,6 +3193,11 @@ export interface ModelUsage {
     outputTokens: number;
 }
 
+// Warning: (ae-forgotten-export) The symbol "DeviceProjectReach" needs to be exported by the entry point index.d.ts
+//
+// @public
+export function narrowerProjectReach(left: DeviceProjectReach, right: DeviceProjectReach): DeviceProjectReach;
+
 // @public
 export const NATIVE_FAILURE_GENERIC = "Native operation failed; check the path, scope and filesystem access";
 
@@ -3510,6 +3516,9 @@ export function parsePluginManifest(json: unknown): PluginManifest | {
 };
 
 // @public
+export function parseProjectReachAuthority(value: unknown): ProjectReachAuthority;
+
+// @public
 export function parseRollCheck(body: Uint8Array | string): DeviceServiceRollCheck;
 
 // @public
@@ -3775,6 +3784,12 @@ export class ProjectPathRefusedError extends Error {
     });
     readonly projectPathRefused: true;
     readonly reason: DeviceText;
+}
+
+// @public
+export interface ProjectReachAuthority {
+    readonly ceiling: DeviceProjectReach;
+    readonly instanceGeneration: string;
 }
 
 // @public
@@ -4182,6 +4197,7 @@ export interface SandboxBrowseScope extends SandboxOperationRef {
     readonly accountId: string;
     readonly ceilingRevision: string;
     readonly deviceId: string;
+    readonly projectReach?: ProjectReachAuthority;
     readonly readRoots: readonly string[];
     readonly tag: string;
 }
@@ -4315,6 +4331,7 @@ export interface SandboxOperationScope extends SandboxOperationRef {
     readonly network: SandboxNetworkScope;
     readonly profile: PermissionProfile;
     readonly profileRevision: number;
+    readonly projectReach?: ProjectReachAuthority;
     readonly rootConversationId: string;
     readonly tag: string;
 }
@@ -4354,6 +4371,7 @@ export type SandboxPreparation = Pick<SandboxOperation, "readFile" | "writeFile"
 export interface SandboxPreparationScope {
     readonly deviceId: string;
     readonly operationId: string;
+    readonly projectReach?: ProjectReachAuthority;
     readonly purpose: "skills" | "attachments";
     readonly tag: string;
     readonly writeRoots: readonly string[];

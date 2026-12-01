@@ -7,6 +7,9 @@
  */
 
 import {
+  narrowerProjectReach,
+  type ProjectReachAuthority,
+  parseProjectReachAuthority,
   parseSandboxBrowseScope,
   parseSandboxExecutionRef,
   parseSandboxOperationRef,
@@ -60,10 +63,16 @@ export type DeviceOp =
  * carry `network`; `projects` means the device serves `list` and `scan` (the provider never sends
  * `list` or `scan` to a device that did not announce `projects`); `loopbackPorts` means the device
  * accepts `service.ensure` `network.loopbackPorts` (the provider never sends that key to a device
- * that did not announce it).
+ * that did not announce it). `projectReach` means the program enforces a generation-bound
+ * project reach grant and acknowledges it in a successful reply.
  */
-export type DeviceFeature = "networkReport" | "projects" | "loopbackPorts";
-const DEVICE_FEATURES: readonly DeviceFeature[] = ["networkReport", "projects", "loopbackPorts"];
+export type DeviceFeature = "networkReport" | "projects" | "loopbackPorts" | "projectReach";
+const DEVICE_FEATURES: readonly DeviceFeature[] = [
+  "networkReport",
+  "projects",
+  "loopbackPorts",
+  "projectReach",
+];
 
 /**
  * What a device knows of its local policy and reports (in the hello or a `policy` event). The owner
@@ -672,6 +681,36 @@ export interface DeviceHello {
   /** Absent until the program can attest actual installed runtime/helper/environment bytes. */
   runtimeIdentity?: DeviceRuntimeIdentity;
 }
+/**
+ * Negotiates additional authority for a bound device using its latest owner report. The default
+ * machine ceiling and an already confined older program need no grant. A capable program gets
+ * the ceiling even when its owner currently chooses a narrower one, so the device can intersect
+ * it with later owner changes before acting.
+ */
+export function negotiateDeviceProjectReach(
+  device: {
+    features?: readonly DeviceFeature[];
+    ownerCeiling: Pick<DeviceOwnerCeiling, "projectReach">;
+  },
+  ceiling: DeviceProjectReach,
+  instanceGeneration: string,
+):
+  | { readonly kind: "owner" }
+  | { readonly kind: "enforce"; readonly authority: ProjectReachAuthority }
+  | { readonly kind: "unavailable"; readonly reason: "Upgrade the device program." } {
+  if (ceiling === "machine") return { kind: "owner" };
+  if (device.features?.includes("projectReach")) {
+    return {
+      kind: "enforce",
+      authority: parseProjectReachAuthority({ ceiling, instanceGeneration }),
+    };
+  }
+  return narrowerProjectReach(device.ownerCeiling.projectReach, ceiling) ===
+    device.ownerCeiling.projectReach
+    ? { kind: "owner" }
+    : { kind: "unavailable", reason: "Upgrade the device program." };
+}
+
 /** A verified installed runtime/helper/environment identity bound to one instance generation. */
 export interface DeviceRuntimeIdentity {
   runtimeHash: string;
@@ -718,7 +757,7 @@ export interface KernelRequest extends DeviceRequestBody {
 }
 /** A response body (the envelope's `res`): the result, or the typed failure. */
 export type DeviceResponseBody =
-  | { ok: true; result: unknown }
+  | { ok: true; result: unknown; projectReach?: ProjectReachAuthority }
   | {
       ok: false;
       error: {
@@ -1193,8 +1232,14 @@ function helloBody(value: unknown): DeviceHello {
 function responseBody(value: unknown): DeviceResponseBody {
   const o = object(value);
   if (o.ok === true) {
-    keys(o, ["ok", "result"]);
-    return freeze({ ok: true, result: o.result });
+    keys(o, ["ok", "result", "projectReach"]);
+    return freeze({
+      ok: true,
+      result: o.result,
+      ...(Object.hasOwn(o, "projectReach") && {
+        projectReach: parseProjectReachAuthority(o.projectReach),
+      }),
+    });
   }
   if (o.ok !== false) throw new DeviceProtocolError('field "ok" must be a boolean');
   keys(o, ["ok", "error"]);

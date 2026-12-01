@@ -387,6 +387,32 @@ describe.each([
   { name: "operation", parse: parseSandboxOperationScope, make: operationScope },
   { name: "browse", parse: parseSandboxBrowseScope, make: browseScope },
   { name: "preparation", parse: parseSandboxPreparationScope, make: preparationScope },
+])("$name project reach authority", ({ parse, make }) => {
+  it("preserves the ceiling and generation on an immutable grant", () => {
+    const authority = { ceiling: "paths", instanceGeneration: "17" };
+    const parsed = parse({ ...make(), projectReach: authority });
+    expect(parsed).toHaveProperty("projectReach", authority);
+    expect(Object.isFrozen(Reflect.get(parsed, "projectReach"))).toBe(true);
+    expect(parse(make())).not.toHaveProperty("projectReach");
+  });
+
+  it("rejects malformed, unbound or extra authority fields", () => {
+    for (const projectReach of [
+      undefined,
+      { ceiling: "all", instanceGeneration: "17" },
+      { ceiling: "paths", instanceGeneration: null },
+      { ceiling: "workspace", instanceGeneration: "17:18" },
+      { ceiling: "machine", instanceGeneration: "17", roots: [] },
+    ]) {
+      expect(() => parse({ ...make(), projectReach })).toThrow(SandboxScopeValidationError);
+    }
+  });
+});
+
+describe.each([
+  { name: "operation", parse: parseSandboxOperationScope, make: operationScope },
+  { name: "browse", parse: parseSandboxBrowseScope, make: browseScope },
+  { name: "preparation", parse: parseSandboxPreparationScope, make: preparationScope },
   { name: "execution reference", parse: parseSandboxExecutionRef, make: executionRef },
   {
     name: "operation reference",

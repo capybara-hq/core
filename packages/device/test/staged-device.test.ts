@@ -381,7 +381,12 @@ describe("staged device parts (W3-M)", () => {
   it("advertises loopbackPorts only on a macOS host device", async () => {
     const features = async (s: ReturnType<typeof staged>) =>
       (await s.device.report()).body.features ?? [];
-    expect(await features(staged())).toEqual(["networkReport", "projects", "loopbackPorts"]);
+    expect(await features(staged())).toEqual([
+      "networkReport",
+      "projects",
+      "projectReach",
+      "loopbackPorts",
+    ]);
     expect(await features(staged({ platform: "linux" }))).not.toContain("loopbackPorts");
     expect(
       await features(
