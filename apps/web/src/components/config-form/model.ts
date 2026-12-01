@@ -815,6 +815,8 @@ export function fromDraft(
 }
 
 function countProblems(node: ArrayNode, n: number, segments: Segment[]): NodeProblem[] {
+  // An optional array left empty is absent, so minItems does not apply.
+  if (!node.required && n === 0) return [];
   if (node.minItems !== undefined && n < node.minItems)
     return [problem(node, segments, "minItems", node.minItems)];
   if (node.maxItems !== undefined && n > node.maxItems)
@@ -1113,6 +1115,25 @@ export function isMissingIssue(issue: ConfigIssue, value: unknown): boolean {
   if (!isEmptyValue(valueAtSegs(value, segmentsOf(issue)))) return false;
   const { key } = issueText(issue.message, null, true);
   return key === "addOne" || key === "required" || /^too small/.test(issue.message);
+}
+
+/**
+ * Server issues of a saved or effective config that belong on fields: drops "missing" issues
+ * (the notice and the form's own checks handle empty required fields and lists).
+ */
+export function nonMissingIssues(issues: readonly ConfigIssue[], value: unknown): ConfigIssue[] {
+  return issues.filter((i) => !isMissingIssue(i, value));
+}
+
+/**
+ * Whether `id` (or its ancestor or descendant) has been edited since the server issues arrived.
+ * Editing a container clears issues on its children; editing a child clears container-level issues.
+ */
+export function isEditedPath(id: string, edited: ReadonlySet<string>): boolean {
+  for (const e of edited) {
+    if (e !== "" && (within(id, e) || within(e, id))) return true;
+  }
+  return false;
 }
 
 const segmentsOf = (issue: ConfigIssue): Segment[] =>

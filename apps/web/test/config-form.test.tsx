@@ -342,4 +342,76 @@ describe("ConfigForm with the openai-compatible hints", () => {
     const [, entries] = onChange.mock.calls.at(-1) as [unknown, unknown[]];
     expect(entries).toEqual([{ path: "apiKeys", key: "ds", renameFrom: "deepseek" }]);
   });
+
+  it("secret and itemSecret inputs carry autocomplete=new-password", () => {
+    const secretSchema: JsonSchema = {
+      type: "object",
+      properties: {
+        apiKey: { type: "string", "x-secret": true },
+        lockedKey: { type: "string", "x-secret": true },
+      },
+    };
+    draw(secretSchema, {}, { meta: { lockedKey: { readonly: "env", secretSet: true } } });
+    expect((screen.getByLabelText("apiKey") as HTMLInputElement).autocomplete).toBe("new-password");
+    expect((screen.getByLabelText("lockedKey") as HTMLInputElement).autocomplete).toBe(
+      "new-password",
+    );
+
+    cleanup();
+    draw(SCHEMA as JsonSchema, VALUE, { locale: "en" });
+    const card = screen.getByRole("group", { name: "deepseek" });
+    expect((within(card).getByLabelText("API key") as HTMLInputElement).autocomplete).toBe(
+      "new-password",
+    );
+  });
+
+  it("editing a field clears its stale server issue until new issues arrive", async () => {
+    const schema: JsonSchema = {
+      type: "object",
+      properties: {
+        baseUrl: { type: "string" },
+        apiKey: { type: "string", "x-secret": true },
+      },
+      required: ["baseUrl", "apiKey"],
+    };
+    const initialIssues: ConfigIssue[] = [
+      { path: "baseUrl", segments: ["baseUrl"], message: "invalid url" },
+      { path: "apiKey", segments: ["apiKey"], message: "invalid value" },
+    ];
+    const { rerender } = render(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <DesignProvider locale="en">
+          <ToastProvider>
+            <ConfigForm
+              schema={schema}
+              value={{ baseUrl: "bad" }}
+              issues={initialIssues}
+              onChange={() => {}}
+            />
+          </ToastProvider>
+        </DesignProvider>
+      </NextIntlClientProvider>,
+    );
+    const user = userEvent.setup();
+    expect(screen.getAllByText(en.configForm.errors.invalid)).toHaveLength(2);
+    await user.type(screen.getByLabelText(/^baseUrl/), "https://ok.example");
+    // Only apiKey's issue remains; baseUrl's stale issue was cleared on edit.
+    expect(screen.getAllByText(en.configForm.errors.invalid)).toHaveLength(1);
+    // A new issues array (e.g. from a failed save) displays fresh issues again.
+    rerender(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <DesignProvider locale="en">
+          <ToastProvider>
+            <ConfigForm
+              schema={schema}
+              value={{ baseUrl: "bad" }}
+              issues={[{ path: "baseUrl", segments: ["baseUrl"], message: "invalid url" }]}
+              onChange={() => {}}
+            />
+          </ToastProvider>
+        </DesignProvider>
+      </NextIntlClientProvider>,
+    );
+    expect(screen.getAllByText(en.configForm.errors.invalid)).toHaveLength(1);
+  });
 });

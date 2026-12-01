@@ -19,7 +19,7 @@ import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import { useErrorMessage } from "../lib/use-error-message";
 import { ConfigForm } from "./config-form/ConfigForm";
-import { buildTree, fromDraft, toDraft } from "./config-form/model";
+import { buildTree, fromDraft, nonMissingIssues, toDraft } from "./config-form/model";
 import { overrideForm, overrideValues } from "./config-form/org";
 import { FormError } from "./form-error";
 import { OrgOverrideDiff } from "./OrgOverrideDiff";
@@ -95,6 +95,10 @@ function Loaded({
   const [comparing, setComparing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<{ message: string; issues: ConfigIssue[] }>();
+  const viewIssues = useMemo(
+    () => nonMissingIssues(view.issues, form.value),
+    [view.issues, form.value],
+  );
   const following = view.state === "following";
   const values = overrideValues(view, opened.value, current.value);
   const changed = Object.keys(values).length > 0;
@@ -206,7 +210,7 @@ function Loaded({
         schema={form.schema}
         value={form.value}
         meta={form.meta}
-        issues={error?.issues ?? view.issues}
+        issues={error?.issues ?? viewIssues}
         disabled={busy}
         onChange={(value, _entries, s) =>
           setCurrent({ value, ok: s.problems.length === 0, dirty: s.dirty })

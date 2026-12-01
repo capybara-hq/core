@@ -337,4 +337,97 @@ describe("the org form of a two-level extension config (Sheet)", () => {
       },
     );
   });
+
+  it("unconfigured platform with optional minItems array: no red missing errors, save enables, and failed save shows new issues", async () => {
+    const p = en.extensions.overrides;
+    const openaiSchema = {
+      type: "object",
+      properties: {
+        apiKey: {
+          type: "string",
+          "x-secret": true,
+          "x-ui": { label: { zh: "API 密钥", en: "API key" } },
+        },
+        models: {
+          type: "array",
+          minItems: 1,
+          "x-ui": { label: { zh: "模型", en: "Models" } },
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string", "x-ui": { label: { zh: "模型 ID", en: "Model ID" } } },
+              effortLevels: {
+                type: "array",
+                minItems: 1,
+                "x-ui": { label: { zh: "思考深度档位", en: "Effort levels" } },
+                items: { type: "string" },
+              },
+            },
+            required: ["id"],
+          },
+        },
+      },
+      required: ["apiKey", "models"],
+    };
+    const unconfigured = {
+      state: "following",
+      valid: false,
+      issues: [
+        { path: "apiKey", segments: ["apiKey"], message: "expected string" },
+        { path: "models", segments: ["models"], message: "too small (minimum 1)" },
+      ],
+      schema: openaiSchema,
+      fields: [
+        { path: "apiKey", secret: true, platform: { set: false } },
+        { path: "models", secret: false, platform: {} },
+      ],
+    };
+    let failNext = true;
+    const calls = routes(unconfigured, {
+      [`PUT ${OVERRIDES}`]: () => {
+        if (failNext) {
+          failNext = false;
+          return json(400, {
+            error: {
+              code: "extension.config_invalid",
+              message: "Invalid config",
+              details: [{ path: "apiKey", segments: ["apiKey"], message: "invalid value" }],
+            },
+          });
+        }
+        return json(200, COPY);
+      },
+    });
+    const { user, sheet } = await openSheet("en");
+    const apiKey = (await within(sheet).findByLabelText(/^API key/)) as HTMLInputElement;
+    // Secret input prevents browser password autofill.
+    expect(apiKey.autocomplete).toBe("new-password");
+    // Missing-value issues from the unconfigured platform do not show as red field errors.
+    expect(within(sheet).queryByText(en.configForm.errors.invalid)).toBeNull();
+    expect(within(sheet).queryByText(en.configForm.errors.required)).toBeNull();
+    expect(within(sheet).queryByText(en.configForm.errors.addOne)).toBeNull();
+
+    // Fill apiKey and add one model while leaving optional effortLevels empty.
+    await user.type(apiKey, "sk-org-key");
+    await user.click(within(sheet).getByRole("button", { name: "Add Models" }));
+    await user.type(within(sheet).getByLabelText(/^Model ID/), "gpt-5");
+
+    expect(within(sheet).queryByText(en.configForm.errors.invalid)).toBeNull();
+    expect(within(sheet).queryByText(en.configForm.errors.addOne)).toBeNull();
+    const save = within(sheet).getByRole("button", { name: p.saveLabel }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+
+    // First save fails: server issue shows on apiKey.
+    await user.click(save);
+    expect(await within(sheet).findByText(en.configForm.errors.invalid)).toBeTruthy();
+
+    // Editing apiKey clears the stale server issue and allows saving again.
+    await user.type(apiKey, "-fixed");
+    expect(within(sheet).queryByText(en.configForm.errors.invalid)).toBeNull();
+    await user.click(save);
+    await vi.waitFor(() => expect(calls.filter((c) => c.method === "PUT")).toHaveLength(2));
+    expect(bodyOf(calls.filter((c) => c.method === "PUT")[1])).toEqual({
+      values: { apiKey: "sk-org-key-fixed", models: [{ id: "gpt-5" }] },
+    });
+  });
 });
