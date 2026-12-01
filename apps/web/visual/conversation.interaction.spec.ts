@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { openInteractive } from "./reference-page";
+import { openInteractive, waitForCatalogReady } from "./reference-page";
 
 /**
  * Conversation-page interaction (design spec §6.11, §6.16.8–§6.16.9; §9.5): opening a tool line,
@@ -76,10 +76,10 @@ test("reduced motion: opening is instant", async ({ page }) => {
 
 const TEMPLATE = "/dev/ui/templates/conversation";
 
-async function openTemplate(page: Page, width = 1440) {
+async function openTemplate(page: Page, width = 1440, javaScriptEnabled = true) {
   await page.setViewportSize({ width, height: 900 });
   await page.goto(TEMPLATE);
-  await page.waitForLoadState("networkidle");
+  if (javaScriptEnabled) await waitForCatalogReady(page);
 }
 
 const titleButton = (page: Page, name: string) =>
@@ -106,7 +106,7 @@ test("the resize handle moves by 16 with the arrow keys, is clamped and remember
   await openTemplate(page);
   await page.evaluate(() => localStorage.removeItem("cap.chat.panelWidth"));
   await page.reload();
-  await page.waitForLoadState("networkidle");
+  await waitForCatalogReady(page);
   const handle = page.getByRole("separator", { name: "调整右侧面板宽度" });
   const panel = page.locator('[data-part="panel-slot"]');
   const width = () => panel.evaluate((e) => Math.round(e.getBoundingClientRect().width));
@@ -125,7 +125,7 @@ test("the resize handle moves by 16 with the arrow keys, is clamped and remember
   await page.keyboard.press("End");
   await expect.poll(width).toBe(704);
   await page.reload();
-  await page.waitForLoadState("networkidle");
+  await waitForCatalogReady(page);
   await expect.poll(width).toBe(704);
 });
 
@@ -162,8 +162,7 @@ test("390: the composer stays inside the 16 px gutters", async ({ page }) => {
 // chip) fits the composer: the chip is the dot and the count, the send button stays inside.
 test("390: with the agents chip the send button stays inside the composer", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/dev/ui/reference/agents-chip");
-  await page.waitForLoadState("networkidle");
+  await openInteractive(page, "/dev/ui/reference/agents-chip");
   const b = page.locator('[data-ref-block="agents-chip-narrow"]');
   const composer = await b.locator('[data-part="composer"]').boundingBox();
   const send = await b.locator('[data-part="send"]').boundingBox();
@@ -188,7 +187,7 @@ test.describe("before hydration (JS off)", () => {
   test.use({ javaScriptEnabled: false });
   for (const width of [959, 640]) {
     test(`no horizontal page scroll at ${width}`, async ({ page }) => {
-      await openTemplate(page, width);
+      await openTemplate(page, width, false);
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
       );
@@ -199,8 +198,7 @@ test.describe("before hydration (JS off)", () => {
 
 test("reduced motion: opening a sub-agent group is instant", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto("/dev/ui/reference/subagent-group");
-  await page.waitForLoadState("networkidle");
+  await openInteractive(page, "/dev/ui/reference/subagent-group");
   const head = block(page, "subagent-group-done").locator('[data-part="tool-line"]');
   await head.click();
   await expect(head).toHaveAttribute("aria-expanded", "true");
@@ -211,8 +209,7 @@ test("reduced motion: opening a sub-agent group is instant", async ({ page }) =>
 test("the skill bubble's disclosure chevron is muted like its label (§6.16.6)", async ({
   page,
 }) => {
-  await page.goto("/dev/ui/reference/user-bubble");
-  await page.waitForLoadState("networkidle");
+  await openInteractive(page, "/dev/ui/reference/user-bubble");
   const details = block(page, "user-bubble-skill").locator(".cb-bubble-details");
   // the details line is `muted` (size table); its chevron takes the same color, as in the reference
   const colors = await details.evaluate((d) => {
@@ -235,7 +232,7 @@ async function rightForm(page: Page): Promise<"inline" | "sheet" | "pushed" | "n
 test("resize keeps the right area", async ({ page }) => {
   await openTemplate(page, 1300);
   await page.goto(`${TEMPLATE}#properties`);
-  await page.waitForLoadState("networkidle");
+  await expect(page.locator('[data-part="properties"]')).toBeVisible();
   const expected: [number, "inline" | "sheet" | "pushed"][] = [
     [1300, "inline"],
     [900, "sheet"],
@@ -255,7 +252,7 @@ test("resize keeps the right area", async ({ page }) => {
 test("the pushed right area goes back and clears the hash", async ({ page }) => {
   await openTemplate(page, 500);
   await page.goto(`${TEMPLATE}#properties`);
-  await page.waitForLoadState("networkidle");
+  await expect(page.locator('[data-part="properties"]')).toBeVisible();
   const pushed = page.locator('[data-part="pushed"]');
   await expect(pushed).toBeVisible();
   // inside the shell the one back is the top bar's, and the page fills the content area
@@ -272,8 +269,9 @@ for (const width of [1440, 1279, 959, 841, 840, 640, 600, 390, 382]) {
   test(`no horizontal page scroll at ${width}`, async ({ page }) => {
     await openTemplate(page, width);
     for (const hash of ["", "#properties", "#panel=files"]) {
-      await page.goto(`${TEMPLATE}${hash}`);
-      await page.waitForLoadState("networkidle");
+      if (hash) await page.goto(`${TEMPLATE}${hash}`);
+      const area = hash === "#properties" ? "properties" : "right-panel";
+      await expect(page.locator(`[data-part="${area}"]`)).toBeVisible();
       const overflow = await page.evaluate(() => ({
         doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         body: document.body.scrollWidth - document.body.clientWidth,

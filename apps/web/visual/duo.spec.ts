@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { openInteractive } from "./reference-page";
 
 /**
  * The iPhone Duo's two displays edge to edge (mobile layout spec §8): with the native strip's width
@@ -48,10 +49,8 @@ test.use({ hasTouch: true, isMobile: true });
 
 async function open(page: Page, path: string, display: Display, nativeNav: boolean) {
   await page.setViewportSize({ width: display.width, height: HEIGHT });
-  await page.goto(path);
-  await page.waitForLoadState("networkidle");
+  await openInteractive(page, path);
   await page.evaluate(() => document.fonts.ready);
-  await page.waitForFunction(() => document.querySelector("[data-ref-pending]") === null);
   await page.evaluate(
     ([inset, native]) => {
       const root = document.documentElement;

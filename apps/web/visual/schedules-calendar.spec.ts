@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { openInteractive } from "./reference-page";
 
 /**
  * The automations calendar page (calendar spec §11): the real `/automations` calendar view drawn
@@ -25,8 +26,7 @@ async function open(
   ]);
   await page.clock.setFixedTime(new Date("2026-11-12T10:24:00+08:00"));
   await page.setViewportSize({ width: opts.width ?? 1440, height: 900 });
-  await page.goto(`/dev/ui/pages/${route}${opts.hash ?? ""}`);
-  await page.waitForLoadState("networkidle");
+  await openInteractive(page, `/dev/ui/pages/${route}${opts.hash ?? ""}`);
   await page.evaluate(() => document.fonts.ready);
   // a phone's agenda rows, a month's lines, a week's blocks
   const part =

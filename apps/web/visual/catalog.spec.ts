@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { CATALOG_ROUTES, TEMPLATE_ROUTES } from "../src/dev/catalog/routes";
+import { openInteractive } from "./reference-page";
 import { heightFor, MATRIX_WIDTHS, SHORT_WINDOW } from "./size-matrix";
 
 const THEMES = ["dark", "light"] as const;
@@ -40,8 +41,7 @@ async function open(
   ]);
   await page.setViewportSize({ width, height });
   if (route === "overlays/toast") await page.clock.install();
-  await page.goto(`/dev/ui/${route}`);
-  await page.waitForLoadState("networkidle");
+  await openInteractive(page, `/dev/ui/${route}`);
   await page.evaluate(() => document.fonts.ready);
   await prepare(page, route);
 }
