@@ -1,5 +1,13 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.151
+
+### Patch Changes
+
+- a4bcdc0: Pin device-local rc.16, which drops the retired local device retirement proof.
+- Updated dependencies [a4bcdc0]
+  - @capybara-hq/kernel@0.1.0-rc.123
+
 ## 0.1.0-rc.150
 
 ### Patch Changes
