@@ -60,35 +60,44 @@ authenticates each connection directly. No shared connection changes role.
 | Bootstrap administrator | Creates roles and verifies database ACLs before app startup. Its credential stays with PostgreSQL initialization or the external database operator. |
 | Kernel owner/migrator | Owns the `capybara` schema and core objects. Only the one-shot migrator uses this login. Bootstrap and admin initialization use the runtime identity. |
 | Kernel runtime | A non-superuser, non-owner, non-BYPASSRLS login for API, worker, gateway and runtime CLI. Grant required core DML, routine execution and sequence usage, including defaults for future core objects. No plugin schema access or elevated role membership. Startup checks the core migration head read-only. |
-| `capybara_extensions` | Shared login for extension migrations and `ctx.db`. Owns all `plugin_*` schemas, application objects and migration journals. Grant database CONNECT and CREATE so the host can create new plugin schemas. Grant USAGE on `public` for installed PostgreSQL extensions. No privilege on `capybara`, superuser, BYPASSRLS, role creation or owner/runtime role membership. |
+| `capybara_extensions` | Shared login for extension migrations and `ctx.db`. Owns all `plugin_*` schemas, application objects and migration journals. Grant database CONNECT and CREATE so the host can create new plugin schemas. Grant USAGE on `public` for pgvector only. No access to `capybara` or other objects in `public`, and no superuser, BYPASSRLS, role creation or owner/runtime role membership. |
 
-### D3. Shared in-process extension login (maintainer decision pending)
+### D3. Shared in-process extension login (decided)
 
-Use one `capybara_extensions` login and set `search_path` to each extension's own schema followed by
-`public` on its pool and migration sessions. Catalog install and config-declared startup use the
-same configured login with the existing package approval and name ownership rules. The shared login
-owns all plugin schemas, so a schema-qualified query can access another plugin schema. Pool
-separation selects name resolution and carries scope, and the login separates extension SQL from
-kernel SQL. In-process extensions remain fully trusted. The batch has no per-extension account
-provisioner or credential store. Design individual credentials with the
-[batch 4 out-of-process tier](https://github.com/capybara-hq/core/issues/1196).
+Use one `capybara_extensions` login. It owns all `plugin_*` schemas and has database CREATE
+for new schemas. Use one scoped pool per extension and set its `search_path` to the
+extension's schema followed by `public` for pgvector. Pool separation controls name
+resolution and tenant scope. The shared login separates extension SQL from kernel SQL
+and can access other plugin schemas it owns. In-process extensions remain fully trusted.
 
-For existing deployments the one-shot owner/bootstrap workflow validates ownership and transfers
-known plugin objects and journals to the shared login. Check the expected schema inventory and
-refuse unexpected ownership. Avoid cluster-wide reassignment. Reuse the existing extension
-migration lock and install digest. Use the extension URL for migration and downgrade journals.
-A failed migration leaves the extension inactive and does not publish the digest. Close bounded
-per-extension pools on reload, disable, failed startup and shutdown after calls settle.
+Put credential lookup behind a kernel-internal `ExtensionDbIdentity` interface.
+Its `resolve(extensionName)` method accepts the canonical extension name and returns the
+database login and secret connection material for that extension. It returns the same
+configured `db.extensionsUrl` identity for every extension in this batch. Catalog install,
+config-declared startup, migration and downgrade journal access, and `ctx.db` pool creation
+all resolve through this interface. Keep credentials in the host. Use existing package
+approval and name ownership rules, without a provisioner or per-extension credential store.
+
+In the one-shot owner/bootstrap workflow, validate schema, object and journal ownership
+and transfer each known schema and its owned objects to the target login supplied for
+that extension. Use the same schema-scoped transfer when
+[Batch 4's out-of-process tier](https://github.com/capybara-hq/core/issues/1196) changes
+the identity resolver to individual extension logins. Validate existing ownership, refuse
+unexpected objects and avoid cluster-wide reassignment. Preserve migration checksums and
+use the existing migration lock and install digest. Failed migration leaves the extension
+inactive without publishing a digest. Drain and close the pool before changing its identity,
+and close bounded pools after calls settle on reload, disable, failed startup and shutdown.
 
 ### pgvector and the public schema
 
 Keep pgvector in `public` and leave existing `vector` and `real[]` storage intact. Revoke `CREATE`
 on `public` from `PUBLIC`. Grant `USAGE` to the extension role, with no direct `CREATE` grant or
-elevated membership. Treat `public` as an operator-managed PostgreSQL extension namespace.
-A database inventory test must show that every object in `public` belongs to an installed
-PostgreSQL extension. Check membership through `pg_depend` and include relevant schemas' objects
-through the catalog, including functions, operators and types. A non-member object fails the
-inventory. Verify memory read and write behavior for existing vector and array storage and for
+elevated membership. Schema USAGE allows lookup of pgvector. Check effective object privileges
+separately, including privileges inherited from `PUBLIC`, so the shared login can use pgvector's
+required types, functions and operators and cannot access other objects in `public`. Keep
+`public` operator-managed. Inventory catalog objects including functions, operators and types
+through `pg_depend`. Fail on any object outside an installed PostgreSQL extension or any
+non-pgvector object accessible to the extension login. Verify memory read and write behavior for existing vector and array storage and for
 a fresh database with and without pgvector.
 [Core installation](../../../packages/kernel/src/migrations/0123_pgvector.sql)
 
@@ -97,7 +106,7 @@ a fresh database with and without pgvector.
 Make `capybara-plugin check` emit an error for foreign-schema references in plugin migration SQL.
 The rule applies to reads as well as writes and recognizes quoted identifiers and common DDL/DML
 forms. Permit unqualified names and the plugin's own schema. Preserve the narrow use of built-in
-PostgreSQL objects and resolve approved extension members via the controlled `public` search path.
+PostgreSQL objects and resolve pgvector via the controlled `public` search path.
 Use fixtures that fail before the rule lands and record the rule and CI scope in
 `tools/checks/README.md`. Keep package review for other sensitive SQL. The static check complements
 the PostgreSQL privilege boundary and cannot establish isolation between schemas owned by the
@@ -203,8 +212,8 @@ The runtime fails closed when required role or policy health is absent in enforc
   enabling RLS in production. Specify plugin org policies and the extension schema owner for
   migrations.
 - **Extensions**, document that `ctx.db` and extension migration sessions use
-  `capybara_extensions` under D3 and that the shared role owns `plugin_*`. Each pool has a
-  schema-specific search path.
+  `capybara_extensions` under D3 and that the shared role owns `plugin_*`. The host resolves credentials through `ExtensionDbIdentity`. Each pool has a schema-specific
+  search path.
 - **Config**, document the new secret, non-hot DB URLs and which processes receive each credential.
 - **Multi-replica discipline**, extend the line about scoping every connection to extension pools.
   Keep existing job and outbox payloads and derive tenant scope at persisted entry points.

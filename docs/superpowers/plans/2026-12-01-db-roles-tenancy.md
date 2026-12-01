@@ -6,7 +6,7 @@
 
 **Status.** Draft for maintainer approval. Phase 4a is startable now under #1175.
 Start the remaining tasks after approval of the [design](../specs/2026-12-01-db-roles-tenancy-design.md)
-and this plan. D3 additionally needs a maintainer decision before the credential PRs.
+and this plan. D3 is decided.
 [#1190](https://github.com/capybara-hq/core/pull/1190) merged at `d1562ebd0`.
 Track exit criteria in [#1175](https://github.com/capybara-hq/core/issues/1175).
 Use separate worktrees and mergeable PRs for the slices below. Allocate migration numbers
@@ -15,8 +15,9 @@ against current `origin/main` immediately before merge.
 **Goal:** Enforce database identity and tenant row boundaries for kernel and extension access.
 
 **Architecture:** Keep the owner login in the one-shot migrator, give the kernel a non-owner
-runtime login, and use a shared extension login with one scoped pool per extension under pending D3. Finish the scope audit
-and event ownership migration before enabling RLS in tests and production.
+runtime login, and resolve the shared extension login through `ExtensionDbIdentity`. Each
+extension keeps its own scoped pool. Finish the scope audit and event ownership migration
+before enabling RLS in tests and production.
 
 **Tech Stack:** PostgreSQL 15/17, Kysely, NestJS, Docker Compose, Vitest and Testcontainers.
 
@@ -80,7 +81,7 @@ and event ownership migration before enabling RLS in tests and production.
       transactional append path, event order and public contract. Run event and replay tests
       and the replay-evals zero-drift checks around any model-visible change.
 
-## 3. Ordered database role and plugin PRs (after D3 approval)
+## 3. Ordered database role and plugin PRs
 
 ### PR 3a. Prepare database identities and core migration readiness
 
@@ -96,8 +97,9 @@ and event ownership migration before enabling RLS in tests and production.
       Prepare the role config before flipping production traffic in PR 3b.
 - [ ] Grant the shared extension role database CONNECT and CREATE for its schemas. Revoke CREATE
       on `public` from `PUBLIC` and grant USAGE on `public` to the extension role. Add the
-      catalog inventory test and prove it fails on a non-extension member. Verify memory works
-      with and without pgvector, including existing vector and array columns.
+      catalog inventory test and prove it fails on a non-extension member or a non-pgvector
+      object accessible through inherited privileges. Verify memory works with and without
+      pgvector, including existing vector and array columns.
 - [ ] Update the Config line in `AGENTS.md` when the URLs land. Regenerate config docs.
 
 ### PR 3b. Move extension migration and runtime connections to the shared login
@@ -105,15 +107,21 @@ and event ownership migration before enabling RLS in tests and production.
 **Files.** Core DB migrator, extension host, `ctx.db`, scoped dialect, test fixtures,
 extension guidance and `AGENTS.md`.
 
-- [ ] In one-shot setup transfer known plugin schemas, objects and journals to
-      `capybara_extensions`. Assert checksums and existing data survive. Route catalog and
-      config-declared migration sessions and downgrade journal reads to the extension URL.
-      Keep the lock and publish the digest only after successful migrations.
-- [ ] Use a bounded scoped pool per extension with its own schema followed by `public`
-      as search path. Exercise concurrent activation, failure/retry, reload and shutdown.
-      Test shared-role schema creation and valid plugin SQL. Assert that both `ctx.db` and
-      migrations are denied access to kernel objects. Document the trust boundary and the
-      [batch 4 tier](https://github.com/capybara-hq/core/issues/1196) for individual credentials.
+- [ ] Define kernel-internal `ExtensionDbIdentity.resolve(extensionName)` to return login and
+      secret connection material. Default to the shared `db.extensionsUrl` identity for every
+      canonical extension name. Resolve catalog and config-declared migrations, downgrade
+      journal reads and `ctx.db` pools through the interface. Test the same configured login
+      for two extensions and ensure each session gets its own search path.
+- [ ] In one-shot setup, transfer each known plugin schema, owned objects and migration journal
+      to its resolved target login. Test the transfer first to the shared login and then, on a
+      disposable database, to two different target logins to prove it can be re-run for
+      [Batch 4](https://github.com/capybara-hq/core/issues/1196). Verify that unrelated objects,
+      checksums and stored data survive. Keep the migration lock and publish the digest only
+      after successful migrations.
+- [ ] Use a bounded scoped pool per extension with its schema followed by `public` for pgvector.
+      Exercise concurrent activation, failure/retry, reload and shutdown. Verify that schema
+      creation and plugin SQL succeed with the shared login. Check that actual migration and
+      runtime sessions cannot access kernel objects or non-pgvector objects in `public`.
 - [ ] Coordinate the runtime credential flip with the new extension host. Rehearse old and new
       releases with policies dark. Retire the old serving credential after its replicas drain.
       Provide the local policy helper before official plugin migrations need it.
