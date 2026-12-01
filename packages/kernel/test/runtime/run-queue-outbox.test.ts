@@ -260,9 +260,11 @@ describe("RunQueue.ensureRun through the outbox", () => {
     await agePastGrace(run?.id as string);
     // Redis is down: no BullMQ job, but the row is pending, so the stop broadcasts instead
     // (whether such a run lost its job is the run-orphan-check's question)
-    expect(await api.app.get(RunQueue).abortIfOrphaned(convId, run?.id as string, null)).toBe(
-      false,
-    );
+    expect(
+      await withOrgScope(orgId, () =>
+        api.app.get(RunQueue).abortIfOrphaned(convId, run?.id as string, null),
+      ),
+    ).toBe(false);
     expect(await runRows(convId)).toEqual([expect.objectContaining({ status: "queued" })]);
   });
 
@@ -298,7 +300,7 @@ describe("RunQueue.ensureRun through the outbox", () => {
       .where("id", "=", first?.id as string)
       .execute();
     failing = true;
-    const second = await api.app.get(RunQueue).ensureRun(convId);
+    const second = await withOrgScope(orgId, () => api.app.get(RunQueue).ensureRun(convId));
     expect(second).not.toBeNull();
     const again = `${runJobId(convId, seq)}-2`;
     const row = await db
@@ -340,13 +342,15 @@ describe("RunQueue.ensureRun through the outbox", () => {
       })
       .execute();
     // a parent's message that reached the idle sub-agent (childWakeIn's pending message)
-    const [msg] = await api.app.get(EventLog).append(child, [
-      {
-        type: "user_message",
-        payload: { content: [{ type: "text", text: "echo:child" }], authorAccountId: ownerId },
-      },
-    ]);
-    const runId = await api.app.get(RunQueue).ensureRun(child);
+    const [msg] = await withOrgScope(orgId, () =>
+      api.app.get(EventLog).append(child, [
+        {
+          type: "user_message",
+          payload: { content: [{ type: "text", text: "echo:child" }], authorAccountId: ownerId },
+        },
+      ]),
+    );
+    const runId = await withOrgScope(orgId, () => api.app.get(RunQueue).ensureRun(child));
     expect(runId).not.toBeNull();
     expect(await owedRows(child)).toEqual([
       expect.objectContaining({

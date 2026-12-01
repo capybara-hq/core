@@ -11,6 +11,7 @@ import type { ConversationEvent, EventPayload } from "../../../src/conversations
 import { ConversationQueue } from "../../../src/conversations/queue.service.js";
 import { type KernelSchemaDb, kernelDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../../src/infra/outbox/outbox.dispatcher.js";
 import { RunAbort } from "../../../src/runtime/abort.js";
 import { RunFinish } from "../../../src/runtime/run-finish.js";
@@ -177,11 +178,13 @@ async function parentRun(opts: { conv?: string; seq?: number; step?: number } = 
 
 /** Dispatches a background `Agent` child through the kernel's dispatch (its own deps). */
 async function dispatchChild(ctx: Awaited<ReturnType<typeof parentRun>>["ctx"]) {
-  const out = await k.app.get(SubagentsService).dispatch({
-    ctx,
-    callId: "c1",
-    input: { description: "Task", prompt: "do the task" },
-  });
+  const out = await withOrgScope(orgId, () =>
+    k.app.get(SubagentsService).dispatch({
+      ctx,
+      callId: "c1",
+      input: { description: "Task", prompt: "do the task" },
+    }),
+  );
   if (out.kind !== "dispatched") throw new Error(`not dispatched: ${out.content}`);
   return out;
 }
@@ -200,24 +203,28 @@ async function forkParent() {
     arguments: "go",
     mode: "fork" as const,
   };
-  const [msg] = await k.app.get(EventLog).append(conv, [
-    {
-      type: "user_message",
-      payload: {
-        content: [{ type: "text", text: "/forky go" }],
-        authorAccountId: ownerId,
-        skill,
+  const [msg] = await withOrgScope(orgId, () =>
+    k.app.get(EventLog).append(conv, [
+      {
+        type: "user_message",
+        payload: {
+          content: [{ type: "text", text: "/forky go" }],
+          authorAccountId: ownerId,
+          skill,
+        },
       },
-    },
-  ]);
+    ]),
+  );
   const seq = (msg as ConversationEvent).seq;
   const { runId, ctx } = await parentRun({ conv, seq, step: 0 });
-  const out = await k.app.get(SubagentsService).dispatch({
-    ctx,
-    callId: skillCallId(seq),
-    input: { description: "forky", prompt: "go" },
-    forSkill: { seq, skill, warnings: [], task: () => "Run the forky skill." },
-  });
+  const out = await withOrgScope(orgId, () =>
+    k.app.get(SubagentsService).dispatch({
+      ctx,
+      callId: skillCallId(seq),
+      input: { description: "forky", prompt: "go" },
+      forSkill: { seq, skill, warnings: [], task: () => "Run the forky skill." },
+    }),
+  );
   if (out.kind !== "dispatched") throw new Error(`not dispatched: ${out.content}`);
   return { conv, runId, seq, childRunId: out.childRunId };
 }
@@ -331,27 +338,31 @@ describe("sub-agent work owed in its transactions", () => {
       .set({ status: "running" })
       .where("id", "=", out.childRunId)
       .execute();
-    await k.app.get(EventLog).append(out.childConversationId, [
-      {
-        type: "assistant_message",
-        runId: out.childRunId,
-        idemKey: `assistant:${out.childRunId}:by-hand`,
-        payload: {
-          step: 1,
-          content: [{ type: "text", text: "child result" }],
-          stopReason: "end_turn",
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(out.childConversationId, [
+        {
+          type: "assistant_message",
+          runId: out.childRunId,
+          idemKey: `assistant:${out.childRunId}:by-hand`,
+          payload: {
+            step: 1,
+            content: [{ type: "text", text: "child result" }],
+            stopReason: "end_turn",
+          },
         },
-      },
-    ]);
+      ]),
+    );
     failing = true;
     // the terminal transaction alone: the worker died before it reported to the parent
-    await k.app.get(RunFinish).finish({
-      conversationId: out.childConversationId,
-      runId: out.childRunId,
-      status: "completed",
-      consumed: null,
-      event: runFinished,
-    });
+    await withOrgScope(orgId, () =>
+      k.app.get(RunFinish).finish({
+        conversationId: out.childConversationId,
+        runId: out.childRunId,
+        status: "completed",
+        consumed: null,
+        event: runFinished,
+      }),
+    );
     expect(ofType(await eventsOf(db, conv), "subagent_delivery")).toEqual([]);
     const rows = await owed(DELIVER_TO_PARENT_JOB);
     expect(rows).toEqual([
@@ -383,13 +394,15 @@ describe("sub-agent work owed in its transactions", () => {
     const { conv, runId, childRunId } = await forkParent();
     failing = true;
     // the parent's terminal transaction alone: its worker died before stopping the child
-    await k.app.get(RunFinish).finish({
-      conversationId: conv,
-      runId,
-      status: "completed",
-      consumed: null,
-      event: runFinished,
-    });
+    await withOrgScope(orgId, () =>
+      k.app.get(RunFinish).finish({
+        conversationId: conv,
+        runId,
+        status: "completed",
+        consumed: null,
+        event: runFinished,
+      }),
+    );
     const rows = await owed(STOP_TREE_JOB);
     expect(rows).toEqual([
       {
@@ -435,8 +448,8 @@ describe("sub-agent work owed in its transactions", () => {
         locked: Subject,
       ): Promise<void>;
     };
-    const subject = await conversations.deletionSubject(orgId, conv);
-    await conversations.markDeleted(orgId, conv, ownerId, subject);
+    const subject = await withOrgScope(orgId, () => conversations.deletionSubject(orgId, conv));
+    await withOrgScope(orgId, () => conversations.markDeleted(orgId, conv, ownerId, subject));
     const rows = await owed(STOP_TREE_JOB);
     expect(rows).toEqual([
       {
@@ -468,16 +481,18 @@ describe("sub-agent work owed in its transactions", () => {
   it("a parent's terminal transaction leaves no open Agent call", async () => {
     const { conv, runId, seq } = await forkParent();
     // a terminal path that writes no report of its own (an orphan repair, an eval's finish)
-    const toSeq = await k.app.get(RunFinish).finish({
-      conversationId: conv,
-      runId,
-      status: "failed",
-      consumed: null,
-      event: {
-        type: "run_failed",
-        payload: { error: { code: "run.orphaned", message: "The run was lost" } },
-      },
-    });
+    const toSeq = await withOrgScope(orgId, () =>
+      k.app.get(RunFinish).finish({
+        conversationId: conv,
+        runId,
+        status: "failed",
+        consumed: null,
+        event: {
+          type: "run_failed",
+          payload: { error: { code: "run.orphaned", message: "The run was lost" } },
+        },
+      }),
+    );
     const events = await eventsOf(db, conv);
     const report = ofType(events, "skill_fork_result");
     expect(report).toHaveLength(1);
@@ -516,19 +531,24 @@ describe("sub-agent work owed in its transactions", () => {
         subagent_depth: 1,
       })
       .execute();
-    const [msg] = await k.app.get(EventLog).append(child, [
-      {
-        type: "user_message",
-        payload: { content: [{ type: "text", text: "one more thing" }], authorAccountId: ownerId },
-      },
-    ]);
+    const [msg] = await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(child, [
+        {
+          type: "user_message",
+          payload: {
+            content: [{ type: "text", text: "one more thing" }],
+            authorAccountId: ownerId,
+          },
+        },
+      ]),
+    );
     const seq = (msg as ConversationEvent).seq;
     failing = true;
     // the unpause's transaction alone: the process died before its direct `wakeHeldTree`
     const queue = k.app.get(ConversationQueue) as unknown as {
       resumeIn(orgId: string, conversationId: string): Promise<void>;
     };
-    await queue.resumeIn(orgId, root);
+    await withOrgScope(orgId, () => queue.resumeIn(orgId, root));
     const rows = (await owed(ENSURE_RUN_JOB)).filter((r) => r.job_id.includes(child));
     expect(rows).toEqual([
       {

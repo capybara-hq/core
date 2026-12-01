@@ -343,20 +343,22 @@ describe("manual compaction", () => {
     const { orgId, conv } = await setup();
     await seedTurns(orgId, conv, 5);
     // a step stopped mid-reply: the assistant message keeps its tool call, no result follows
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "assistant_message",
-        runId: randomUUID(),
-        payload: {
-          step: 1,
-          content: [
-            { type: "text", text: "Let me look." },
-            { type: "tool_call", id: "call-aborted", name: "ReadToolOutput", input: {} },
-          ],
-          stopReason: "aborted",
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "assistant_message",
+          runId: randomUUID(),
+          payload: {
+            step: 1,
+            content: [
+              { type: "text", text: "Let me look." },
+              { type: "tool_call", id: "call-aborted", name: "ReadToolOutput", input: {} },
+            ],
+            stopReason: "aborted",
+          },
         },
-      },
-    ]);
+      ]),
+    );
     const runId = await compacted(conv, orgId);
     const events = await eventsOf(db, conv);
     const summaries = ev(events, "compaction_summary").filter((e) => e.runId === runId);
@@ -753,21 +755,23 @@ describe("idle compact runs (idle compaction spec §5.1, §5.2)", () => {
     await seedTurns(orgId, conv, 6);
     const armedSeq = await armedSeqOf(conv);
     // what the title and prompt-suggestion jobs append after a run ended (no runId)
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "usage",
-        payload: {
-          step: 0,
-          provider: "model-fake",
-          model: "fake-1",
-          inputTokens: 10,
-          outputTokens: 2,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          purpose: "title",
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "usage",
+          payload: {
+            step: 0,
+            provider: "model-fake",
+            model: "fake-1",
+            inputTokens: 10,
+            outputTokens: 2,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            purpose: "title",
+          },
         },
-      },
-    ]);
+      ]),
+    );
     const runId = await startIdle(orgId, conv, armedSeq);
     expect(runId).not.toBeNull();
     await runStatus(runId as string, "completed");

@@ -528,7 +528,9 @@ describe("project knowledge at run start", () => {
     // idem key holds
     await db.updateTable("runs").set({ status: "running" }).where("id", "=", runId).execute();
     try {
-      const claim = await k.app.get(RunExecution).claim(convId, runId, randomUUID());
+      const claim = await withOrgScope(orgId, () =>
+        k.app.get(RunExecution).claim(convId, runId, randomUUID()),
+      );
       if (!claim) throw new Error("the run could not be claimed");
       expect(
         await k.app.get(RunExecution).withClaim(

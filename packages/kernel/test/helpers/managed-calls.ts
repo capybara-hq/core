@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { SandboxHandle } from "@capybara-hq/plugin-sdk";
 import type { Kysely } from "kysely";
+import { resolveConversationOrg } from "../../src/conversations/job-org.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { type ExecutionClaim, RunExecution } from "../../src/runtime/run-execution.js";
 import {
   type HeldProvider,
@@ -26,6 +28,7 @@ export async function startClaimedRun(
   raw: Kysely<unknown>,
   conversationId: string,
   accountId: string,
+  automationRunId: string | null = null,
 ): Promise<{ runId: string; claim: ExecutionClaim }> {
   // biome-ignore lint/suspicious/noExplicitAny: the test pool carries no schema types
   const db = kernelDb(raw as Kysely<any>);
@@ -39,9 +42,14 @@ export async function startClaimedRun(
       status: "running",
       agent_version: 1,
       trigger_seq: 0,
+      automation_run_id: automationRunId,
     })
     .execute();
-  const claim = await k.app.get(RunExecution).claim(conversationId, runId, randomUUID());
+  const orgId = await resolveConversationOrg(db, conversationId);
+  if (!orgId) throw new Error("the fixture conversation has no owner");
+  const claim = await withOrgScope(orgId, () =>
+    k.app.get(RunExecution).claim(conversationId, runId, randomUUID()),
+  );
   if (!claim) throw new Error("the run could not be claimed");
   return { runId, claim };
 }

@@ -16,3 +16,22 @@ export async function resolveConversationOrg(
   );
   return row?.org_id;
 }
+
+/** A run backstop may carry just its run id. When both ids are present they must agree. */
+export async function resolveRunOrg(
+  db: KernelSchemaDb,
+  runId: string,
+  conversationId?: string,
+): Promise<string | undefined> {
+  // org-filter: deployment-wide lookup of the conversation owner of a queued run id
+  const row = await asPlatform("resolve the org of a queued run", () =>
+    db
+      .selectFrom("runs as r")
+      .innerJoin("conversations as c", "c.id", "r.conversation_id")
+      .select("c.org_id")
+      .where("r.id", "=", runId)
+      .$if(conversationId !== undefined, (q) => q.where("c.id", "=", conversationId as string))
+      .executeTakeFirst(),
+  );
+  return row?.org_id;
+}

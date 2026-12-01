@@ -12,6 +12,7 @@ import { createDb } from "../../src/db/pool.js";
 import { HookNeedsConfigError } from "../../src/extensions/hooks.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_JOBS } from "../../src/infra/outbox/registry.js";
 import { createLogger } from "../../src/log.js";
 import {
@@ -28,6 +29,7 @@ import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
   createConv,
+  createOrg,
   createOrgWithProviders,
   eventsOf,
   PW,
@@ -263,40 +265,42 @@ describe("usage.report delivery", () => {
     const runId = (step as ConversationEvent).runId;
     if (runId === null) throw new Error("the turn's usage event has no run");
     // the two calls of a chunked compaction, as the kernel writes them
-    const appended = await k.app.get(EventLog).append(conv, [
-      {
-        type: "usage",
-        runId,
-        payload: {
-          step: 0,
-          provider: "model-fake",
-          model: "fake-1",
-          inputTokens: 1200,
-          outputTokens: 80,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          purpose: "compaction",
-          chunk: 1,
-          chunks: 2,
+    const appended = await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "usage",
+          runId,
+          payload: {
+            step: 0,
+            provider: "model-fake",
+            model: "fake-1",
+            inputTokens: 1200,
+            outputTokens: 80,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            purpose: "compaction",
+            chunk: 1,
+            chunks: 2,
+          },
         },
-      },
-      {
-        type: "usage",
-        runId,
-        payload: {
-          step: 0,
-          provider: "model-fake",
-          model: "fake-1",
-          inputTokens: 800,
-          outputTokens: 70,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          purpose: "compaction",
-          chunk: 2,
-          chunks: 2,
+        {
+          type: "usage",
+          runId,
+          payload: {
+            step: 0,
+            provider: "model-fake",
+            model: "fake-1",
+            inputTokens: 800,
+            outputTokens: 70,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            purpose: "compaction",
+            chunk: 2,
+            chunks: 2,
+          },
         },
-      },
-    ]);
+      ]),
+    );
     const ids = appended.map(idOf);
     for (const e of appended) {
       await addJob({ conversationId: conv, seq: e.seq }, usageReportJobId(conv, e.seq));
@@ -496,6 +500,41 @@ describe("UsageReporter (standalone, own Valkey)", () => {
 
   beforeEach(async () => {
     await conn2.flushdb();
+  });
+
+  it("delivers identifier-only jobs in the persisted org of each usage record", async () => {
+    const otherOrg = await createOrg(owner, "Other metered org");
+    const usage = await db
+      .insertInto("model_usage")
+      .values({
+        org_id: otherOrg,
+        extension: "embed-consumer",
+        purpose: "embed-consumer.memory",
+        provider: "model-fake",
+        model: "fake-embed",
+        input_tokens: 1,
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const scopes = new Map<string, ReturnType<typeof currentScope>>();
+    const r = reporter(
+      {
+        x: async (payload) => {
+          scopes.set(payload.eventId, currentScope());
+        },
+      },
+      ["x"],
+    );
+    r.startWorker();
+    try {
+      await r.enqueue(ev.conv, ev.seq);
+      await r.enqueueUsage(usage.id);
+      await waitFor(async () => scopes.size === 2, 10_000, "both usage reports delivered");
+      expect(scopes.get(`${ev.conv}/${ev.seq}`)).toEqual({ kind: "org", orgId });
+      expect(scopes.get(usage.id)).toEqual({ kind: "org", orgId: otherOrg });
+    } finally {
+      await r.stop();
+    }
   });
 
   it("retries exhausted: the plugin is called once per attempt, then an error is logged", async () => {

@@ -8,6 +8,7 @@ import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import type { ApiTokenService } from "../../src/identity/api-tokens.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
 import { ToolOutputs } from "../../src/tools/outputs.js";
@@ -314,31 +315,33 @@ describe("Conversation HTTP", () => {
     const gone = await accounts.createLocal({ login: "gone", password: PW, displayName: "Gone" });
     await sql`UPDATE capybara.accounts SET avatar = ${JSON.stringify({ kind: "upload", uploadId: "u1" })}::jsonb
       WHERE id = ${adm.account.id}`.execute(raw);
-    await k.app.get(EventLog).append(conv.id, [
-      {
-        type: "user_message",
-        payload: { content: [{ type: "text", text: "hi" }], authorAccountId: owner.id },
-      },
-      {
-        type: "run_started",
-        runId: "r1",
-        payload: {
-          agentVersion: 1,
-          model: { provider: "model-fake", model: "fake-1" },
-          triggerAccountId: owner.id,
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv.id, [
+        {
+          type: "user_message",
+          payload: { content: [{ type: "text", text: "hi" }], authorAccountId: owner.id },
         },
-      },
-      {
-        type: "run_aborted",
-        runId: "r1",
-        payload: { byAccountId: adm.account.id, reason: "user" },
-      },
-      {
-        type: "run_aborted",
-        runId: "r2",
-        payload: { byAccountId: gone.id, reason: "user" },
-      },
-    ]);
+        {
+          type: "run_started",
+          runId: "r1",
+          payload: {
+            agentVersion: 1,
+            model: { provider: "model-fake", model: "fake-1" },
+            triggerAccountId: owner.id,
+          },
+        },
+        {
+          type: "run_aborted",
+          runId: "r1",
+          payload: { byAccountId: adm.account.id, reason: "user" },
+        },
+        {
+          type: "run_aborted",
+          runId: "r2",
+          payload: { byAccountId: gone.id, reason: "user" },
+        },
+      ]),
+    );
     await sql`DELETE FROM capybara.accounts WHERE id = ${gone.id}`.execute(raw);
     const url = `/api/v1/orgs/${orgId}/conversations/${conv.id}/events`;
     for (const q of ["", "?before=end"]) {
@@ -390,18 +393,20 @@ describe("Conversation HTTP", () => {
       },
     });
     // 1 u · 2-4 run r1 (finished) · 5 u · 6-8 run r2 (failed) · 9 u · 10 run r3 (going)
-    await log.append(conv.id, [
-      user("a"),
-      started("r1"),
-      user("a2", "r1"),
-      { type: "run_finished", runId: "r1", payload: { reason: "completed", consumedUpToSeq: 3 } },
-      user("b"),
-      started("r2"),
-      user("b2", "r2"),
-      { type: "run_failed", runId: "r2", payload: { error: { code: "x", message: "x" } } },
-      user("c"),
-      started("r3"),
-    ]);
+    await withOrgScope(orgId, () =>
+      log.append(conv.id, [
+        user("a"),
+        started("r1"),
+        user("a2", "r1"),
+        { type: "run_finished", runId: "r1", payload: { reason: "completed", consumedUpToSeq: 3 } },
+        user("b"),
+        started("r2"),
+        user("b2", "r2"),
+        { type: "run_failed", runId: "r2", payload: { error: { code: "x", message: "x" } } },
+        user("c"),
+        started("r3"),
+      ]),
+    );
     const url = `/api/v1/orgs/${orgId}/conversations/${conv.id}/events`;
     const page = async (q: string) => {
       const res = await req({ method: "GET", url: `${url}${q}` });

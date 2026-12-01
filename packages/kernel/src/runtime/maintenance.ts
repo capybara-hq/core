@@ -17,6 +17,7 @@ import {
 import { BackgroundModule } from "../background/background.module.js";
 import { BG_WAKE_JOB, type BgWakeJobData } from "../background/wake-rules.js";
 import { EventLogModule } from "../conversations/event-log.js";
+import { resolveConversationOrg, resolveRunOrg } from "../conversations/job-org.js";
 import {
   ConversationNoticeDelivery,
   ConversationNoticesModule,
@@ -43,6 +44,8 @@ import {
   type HashOrgData,
 } from "../files/hash-job.js";
 import { FileLibraryJobsModule } from "../files/library-jobs.module.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { configuredProcessor } from "../infra/queue/configured-processor.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
 import { runJob } from "../infra/queue/run-job.js";
@@ -165,6 +168,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(TriggerDispatcher) private readonly triggers: Pick<TriggerDispatcher, "dispatch">,
     @Inject(EventCoalescer) private readonly coalescer: Pick<EventCoalescer, "flush">,
     @Inject(IdleCompactionJob) private readonly idleCompaction: Pick<IdleCompactionJob, "fire">,
+    @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(LoopbackGrants) private readonly loopback: Pick<LoopbackGrants, "refresh">,
   ) {
     super();
@@ -179,6 +183,28 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
   /** Starts consuming (worker role, after the extensions loaded; built with `autorun: false`). */
   start(): void {
     void this.worker.run().catch((err) => this.error(err));
+  }
+
+  private async inOwnerScope(
+    lookup: Promise<string | undefined>,
+    handle: () => Promise<unknown>,
+  ): Promise<void> {
+    const orgId = await lookup;
+    if (orgId !== undefined) await withOrgScope(orgId, handle);
+  }
+
+  private async waitOwner({ kind, id, runId }: WaitTimeoutData): Promise<string | undefined> {
+    if (kind === "subagents")
+      return runId === undefined ? undefined : resolveRunOrg(this.db.db, runId);
+    // org-filter: deployment-wide lookup of the owner of a queued approval or question timeout
+    const row = await asPlatform("resolve the org of a queued wait timeout", () =>
+      this.db
+        .selectFrom(kind === "approval" ? "approvals" : "questions")
+        .select("org_id")
+        .where("id", "=", id)
+        .executeTakeFirst(),
+    );
+    return row?.org_id;
   }
 
   private async dispatch(job: Job, token: string | undefined): Promise<void> {
@@ -212,7 +238,9 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         await this.deletion.stopOrg(job.data as StopDeletedOrgData);
         return;
       case WAIT_TIMEOUT_JOB:
-        await this.waits.processTimeout(job as Job<WaitTimeoutData>, token);
+        await this.inOwnerScope(this.waitOwner(job.data as WaitTimeoutData), () =>
+          this.waits.processTimeout(job as Job<WaitTimeoutData>, token),
+        );
         return;
       case SANDBOX_DESTROY_FOR_JOB:
         await runSandboxDestroyFor(this.sandbox, this.log, job);
@@ -231,7 +259,14 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       // a departed member's run stop, owed by the offboarding (transactional outbox spec §8.1)
       case RUN_STOP_JOB:
         try {
-          await this.offboarding.stopRun(job.data as RunStopJobData);
+          const data = job.data as RunStopJobData;
+          // A deleted run may already be purged. Its cancellation is a Redis signal only.
+          if (data.deleted) await this.offboarding.stopRun(data);
+          else
+            await this.inOwnerScope(
+              resolveRunOrg(this.db.db, data.runId, data.conversationId),
+              () => this.offboarding.stopRun(data),
+            );
         } catch (err) {
           // nothing stops the run after its last attempt: say so (the failed job is kept)
           if (job.attemptsMade + 1 >= (job.opts.attempts ?? 1)) {
@@ -248,21 +283,37 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       case BG_WAKE_JOB: {
         // fired before the window ended (clock skew): it reschedules under its next retry id
         const { conversationId, retry } = job.data as BgWakeJobData;
-        await this.runs.ensureRun(conversationId, { wakeRetry: (retry ?? 0) + 1 });
+        await this.inOwnerScope(resolveConversationOrg(this.db.db, conversationId), () =>
+          this.runs.ensureRun(conversationId, { wakeRetry: (retry ?? 0) + 1 }),
+        );
         return;
       }
       // the ensure-run backstop of a message, wake or run end (transactional outbox spec §6)
-      case ENSURE_RUN_JOB:
-        await this.runs.ensureRun((job.data as EnsureRunJobData).conversationId);
+      case ENSURE_RUN_JOB: {
+        const { conversationId } = job.data as EnsureRunJobData;
+        await this.inOwnerScope(resolveConversationOrg(this.db.db, conversationId), () =>
+          this.runs.ensureRun(conversationId),
+        );
         return;
+      }
       // the stops a run's end or a root's delete owes its sub-agent tree (outbox spec §6)
-      case STOP_TREE_JOB:
-        await processStopTree(this.waits, job.data as StopTreeJobData, this.deletion);
+      case STOP_TREE_JOB: {
+        const data = job.data as StopTreeJobData;
+        const owner =
+          "runId" in data
+            ? resolveRunOrg(this.db.db, data.runId)
+            : resolveConversationOrg(this.db.db, data.conversationId);
+        await this.inOwnerScope(owner, () => processStopTree(this.waits, data, this.deletion));
         return;
+      }
       // a finished sub-agent run's delivery to its parent (transactional outbox spec §6)
-      case DELIVER_TO_PARENT_JOB:
-        await processDeliverToParent(this.waits, job.data as DeliverToParentJobData);
+      case DELIVER_TO_PARENT_JOB: {
+        const data = job.data as DeliverToParentJobData;
+        await this.inOwnerScope(resolveRunOrg(this.db.db, data.childRunId), () =>
+          processDeliverToParent(this.waits, data),
+        );
         return;
+      }
       // one task run of an automation (scheduled tasks spec §6)
       case AUTOMATION_FIRE_JOB:
         await this.automations.fire((job.data as AutomationFireJobData).taskRunId);
