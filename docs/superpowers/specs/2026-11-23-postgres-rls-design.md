@@ -4,6 +4,10 @@ Issue: #115 (part 2). Status: phases 2–3 approved and being built (decisions i
 phases 4–5 wait for the numbers of §8. Written against core `main` at `d0860858c`. Part 1 of the issue, the static
 check `check:org-filter`, is its own PR (see §2).
 
+The [database roles and tenant isolation follow-up](2026-12-01-db-roles-tenancy-design.md)
+proposes the current sequence for phases 4–6 and reopens the decisions on conversation event
+ownership, runtime login roles and extension schemas. It is pending maintainer approval.
+
 Related: the Nest kernel spec (`2026-10-28-nest-kernel-design.md`: `KernelDb`, `@Transactional`,
 the role modules), the transactional outbox spec (`2026-11-12-transactional-outbox-design.md`),
 the writing-kernel-api and writing-migrations skills.
