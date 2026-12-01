@@ -240,7 +240,7 @@ describe("Admin model services and provider details", () => {
         const th = within(table).getByRole("columnheader", { name: m.models.admin.columns[k] });
         expect(th.style.width).toBe("80px");
       }
-      // The model column keeps a 240 px minimum so names are not cut to 「deepseek/dee」
+      // The model column keeps a 240 px minimum so names are not cut to "deepseek/dee"
       const head = within(table).getByRole("columnheader", { name: m.models.admin.columns.model });
       expect(head.style.width).toBe("240px");
       expect(within(large).getByText("200,000")).toBeTruthy();

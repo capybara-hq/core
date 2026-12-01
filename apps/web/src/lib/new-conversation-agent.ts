@@ -4,7 +4,7 @@ import type { ConversationGroup } from "./conversations";
 /**
  * The agents in the row's order: by this person's most recent conversation with each (the sidebar's
  * groups, most recent first), then by name. Returns the order and the ids that have a recent
- * conversation (the panel's 「最近用过」), most recent first.
+ * conversation (the panel's "Recently used" section), most recent first.
  */
 export function orderAgents(
   agents: Agent[],
