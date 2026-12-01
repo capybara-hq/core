@@ -10,6 +10,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { AccountsService } from "../../src/identity/accounts.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
 import { Credentials } from "../../src/tools/credentials.js";
@@ -218,21 +219,23 @@ describe("org readiness", () => {
       await members.add(orgId, peer.id, "member", owner.id);
       await enableExtensions(raw, orgId, "device-fake");
       const creds = k.app.get(Credentials);
-      await creds.setOAuthClient(orgId, connectorId, {
-        clientId: "test",
-        authMethod: "none",
-        tokenEndpoint: "https://example.com/token",
+      await withOrgScope(orgId, async () => {
+        await creds.setOAuthClient(orgId, connectorId, {
+          clientId: "test",
+          authMethod: "none",
+          tokenEndpoint: "https://example.com/token",
+        });
+        await creds.setOAuthTokens(
+          orgId,
+          connectorId,
+          { kind: "user", accountId: owner.id },
+          {
+            access_token: "test",
+            expires_at: null,
+            token_type: "Bearer",
+          },
+        );
       });
-      await creds.setOAuthTokens(
-        orgId,
-        connectorId,
-        { kind: "user", accountId: owner.id },
-        {
-          access_token: "test",
-          expires_at: null,
-          token_type: "Bearer",
-        },
-      );
       await db
         .insertInto("channel_connections")
         .values({
