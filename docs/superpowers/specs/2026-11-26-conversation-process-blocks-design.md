@@ -23,9 +23,9 @@ a burst of notifying IM messages, while the work in between (thinking, tools, to
 
 ## Goals
 
-1. **One process block per answer.** In a run, everything before the answer (thinking, tool calls,
-   narration) is one block; outside it are only the things a person must see: blocking cards,
-   pending actions, deliverables and the answer.
+1. **One process block per stretch of work.** Thinking, tool calls and narration stay together
+   until a thread message or file delivery ends the stretch. Blocking cards, pending actions,
+   deliverables and answers stay outside the rail.
 2. **Icons by kind** on every process line, monochrome, colour only for status.
 3. **A clear hierarchy**: the answer at full weight, the process one clear step lighter.
 4. **Cards as their own layer**, routed by one rule (does it wait for a person, must a person see
@@ -63,8 +63,11 @@ moves into the block (a `motion.expand` collapse; an instant move under reduced 
 In the web thread, a person's message (including a queued message delivered mid-run), an agent
 reply and a system message each stand at the same level and end the open process block at their
 position in the log (maintainer decision 2026-11-29). System messages include a sub-agent's
-delivery or report, a background task notice and standalone dividers. Later steps open a new block
-with its own head and counts. A sub-agent group and the end of the run (finished, stopped, failed)
+delivery or report, a background task notice and standalone dividers. Delivered files also end
+the current block, including a generating-image placeholder. The finished image fills the same
+files entry and keeps its key. Later steps open a new block with its own head and counts. While
+the run is live, a file boundary preserves the preceding block's live or waiting state, like
+a pending interjection. A sub-agent group and the end of the run (finished, stopped, failed)
 also end the block. A model fallback (`model_switched`) or compaction summary inside a block
 becomes a rail note.
 
@@ -136,8 +139,8 @@ only where it is still useful (a burst of parallel calls).
   is a Markdown task list) the rail is sectioned under the item that was current when each step
   ran (the first unchecked item of the latest list before the step); a section header per item,
   closed once the run's latest list has the item done (#924).
-- Only the run's latest block shows the live clock and running head. Earlier completed blocks
-  show "已处理" / "Worked" with counts from their own steps. When the run ends, only its last block
+- Only the run's latest live block shows the live clock. Earlier closed blocks retain their own
+  counts and state, including live blocks closed by a pending interjection or file delivery. When the run ends, only its last block
   shows the working time.
 - The head's pinned summary (the pinned card's title and badge): the title is the card
   contribution's, the badge its view's from the view cache when the card has been drawn, else the
@@ -192,7 +195,7 @@ it. Four classes:
 | Class | Members | Place |
 |---|---|---|
 | **Blocking** | approval, question, connect, device code, secure input, person fields | Outside the block, right after it. The block head turns to the waiting words in `accent`. Once decided, the card shrinks into a rail row ("已允许 · 你" / "Allowed · you") |
-| **Must see, non-blocking** | handoff link cards, reveals (initial password, invitation link), delivered files, edit summaries ("变更 3 个文件 +40 −12") | Lifted out of the block **as soon as they appear** (also while running). Merged by class: all handoffs and reveals of a turn in one pending entry, all handoffs of a turn in one list card ("2 项需要你处理 · 不阻塞，我已继续" / "2 things need you · not blocking, I carried on"), files in one grid. The originating call keeps its rail row |
+| **Must see, non-blocking** | handoff link cards, reveals (initial password, invitation link), delivered files, edit summaries ("变更 3 个文件 +40 −12") | Lifted out of the block **as soon as they appear** (also while running). Merged by class: all handoffs and reveals of a turn in one pending entry, all handoffs of a turn in one list card ("2 项需要你处理 · 不阻塞，我已继续" / "2 things need you · not blocking, I carried on"), files from the same tool group in one grid. The originating call keeps its rail row. A files entry ends the current block and the next step opens a new block |
 | **State** | todo (and any card declared pinned, §5) | Pinned under the block head, latest version only, updated in place; earlier versions are just rail rows. When the run finishes it folds into the head (its title and badge, "待办 4/4"); when the run stops or fails, the card stays outside the block (the kernel cannot tell whether items are left, the card shows it) |
 | **Process** | network facts, diffs, command output | Stay in the rail under their call |
 
@@ -202,8 +205,9 @@ into the rail once its call ended (the code was used or expired), a sub-agent wa
 (a later wait replaced it, or the child no longer waits; a connection once the child ended), each
 as a one-line rail row; until then they stay outside (#926).
 
-The block is followed by its blocking cards, pending actions, files and output cards. A person
-message, agent reply or system notice stands at its own position between blocks.
+The block is followed by its blocking cards, pending actions and output cards. Delivered files
+end the current block and stand at that point in the thread, before the next block or answer.
+A person message, agent reply or system notice likewise stands at its own position between blocks.
 
 ## 5. Extension cards: `ToolResult.card.placement`
 
@@ -221,7 +225,8 @@ card?: {
 };
 ```
 
-- `output` (default): a tool result in the must-see class, drawn after its block alongside files.
+- `output` (default): a tool result in the must-see class, drawn after its block without ending it. Output cards from a tool group with delivered files
+  follow that group's files.
 - `pinned`: the state class. For one extension and view, only the latest card of the run is drawn
   (pinned under the head; several views give several pinned cards); older ones become rail rows.
   After a stopped or failed run the pinned cards stand outside the block. `text` is what channels show for it (§6.2): the kernel never renders

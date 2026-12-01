@@ -389,7 +389,7 @@ describe("streaming tool rows", () => {
     expect(groups(logged)[0]?.key).toBe(gs[0]?.key);
   });
 
-  it("a prose-less draft joins the log's last group past its files, keeping the key once logged", () => {
+  it("a prose-less draft starts a new group after files and keeps its key when logged", () => {
     const withFile = [
       ...asked,
       message(3, 0, [{ id: "c0", name: "Bash", input: { command: "make" } }]),
@@ -412,7 +412,7 @@ describe("streaming tool rows", () => {
     const streaming = timeline(withFile, [
       draft([{ id: "c1", name: "Bash", input: '{"command":"wc' }]),
     ]);
-    expect(streaming.slice(-2).map((e) => e.kind)).toEqual(["tools", "files"]);
+    expect(streaming.slice(-3).map((e) => e.kind)).toEqual(["tools", "files", "tools"]);
     const logged = timeline(
       [
         ...withFile,
@@ -424,11 +424,15 @@ describe("streaming tool rows", () => {
       ],
       [],
     );
-    expect(groups(streaming)).toHaveLength(1);
-    expect(groups(logged)).toHaveLength(1);
-    expect(groups(logged)[0]?.key).toBe(groups(streaming)[0]?.key);
-    expect(groups(streaming)[0]?.rows.map((r) => r.callId)).toEqual(["c0", "c1"]);
-    expect(groups(logged)[0]?.rows.map((r) => r.callId)).toEqual(["c0", "c1"]);
+    expect(logged.slice(-3).map((e) => e.kind)).toEqual(["tools", "files", "tools"]);
+    const callIds = (entries: TimelineEntry[]) =>
+      groups(entries).map((g) => g.rows.map((r) => r.callId));
+    expect(callIds(streaming)).toEqual([["c0"], ["c1"]]);
+    expect(callIds(logged)).toEqual([["c0"], ["c1"]]);
+    expect(groups(logged).map((g) => g.key)).toEqual(groups(streaming).map((g) => g.key));
+    const lastBlockKey = (entries: TimelineEntry[]) =>
+      groupProcess(entries).findLast((entry) => entry.kind === "process")?.key;
+    expect(lastBlockKey(logged)).toBe(lastBlockKey(streaming));
   });
 
   it("in a process block a streamed step stands where the logged one lands (past its cards)", () => {

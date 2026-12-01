@@ -1032,9 +1032,11 @@ function streamingTool(
   return tool;
 }
 
+const generatingImage = (t: TimelineTool) =>
+  t.toolKey === GENERATE_IMAGE_TOOL && t.row.status === "running" && t.row.waiting === undefined;
+
 /** The entries the final pass of {@link buildEventTimeline} places after a group, by call. */
 const GROUP_EXTRAS = new Set<TimelineEntry["kind"]>([
-  "files",
   "card",
   "network-facts",
   "device-code",
@@ -1044,9 +1046,9 @@ const GROUP_EXTRAS = new Set<TimelineEntry["kind"]>([
 
 /**
  * The index of the tools group a prose-less step's calls join once logged, or -1: the last entry,
- * or the last group followed only by the extras the final pass put after it (its files, cards,
- * network facts, device codes, handoffs, reveals). An extra placed on its own (no group of its
- * call) ends the group in the log too. It reads the timeline before `groupProcess`, where a card of
+ * or the last group followed only by its cards, network facts, device codes, handoffs or reveals.
+ * A files entry or an extra with no group of its call ends the group. This reads the timeline
+ * before `groupProcess`, where a card of
  * any placement still follows its group, so the joined rows land in the process block's rail step
  * of the logged calls (same group key, same step).
  */
@@ -1057,9 +1059,7 @@ function joinedGroupAt(out: readonly TimelineEntry[]): number {
       const calls = new Set(e.rows.map((r) => r.callId));
       for (let j = i + 1; j < out.length; j++) {
         const x = out[j] as TimelineEntry;
-        const of =
-          x.kind === "files" ? x.key === `${e.key}:files` : "callId" in x && calls.has(x.callId);
-        if (!of) return -1;
+        if (!("callId" in x) || !calls.has(x.callId)) return -1;
       }
       return i;
     }
@@ -1495,7 +1495,8 @@ export function buildEventTimeline(
     step?: StepRef,
   ): Extract<TimelineEntry, { kind: "tools" }> => {
     const last = out.at(-1);
-    if (last?.kind === "tools") return last;
+    if (last?.kind === "tools" && !groupFiles.has(last.key) && !last.rows.some(generatingImage))
+      return last;
     const g: Extract<TimelineEntry, { kind: "tools" }> = {
       kind: "tools",
       key: toolGroupKey(firstCall),
@@ -2587,8 +2588,6 @@ export function buildEventTimeline(
   );
 
   // After the pass above: a call of an ended run is cancelled, so it draws no placeholder.
-  const generating = (t: TimelineTool) =>
-    t.toolKey === GENERATE_IMAGE_TOOL && t.row.status === "running" && t.row.waiting === undefined;
   if (
     groupFiles.size === 0 &&
     groupCards.size === 0 &&
@@ -2596,7 +2595,7 @@ export function buildEventTimeline(
     groupDeviceCodes.size === 0 &&
     groupHandoffs.size === 0 &&
     groupReveals.size === 0 &&
-    !shown.some((entry) => entry.kind === "tools" && entry.rows.some(generating))
+    !shown.some((entry) => entry.kind === "tools" && entry.rows.some(generatingImage))
   )
     return { entries: shown, modelOf, info, locale };
   const withExtras: TimelineEntry[] = [];
@@ -2615,7 +2614,7 @@ export function buildEventTimeline(
         images.push({ kind: "image", file: d.file, ratio });
         have++;
       }
-      if (!generating(t)) continue;
+      if (!generatingImage(t)) continue;
       const want = wantedImages(t.input);
       for (let index = have; index < want; index++)
         images.push({
@@ -2630,13 +2629,18 @@ export function buildEventTimeline(
     const others = delivered
       .filter((d) => !isInlineImageType(d.file.contentType))
       .map((d) => d.file);
-    if (images.length > 0 || others.length > 0)
-      withExtras.push({ kind: "files", key: `${entry.key}:files`, images, others });
-    for (const card of groupCards.get(entry.key) ?? []) withExtras.push(card);
+    const hasFiles = images.length > 0 || others.length > 0;
+    const cards = groupCards.get(entry.key) ?? [];
+    // A file closes the process block. Place its group's rail and waiting entries before it.
+    for (const card of cards) if (!hasFiles || card.placement !== "output") withExtras.push(card);
     for (const fact of groupFacts.get(entry.key) ?? []) withExtras.push(fact);
     for (const device of groupDeviceCodes.get(entry.key) ?? []) withExtras.push(device);
     for (const handoff of groupHandoffs.get(entry.key) ?? []) withExtras.push(handoff);
     for (const reveal of groupReveals.get(entry.key) ?? []) withExtras.push(reveal);
+    if (hasFiles) {
+      withExtras.push({ kind: "files", key: `${entry.key}:files`, images, others });
+      for (const card of cards) if (card.placement === "output") withExtras.push(card);
+    }
   }
   return { entries: withExtras, modelOf, info, locale };
 }

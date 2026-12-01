@@ -5,15 +5,16 @@ import type { DividerData, TimelineEntry, TimelineSubagent, TimelineTool } from 
  * Process blocks (conversation process blocks spec §1–§5): a pure pass after the timeline
  * ({@link groupProcess}) that folds a run's thinking, narration and tool calls into one `process`
  * entry per stretch of the run and routes the cards by class, so the thread reads as block →
- * blocking cards → pending actions → files and output cards → thread message.
+ * blocking cards → pending actions → output cards or delivered files → next block or message.
  *
  * - A block opens at the first thinking, narration, tool group, process card, network fact or
  *   single synchronous sub-agent (a `subagents` entry with one row that is not in the background,
  *   spec §10.3). Its key is its first entry's step (`p<runId>:<step>`), the same for a streaming
  *   draft and the step once logged, so the block keeps its key while its first step lands.
  * - It closes at a user message, an answer (prose that is not narration), a system message
- *   (including sub-agent deliveries and background task notices), a sub-agent group of two or
- *   more rows or a background one, or the run's `run` entry. Fallback and compaction dividers
+ *   (including sub-agent deliveries and background task notices), a files entry (including
+ *   generating image slots), a sub-agent group of two or more rows or a background one, or the
+ *   run's `run` entry. Fallback and compaction dividers
  *   inside an open block are `note` steps. Later steps open a new block.
  * - Every block of a run takes the run's end (`finished`, `stopped`, `failed`) from its `run` row;
  *   the run's last block also its working time. While the run goes, its latest block carries the
@@ -26,8 +27,8 @@ import type { DividerData, TimelineEntry, TimelineSubagent, TimelineTool } from 
  *   used or expired), a sub-agent's wait once it ended (`ended`, set by the timeline).
  * - Handoffs and reveals of a turn (up to the next message that starts a run, so across the blocks
  *   a sub-agent group or a queued message splits) merge into one `pending` entry, after the
- *   blocking cards of the turn's last block. Output cards and files follow each block in log
- *   order. Deliveries and background notices end the block.
+ *   blocking cards of the turn's last block. Output cards follow their block without ending it.
+ *   Delivered files end the block and stay at the boundary, while the run may continue.
  * - A run that finishes (`ok`) with no answer after its last narration draws that narration again
  *   as its answer prose, right before its `run` row (it stays a narration step in the block too).
  * - `pinned` cards: the latest per (plugin, view) of a run, in first-seen order, sit on the run's
@@ -101,7 +102,7 @@ type Blocking = Folded;
 interface OpenBlock {
   block: ProcessEntry;
   blocking: Blocking[];
-  /** Output cards and files, in log order. */
+  /** Output cards in log order. */
   outputs: ThreadEntry[];
 }
 
@@ -167,6 +168,7 @@ const ENDS_TAIL: ReadonlySet<ThreadEntry["kind"]> = new Set([
   "subagents",
   "background",
   "delivery",
+  "files",
 ]);
 
 const isLive = (status: TimelineTool["row"]["status"]) =>
@@ -273,7 +275,7 @@ export function groupProcess(
   };
   /**
    * Closes the open block: `ended` when its stretch is over, `live` when the run still goes on past
-   * it (a streaming answer, a message not taken in yet, the end of the timeline). A notice
+   * it (a streaming answer, a pending message, a file delivery, or the end of the timeline). A notice
    * ends the stretch while preserving any ongoing wait.
    */
   const close = (how: "ended" | "live" | "notice") => {
@@ -389,7 +391,8 @@ export function groupProcess(
         s.turn.items.push(e);
         break;
       case "files":
-        outside(e, "outputs");
+        close("live");
+        out.push(e);
         break;
       case "background":
       case "delivery":
