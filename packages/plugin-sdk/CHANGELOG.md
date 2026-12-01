@@ -1,5 +1,18 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.97
+
+### Minor Changes
+
+- d9d7935: Allow plugins to declare localized model purpose descriptions. Serve those descriptions and
+  the kernel's built-in descriptions to model settings, with a fixed introduction on both tabs.
+
+### Patch Changes
+
+- 5770323: Document the current run lifecycle decline reasons emitted by the kernel.
+- cacb766: Negotiate generation-bound project reach over dial-in and apply it to local device work. Keep
+  protocol 6 interoperable when the deployment uses the default machine ceiling.
+
 ## 0.1.0-rc.96
 
 ### Minor Changes

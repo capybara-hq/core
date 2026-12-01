@@ -1,5 +1,27 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.152
+
+### Patch Changes
+
+- aa7b304: Combine installed and available model services into one admin list, with a detail page for
+  each installed service's connection and model catalog.
+- f7d9740: Fix server prefetch on direct visits and reloads of the account notifications page.
+- 3ca4b7c: Send initial platform setup to the system browser from native shells and let users recheck before signing in.
+- b900cd4: Use personal settings navigation labels in error breadcrumbs and show each status title once.
+- d9d7935: Allow plugins to declare localized model purpose descriptions. Serve those descriptions and
+  the kernel's built-in descriptions to model settings, with a fixed introduction on both tabs.
+- ef0c3cd: Show role-specific optional setup steps and allow their destination pages during guided setup.
+- 88a420d: Distinguish organization model services that need configuration from failed connections and
+  give each enabled service a detail page with its configuration and model catalog.
+- e01f219: Track optional setup progress and keep a dismissible onboarding checklist in ready workspaces.
+- Updated dependencies [aa7b304]
+- Updated dependencies [167ae4a]
+- Updated dependencies [ef0c3cd]
+- Updated dependencies [88a420d]
+- Updated dependencies [e01f219]
+  - @capybara-hq/design@0.2.0-rc.60
+
 ## 0.1.0-rc.151
 
 No changes in this release.

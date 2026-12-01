@@ -1,5 +1,24 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.152
+
+### Patch Changes
+
+- 816eb71: Pin the preinstalled plugins to the releases with admin-facing localized descriptions
+  (plugins#378), and move the marketplace and device-docker build refs to that plugins commit.
+- a486928: Configure conversation sandboxes by default in Docker Compose and log unconfigured optional preinstalled extensions at info level.
+- Updated dependencies [5770323]
+- Updated dependencies [d9d7935]
+- Updated dependencies [88a420d]
+- Updated dependencies [816eb71]
+- Updated dependencies [279c500]
+- Updated dependencies [a486928]
+- Updated dependencies [f03ceab]
+- Updated dependencies [0768c21]
+- Updated dependencies [3179f31]
+- Updated dependencies [e01f219]
+  - @capybara-hq/kernel@0.1.0-rc.124
+
 ## 0.1.0-rc.151
 
 ### Patch Changes

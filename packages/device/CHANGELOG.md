@@ -1,5 +1,12 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.52
+
+### Patch Changes
+
+- cacb766: Negotiate generation-bound project reach over dial-in and apply it to local device work. Keep
+  protocol 6 interoperable when the deployment uses the default machine ceiling.
+
 ## 0.1.0-rc.51
 
 ### Patch Changes
