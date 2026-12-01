@@ -38,7 +38,7 @@ function cleanExpansion(value: unknown): unknown {
 }
 
 // This is the reviewed #1180 inventory, using the original parser and refinements at BASE.
-// Keep the SQL translation in 0209 and this read-only evaluator in agreement.
+// Keep the SQL translation in 0210 and this read-only evaluator in agreement.
 export function reasonsFor({ type, payload }: EventInput, reader: OriginalReader): string[] {
   const value = record(payload);
   if (type === "device_paths") {
@@ -183,7 +183,7 @@ async function main() {
   );
   const reader = (await import(moduleUrl.href)) as OriginalReader;
   await mkdir(output, { mode: 0o700 });
-  const client = new pg.Client({ connectionString: url, application_name: "capybara-0209-export" });
+  const client = new pg.Client({ connectionString: url, application_name: "capybara-0210-export" });
   await client.connect();
   let entries: Entry[];
   try {
@@ -203,7 +203,7 @@ async function main() {
   await writeFile(
     join(output, "manifest.json"),
     JSON.stringify(
-      { migration: "0209", baselineCommit: BASE, counts, transcripts: entries },
+      { migration: "0210", baselineCommit: BASE, counts, transcripts: entries },
       null,
       2,
     ),

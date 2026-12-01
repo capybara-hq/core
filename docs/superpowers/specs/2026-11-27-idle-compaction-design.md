@@ -399,7 +399,7 @@ Decision: no precompute; the idle compact run writes the summary directly.
 
 - Migration `NNNN_idle_compaction.sql`: `ALTER TABLE runs ADD COLUMN IF NOT EXISTS compact_origin
   text NULL` with a check (`'manual' | 'idle'`, null for ordinary runs; existing compact runs read
-  as manual until 0209 materializes `'manual'` in those rows; the worker then requires every
+  as manual until 0210 materializes `'manual'` in those rows; the worker then requires every
   compact run to carry its origin). `runs` has no `org_id` of its own (org via the
   conversation), so no RLS change; the builder confirms against `check:org-filter`. The same
   migration adds `accounts.idle_compaction text NULL CHECK (idle_compaction = 'off')` for the personal

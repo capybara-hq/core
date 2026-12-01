@@ -30,9 +30,9 @@ import {
   type TestKernel,
   waitForTerminal,
 } from "../helpers/runs.js";
-import fixture from "./fixtures/0209-history.json" with { type: "json" };
+import fixture from "./fixtures/0210-history.json" with { type: "json" };
 
-const migration = "0209_normalize_conversation_history.sql";
+const migration = "0210_normalize_conversation_history.sql";
 const dir = mkdtempSync(join(tmpdir(), "cap-history-"));
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;
 let db: ReturnType<typeof createDb>;

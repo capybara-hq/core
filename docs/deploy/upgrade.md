@@ -53,11 +53,11 @@ drain. Contention or slow scans may require a deliberate retry. Protocol cancell
 backend-signaling privilege; server or network failure may leave the remote commit outcome uncertain.
 These bounds do not change ordinary hot publication or migration timeouts.
 
-### Conversation history cutover (0209)
+### Conversation history cutover (0210)
 
-Use a maintenance window for the first release that applies 0209. Keep the existing PostgreSQL
+Use a maintenance window for the first release that applies 0210. Keep the existing PostgreSQL
 database, Redis and object storage. Back them up in place using the deployment's normal backup
-procedure. The older replicas and device clients must be stopped when 0209 runs.
+procedure. The older replicas and device clients must be stopped when 0210 runs.
 
 1. Review the candidate histories before the window. The selection covers unmarked device-path
    events, permission and approval events that still fail validation after the former reader's
@@ -74,14 +74,14 @@ procedure. The older replicas and device clients must be stopped when 0209 runs.
    that can see every org. The output path must be a new directory with a private parent.
 
    ```bash
-   git worktree add --detach /tmp/capybara-0209-reader 7f9219a073776ac42cf142fb6e11200065a2c7ad
-   pnpm --dir /tmp/capybara-0209-reader install --frozen-lockfile
-   pnpm exec tsx --conditions=@capybara-hq/source packages/kernel/scripts/export-0209-history.ts \
-     /tmp/capybara-0209-reader "$export_dir"
+   git worktree add --detach /tmp/capybara-0210-reader 7f9219a073776ac42cf142fb6e11200065a2c7ad
+   pnpm --dir /tmp/capybara-0210-reader install --frozen-lockfile
+   pnpm exec tsx --conditions=@capybara-hq/source packages/kernel/scripts/export-0210-history.ts \
+     /tmp/capybara-0210-reader "$export_dir"
    ```
 
-   Set `export_dir` to `/var/backups/capybara/0209-history` on production and
-   `${HOME}/Library/Application Support/Capybara/ops-backups/0209-history` on local dev.
+   Set `export_dir` to `/var/backups/capybara/0210-history` on production and
+   `${HOME}/Library/Application Support/Capybara/ops-backups/0210-history` on local dev.
    The exporter checks coverage and hashes before writing the operator-only `manifest.json`.
    Check the direct count and each reason against the approved inventory, verify the files in the
    manifest can be retrieved, and record the actual export paths in the release notes. If the

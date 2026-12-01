@@ -262,7 +262,7 @@ export const PermissionContextV2Schema = z
     // every profile records a scoped sandbox under a block (the producer always writes one); a
     // device filesystem or environment networking is never a sandboxed context's. Only a stored
     // Full access context without a sandbox block records device filesystem and environment
-    // networking. Migration 0209 preserves that form as a v2 event with a null block.
+    // networking. Migration 0210 preserves that form as a v2 event with a null block.
     if (p.effectiveProfile === "full-access" && p.sandbox === null) {
       if (s.filesystem.kind !== "device" || s.network.kind !== "environment")
         reject(

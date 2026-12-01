@@ -92,7 +92,7 @@ see `.agents/skills/writing-web-ui`). Design basis: overall design §6 principle
   escalation clause (`sandbox: "escalated"`) only where escalation is available (operation boundary,
   `outsideSandbox`, interactive). A supported context without a block (the producer before it records one) keeps the
   profile-level policy line. `sandbox` in the metadata is the canonical hash of the located context's block, absent
-  when it has none. Migration 0209 materializes the former reader's rewrites in PostgreSQL.
+  when it has none. Migration 0210 materializes the former reader's rewrites in PostgreSQL.
   The migration updates a stored sandbox digest only when it matches the old location-bearing
   object at the call's actual context locator. The recorder, request builder and replay validate
   the current schemas directly.
@@ -118,7 +118,7 @@ see `.agents/skills/writing-web-ui`). Design basis: overall design §6 principle
   provisioned device and a profile change between runs. Builtin integration cases bind a cloud
   device on device-fake with permission support v2 (`bindFreshCloudDevice`).
   Before changing a released reader, retain the exact before/after request in a migration test.
-  Migration 0209's fixture covers its former reader's normalization and the summary boundary.
+  Migration 0210's fixture covers its former reader's normalization and the summary boundary.
   **The 9.6 group** (run sequentially, 2 workers, before and after any change to request building, the
   recorder or the managed device writer): `evals/reconstruct.test.ts`, `evals/run-replay.test.ts`,
   `evals/recorded-permission-context.test.ts`, `runtime/permission-context*.test.ts` (including the

@@ -5,7 +5,7 @@ Status: technically accepted on 2026-11-16 after B1–B5 correction review. Sour
 Task 8 fix-round-1 contract has technical GO: handoff SHA-256 `ed0b8e01f4e28ed9646d7703f8ae63206b44c9a728b25c69529f2fd7359b4c52`, plan SHA-256 `10519e7d7f53395d5ededa42b1220b80ab9a9ad9ec10fb9bc42222379da6a080`. Its B6 shared context writer remains gated on this Task 9 contract's independent acceptance. These are accepted planning dependencies, not implemented Task 8 APIs or support proof.
 
 
-Current-format cutover (0209): PostgreSQL materializes the former reader's permission-context
+Current-format cutover (0210): PostgreSQL materializes the former reader's permission-context
 normalization and strips read roots at the two approval event paths. The request builder,
 recorder and evals validate current v2 permission contexts and managed v1 device paths directly.
 An invalid event makes an imported case snapshot unreplayable (`eval.snapshot_invalid`).
@@ -252,7 +252,7 @@ Canonical hashes use a new pure `canonicalPermissionJson`: recursively serialize
 
 Managed device paths render at their recorded position and after a summary that covers them.
 Audit-only profile and approval events add no model text, permission metadata, or drift.
-The pre-cutover renderers for unmarked device paths were removed with 0209. The migration's
+The pre-cutover renderers for unmarked device paths were removed with 0210. The migration's
 synthetic fixture is the pre-cutover byte baseline for retained history.
 
 ## Task 8 exact common.ts handoff and atomic activation
