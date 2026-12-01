@@ -15,7 +15,6 @@ import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { StorageService } from "../storage/storage.service.js";
 import { oweBlobDelete } from "./blob-objects.js";
 import { BlobHashLock, BlobsService, blobContentMatches } from "./blobs.service.js";
-import { FileLibraryBackfill } from "./library-backfill.js";
 
 /** The hashing dispatcher's job name and deterministic id (no `:`). */
 export const FILE_LIBRARY_HASH_JOB = "file-library-hash";
@@ -98,8 +97,6 @@ interface UnhashedBlob {
  *   the holder (locked through `BlobsService.lockReady`), this blob becomes `deleting` and its
  *   deletion is owed (deferred {@link MERGE_DELETE_DELAY_MS}). Anything else leaves the blob for a
  *   later pass. A file keeps the reference it was first stored under (`ref_key` / `ref_etag`).
- *
- * Nothing merges before the catch-up copy settled ({@link FileLibraryBackfill.settled}).
  */
 @Injectable()
 export class FileLibraryHashJob {
@@ -110,7 +107,6 @@ export class FileLibraryHashJob {
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
     @Inject(BlobHashLock) private readonly hashLock: Pick<BlobHashLock, "lock">,
     @Inject(BlobsService) private readonly blobs: Pick<BlobsService, "lockReady">,
-    @Inject(FileLibraryBackfill) private readonly backfill: Pick<FileLibraryBackfill, "settled">,
     @Inject(LockService) private readonly locks: Pick<LockService, "acquire">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "info" | "warn">,
   ) {}
@@ -146,7 +142,6 @@ export class FileLibraryHashJob {
 
   /** The dispatcher job: owes the first batch of every live org with unhashed blobs. */
   async dispatch(): Promise<number> {
-    if (!(await this.backfill.settled())) return 0;
     const orgs = await asPlatform(
       "file library hashing: the orgs with unhashed blobs",
       async () => {
@@ -192,7 +187,6 @@ export class FileLibraryHashJob {
     // another chain hashes this org now; it owes its own next batches
     if (!handle) return result;
     try {
-      if (!(await this.backfill.settled())) return result;
       result.ran = true;
       const rows = await this.unhashed(data);
       for (const row of rows) {
@@ -398,16 +392,12 @@ export class FileLibraryHashJob {
 
 /**
  * The hourly kickoff of the file library's background work (`@LockedInterval`, once per tick
- * across replicas, also once at worker start; provided only under `WorkerModule`): until the
- * catch-up copy settled it owes {@link FileLibraryBackfill} (30 minutes later while the deploy is
- * recent); afterwards, while unhashed blobs exist, it owes the hashing dispatcher. Both are owed
- * under deterministic ids, so owing them again while they wait is a no-op.
+ * across replicas, also once at worker start; provided only under `WorkerModule`). While unhashed
+ * blobs exist, it owes the hashing dispatcher under a deterministic id.
  */
 @Injectable()
 export class FileLibraryKickoffJob {
   constructor(
-    @Inject(FileLibraryBackfill)
-    private readonly backfill: Pick<FileLibraryBackfill, "settled" | "ensureOwed">,
     @Inject(FileLibraryHashJob)
     private readonly hashing: Pick<FileLibraryHashJob, "anyUnhashed" | "oweDispatch">,
     @Inject(KernelConfigService) readonly config: KernelConfigService,
@@ -419,16 +409,12 @@ export class FileLibraryKickoffJob {
     runOnStart: true,
   })
   async tick(): Promise<void> {
-    const r = await this.runOnce();
-    if (r.backfillOwed || r.hashOwed) this.log.info("file library jobs owed", { ...r });
+    if (await this.runOnce()) this.log.info("file library hashing owed");
   }
 
   /** One kickoff without the tick lock (the interval body; tests call it directly). */
-  async runOnce(): Promise<{ backfillOwed: boolean; hashOwed: boolean }> {
-    if (!(await this.backfill.settled())) {
-      return { backfillOwed: await this.backfill.ensureOwed(), hashOwed: false };
-    }
-    if (!(await this.hashing.anyUnhashed())) return { backfillOwed: false, hashOwed: false };
-    return { backfillOwed: false, hashOwed: await this.hashing.oweDispatch() };
+  async runOnce(): Promise<boolean> {
+    if (!(await this.hashing.anyUnhashed())) return false;
+    return this.hashing.oweDispatch();
   }
 }

@@ -17,7 +17,6 @@ import { StorageService } from "../storage/storage.service.js";
 import { oweBlobDelete } from "./blob-objects.js";
 import { blobUnreferenced } from "./blob-references.js";
 import { blobContentMatches } from "./blobs.service.js";
-import { FileLibraryBackfill } from "./library-backfill.js";
 
 /** The daily blob sweep's name (scheduler key and lock; no `:`). */
 export const BLOB_SWEEP_JOB = "blob-sweep";
@@ -63,8 +62,6 @@ export interface BlobSweepResult {
 interface ReleaseKind {
   statuses: readonly BlobStatus[];
   olderThanHours: number;
-  /** Only blobs with a sha256 (while the catch-up copy has not settled; see the class comment). */
-  hashedOnly?: boolean;
 }
 
 const UNREFERENCED: ReleaseKind = {
@@ -86,12 +83,7 @@ const ABANDONED: ReleaseKind = { statuses: ["pending"], olderThanHours: PENDING_
  *    settled) likewise;
  * 4. `deleting` blobs older than {@link STALE_DELETING_AFTER_HOURS} are reconciled: one nothing
  *    refers to has its deletion owed again (the job may have run out of attempts); one something
- *    refers to (only `file_library_copy` inserts a reference without `BlobsService.lockReady`, and
- *    the deletion job refuses a referenced blob before touching its bytes) is restored: `ready`
- *    when its object is still the recorded bytes, else `gone`.
- *
- * Until the catch-up copy settled ({@link FileLibraryBackfill.settled}) step 2 leaves unhashed
- * (migrated) blobs alone: the copy may still point new files or shares at them.
+ *    refers to is restored: `ready` when its object is still the recorded bytes, else `gone`.
  *
  * A claim locks its candidates `FOR UPDATE SKIP LOCKED` (a blob another transaction is pointing a
  * reference at holds `FOR SHARE` through `BlobsService.lockReady` and is skipped), then sets
@@ -109,7 +101,6 @@ export class BlobSweepJob {
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(StorageService) private readonly storage: Pick<StorageService, "kernel">,
-    @Inject(FileLibraryBackfill) private readonly backfill: Pick<FileLibraryBackfill, "settled">,
     @Inject(LockService) readonly lockService: LockService,
     @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
   ) {}
@@ -131,15 +122,12 @@ export class BlobSweepJob {
       deletionsReowed: 0,
       deletingRestored: 0,
     };
-    const unreferencedKind: ReleaseKind = (await this.backfill.settled())
-      ? UNREFERENCED
-      : { ...UNREFERENCED, hashedOnly: true };
     let after: string | null = null;
     while (!signal?.aborted) {
       const orgs = await this.orgPage(after);
       for (const orgId of orgs) {
         if (signal?.aborted) return r;
-        await withOrgScope(orgId, () => this.sweepOrg(orgId, unreferencedKind, r, signal));
+        await withOrgScope(orgId, () => this.sweepOrg(orgId, r, signal));
       }
       if (orgs.length < ORG_PAGE) break;
       after = orgs.at(-1) as string;
@@ -163,19 +151,14 @@ export class BlobSweepJob {
   }
 
   /** The four steps for one org (in its scope). */
-  private async sweepOrg(
-    orgId: string,
-    unreferencedKind: ReleaseKind,
-    r: BlobSweepResult,
-    signal?: AbortSignal,
-  ): Promise<void> {
+  private async sweepOrg(orgId: string, r: BlobSweepResult, signal?: AbortSignal): Promise<void> {
     for (;;) {
       if (signal?.aborted) return;
       const n = await this.deleteExpiredFiles(orgId);
       r.filesDeleted += n;
       if (n < BATCH) break;
     }
-    r.blobsReleased += await this.releaseAll(orgId, unreferencedKind, signal);
+    r.blobsReleased += await this.releaseAll(orgId, UNREFERENCED, signal);
     r.pendingReleased += await this.releaseAll(orgId, ABANDONED, signal);
     let after: string | null = null;
     while (!signal?.aborted) {
@@ -259,7 +242,6 @@ export class BlobSweepJob {
       .where("status", "in", [...kind.statuses])
       .where("created_at", "<", old)
       .where(blobUnreferenced(orgId))
-      .$if(kind.hashedOnly === true, (q) => q.where("sha256", "is not", null))
       .$if(after !== null, (q) => q.where("id", ">", after as string))
       .orderBy("id")
       .limit(BATCH)
@@ -280,7 +262,6 @@ export class BlobSweepJob {
       )
       .where("status", "in", [...kind.statuses])
       .where(blobUnreferenced(orgId))
-      .$if(kind.hashedOnly === true, (q) => q.where("sha256", "is not", null))
       .returning("id")
       .execute();
     for (const b of released) await oweBlobDelete(this.outbox, orgId, b.id);

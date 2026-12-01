@@ -3,20 +3,12 @@ import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { getQueueToken } from "@nestjs/bullmq";
 import type { Queue } from "bullmq";
-import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { BlobObjects } from "../../src/files/blob-objects.js";
 import { BlobsService } from "../../src/files/blobs.service.js";
 import { FileLibraryHashJob, FileLibraryKickoffJob, HASH_BATCH } from "../../src/files/hash-job.js";
-import {
-  BACKFILL_DELAY_MS,
-  FILE_LIBRARY_BACKFILL_JOB,
-  FILE_LIBRARY_COPY_SETTLED,
-  FILE_LIBRARY_MIGRATION,
-  FileLibraryBackfill,
-} from "../../src/files/library-backfill.js";
 import { ReferencedFiles } from "../../src/files/referenced-files.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
@@ -37,16 +29,11 @@ import {
 } from "../helpers/runs.js";
 
 /**
- * Plan amendment K9: old replicas may still write chat attachments the old way after migration
- * 0191 copied the data, so a one-off catch-up job (`file-library-backfill`, owed at the worker
- * start, deferred half an hour) copies from an hour before 0190 was applied, once (the settled
- * marker); more than a week after the migration it records a skip and copies nothing.
- *
  * File library spec §9 step 2: the hashing job fills the sha256 of migrated blobs and merges
  * duplicates (files and shares repointed to the holder, the duplicate `deleting` with its deletion
  * owed; a file keeps the reference it was first stored under); a missing object makes the blob
  * `gone` (its files render the placeholder), and so does an object whose size or etag no longer
- * matches its row. Nothing merges before the catch-up copy settled. The hourly kickoff owes the
+ * matches its row. The hourly kickoff owes the
  * dispatcher, which the worker runs through every batch of the org.
  */
 
@@ -88,7 +75,6 @@ const enc = (s: string) => new TextEncoder().encode(s);
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const store = () => k.app.get(StorageService).kernel(orgId);
 const hashing = () => k.app.get(FileLibraryHashJob);
-const batch = () => hashing().runOrgBatch({ orgId, after: null });
 
 /** A ready file on a migrated blob of its own (key `attachments/<fileId>`, no sha256). */
 const migrated = (text: string) =>
@@ -152,23 +138,6 @@ async function shareOf(blobId: string, fileId: string): Promise<string> {
   return id;
 }
 
-const backfill = () => k.app.get(FileLibraryBackfill);
-
-/** Records the catch-up copy as settled, as its job does (the hashing tests need it). */
-const settle = () =>
-  db
-    .insertInto("deployment_settings")
-    .values({
-      key: FILE_LIBRARY_COPY_SETTLED,
-      value: JSON.stringify({ outcome: "copied", at: new Date().toISOString() }),
-    })
-    .onConflict((oc) => oc.column("key").doNothing())
-    .execute();
-
-/** Forgets that the catch-up copy settled. */
-const unsettle = () =>
-  db.deleteFrom("deployment_settings").where("key", "=", FILE_LIBRARY_COPY_SETTLED).execute();
-
 /**
  * Hashes the blobs of these files directly (`hashOne`, in blob id order), so a test sees only its
  * own blobs and never meets an org batch the worker may be running (which holds the org's lock).
@@ -186,73 +155,7 @@ async function hashFiles(...fileIds: string[]) {
   return outcomes;
 }
 
-/** A chat attachment sent in the conversation, written the old way (no library file). */
-async function legacyAttachment(conv: string, text: string): Promise<string> {
-  const id = randomUUID();
-  const key = `attachments/${id}`;
-  const bytes = enc(text);
-  await store().put(key, bytes, { contentType: "text/plain", size: bytes.byteLength });
-  await db
-    .insertInto("attachments")
-    .values({
-      id,
-      org_id: orgId,
-      conversation_id: conv,
-      account_id: ownerId,
-      name: "old.txt",
-      content_type: "text/plain",
-      size: bytes.byteLength,
-      object_key: key,
-      status: "ready",
-      etag: null,
-      pages: null,
-      purpose: "chat",
-    })
-    .execute();
-  return id;
-}
-
-const fileStatus = async (id: string) =>
-  (await db.selectFrom("files").select("status").where("id", "=", id).executeTakeFirst())?.status;
-
-describe("file library catch-up copy", () => {
-  // each test starts unsettled, within the window of a fresh migration
-  beforeEach(unsettle);
-
-  it("is owed at the worker start, half an hour later, while it has not settled", async () => {
-    // owed by the kickoff's start run; settling meanwhile leaves the waiting job in place
-    expect(await backfill().settled()).toBe(false);
-    expect(await dueAt(FILE_LIBRARY_BACKFILL_JOB)).toBeGreaterThan(
-      Date.now() + BACKFILL_DELAY_MS - 5 * 60_000,
-    );
-  });
-
-  it("copies what old replicas wrote after the migration, once", async () => {
-    const conv = await createConv(owner, orgId, await createAgent(owner, orgId));
-    const id = await legacyAttachment(conv, "written by an old replica\n");
-    expect(await fileStatus(id)).toBeUndefined();
-    expect(await backfill().run()).toBe("copied");
-    expect(await fileStatus(id)).toBe("ready");
-    const ref = await db
-      .selectFrom("conversation_files")
-      .select("role")
-      .where("file_id", "=", id)
-      .where("conversation_id", "=", conv)
-      .executeTakeFirst();
-    expect(ref).toEqual({ role: "attached" });
-    expect(await backfill().settled()).toBe(true);
-
-    // settled: a later delivery of the job copies nothing, and nothing more is owed
-    const later = await legacyAttachment(conv, "written after the catch-up\n");
-    expect(await backfill().run()).toBe("settled");
-    expect(await fileStatus(later)).toBeUndefined();
-    expect(await backfill().ensureOwed()).toBe(false);
-  });
-});
-
 describe("hashing job", () => {
-  beforeEach(settle);
-
   it("merges two identical migrated objects into one blob, repointing files and shares", async () => {
     const text = "the same quarterly report\n";
     const one = await migrated(text);
@@ -360,27 +263,11 @@ describe("hashing job", () => {
     expect(await blobRow(blobId)).toMatchObject({ status: "gone", sha256: null });
   });
 
-  it("merges nothing before the catch-up copy settled", async () => {
-    await unsettle();
-    try {
-      const one = await migrated("before the copy settled\n");
-      const r = await batch();
-      expect(r.ran).toBe(false);
-      const blobId = (await fileRow(one)).blob_id as string;
-      expect(await blobRow(blobId)).toMatchObject({ status: "ready", sha256: null });
-      // the kickoff owes no hashing; the catch-up stays owed (since the worker start), deferred
-      expect((await k.app.get(FileLibraryKickoffJob).runOnce()).hashOwed).toBe(false);
-      expect(await dueAt("file-library-backfill")).toBeGreaterThan(Date.now() + 20 * 60_000);
-    } finally {
-      await settle();
-    }
-  });
-
   it("the kickoff owes the dispatcher and the worker hashes every batch of the org", async () => {
     const ids: string[] = [];
     for (let i = 0; i < HASH_BATCH + 3; i++) ids.push(await migrated(`chained ${i}\n`));
     const r = await k.app.get(FileLibraryKickoffJob).runOnce();
-    expect(r).toEqual({ backfillOwed: false, hashOwed: true });
+    expect(r).toBe(true);
     const unhashed = async () => {
       const rows = await db
         .selectFrom("files")
@@ -394,26 +281,6 @@ describe("hashing job", () => {
     // nothing left to hash: the next kickoff owes nothing
     await expect
       .poll(() => k.app.get(FileLibraryKickoffJob).runOnce(), { timeout: 30_000 })
-      .toEqual({ backfillOwed: false, hashOwed: false });
-  });
-});
-
-describe("file library catch-up copy outside its window", () => {
-  it("records a skip and copies nothing more than a week after the migration", async () => {
-    await unsettle();
-    const applied = await sql<{ applied_at: Date }>`SELECT applied_at FROM capybara._migrations
-      WHERE name = ${FILE_LIBRARY_MIGRATION}`.execute(raw);
-    await sql`UPDATE capybara._migrations SET applied_at = now() - interval '8 days'
-      WHERE name = ${FILE_LIBRARY_MIGRATION}`.execute(raw);
-    try {
-      const conv = await createConv(owner, orgId, await createAgent(owner, orgId));
-      const id = await legacyAttachment(conv, "too late to copy\n");
-      expect(await backfill().run()).toBe("skipped");
-      expect(await fileStatus(id)).toBeUndefined();
-      expect(await backfill().settled()).toBe(true);
-    } finally {
-      await sql`UPDATE capybara._migrations SET applied_at = ${applied.rows[0]?.applied_at}
-        WHERE name = ${FILE_LIBRARY_MIGRATION}`.execute(raw);
-    }
+      .toBe(false);
   });
 });
