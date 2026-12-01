@@ -246,7 +246,7 @@ function Entry({
                     <Kbd key={i}>{key}</Kbd>
                   ))}
                 </span>
-                {e.hint.text}
+                <span>{e.hint.text}</span>
               </span>
             </>
           )}
