@@ -23,6 +23,7 @@ import { BlobsService } from "../../src/files/blobs.service.js";
 import { FileDraftCleanupJob } from "../../src/files/draft-cleanup.job.js";
 import { LibraryFilesService } from "../../src/files/library-files.service.js";
 import { ReferencedFiles } from "../../src/files/referenced-files.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { createLogger } from "../../src/log.js";
@@ -632,11 +633,13 @@ describe("discard and the draft cleanup", () => {
 
 describe("attaching files to a message", () => {
   const attach = (convId: string, accountId: string, ids: string[], firstSeq?: number) =>
-    k.app
-      .get(TransactionHost)
-      .run(() =>
-        k.app.get(LibraryFilesService).attachForMessage(orgId, convId, accountId, ids, firstSeq),
-      );
+    withOrgScope(orgId, () =>
+      k.app
+        .get(TransactionHost)
+        .run(() =>
+          k.app.get(LibraryFilesService).attachForMessage(orgId, convId, accountId, ids, firstSeq),
+        ),
+    );
 
   it("one file attaches in two conversations; drafts become ready; the blocks reference the file", async () => {
     const agentId = await createAgent(owner, orgId);
@@ -702,7 +705,8 @@ describe("attaching files to a message", () => {
         first_seq: 2,
       })
       .execute();
-    const listed = () => k.app.get(ReferencedFiles).listForConversation(orgId, conv);
+    const listed = () =>
+      withOrgScope(orgId, () => k.app.get(ReferencedFiles).listForConversation(orgId, conv));
     expect(await listed()).toEqual([]);
     expect(await attach(conv, ownerId, [txt], 7)).toHaveLength(1);
     expect(

@@ -35,48 +35,50 @@ export async function seedLibraryFile(
   file: SeedFile,
   opts: { status?: "draft" | "ready"; id?: string; key?: (fileId: string) => string } = {},
 ): Promise<string> {
-  const id = opts.id ?? randomUUID();
-  const blobId = randomUUID();
-  const key = opts.key?.(id) ?? `blobs/${blobId}`;
-  const head = await app
-    .get(StorageService)
-    .kernel(orgId)
-    .put(key, file.bytes, { contentType: file.contentType, size: file.bytes.byteLength });
-  const db = app.get(KernelDb);
-  await db
-    .insertInto("blobs")
-    .values({
-      id: blobId,
-      org_id: orgId,
-      sha256: null,
-      size: file.bytes.byteLength,
-      etag: head.etag ?? null,
-      object_key: key,
-      status: "ready",
-    })
-    .execute();
-  const status = opts.status ?? "draft";
-  await db
-    .insertInto("files")
-    .values({
-      id,
-      org_id: orgId,
-      account_id: accountId,
-      blob_id: blobId,
-      name: file.name,
-      content_type: file.contentType,
-      size: file.bytes.byteLength,
-      pages: file.pages ?? null,
-      origin: "upload",
-      status,
-      // pinned at creation, as finalize pins it: the reference the model sees
-      ref_key: key,
-      ref_etag: head.etag ?? null,
-      upload_purpose: status === "draft" ? "composer" : "library",
-      expires_at: status === "draft" ? sql<Date>`now() + interval '24 hours'` : null,
-    })
-    .execute();
-  return id;
+  return withOrgScope(orgId, async () => {
+    const id = opts.id ?? randomUUID();
+    const blobId = randomUUID();
+    const key = opts.key?.(id) ?? `blobs/${blobId}`;
+    const head = await app
+      .get(StorageService)
+      .kernel(orgId)
+      .put(key, file.bytes, { contentType: file.contentType, size: file.bytes.byteLength });
+    const db = app.get(KernelDb);
+    await db
+      .insertInto("blobs")
+      .values({
+        id: blobId,
+        org_id: orgId,
+        sha256: null,
+        size: file.bytes.byteLength,
+        etag: head.etag ?? null,
+        object_key: key,
+        status: "ready",
+      })
+      .execute();
+    const status = opts.status ?? "draft";
+    await db
+      .insertInto("files")
+      .values({
+        id,
+        org_id: orgId,
+        account_id: accountId,
+        blob_id: blobId,
+        name: file.name,
+        content_type: file.contentType,
+        size: file.bytes.byteLength,
+        pages: file.pages ?? null,
+        origin: "upload",
+        status,
+        // pinned at creation, as finalize pins it: the reference the model sees
+        ref_key: key,
+        ref_etag: head.etag ?? null,
+        upload_purpose: status === "draft" ? "composer" : "library",
+        expires_at: status === "draft" ? sql<Date>`now() + interval '24 hours'` : null,
+      })
+      .execute();
+    return id;
+  });
 }
 
 /** Records a delivered file through the same blob and event transaction as Deliver. */
