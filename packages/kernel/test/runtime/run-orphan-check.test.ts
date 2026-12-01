@@ -14,6 +14,7 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import { createLogger } from "../../src/log.js";
 import { ConversationLock } from "../../src/runtime/conversation-lock.js";
@@ -203,7 +204,10 @@ type Ev<T extends ConversationEvent["type"]> = ConversationEvent & {
 const ofType = <T extends ConversationEvent["type"]>(events: ConversationEvent[], type: T) =>
   events.filter((e): e is Ev<T> => e.type === type);
 
-const check = () => k.app.get(RunOrphanCheck).check();
+const check = () =>
+  asPlatform("the scheduled orphan check scans all organizations", () =>
+    k.app.get(RunOrphanCheck).check(),
+  );
 
 /** The conversation's runs, oldest first. */
 const runsOf = (conv: string) =>
@@ -723,13 +727,15 @@ describe("run-orphan-check", () => {
       .set({ status: "running", waiting_since: null, wait_expires_at: null })
       .where("id", "=", approval.run_id)
       .execute();
-    await k.app.get(RunFinish).finish({
-      conversationId: conv,
-      runId: approval.run_id,
-      status: "failed",
-      consumed: null,
-      event: { type: "run_failed", payload: { error: { code: "test", message: "failed" } } },
-    });
+    await withOrgScope(orgId, () =>
+      k.app.get(RunFinish).finish({
+        conversationId: conv,
+        runId: approval.run_id,
+        status: "failed",
+        consumed: null,
+        event: { type: "run_failed", payload: { error: { code: "test", message: "failed" } } },
+      }),
+    );
     expect(
       await db
         .selectFrom("approvals")

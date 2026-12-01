@@ -35,8 +35,8 @@ import {
  *
  * - `org-filter`: a query on an org-scoped table with no org filter and no exemption;
  * - `org-filter-reason`: an exemption without a reason;
- * - `org-filter-stale`: an exemption that covers no unfiltered org-scoped query (the query gained
- *   a filter or moved), so markers cannot pile up;
+ * - `org-filter-stale`: a marker with neither an unfiltered org query nor a directly annotated
+ *   `asPlatform` call for deployment-wide work;
  * - `org-filter-schema`: the schema could not be read (no `KernelDatabase`, or a member whose row
  *   type is not a local interface), so the check cannot know the tables;
  * - `org-filter-platform` (RLS spec §10, decision 7): a query covered by a marker whose reason says
@@ -224,13 +224,24 @@ function propName(m: Node): string | undefined {
   return p.type === "Identifier" && !m.computed ? (p.name as string) : undefined;
 }
 
+function callName(call: Node): string | undefined {
+  const callee = call.callee as Node;
+  return callee.type === "Identifier"
+    ? (callee.name as string)
+    : callee.type === "MemberExpression"
+      ? propName(callee)
+      : undefined;
+}
+
 /** Checks one parsed kernel file. */
 export function checkOrgFilterFile(p: ParsedFile, tables: Set<string>): Finding[] {
   const parents = new Map<Node, Node>();
+  const platformCalls: Node[] = [];
   const queries: { node: Node; table: string }[] = [];
   walk(p.program, (n, parent) => {
     if (parent) parents.set(n, parent);
     if (n.type === "CallExpression") {
+      if (callName(n) === "asPlatform") platformCalls.push(n);
       const callee = n.callee as Node;
       if (callee.type === "MemberExpression") {
         const name = propName(callee);
@@ -338,7 +349,7 @@ export function checkOrgFilterFile(p: ParsedFile, tables: Set<string>): Finding[
     return found;
   };
 
-  const coveringMarker = (q: Node): Marker | undefined => {
+  const coveringMarker = (q: Node, nearestOnly = false): Marker | undefined => {
     let cur: Node | undefined = q;
     while (cur) {
       if (SCOPE_TYPES.has(cur.type) || cur.type.endsWith("Statement")) {
@@ -346,7 +357,7 @@ export function checkOrgFilterFile(p: ParsedFile, tables: Set<string>): Finding[
         const decorators = (cur.decorators as Node[] | undefined) ?? [];
         const starts = [cur.start, ...decorators.map((d) => d.start)].map((s) => p.lineOf(s));
         const m = markers.find((x) => starts.includes(x.endLine + 1));
-        if (m) return m;
+        if (m || nearestOnly) return m;
       }
       cur = parents.get(cur);
     }
@@ -358,21 +369,20 @@ export function checkOrgFilterFile(p: ParsedFile, tables: Set<string>): Finding[
     let child = q;
     let cur = parents.get(q);
     while (cur) {
-      if (cur.type === "CallExpression" && cur.callee !== child) {
-        const callee = cur.callee as Node;
-        const name =
-          callee.type === "Identifier"
-            ? (callee.name as string)
-            : callee.type === "MemberExpression"
-              ? propName(callee)
-              : undefined;
-        if (name === "asPlatform") return true;
+      if (cur.type === "CallExpression" && cur.callee !== child && callName(cur) === "asPlatform") {
+        return true;
       }
       child = cur;
       cur = parents.get(cur);
     }
     return false;
   };
+
+  // A directly annotated scope boundary also documents filtered queries and inserts in its work.
+  for (const call of platformCalls) {
+    const marker = coveringMarker(call, true);
+    if (marker && DEPLOYMENT_WIDE.test(marker.reason)) marker.used = true;
+  }
 
   for (const { node, table } of queries) {
     if (filtered(node)) continue;
@@ -410,7 +420,7 @@ export function checkOrgFilterFile(p: ParsedFile, tables: Set<string>): Finding[
         line: m.line,
         rule: "org-filter-stale",
         message:
-          '"// org-filter:" covers no unfiltered query on an org-scoped table: remove it (or move it just above the statement that holds the query)',
+          '"// org-filter:" covers no unfiltered org query or directly annotated deployment-wide scope: remove it or move it above the relevant statement',
       });
     }
   }

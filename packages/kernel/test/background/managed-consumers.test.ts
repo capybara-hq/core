@@ -14,6 +14,7 @@ import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import type { LockService } from "../../src/infra/lock/lock.service.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
@@ -455,19 +456,21 @@ describe("TaskStop and the stopper on managed tasks", () => {
       return ref;
     };
     const { runInBackgroundManaged } = await import("../../src/tools/builtins/sandbox/bash.js");
-    const launch = runInBackgroundManaged(f.depsOf(k), await f.ctxFor(), {
-      command: "npm run dev",
-      description: "Serve",
-      run_in_background: true,
-    }).then(
+    const launch = withOrgScope(f.orgId, async () =>
+      runInBackgroundManaged(f.depsOf(k), await f.ctxFor(), {
+        command: "npm run dev",
+        description: "Serve",
+        run_in_background: true,
+      }),
+    ).then(
       () => "ok",
       (e: unknown) => String(e),
     );
     await entered.promise;
     const row = await f.taskRow();
-    const stopped = await k.app
-      .get(BackgroundTaskStopper)
-      .stop(await getTask(store, row.id), "tool");
+    const stopped = await withOrgScope(f.orgId, async () =>
+      k.app.get(BackgroundTaskStopper).stop(await getTask(store, row.id), "tool"),
+    );
     expect(stopped.status).toBe("running");
     release.resolve();
     expect(await launch).toMatch(/is being stopped/);
@@ -614,8 +617,8 @@ describe("a stop the device cannot take now is durable intent", () => {
     const f = await fixture();
     const store = k.app.get(BackgroundTaskStore);
     // the dead replica's steps: the claim, then the owed intent, then nothing
-    expect(await store.claimStop(f.taskId)).toBe(true);
-    await store.oweCancel(f.taskId, "person");
+    expect(await withOrgScope(f.orgId, () => store.claimStop(f.taskId))).toBe(true);
+    await withOrgScope(f.orgId, () => store.oweCancel(f.taskId, "person"));
     // a live claim keeps the poller away
     expect(await poller().pollOnce()).toBe(0);
     expect(f.provider.calls.stop).toEqual([]);
@@ -638,9 +641,9 @@ describe("a stop the device cannot take now is durable intent", () => {
       await silent(signal);
     };
     const store = k.app.get(BackgroundTaskStore);
-    const after = await k.app
-      .get(BackgroundTaskStopper)
-      .stop(await getTask(store, f.taskId), "tool", ac.signal);
+    const after = await withOrgScope(f.orgId, async () =>
+      k.app.get(BackgroundTaskStopper).stop(await getTask(store, f.taskId), "tool", ac.signal),
+    );
     expect(after).toMatchObject({
       status: "running",
       launchState: "cancel-pending",
@@ -666,7 +669,7 @@ describe("a stop the device cannot take now is durable intent", () => {
     const f = await fixture();
     const store = k.app.get(BackgroundTaskStore);
     // another attempt (a poller's revocation delivery) holds the claim
-    expect(await store.claimStop(f.taskId)).toBe(true);
+    expect(await withOrgScope(f.orgId, () => store.claimStop(f.taskId))).toBe(true);
     const res = await f.req({ method: "POST", url: stopUrl(f) });
     expect((res.json() as { task: Record<string, unknown> }).task).toMatchObject({
       status: "running",
@@ -674,7 +677,7 @@ describe("a stop the device cannot take now is durable intent", () => {
     });
     expect(await f.taskRow()).toMatchObject({ cancel_requested_by: "person" });
     // that attempt did not settle and released its claim; the poller settles the stop later
-    await store.requestCancel(f.taskId, null, true, null);
+    await withOrgScope(f.orgId, () => store.requestCancel(f.taskId, null, true, null));
     expect(await poller().pollOnce()).toBe(1);
     const [event] = await f.finishedEvents();
     expect(event?.payload).toMatchObject({ status: "stopped", stoppedBy: "person" });
@@ -885,7 +888,9 @@ describe("tool and HTTP surfaces stay the same for managed tasks", () => {
       stopFailure: null,
       starting: false,
     });
-    const listed = textOf(await taskListTool(deps).run({}, await f.ctxFor()));
+    const listed = textOf(
+      await withOrgScope(f.orgId, async () => taskListTool(deps).run({}, await f.ctxFor())),
+    );
     expect(listed).toContain("running for");
   });
 });
@@ -902,11 +907,13 @@ describe("a retried Bash call of a finished managed task", () => {
       .where("id", "=", f.runId)
       .execute();
     const { runInBackgroundManaged } = await import("../../src/tools/builtins/sandbox/bash.js");
-    const r = await runInBackgroundManaged(f.depsOf(k), await f.ctxFor(), {
-      command: "npm run dev",
-      description: "Serve",
-      run_in_background: true,
-    });
+    const r = await withOrgScope(f.orgId, async () =>
+      runInBackgroundManaged(f.depsOf(k), await f.ctxFor(), {
+        command: "npm run dev",
+        description: "Serve",
+        run_in_background: true,
+      }),
+    );
     expect(textOf(r)).toContain(f.taskId);
     expect(textOf(r)).toContain("Output:");
     expect(f.provider.calls.start).toBe(1);
@@ -955,7 +962,11 @@ describe("fix round 1", () => {
       lost_reason: "sandbox_gone",
       launch_state: "cancel-pending",
     });
-    expect(await k.app.get(BackgroundTaskStore).countRunning(f.conversationId)).toBe(0);
+    expect(
+      await withOrgScope(f.orgId, () =>
+        k.app.get(BackgroundTaskStore).countRunning(f.conversationId),
+      ),
+    ).toBe(0);
     expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: false });
   });
 
@@ -1036,7 +1047,9 @@ describe("fix round 1", () => {
     f.provider.state.statusFailsFor.add(first.ref.operationId);
     other.status = { state: "exited", exitCode: 0, timedOut: false };
     expect(await poller().pollOnce()).toBe(1);
-    expect((await k.app.get(BackgroundTaskStore).get(second))?.status).toBe("completed");
+    expect(
+      (await withOrgScope(f.orgId, () => k.app.get(BackgroundTaskStore).get(second)))?.status,
+    ).toBe("completed");
     expect((await f.taskRow()).status).toBe("running");
   });
 
@@ -1050,11 +1063,13 @@ describe("fix round 1", () => {
       .where("id", "=", f.runId)
       .execute();
     const { runInBackgroundManaged } = await import("../../src/tools/builtins/sandbox/bash.js");
-    const r = await runInBackgroundManaged(f.depsOf(k), await f.ctxFor(), {
-      command: "npm run dev",
-      description: "Serve",
-      run_in_background: true,
-    }).then(
+    const r = await withOrgScope(f.orgId, async () =>
+      runInBackgroundManaged(f.depsOf(k), await f.ctxFor(), {
+        command: "npm run dev",
+        description: "Serve",
+        run_in_background: true,
+      }),
+    ).then(
       () => "ok",
       (e: unknown) => String(e),
     );
@@ -1161,9 +1176,9 @@ describe("owed stops of different devices are delivered side by side", () => {
       });
     }
     const store = k.app.get(BackgroundTaskStore);
-    expect(await store.claimStop(f.taskId)).toBe(true);
-    await store.oweCancel(f.taskId, "tool");
-    await store.requestCancel(f.taskId, "tool", true, null);
+    expect(await withOrgScope(f.orgId, () => store.claimStop(f.taskId))).toBe(true);
+    await withOrgScope(f.orgId, () => store.oweCancel(f.taskId, "tool"));
+    await withOrgScope(f.orgId, () => store.requestCancel(f.taskId, "tool", true, null));
     const opOf = async (id: string) =>
       (
         await f.db

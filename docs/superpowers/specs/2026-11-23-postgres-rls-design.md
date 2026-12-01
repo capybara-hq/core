@@ -101,9 +101,11 @@ A new `infra/database/org-scope.ts`: an AsyncLocalStorage holding `{ kind: "org"
 | HTTP routes behind the org guard (`@OrgAction`, the workspace routes) | the guarded org |
 | Super-admin routes (platform guard) | platform |
 | `@Public` routes (login, webhooks, embeds) | none until they resolve an org; then `withOrgScope` |
-| Queue consumers (`runJob`) | the job's org (`outbox.org_id` already records it; job data carries `orgId` for org work), else platform with the job name as reason |
+| Queue consumers (`runJob`) | each org job enters its org scope. Run, title and suggestion jobs resolve it by conversation id, and channel delivery and resume jobs by connection id. Outbox rows keep their owner in `outbox.org_id`. |
 | `@LockedCron` / `@LockedInterval` sweeps | platform; a sweep that handles each org's rows in turn enters `withOrgScope` per org |
 | Run execution (`RunExecution.withClaim`) | the run's org |
+| BullMQ run completion and failure events | look up the job's conversation's org and enter it in each callback |
+| Background task finish and sub-agent delivery events | the event's org, carried from the committed row |
 | Gateway long connections (channels, dial-in) | platform for connection management; each inbound event enters its org once resolved |
 | Extension calls made for an org (`ctx` of an org-bound call) | that org |
 | Migrator, CLI admin commands, bootstrap | platform |
@@ -177,8 +179,11 @@ and inherit the AsyncLocalStorage scope of their caller.
    function and one policy per table; a later table with `org_id` adds its policy in its own
    migration, and `check:org-filter` gains a rule that every org-scoped table has a policy).
    `capybara.rls` stays `off`: no behaviour change.
-4. **Enforce in CI**: the integration and container projects run with `database.rls: enforce`;
-   fix every unscoped path the failures show.
+4. **Enforce in CI** ([#1175](https://github.com/capybara-hq/core/issues/1175)): start by installing
+   the unscoped-query assertion across the integration project in `scoped` mode. Scope the queries
+   it finds and track larger repairs by call site until those paths are fixed. Then run the
+   integration and container projects with `db.rls: enforce`. Add `org_id` and its RLS policy to
+   `conversation_events` with an expand-and-backfill migration.
 5. **Enforce by default**: new kernel config `database.rls` (`enforce` | `off`, default `enforce`,
    not hot), so a deployment can switch it off without a migration if a path was missed. Remove
    the switch once a release has run enforced on prod without incidents (open question 8).
@@ -290,19 +295,24 @@ Made while building phases 2–3 (within the decisions above):
   need `asPlatform` there, and the refusal would have forced them out of their transactions. Queries
   on one connection run one after another, so a re-scope and its query are never split.
 - **The test assertion of phase 2** (an unscoped query on an org-scoped table fails the test) is a
-  seam, `setUnscopedQueryCheck`, called by the scoped pool; phase 4 installs it in the integration
-  setup together with `enforce`, when the unscoped paths it finds get fixed. Turning it on for the
-  whole suite now would be phase 4 itself.
+  seam, `setUnscopedQueryCheck`, called by the scoped pool. The integration project installs it
+  with the policies dark. Its temporary list tracks the specific query sites that still need
+  larger repairs in [#1175](https://github.com/capybara-hq/core/issues/1175). Raw fixture pools keep
+  their configured mode. Each deferred entry names the observing test file. PRs can only remove
+  entries, and full runs on `main` combine shard matches to report unused entries. A deployment-wide marker can annotate the statement that calls
+  `asPlatform`, including when its query has an explicit filter or writes an account-owned row.
 - **HTTP requests** get an empty scope slot in the Fastify `onRequest` hook (where the log context
   starts); `OrgGuard` binds the guarded org, `AuthGuard` binds platform on a `@SuperAdmin` route
   without `@OrgAction`, and an extension route binds its caller's org (or platform for a super
   admin's embed). A Nest guard cannot wrap the handler in an ALS run, hence the slot.
 - **Platform is never a silent fallback** (security review of phase 2): `runJob` scopes a job to
-  its data's `orgId`; a queue whose work is deployment-wide says so (`runJob(…, { platform: reason
-  })`: maintenance, plugin scope sync, extension lifecycle hooks); any other job runs with no scope
-  (§5.1's "else platform" is dropped), so a missing org fails closed and the unscoped-query check
-  reports it in phase 4. Callbacks that outlive their registrant start with no scope: the bus
-  subscriber's shared connection, like it already drops the transaction and the log context.
+  its data's `orgId` when present. A queue whose work is deployment-wide declares its reason
+  through `runJob(…, { platform: reason })` (maintenance, plugin scope sync, extension lifecycle
+  hooks). Run, title, suggestion, and channel deliver/resume payloads use stable identifiers.
+  Their consumers begin with a platform lookup that returns only the org of the conversation or
+  connection, then enter that org scope for the work. A missing row leaves the job with no work.
+  Other jobs and callbacks that outlive their registrant start with no inherited scope; this
+  fails closed and phase 4's unscoped-query check reports attempts to use org tables.
 - **Left for phase 4** (found by the review, all fail closed or stay as they are while `db.rls` is
   not `enforce`): the kernel services behind org-bound extension calls (`ctx.models.embed({ orgId
   })` and the like) enter that org; what the start sequence starts keeps the platform scope

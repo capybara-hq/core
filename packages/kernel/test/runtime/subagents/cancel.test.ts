@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { ConversationEvent, EventPayload } from "../../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { LockedIntervalScheduler } from "../../../src/infra/schedule/locked-interval.js";
 import { RunAbort } from "../../../src/runtime/abort.js";
 import { RunDeletion } from "../../../src/runtime/run-deletion.js";
@@ -546,10 +547,12 @@ describe("stopping a sub-agent stops its descendants", () => {
       .set({ deleted_at: new Date() })
       .where("id", "=", conv)
       .execute();
-    await processStopTree(
-      k.app.get(Waits),
-      { conversationId: conv, byAccountId: null },
-      k.app.get(RunDeletion),
+    await withOrgScope(orgId, () =>
+      processStopTree(
+        k.app.get(Waits),
+        { conversationId: conv, byAccountId: null },
+        k.app.get(RunDeletion),
+      ),
     );
     await allStopped([t1.runId, t2.runId, t3.runId, sibling.runId]);
   });

@@ -17,6 +17,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import type { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { ExecutionClaim } from "../../src/runtime/run-execution.js";
 import { operationIdFor } from "../../src/sandbox/operation-intents.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
@@ -488,22 +489,26 @@ export async function managedTaskFixture(opts: {
       .executeTakeFirstOrThrow();
   let taskId = "";
   if (opts.launch !== false) {
-    await runInBackgroundManaged(depsOf(k), await ctxFor(), {
-      command: "npm run dev",
-      description: "Serve",
-      run_in_background: true,
-    });
+    await withOrgScope(orgId, async () =>
+      runInBackgroundManaged(depsOf(k), await ctxFor(), {
+        command: "npm run dev",
+        description: "Serve",
+        run_in_background: true,
+      }),
+    );
     taskId = (await taskRow()).id;
   }
   /** Launches one more managed task in the same run, as a new Bash call. */
   const launchAnother = async (): Promise<string> => {
     const another = randomUUID();
     await event("tool_call_started", { callId: another, toolKey: "Bash" });
-    await runInBackgroundManaged(depsOf(k), await ctxFor({ callId: another }), {
-      command: "npm run worker",
-      description: "Worker",
-      run_in_background: true,
-    });
+    await withOrgScope(orgId, async () =>
+      runInBackgroundManaged(depsOf(k), await ctxFor({ callId: another }), {
+        command: "npm run worker",
+        description: "Worker",
+        run_in_background: true,
+      }),
+    );
     const row = await db
       .selectFrom("background_tasks")
       .select("id")
@@ -516,13 +521,18 @@ export async function managedTaskFixture(opts: {
     input: { block?: boolean; timeout?: number; task_id?: string },
     kk: TestKernel = k,
     over: Partial<BuiltinCallContext> = {},
-  ): Promise<BuiltinResult> =>
-    (await taskOutputTool(depsOf(kk)).run(
-      { task_id: taskId, block: false, ...input },
-      await ctxFor(over),
+  ): Promise<BuiltinResult> => {
+    const ctx = await ctxFor(over);
+    return (await withOrgScope(ctx.orgId, () =>
+      taskOutputTool(depsOf(kk)).run({ task_id: taskId, block: false, ...input }, ctx),
     )) as BuiltinResult;
-  const taskStop = async (kk: TestKernel = k, over: Partial<BuiltinCallContext> = {}) =>
-    (await taskStopTool(depsOf(kk)).run({ task_id: taskId }, await ctxFor(over))) as BuiltinResult;
+  };
+  const taskStop = async (kk: TestKernel = k, over: Partial<BuiltinCallContext> = {}) => {
+    const ctx = await ctxFor(over);
+    return (await withOrgScope(ctx.orgId, () =>
+      taskStopTool(depsOf(kk)).run({ task_id: taskId }, ctx),
+    )) as BuiltinResult;
+  };
   const finishedEvents = () =>
     db
       .selectFrom("conversation_events")

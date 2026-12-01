@@ -117,7 +117,12 @@ export class SubagentDeliveries {
     if (conv) await oweEnsureRun(this.outbox, parent, event.seq, conv.org_id);
     afterCommit(async () => {
       await this.eventLog.notify(parent, event.seq);
-      await this.events.emit("subagent.delivered", { conversationId: parent });
+      if (conv) {
+        await this.events.emit("subagent.delivered", {
+          orgId: conv.org_id,
+          conversationId: parent,
+        });
+      }
     });
     return event.seq;
   }

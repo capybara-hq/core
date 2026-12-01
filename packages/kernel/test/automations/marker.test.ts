@@ -19,6 +19,7 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { reconstructRequest } from "../../src/evals/reconstruct.js";
 import { takeSnapshot, toEvents } from "../../src/evals/snapshot.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { buildModelRequest } from "../../src/runtime/context/build.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
@@ -214,12 +215,14 @@ async function finishTaskOf(conv: string, runId: string): Promise<void> {
     triggerAccountId: ownerId,
     startedAt,
   });
-  const task = await bg.get(id);
+  const task = await withOrgScope(orgId, () => bg.get(id));
   if (!task) throw new Error("task row missing");
   expect(
-    await k.app
-      .get(BackgroundTaskFinisher)
-      .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+    await withOrgScope(orgId, () =>
+      k.app
+        .get(BackgroundTaskFinisher)
+        .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+    ),
   ).toBe(true);
 }
 

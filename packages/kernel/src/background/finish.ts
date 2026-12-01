@@ -157,7 +157,10 @@ export class BackgroundTaskFinisher {
     afterCommit(async () => {
       if (event) await this.eventLog.notify(task.conversationId, event.seq);
       for (const c of conversations) await this.eventLog.publishChanged(c, "background");
-      await this.events.emit("background_task.finished", { conversationId: task.conversationId });
+      await this.events.emit("background_task.finished", {
+        orgId: task.orgId,
+        conversationId: task.conversationId,
+      });
     });
     return true;
   }

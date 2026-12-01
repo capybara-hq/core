@@ -12,6 +12,7 @@ import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../src/devices/device-projects.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
 import {
@@ -371,7 +372,9 @@ describe("project knowledge at run start", () => {
       skills: [],
     });
     // everything that follows the latest usable snapshot falls back
-    const facts = await k.app.get(ConversationDevices).reviewFacts(orgId, convId);
+    const facts = await withOrgScope(orgId, () =>
+      k.app.get(ConversationDevices).reviewFacts(orgId, convId),
+    );
     expect(facts?.workingRoot).toBe("/workspace");
     const invoked = await owner({
       method: "POST",
@@ -399,9 +402,10 @@ describe("project knowledge at run start", () => {
     expect(back).toHaveLength(3);
     expect(back[2]?.payload).toMatchObject({ project: name, agentsMd: "rules" });
     expect(back[2]?.payload.unavailable).toBeUndefined();
-    expect((await k.app.get(ConversationDevices).reviewFacts(orgId, convId))?.workingRoot).toBe(
-      `/workspace/${dir}`,
-    );
+    expect(
+      (await withOrgScope(orgId, () => k.app.get(ConversationDevices).reviewFacts(orgId, convId)))
+        ?.workingRoot,
+    ).toBe(`/workspace/${dir}`);
   });
 
   it("records a root above the owner's home as outside_mode, as the working root would refuse it", async () => {
@@ -518,7 +522,7 @@ describe("project knowledge at run start", () => {
     };
     // the run has ended: it has no execution claim, so nothing is read or appended
     await put(deviceId, { [`${dir}/AGENTS.md`]: "second" });
-    await service.record(input);
+    await withOrgScope(orgId, () => service.record(input));
     expect(projectRoots(await eventsOf(db, convId))).toHaveLength(1);
     // the same run starting again (a crash retry, under a new claim): the content changed, the
     // idem key holds
@@ -617,13 +621,15 @@ describe("project knowledge at run start", () => {
       },
       createLogger("warn", { write: () => {} }),
     );
-    const ok = await service.record({
-      orgId,
-      conversationId: convId,
-      runId: randomUUID(),
-      kind: "chat",
-      signal: new AbortController().signal,
-    });
+    const ok = await withOrgScope(orgId, () =>
+      service.record({
+        orgId,
+        conversationId: convId,
+        runId: randomUUID(),
+        kind: "chat",
+        signal: new AbortController().signal,
+      }),
+    );
     expect(ok).toBe(true);
     expect(asked).toBe(0);
     const roots = projectRoots(await eventsOf(db, convId));
@@ -768,7 +774,7 @@ describe("project knowledge at run start", () => {
         path: "/workspace",
       });
       await run(convId, 1, member.req, bash("echo one > /workspace/r.txt"));
-      await k.app.get(SandboxService).resetFileSystem(member.deviceId);
+      await withOrgScope(orgId, () => k.app.get(SandboxService).resetFileSystem(member.deviceId));
       const second = await run(convId, 2, member.req, bash("ls -A /workspace; echo done"));
       const r2 = firstToolResult(second, lastRunId(second));
       expect(r2?.payload.content.startsWith(SANDBOX_FILES_RESET_NOTICE), r2?.payload.content).toBe(

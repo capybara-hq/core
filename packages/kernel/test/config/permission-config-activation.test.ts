@@ -11,6 +11,7 @@ import { PermissionProfileStore } from "../../src/conversations/permission-profi
 import { DeviceAccess } from "../../src/devices/access.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxDispatcher } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { createLogger } from "../../src/log.js";
@@ -303,7 +304,7 @@ async function consentFixture() {
   });
   const a = readers();
   await a.publication.initialize();
-  const preview = await a.facts.preview(orgId, accountId, deviceId);
+  const preview = await withOrgScope(orgId, () => a.facts.preview(orgId, accountId, deviceId));
   // a cloud device has no outside of its sandbox; Full access needs none (it keeps the sandbox)
   expect(preview.outsideSandboxCeiling).toBe(false);
   const consent = { deviceId, scopeRevision: preview.scopeRevision };
@@ -324,11 +325,16 @@ async function consentFixture() {
     holderConversationId: conversationId,
     actor: { accountId, conversationId },
   };
-  const view = async (r = a) => r.facts.view(orgId, accountId, await row());
+  const view = async (r = a) =>
+    withOrgScope(orgId, async () => r.facts.view(orgId, accountId, await row()));
   expect((await view()).profile).toBe("full-access");
-  expect((await a.authority.resolve(ctx, "exec", new AbortController().signal)).profile).toBe(
-    "full-access",
-  );
+  expect(
+    (
+      await withOrgScope(orgId, () =>
+        a.authority.resolve(ctx, "exec", new AbortController().signal),
+      )
+    ).profile,
+  ).toBe("full-access");
   return { a, accountId, orgId, deviceId, conversationId, row, view, consent, ctx };
 }
 
@@ -351,17 +357,25 @@ it("unrelated-config-preserves-full-consent", async () => {
     profile: "full-access",
     scopeRevision: f.consent.scopeRevision,
   });
-  expect((await b.authority.resolve(f.ctx, "exec", new AbortController().signal)).profile).toBe(
-    "full-access",
-  );
+  expect(
+    (
+      await withOrgScope(f.orgId, () =>
+        b.authority.resolve(f.ctx, "exec", new AbortController().signal),
+      )
+    ).profile,
+  ).toBe("full-access");
 });
 
 it("restricted-network-activation-preserves-full-consent", async () => {
   const f = await consentFixture();
   const b = readers(config("allowed", []));
   const before = await f.row();
-  const fullScope = await f.a.facts.scope(f.orgId, f.deviceId, null, null);
-  expect((await f.a.facts.readDevice(f.orgId, f.deviceId)).policy.network).toEqual({
+  const fullScope = await withOrgScope(f.orgId, () =>
+    f.a.facts.scope(f.orgId, f.deviceId, null, null),
+  );
+  expect(
+    (await withOrgScope(f.orgId, () => f.a.facts.readDevice(f.orgId, f.deviceId))).policy.network,
+  ).toEqual({
     kind: "open-public",
     hosts: [],
   });
@@ -372,17 +386,22 @@ it("restricted-network-activation-preserves-full-consent", async () => {
       })
     ).outcome,
   ).toBe("activated");
-  expect((await b.facts.scope(f.orgId, f.deviceId, null, null)).scopeRevision).toBe(
-    fullScope.scopeRevision,
-  );
+  expect(
+    (await withOrgScope(f.orgId, () => b.facts.scope(f.orgId, f.deviceId, null, null)))
+      .scopeRevision,
+  ).toBe(fullScope.scopeRevision);
   expect(await f.row()).toEqual(before);
   expect((await f.view(b)).profile).toBe("full-access");
-  expect((await b.authority.resolve(f.ctx, "exec", new AbortController().signal)).profile).toBe(
-    "full-access",
-  );
-  await expect(f.a.authority.resolve(f.ctx, "exec", new AbortController().signal)).rejects.toThrow(
-    /current permission configuration/,
-  );
+  expect(
+    (
+      await withOrgScope(f.orgId, () =>
+        b.authority.resolve(f.ctx, "exec", new AbortController().signal),
+      )
+    ).profile,
+  ).toBe("full-access");
+  await expect(
+    withOrgScope(f.orgId, () => f.a.authority.resolve(f.ctx, "exec", new AbortController().signal)),
+  ).rejects.toThrow(/current permission configuration/);
 });
 
 it("source labels normalize while delegated identity resolves current DB semantics", async () => {
@@ -510,7 +529,9 @@ async function intent(
       .set({ permission_profile: "approve-for-me", permission_consent: null })
       .where("id", "=", f.conversationId)
       .execute();
-  const scope = await f.a.authority.resolve(f.ctx, method, new AbortController().signal);
+  const scope = await withOrgScope(f.orgId, () =>
+    f.a.authority.resolve(f.ctx, method, new AbortController().signal),
+  );
   await db
     .insertInto("sandbox_operation_intents")
     .values({

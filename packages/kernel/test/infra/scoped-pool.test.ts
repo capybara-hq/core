@@ -1,12 +1,12 @@
 import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
 import { type Kysely, sql } from "kysely";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDb } from "../../src/db/pool.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import {
   asPlatform,
-  setUnscopedQueryCheck,
   withOrgScope,
+  withUnscopedQueryCheck,
 } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
@@ -54,8 +54,6 @@ beforeAll(async () => {
   );
   await setup.destroy();
 });
-
-afterEach(() => setUnscopedQueryCheck(undefined));
 
 afterAll(async () => {
   for (const p of pools) await p.destroy();
@@ -213,13 +211,17 @@ describe("db.rls scoped", () => {
   it("the unscoped-query check sees unscoped queries on org-scoped tables only", async () => {
     const db = pool("scoped", 1);
     const hits: string[] = [];
-    setUnscopedQueryCheck((table) => hits.push(table));
-    await db.withSchema("capybara").selectFrom("scoped_probe").selectAll().execute();
-    await db.withSchema("capybara").selectFrom("unscoped_probe").selectAll().execute();
-    await withOrgScope("org-a", () =>
-      db.withSchema("capybara").selectFrom("scoped_probe").selectAll().execute(),
+    await withUnscopedQueryCheck(
+      (table) => hits.push(table),
+      async () => {
+        await db.withSchema("capybara").selectFrom("scoped_probe").selectAll().execute();
+        await db.withSchema("capybara").selectFrom("unscoped_probe").selectAll().execute();
+        await withOrgScope("org-a", () =>
+          db.withSchema("capybara").selectFrom("scoped_probe").selectAll().execute(),
+        );
+        await sql`select * from capybara.scoped_probe`.execute(db);
+      },
     );
-    await sql`select * from capybara.scoped_probe`.execute(db);
     expect(hits).toEqual(["scoped_probe", "scoped_probe"]);
   });
 });

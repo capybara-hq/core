@@ -5,7 +5,11 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
-import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import {
+  asPlatform,
+  withOrgScope,
+  withUnscopedQueryCheck,
+} from "../../src/infra/database/org-scope.js";
 import { rlsEnforceProblem } from "../../src/infra/database/rls-role.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
@@ -54,6 +58,9 @@ const orgsOf = (rows: { org_id: string | null }[]) =>
 // biome-ignore lint/suspicious/noExplicitAny: raw pools carry no schema types
 const members = (db: Kysely<any>) =>
   db.withSchema("capybara").selectFrom("memberships").select("org_id").execute();
+
+const membersWithoutScope = (db: Parameters<typeof members>[0]) =>
+  withUnscopedQueryCheck(undefined, () => members(db));
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -108,7 +115,7 @@ beforeAll(async () => {
   ).rows;
   problemBefore = await rlsEnforceProblem(raw);
   // truly dark: even an enforcing, unscoped connection sees every row while RLS is disabled
-  darkEnforcedRows = (await members(pool("enforce"))).length;
+  darkEnforcedRows = (await membersWithoutScope(pool("enforce"))).length;
   await enableRlsForTest(raw);
   root = await session(k, "root");
   aliceReq = await session(k, "alice");
@@ -156,7 +163,7 @@ describe("RLS policies, dark", () => {
     expect(orgsOf(await members(raw))).toEqual([ORG_A, ORG_B]);
     expect(orgsOf(await members(pool("off")))).toEqual([ORG_A, ORG_B]);
     const scoped = pool("scoped");
-    expect(orgsOf(await members(scoped))).toEqual([ORG_A, ORG_B]);
+    expect(orgsOf(await membersWithoutScope(scoped))).toEqual([ORG_A, ORG_B]);
     expect(orgsOf(await withOrgScope(ORG_A, () => members(scoped)))).toEqual([ORG_A, ORG_B]);
   });
 });
@@ -164,13 +171,15 @@ describe("RLS policies, dark", () => {
 describe("RLS policies, enforced", () => {
   it("an unscoped connection sees no org row (fail closed)", async () => {
     const db = pool("enforce");
-    expect(await members(db)).toEqual([]);
-    const audit = await db
-      .withSchema("capybara")
-      .selectFrom("audit_events")
-      .select("org_id")
-      .execute();
-    expect(audit).toEqual([]);
+    await withUnscopedQueryCheck(undefined, async () => {
+      expect(await members(db)).toEqual([]);
+      const audit = await db
+        .withSchema("capybara")
+        .selectFrom("audit_events")
+        .select("org_id")
+        .execute();
+      expect(audit).toEqual([]);
+    });
   });
 
   it("an org scope reads only its org's rows, and platform defaults where the table admits them", async () => {
@@ -276,9 +285,9 @@ describe("RLS policies, enforced", () => {
     const db = pool("enforce", 1);
     for (let i = 0; i < 3; i++) {
       expect(orgsOf(await withOrgScope(ORG_A, () => members(db)))).toEqual([ORG_A]);
-      expect(await members(db)).toEqual([]);
+      expect(await membersWithoutScope(db)).toEqual([]);
       expect(orgsOf(await asPlatform("p", () => members(db)))).toEqual([ORG_A, ORG_B]);
-      expect(await members(db)).toEqual([]);
+      expect(await membersWithoutScope(db)).toEqual([]);
       expect(orgsOf(await withOrgScope(ORG_B, () => members(db)))).toEqual([ORG_B]);
     }
   });
@@ -307,7 +316,7 @@ describe("RLS policies, enforced", () => {
       }),
     );
     expect(seen).toEqual({ own: [ORG_A], all: [ORG_A, ORG_B], after: [ORG_A] });
-    expect(await members(db)).toEqual([]);
+    expect(await membersWithoutScope(db)).toEqual([]);
   });
 });
 
@@ -319,6 +328,21 @@ describe("a kernel with db.rls enforce", () => {
       .members;
     expect(JSON.stringify(ids)).toContain(alice);
     expect(JSON.stringify(ids)).not.toContain(bob);
+  });
+
+  it("creates, lists and revokes an account's personal token", async () => {
+    const created = await aliceReq({
+      method: "POST",
+      url: "/api/v1/me/tokens",
+      payload: { name: "RLS personal token" },
+    });
+    expect([200, 201]).toContain(created.statusCode);
+    const { record } = created.json<{ record: { id: string } }>();
+    const list = await aliceReq({ method: "GET", url: "/api/v1/me/tokens" });
+    expect(list.statusCode).toBe(200);
+    expect(list.json()).toMatchObject({ tokens: [{ id: record.id }] });
+    const revoked = await aliceReq({ method: "DELETE", url: `/api/v1/me/tokens/${record.id}` });
+    expect(revoked.statusCode).toBe(204);
   });
 
   it("refuses another org's route (no membership is visible there)", async () => {

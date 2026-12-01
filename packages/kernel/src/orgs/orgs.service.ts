@@ -14,6 +14,7 @@ import { audit } from "../identity/audit.js";
 import { SettingsService } from "../identity/settings.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
@@ -140,33 +141,38 @@ export class OrgsService {
       .values({ id: randomUUID(), slug, name, created_by: actor.id })
       .returning(["id", "slug", "name", "created_at"])
       .executeTakeFirstOrThrow();
-    await this.db
-      .insertInto("memberships")
-      .values({ org_id: row.id, account_id: actor.id, role: "owner" })
-      .execute();
-    await audit(this.db.db, {
-      actorAccountId: actor.id,
-      ...(actorTokenId !== undefined && { actorTokenId }),
-      orgId: row.id,
-      action: "org.created",
-      target: row.id,
-      detail: { slug, name },
+    await withOrgScope(row.id, async () => {
+      await this.db
+        .insertInto("memberships")
+        .values({ org_id: row.id, account_id: actor.id, role: "owner" })
+        .execute();
+      await audit(this.db.db, {
+        actorAccountId: actor.id,
+        ...(actorTokenId !== undefined && { actorTokenId }),
+        orgId: row.id,
+        action: "org.created",
+        target: row.id,
+        detail: { slug, name },
+      });
+      await this.scopeSync.enqueueOrg(row.id);
     });
-    await this.scopeSync.enqueueOrg(row.id);
     return toOrg(row);
   }
 
-  /** 账号所属的（未软删除的）组织及其角色，按创建时间升序。 */
+  /** The account's live organizations and roles in creation order. */
   async listForAccount(accountId: string): Promise<(Org & { role: OrgRole })[]> {
-    const rows = await this.db
-      .selectFrom("memberships")
-      .innerJoin("orgs", "orgs.id", "memberships.org_id")
-      .select(["orgs.id", "orgs.slug", "orgs.name", "orgs.created_at", "memberships.role"])
-      .where("memberships.account_id", "=", accountId)
-      .where("orgs.deleted_at", "is", null)
-      .orderBy("orgs.created_at")
-      .orderBy("orgs.id")
-      .execute();
+    // org-filter: deployment-wide list of organizations where the account holds a membership.
+    const rows = await asPlatform("List the account's memberships across organizations", () =>
+      this.db
+        .selectFrom("memberships")
+        .innerJoin("orgs", "orgs.id", "memberships.org_id")
+        .select(["orgs.id", "orgs.slug", "orgs.name", "orgs.created_at", "memberships.role"])
+        .where("memberships.account_id", "=", accountId)
+        .where("orgs.deleted_at", "is", null)
+        .orderBy("orgs.created_at")
+        .orderBy("orgs.id")
+        .execute(),
+    );
     return rows.map((r) => ({ ...toOrg(r), role: r.role }));
   }
 

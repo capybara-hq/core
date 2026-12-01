@@ -14,6 +14,7 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DeviceAccessService } from "../../src/device-access/device-access.service.js";
 import { DeviceSiteGrants } from "../../src/device-access/site-grants.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { ExecutionRevoked } from "../../src/runtime/run-execution.js";
@@ -221,12 +222,16 @@ afterEach(async () => {
 async function profile(p: "request-approval" | "approve-for-me" | "full-access") {
   if (p === "full-access") {
     const profiles = k.app.get(PermissionProfilesService);
-    const view = await profiles.get(orgId, s.conversationId, s.accountId);
-    await profiles.set(orgId, s.conversationId, s.accountId, {
-      profile: "full-access",
-      expectedRevision: view.revision,
-      consentScopeRevision: view.scopeRevision ?? undefined,
-    });
+    const view = await withOrgScope(orgId, () =>
+      profiles.get(orgId, s.conversationId, s.accountId),
+    );
+    await withOrgScope(orgId, () =>
+      profiles.set(orgId, s.conversationId, s.accountId, {
+        profile: "full-access",
+        expectedRevision: view.revision,
+        consentScopeRevision: view.scopeRevision ?? undefined,
+      }),
+    );
     return;
   }
   await db

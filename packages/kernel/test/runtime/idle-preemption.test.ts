@@ -262,12 +262,14 @@ async function finishTask(conv: string): Promise<void> {
     triggerAccountId: ownerId,
     startedAt,
   });
-  const task = await store.get(id);
+  const task = await withOrgScope(orgId, () => store.get(id));
   if (!task) throw new Error("task row missing");
   expect(
-    await k.app
-      .get(BackgroundTaskFinisher)
-      .finish(task, { status: "completed", exitCode: 0 }, `out of ${id}\n`, false),
+    await withOrgScope(orgId, () =>
+      k.app
+        .get(BackgroundTaskFinisher)
+        .finish(task, { status: "completed", exitCode: 0 }, `out of ${id}\n`, false),
+    ),
   ).toBe(true);
 }
 

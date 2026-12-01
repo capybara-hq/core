@@ -36,9 +36,15 @@ afterAll(async () => {
   await rd?.stop();
 });
 
-/** 任何 select / where 链都返回同一行（入队读 last_seq，投递读投递行）。 */
+/** The job ownership lookup and delivery reads share one stub row. */
 function stubDb(): never {
-  const row = { last_seq: 1, connection_id: "conn-1", target: {}, draft_message_id: null };
+  const row = {
+    org_id: "org-1",
+    last_seq: 1,
+    connection_id: "conn-1",
+    target: {},
+    draft_message_id: null,
+  };
   const chain: unknown = new Proxy(() => {}, {
     get: (_t, p) =>
       p === "then" ? undefined : p === "executeTakeFirst" ? () => Promise.resolve(row) : chain,

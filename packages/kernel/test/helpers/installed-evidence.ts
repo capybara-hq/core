@@ -7,6 +7,7 @@ import {
 import type { Kysely } from "kysely";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { type AppliedLimits, readInstanceLimits } from "../../src/sandbox/modes.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
@@ -53,9 +54,9 @@ export async function seedInstalledEvidence(
   const roots = (instance.handle as { roots?: SandboxRoots } | null)?.roots;
   if (!roots) throw new Error("The device instance needs a handle with roots");
   if (readInstanceLimits(instance.instance_limits).applied === null) {
-    const policy = await k.app
-      .get(PermissionFacts)
-      .devicePolicy({ orgId: input.orgId, deviceId: input.deviceId });
+    const policy = await withOrgScope(input.orgId, () =>
+      k.app.get(PermissionFacts).devicePolicy({ orgId: input.orgId, deviceId: input.deviceId }),
+    );
     await db
       .updateTable("device_instances")
       .set({
@@ -87,30 +88,37 @@ export async function seedCloudEvidence(
     report?: SandboxPermissionSupport;
   },
 ): Promise<void> {
-  await k.app.get(TransactionHost).run(async () => {
-    await k.app
-      .get(PermissionAuthorityLock)
-      .acquire(
-        { orgId: input.orgId, deviceId: input.deviceId },
-        { kind: "write", level: "device" },
-      );
-    // the roots `commitHandle` commits with the handle
-    const db = k.app.get(KernelDb);
-    const instance = await db
-      .selectFrom("device_instances")
-      .select("handle")
-      .where("device_id", "=", input.deviceId)
-      .executeTakeFirstOrThrow();
-    if (!instance.handle) throw new Error("The cloud instance needs a handle");
-    await db
-      .updateTable("device_instances")
-      .set({ permission_roots: JSON.stringify(rootsOf(instance.handle)) })
-      .where("device_id", "=", input.deviceId)
-      .execute();
-    await k.app
-      .get(PermissionRuntimeReports)
-      .recordSupport(input.deviceId, input.provider, input.version, input.report ?? SUPPORTS_BOTH);
-  });
+  await withOrgScope(input.orgId, () =>
+    k.app.get(TransactionHost).run(async () => {
+      await k.app
+        .get(PermissionAuthorityLock)
+        .acquire(
+          { orgId: input.orgId, deviceId: input.deviceId },
+          { kind: "write", level: "device" },
+        );
+      // the roots `commitHandle` commits with the handle
+      const db = k.app.get(KernelDb);
+      const instance = await db
+        .selectFrom("device_instances")
+        .select("handle")
+        .where("device_id", "=", input.deviceId)
+        .executeTakeFirstOrThrow();
+      if (!instance.handle) throw new Error("The cloud instance needs a handle");
+      await db
+        .updateTable("device_instances")
+        .set({ permission_roots: JSON.stringify(rootsOf(instance.handle)) })
+        .where("device_id", "=", input.deviceId)
+        .execute();
+      await k.app
+        .get(PermissionRuntimeReports)
+        .recordSupport(
+          input.deviceId,
+          input.provider,
+          input.version,
+          input.report ?? SUPPORTS_BOTH,
+        );
+    }),
+  );
 }
 
 /**
@@ -129,29 +137,31 @@ export async function seedCloudInstance(
     report?: SandboxPermissionSupport;
   },
 ): Promise<void> {
-  const db = k.app.get(KernelDb);
-  const policy = await k.app
-    .get(PermissionFacts)
-    .devicePolicy({ orgId: input.orgId, deviceId: input.deviceId });
-  const applied = input.applied ?? {
-    mode: policy.mode,
-    network: { kind: policy.network.kind, hosts: [...policy.network.hosts] },
-  };
-  const row = {
-    org_id: input.orgId,
-    provider: input.provider,
-    status: "running" as const,
-    handle: JSON.stringify({ id: input.deviceId, roots: DEFAULT_SANDBOX_ROOTS }),
-    permission_roots: JSON.stringify(DEFAULT_SANDBOX_ROOTS),
-    fs_status: "ready" as const,
-    fs_handle: JSON.stringify({ id: `fs-${input.deviceId}` }),
-    had_instance: true,
-    instance_limits: JSON.stringify(applied),
-  };
-  await db
-    .insertInto("device_instances")
-    .values({ device_id: input.deviceId, ...row })
-    .onConflict((oc) => oc.column("device_id").doUpdateSet(row))
-    .execute();
-  await seedCloudEvidence(k, input);
+  await withOrgScope(input.orgId, async () => {
+    const db = k.app.get(KernelDb);
+    const policy = await k.app
+      .get(PermissionFacts)
+      .devicePolicy({ orgId: input.orgId, deviceId: input.deviceId });
+    const applied = input.applied ?? {
+      mode: policy.mode,
+      network: { kind: policy.network.kind, hosts: [...policy.network.hosts] },
+    };
+    const row = {
+      org_id: input.orgId,
+      provider: input.provider,
+      status: "running" as const,
+      handle: JSON.stringify({ id: input.deviceId, roots: DEFAULT_SANDBOX_ROOTS }),
+      permission_roots: JSON.stringify(DEFAULT_SANDBOX_ROOTS),
+      fs_status: "ready" as const,
+      fs_handle: JSON.stringify({ id: `fs-${input.deviceId}` }),
+      had_instance: true,
+      instance_limits: JSON.stringify(applied),
+    };
+    await db
+      .insertInto("device_instances")
+      .values({ device_id: input.deviceId, ...row })
+      .onConflict((oc) => oc.column("device_id").doUpdateSet(row))
+      .execute();
+    await seedCloudEvidence(k, input);
+  });
 }

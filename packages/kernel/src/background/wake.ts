@@ -1,5 +1,6 @@
 import type { Logger } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, type OnApplicationShutdown } from "@nestjs/common";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { RunQueue } from "../runtime/run-queue.js";
@@ -27,10 +28,12 @@ export class BackgroundWake implements OnApplicationShutdown {
     @Inject(KERNEL_LOGGER) private readonly log: Pick<Logger, "warn">,
   ) {
     this.unsubscribe = [
-      events.on("background_task.finished", ({ conversationId }) =>
-        this.onFinished(conversationId),
+      events.on("background_task.finished", ({ orgId, conversationId }) =>
+        withOrgScope(orgId, () => this.onFinished(conversationId)),
       ),
-      events.on("subagent.delivered", ({ conversationId }) => this.onFinished(conversationId)),
+      events.on("subagent.delivered", ({ orgId, conversationId }) =>
+        withOrgScope(orgId, () => this.onFinished(conversationId)),
+      ),
     ];
   }
 

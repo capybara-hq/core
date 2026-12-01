@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { KernelConfig } from "../config/schema.js";
 import { EventLog } from "../conversations/event-log.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { LockedCron } from "../infra/schedule/locked-cron.decorator.js";
 import { LockedInterval } from "../infra/schedule/locked-interval.js";
@@ -125,7 +126,7 @@ export class BackgroundTaskPollJob {
         cancels.push(t);
         continue;
       }
-      const key = `${t.deviceId} ${t.instanceGeneration}`;
+      const key = `${t.orgId} ${t.deviceId} ${t.instanceGeneration}`;
       groups.set(key, [...(groups.get(key) ?? []), t]);
     }
     let n = 0;
@@ -133,8 +134,10 @@ export class BackgroundTaskPollJob {
       if (signal.aborted) break;
       const [first] = tasks as [BackgroundTaskRow];
       try {
-        if (!(await this.sandbox.availableFor(first.deviceId as string, first.orgId))) continue;
-        n += await this.pollManagedInstance(tasks, signal);
+        n += await withOrgScope(first.orgId, async () => {
+          if (!(await this.sandbox.availableFor(first.deviceId as string, first.orgId))) return 0;
+          return this.pollManagedInstance(tasks, signal);
+        });
       } catch (err) {
         if (signal.aborted) break;
         this.log.warn("cannot poll managed background tasks; retrying next tick", {
@@ -162,7 +165,10 @@ export class BackgroundTaskPollJob {
       if (turns >= MANAGED_STOPS_PER_TICK) break;
       try {
         // revocation delivery needs the provider loaded only (not on in the org)
-        if (!(await this.sandbox.providerLoaded(t.deviceId as string))) continue;
+        const loaded = await withOrgScope(t.orgId, () =>
+          this.sandbox.providerLoaded(t.deviceId as string),
+        );
+        if (!loaded) continue;
       } catch (err) {
         this.log.warn("cannot apply an owed background task cancellation; retrying next tick", {
           taskId: t.id,
@@ -171,7 +177,7 @@ export class BackgroundTaskPollJob {
         continue;
       }
       turns++;
-      const key = t.deviceId as string;
+      const key = `${t.orgId} ${t.deviceId}`;
       byDevice.set(key, [...(byDevice.get(key) ?? []), t]);
     }
     const finished = await Promise.all(
@@ -180,7 +186,9 @@ export class BackgroundTaskPollJob {
         for (const t of tasks) {
           if (signal.aborted) break;
           try {
-            const after = await this.stopper.stop(t, "revoked", signal);
+            const after = await withOrgScope(t.orgId, () =>
+              this.stopper.stop(t, "revoked", signal),
+            );
             if (after.status !== "running") n++;
             else if (after.cancelFailure === "unreachable") break;
           } catch (err) {

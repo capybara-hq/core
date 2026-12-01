@@ -17,6 +17,7 @@ import {
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
@@ -92,6 +93,8 @@ let ownerId: string;
 let orgId: string;
 let url: string;
 const open: FakeMachine[] = [];
+const statAll: DeviceProjectFilesService["statAll"] = (ctx, projectPath, paths, signal) =>
+  withOrgScope(ctx.orgId, () => files.statAll(ctx, projectPath, paths, signal));
 
 beforeAll(async () => {
   sandboxRoot = await mkdtemp(join(tmpdir(), "cap-project-files-"));
@@ -534,7 +537,7 @@ describe("device project files", () => {
     expect(errCode(res)).toBe("device.project_outside_mode");
     expect(res.body).not.toContain(OUTSIDE);
     const who = { orgId, accountId: d.accountId, deviceId: d.deviceId };
-    await expect(files.statAll(who, OUTSIDE, ["a.ts"])).rejects.toMatchObject({
+    await expect(statAll(who, OUTSIDE, ["a.ts"])).rejects.toMatchObject({
       code: "device.project_outside_mode",
     });
     expect(enters).not.toHaveBeenCalled();
@@ -582,7 +585,7 @@ describe("device project files", () => {
     const machine = await connect(d);
     const who = { orgId, accountId: d.accountId, deviceId: d.deviceId };
     expect(
-      await files.statAll(who, ROOT, ["src/main.ts", "./README.md", "src", "gone.ts", "src/lib/"]),
+      await statAll(who, ROOT, ["src/main.ts", "./README.md", "src", "gone.ts", "src/lib/"]),
     ).toEqual({ missing: ["src", "gone.ts", "src/lib"] });
     expect(reqsOf(machine, "stat").map((r) => (r.args as { path: string }).path)).toEqual([
       `${ROOT}/src/main.ts`,
@@ -592,21 +595,21 @@ describe("device project files", () => {
       `${ROOT}/src/lib`,
     ]);
     const before = reqsOf(machine, "stat").length;
-    await expect(files.statAll(who, ROOT, ["ok.ts", "../etc/passwd"])).rejects.toMatchObject({
+    await expect(statAll(who, ROOT, ["ok.ts", "../etc/passwd"])).rejects.toMatchObject({
       code: "device.path_outside_project",
     });
     // a path naming the project root is not a file: refused before the device is asked
-    await expect(files.statAll(who, ROOT, ["ok.ts", "a/.."])).rejects.toMatchObject({
+    await expect(statAll(who, ROOT, ["ok.ts", "a/.."])).rejects.toMatchObject({
       code: "device.path_outside_project",
       details: [{ path: "a/.." }],
     });
     expect(reqsOf(machine, "stat")).toHaveLength(before);
-    expect(await files.statAll(who, ROOT, [])).toEqual({ missing: [] });
+    expect(await statAll(who, ROOT, [])).toEqual({ missing: [] });
     // a path the browse scope refuses is missing; a failing device is a 503 without its text
-    expect(await files.statAll(who, ROOT, ["denied.ts", "alpha.ts"])).toEqual({
+    expect(await statAll(who, ROOT, ["denied.ts", "alpha.ts"])).toEqual({
       missing: ["denied.ts"],
     });
-    const failed = await files.statAll(who, ROOT, ["flaky"]).catch((e: unknown) => e);
+    const failed = await statAll(who, ROOT, ["flaky"]).catch((e: unknown) => e);
     expect(failed).toMatchObject({ code: "device.projects_unavailable" });
     expect((failed as Error).message).not.toContain("EIO");
     // every stat ran in a scope rooted at the project
@@ -618,14 +621,14 @@ describe("device project files", () => {
       ),
     ).toEqual(new Set([JSON.stringify([ROOT])]));
     // the project path is the kernel's own: one not normalized is an internal error
-    await expect(files.statAll(who, `${ROOT}/`, ["alpha.ts"])).rejects.not.toHaveProperty("code");
+    await expect(statAll(who, `${ROOT}/`, ["alpha.ts"])).rejects.not.toHaveProperty("code");
     // more paths than one message references is an internal error, the device never asked
     const statsBefore = reqsOf(machine, "stat").length;
     const many = Array.from({ length: MAX_PROJECT_FILES + 1 }, (_, i) => `f${i}.ts`);
-    await expect(files.statAll(who, ROOT, many)).rejects.not.toHaveProperty("code");
+    await expect(statAll(who, ROOT, many)).rejects.not.toHaveProperty("code");
     expect(reqsOf(machine, "stat")).toHaveLength(statsBefore);
     expect(
-      await files.statAll(
+      await statAll(
         who,
         ROOT,
         many.slice(0, MAX_PROJECT_FILES).map(() => "alpha.ts"),
@@ -634,7 +637,7 @@ describe("device project files", () => {
     // another person never stats someone else's device
     const other = await owned();
     await expect(
-      files.statAll({ ...who, accountId: other.accountId }, ROOT, ["src/main.ts"]),
+      statAll({ ...who, accountId: other.accountId }, ROOT, ["src/main.ts"]),
     ).rejects.toMatchObject({ code: "device.not_found" });
   });
 });

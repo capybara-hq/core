@@ -12,11 +12,13 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { ChannelConnections } from "../../src/channels/connections.service.js";
 import { CHANNEL_QUEUE_NAME, ChannelJobs, deliverJobId } from "../../src/channels/jobs.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { currentScope, type OrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { COLOR_FORM } from "../fixtures/plugins/mem-connector/index.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
@@ -354,16 +356,29 @@ describe("IM delivery is owed (transactional outbox §8.1)", () => {
       expect(r).toMatchObject({
         queue: CHANNEL_QUEUE_NAME,
         job_name: "deliver",
-        data: { conversationId: conv },
         org_id: orgId,
       });
+      expect(r.data).toEqual({ conversationId: conv });
     }
-    await relay();
-    await waitFor(
-      async () => sentTo(chat).some((s) => finalText(s) === "owed reply"),
-      15_000,
-      "the reply in IM",
-    );
+    const connections = k.app.get(ChannelConnections);
+    const outbound = connections.outbound.bind(connections);
+    const scopes: (OrgScope | undefined)[] = [];
+    const spy = vi.spyOn(connections, "outbound").mockImplementation((id) => {
+      if (id === connId) scopes.push(currentScope());
+      return outbound(id);
+    });
+    try {
+      await relay();
+      await waitFor(
+        async () => sentTo(chat).some((s) => finalText(s) === "owed reply"),
+        15_000,
+        "the reply in IM",
+      );
+      expect(scopes).not.toHaveLength(0);
+      for (const scope of scopes) expect(scope).toEqual({ kind: "org", orgId });
+    } finally {
+      spy.mockRestore();
+    }
     expect(await owedOf(conv)).toEqual([]);
   });
 

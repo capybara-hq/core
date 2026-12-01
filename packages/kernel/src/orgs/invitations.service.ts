@@ -7,6 +7,7 @@ import { type Account, AccountsService } from "../identity/accounts.js";
 import { audit } from "../identity/audit.js";
 import { sha256Hex } from "../identity/hash.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { MembersService } from "./members.service.js";
@@ -240,34 +241,36 @@ export class InvitationsService {
     inTx: ((account: Account) => Promise<T>) | undefined,
   ): Promise<{ account: Account; orgId: string; role: OrgRole; extra: T | undefined }> {
     const inv = await this.classify(token);
-    // 先建账号再锁组织行，缩短持锁时间；失败时随事务回滚，不残留账号
-    const account = existing ?? (await this.accounts.createLocal(signupOf(who), passwordHash));
-    if (!(await this.orgLock.tryLock(inv.org_id))) throw invalid();
-    const taken = await this.db
-      .updateTable("invitations")
-      .set({ accepted_at: sql<Date>`now()`, accepted_by: account.id })
-      .where("id", "=", inv.id)
-      .where("org_id", "=", inv.org_id)
-      .where("accepted_at", "is", null)
-      .where("revoked_at", "is", null)
-      .where(sql<boolean>`expires_at > now()`)
-      .returning("id")
-      .executeTakeFirst();
-    if (!taken) {
-      await this.classify(token);
-      throw new ApiError("invitation.used", "Invitation was already used");
-    }
-    await this.members.add(inv.org_id, account.id, inv.role, account.id);
-    await audit(this.db.db, {
-      actorAccountId: account.id,
-      orgId: inv.org_id,
-      action: "org.invitation.accepted",
-      target: inv.id,
-      detail: { role: inv.role, signup: "signup" in who },
+    return withOrgScope(inv.org_id, async () => {
+      // Create the account before locking the org. A later failure rolls back its creation.
+      const account = existing ?? (await this.accounts.createLocal(signupOf(who), passwordHash));
+      if (!(await this.orgLock.tryLock(inv.org_id))) throw invalid();
+      const taken = await this.db
+        .updateTable("invitations")
+        .set({ accepted_at: sql<Date>`now()`, accepted_by: account.id })
+        .where("id", "=", inv.id)
+        .where("org_id", "=", inv.org_id)
+        .where("accepted_at", "is", null)
+        .where("revoked_at", "is", null)
+        .where(sql<boolean>`expires_at > now()`)
+        .returning("id")
+        .executeTakeFirst();
+      if (!taken) {
+        await this.classify(token);
+        throw new ApiError("invitation.used", "Invitation was already used");
+      }
+      await this.members.add(inv.org_id, account.id, inv.role, account.id);
+      await audit(this.db.db, {
+        actorAccountId: account.id,
+        orgId: inv.org_id,
+        action: "org.invitation.accepted",
+        target: inv.id,
+        detail: { role: inv.role, signup: "signup" in who },
+      });
+      // Invitation signup creates the session in the same transaction as the account.
+      const extra = inTx ? await inTx(account) : undefined;
+      return { account, orgId: inv.org_id, role: inv.role, extra };
     });
-    // 凭邀请注册时在同一事务里建会话：失败整体回滚，不残留没有会话的新账号
-    const extra = inTx ? await inTx(account) : undefined;
-    return { account, orgId: inv.org_id, role: inv.role, extra };
   }
 
   /**
@@ -275,22 +278,25 @@ export class InvitationsService {
    * 已接受 → `invitation.used`；已过期 → `invitation.expired`。过期按数据库时间判定。
    */
   private async classify(token: string) {
-    const r = await this.db
-      .selectFrom("invitations")
-      .innerJoin("orgs", "orgs.id", "invitations.org_id")
-      .select([
-        "invitations.id",
-        "invitations.org_id",
-        "invitations.role",
-        "invitations.expires_at",
-        "invitations.accepted_at",
-        "invitations.revoked_at",
-        "orgs.name as org_name",
-        "orgs.deleted_at as org_deleted_at",
-      ])
-      .select(sql<boolean>`invitations.expires_at <= now()`.as("expired"))
-      .where("invitations.token_hash", "=", sha256Hex(token))
-      .executeTakeFirst();
+    // org-filter: deployment-wide lookup by the invitation token hash before resolving its org.
+    const r = await asPlatform("Find the invitation's org from its token", () =>
+      this.db
+        .selectFrom("invitations")
+        .innerJoin("orgs", "orgs.id", "invitations.org_id")
+        .select([
+          "invitations.id",
+          "invitations.org_id",
+          "invitations.role",
+          "invitations.expires_at",
+          "invitations.accepted_at",
+          "invitations.revoked_at",
+          "orgs.name as org_name",
+          "orgs.deleted_at as org_deleted_at",
+        ])
+        .select(sql<boolean>`invitations.expires_at <= now()`.as("expired"))
+        .where("invitations.token_hash", "=", sha256Hex(token))
+        .executeTakeFirst(),
+    );
     if (!r || r.revoked_at || r.org_deleted_at) throw invalid();
     if (r.accepted_at) throw new ApiError("invitation.used", "Invitation was already used");
     if (r.expired) throw new ApiError("invitation.expired", "Invitation has expired");

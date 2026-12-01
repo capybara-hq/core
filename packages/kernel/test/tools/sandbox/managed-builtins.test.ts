@@ -26,6 +26,7 @@ import { kernelDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
 import { ConversationDevices } from "../../../src/devices/conversation-devices.js";
 import { KernelConfigService } from "../../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { createLogger } from "../../../src/log.js";
 import { RunExecution } from "../../../src/runtime/run-execution.js";
 import { StepLog } from "../../../src/runtime/step-log.js";
@@ -779,7 +780,11 @@ describe("a call reviewed against another root than the held evidence's", () => 
 
   /** The root the command review judges the conversation's calls against now. */
   const reviewedRoot = async (f: Fixture): Promise<string | undefined> =>
-    (await k.app.get(ConversationDevices).reviewFacts(f.orgId, f.conversationId))?.workingRoot;
+    (
+      await withOrgScope(f.orgId, () =>
+        k.app.get(ConversationDevices).reviewFacts(f.orgId, f.conversationId),
+      )
+    )?.workingRoot;
 
   async function expectStale(
     f: Fixture,

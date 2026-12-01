@@ -14,11 +14,15 @@ import type { ConversationEvent, EventPayload } from "../../../src/conversations
 import type { KernelSchemaDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
 import { KernelConfigService } from "../../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { ModelPurposesService } from "../../../src/models/purposes.js";
 import { BEHAVIOR_RULES } from "../../../src/runtime/context/build.js";
 import { ProviderRegistry } from "../../../src/runtime/providers.js";
 import { childResult, finishedEvent } from "../../../src/runtime/subagents/child.js";
-import { type DispatchDeps, dispatchSubagent } from "../../../src/runtime/subagents/dispatch.js";
+import {
+  type DispatchDeps,
+  dispatchSubagent as dispatchSubagentForOrg,
+} from "../../../src/runtime/subagents/dispatch.js";
 import { SubagentMessages } from "../../../src/runtime/subagents/messages.js";
 import { SUBAGENT_PREAMBLE } from "../../../src/runtime/subagents/preamble.js";
 import {
@@ -152,6 +156,9 @@ let destroyDb: () => Promise<void>;
 let k: TestKernel;
 let root: string;
 const capture = captureProviderRequests();
+
+const dispatchSubagent: typeof dispatchSubagentForOrg = (deps, input) =>
+  withOrgScope(input.ctx.orgId, () => dispatchSubagentForOrg(deps, input));
 
 beforeAll(async () => {
   capture.install();

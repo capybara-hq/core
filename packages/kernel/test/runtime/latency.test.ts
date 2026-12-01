@@ -26,7 +26,7 @@ import {
 /**
  * The cost of the message → run-job-added path (transactional outbox spec §11 "Latency", ruling
  * R6): counted, not timed. A message to an idle conversation, on an api-only kernel (no worker
- * takes the job, no relay runs). Every PG statement and Redis command issued in the request's async
+ * takes the job, no relay runs). Application PG statements and Redis commands in the request's async
  * context is counted: the request itself, its after-commit work, and the outbox fast-path passes it
  * started, awaited through the `OUTBOX_FAST_PATH_SETTLED` seam. Periodic work of the kernel runs
  * outside that context and is not counted.
@@ -85,7 +85,9 @@ beforeAll(async () => {
     const c = counting.getStore();
     if (c) {
       const q = args[0] as string | { text?: string } | undefined;
-      c.pg.push(typeof q === "string" ? q : (q?.text ?? "?"));
+      const text = typeof q === "string" ? q : (q?.text ?? "?");
+      // The integration guard adds PostgreSQL scope-control statements to the application path.
+      if (!text.startsWith("select set_config('capybara.org_id', $1, $4)")) c.pg.push(text);
     }
     return (pgQuery as (...a: unknown[]) => unknown).apply(this, args);
   };
@@ -124,7 +126,7 @@ async function measure(orgId: string, agentId: string): Promise<Counts> {
 }
 
 describe("message → run job added", () => {
-  it("issues a fixed number of PG statements and Redis commands", async () => {
+  it("issues a fixed number of application PG statements and Redis commands", async () => {
     const orgId = await createOrgWithProviders(api, req);
     const agentId = await createAgent(req, orgId);
     // the first message warms the caches (agents, config, extensions) on this kernel

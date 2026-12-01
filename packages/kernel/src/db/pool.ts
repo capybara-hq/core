@@ -1,6 +1,11 @@
 import { Kysely } from "kysely";
 import pg from "pg";
-import { type RlsMode, ScopedPostgresDialect } from "../infra/database/scoped-dialect.js";
+import { unscopedQueryCheck } from "../infra/database/org-scope.js";
+import {
+  captureUnscopedQueryOrigins,
+  type RlsMode,
+  ScopedPostgresDialect,
+} from "../infra/database/scoped-dialect.js";
 
 /** 内核连接池的 PG `application_name`（便于在 pg_stat_activity 中识别）。 */
 export const KERNEL_APPLICATION_NAME = "capybara-kernel";
@@ -58,5 +63,9 @@ export function createDb(
   });
   pool.on("error", onError);
   pool.on("connect", (client) => client.on("error", opts.onClientError ?? onError));
-  return new Kysely({ dialect: new ScopedPostgresDialect({ pool }, opts.rls ?? "off") });
+  const rls = opts.rls ?? "off";
+  return new Kysely({
+    dialect: new ScopedPostgresDialect({ pool }, rls),
+    plugins: rls !== "off" && unscopedQueryCheck() ? [captureUnscopedQueryOrigins] : [],
+  });
 }

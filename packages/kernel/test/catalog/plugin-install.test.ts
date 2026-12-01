@@ -11,6 +11,7 @@ import { OrgCatalogService } from "../../src/catalog/org-catalog.service.js";
 import { InstallFailure, PluginInstaller, planActions } from "../../src/catalog/plugin-install.js";
 import { ApiError } from "../../src/errors.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { runOutsideTransaction } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { SkillsService } from "../../src/skills/skills.service.js";
@@ -572,9 +573,9 @@ describe("org plugin uninstall", () => {
       payload: { enabled: false, confirm: (preview.json() as { confirm: string }).confirm },
     });
     expect(done.statusCode, done.body).toBe(200);
-    const { tools, hidden } = await env.k.app
-      .get(ToolRegistry)
-      .forAgent(env.orgId, { source: "web", disabledTools: [] });
+    const { tools, hidden } = await withOrgScope(env.orgId, () =>
+      env.k.app.get(ToolRegistry).forAgent(env.orgId, { source: "web", disabledTools: [] }),
+    );
     expect(tools.map((t) => t.key).filter((k) => k.startsWith(`mcp__${slug}__`))).toEqual([]);
     expect(hidden).toContainEqual({
       ref: connectorToolKey(slug, "*"),
@@ -621,7 +622,9 @@ describe("org plugin uninstall", () => {
     const { itemId, connectorId } = await installConnectorPlugin();
     await switchOffKeepingConnector(itemId);
     const installer = env.k.app.get(PluginInstaller);
-    const plan = await installer.plan(env.orgId, env.bossId, itemId, "1.0.0", {}, "", undefined);
+    const plan = await withOrgScope(env.orgId, () =>
+      installer.plan(env.orgId, env.bossId, itemId, "1.0.0", {}, "", undefined),
+    );
     // The kept connector is reused, so the plan creates no connector for the template
     expect(plan.connectors.size).toBe(0);
     const del = await env.boss({
@@ -629,12 +632,12 @@ describe("org plugin uninstall", () => {
       url: `/api/v1/orgs/${env.orgId}/connectors/${connectorId}`,
     });
     expect(del.statusCode, del.body).toBe(204);
-    const failure = await installer
-      .execute(env.orgId, env.bossId, plan, {}, { actions: planActions(plan) })
-      .then(
+    const failure = await withOrgScope(env.orgId, () =>
+      installer.execute(env.orgId, env.bossId, plan, {}, { actions: planActions(plan) }).then(
         () => undefined,
         (e: unknown) => e,
-      );
+      ),
+    );
     expect(failure).toBeInstanceOf(InstallFailure);
     expect((failure as InstallFailure).cause).toMatchObject({ code: "catalog.connector_removed" });
     // The install is recorded failed, and no connector was silently skipped
@@ -949,11 +952,13 @@ describe("org plugin install: skill name conflicts (spec §9.2)", () => {
   });
   const ownSkill = (name: string) => {
     const md = new TextEncoder().encode(SKILL_MD(name));
-    return env.k.app.get(SkillsService).createVersionFromFiles(env.orgId, env.bossId, {
-      name,
-      description: "Mine.",
-      files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
-    });
+    return withOrgScope(env.orgId, () =>
+      env.k.app.get(SkillsService).createVersionFromFiles(env.orgId, env.bossId, {
+        name,
+        description: "Mine.",
+        files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
+      }),
+    );
   };
 
   it("the org's own skill: 409 plugin.skill_conflict with one line per skill, nothing written", async () => {
@@ -1186,7 +1191,11 @@ describe("org plugin install: one kind per component", () => {
     expect(await connectorView(c?.id as string)).toMatchObject({ setup: "ready", tools: [] });
     // no registration and no listing at install: the client registers on the first connect
     expect(env.mcp.requests.length).toBe(before);
-    expect(await env.k.app.get(Credentials).oauthClient(env.orgId, c?.id as string)).toBeNull();
+    expect(
+      await withOrgScope(env.orgId, () =>
+        env.k.app.get(Credentials).oauthClient(env.orgId, c?.id as string),
+      ),
+    ).toBeNull();
     // a member sees a personal connector to connect (the connect registers the client, R16)
     const member = await env.mem({
       method: "GET",

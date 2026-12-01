@@ -25,6 +25,7 @@ import { DialInMachines } from "../../src/dial-in/machines.js";
 import { ApiError } from "../../src/errors.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
@@ -452,7 +453,9 @@ describe("device projects", () => {
       expect(errCode(res)).toBe("device.not_found");
     }
     await expect(
-      projects.resolveForBinding(orgId, d.deviceId, other.accountId, "src"),
+      withOrgScope(orgId, () =>
+        projects.resolveForBinding(orgId, d.deviceId, other.accountId, "src"),
+      ),
     ).rejects.toMatchObject({ code: "device.not_found" });
     expect(await storedOf(d.deviceId)).toHaveLength(1);
     expect((await k.http.inject({ method: "GET", url: base(d.deviceId) })).statusCode).toBe(401);
@@ -469,7 +472,9 @@ describe("device projects", () => {
       .where("action", "=", "device.project_removed")
       .execute();
     expect(audits).toHaveLength(1);
-    const unknown = projects.resolveForBinding(orgId, d.deviceId, d.accountId, "src");
+    const unknown = withOrgScope(orgId, () =>
+      projects.resolveForBinding(orgId, d.deviceId, d.accountId, "src"),
+    );
     await expect(unknown).rejects.toBeInstanceOf(ApiError);
     await expect(unknown).rejects.toMatchObject({ code: "device.project_not_found" });
   });
@@ -589,10 +594,12 @@ describe("device projects", () => {
   it("two concurrent adds of one name: exactly one is stored, the other is name_taken", async () => {
     const d = await owned();
     const machine = await connect(d, HOME, answering([], { holdList: true }));
-    const both = Promise.allSettled([
-      projects.add(orgId, d.accountId, d.deviceId, { path: "src", name: "same" }),
-      projects.add(orgId, d.accountId, d.deviceId, { path: "src/capybara", name: "same" }),
-    ]);
+    const both = withOrgScope(orgId, () =>
+      Promise.allSettled([
+        projects.add(orgId, d.accountId, d.deviceId, { path: "src", name: "same" }),
+        projects.add(orgId, d.accountId, d.deviceId, { path: "src/capybara", name: "same" }),
+      ]),
+    );
     // both passed the precheck and wait at the device: only the insert can decide now
     await waitFor(async () => reqsOf(machine, "list").length === 2, 10_000, "two lists held");
     for (const r of reqsOf(machine, "list")) {
@@ -619,10 +626,12 @@ describe("device projects", () => {
         })),
       )
       .execute();
-    const both = Promise.allSettled([
-      projects.add(orgId, d.accountId, d.deviceId, { path: "src", name: "one" }),
-      projects.add(orgId, d.accountId, d.deviceId, { path: "src/capybara", name: "two" }),
-    ]);
+    const both = withOrgScope(orgId, () =>
+      Promise.allSettled([
+        projects.add(orgId, d.accountId, d.deviceId, { path: "src", name: "one" }),
+        projects.add(orgId, d.accountId, d.deviceId, { path: "src/capybara", name: "two" }),
+      ]),
+    );
     await waitFor(async () => reqsOf(machine, "list").length === 2, 10_000, "two lists held");
     for (const r of reqsOf(machine, "list")) {
       machine.respond(r.id, listAnswer((r.args as { path: string }).path));
@@ -657,7 +666,7 @@ describe("device projects", () => {
       }
     }
     await expect(
-      projects.resolveForBinding(orgId, d.deviceId, ownerId, "src"),
+      withOrgScope(orgId, () => projects.resolveForBinding(orgId, d.deviceId, ownerId, "src")),
     ).rejects.toMatchObject({ code: "device.not_found" });
     expect((await storedOf(d.deviceId)).map((r) => r.name)).toEqual(["src"]);
   });
@@ -681,7 +690,9 @@ describe("device projects", () => {
       expect(errCode(res)).toBe("device.not_found");
     }
     await expect(
-      projects.resolveForBinding(otherOrg, d.deviceId, d.accountId, "src"),
+      withOrgScope(otherOrg, () =>
+        projects.resolveForBinding(otherOrg, d.deviceId, d.accountId, "src"),
+      ),
     ).rejects.toMatchObject({ code: "device.not_found" });
     expect((await storedOf(d.deviceId)).map((r) => r.name)).toEqual(["src"]);
   });
@@ -767,12 +778,16 @@ describe("device projects", () => {
       })
       .execute();
     await db.updateTable("devices").set({ mode: "sandbox" }).where("id", "=", id).execute();
-    expect((await devices.modeLevel(orgId, id))?.mode).toBe("sandbox");
+    expect((await withOrgScope(orgId, () => devices.modeLevel(orgId, id)))?.mode).toBe("sandbox");
     // the ceiling and the scope follow the effective policy: sandbox
-    expect(await service.add(orgId, d.accountId, id, { path: "app" })).toMatchObject({
+    expect(
+      await withOrgScope(orgId, () => service.add(orgId, d.accountId, id, { path: "app" })),
+    ).toMatchObject({
       path: `${workspace}/app`,
     });
-    expect((await service.candidates(orgId, d.accountId, id)).candidates).toHaveLength(1);
+    expect(
+      (await withOrgScope(orgId, () => service.candidates(orgId, d.accountId, id))).candidates,
+    ).toHaveLength(1);
     expect(seen).toEqual([
       { op: "list", path: `${workspace}/app` },
       { op: "scan", path: workspace },
@@ -783,14 +798,20 @@ describe("device projects", () => {
     // auto mode (the platform allows it) widens the ceiling, never the scope: still the workspace;
     // the kernel no longer narrows the path itself, the device's browse scope refuses it
     await db.updateTable("devices").set({ mode: null }).where("id", "=", id).execute();
-    const outside = service.add(orgId, d.accountId, id, { path: "../etc" });
+    const outside = withOrgScope(orgId, () =>
+      service.add(orgId, d.accountId, id, { path: "../etc" }),
+    );
     await expect(outside).rejects.toMatchObject({ code: "device.project_outside_mode" });
     // the device's own text never reaches the person
     await expect(outside).rejects.not.toMatchObject({
       message: expect.stringContaining("outside the browse scope"),
     });
     expect(seen.at(-1)).toEqual({ op: "list", path: "/etc" });
-    expect(await service.add(orgId, d.accountId, id, { path: "", name: "ws" })).toMatchObject({
+    expect(
+      await withOrgScope(orgId, () =>
+        service.add(orgId, d.accountId, id, { path: "", name: "ws" }),
+      ),
+    ).toMatchObject({
       path: workspace,
     });
     expect(seen.at(-1)).toEqual({ op: "list", path: workspace });
@@ -798,9 +819,10 @@ describe("device projects", () => {
     expect(new Set(scopes.map((x) => JSON.stringify(x.readRoots)))).toEqual(
       new Set([JSON.stringify([workspace])]),
     );
-    expect((await service.list(orgId, d.accountId, id)).projects.map((p) => p.name)).toEqual([
-      "app",
-      "ws",
-    ]);
+    expect(
+      (await withOrgScope(orgId, () => service.list(orgId, d.accountId, id))).projects.map(
+        (p) => p.name,
+      ),
+    ).toEqual(["app", "ws"]);
   });
 });

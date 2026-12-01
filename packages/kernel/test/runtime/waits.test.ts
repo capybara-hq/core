@@ -10,6 +10,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { RunAbort } from "../../src/runtime/abort.js";
 import { ConversationLock } from "../../src/runtime/conversation-lock.js";
 import { subagentsWaitId } from "../../src/runtime/loop.js";
@@ -774,9 +775,11 @@ describe("the sub-agent jobs a run's end owes (agent map spec §5.4)", () => {
 
   it("a fork dispatch's wait timeout stops its child as timed_out", async () => {
     const d = await dispatched("waiting", true);
-    const r = await k.app
-      .get(Waits)
-      .expire("subagents", subagentsWaitId(d.runId, 0), { runId: d.runId, step: 0 });
+    const r = await withOrgScope(orgId, () =>
+      k.app
+        .get(Waits)
+        .expire("subagents", subagentsWaitId(d.runId, 0), { runId: d.runId, step: 0 }),
+    );
     expect(r.acted).toBe(true);
     expect(await runStatus(d.childRun)).toBe("aborted");
     const aborted = ofType(await eventsOf(db, d.childConv), "run_aborted");

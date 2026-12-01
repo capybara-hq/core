@@ -4,7 +4,7 @@ import { sql } from "kysely";
 import type { AgentDefinition } from "../../agents/definition.js";
 import type { EventLog } from "../../conversations/event-log.js";
 import type { ConversationEvent, EventPayload } from "../../conversations/events.js";
-import type { ConversationKind, KernelSchemaDb } from "../../db/kernel-schema.js";
+import type { KernelSchemaDb } from "../../db/kernel-schema.js";
 import { audit } from "../../identity/audit.js";
 import type { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import type { ModelPurposesService } from "../../models/purposes.js";
@@ -18,7 +18,7 @@ import {
 } from "../../tools/builtins/agent.js";
 import type { ToolStepContext } from "../../tools/pipeline.js";
 import type { ProviderRegistry } from "../providers.js";
-import { ACTIVE_RUN_STATUSES, type RunJobData, runJobId } from "../run-jobs.js";
+import { ACTIVE_RUN_STATUSES, type RunJobs, runJobId } from "../run-jobs.js";
 import { childResult, type DispatchRow, finishedEvent } from "./child.js";
 import {
   type CheckedOrgAgent,
@@ -48,7 +48,7 @@ export interface DispatchDeps {
    * Owes a child run's job in the dispatch's transaction (`RunJobs.owe`: on the sub-agent run
    * queue, `kind` is always `subagent`); false when the job id is already owed.
    */
-  owe: (data: RunJobData, jobId: string, kind: ConversationKind, orgId: string) => Promise<boolean>;
+  owe: RunJobs["owe"];
   log: Pick<Logger, "error" | "warn">;
   /** Renders a template's skills into the child's first messages ({@link templateSkillMessages}). */
   invoker: Pick<SkillInvoker, "renderTask">;

@@ -28,6 +28,7 @@ import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { Account } from "../../src/identity/accounts.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { asPlatform, currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { Waits } from "../../src/runtime/waits.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
@@ -145,7 +146,7 @@ let store: BackgroundTaskStore;
 let job: BackgroundTaskPollJob;
 let stopper: BackgroundTaskStopper;
 /** The devices a test used (destroyed after it: their tasks die with them). */
-let used: string[] = [];
+let used: { orgId: string; deviceId: string }[] = [];
 
 const signal = () => AbortSignal.timeout(30_000);
 
@@ -180,7 +181,8 @@ afterAll(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const e of used) await sandbox.destroyDevice(e).catch(() => {});
+  for (const { orgId, deviceId } of used)
+    await withOrgScope(orgId, () => sandbox.destroyDevice(deviceId)).catch(() => {});
   used = [];
   // a test's tasks never reach the next one's polls
   await sql`UPDATE capybara.background_tasks SET status = 'lost', finished_at = now()
@@ -196,16 +198,18 @@ type Conv = ManagedLauncher & { deviceId: string };
  */
 async function pendingReservation(c: Conv, startedAt: Date): Promise<string> {
   const id = newTaskId();
-  await store.reserveManaged(
-    taskReservation({
-      id,
-      orgId: c.orgId,
-      conversationId: c.conversationId,
-      deviceId: c.deviceId,
-      triggerAccountId: c.accountId,
-      startedAt,
-    }),
-    20,
+  await withOrgScope(c.orgId, () =>
+    store.reserveManaged(
+      taskReservation({
+        id,
+        orgId: c.orgId,
+        conversationId: c.conversationId,
+        deviceId: c.deviceId,
+        triggerAccountId: c.accountId,
+        startedAt,
+      }),
+      20,
+    ),
   );
   return id;
 }
@@ -229,7 +233,7 @@ async function conversation(): Promise<Conv> {
     .insertInto("memberships")
     .values({ org_id: s.orgId, account_id: s.accountId, role: "owner" })
     .execute();
-  used.push(deviceId);
+  used.push({ orgId: s.orgId, deviceId });
   return { ...s, deviceId, ...(await startClaimedRun(k, raw, s.conversationId, s.accountId)) };
 }
 
@@ -285,7 +289,7 @@ async function pollUntilFinished(task: BackgroundTaskRow, ms = 15_000): Promise<
   return waitFor(
     async () => {
       await job.pollOnce();
-      const t = await store.get(task.id);
+      const t = await withOrgScope(task.orgId, () => store.get(task.id));
       return t?.status !== "running" && t;
     },
     ms,
@@ -298,10 +302,17 @@ describe("polling", () => {
   it("a task that exits 3 ends failed with its exit code and last lines, in one poll, with one event", async () => {
     const c = await conversation();
     const t = await launch(c, "echo hi; exit 3");
-    // the exit is recorded: the next poll finishes it
+    // The exit is recorded. A sweep enters the task's org before handling it.
     await exited(t);
-    expect(await job.pollOnce()).toBe(1);
-    const row = await store.get(t.id);
+    const availableFor = sandbox.availableFor.bind(sandbox);
+    const scopes: ReturnType<typeof currentScope>[] = [];
+    vi.spyOn(sandbox, "availableFor").mockImplementation((deviceId, orgId) => {
+      if (deviceId === t.deviceId) scopes.push(currentScope());
+      return availableFor(deviceId, orgId);
+    });
+    expect(await asPlatform("exercise the scheduled poll", () => job.pollOnce())).toBe(1);
+    expect(scopes).toEqual([{ kind: "org", orgId: c.orgId }]);
+    const row = await withOrgScope(t.orgId, () => store.get(t.id));
     expect(row).toMatchObject({ status: "failed", exitCode: 3, lostReason: null });
     expect(row?.finishedAt).toBeInstanceOf(Date);
     const events = await finishedEvents(c.conversationId, t.id);
@@ -333,7 +344,7 @@ describe("polling", () => {
     const c = await conversation();
     const t = await launch(c, "sleep 302");
     expect(await job.pollOnce()).toBe(0);
-    expect((await store.get(t.id))?.status).toBe("running");
+    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.status).toBe("running");
     const long = await launch(
       c,
       "for i in $(seq 1 20); do printf 'x%.0s' $(seq 1 400); echo; done",
@@ -384,10 +395,14 @@ describe("polling", () => {
   it("a suspended sandbox's task ends lost (sandbox_suspended); nothing of it is left alive", async () => {
     const c = await conversation();
     const t = await launch(c, "sleep 304");
-    expect(await sandbox.suspendIdle(new Date(Date.now() + 2 * 86_400_000))).toBeGreaterThan(0);
+    expect(
+      await asPlatform("run the idle suspension sweep", () =>
+        sandbox.suspendIdle(new Date(Date.now() + 2 * 86_400_000)),
+      ),
+    ).toBeGreaterThan(0);
     expect(await job.pollOnce()).toBe(1);
     // the suspension killed the exact execution: no kill is owed
-    expect(await store.get(t.id)).toMatchObject({
+    expect(await withOrgScope(t.orgId, () => store.get(t.id))).toMatchObject({
       status: "lost",
       lostReason: "sandbox_suspended",
     });
@@ -426,7 +441,7 @@ describe("polling", () => {
     expect(rebuilt.handle).not.toEqual(row.handle);
     expect((await execInDevice(c, "true")).exitCode).toBe(0);
     expect(await job.pollOnce()).toBe(1);
-    expect(await store.get(t.id)).toMatchObject({
+    expect(await withOrgScope(t.orgId, () => store.get(t.id))).toMatchObject({
       status: "lost",
       lostReason: "sandbox_recreated",
     });
@@ -435,9 +450,12 @@ describe("polling", () => {
   it("a task whose sandbox is gone ends lost (sandbox_gone)", async () => {
     const c = await conversation();
     const t = await launch(c, "sleep 306");
-    await sandbox.destroyDevice(c.deviceId);
+    await withOrgScope(c.orgId, () => sandbox.destroyDevice(c.deviceId));
     expect(await job.pollOnce()).toBe(1);
-    expect(await store.get(t.id)).toMatchObject({ status: "lost", lostReason: "sandbox_gone" });
+    expect(await withOrgScope(t.orgId, () => store.get(t.id))).toMatchObject({
+      status: "lost",
+      lostReason: "sandbox_gone",
+    });
   });
 
   it("keeps the sandbox alive: a poll moves last_used_at forward, so idle suspension skips it", async () => {
@@ -463,11 +481,11 @@ describe("polling", () => {
     expect((await status()).last_used_at.getTime()).toBeGreaterThanOrEqual(before - 1000);
     // a minute before the idle limit would pass again: not suspended
     const later = new Date(Date.now() + idleMs - 60_000);
-    await sandbox.suspendIdle(later);
+    await asPlatform("run the idle suspension sweep", () => sandbox.suspendIdle(later));
     expect((await status()).status).toBe("running");
     // without the poll it would have been
     await age(2 * idleMs);
-    await sandbox.suspendIdle(new Date());
+    await asPlatform("run the idle suspension sweep", () => sandbox.suspendIdle(new Date()));
     expect((await status()).status).toBe("suspended");
   });
 
@@ -475,7 +493,7 @@ describe("polling", () => {
     const c = await conversation();
     const id = await pendingReservation(c, new Date());
     expect(await job.pollOnce()).toBe(0);
-    expect((await store.get(id))?.status).toBe("running");
+    expect((await withOrgScope(c.orgId, () => store.get(id)))?.status).toBe("running");
     await settleRow(id);
   });
 
@@ -494,10 +512,10 @@ describe("polling", () => {
     const loneAbandoned = await reserve(old, lone);
     const young = await reserve(new Date(Date.now() - limit + 30_000));
     const claimed = await reserve(old);
-    expect(await store.claimStop(claimed)).toBe(true);
+    expect(await withOrgScope(c.orgId, () => store.claimStop(claimed))).toBe(true);
     // a stop claimed it, then its launch died: the claim expires and no longer holds the slot
     const staleClaim = await reserve(old);
-    expect(await store.claimStop(staleClaim)).toBe(true);
+    expect(await withOrgScope(c.orgId, () => store.claimStop(staleClaim))).toBe(true);
     await sql`UPDATE capybara.background_tasks
       SET stopping_at = now() - ${STOP_CLAIM_TTL_MS + 1000}::integer * interval '1 millisecond'
       WHERE id = ${staleClaim}`.execute(raw);
@@ -505,22 +523,24 @@ describe("polling", () => {
     await job.pollOnce();
     // a client that listed the reservations as running refreshes (M4)
     expect(publish).toHaveBeenCalledWith(lone.conversationId, "background");
-    expect(await store.get(loneAbandoned)).toMatchObject({ status: "failed" });
-    expect(await store.get(abandoned)).toMatchObject({
+    expect(await withOrgScope(lone.orgId, () => store.get(loneAbandoned))).toMatchObject({
+      status: "failed",
+    });
+    expect(await withOrgScope(c.orgId, () => store.get(abandoned))).toMatchObject({
       status: "failed",
       lostReason: "launch_abandoned",
     });
-    expect((await store.get(abandoned))?.finishedAt).not.toBeNull();
+    expect((await withOrgScope(c.orgId, () => store.get(abandoned)))?.finishedAt).not.toBeNull();
     // no event: the command never started and the model never saw the task's id
     expect(await finishedEvents(c.conversationId, abandoned)).toEqual([]);
-    expect(await store.get(staleClaim)).toMatchObject({
+    expect(await withOrgScope(c.orgId, () => store.get(staleClaim))).toMatchObject({
       status: "failed",
       lostReason: "launch_abandoned",
       stoppingAt: null,
     });
     expect(await finishedEvents(c.conversationId, staleClaim)).toEqual([]);
-    expect((await store.get(young))?.status).toBe("running");
-    expect((await store.get(claimed))?.status).toBe("running");
+    expect((await withOrgScope(c.orgId, () => store.get(young)))?.status).toBe("running");
+    expect((await withOrgScope(c.orgId, () => store.get(claimed)))?.status).toBe("running");
     for (const id of [young, claimed]) await settleRow(id);
   });
 });
@@ -532,13 +552,23 @@ describe("finishing", () => {
     const finisher = k.app.get(BackgroundTaskFinisher);
     vi.spyOn(k.app.get(EventLog), "appendIn").mockRejectedValueOnce(new Error("append failed"));
     await expect(
-      finisher.finish(t, { status: "completed", exitCode: 0 }, "x", false),
+      withOrgScope(t.orgId, () =>
+        finisher.finish(t, { status: "completed", exitCode: 0 }, "x", false),
+      ),
     ).rejects.toThrow("append failed");
-    expect((await store.get(t.id))?.status).toBe("running");
+    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.status).toBe("running");
     expect(await finishedEvents(c.conversationId, t.id)).toHaveLength(0);
     // the next finish goes through, once
-    expect(await finisher.finish(t, { status: "completed", exitCode: 0 }, "x", true)).toBe(true);
-    expect(await finisher.finish(t, { status: "failed", exitCode: 1 }, "y", false)).toBe(false);
+    expect(
+      await withOrgScope(t.orgId, () =>
+        finisher.finish(t, { status: "completed", exitCode: 0 }, "x", true),
+      ),
+    ).toBe(true);
+    expect(
+      await withOrgScope(t.orgId, () =>
+        finisher.finish(t, { status: "failed", exitCode: 1 }, "y", false),
+      ),
+    ).toBe(false);
     const events = await finishedEvents(c.conversationId, t.id);
     expect(events.map((e) => [e.payload.status, e.payload.reported])).toEqual([
       ["completed", true],
@@ -556,7 +586,7 @@ describe("stopping", () => {
       "output",
     );
     const t0 = Date.now();
-    const row = await stopper.stop(t, "person");
+    const row = await withOrgScope(t.orgId, () => stopper.stop(t, "person"));
     expect(Date.now() - t0).toBeLessThan(6000);
     expect(row).toMatchObject({ status: "stopped", exitCode: null });
     expect(await alive(c, t)).toBe(false);
@@ -565,7 +595,9 @@ describe("stopping", () => {
       { status: "stopped", lastLines: "started\n", reported: false },
     ]);
     // stopping it again changes nothing
-    expect(await stopper.stop(t, "tool")).toMatchObject({ status: "stopped" });
+    expect(await withOrgScope(t.orgId, () => stopper.stop(t, "tool"))).toMatchObject({
+      status: "stopped",
+    });
     expect(await finishedEvents(c.conversationId, t.id)).toHaveLength(1);
   });
 
@@ -577,10 +609,13 @@ describe("stopping", () => {
     let polled: number | undefined;
     vi.spyOn(finisher, "finish").mockImplementation(async (...args) => {
       // the stop's finish: the session is gone now; poll before it is written
-      if (polled === undefined) polled = await job.pollOnce();
+      if (polled === undefined)
+        polled = await asPlatform("exercise the scheduled background task poll", () =>
+          job.pollOnce(),
+        );
       return original(...args);
     });
-    const row = await stopper.stop(t, "tool");
+    const row = await withOrgScope(t.orgId, () => stopper.stop(t, "tool"));
     expect(polled).toBe(0);
     expect(row).toMatchObject({ status: "stopped", stoppingAt: null });
     const events = await finishedEvents(c.conversationId, t.id);
@@ -590,31 +625,36 @@ describe("stopping", () => {
   it("a poll that read a task before a stop claimed it does not finish it", async () => {
     const c = await conversation();
     const t = await launch(c, "sleep 316");
-    expect(await store.claimStop(t.id)).toBe(true);
+    expect(await withOrgScope(t.orgId, () => store.claimStop(t.id))).toBe(true);
     // a second stop finds it claimed
-    expect(await store.claimStop(t.id)).toBe(false);
+    expect(await withOrgScope(t.orgId, () => store.claimStop(t.id))).toBe(false);
     const finisher = k.app.get(BackgroundTaskFinisher);
     expect(
-      await finisher.finish(t, { status: "lost", lostReason: "process_gone" }, "", false, {
-        unclaimed: true,
-      }),
+      await withOrgScope(t.orgId, () =>
+        finisher.finish(t, { status: "lost", lostReason: "process_gone" }, "", false, {
+          unclaimed: true,
+        }),
+      ),
     ).toBe(false);
     expect(await job.pollOnce()).toBe(0);
-    expect((await store.get(t.id))?.status).toBe("running");
-    await store.releaseStop(t.id);
+    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.status).toBe("running");
+    await withOrgScope(t.orgId, () => store.releaseStop(t.id));
   });
 
   it("a stop that fails while the sandbox runs stays owed: the task keeps running, the claim is given up", async () => {
     const c = await conversation();
     const t = await launch(c, "sleep 317");
     vi.spyOn(sandbox, "ifRunning").mockRejectedValueOnce(new Error("sandbox busy"));
-    expect(await stopper.stop(t, "tool")).toMatchObject({
+    expect(await withOrgScope(t.orgId, () => stopper.stop(t, "tool"))).toMatchObject({
       status: "running",
       stoppingAt: null,
       launchState: "cancel-pending",
       cancelRequestedBy: "tool",
     });
-    expect(await store.get(t.id)).toMatchObject({ status: "running", stoppingAt: null });
+    expect(await withOrgScope(t.orgId, () => store.get(t.id))).toMatchObject({
+      status: "running",
+      stoppingAt: null,
+    });
     expect(await finishedEvents(c.conversationId, t.id)).toHaveLength(0);
     expect(await alive(c, t)).toBe(true);
   });
@@ -622,7 +662,9 @@ describe("stopping", () => {
   it("a stop of a pending reservation only claims it (the poller fails it as abandoned)", async () => {
     const c = await conversation();
     const id = await pendingReservation(c, new Date());
-    const row = await stopper.stop((await store.get(id)) as BackgroundTaskRow, "person");
+    const row = await withOrgScope(c.orgId, async () =>
+      stopper.stop((await store.get(id)) as BackgroundTaskRow, "person"),
+    );
     expect(row.status).toBe("running");
     expect(row.stoppingAt).toBeInstanceOf(Date);
     await settleRow(id);
@@ -632,7 +674,10 @@ describe("stopping", () => {
     const c = await conversation();
     const t = await launch(c, "echo done");
     await exited(t);
-    expect(await stopper.stop(t, "tool")).toMatchObject({ status: "completed", exitCode: 0 });
+    expect(await withOrgScope(t.orgId, () => stopper.stop(t, "tool"))).toMatchObject({
+      status: "completed",
+      exitCode: 0,
+    });
     expect((await finishedEvents(c.conversationId, t.id))[0]?.payload).toMatchObject({
       reported: true,
       lastLines: "done\n",
@@ -660,20 +705,30 @@ describe("stopping", () => {
     const next = await childRun();
     const followUp = await launch(next, "sleep 320");
     // the older run's end, handled after the follow-up run started its own task
-    await stopper.stopSubagentTasks(childId, c.runId);
-    expect(await store.get(older.id)).toMatchObject({ status: "stopped" });
+    await withOrgScope(c.orgId, () => stopper.stopSubagentTasks(childId, c.runId));
+    expect(await withOrgScope(older.orgId, () => store.get(older.id))).toMatchObject({
+      status: "stopped",
+    });
     expect(await alive(c, older)).toBe(false);
-    expect(await store.get(followUp.id)).toMatchObject({ status: "running" });
+    expect(await withOrgScope(followUp.orgId, () => store.get(followUp.id))).toMatchObject({
+      status: "running",
+    });
     expect(await alive(c, followUp)).toBe(true);
-    await stopper.stopSubagentTasks(childId, next.runId);
-    expect(await store.get(followUp.id)).toMatchObject({ status: "stopped" });
+    await withOrgScope(c.orgId, () => stopper.stopSubagentTasks(childId, next.runId));
+    expect(await withOrgScope(followUp.orgId, () => store.get(followUp.id))).toMatchObject({
+      status: "stopped",
+    });
   });
 
   it("a stop while the sandbox is suspended leaves the exact cancellation owed, never resuming it", async () => {
     const c = await conversation();
     const t = await launch(c, "sleep 310");
-    expect(await sandbox.suspendIdle(new Date(Date.now() + 2 * 86_400_000))).toBeGreaterThan(0);
-    const row = await stopper.stop(t, "person");
+    expect(
+      await asPlatform("run the idle suspension sweep", () =>
+        sandbox.suspendIdle(new Date(Date.now() + 2 * 86_400_000)),
+      ),
+    ).toBeGreaterThan(0);
+    const row = await withOrgScope(t.orgId, () => stopper.stop(t, "person"));
     expect(row).toMatchObject({ status: "running", cancelRequestedBy: "person" });
     expect(row.cancelRequestedAt).toBeInstanceOf(Date);
     const st = await db
@@ -693,7 +748,7 @@ describe("stopping", () => {
     const stoppedAfterDeletion = (t: BackgroundTaskRow) =>
       waitFor(
         async () => {
-          const r = await store.get(t.id);
+          const r = await withOrgScope(t.orgId, () => store.get(t.id));
           return r?.status !== "running" && r;
         },
         15_000,
@@ -741,7 +796,7 @@ describe("stopping", () => {
 
     it("a background sub-agent's run end leaves its running task running (its finish wakes the child)", async () => {
       const conv = await createConv(owner, orgId, agentId);
-      used.push(conv);
+      used.push({ orgId, deviceId: conv });
       await postMessage(owner, orgId, conv, "SCENARIO bg");
       await waitForTerminal(db, conv, 1, 30_000);
       // the child runs in the background (agent map spec §4.1): wait for its finish
@@ -751,7 +806,7 @@ describe("stopping", () => {
         .select("id")
         .where("parent_conversation_id", "=", conv)
         .executeTakeFirstOrThrow();
-      const [task] = await store.listFor([child.id]);
+      const [task] = await withOrgScope(orgId, () => store.listFor([child.id]));
       expect(task).toMatchObject({ conversationId: child.id, sandboxConversationId: conv });
       // the run's end handling, done again and awaited (idempotent: the delivery exists, so it
       // writes nothing): any task stop it makes has happened when it returns
@@ -760,8 +815,10 @@ describe("stopping", () => {
         .select("id")
         .where("conversation_id", "=", child.id)
         .executeTakeFirstOrThrow();
-      expect(await k.app.get(Waits).childFinished(childRun.id)).toBe(false);
-      const row = await store.get(task?.id as string);
+      expect(await withOrgScope(orgId, () => k.app.get(Waits).childFinished(childRun.id))).toBe(
+        false,
+      );
+      const row = await withOrgScope(orgId, () => store.get(task?.id as string));
       expect(row).toMatchObject({ status: "running" });
       expect(await finishedEvents(child.id, task?.id as string)).toEqual([]);
       expect(await alive({ orgId, conversationId: conv }, row as NonNullable<typeof row>)).toBe(
@@ -771,7 +828,7 @@ describe("stopping", () => {
 
     it("stopping a child waiting for approval stops the child's task", async () => {
       const conv = await createConv(owner, orgId, agentId);
-      used.push(conv);
+      used.push({ orgId, deviceId: conv });
       await postMessage(owner, orgId, conv, "SCENARIO wait");
       const child = await waitFor(
         async () =>
@@ -795,7 +852,7 @@ describe("stopping", () => {
         20_000,
         "child waiting for approval",
       );
-      const [task] = await store.listFor([child.id]);
+      const [task] = await withOrgScope(orgId, () => store.listFor([child.id]));
       expect(task?.status).toBe("running");
       // the parent's run ended after the dispatch; the child is stopped on its own
       const res = await owner({
@@ -805,7 +862,7 @@ describe("stopping", () => {
       expect(res.statusCode, res.body).toBe(202);
       const row = await waitFor(
         async () => {
-          const r = await store.get(task?.id as string);
+          const r = await withOrgScope(orgId, () => store.get(task?.id as string));
           return r?.status !== "running" && r;
         },
         15_000,
@@ -817,7 +874,7 @@ describe("stopping", () => {
 
     it("deleting a conversation stops the running tasks in its sandbox first", async () => {
       const conv = await createConv(owner, orgId, agentId);
-      used.push(conv);
+      used.push({ orgId, deviceId: conv });
       const owned = await db
         .selectFrom("conversations")
         .select("account_id")
@@ -836,7 +893,7 @@ describe("stopping", () => {
 
     it("a revocation that stops a task of a deleted conversation first still marks the stop the deletion's", async () => {
       const conv = await createConv(owner, orgId, agentId);
-      used.push(conv);
+      used.push({ orgId, deviceId: conv });
       const owned = await db
         .selectFrom("conversations")
         .select("account_id")
@@ -847,7 +904,9 @@ describe("stopping", () => {
       await sql`UPDATE capybara.conversations SET deleted_at = now() WHERE id = ${conv}`.execute(
         raw,
       );
-      const stopped = await k.app.get(BackgroundTaskStopper).stop(t, "revoked");
+      const stopped = await withOrgScope(orgId, () =>
+        k.app.get(BackgroundTaskStopper).stop(t, "revoked"),
+      );
       expect(stopped.status).toBe("stopped");
       expect((await finishedEvents(conv, t.id)).map((e) => e.payload)).toMatchObject([
         { status: "stopped", reported: false, stoppedBy: "deletion" },
@@ -858,7 +917,7 @@ describe("stopping", () => {
       "a revocation winning against the %s's deletion stop still marks the stop the deletion's",
       async (deleted) => {
         const conv = await createConv(owner, orgId, agentId);
-        used.push(conv);
+        used.push({ orgId, deviceId: conv });
         const owned = await db
           .selectFrom("conversations")
           .select("account_id")
@@ -866,7 +925,7 @@ describe("stopping", () => {
           .executeTakeFirstOrThrow();
         const t = await launchIdle(conv, owned.account_id, "sleep 320");
         const root = await createConv(owner, orgId, agentId);
-        used.push(root);
+        used.push({ orgId, deviceId: root });
         // the task is a sub-agent's: its tree's root is another conversation
         await sql`UPDATE capybara.background_tasks SET sandbox_conversation_id = ${root}
           WHERE id = ${t.id}`.execute(raw);
@@ -882,8 +941,10 @@ describe("stopping", () => {
         else
           await sql`UPDATE capybara.orgs SET deleted_at = now() WHERE id = ${orgId}`.execute(raw);
         try {
-          const task = (await store.get(t.id)) as BackgroundTaskRow;
-          const stopped = await k.app.get(BackgroundTaskStopper).stop(task, "revoked");
+          const task = (await withOrgScope(t.orgId, () => store.get(t.id))) as BackgroundTaskRow;
+          const stopped = await withOrgScope(orgId, () =>
+            k.app.get(BackgroundTaskStopper).stop(task, "revoked"),
+          );
           expect(stopped.status).toBe("stopped");
         } finally {
           if (deleted === "org")
@@ -901,7 +962,7 @@ describe("stopping", () => {
 
     it("deleting an idle conversation with a running task wakes no run (I1)", async () => {
       const conv = await createConv(owner, orgId, agentId);
-      used.push(conv);
+      used.push({ orgId, deviceId: conv });
       const owned = await db
         .selectFrom("conversations")
         .select("account_id")
@@ -949,9 +1010,9 @@ describe("pruning", () => {
     expect(prune).toHaveBeenCalledTimes(1);
     const before = prune.mock.calls[0]?.[0] as Date;
     expect(Math.abs(before.getTime() - (Date.now() - days * 86_400_000))).toBeLessThan(60_000);
-    expect(await store.get(old.id)).toBeUndefined();
-    expect(await store.get(recent.id)).toBeDefined();
-    expect(await store.get(running.id)).toBeDefined();
+    expect(await withOrgScope(old.orgId, () => store.get(old.id))).toBeUndefined();
+    expect(await withOrgScope(recent.orgId, () => store.get(recent.id))).toBeDefined();
+    expect(await withOrgScope(running.orgId, () => store.get(running.id))).toBeDefined();
     expect(BACKGROUND_PRUNE_JOB).toBe("background-task-prune");
   });
 });
@@ -991,19 +1052,25 @@ describe("exact background revocation through the outbox and the worker", () => 
     });
     const profiles = k.app.get(PermissionProfilesService);
     // the person selects Full with consent to the displayed scope; the first task starts under it
-    const preview = await k.app.get(PermissionFacts).scope(f.orgId, f.deviceId, null, null);
+    const preview = await withOrgScope(f.orgId, () =>
+      k.app.get(PermissionFacts).scope(f.orgId, f.deviceId, null, null),
+    );
     if (!preview.scopeRevision) throw new Error("the fixture device has no Full scope");
-    const { revision } = await profiles.set(f.orgId, f.conversationId, ownerAccount().id, {
-      profile: "full-access",
-      consentScopeRevision: preview.scopeRevision,
-      expectedRevision: 0,
-    });
+    const { revision } = await withOrgScope(f.orgId, () =>
+      profiles.set(f.orgId, f.conversationId, ownerAccount().id, {
+        profile: "full-access",
+        consentScopeRevision: preview.scopeRevision,
+        expectedRevision: 0,
+      }),
+    );
     const fullTask = await f.launchAnother();
     // back to a restricted profile: started work keeps its starting scope, the next task is restricted
-    await profiles.set(f.orgId, f.conversationId, ownerAccount().id, {
-      profile: "approve-for-me",
-      expectedRevision: revision,
-    });
+    await withOrgScope(f.orgId, () =>
+      profiles.set(f.orgId, f.conversationId, ownerAccount().id, {
+        profile: "approve-for-me",
+        expectedRevision: revision,
+      }),
+    );
     const restrictedTask = await f.launchAnother();
     const intentOf = async (taskId: string) => {
       const task = await f.db
@@ -1020,9 +1087,9 @@ describe("exact background revocation through the outbox and the worker", () => 
     expect((await intentOf(fullTask)).scope).toMatchObject({ profile: "full-access" });
     expect((await intentOf(restrictedTask)).scope).toMatchObject({ profile: "approve-for-me" });
     await f.db.updateTable("runs").set({ status: "completed" }).where("id", "=", f.runId).execute();
-    await k.app
-      .get(OrgSettingsService)
-      .update(f.orgId, { outsideSandbox: "off" }, ownerAccount().id);
+    await withOrgScope(f.orgId, () =>
+      k.app.get(OrgSettingsService).update(f.orgId, { outsideSandbox: "off" }, ownerAccount().id),
+    );
     // Full access never removed the sandbox: running outside it going off takes no sandboxed
     // work, under any profile (only an escalated call needs it)
     expect((await intentOf(fullTask)).state).toBe("background-running");

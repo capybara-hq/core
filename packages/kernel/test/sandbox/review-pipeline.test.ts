@@ -29,6 +29,7 @@ import { PermissionProfilesService } from "../../src/conversations/permission-pr
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
 import { Waits } from "../../src/runtime/waits.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
@@ -432,7 +433,9 @@ describe("the command review in the pipeline", () => {
     try {
       const r = await call(conv, "Bash", { command: "echo carried", description: "Greet" }, 1);
       expect(r.payload.isError).toBe(false);
-      const facts = await k.app.get(ConversationDevices).reviewFacts(orgId, conv);
+      const facts = await withOrgScope(orgId, () =>
+        k.app.get(ConversationDevices).reviewFacts(orgId, conv),
+      );
       const bash = execute.mock.calls.find(([tool]) => tool.key === "Bash");
       // device-fake's support runs a call outside the sandbox: the hints invite one
       expect(bash?.[6]).toEqual({
@@ -1135,14 +1138,19 @@ describe("the permission review order", () => {
       .executeTakeFirstOrThrow();
     const consent =
       profile === "full-access"
-        ? (await k.app.get(PermissionFacts).scope(orgId, current.device_id as string, null, null))
-            .scopeRevision
+        ? (
+            await withOrgScope(orgId, () =>
+              k.app.get(PermissionFacts).scope(orgId, current.device_id as string, null, null),
+            )
+          ).scopeRevision
         : undefined;
-    await k.app.get(PermissionProfilesService).set(orgId, conv, ownerId, {
-      profile,
-      ...(consent ? { consentScopeRevision: consent } : {}),
-      expectedRevision: current.permission_revision,
-    });
+    await withOrgScope(orgId, () =>
+      k.app.get(PermissionProfilesService).set(orgId, conv, ownerId, {
+        profile,
+        ...(consent ? { consentScopeRevision: consent } : {}),
+        expectedRevision: current.permission_revision,
+      }),
+    );
   };
   const intentsOf = (conv: string) =>
     db
@@ -1320,13 +1328,16 @@ describe("the first managed call of a device", () => {
     onTestFinished(() => setFakeSandboxPermissionSupport(root, null));
     const conv = await createConv(owner, orgId, agentId);
     const deviceId = await freshDevice(conv);
-    const consent = (await k.app.get(PermissionFacts).scope(orgId, deviceId, null, null))
-      .scopeRevision;
-    await k.app.get(PermissionProfilesService).set(orgId, conv, ownerId, {
-      profile: "full-access",
-      ...(consent ? { consentScopeRevision: consent } : {}),
-      expectedRevision: 0,
-    });
+    const consent = (
+      await withOrgScope(orgId, () => k.app.get(PermissionFacts).scope(orgId, deviceId, null, null))
+    ).scopeRevision;
+    await withOrgScope(orgId, () =>
+      k.app.get(PermissionProfilesService).set(orgId, conv, ownerId, {
+        profile: "full-access",
+        ...(consent ? { consentScopeRevision: consent } : {}),
+        expectedRevision: 0,
+      }),
+    );
     const r = await call(conv, "Bash", { command: "sudo -n true", description: "Check sudo" }, 1);
     expect(r.payload.review).toMatchObject({ decision: "allow", decisionSource: "full-access" });
     expect(await asksOf(conv)).toEqual([]);

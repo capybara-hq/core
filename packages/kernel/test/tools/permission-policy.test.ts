@@ -10,6 +10,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { conversationTopic, EventLog } from "../../src/conversations/event-log.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { ModelPurposesService } from "../../src/models/purposes.js";
 import { RunExecution } from "../../src/runtime/run-execution.js";
@@ -166,9 +167,11 @@ it.each(["Write", "Edit"])(
       () => k.app.get(ToolPipeline).runStep(f.ctx),
     );
     const approval = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
-    await k.app
-      .get(ApprovalsService)
-      .decide(f.orgId, approval.id, f.accountId, { decision: "approve", scope: "once" });
+    await withOrgScope(f.orgId, () =>
+      k.app
+        .get(ApprovalsService)
+        .decide(f.orgId, approval.id, f.accountId, { decision: "approve", scope: "once" }),
+    );
     await k.app.get(RunExecution).withClaim(
       f.claim,
       () => true,
@@ -349,14 +352,16 @@ it("expired and stale pending invocation refuses before refresh", async () => {
 });
 it("legacy production route cannot skip review", async () => {
   const f = await fixture("Bash", { command: "python -c 'print(123)'" });
-  const preview = await k.app
-    .get(PermissionProfilesService)
-    .get(f.orgId, f.conversationId, f.accountId);
-  await k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-    profile: "full-access",
-    consentScopeRevision: preview.scopeRevision!,
-    expectedRevision: 0,
-  });
+  const preview = await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
+  );
+  await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+      profile: "full-access",
+      consentScopeRevision: preview.scopeRevision!,
+      expectedRevision: 0,
+    }),
+  );
   const result = await k.app.get(RunExecution).withClaim(
     f.claim,
     () => true,
@@ -409,9 +414,11 @@ it.each(["allow", "ask", "deny"] as const)(
       if (decision === "ask") {
         const ask = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
         expect(ask.command?.permissionCandidate).toEqual(candidate);
-        await k.app
-          .get(ApprovalsService)
-          .decide(f.orgId, ask.id, f.accountId, { decision: "approve", scope: "once" });
+        await withOrgScope(f.orgId, () =>
+          k.app
+            .get(ApprovalsService)
+            .decide(f.orgId, ask.id, f.accountId, { decision: "approve", scope: "once" }),
+        );
         await k.app.get(RunExecution).withClaim(
           f.claim,
           () => true,
@@ -506,10 +513,12 @@ it("owner refuses a directory proposal for file-only intent without lending pare
   await run();
   const ask = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
   expect(ask.command?.permissionScope?.writeDirectories).toEqual(["/outside/reports"]);
-  await k.app.get(ApprovalsService).decide(f.orgId, ask.id, f.accountId, {
-    decision: "deny",
-    reason: "Only the target file was intended; I do not approve its directory.",
-  });
+  await withOrgScope(f.orgId, () =>
+    k.app.get(ApprovalsService).decide(f.orgId, ask.id, f.accountId, {
+      decision: "deny",
+      reason: "Only the target file was intended; I do not approve its directory.",
+    }),
+  );
   await run();
   expect(f.effects()).toBe(0);
   expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toEqual([]);
@@ -683,14 +692,16 @@ it.each([
   "rm -rf /",
 ])("Full retains fixed denial while skipping discretionary review: %s", async (command) => {
   const f = await fixture("Bash", { command }, true);
-  const view = await k.app
-    .get(PermissionProfilesService)
-    .get(f.orgId, f.conversationId, f.accountId);
-  await k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-    profile: "full-access",
-    expectedRevision: 0,
-    consentScopeRevision: view.scopeRevision ?? undefined,
-  });
+  const view = await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
+  );
+  await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+      profile: "full-access",
+      expectedRevision: 0,
+      consentScopeRevision: view.scopeRevision ?? undefined,
+    }),
+  );
   await k.app.get(RunExecution).withClaim(
     f.claim,
     () => true,
@@ -711,14 +722,16 @@ it("Full retains mandatory tool ask ahead of the staged discretionary branch", a
       spec: { ...tool.spec, annotations: { requiresUserInteraction: true } },
     })),
   });
-  const view = await k.app
-    .get(PermissionProfilesService)
-    .get(f.orgId, f.conversationId, f.accountId);
-  await k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-    profile: "full-access",
-    expectedRevision: 0,
-    consentScopeRevision: view.scopeRevision ?? undefined,
-  });
+  const view = await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
+  );
+  await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+      profile: "full-access",
+      expectedRevision: 0,
+      consentScopeRevision: view.scopeRevision ?? undefined,
+    }),
+  );
   const result = await k.app.get(RunExecution).withClaim(
     f.claim,
     () => true,
@@ -1031,14 +1044,16 @@ it.each([
 // row), and admission takes the grant as the call's evidence
 it("Full access: an outside directory is auto-granted once, recorded, audited and admitted", async () => {
   const f = await fixture("Write", { file_path: "/outside/reports/report.txt" }, true);
-  const view = await k.app
-    .get(PermissionProfilesService)
-    .get(f.orgId, f.conversationId, f.accountId);
-  await k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-    profile: "full-access",
-    expectedRevision: 0,
-    consentScopeRevision: view.scopeRevision!,
-  });
+  const view = await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
+  );
+  await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+      profile: "full-access",
+      expectedRevision: 0,
+      consentScopeRevision: view.scopeRevision!,
+    }),
+  );
   const review = vi.spyOn(k.app.get(CommandReviewService), "review");
   const notify = vi.spyOn(k.app.get(EventLog), "notify");
   const result = await k.app.get(RunExecution).withClaim(

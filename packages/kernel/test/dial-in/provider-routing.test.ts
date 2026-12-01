@@ -25,6 +25,7 @@ import { DevicesService } from "../../src/devices/devices.service.js";
 import { DEVICE_CLOSE, MAX_EVENTS_IN_FLIGHT } from "../../src/dial-in/gateway.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay } from "../../src/dial-in/relay.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { DeviceReports } from "../../src/sandbox/device-reports.js";
 import {
@@ -673,16 +674,19 @@ describe("ctx.devices.reportChanged and the device authority epoch", () => {
     });
     return {
       pend: (ordinal: number) =>
-        intents.pending(
-          ctx,
-          invocation(ordinal),
-          { provider, providerVersion: version, generation: "1700000000000" },
-          "stat",
-          { path: "/work/file" },
-          "holder",
-          new AbortController().signal,
+        withOrgScope(orgId, () =>
+          intents.pending(
+            ctx,
+            invocation(ordinal),
+            { provider, providerVersion: version, generation: "1700000000000" },
+            "stat",
+            { path: "/work/file" },
+            "holder",
+            new AbortController().signal,
+          ),
         ),
-      admit: (ordinal: number) => intents.admit(ctx, invocation(ordinal)),
+      admit: (ordinal: number) =>
+        withOrgScope(orgId, () => intents.admit(ctx, invocation(ordinal))),
     };
   }
 

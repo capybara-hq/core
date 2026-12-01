@@ -30,6 +30,7 @@ import {
 import { viewerThrottleOn } from "../../src/device-access/viewer-routes.js";
 import { registerDeviceConnectRoute } from "../../src/dial-in/routes.js";
 import { redactPath } from "../../src/http/error.filter.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -164,13 +165,15 @@ async function memberWithDevice(): Promise<Setup> {
     actor: { accountId, conversationId },
   };
   // the provider knows the fixture's service by its id
-  await k.app
-    .get(DeviceServices)
-    .ensure(
-      use,
-      { ...echoServiceSpec(), name: "fake-device-access.echo" },
-      AbortSignal.timeout(30_000),
-    );
+  await withOrgScope(orgId, () =>
+    k.app
+      .get(DeviceServices)
+      .ensure(
+        use,
+        { ...echoServiceSpec(), name: "fake-device-access.echo" },
+        AbortSignal.timeout(30_000),
+      ),
+  );
   return { accountId, deviceId, conversationId };
 }
 

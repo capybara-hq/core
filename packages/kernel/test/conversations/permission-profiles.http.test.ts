@@ -12,6 +12,7 @@ import { createDb } from "../../src/db/pool.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import type { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
@@ -675,15 +676,17 @@ describe("Conversation permission profiles", () => {
     expect(provision).not.toHaveBeenCalled();
     provision.mockRestore();
     const authority = k.app.get(SandboxOperationAuthority);
-    const scope = await authority.resolve(
-      {
-        orgId,
-        deviceId,
-        holderConversationId: id,
-        actor: { accountId: owner.id, conversationId: id },
-      },
-      "readFile",
-      new AbortController().signal,
+    const scope = await withOrgScope(orgId, () =>
+      authority.resolve(
+        {
+          orgId,
+          deviceId,
+          holderConversationId: id,
+          actor: { accountId: owner.id, conversationId: id },
+        },
+        "readFile",
+        new AbortController().signal,
+      ),
     );
     // Full access keeps the sandbox: a scoped filesystem, never the device pair
     expect(scope).toMatchObject({ profile: "full-access", filesystem: { kind: "scoped" } });
@@ -702,15 +705,17 @@ describe("Conversation permission profiles", () => {
     });
     expect(
       (
-        await authority.resolve(
-          {
-            orgId,
-            deviceId,
-            holderConversationId: id,
-            actor: { accountId: owner.id, conversationId: id },
-          },
-          "stat",
-          new AbortController().signal,
+        await withOrgScope(orgId, () =>
+          authority.resolve(
+            {
+              orgId,
+              deviceId,
+              holderConversationId: id,
+              actor: { accountId: owner.id, conversationId: id },
+            },
+            "stat",
+            new AbortController().signal,
+          ),
         )
       ).filesystem.kind,
     ).toBe("scoped");
