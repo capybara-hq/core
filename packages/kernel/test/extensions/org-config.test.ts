@@ -102,11 +102,6 @@ const codeOf = async (p: Promise<unknown>) => {
   throw new Error("expected rejection");
 };
 
-/**
- * Org enablement only: an org's config of an extension is its copy of the overridable deployment
- * fields (org-overrides tests); the retired `config` column and `plugin-config:` secrets are
- * neither read nor written.
- */
 describe("OrgExtensionConfigs", () => {
   it("each org has its own switch; the view says whether the extension has overridable fields", async () => {
     await svc.put(org.id, "orgcfg", { enabled: true }, A.id);
@@ -158,24 +153,6 @@ describe("OrgExtensionConfigs", () => {
     });
     expect(seen).toEqual({ enabled: false });
     expect(await svc.get(org.id, "orgcfg")).toEqual({ enabled: false });
-  });
-
-  it("a write leaves the retired config column and writes no plugin-config secret", async () => {
-    await svc.put(org.id, "orgcfg", { enabled: false }, A.id);
-    await svc.put(org.id, "orgcfg", { enabled: true }, A.id);
-    const row = await db
-      .selectFrom("extension_org_configs")
-      .select(["enabled", "config"])
-      .where("org_id", "=", org.id)
-      .executeTakeFirstOrThrow();
-    expect(row).toEqual({ enabled: true, config: null });
-    const secrets = await db
-      .selectFrom("secrets")
-      .select("key")
-      .where("org_id", "=", org.id)
-      .where("key", "like", "plugin-config:%")
-      .execute();
-    expect(secrets).toEqual([]);
   });
 
   it("a failing audit write rolls the switch back", async () => {

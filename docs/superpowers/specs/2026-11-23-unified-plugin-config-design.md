@@ -197,9 +197,10 @@ check verifies. Making one of these points org-bound is its own design (§3 non-
   - Setup checks (`setup-checks.service.ts:872`), scope sync (`scope-sync.ts:496`), the org catalog
     (`org-catalog.service.ts:267`) and the permission set (`permission-set.ts:154`) read the deployment
     schema and the effective config instead.
-  - Storage: the code stops reading and writing `extension_org_configs.config` and the
-    `plugin-config:` org secrets in this change. The column drop and the secret purge are a contract
-    migration in a later release (writing-migrations two-step rule); no migration in this change.
+  - `extension_org_configs.enabled` stores the org's enablement switch. A saved copy stores its
+    nonsecret values in `extension_org_overrides.config`. Its secrets are encrypted in `secrets`
+    under the org ID, in the `kernel` namespace, with keys `plugin-override:<plugin>:<path>`.
+    The pre-release cleanup plan schedules removal of the retired column and secrets in slice 6.
 - Views: `needsConfig` comes from the effective config alone; `configurable` = the extension has at
   least one overridable field; `overrideState` unchanged. Readiness (`readiness.service.ts:42`):
   `orgCanConfigure = configurable` (an extension with a copy is configurable by definition).

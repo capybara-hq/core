@@ -15,6 +15,7 @@ import { ExtensionHost } from "../../src/extensions/host.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import type { ApiTokenService } from "../../src/identity/api-tokens.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
 import { truncateTables } from "../helpers/db.js";
@@ -186,6 +187,17 @@ describe("org extension HTTP", () => {
       overrideState: "copy",
       needsConfig: false,
     });
+    const secret = await withOrgScope(orgId, () =>
+      db
+        .selectFrom("secrets")
+        .select("ciphertext")
+        .where("org_id", "=", orgId)
+        .where("namespace", "=", "kernel")
+        .where("key", "=", "plugin-override:fake-web:token")
+        .executeTakeFirstOrThrow(),
+    );
+    expect(secret.ciphertext.length).toBeGreaterThan(0);
+    expect(secret.ciphertext.includes(Buffer.from(SECRET))).toBe(false);
     // another org still follows the empty platform key
     const other = await createOrg(req, "Beta");
     await req({

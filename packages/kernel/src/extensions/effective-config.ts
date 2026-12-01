@@ -30,11 +30,7 @@ export const NEEDS_CONFIG_REASON = "needs configuration in this organization";
 /** The kernel's own secrets namespace (`kernel` is a reserved plugin name). */
 export const OVERRIDE_SECRETS_NAMESPACE = "kernel";
 const OVERRIDE_KEY_PREFIX = "plugin-override:";
-/**
- * Where a copy's secret field lives in `capybara.secrets` (under the org): a key prefix of its
- * own, distinct from the retired org config secrets `plugin-config:<plugin>:<path>` (spec A §5.8;
- * no longer read, purged by a later contract migration).
- */
+/** Key for an org override's encrypted secret in the kernel namespace. */
 export const overrideSecretKey = (plugin: string, path: string) =>
   `${OVERRIDE_KEY_PREFIX}${plugin}:${path}`;
 
