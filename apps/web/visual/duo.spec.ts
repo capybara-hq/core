@@ -86,8 +86,10 @@ for (const shot of SHOTS) {
     test(name, async ({ page }) => {
       const { width, inset } = shot.display;
       await open(page, shot.path, shot.display, nativeNav);
-      // the ground runs to the window's right edge
-      const box = await page.locator(shot.ground).first().boundingBox();
+      const ground = page.locator(shot.ground).first();
+      // Measure the settled right edge after the sheet slides in.
+      await ground.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+      const box = await ground.boundingBox();
       expect(box && Math.round(box.x + box.width)).toBe(width);
       // the content ends before the strip
       expect(await overrunning(page, shot.ground, width - inset)).toEqual([]);
