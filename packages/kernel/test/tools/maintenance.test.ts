@@ -3,7 +3,7 @@ import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -24,7 +24,7 @@ import { OUTPUT_CLEANUP_JOB } from "../../src/tools/job-ids.js";
 import { ToolJobs } from "../../src/tools/jobs.js";
 import { deleteExpiredOutputs } from "../../src/tools/outputs.js";
 import { truncateTables } from "../helpers/db.js";
-import { runConfig, startKernel, waitFor } from "../helpers/runs.js";
+import { runConfig, startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
 import { configFrom, kernelDbFor } from "../helpers/tools.js";
 
@@ -61,6 +61,7 @@ beforeAll(async () => {
   raw = createDb(pgc.url, 5);
   db = kernelDb(raw);
   probe = new Queue(MAINTENANCE_QUEUE_NAME, { connection: redisClient() });
+  await probe.obliterate({ force: true });
 });
 afterAll(async () => {
   await probe?.close();
@@ -70,7 +71,6 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await truncateTables(raw, "capybara.accounts, capybara.orgs");
-  await probe.obliterate({ force: true });
   seed = await seedConversation(raw);
 });
 
@@ -349,17 +349,24 @@ describe("MaintenanceProcessor (the one consumer)", () => {
   });
 });
 
-describe("a periodic job's name on the maintenance queue", () => {
+describe("jobs on the maintenance worker", () => {
+  let k: TestKernel;
+  beforeAll(async () => {
+    k = await startKernel(runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api", "worker"] }));
+  });
+  afterAll(async () => {
+    await k?.close();
+  });
+
   it("an identifier-only ensure-run backstop uses the stored conversation owner", async () => {
-    const k = await startKernel(runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["worker"] }));
+    const runs = k.app.get(RunQueue);
+    const ensure = runs.ensureRun.bind(runs);
+    const scopes: ReturnType<typeof currentScope>[] = [];
+    const observed = vi.spyOn(runs, "ensureRun").mockImplementation((id, opts) => {
+      if (id === seed.conversationId) scopes.push(currentScope());
+      return ensure(id, opts);
+    });
     try {
-      const runs = k.app.get(RunQueue);
-      const ensure = runs.ensureRun.bind(runs);
-      const scopes: ReturnType<typeof currentScope>[] = [];
-      runs.ensureRun = (id, opts) => {
-        if (id === seed.conversationId) scopes.push(currentScope());
-        return ensure(id, opts);
-      };
       const job = await probe.add("ensure-run", { conversationId: seed.conversationId });
       await waitFor(
         async () => (await probe.getJobState(job.id as string)) === "completed",
@@ -368,33 +375,29 @@ describe("a periodic job's name on the maintenance queue", () => {
       );
       expect(scopes).toEqual([{ kind: "org", orgId: seed.orgId }]);
     } finally {
-      await k.close();
+      observed.mockRestore();
     }
   });
 
-  it("runs that job's body once (sandbox-suspend-idle runs the suspend sweep)", async () => {
-    const k = await startKernel(
-      runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api", "worker"] }),
-    );
+  it("dispatches a periodic job's name to its body", async () => {
+    const sweeps: (string | undefined)[] = [];
+    const sandbox = k.app.get(SandboxService) as unknown as {
+      suspendIdle: (now: Date) => Promise<number>;
+    };
+    const observed = vi.spyOn(sandbox, "suspendIdle").mockImplementation(async () => {
+      sweeps.push(logContext()?.jobId);
+      return 0;
+    });
     try {
-      // every suspend sweep, with the maintenance job it ran in (the cron's own ticks have none)
-      const sweeps: (string | undefined)[] = [];
-      const sandbox = k.app.get(SandboxService) as unknown as {
-        suspendIdle: (now: Date) => Promise<number>;
-      };
-      sandbox.suspendIdle = async () => {
-        sweeps.push(logContext()?.jobId);
-        return 0;
-      };
       const job = await probe.add(SANDBOX_SUSPEND_JOB, {}, { jobId: "suspend-now" });
       await waitFor(
         async () => (await probe.getJobState(job.id as string)) === "completed",
         10_000,
         "maintenance job completed",
       );
-      expect(sweeps).toContain("suspend-now");
+      expect(sweeps.filter((id) => id === "suspend-now")).toEqual(["suspend-now"]);
     } finally {
-      await k.close();
+      observed.mockRestore();
     }
   });
 });
