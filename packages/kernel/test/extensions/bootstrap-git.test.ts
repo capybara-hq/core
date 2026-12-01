@@ -37,6 +37,7 @@ import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { PW, type Req, runConfig, session, startKernel, type TestKernel } from "../helpers/runs.js";
+import { runBootstrap } from "./bootstrap-run.js";
 
 // Git entries of the extra bootstrap manifest (spec 2026-11-20-bootstrap-extra-manifest §4): the
 // tree at the pinned commit, verified against the kernel's pack, credentials only to the
@@ -166,7 +167,7 @@ async function run(manifest: MergedBootstrapManifest, dir?: string, sync = true)
   if (sync) {
     await k.app.get(MarketplacesService).syncExtraFromConfig(manifest.extra?.marketplaces ?? []);
   }
-  return k.app.get(BootstrapService).run({
+  return runBootstrap(k.app.get(BootstrapService), {
     manifest,
     imports: k.app.get(PluginImport),
     updater: k.app.get(PlatformPluginUpdater),

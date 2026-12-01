@@ -6,6 +6,7 @@ import { LIVE_INSTALL_STATUSES } from "../../src/catalog/install-status.js";
 import { PluginInstaller } from "../../src/catalog/plugin-install.js";
 import { ScopeNoLongerWanted, ScopeStillWanted } from "../../src/catalog/scope-state.js";
 import { PLUGIN_SCOPE_QUEUE, PluginScopeSync } from "../../src/catalog/scope-sync.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { SkillsService } from "../../src/skills/skills.service.js";
@@ -202,10 +203,12 @@ describe("plugin scope sync", () => {
     const orgN = await createOrg(env.root, "Provider N");
     const registry = env.k.app.get(ProviderRegistry);
     const fakeIn = async (orgId: string) =>
-      (await registry.list(orgId)).some((p) => p.provider === "model-fake");
+      (await withOrgScope(orgId, () => registry.list(orgId))).some(
+        (p) => p.provider === "model-fake",
+      );
     await waitFor(() => fakeIn(orgN), 30_000, "model-fake usable in the new org");
     const ref = { provider: "model-fake", model: "fake-1" };
-    expect((await registry.resolve(orgN, ref)).info.id).toBe("fake-1");
+    expect((await withOrgScope(orgN, () => registry.resolve(orgN, ref))).info.id).toBe("fake-1");
     expect(
       await env.db
         .selectFrom("catalog_item_org_switches")
@@ -439,9 +442,11 @@ describe("plugin scope sync", () => {
     // the sync decided "wanted on"; the person's switch-off commits before the install row
     await switchRow(itemId, env.orgId, false);
     await expect(
-      env.k.app
-        .get(PluginInstaller)
-        .install(env.orgId, null, itemId, "1.0.0", {}, { via: "scope" }),
+      withOrgScope(env.orgId, () =>
+        env.k.app
+          .get(PluginInstaller)
+          .install(env.orgId, null, itemId, "1.0.0", {}, { via: "scope" }),
+      ),
     ).rejects.toBeInstanceOf(ScopeNoLongerWanted);
     expect(await liveOrgs(itemId)).toEqual([]);
     const rows = await env.db
@@ -471,7 +476,9 @@ describe("plugin scope sync", () => {
       .where("org_id", "=", env.orgId)
       .executeTakeFirstOrThrow();
     await expect(
-      env.k.app.get(PluginInstaller).uninstall(env.orgId, null, live.id, { via: "scope" }),
+      withOrgScope(env.orgId, () =>
+        env.k.app.get(PluginInstaller).uninstall(env.orgId, null, live.id, { via: "scope" }),
+      ),
     ).rejects.toBeInstanceOf(ScopeStillWanted);
     expect(await liveOrgs(itemId)).toEqual([env.orgId]);
     expect(await auditRows("plugin.org_uninstalled")).toEqual([]);
@@ -483,11 +490,13 @@ describe("plugin scope sync", () => {
   it("a failed scope install leaves the plugin off in the org, and the next sync retries it", async () => {
     // the org's own skill of the same name makes the install fail (plugin.skill_conflict)
     const md = new TextEncoder().encode(SKILL_MD("clash-skill"));
-    const own = await env.k.app.get(SkillsService).createVersionFromFiles(env.orgId, env.bossId, {
-      name: "clash-skill",
-      description: "Mine.",
-      files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
-    });
+    const own = await withOrgScope(env.orgId, () =>
+      env.k.app.get(SkillsService).createVersionFromFiles(env.orgId, env.bossId, {
+        name: "clash-skill",
+        description: "Mine.",
+        files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
+      }),
+    );
     const itemId = await seedPlugin(env, {
       name: "clash",
       skills: ["clash-skill"],

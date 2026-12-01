@@ -48,6 +48,7 @@ import {
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
+import { runBootstrap } from "./bootstrap-run.js";
 
 const PERM_A = fileURLToPath(new URL("../fixtures/plugins/perm-a/index.ts", import.meta.url));
 
@@ -307,7 +308,7 @@ describe("a fresh deployment", () => {
           .execute()
       ).length;
     const before = await writes();
-    const r = await k.app.get(BootstrapService).run({
+    const r = await runBootstrap(k.app.get(BootstrapService), {
       manifest: fx.manifest,
       dir: fx.dir,
       imports: k.app.get(PluginImport),
@@ -750,7 +751,7 @@ describe("tampered and missing packages (Review Focus 2)", () => {
     cleanups.push(() => rm(other, { recursive: true, force: true }));
     const k = await boot(undefined);
     await expect(
-      k.app.get(BootstrapService).run({
+      runBootstrap(k.app.get(BootstrapService), {
         manifest: fx.manifest,
         dir: other,
         imports: k.app.get(PluginImport),
@@ -978,7 +979,7 @@ describe("obtaining the packages: offline directory, else npm (startup bootstrap
     const k = await boot(fx, { packages: { npmRegistry: reg?.url } });
     expect(k.port).toBeGreaterThan(0);
     // The service itself checks "done" before touching anything
-    const r = await k.app.get(BootstrapService).run({
+    const r = await runBootstrap(k.app.get(BootstrapService), {
       manifest: fx.manifest,
       dir: fx.dir,
       imports: k.app.get(PluginImport),
@@ -1726,7 +1727,7 @@ describe("config-declared names and the lock", () => {
         prepareGit: (...a: Parameters<PluginImport["prepareGit"]>) =>
           k.app.get(PluginImport).prepareGit(...a),
       };
-      const run = bootstrap.run({
+      const run = runBootstrap(bootstrap, {
         manifest: fx.manifest,
         dir: fx.dir,
         imports,
@@ -1767,7 +1768,7 @@ describe("config-declared names and the lock", () => {
           k.app.get(PluginImport).prepareGit(...a),
       };
       await expect(
-        bootstrap.run({
+        runBootstrap(bootstrap, {
           manifest: fx.manifest,
           dir: fx.dir,
           imports,
@@ -1796,7 +1797,7 @@ describe("config-declared names and the lock", () => {
       // a holder that took the lock and died: nobody renews it
       await crashed.set("lock:bootstrap", "crashed-replica", "PX", 800);
       const t0 = Date.now();
-      const r = await k.app.get(BootstrapService).run({
+      const r = await runBootstrap(k.app.get(BootstrapService), {
         manifest: fx.manifest,
         dir: fx.dir,
         imports: k.app.get(PluginImport),

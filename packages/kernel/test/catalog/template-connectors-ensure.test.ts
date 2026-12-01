@@ -14,6 +14,7 @@ import {
   TemplateConnectorReconciler,
 } from "../../src/catalog/template-connector-reconcile.js";
 import { BOOTSTRAP_LOCK_KEY } from "../../src/extensions/bootstrap.js";
+import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import { drainOutbox } from "../helpers/outbox.js";
@@ -129,7 +130,9 @@ describe("ensureTemplateConnectorsIn", () => {
       .where("id", "=", id as string)
       .execute();
 
-    expect(await ensurer().ensureTemplateConnectorsIn(env.orgId)).toEqual({
+    expect(
+      await withOrgScope(env.orgId, () => ensurer().ensureTemplateConnectorsIn(env.orgId)),
+    ).toEqual({
       created: 0,
       skipped: 0,
       notLoaded: 0,
@@ -295,7 +298,9 @@ describe("ensureTemplateConnectorsIn", () => {
       })
       .execute();
 
-    expect(await ensurer().ensureTemplateConnectorsIn(env.orgId)).toMatchObject({ created: 1 });
+    expect(
+      await withOrgScope(env.orgId, () => ensurer().ensureTemplateConnectorsIn(env.orgId)),
+    ).toMatchObject({ created: 1 });
     expect(await templateConnectors(itemId, "gh")).toHaveLength(1);
     expect(await templateConnectors(itemId, "jira")).toEqual([]);
     expect(await templateConnectors(itemId, "wiki")).toEqual([]);
@@ -317,7 +322,9 @@ describe("the template connector sweep", () => {
       vi.spyOn(installer, "loadedConnectors").mockReturnValue([]),
     ];
     try {
-      expect(await ensurer().ensureTemplateConnectorsIn(env.orgId)).toEqual({
+      expect(
+        await withOrgScope(env.orgId, () => ensurer().ensureTemplateConnectorsIn(env.orgId)),
+      ).toEqual({
         created: 0,
         skipped: 0,
         notLoaded: 1,
@@ -358,12 +365,23 @@ describe("the template connector sweep", () => {
     const on = await seedPlugin(env, { name: "wiki", skills: [] });
     await seedInstalled(on, second);
 
-    expect(await ensurer().sweep({ limit: 1 })).toEqual({ orgs: 1, created: 0 });
-    expect(await ensurer().sweep({ limit: 1 })).toEqual({ orgs: 1, created: 1 });
-    expect(await templateConnectors(on, "gh", false, second)).toHaveLength(1);
-    // past the last candidate the cursor wraps to the first again
-    expect(await ensurer().sweep({ limit: 1 })).toEqual({ orgs: 1, created: 0 });
-    expect(await templateConnectors(off, "gh", false, first)).toEqual([]);
+    const ensure = ensurer().ensureTemplateConnectorsIn.bind(ensurer());
+    const scopedEnsure = vi
+      .spyOn(ensurer(), "ensureTemplateConnectorsIn")
+      .mockImplementation((orgId, ...args) => {
+        expect(currentScope()).toEqual({ kind: "org", orgId });
+        return ensure(orgId, ...args);
+      });
+    try {
+      expect(await ensurer().sweep({ limit: 1 })).toEqual({ orgs: 1, created: 0 });
+      expect(await ensurer().sweep({ limit: 1 })).toEqual({ orgs: 1, created: 1 });
+      expect(await templateConnectors(on, "gh", false, second)).toHaveLength(1);
+      // past the last candidate the cursor wraps to the first again
+      expect(await ensurer().sweep({ limit: 1 })).toEqual({ orgs: 1, created: 0 });
+      expect(await templateConnectors(off, "gh", false, first)).toEqual([]);
+    } finally {
+      scopedEnsure.mockRestore();
+    }
   });
 
   it("creates the connector of an always-on connector extension (it writes no org switch)", async () => {
