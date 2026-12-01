@@ -320,8 +320,9 @@ Before writing the implementation plan, confirm:
 
 ---
 
-## AGENTS.md rules touched (when implemented)
+## AGENTS.md rules touched
 
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
 - **Extensions:** replace "in-process, full trust" with the two-tier model (Tier 1 in-process
   platform-trusted vs Tier 2 out-of-process isolated), document per-extension PostgreSQL logins
   via `ExtensionDbIdentity`, and note that Tier 2 calls never run inside a kernel DB transaction.
