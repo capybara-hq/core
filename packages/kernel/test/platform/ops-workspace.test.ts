@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { AgentsService } from "../../src/agents/agents.service.js";
 import { OrgAgentTemplates } from "../../src/agents/org-templates.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
 import { availability } from "../../src/platform/availability.js";
@@ -20,6 +21,7 @@ import { accountsFor } from "../helpers/identity.js";
 import { PW } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
 import { clearThemeLevels, importAvatarTheme, writeOrgTheme } from "../themes/theme-env.js";
+import { inTestOperationScope } from "./operation-scope.js";
 
 /**
  * Task 5 of the Platform tool: the skills, agents and agent-template operations against PG with
@@ -63,44 +65,49 @@ const facts = (role: ActorFacts["role"]): ActorFacts => ({
 /** Parses like the tool does, then runs; a service refusal becomes the tool's error. */
 const run = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
-    throw toToolError(e, (code) => nextStepFor(o.errors, code, "orgAdmin"));
-  });
+  return inTestOperationScope(o, ctx, () => o.run(o.input.parse(input), ctx)).catch(
+    (e: unknown) => {
+      throw toToolError(e, (code) => nextStepFor(o.errors, code, "orgAdmin"));
+    },
+  );
 };
 
 /** The operation's precheck, as the tool's callPolicy runs it before the card. */
 const precheck = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  if (o.precheck === undefined) throw new Error(`${id} has no precheck`);
-  return o.precheck(o.input.parse(input), ctx);
+  const check = o.precheck;
+  if (check === undefined) throw new Error(`${id} has no precheck`);
+  return inTestOperationScope(o, ctx, () => check(o.input.parse(input), ctx));
 };
 
 /** The card summary and the class of a write, as the tool's callPolicy reads them. */
 const summarize = async (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.summary?.(o.input.parse(input), ctx);
+  return inTestOperationScope(o, ctx, () => o.summary?.(o.input.parse(input), ctx));
 };
 const classOf = async (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.confirmFor === undefined ? o.confirm : o.confirmFor(o.input.parse(input), ctx);
+  return inTestOperationScope(o, ctx, () => o.confirmFor?.(o.input.parse(input), ctx) ?? o.confirm);
 };
 
 async function agentOf(owner: string, visibility: "private" | "org", name = "Helper") {
-  const r = await env.k.app.get(AgentsService).create(env.orgId, owner, {
-    definition: {
-      name,
-      instructions: "Be helpful.",
-      model: MODEL,
-      disabledSkills: [],
-      disabledTools: builtinsOff("Bash"),
-      toolPolicies: {},
-      fallback: null,
-      modelParams: {},
-      fallbackParams: {},
-      avatarUrl: null,
-    },
-    visibility,
-  });
+  const r = await withOrgScope(env.orgId, () =>
+    env.k.app.get(AgentsService).create(env.orgId, owner, {
+      definition: {
+        name,
+        instructions: "Be helpful.",
+        model: MODEL,
+        disabledSkills: [],
+        disabledTools: builtinsOff("Bash"),
+        toolPolicies: {},
+        fallback: null,
+        modelParams: {},
+        fallbackParams: {},
+        avatarUrl: null,
+      },
+      visibility,
+    }),
+  );
   return r.agent.id;
 }
 
@@ -131,11 +138,13 @@ async function inConversation(c: OperationContext): Promise<OperationContext> {
 /** An org skill without a plugin, uploaded by the org admin; returns its id. */
 async function orgSkill(name: string): Promise<string> {
   const md = new TextEncoder().encode(SKILL_MD(name, `Do ${name}.`));
-  const out = await env.k.app.get(SkillsService).createVersionFromFiles(env.orgId, env.bossId, {
-    name,
-    description: `Do ${name}.`,
-    files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
-  });
+  const out = await withOrgScope(env.orgId, () =>
+    env.k.app.get(SkillsService).createVersionFromFiles(env.orgId, env.bossId, {
+      name,
+      description: `Do ${name}.`,
+      files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
+    }),
+  );
   return out.skill.id;
 }
 
@@ -357,9 +366,11 @@ describe("agents", () => {
 
   it("creating from a template: stale hash refused, fresh hash creates a private agent", async () => {
     const source = await agentOf(env.bossId, "org", "Source");
-    const saved = await env.k.app
-      .get(OrgAgentTemplates)
-      .saveAs(env.orgId, env.bossId, source, { name: "tpl", description: "A template." });
+    const saved = await withOrgScope(env.orgId, () =>
+      env.k.app
+        .get(OrgAgentTemplates)
+        .saveAs(env.orgId, env.bossId, source, { name: "tpl", description: "A template." }),
+    );
     const templateId = saved.template.id;
     const c = ctxOf(env.memId, await agentOf(env.memId, "private", "Seed"));
 

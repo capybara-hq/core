@@ -38,6 +38,7 @@ import {
   waitForTerminal,
 } from "../helpers/runs.js";
 import { makeZip, SKILL_MD } from "../skills/zip.js";
+import { inTestOperationScope } from "./operation-scope.js";
 
 /**
  * Task 15 of the platform web parity plan (spec §5): the routes the web uploads files to get
@@ -161,7 +162,8 @@ const ctxOf = (file: ResolvedFile): OperationContext => ({
 /** Runs an operation the way the tool does after the person approved its card. */
 const run = (id: string, input: unknown, file: ResolvedFile) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctxOf(file));
+  const ctx = ctxOf(file);
+  return inTestOperationScope(o, ctx, () => o.run(o.input.parse(input), ctx));
 };
 
 const skillZip = (name: string, description = "Writes reports.") =>
@@ -547,7 +549,8 @@ describe("files.add: a conversation file into the person's files", () => {
   /** Runs files.add the way the tool does after the card (the bytes as `ctx.file`). */
   const add = (input: object, file: ResolvedFile, conversationId: string = randomUUID()) => {
     const o = op("files.add");
-    return o.run(o.input.parse(input), { ...ctxOf(file), conversationId }) as Promise<{
+    const ctx = { ...ctxOf(file), conversationId };
+    return inTestOperationScope(o, ctx, () => o.run(o.input.parse(input), ctx)) as Promise<{
       id: string;
       name: string;
       added: boolean;
