@@ -14,6 +14,7 @@ import { ExtensionRegistry } from "../extensions/registry.js";
 import { ReplicaStatusStore } from "../extensions/sources.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { type LeaseHandle, LockService } from "../infra/lock/lock.service.js";
 import { LockedCron } from "../infra/schedule/locked-cron.decorator.js";
 import { KERNEL_BUS, KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
@@ -131,6 +132,7 @@ export async function liveGateways(
 
 /** 本进程持有的一条长连接。 */
 interface Held {
+  orgId: string;
   /** 提供这条连接的插件（实例撤销 / 替换时据此交还）。 */
   plugin: string;
   /** The lease `capk:channel-lease:<id>` (LockService renews it; `lost` drops the connection). */
@@ -299,7 +301,7 @@ export class ChannelSupervisor {
         // false marks the lease lost (`lost` aborts, the connection drops); a Redis error is the
         // watchdog's to log and judge (lost at the renewal deadline)
         const ok = await h.lease.renew().catch(() => undefined);
-        if (ok === true) await this.afterRenew(id, h, ttl);
+        if (ok === true) await withOrgScope(h.orgId, () => this.afterRenew(id, h, ttl));
         // false: the key is gone or taken, or the lease was already lost (`drop` is idempotent)
         else if (ok === false) this.drop(id, h);
       }),
@@ -415,10 +417,11 @@ export class ChannelSupervisor {
    * 可以持有的连接：active、未删除、所属组织未删除、插件在该组织启用（组织停用插件 / 删除组织时持有方据此断开），
    * 且插件在本进程已加载——滚动升级期间还没有该插件的副本根本不考虑它（不取租约、不记失败），留给有插件的副本。
    */
-  private runnable(plugins: string[]) {
+  private runnable(plugins: string[], ids?: string[]) {
     const db = this.db.db;
-    return (
-      db
+    // org-filter: deployment-wide scan for active long connections served by this gateway
+    return asPlatform("list runnable channel connections across orgs", () => {
+      let query = db
         .selectFrom("channel_connections")
         .innerJoin("orgs", "orgs.id", "channel_connections.org_id")
         .innerJoin(enabledExtensionsByOrg(db).as("en"), (j) =>
@@ -426,14 +429,20 @@ export class ChannelSupervisor {
             .onRef("en.plugin", "=", "channel_connections.plugin")
             .onRef("en.org_id", "=", "channel_connections.org_id"),
         )
-        .select(["channel_connections.id", "channel_connections.plugin"])
+        .select([
+          "channel_connections.id",
+          "channel_connections.org_id",
+          "channel_connections.plugin",
+        ])
         .where("channel_connections.status", "=", "active")
         // Webhook-mode connections get callbacks on the gateway route instead (F9)
         .where("channel_connections.inbound_mode", "=", "long_connection")
         .where("channel_connections.deleted_at", "is", null)
         .where("orgs.deleted_at", "is", null)
-        .where("channel_connections.plugin", "in", plugins)
-    );
+        .where("channel_connections.plugin", "in", plugins);
+      if (ids) query = query.where("channel_connections.id", "in", ids);
+      return query.execute();
+    });
   }
 
   /**
@@ -445,11 +454,7 @@ export class ChannelSupervisor {
     if (ids.length === 0) return;
     const plugins = this.localPlugins();
     const live = new Set(
-      plugins.length === 0
-        ? []
-        : (await this.runnable(plugins).where("channel_connections.id", "in", ids).execute()).map(
-            (r) => r.id,
-          ),
+      plugins.length === 0 ? [] : (await this.runnable(plugins, ids)).map((r) => r.id),
     );
     for (const id of ids) {
       const h = this.held.get(id);
@@ -467,7 +472,7 @@ export class ChannelSupervisor {
     this.onScan?.(claimOnly);
     const plugins = this.localPlugins();
     if (plugins.length === 0) return;
-    const rows = await this.runnable(plugins).execute();
+    const rows = await this.runnable(plugins);
     const runnable = new Map<string, number>();
     for (const r of rows) runnable.set(r.plugin, (runnable.get(r.plugin) ?? 0) + 1);
     const targets = await this.targets(runnable);
@@ -477,7 +482,7 @@ export class ChannelSupervisor {
       if (held > target && !claimOnly) await this.handOff(p);
       if (held >= target) full.add(p);
     }
-    for (const { id, plugin } of rows) {
+    for (const { id, plugin, org_id: orgId } of rows) {
       if (this.stopped) return;
       if (full.has(plugin)) continue;
       if (this.heldOf(plugin) >= (targets.get(plugin) ?? 0)) {
@@ -494,7 +499,7 @@ export class ChannelSupervisor {
         await lease.release();
         return;
       }
-      await this.connect(id, lease);
+      await withOrgScope(orgId, () => this.connect(id, lease));
     }
   }
 
@@ -523,6 +528,7 @@ export class ChannelSupervisor {
     const abort = new AbortController();
     const now = Date.now();
     const h: Held = {
+      orgId: rt.row.orgId,
       plugin: rt.row.plugin,
       lease,
       abort,
@@ -741,20 +747,23 @@ export async function checkGatewayPresence(deps: {
   if (deps.graceUntil !== undefined && Date.now() < deps.graceUntil) return false;
   // Webhook-mode connections count too (Ruling R4): the webhook route is served only by gateway
   // replicas, so without one their callbacks get no answer either
-  const rows = await deps.db
-    .selectFrom("channel_connections")
-    .innerJoin("orgs", "orgs.id", "channel_connections.org_id")
-    .innerJoin(enabledExtensionsByOrg(deps.db).as("en"), (j) =>
-      j
-        .onRef("en.plugin", "=", "channel_connections.plugin")
-        .onRef("en.org_id", "=", "channel_connections.org_id"),
-    )
-    .select(["channel_connections.plugin", (eb) => eb.fn.countAll<string>().as("n")])
-    .where("channel_connections.status", "=", "active")
-    .where("channel_connections.deleted_at", "is", null)
-    .where("orgs.deleted_at", "is", null)
-    .groupBy("channel_connections.plugin")
-    .execute();
+  // org-filter: deployment-wide count of active connections requiring a gateway
+  const rows = await asPlatform("count connections needing a gateway across orgs", () =>
+    deps.db
+      .selectFrom("channel_connections")
+      .innerJoin("orgs", "orgs.id", "channel_connections.org_id")
+      .innerJoin(enabledExtensionsByOrg(deps.db).as("en"), (j) =>
+        j
+          .onRef("en.plugin", "=", "channel_connections.plugin")
+          .onRef("en.org_id", "=", "channel_connections.org_id"),
+      )
+      .select(["channel_connections.plugin", (eb) => eb.fn.countAll<string>().as("n")])
+      .where("channel_connections.status", "=", "active")
+      .where("channel_connections.deleted_at", "is", null)
+      .where("orgs.deleted_at", "is", null)
+      .groupBy("channel_connections.plugin")
+      .execute(),
+  );
   const counts = new Map(rows.map((r) => [r.plugin, Number(r.n)] as const));
   const plugins = [...counts.keys()].filter((p) => (counts.get(p) ?? 0) > 0).sort();
   if (plugins.length === 0) return false;

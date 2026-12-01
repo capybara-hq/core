@@ -16,6 +16,7 @@ import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
@@ -229,21 +230,23 @@ async function setup(): Promise<Setup> {
   ).id;
   await testMembers(db).add(orgId, accountId, "member", ownerId);
   const req = await session(k, login);
-  const device = await k.app.get(TransactionHost).run(async () => {
-    const { id: deviceId } = await k.app
-      .get(DevicesService)
-      .createDialIn(orgId, accountId, "fake-dial-in", "Box");
-    const issued = await k.app.get(DialInMachines).issue({
-      orgId,
-      deviceId,
-      accountId,
-      name: "box",
-      os: "linux",
-      arch: "x64",
-      programVersion: "0.1.0",
-    });
-    return { deviceId, ...issued };
-  });
+  const device = await withOrgScope(orgId, () =>
+    k.app.get(TransactionHost).run(async () => {
+      const { id: deviceId } = await k.app
+        .get(DevicesService)
+        .createDialIn(orgId, accountId, "fake-dial-in", "Box");
+      const issued = await k.app.get(DialInMachines).issue({
+        orgId,
+        deviceId,
+        accountId,
+        name: "box",
+        os: "linux",
+        arch: "x64",
+        programVersion: "0.1.0",
+      });
+      return { deviceId, ...issued };
+    }),
+  );
   const dev: Device = { blocking: new Map(), allowed: new Set() };
   const machine = new FakeMachine(wsUrl, device.credential, answer(dev));
   open.push(machine);
@@ -339,52 +342,54 @@ async function curlStep(
   hosts: string[],
   trial: boolean,
 ) {
-  const input = { command: `curl ${hosts.join(" ")}`, description: "Fetch" };
-  await k.app.get(EventLog).append(s.conversationId, [
-    {
-      type: "assistant_message",
-      runId: run.runId,
-      idemKey: assistantIdemKey(run.runId, 1),
-      payload: {
-        step: 1,
-        stopReason: "tool_use",
-        content: [{ type: "tool_call", id: `call-${run.runId}`, name: "Bash", input }],
-      },
-    } as never,
-  ]);
-  const agent = {
-    name: "Coder",
-    instructions: "x",
-    model: { provider: "model-fake", model: "fake-1" },
-    disabledTools: onlyBuiltins([{ kind: "builtin", name: "Bash" }]),
-  } as AgentDefinition;
-  // a tool step runs under its run's execution claim (managed operations revalidate it)
-  const claim = await k.app.get(RunExecution).claim(s.conversationId, run.runId, randomUUID());
-  if (!claim) throw new Error("the run could not be claimed");
-  return k.app.get(RunExecution).withClaim(
-    claim,
-    () => true,
-    () =>
-      k.app.get(ToolPipeline).runStep({
-        orgId,
-        conversationId: s.conversationId,
+  return withOrgScope(orgId, async () => {
+    const input = { command: `curl ${hosts.join(" ")}`, description: "Fetch" };
+    await k.app.get(EventLog).append(s.conversationId, [
+      {
+        type: "assistant_message",
         runId: run.runId,
-        step: 1,
-        agentId: s.agentId,
-        agentVersion: 1,
-        agent,
-        accountId: s.accountId,
-        ...webCaller(s.accountId),
-        signal: new AbortController().signal,
-        unattended: {
-          taskId,
-          taskRunId: run.taskRunId,
-          trial,
-          unattendedAsk: "fail",
-          forbiddenTools: [],
+        idemKey: assistantIdemKey(run.runId, 1),
+        payload: {
+          step: 1,
+          stopReason: "tool_use",
+          content: [{ type: "tool_call", id: `call-${run.runId}`, name: "Bash", input }],
         },
-      }),
-  );
+      } as never,
+    ]);
+    const agent = {
+      name: "Coder",
+      instructions: "x",
+      model: { provider: "model-fake", model: "fake-1" },
+      disabledTools: onlyBuiltins([{ kind: "builtin", name: "Bash" }]),
+    } as AgentDefinition;
+    // a tool step runs under its run's execution claim (managed operations revalidate it)
+    const claim = await k.app.get(RunExecution).claim(s.conversationId, run.runId, randomUUID());
+    if (!claim) throw new Error("the run could not be claimed");
+    return k.app.get(RunExecution).withClaim(
+      claim,
+      () => true,
+      () =>
+        k.app.get(ToolPipeline).runStep({
+          orgId,
+          conversationId: s.conversationId,
+          runId: run.runId,
+          step: 1,
+          agentId: s.agentId,
+          agentVersion: 1,
+          agent,
+          accountId: s.accountId,
+          ...webCaller(s.accountId),
+          signal: new AbortController().signal,
+          unattended: {
+            taskId,
+            taskRunId: run.taskRunId,
+            trial,
+            unattendedAsk: "fail",
+            forbiddenTools: [],
+          },
+        }),
+    );
+  });
 }
 
 const curlExecs = (m: FakeMachine) =>
@@ -509,7 +514,7 @@ describe("who may approve domains", () => {
     const call = (id: string, input: unknown) => {
       const o = ops.get(id);
       if (o === null) throw new Error(`no operation ${id}`);
-      return o.run(o.input.parse(input), ctx);
+      return withOrgScope(ctx.orgId, () => o.run(o.input.parse(input), ctx));
     };
     await expect(
       call("automations.grants-add", {
@@ -567,7 +572,7 @@ describe("unattended runs", () => {
     await sql`UPDATE capybara.automation_runs SET status = 'completed', fired_at = now()
       WHERE id = ${run.taskRunId}`.execute(raw);
     const svc = k.app.get(AutomationsService);
-    const [item] = await svc.attentionFor(orgId, s.accountId);
+    const [item] = await withOrgScope(orgId, () => svc.attentionFor(orgId, s.accountId));
     expect(item).toMatchObject({
       taskId,
       reason: "missing_grants",
@@ -587,7 +592,7 @@ describe("unattended runs", () => {
       payload: { grants: [{ toolKey: "network:files.example.com" }] },
     });
     expect(res.statusCode, res.body).toBe(200);
-    const [after] = await svc.attentionFor(orgId, s.accountId);
+    const [after] = await withOrgScope(orgId, () => svc.attentionFor(orgId, s.accountId));
     expect(after).toMatchObject({
       missing: ["network:api.foo.com"],
       needsAdmin: ["network:api.foo.com"],
@@ -601,6 +606,8 @@ describe("NetworkGrants with task grants", () => {
     const taskId = await createTask(s, ["network:files.example.com"]);
     const run = await taskRun(s, taskId, false);
     const grants = k.app.get(NetworkGrants);
+    const forExec = (input: Parameters<NetworkGrants["forExec"]>[0]) =>
+      withOrgScope(input.orgId, () => grants.forExec(input));
     // a once-approved ask of the same run about the same device
     await sql`INSERT INTO capybara.approvals (id, org_id, conversation_id, run_id, call_id,
         tool_key, requested_for, status, scope, decided_by, decided_at, expires_at, spec_hash,
@@ -615,28 +622,24 @@ describe("NetworkGrants with task grants", () => {
           result: { content: "", isError: false },
           grantedHosts: ["img.example.com"],
         })})`.execute(raw);
-    const merged = await grants.forExec({ orgId, runId: run.runId, deviceId: s.deviceId });
+    const merged = await forExec({ orgId, runId: run.runId, deviceId: s.deviceId });
     expect(merged?.source).toEqual({ kind: "task", id: taskId, accountId: s.accountId });
     expect([...(merged?.hosts ?? [])].sort()).toEqual(["files.example.com", "img.example.com"]);
-    expect((await grants.runState(run.runId, s.deviceId)).taskGranted).toEqual(
-      new Set(["files.example.com"]),
-    );
+    expect(
+      (await withOrgScope(orgId, () => grants.runState(run.runId, s.deviceId))).taskGranted,
+    ).toEqual(new Set(["files.example.com"]));
 
     // another member's device: the creator's approvals are not theirs to give
     const other = await setup();
-    expect(
-      await grants.forExec({ orgId, runId: run.runId, deviceId: other.deviceId }),
-    ).toBeUndefined();
+    expect(await forExec({ orgId, runId: run.runId, deviceId: other.deviceId })).toBeUndefined();
     // another org
     expect(
-      await grants.forExec({ orgId: randomUUID(), runId: run.runId, deviceId: s.deviceId }),
+      await forExec({ orgId: randomUUID(), runId: run.runId, deviceId: s.deviceId }),
     ).toBeUndefined();
     // a trial run is attended: its grants are the asks decided in it
     await sql`UPDATE capybara.runs SET status = 'completed' WHERE id = ${run.runId}`.execute(raw);
     const trial = await taskRun(s, taskId, true);
-    expect(
-      await grants.forExec({ orgId, runId: trial.runId, deviceId: s.deviceId }),
-    ).toBeUndefined();
+    expect(await forExec({ orgId, runId: trial.runId, deviceId: s.deviceId })).toBeUndefined();
   });
 });
 

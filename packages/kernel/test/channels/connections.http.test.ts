@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ChannelConnections } from "../../src/channels/connections.service.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -322,7 +323,7 @@ describe("渠道连接 HTTP", () => {
       { path: "appSecret", set: true },
       { path: "webhookToken", set: true },
     ]);
-    const rt = await k.app.get(ChannelConnections).runtime(id);
+    const rt = await withOrgScope(orgId, () => k.app.get(ChannelConnections).runtime(id));
     expect(rt.config).toMatchObject({
       appId: "cli_3b",
       appSecret: SECRET,
@@ -347,7 +348,9 @@ describe("渠道连接 HTTP", () => {
     });
     expect(bad.statusCode).toBe(400);
     expect(errCode(bad)).toBe("extension.config_invalid");
-    expect((await k.app.get(ChannelConnections).runtime(id)).config).toMatchObject({
+    expect(
+      (await withOrgScope(orgId, () => k.app.get(ChannelConnections).runtime(id))).config,
+    ).toMatchObject({
       appSecret: SECRET,
     });
     expect((await owner({ method: "DELETE", url: `${base()}/${id}` })).statusCode).toBe(204);

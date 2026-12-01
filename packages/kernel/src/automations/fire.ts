@@ -19,6 +19,7 @@ import { DialInRelayModule } from "../dial-in/relay.module.js";
 import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
@@ -168,6 +169,22 @@ export class AutomationFirer {
 
   /** Fires task run `taskRunId` (see the class); a run not `pending` is left as it is. */
   async fire(taskRunId: string): Promise<void> {
+    await this.inTaskRunOrg(taskRunId, () => this.fireInOrg(taskRunId));
+  }
+
+  private async inTaskRunOrg(taskRunId: string, run: () => Promise<void>): Promise<void> {
+    // org-filter: deployment-wide lookup of the org owning a queued automation run
+    const owner = await asPlatform("resolve the owner of a queued automation run", () =>
+      this.db
+        .selectFrom("automation_runs")
+        .select("org_id")
+        .where("id", "=", taskRunId)
+        .executeTakeFirst(),
+    );
+    if (owner) await withOrgScope(owner.org_id, run);
+  }
+
+  private async fireInOrg(taskRunId: string): Promise<void> {
     const pre = await this.db
       .selectFrom("automation_runs as r")
       .innerJoin("automations as t", "t.id", "r.automation_id")
@@ -195,8 +212,12 @@ export class AutomationFirer {
    * a "run now", so the overlap check never waits on it. A run claimed, started, ended or skipped
    * since is left as it is (the claimed check follows a claimed run).
    */
-  @Transactional()
   async settle(data: AutomationSettleJobData): Promise<void> {
+    await this.inTaskRunOrg(data.taskRunId, () => this.settleInOrg(data));
+  }
+
+  @Transactional()
+  private async settleInOrg(data: AutomationSettleJobData): Promise<void> {
     const { taskRunId } = data;
     if ("unfired" in data) {
       await this.settleUnfired(taskRunId);

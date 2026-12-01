@@ -22,6 +22,7 @@ import {
 } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay } from "../../src/dial-in/relay.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { DeviceProgramRestartedError } from "../../src/sandbox/request-not-sent.js";
@@ -138,19 +139,21 @@ async function connected() {
   const accountId = (await accountsFor(db).createLocal({ login, password: PW, displayName: login }))
     .id;
   await testMembers(db).add(orgId, accountId, "member", ownerId);
-  const m = await txHost.run(async () => {
-    const { id: deviceId } = await devices.createDialIn(orgId, accountId, "fake-dial-in", "Box");
-    const issued = await machines.issue({
-      orgId,
-      deviceId,
-      accountId,
-      name: "box",
-      os: "linux",
-      arch: "x64",
-      programVersion: "0.1.0",
-    });
-    return { deviceId, ...issued };
-  });
+  const m = await withOrgScope(orgId, () =>
+    txHost.run(async () => {
+      const { id: deviceId } = await devices.createDialIn(orgId, accountId, "fake-dial-in", "Box");
+      const issued = await machines.issue({
+        orgId,
+        deviceId,
+        accountId,
+        name: "box",
+        os: "linux",
+        arch: "x64",
+        programVersion: "0.1.0",
+      });
+      return { deviceId, ...issued };
+    }),
+  );
   return { accountId, ...m };
 }
 
@@ -323,7 +326,7 @@ describe("GET /device/connect", () => {
     );
     await sleep(300);
     expect(machine.ws.readyState).toBe(machine.ws.OPEN);
-    await machines.revokeActive(m.deviceId, "revoked");
+    await withOrgScope(orgId, () => machines.revokeActive(m.deviceId, "revoked"));
     // the stop frame goes out before the close
     expect(await machine.next((f) => f.type === "stop")).toEqual({ type: "stop", reason: "stop" });
     const closed = await machine.closed;
