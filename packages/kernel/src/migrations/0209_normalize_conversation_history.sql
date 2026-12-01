@@ -942,7 +942,8 @@ RETURNS jsonb LANGUAGE sql STABLE STRICT AS $$
       WHEN i.type = 'model_call' AND d.changed AND d.replacement IS NOT NULL
         AND pg_temp.history_old_sandbox_matches(i.payload, d.seq, d.original)
       THEN jsonb_set(i.e, '{payload,request,permissionContext,sandbox}', to_jsonb(d.replacement), false)
-      WHEN i.normalized IS DISTINCT FROM i.payload THEN jsonb_set(i.e, '{payload}', i.normalized, false)
+      WHEN i.normalized IS NOT NULL AND i.normalized IS DISTINCT FROM i.payload
+      THEN jsonb_set(i.e, '{payload}', i.normalized, false)
       ELSE i.e END ORDER BY i.ordinal)
     FROM items i
     LEFT JOIN LATERAL (

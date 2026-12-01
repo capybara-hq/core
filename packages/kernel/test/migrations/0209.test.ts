@@ -87,7 +87,17 @@ const calls = [
   },
 ];
 
-const savedCase = { ...snapshot, conversationId: "already-removed" };
+const untypedEvent = {
+  seq: oldCall.seq + 1,
+  runId: oldCall.runId,
+  createdAt: oldCall.createdAt,
+  payload: { keep: "unrecognized event" },
+} as SnapshotEvent;
+const savedCase = {
+  ...snapshot,
+  conversationId: "already-removed",
+  events: [...snapshot.events, untypedEvent],
+};
 const incompatibleCase: CaseSnapshot = {
   ...savedCase,
   events: savedCase.events.map((e) =>
@@ -459,6 +469,7 @@ it("rewrites compatible saved eval cases independently of their source and retai
   const retained = result.rows[0]?.snapshot;
   ok(retained);
   expect({ ...retained, events: [] }).toEqual({ ...savedCase, events: [] });
+  expect(retained.events.at(-1)).toEqual(untypedEvent);
   expect(retained.events.map(({ payload: _payload, ...identity }) => identity)).toEqual(
     savedCase.events.map(({ payload: _payload, ...identity }) => identity),
   );
