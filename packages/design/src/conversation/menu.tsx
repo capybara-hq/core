@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Badge } from "../display/basic";
+import { Badge, Kbd } from "../display/basic";
 import { Icon } from "../icons/icon";
 import type { IconName } from "../icons/paths";
 import { NATIVE_MENU_ID, useNative, useNativeMenuTrigger } from "../native";
@@ -47,6 +47,8 @@ export type ConvMenuEntry =
       checked?: boolean;
       /** Draw the `check` at the end of the checked item (default true; the panel switcher omits it). */
       checkMark?: boolean;
+      /** Draw a trailing chevron for an action that opens another screen. */
+      chevron?: boolean;
       tone?: "fail";
       disabled?: boolean;
       onSelect(): void;
@@ -54,8 +56,8 @@ export type ConvMenuEntry =
   | {
       kind: "label";
       label: string;
-      /** A key hint at the end of the label's line ("⇧Tab to switch"), `faint` (the mode menu's head). */
-      hint?: string;
+      /** Keycaps and accompanying text for a shortcut at the end of the label. */
+      hint?: { keys: readonly string[]; text: string };
     }
   | {
       /**
@@ -64,6 +66,7 @@ export type ConvMenuEntry =
        */
       kind: "segments";
       label: string;
+      icon?: IconName;
       items: { id: string; label: string; checked?: boolean; disabled?: boolean }[];
       onSelect(id: string): void;
     }
@@ -93,6 +96,8 @@ export type ConvMenuProps = {
    * notes; the checked item scrolled into view on open.
    */
   anchored?: boolean;
+  /** A composer mode menu docks at the bottom of the viewport on compact and touch layouts. */
+  compactSheet?: boolean;
   open?: boolean;
   onOpenChange?(open: boolean): void;
   /**
@@ -224,7 +229,16 @@ function Entry({
               <span className="cb-cmenu-text">{e.label}</span>
               <span className="cb-cmenu-grow" />
               <span className="cb-cmenu-hint" data-part="menu-hint">
-                {e.hint}
+                <span className="cb-sr-only">
+                  {e.hint.keys.map((key) => (key === "⇧" ? "Shift" : key)).join("+")}{" "}
+                </span>
+                <span className="cb-cmenu-keys" aria-hidden="true">
+                  {e.hint.keys.map((key, i) => (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: a chord is an ordered sequence
+                    <Kbd key={i}>{key}</Kbd>
+                  ))}
+                </span>
+                {e.hint.text}
               </span>
             </>
           )}
@@ -274,6 +288,12 @@ function Entry({
               {e.checked && e.checkMark !== false ? <Icon name="check" size={14} /> : null}
             </>
           ) : null}
+          {e.chevron ? (
+            <>
+              <span className="cb-cmenu-grow" />
+              <Icon name="chevron-right" size={16} />
+            </>
+          ) : null}
         </RM.Item>
       );
   }
@@ -307,7 +327,7 @@ function DescribedItem({
           ? { role: "menuitemradio", "aria-checked": e.checked }
           : {})}
     >
-      {e.icon === undefined ? null : isIconName(e.icon) ? <Icon name={e.icon} size={14} /> : e.icon}
+      {e.icon === undefined ? null : isIconName(e.icon) ? <Icon name={e.icon} size={20} /> : e.icon}
       <span className="cb-cmenu-body">
         <span className="cb-cmenu-head">
           <span className="cb-cmenu-text" id={`${id}-label`}>
@@ -324,13 +344,13 @@ function DescribedItem({
           {e.description}
         </span>
       </span>
-      {e.checked && e.checkMark !== false ? <Icon name="check" size={14} /> : null}
+      {e.checked && e.checkMark !== false ? <Icon name="check" size={16} /> : null}
     </RM.Item>
   );
 }
 
 /**
- * A row of segment items under its label: a `group` named by the label, each segment a
+ * A row of segment items beside its label: a `group` named by the label, each segment a
  * `menuitemradio` the menu's roving focus reaches with ↑/↓ like any item, and ←/→ between them.
  * Picking one does not close the menu (the person may still change the mode above it).
  */
@@ -351,7 +371,8 @@ function Segments({ e }: { e: Extract<ConvMenuEntry, { kind: "segments" }> }): J
   };
   return (
     <div className="cb-cmenu-segments" data-part="menu-segments">
-      <div className="cb-cmenu-label" data-part="menu-label" id={`${id}-label`}>
+      <div className="cb-cmenu-effort-label" data-part="menu-effort-label" id={`${id}-label`}>
+        {e.icon ? <Icon name={e.icon} size={20} /> : null}
         {e.label}
       </div>
       {/* biome-ignore lint/a11y/useSemanticElements: a labelled group of menu items, not a fieldset */}
@@ -406,6 +427,7 @@ export function ConvMenu({
   align = "start",
   size = "default",
   anchored,
+  compactSheet,
   open,
   onOpenChange,
   onCloseAutoFocus,
@@ -470,6 +492,7 @@ export function ConvMenu({
   };
   const shared = {
     "data-part": "menu",
+    "data-compact-sheet": compactSheet ? "true" : undefined,
     "aria-label": label,
     // a menu is named by its trigger (Radix's aria-labelledby); a listbox by its field's label
     ...(listbox || labelledBy ? { "aria-labelledby": labelledBy } : {}),

@@ -18,7 +18,6 @@ import { BoxScope } from "../layout/box";
 import { useHaptics } from "../native";
 import { useDesignT } from "../provider";
 import { isTouchPointer } from "../shell/pointer";
-import { useMobileSizes } from "../shell/touch";
 import {
   ComposerEditor,
   type ComposerEditorHandle,
@@ -451,11 +450,6 @@ const TOKEN_KINDS: TokenLikeKind[] = [
   "high-entropy",
 ];
 
-/** The mode menu without its effort segments (the effort is chosen elsewhere). */
-function withoutEffort({ effort: _effort, ...rest }: ModeMenuProps): ModeMenuProps {
-  return rest;
-}
-
 /** The token-like spans in the draft's text (a token holds none). */
 function tokenLikeSpans(segments: readonly ComposerSegment[]): TokenLikeSpan[] {
   return segments.flatMap((s) => (typeof s === "string" ? findTokenLikeSpans(s) : []));
@@ -512,9 +506,6 @@ export function ComposerBox({
   // render, so the server render and hydration agree.
   const [touch, setTouch] = useState(false);
   useEffect(() => setTouch(isTouchPointer()), []);
-  // the touch form's condition (MOBILE_SIZE_QUERY: compact, or a touch device at any width), as
-  // the CSS draws it; null on the server and before hydration
-  const mobile = useMobileSizes() === true;
   // The token paste warning (setup guides v2 spec §12.1): raised by a paste holding token-like
   // text or by a send whose draft holds some; a guard against a slip, never a block. The draft is
   // scanned here in the browser only: nothing is logged or sent anywhere.
@@ -695,17 +686,13 @@ export function ComposerBox({
       {...(pickers.device && !place ? { device: pickers.device } : {})}
       {...(pickers.permission && !(place && mode) ? { permission: pickers.permission } : {})}
       model={pickers.model}
-      {...(pickers.effort ? { effort: pickers.effort } : {})}
+      {...(pickers.effort && (!place || !mode?.effort) ? { effort: pickers.effort } : {})}
       {...(place ? { nameOnly: true } : {})}
     />
   );
-  // The touch form with the top strip: the effort moves into the model's sheet (the settings
-  // chip), so the mode menu holds the profiles alone (§6.16.2 compact).
-  const effortInSheet = place !== undefined && mobile && pickers.effort !== undefined;
-  const shownMode = mode && effortInSheet ? withoutEffort(mode) : mode;
-  const modeButton = shownMode ? (
+  const modeButton = mode ? (
     <span className="cb-composer-mode" data-part="composer-mode">
-      <ModeMenu {...shownMode} {...(place ? { named: true } : {})} />
+      <ModeMenu {...mode} {...(place ? { named: true } : {})} />
     </span>
   ) : null;
   return (

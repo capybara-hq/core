@@ -25,7 +25,7 @@ export type ModeMenuProps = {
   /** What the menu chooses, its accessible name and the head of the menu ("Permissions"). */
   label: string;
   /** The key hint in the head ("⇧Tab to switch"); absent when the modes cannot change. */
-  hint?: string;
+  hint?: Extract<ConvMenuEntry, { kind: "label" }>["hint"];
   modes: ModeMenuMode[];
   onPickMode(id: string): void;
   /**
@@ -89,6 +89,7 @@ export function modeMenuEntries(p: ModeMenuProps): ConvMenuEntry[] {
         kind: "item",
         id: "mode-action",
         label: p.action.label,
+        chevron: true,
         ...(p.action.icon !== undefined ? { icon: p.action.icon } : {}),
         onSelect: p.action.onSelect,
       },
@@ -97,6 +98,7 @@ export function modeMenuEntries(p: ModeMenuProps): ConvMenuEntry[] {
     entries.push({
       kind: "segments",
       label: p.effort.label,
+      icon: "lightbulb",
       items: p.effort.items,
       onSelect: p.effort.onPick,
     });
@@ -128,6 +130,7 @@ export function ModeMenu(
       inline={p.referenceOpen === true}
       label={p.label}
       anchored
+      compactSheet
       side="top"
       align="end"
       size="wide"

@@ -1794,9 +1794,9 @@
         "fullAccess": "自动模式"
       },
       "description": {
-        "requestApproval": "每个审批都先问你。",
-        "approveForMe": "审查模型替你判断，拿不准时问你。",
-        "fullAccess": "不再询问，智能体可以自由操作；需要别人批准的、需要你输入密钥的仍会出现。"
+        "requestApproval": "每一步都先问你",
+        "approveForMe": "审查模型替你判断，拿不准再问你",
+        "fullAccess": "不再询问，需要密钥或他人批准时除外"
       },
       "reason": {
         "checking": "正在检查此设备…",
@@ -1827,7 +1827,7 @@
       "changed": "权限已更改。更改只对新的操作生效，已开始的工作保留开始时的权限。",
       "conflict": "权限或其范围已在此期间变化，请查看当前选择后重新选择。",
       "unknownOutcome": "未收到回应，更改可能已保存，也可能未保存。显示的是上次确认的值。",
-      "modeHint": "⇧Tab 切换"
+      "modeSwitch": "切换"
     },
     "onboardingDraft": "来自上手清单 · 确认后按发送",
     "firstSend": {

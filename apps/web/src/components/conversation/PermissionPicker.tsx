@@ -136,7 +136,7 @@ export function fullAccessReachesOutside(p: PermissionPreview): boolean {
 export function modeMenuFromPickers(
   permission: PickerProps,
   effort: PickerProps | undefined,
-  hint: string,
+  hint: NonNullable<ModeMenuProps["hint"]>,
 ): ModeMenuProps {
   const items = permission.groups.flatMap((g) => g.items);
   const effortItems = effort?.groups.flatMap((g) => g.items) ?? [];

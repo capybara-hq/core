@@ -394,7 +394,10 @@ describe("picker rows with an icon and a description (permission profiles)", () 
       const item = items[i] as HTMLElement;
       const desc = document.getElementById(item.getAttribute("aria-describedby") ?? "");
       expect(desc?.textContent).toBe(r.description);
-      expect(item.querySelector(`[data-icon="${r.icon}"]`)).not.toBeNull();
+      expect(item.querySelector(`[data-icon="${r.icon}"]`)?.getAttribute("width")).toBe("20");
+      if (r.id === "approve") {
+        expect(item.querySelector('[data-icon="check"]')?.getAttribute("width")).toBe("16");
+      }
       expect(item.getAttribute("data-described")).toBe("true");
     }
     expect(items[2]?.getAttribute("aria-disabled")).toBe("true");

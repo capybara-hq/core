@@ -754,21 +754,21 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const PM = F.PERMISSION_FIXTURE;
     if (o.state === "closed") return composer({ state: "idle", mode: "closed" });
     const locked = o.state === "locked";
-    const head = `<div class="r-menu-label" data-part="menu-label" data-hinted><span>${esc(M.label)}</span><span class="r-grow"></span>${locked ? "" : `<span class="r-menu-hint" data-part="menu-hint">${esc(M.hint)}</span>`}</div>`;
+    const head = `<div class="r-menu-label" data-part="menu-label" data-hinted><span>${esc(M.label)}</span><span class="r-grow"></span>${locked ? "" : `<span class="r-menu-hint" data-part="menu-hint"><span class="r-menu-keys">${M.hint.keys.map((key) => `<kbd>${esc(key)}</kbd>`).join("")}</span>${esc(M.hint.text)}</span>`}</div>`;
     const rows = PM.items
       .map((it) => {
         const sel = it.id === M.selected;
         const off = locked;
-        return `<div class="r-menu-item" data-part="menu-item" data-described role="menuitemradio" aria-checked="${sel}"${off ? ' aria-disabled="true" data-disabled' : ""}>${icon(it.icon, 14)}<span class="r-menu-body"><span class="r-menu-head"><span>${esc(it.label)}</span></span><span class="r-menu-desc" data-part="menu-desc">${esc(it.description)}</span></span>${sel ? icon("check", 14) : ""}</div>`;
+        return `<div class="r-menu-item" data-part="menu-item" data-described role="menuitemradio" aria-checked="${sel}"${off ? ' aria-disabled="true" data-disabled' : ""}>${icon(it.icon, 20)}<span class="r-menu-body"><span class="r-menu-head"><span>${esc(it.label)}</span></span><span class="r-menu-desc" data-part="menu-desc">${esc(it.description)}</span></span>${sel ? icon("check", 16) : ""}</div>`;
       })
       .join("");
     const note = locked ? `<div class="r-menu-note" data-part="menu-note">${esc(M.locked)}</div>` : "";
     // the notice (§6.16.3a): one muted line right after the head, before the profiles
     const notice = o.state === "notice" ? `<div class="r-menu-note" data-part="menu-note">${esc(M.notice)}</div>` : "";
-    const action = locked ? "" : `<div class="r-menu-sep"></div><div class="r-menu-item" data-part="menu-item" role="menuitem">${icon(PM.action.icon, 14)}<span>${esc(PM.action.label)}</span></div>`;
+    const action = locked ? "" : `<div class="r-menu-sep"></div><div class="r-menu-item" data-part="menu-item" role="menuitem">${icon(PM.action.icon, 14)}<span class="r-grow">${esc(PM.action.label)}</span>${icon("chevron-right", 16)}</div>`;
     const effort = o.state === "no-effort"
       ? ""
-      : `<div class="r-menu-label r-menu-effort" data-part="menu-label">${esc(M.effortLabel)}</div><div class="r-menu-segments" data-part="menu-segments" role="group" aria-label="${esc(M.effortLabel)}">${C.models[0].models[0].efforts.map((e) => `<div class="r-menu-segment" data-part="menu-segment" role="menuitemradio" aria-checked="${e === C.selected.effort}">${esc(C.effortLabels[e])}</div>`).join("")}</div>`;
+      : `<div class="r-menu-effort"><div class="r-menu-effort-label" data-part="menu-effort-label">${icon("lightbulb", 20)}${esc(M.effortLabel)}</div><div class="r-menu-segments" data-part="menu-segments" role="group" aria-label="${esc(M.effortLabel)}">${C.models[0].models[0].efforts.map((e) => `<div class="r-menu-segment" data-part="menu-segment" role="menuitemradio" aria-checked="${e === C.selected.effort}">${esc(C.effortLabels[e])}</div>`).join("")}</div></div>`;
     const bar = composer({ state: o.state === "no-effort" ? "no-effort" : "idle", mode: locked ? "locked" : "open" });
     return `<div class="r-menu-stage" data-tall>${bar}<div class="r-menu r-anchored-menu r-anchored-end" data-part="menu" role="menu">${head}${notice}${rows}${action}${note}${effort}</div></div>`;
   }
@@ -821,7 +821,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
         .map((it) => {
           const sel = it.id === PM.selected;
           const tag = it.tag ? `<span class="r-tag">${esc(it.tag)}</span>` : "";
-          return `<div class="r-menu-item" data-described role="menuitemradio" aria-checked="${sel}"${it.disabled ? ' aria-disabled="true" data-disabled' : ""}>${icon(it.icon, 14)}<span class="r-menu-body"><span class="r-menu-head"><span>${esc(it.label)}</span>${tag}</span><span class="r-menu-desc">${esc(it.description)}</span></span>${sel ? icon("check", 14) : ""}</div>`;
+          return `<div class="r-menu-item" data-described role="menuitemradio" aria-checked="${sel}"${it.disabled ? ' aria-disabled="true" data-disabled' : ""}>${icon(it.icon, 20)}<span class="r-menu-body"><span class="r-menu-head"><span>${esc(it.label)}</span>${tag}</span><span class="r-menu-desc">${esc(it.description)}</span></span>${sel ? icon("check", 16) : ""}</div>`;
         })
         .join("");
       body += `<div class="r-menu-sep"></div><div class="r-menu-item" role="menuitem">${icon(PM.action.icon, 14)}<span>${esc(PM.action.label)}</span></div>`;
