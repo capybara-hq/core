@@ -254,8 +254,10 @@ zero-drift fixtures run before and after.
   and deletes inbox items closed or past their expiry more than `inbox.retentionDays` ago
   (platform config, default 30; §4.9).
 - **Directed dispatch:** storing a directed event owes one dispatch through the transactional
-  outbox. The dispatch consumer applies the person's acceptance rule. The sweep recovers lost
-  coalesce jobs after delivery and leaves dispatch to the outbox and its queue.
+  outbox. The dispatch consumer applies the person's acceptance rule. A routing refusal settles
+  the event and owes the source's `offer_declined` notice in the same transaction. A source
+  switched off in the org receives no routing notice. The sweep recovers lost coalesce jobs after
+  delivery and leaves dispatch to the outbox and its queue.
 - **Rate:** `maxRunsPerHour` applies per person (the runs of the owner's automations in the last
   hour, time and event runs together); add `maxEventRunsPerSubjectPerHour` (default 12).
 - **Overlap:** an event run never waits for its automation's previous run (its events would be
@@ -279,7 +281,8 @@ owed in the transaction that changes the run and delivered after commit. The pha
 - `offer_declined`, to the plugin that emitted a directed event the kernel did not run, with
   `reason`: `off` (the person's rule), `declined` (the person declined the offer), `paused` (the
   acceptance automation is paused or ended), `expired` (the offer stayed open seven days and the
-  sweep expired it).
+  sweep expired it), or `undelivered` (routing was refused because automations are off in the
+  org, the audience is unavailable, or the type is not directed).
 
 Compact runs are never announced. The plugin shows "agent working / waiting on you / done" on the
 item. At least once; the plugin treats it as a hint.
@@ -331,7 +334,7 @@ config, default 30). Dismissing is `inbox.item-dismiss`; clicking an action is a
 - **`run.lifecycle`.** Phases `started`, `waiting`, `resumed`, `finished`, `failed`, `aborted` and
   `offer_declined` (§4.8). The payload carries ids only (org, account, agent, run, conversation,
   subject, `waitingOn` `approval` or `input` for `waiting` and `resumed`); `offer_declined` has
-  `reason` `declined`, `off`, `paused` or `expired`, the event's `eventId` and
+  `reason` `declined`, `off`, `paused`, `expired` or `undelivered`, the event's `eventId` and
   emitter's `dedupeKey` (to tell a stale decline from one for a newer event), and no run or
   conversation. The
   plugin must be enabled in the org when the notice is owed and again when it is delivered.

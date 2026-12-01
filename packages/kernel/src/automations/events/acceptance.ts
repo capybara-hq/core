@@ -184,7 +184,7 @@ export class AcceptanceService {
     const log = { orgId, eventId: ev.id, plugin: ev.plugin, type: ev.type };
     const refuse = (why: string): Promise<RouteOutcome> => {
       this.log.info(`directed trigger event undelivered: ${why}`, log);
-      return this.settle(orgId, ev.id, "undelivered").then(() => "undelivered");
+      return this.refuseIn(ev, audience);
     };
     if (!ctx.decl.directed) return refuse("its type is not declared directed");
     if (!ctx.settings.enabled) return refuse("automations are off in the org");
@@ -200,6 +200,17 @@ export class AcceptanceService {
     if (!seen.includes(audience.accountId)) return refuse("the source does not show the subject");
     const mode = await this.modeFor(orgId, audience.accountId, ev.plugin, ctx.settings);
     return this.routeIn(ev, mode, ctx);
+  }
+
+  /** Settle a routing refusal and owe its notice in the same transaction. */
+  @Transactional()
+  private async refuseIn(
+    ev: EventRow,
+    audience: NonNullable<EventRow["audience"]>,
+  ): Promise<RouteOutcome> {
+    if (!(await this.settle(ev.org_id, ev.id, "undelivered"))) return "skipped";
+    await this.oweDeclined(ev, audience, "undelivered");
+    return "undelivered";
   }
 
   /** {@link route}'s writes, in one transaction under the event row's lock. */
@@ -493,13 +504,14 @@ export class AcceptanceService {
   }
 
   private async settle(orgId: string, eventId: string, state: "dispatched" | "undelivered") {
-    await this.kdb.db
+    const result = await this.kdb.db
       .updateTable("trigger_events")
       .set({ state })
       .where("org_id", "=", orgId)
       .where("id", "=", eventId)
       .where("state", "=", "pending")
-      .execute();
+      .executeTakeFirst();
+    return result.numUpdatedRows > 0n;
   }
 
   /**

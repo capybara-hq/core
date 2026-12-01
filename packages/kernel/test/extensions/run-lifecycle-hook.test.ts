@@ -16,9 +16,16 @@ import { AUTOMATION_SCAN_JOB, TRIGGER_EVENT_SWEEP_JOB } from "../../src/automati
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { LifecycleHooks } from "../../src/extensions/lifecycle-hooks.js";
-import { RUN_LIFECYCLE_JOB, runLifecycleJobId } from "../../src/extensions/run-lifecycle-owe.js";
+import {
+  LIFECYCLE_QUEUE,
+  RUN_LIFECYCLE_JOB,
+  runLifecycleJobId,
+} from "../../src/extensions/run-lifecycle-owe.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
-import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
+import {
+  OUTBOX_DISPATCH_FAILS,
+  OutboxDispatcher,
+} from "../../src/infra/outbox/outbox.dispatcher.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { RunFinish } from "../../src/runtime/run-finish.js";
 import { memState } from "../fixtures/plugins/mem-connector/index.js";
@@ -47,8 +54,9 @@ import {
  * hears, durably and observe-only, that a run started, waited on a person, resumed, finished,
  * failed or was aborted; the source plugin of a directed event hears `offer_declined` when the
  * work was not run (the person's rule is off, they declined the offer, their acceptance automation
- * is paused, or the offer expired). The hook must be declared and its plugin enabled in the org
- * when the notice is owed and delivered. Run notices require a conversation subject.
+ * is paused, the offer expired, or routing was refused). The hook must be declared and its
+ * plugin enabled in the org when the notice is owed and delivered. Run notices require a
+ * conversation subject.
  */
 
 const MEM_CONNECTOR = fileURLToPath(
@@ -89,6 +97,8 @@ const sourceProbe = (): SourceProbe => {
   return g.__fakeTriggerSource;
 };
 
+let holdLifecycleOutbox = false;
+
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   k = await startKernel(
@@ -110,7 +120,8 @@ beforeAll(async () => {
       overrides: [
         {
           provide: OUTBOX_DISPATCH_FAILS,
-          useValue: (queue: string) => queue === MAINTENANCE_QUEUE_NAME,
+          useValue: (queue: string) =>
+            queue === MAINTENANCE_QUEUE_NAME || (holdLifecycleOutbox && queue === LIFECYCLE_QUEUE),
         },
       ],
     },
@@ -388,7 +399,7 @@ describe("run.lifecycle: offer_declined", () => {
 
   type Assigned = { eventId: string; dedupeKey: string };
 
-  async function assign(subject: TriggerSubject = ITEM): Promise<Assigned> {
+  async function assign(subject: TriggerSubject = ITEM, accountId = ownerId): Promise<Assigned> {
     const emit = sourceProbe().emit;
     if (!emit) throw new Error("fake-trigger-source did not set up");
     const dedupeKey = `key-${randomUUID()}-${++seq}`;
@@ -399,7 +410,7 @@ describe("run.lifecycle: offer_declined", () => {
       facts: { status: "open" },
       summary: "Assigned.",
       dedupeKey,
-      audience: { accountId: ownerId, agentId },
+      audience: { accountId, agentId },
       cause: { accountId: ownerId },
     });
     return { eventId: r.eventId, dedupeKey };
@@ -438,6 +449,44 @@ describe("run.lifecycle: offer_declined", () => {
     await dispatch(e.eventId);
     expect(await told()).toEqual([expected("off", e)]);
     expect(runProbe().calls).toEqual([]);
+  });
+
+  it("owes one undelivered decline when a directed event cannot reach its audience", async () => {
+    const outsider = await accountsFor(db).createLocal({
+      login: "outsider",
+      password: PW,
+      displayName: "Outsider",
+    });
+    const event = await assign(ITEM, outsider.id);
+    const payload = { ...expected("undelivered", event), accountId: outsider.id };
+    holdLifecycleOutbox = true;
+    let noticeIds: string[];
+    try {
+      await Promise.all([dispatch(event.eventId), dispatch(event.eventId)]);
+      const settled = await db
+        .selectFrom("trigger_events")
+        .select("state")
+        .where("org_id", "=", orgId)
+        .where("id", "=", event.eventId)
+        .executeTakeFirstOrThrow();
+      expect(settled.state).toBe("undelivered");
+      const owed = await db
+        .selectFrom("outbox")
+        .select(["id", "data"])
+        .where("org_id", "=", orgId)
+        .where("job_name", "=", RUN_LIFECYCLE_JOB)
+        .where("job_id", "=", runLifecycleJobId({ id: event.eventId, phase: "offer_declined" }))
+        .execute();
+      expect(owed.map(({ data }) => data)).toEqual([
+        { mount: "run.lifecycle", plugin: SOURCE, payload },
+      ]);
+      noticeIds = owed.map(({ id }) => id);
+    } finally {
+      holdLifecycleOutbox = false;
+    }
+    // Deliver just the notice. The maintenance queue is still blocked by this test harness.
+    await k.app.get(OutboxDispatcher).dispatchOwn(noticeIds);
+    expect(await told()).toEqual([payload]);
   });
 
   it("a declined offer produces offer_declined with reason declined", async () => {
