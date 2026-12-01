@@ -2042,7 +2042,8 @@
     },
     "overview": {
       "about": "About",
-      "noReport": "The device's provider did not answer."
+      "noReport": "The device's provider did not answer.",
+      "notStarted": "This device hasn't started yet. Its provider's description appears after first use."
     },
     "files": {
       "title": "Files"

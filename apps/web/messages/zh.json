@@ -2030,7 +2030,8 @@
     },
     "overview": {
       "about": "说明",
-      "noReport": "设备的提供方没有回应。"
+      "noReport": "设备的提供方没有回应。",
+      "notStarted": "设备还没有启动过，第一次使用时会显示提供方的说明。"
     },
     "files": {
       "title": "文件"
