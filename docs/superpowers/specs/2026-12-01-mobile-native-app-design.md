@@ -451,3 +451,4 @@ Every management detail page has two actions where configuration is needed:
   today.
 - **Before 0.1.0:** the Capacitor app is replaced without a compatibility path; the protocol range
   exists for after 0.1.0.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
