@@ -187,9 +187,15 @@ sandbox modes). The web turns raw events into what a person sees in about 5,000 
 - **The timeline builder is shared, not rewritten** (designer's call). The web's pure functions
   that turn events, drafts and deltas into the displayed timeline (process blocks, sub-agents,
   partial tool input) move into `app-api` as pure functions with their tests. The app uses them
-  from the package; `apps/web`, which imports no `@capybara-hq/*` but `design`, gets a generated
-  copy kept in step by a check, as `check:plugin-client-api` does for the client package. The
-  native app only renders the timeline items; no event interpretation lives in the app.
+  from the package, and so does `apps/web` (decided 2026-12-02: `apps/web` may depend on
+  `@capybara-hq/app-api`, the HTTP contract, besides `design`; a generated copy cannot carry the
+  event types, which use `plugin-sdk`). The web's hand-written mirror of the event types
+  (`apps/web/src/lib/conversations.ts`) is replaced by the package's types, so a kernel change to
+  the event format fails the web's typecheck. The timeline builds design view-model types
+  (`ToolRowData`, `SubagentRowData`, `DiffData`, …) and calls a few design helpers; the package
+  owns its own copies of those types and helpers, and a web type test asserts they stay
+  assignable to design's. The native app only renders the timeline items; no event
+  interpretation lives in the app.
 - **The event log stays the replay source.** Moving the event union's schema into the package
   changes where it is written, not what it is; the zero-drift fixture tests run before and after
   the move (replay-evals skill). Adding an event type is additive for the protocol (the app shows
@@ -385,7 +391,8 @@ Every management detail page has two actions where configuration is needed:
 - **Kernel:** imports the app-api schemas for the routes of §8 and §10 (the inline bodies and the
   event union move there); contract tests; additive `actions` fields where a response does not say
   what the person may do; `protocols.app` in `/api/v1/meta`.
-- **Web:** the timeline builder replaced by a generated copy of the package's (with its check);
+- **Web:** imports the timeline builder and the event types from the package (its own copies
+  removed);
   `frame: "none"` rendering; the `/embedded/…` route group (§9.2); the desktop-only gate lifted
   for frameless app WebViews; app appearance in frameless pages; the refresh path calls
   `session@1.refresh()` when the shell offers it.
@@ -406,8 +413,8 @@ Every management detail page has two actions where configuration is needed:
    an Expo native view on both platforms, with the frame and other-origin test page; SSE through
    streaming `fetch` with background / foreground resume; the Duo strip host as an Expo module on
    the Device Hub simulator.
-1. **Core:** `@capybara-hq/app-api` (schemas, event union, timeline builder moved from the web
-   with its generated copy), kernel schemas moved + contract tests + `actions` fields,
+1. **Core:** `@capybara-hq/app-api` (schemas, event union, timeline builder moved from the web,
+   which then imports it), kernel schemas moved + contract tests + `actions` fields,
    `protocols.app`, frameless web + `/embedded/…` routes + gate change, shell envelope fields and
    `session@1`.
 2. **App foundation** (clients): Expo app, profiles, sign-in, cookie bridge, web mode, the WebView
@@ -427,8 +434,8 @@ Every management detail page has two actions where configuration is needed:
 ## AGENTS.md rules touched
 
 - **Dependency direction:** a new package `@capybara-hq/app-api` that depends only on
-  `@capybara-hq/plugin-sdk`; a new edge `kernel -> app-api`; `apps/web` still imports only
-  `design` and holds a generated copy of the timeline builder (as with `plugin-client`); the
+  `@capybara-hq/plugin-sdk`; new edges `kernel -> app-api` and `apps/web -> app-api`
+  (decided 2026-12-02: the web depends on `design` and the HTTP contract package); the
   repository map and `docs/architecture.md` list the package and its edges; `pnpm check:deps`
   gains its import rule.
 - **Public API reports:** changing `@capybara-hq/app-api`'s public API means `pnpm gen:app-api` plus
