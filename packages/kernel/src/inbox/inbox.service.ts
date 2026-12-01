@@ -39,7 +39,7 @@ export const ORG_NOTICES_LIST_MAX = 100;
 
 /**
  * A notice for the org's admins (`org_notices`), shown until one of them dismisses it:
- * `item_shared`, `shared_item_updated`, `upload_confirmed`, `upload_rejected`, `detail` in the
+ * `item_shared` or `shared_item_updated`, with `detail` in the
  * shape of {@link OrgNoticeDetails} (plugin scope phase 3, P3-22).
  */
 export type OrgNoticeView = { id: string; createdAt: string } & {
@@ -65,8 +65,7 @@ export const INBOX_MAX_ITEMS = 100;
  * - `automation_attention`: the current user's own automation that needs them (spec §8): paused
  *   for any reason but their own pause, its latest run failed, or its latest run was refused tools
  *   or connections; derived live, gone once the task is resumed or runs clean;
- * - the org notices (`item_shared`, `shared_item_updated`, `upload_confirmed`,
- *   `upload_rejected`; `type` = the notice's kind): for org admins, until one dismisses it
+ * - the org notices (`item_shared` and `shared_item_updated`): for org admins, until one dismisses it
  *   (`POST inbox/notices/:id/dismiss`);
  * - `item`: the current user's own open personal items (`inbox_items`, collaboration spec §4.9),
  *   posted by the kernel or an extension, until they click an action or dismiss it

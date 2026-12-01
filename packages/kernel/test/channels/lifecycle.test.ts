@@ -12,13 +12,15 @@ import {
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ChannelConnections, channelBackoffKey } from "../../src/channels/connections.service.js";
 import { ChannelInbound } from "../../src/channels/inbound.js";
+import { ChannelJobs, RESUME_JOB } from "../../src/channels/jobs.js";
 import { CHANNEL_QUEUE_NAME, inboundJobId } from "../../src/channels/outbound.js";
 import { channelLeaseKey } from "../../src/channels/supervisor.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { currentScope, type OrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -279,7 +281,7 @@ describe("渠道连接生命周期", () => {
     expect((again.json() as { error: { code: string } }).error.code).toBe("channel.verify_failed");
   });
 
-  it("重新启用连接 → 补投停用期间落下的会话（不必等下一条消息）", async () => {
+  it("re-enabling a connection delivers its backlog without waiting for another message", async () => {
     const { orgId, connId } = await setup("resume");
     await sql`INSERT INTO capybara.identities (source, external_id, account_id, linked_via)
       VALUES ('chan-mini:t1', 'u-resume', ${ownerId}, 'sso')`.execute(raw);
@@ -332,8 +334,21 @@ describe("渠道连接生命周期", () => {
       .updateTable("outbox")
       .set({ next_attempt_at: sql<Date>`now()` as unknown as Date })
       .execute();
-    await drainOutbox(a.app, { queue: CHANNEL_QUEUE_NAME, jobName: "channel-resume" });
-    await waitFor(async () => toChat().length > before, 10_000, "backlog delivered");
+    const jobs = a.app.get(ChannelJobs);
+    const resume = jobs.resumeConnection.bind(jobs);
+    const scopes: (OrgScope | undefined)[] = [];
+    const spy = vi.spyOn(jobs, "resumeConnection").mockImplementation((id, org) => {
+      if (id === connId) scopes.push(currentScope());
+      return resume(id, org);
+    });
+    try {
+      await drainOutbox(a.app, { queue: CHANNEL_QUEUE_NAME, jobName: RESUME_JOB });
+      await waitFor(async () => toChat().length > before, 10_000, "backlog delivered");
+      expect(scopes).not.toHaveLength(0);
+      for (const scope of scopes) expect(scope).toEqual({ kind: "org", orgId });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("投递中轮换凭据 → 进行中的投递任务结束并由新任务接着投，之后的发送 / 编辑都用新凭据", async () => {

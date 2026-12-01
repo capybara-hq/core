@@ -34,12 +34,15 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import {
   base64Bytes,
   fireObserve,
-  type HookDenial,
   type HookRunner,
   imageDeniedAudit,
 } from "../runtime/hook-calls.js";
 import { modelDeniedText, trustedUsage } from "../runtime/model-call.js";
-import { ProviderRegistry } from "../runtime/providers.js";
+import {
+  ModelRequestDenied,
+  ProviderRegistry,
+  prepareImageGeneration,
+} from "../runtime/providers.js";
 import { UsageReportJobs } from "../runtime/usage-report-jobs.js";
 import type { DeclaredModelPurposes } from "./embeddings.js";
 import { imageInputCaps } from "./image-usable.js";
@@ -73,16 +76,8 @@ export interface PreparedImageCall {
 
 /** Who makes the call, as the hook payloads name it. */
 export type ImageHookIdentity =
-  | { kind: "conversation"; scope: HookScope; step: number; callId: string }
+  | { kind: "conversation"; scope: HookScope | null; step: number; callId: string }
   | { kind: "extension"; extension: string; imagePurpose: string };
-
-/** A `model.request` policy hook denied the call; nothing was sent. The caller records it. */
-export class ImageCallDenied extends Error {
-  constructor(readonly verdict: HookDenial) {
-    super(modelDeniedText(verdict.plugin, verdict.reason));
-    this.name = "ImageCallDenied";
-  }
-}
 
 /**
  * Image generation calls (image generation spec §5.1, §5.2, §5.6, §6), shared by the
@@ -94,7 +89,7 @@ export class ImageCallDenied extends Error {
  *   size ({@link pickImageSize}) and sanitizes the mapping's params against the model's
  *   declarations. Every refusal is `ApiError("validation_failed")` with an actionable text.
  * - {@link run} fires `model.request` (placeholders for references; a denial throws
- *   {@link ImageCallDenied} and sends nothing), calls `generateImage` within
+ *   {@link ModelRequestDenied} and sends nothing), calls `generateImage` within
  *   `models.imageTimeoutMs`, checks the result ({@link validateImageGenerateResult}: invalid is a
  *   `ModelError("server")`) and fires `model.response` (observe; media types and byte sizes, never
  *   bytes), also when the call failed, but not when the caller's signal aborted it.
@@ -182,7 +177,7 @@ export class ModelImages {
     try {
       res = await this.run(orgId, prepared, who, callSignal, hooks);
     } catch (err) {
-      if (!(err instanceof ImageCallDenied)) throw err;
+      if (!(err instanceof ModelRequestDenied)) throw err;
       const call = {
         orgId,
         extension: plugin,
@@ -197,7 +192,10 @@ export class ModelImages {
         hookPlugin: err.verdict.plugin,
         cause: err.verdict.cause,
       });
-      throw new ApiError("model.hook_denied", err.message);
+      throw new ApiError(
+        "model.hook_denied",
+        modelDeniedText(err.verdict.plugin, err.verdict.reason),
+      );
     }
     await this.recordExtensionUsage(plugin, orgId, purpose, prepared.ref, res);
     return {
@@ -356,20 +354,12 @@ export class ModelImages {
   ): Promise<ImageGenerateResult & { latencyMs: number }> {
     const { ref, info, request } = prepared;
     const { provider } = await this.providers.resolve(orgId, ref, { kind: "image_generation" });
-    if (provider.generateImage === undefined) {
-      throw new ApiError(
-        "model.unconfigured",
-        `Model ${ref.provider}/${ref.model} cannot generate images`,
-      );
-    }
-    const generate = provider.generateImage.bind(provider) as NonNullable<
-      typeof provider.generateImage
-    >;
     const identity = identityFields(who);
     const base = { purpose: "image" as const, orgId, provider: ref.provider, model: ref.model };
 
-    if (hooks?.has("model.request")) {
-      const payload: ImageRequestHookPayload = {
+    const generate = await prepareImageGeneration(
+      provider,
+      () => ({
         ...base,
         prompt: request.prompt,
         size: { ...request.size },
@@ -383,12 +373,11 @@ export class ModelImages {
           }),
         ),
         ...identity,
-      };
-      // an abort while the hooks run rejects with the caller's reason (never a deny)
-      const verdict = await hooks.run("model.request", payload, signal);
-      if (!verdict.allowed) throw new ImageCallDenied(verdict);
-    }
-    signal.throwIfAborted();
+      }),
+      hooks,
+      signal,
+      ref,
+    );
 
     const sentAt = Date.now();
     // the caller measures the latency once, so the hook payload and the result report the same value
@@ -509,6 +498,7 @@ function identityFields(
     return { extension: who.extension, imagePurpose: who.imagePurpose };
   }
   const s = who.scope;
+  if (!s) return {};
   return {
     accountId: s.accountId,
     agentId: s.agentId,

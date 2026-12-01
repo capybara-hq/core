@@ -13,7 +13,6 @@ import { canonicalJson } from "../tools/canonical-json.js";
 import { SandboxLockLostError } from "./leases.js";
 import { PermissionCeilingWrites } from "./permission-ceiling-writes.js";
 import { PermissionRuntimeReports } from "./permission-runtime-reports.js";
-import { LOCAL_RETIREMENT_PROVIDER } from "./providers.js";
 
 const rootKey = (r: SandboxRoots) => JSON.stringify([r.workspace, r.skills, r.tmp]);
 /** The greatest epoch millisecond a JavaScript Date (and so a generation) can represent. */
@@ -67,7 +66,6 @@ export class PermissionInstanceWrites {
     set: UpdateObject<KernelDatabase, "device_instances">,
     signal: AbortSignal,
     evidence?: SupportReport,
-    providerGeneration?: string,
   ): Promise<Date> {
     signal.throwIfAborted();
     await this.lockDevice(orgId, deviceId);
@@ -104,8 +102,6 @@ export class PermissionInstanceWrites {
     if (!updated) throw new SandboxLockLostError(deviceId, "generation");
     if (updated.created_at.getTime() !== createdAt.getTime())
       throw new Error("Instance generation was not stored exactly; check the database clock type");
-    if (providerGeneration !== undefined)
-      await this.recordRetirementIdentity(orgId, deviceId, createdAt, providerGeneration);
     if (evidence)
       await this.reports.recordSupport(
         deviceId,
@@ -114,66 +110,6 @@ export class PermissionInstanceWrites {
         evidence.report,
       );
     return updated.created_at;
-  }
-
-  /** Preserve the exact old handle pairing before a lifecycle write can discard that handle. */
-  @Transactional({ propagation: "requires_new" })
-  async preserveRetirementIdentity(
-    orgId: string,
-    deviceId: string,
-    fence: number,
-    providerGeneration: string,
-    signal: AbortSignal,
-  ): Promise<void> {
-    signal.throwIfAborted();
-    await this.lockDevice(orgId, deviceId);
-    const row = await this.db
-      .selectFrom("device_instances")
-      .select("created_at")
-      .where("device_id", "=", deviceId)
-      .where("org_id", "=", orgId)
-      .where("provider", "=", LOCAL_RETIREMENT_PROVIDER)
-      .where("generation", "=", fence)
-      .where("handle", "is not", null)
-      .where("had_instance", "=", true)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!row) throw new SandboxLockLostError(deviceId, "generation");
-    signal.throwIfAborted();
-    await this.recordRetirementIdentity(orgId, deviceId, row.created_at, providerGeneration);
-    signal.throwIfAborted();
-  }
-
-  private async recordRetirementIdentity(
-    orgId: string,
-    deviceId: string,
-    createdAt: Date,
-    providerGeneration: string,
-  ): Promise<void> {
-    const generation = String(createdAt.getTime());
-    const r = await this.db
-      .insertInto("device_instance_retirement_identities")
-      .values({
-        org_id: orgId,
-        device_id: deviceId,
-        provider: LOCAL_RETIREMENT_PROVIDER,
-        instance_generation: generation,
-        provider_generation: providerGeneration,
-      })
-      .onConflict((oc) => oc.doNothing())
-      .returning("provider_generation")
-      .executeTakeFirst();
-    if (r !== undefined) return;
-    const existing = await this.db
-      .selectFrom("device_instance_retirement_identities")
-      .select("provider_generation")
-      .where("org_id", "=", orgId)
-      .where("device_id", "=", deviceId)
-      .where("provider", "=", LOCAL_RETIREMENT_PROVIDER)
-      .where("instance_generation", "=", generation)
-      .executeTakeFirst();
-    if (existing?.provider_generation !== providerGeneration)
-      throw new InconsistentGenerationError("The local provider returned a conflicting generation");
   }
 
   /**

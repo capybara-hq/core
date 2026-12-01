@@ -10,7 +10,7 @@ import {
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createBusSubscriber } from "../../src/ctx/bus.js";
 import {
   createExtensionContext,
@@ -108,12 +108,28 @@ describe("ctx.extensionPoints（单元）", () => {
     await ctx.close();
   });
 
-  it("取 brokered 能力：抛错（只能经平台能力使用）", async () => {
-    const { access } = stubAccess({ "model-provider@2": [{ plugin: "p", impl: 1 }] });
-    const ctx = createExtensionContext(deps, mf(), {}, access);
-    expect(() => ctx.extensionPoints.get("model-provider@2", "p")).toThrow(/brokered/);
-    expect(() => ctx.extensionPoints.list("connector@1")).toThrow(/brokered/);
-    await ctx.close();
+  it("refuses to expose a raw model provider before consulting the registry", async () => {
+    const providers = vi.fn(() => [{ plugin: "p", impl: {} }]);
+    const { access } = stubAccess({});
+    expect(() => mf({ requires: ["model-provider@2"] })).toThrow(/brokered/);
+    const ctx = createExtensionContext(deps, mf(), {}, { ...access, providers });
+    try {
+      expect(() => ctx.extensionPoints.get("model-provider" as ExtensionPointRef, "p")).toThrow(
+        /invalid extension point ref/,
+      );
+      expect(() => ctx.extensionPoints.get("model-provider@2", "p")).toThrow(/brokered/);
+      expect(() => ctx.extensionPoints.list("model-provider@2")).toThrow(/brokered/);
+      await expect(
+        ctx.extensionPoints.get("model-provider@2", "p", { orgId: "org-a" }),
+      ).rejects.toThrow(/brokered/);
+      await expect(
+        ctx.extensionPoints.list("model-provider@2", { orgId: "org-a" }),
+      ).rejects.toThrow(/brokered/);
+      expect(providers).not.toHaveBeenCalled();
+      expect(() => ctx.extensionPoints.list("connector@1")).toThrow(/brokered/);
+    } finally {
+      await ctx.close();
+    }
   });
 
   it("多选能力 get 必须给 provider；provider 不存在抛 ExtensionPointUnavailableError", async () => {

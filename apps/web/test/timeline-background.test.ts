@@ -147,6 +147,30 @@ describe("background Bash in the timeline", () => {
     });
   });
 
+  it("shows an unknown end on an existing finish notice without changing the event", () => {
+    const end = finished(4, { status: "lost", exitCode: null, lostReason: "sandbox_recreated" });
+    const backgroundTasks = new Map<string, BackgroundTaskLive>([
+      ["bt_abc234", { status: "lost", exitCode: null, lostReason: "stop_unconfirmed" }],
+    ]);
+
+    const entries = buildTimeline([...LAUNCH, end], [], new Map(), "en", { backgroundTasks });
+
+    expect(entries.at(-1)).toMatchObject({ kind: "background", status: "end_unknown" });
+    expect(end.payload).toMatchObject({ lostReason: "sandbox_recreated" });
+  });
+
+  it("removes the unknown end from the notice once the exact stop is verified", () => {
+    const end = finished(4, { status: "lost", exitCode: null, lostReason: "stop_unconfirmed" });
+    const backgroundTasks = new Map<string, BackgroundTaskLive>([
+      ["bt_abc234", { status: "lost", exitCode: null, lostReason: "stop_confirmed" }],
+    ]);
+
+    const entries = buildTimeline([...LAUNCH, end], [], new Map(), "en", { backgroundTasks });
+
+    expect(entries.at(-1)).toMatchObject({ kind: "background", status: "lost" });
+    expect(end.payload).toMatchObject({ lostReason: "stop_unconfirmed" });
+  });
+
   it("the gate: a background call, a finish, or a sub-agent (whose own tasks nest under it)", () => {
     expect(hasBackgroundTasks(LAUNCH.slice(0, 1))).toBe(false);
     expect(hasBackgroundTasks([call(1, "k1", "Bash", { command: "ls" })])).toBe(false);
@@ -230,6 +254,12 @@ describe("a background start whose launch is being reconciled (#790)", () => {
     );
     // ended after running (an exit code): the start happened
     expect(rowOf(LOG, live({ status: "failed", exitCode: 1 }))?.row.status).toBe("done");
+  });
+
+  it("an unknown stop never confirms an unresolved launch", () => {
+    expect(rowOf(LOG, live({ status: "lost", lostReason: "stop_unconfirmed" }))?.row.status).toBe(
+      "failed",
+    );
   });
 
   it("an error result without the view still fails (older logs, other errors)", () => {

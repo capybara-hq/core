@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AgentsService } from "../../src/agents/agents.service.js";
 import { ConversationsService } from "../../src/conversations/conversations.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
 import { availability } from "../../src/platform/availability.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
@@ -48,22 +49,25 @@ const facts = (role: ActorFacts["role"]): ActorFacts => ({
 });
 const run = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
+  return withOrgScope(ctx.orgId, () => o.run(o.input.parse(input), ctx)).catch((e: unknown) => {
     throw toToolError(e, (code) => nextStepFor(o.errors, code, "member"));
   });
 };
 const precheck = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  if (o.precheck === undefined) throw new Error(`${id} has no precheck`);
-  return o.precheck(o.input.parse(input), ctx);
+  const check = o.precheck;
+  if (check === undefined) throw new Error(`${id} has no precheck`);
+  return withOrgScope(ctx.orgId, () => check(o.input.parse(input), ctx));
 };
 const summarize = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.summary?.(o.input.parse(input), ctx);
+  return withOrgScope(ctx.orgId, () => o.summary?.(o.input.parse(input), ctx));
 };
 const classOf = async (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.confirmFor === undefined ? o.confirm : o.confirmFor(o.input.parse(input), ctx);
+  return withOrgScope(ctx.orgId, () =>
+    o.confirmFor === undefined ? o.confirm : o.confirmFor(o.input.parse(input), ctx),
+  );
 };
 
 async function agentOf(owner: string) {

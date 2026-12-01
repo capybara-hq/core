@@ -3,7 +3,6 @@ import {
   type HookScope,
   isModelError,
   type Logger,
-  type ModelRequest,
   type ModelUsage,
 } from "@capybara-hq/plugin-sdk";
 import { getQueueToken } from "@nestjs/bullmq";
@@ -16,6 +15,7 @@ import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
@@ -25,15 +25,16 @@ import { ModelPurposesService, PurposeAttemptError } from "../models/purposes.js
 import {
   type AuditEntry,
   fireObserve,
+  type HookDenial,
   type HookRunner,
   hookDeniedAudit,
   hookDeniedEvent,
-  hookRequestOf,
 } from "../runtime/hook-calls.js";
 import { UsageReportJobs, UsageReportJobsModule } from "../runtime/usage-report-jobs.js";
 import { HIDDEN_FORMAT_RE } from "../text.js";
 import { type AppendEvent, EventLog, EventLogModule } from "./event-log.js";
 import { type ConversationEvent, typedInvocation } from "./events.js";
+import { resolveConversationOrg } from "./job-org.js";
 
 /**
  * Model-generated conversation titles (UI refresh B, spec §5.1 "Titles").
@@ -165,16 +166,16 @@ export interface TitleDeps {
 }
 
 /** The attempt number to enqueue for this conversation, or null when no title job is due. */
-// org-filter: called by the kernel after a message it wrote (the title queue), with that
-// conversation's id, never with a request id
 export async function titleAttemptDue(
   db: KernelSchemaDb,
+  orgId: string,
   conversationId: string,
 ): Promise<number | null> {
   const row = await db
     .selectFrom("conversations as c")
     .select("c.title_attempts")
     .where("c.id", "=", conversationId)
+    .where("c.org_id", "=", orgId)
     .where("c.kind", "=", "chat")
     .where("c.title", "is", null)
     .where("c.title_source", "is", null)
@@ -238,7 +239,7 @@ export async function runTitleJob(
   const exchange = await firstExchange(d.eventLog, conversationId);
   if (!exchange) return;
   if (d.signal?.aborted) return;
-  // org-filter: the job payload id is kernel-written (TitleQueue); the row's org is returned here
+  // org-filter: the title processor runs in the org resolved from the job's conversation
   const claimed = await d.db
     .updateTable("conversations")
     .set({ title_attempts: attempt + 1 })
@@ -288,8 +289,10 @@ export async function runTitleJob(
         ...(fallback && { fallback: { model: fallback, params: {} } }),
         // a thinking model spends the small output budget on thinking and returns no text
         paramDefaults: TITLE_PARAM_DEFAULTS,
-        beforeSend: async (target, request) => {
-          await checkTitleHooks(d, scope, target, request, signal);
+        hooks: d.hooks,
+        scope,
+        onDenied: (verdict) => recordTitleDenial(d, scope, verdict),
+        beforeSend: async (target) => {
           sent = { ...target, at: Date.now() };
         },
       },
@@ -390,34 +393,12 @@ async function agentVersionOf(db: KernelSchemaDb, orgId: string, agentId: string
   return row?.current_version ?? 1;
 }
 
-/**
- * `model.request` for the title call (`purpose: "title"`, step 0, attempt 1, run ""). A denial
- * (including a policy extension not loaded on this replica) writes the `hook.denied` audit row and
- * throws {@link TitleDenied}: the title is skipped and no further attempt is made. No `hook_denied`
- * event: the call is not a step of a run.
- */
-async function checkTitleHooks(
+/** Records the denial and stops automatic title retries. */
+async function recordTitleDenial(
   d: TitleDeps,
   scope: HookScope,
-  target: ModelRef,
-  request: ModelRequest,
-  signal: AbortSignal,
+  verdict: HookDenial,
 ): Promise<void> {
-  if (!d.hooks?.has("model.request")) return;
-  const verdict = await d.hooks.run(
-    "model.request",
-    {
-      ...scope,
-      purpose: "title",
-      step: 0,
-      attempt: 1,
-      provider: target.provider,
-      model: target.model,
-      request: hookRequestOf(request, d.log),
-    },
-    signal,
-  );
-  if (verdict.allowed) return;
   const site = {
     orgId: scope.orgId,
     conversationId: scope.conversationId,
@@ -485,7 +466,7 @@ function observeTitle(
   );
 }
 
-interface TitleJob {
+export interface TitleJob {
   conversationId: string;
   attempt: number;
 }
@@ -614,10 +595,10 @@ export class TitleQueue {
   }
 
   /** Enqueues the next title attempt when one is due. Never throws (logs instead). */
-  async maybeEnqueue(conversationId: string): Promise<void> {
+  async maybeEnqueue(orgId: string, conversationId: string): Promise<void> {
     if (this.closed) return;
     try {
-      const attempt = await titleAttemptDue(this.kdb.db, conversationId);
+      const attempt = await titleAttemptDue(this.kdb.db, orgId, conversationId);
       if (attempt === null) return;
       // The previous attempt claims its number before calling the model, so a run completing
       // while that call is in flight would see the next attempt due and pay for a second title
@@ -653,7 +634,12 @@ export class TitleQueue {
 
   /** One title job (the `@Processor` calls it). */
   async process(j: Job<TitleJob>): Promise<void> {
-    await this.generator.run(j.data.conversationId, j.data.attempt, this.stopping.signal);
+    const { conversationId, attempt } = j.data;
+    const orgId = await resolveConversationOrg(this.kdb.db, conversationId);
+    if (!orgId) return;
+    await withOrgScope(orgId, () =>
+      this.generator.run(conversationId, attempt, this.stopping.signal),
+    );
   }
 
   /** Stops: no more enqueues, the call in flight is aborted, the worker closes. */

@@ -9,7 +9,6 @@ import {
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { EventLog } from "../../src/conversations/event-log.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { htmlDocumentCsp } from "../../src/html/csp.js";
@@ -20,7 +19,7 @@ import { StorageService } from "../../src/storage/storage.service.js";
 import { truncateTables } from "../helpers/db.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor } from "../helpers/identity.js";
-import { migrateLegacyFiles } from "../helpers/library-files.js";
+import { blobKeyOf, seedAttachedFile, seedDeliveredFile } from "../helpers/library-files.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -122,64 +121,22 @@ beforeEach(async () => {
 
 const store = () => k.app.get(StorageService).kernel(orgId);
 
-/**
- * Stores an object and logs its `artifact_created` the way `Deliver` did before the file library,
- * then runs the 0190 copy (a delivery migrated with its id and key).
- */
 async function deliver(
   name: string,
   bytes: Buffer,
-  opts: { contentType?: string; size?: number; sourcePath?: string } = {},
+  opts: { contentType?: string; sourcePath?: string } = {},
 ): Promise<string> {
-  const artifactId = randomUUID();
-  const objectKey = `artifacts/${conv}/${artifactId}`;
-  const contentType = opts.contentType ?? "text/html";
-  await store().put(objectKey, bytes, { contentType, size: bytes.byteLength });
-  await k.app.get(EventLog).append(conv, [
-    {
-      type: "artifact_created",
-      payload: {
-        artifactId,
-        name,
-        contentType,
-        size: opts.size ?? bytes.byteLength,
-        objectKey,
-        sourcePath: opts.sourcePath ?? `/workspace/${name}`,
-        callId: `call-${artifactId}`,
-      },
-    },
-  ]);
-  await migrateLegacyFiles(db);
-  return artifactId;
+  const file = { name, contentType: opts.contentType ?? "text/html", bytes };
+  return (await seedDeliveredFile(k.app, orgId, conv, file, opts.sourcePath)).artifactId;
 }
 
-/**
- * Stores an object and writes a ready chat attachment row bound to the conversation, as before the
- * file library, then runs the 0190 copy (a file the conversation refers to, same id and key).
- */
 async function attach(name: string, bytes: Buffer): Promise<{ id: string; objectKey: string }> {
-  const id = randomUUID();
-  const objectKey = `attachments/${id}`;
-  await store().put(objectKey, bytes, { contentType: "text/html", size: bytes.byteLength });
-  const etag = (await store().head(objectKey))?.etag ?? null;
-  await db
-    .insertInto("attachments")
-    .values({
-      id,
-      org_id: orgId,
-      conversation_id: conv,
-      account_id: aliceId,
-      name,
-      content_type: "text/html",
-      size: bytes.byteLength,
-      object_key: objectKey,
-      status: "ready",
-      purpose: "chat",
-      etag,
-    })
-    .execute();
-  await migrateLegacyFiles(db);
-  return { id, objectKey };
+  const id = await seedAttachedFile(k.app, orgId, conv, aliceId, {
+    name,
+    contentType: "text/html",
+    bytes,
+  });
+  return { id, objectKey: await blobKeyOf(db, id) };
 }
 
 const tokenUrl = (fileId: string) =>
@@ -330,7 +287,7 @@ describe("the document token and route", () => {
   it("the object gone after minting: 404", async () => {
     const id = await deliver("report.html", Buffer.from("<p>x</p>"));
     const path = await mint(id);
-    await store().delete(`artifacts/${conv}/${id}`);
+    await store().delete(await blobKeyOf(db, id));
     expectNotFound(await load(path));
   });
 

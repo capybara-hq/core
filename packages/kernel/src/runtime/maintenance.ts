@@ -1,5 +1,5 @@
 import { OnWorkerEvent, WorkerHost } from "@nestjs/bullmq";
-import { Inject, Injectable, Module, Optional } from "@nestjs/common";
+import { Inject, Injectable, Module } from "@nestjs/common";
 import type { Job, Worker } from "bullmq";
 import { EventCoalescer } from "../automations/events/coalesce.js";
 import { TriggerDispatcher, TriggerDispatchModule } from "../automations/events/dispatcher.js";
@@ -16,9 +16,8 @@ import {
 } from "../automations/job-ids.js";
 import { BackgroundModule } from "../background/background.module.js";
 import { BG_WAKE_JOB, type BgWakeJobData } from "../background/wake-rules.js";
-import { OWNED_PLUGIN_CLEANUP_JOB, type OwnedPluginCleanupData } from "../catalog/job-ids.js";
-import { OwnedPluginCleanup, OwnedPluginCleanupModule } from "../catalog/owned-plugin-cleanup.js";
 import { EventLogModule } from "../conversations/event-log.js";
+import { resolveConversationOrg, resolveRunOrg } from "../conversations/job-org.js";
 import {
   ConversationNoticeDelivery,
   ConversationNoticesModule,
@@ -44,8 +43,9 @@ import {
   FileLibraryHashJob,
   type HashOrgData,
 } from "../files/hash-job.js";
-import { FILE_LIBRARY_BACKFILL_JOB, FileLibraryBackfill } from "../files/library-backfill.js";
 import { FileLibraryJobsModule } from "../files/library-jobs.module.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { configuredProcessor } from "../infra/queue/configured-processor.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
 import { runJob } from "../infra/queue/run-job.js";
@@ -56,7 +56,6 @@ import type { KernelLogger } from "../log.js";
 import { DIRECTORY_SYNC_JOB, DirectorySync, type SyncJobData } from "../orgs/directory-sync.js";
 import { Offboarding, RUN_STOP_JOB, type RunStopJobData } from "../orgs/offboarding.js";
 import { OrgsModule } from "../orgs/orgs.module.js";
-import { CloudPermissionSnapshots } from "../sandbox/cloud-permission-snapshot.js";
 import {
   runSandboxDestroyFor,
   runSandboxResetFiles,
@@ -75,15 +74,10 @@ import {
   OPERATION_REVOKE,
 } from "../sandbox/operation-intents.js";
 import { SandboxOperationReconcileJob } from "../sandbox/operation-reconcile.job.js";
+import type { ResumeStopProof } from "../sandbox/operation-revoke.js";
 import { PERMISSION_APPROVAL_RECHECK } from "../sandbox/permission-transitions.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
-import {
-  SHARE_OBJECT_DELETE_JOB,
-  type ShareObjectDeleteData,
-  ShareObjects,
-  ShareObjectsModule,
-} from "../shares/share-objects.js";
 import {
   PLATFORM_ICON_DELETE_JOB,
   type PlatformIconDeleteData,
@@ -124,10 +118,9 @@ export const MAINTENANCE_CONCURRENCY = 5;
  * `sandbox-reset-files` → {@link SandboxService}, `drift-connector` → {@link ToolDrift}, `directory-sync` →
  * {@link DirectorySync}, `run-stop` → {@link Offboarding.stopRun}, `bg-wake` and `ensure-run` → {@link RunQueue.ensureRun}, `stop-tree` →
  * {@link processStopTree} and `deliver-to-parent` → {@link processDeliverToParent} (both in
- * runtime/subagents/tree-jobs.ts, over {@link Waits}), `owned-plugin-cleanup` →
- * {@link OwnedPluginCleanup}, `automation-fire` and `automation-settle` → {@link AutomationFirer}, `automation-coalesce` → {@link EventCoalescer}, `share-object-delete` → {@link ShareObjects}, `blob-delete`, `file-staging-delete` and `file-release` →
+ * runtime/subagents/tree-jobs.ts, over {@link Waits}), `automation-fire` and `automation-settle` → {@link AutomationFirer}, `automation-coalesce` → {@link EventCoalescer}, `blob-delete`, `file-staging-delete` and `file-release` →
  * {@link BlobObjects}, `file-library-hash`, `file-library-hash-org` → {@link FileLibraryHashJob},
- * `file-library-backfill` → {@link FileLibraryBackfill}, `platform-icon-delete` →
+ * `platform-icon-delete` →
  * {@link PlatformIconObjects}, `device-conversation-notice` → {@link ConversationNoticeDelivery},
  * `idle-compaction` → {@link IdleCompactionJob}, `device-loopback-refresh` → {@link LoopbackGrants}). The name of a periodic job (a `@LockedCron` / `@LockedInterval` job,
  * such as `sandbox-suspend-idle`) runs that job's body once ({@link ScheduledRuns.runNow}), as the
@@ -155,19 +148,19 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(RunDeletion) private readonly deletion: Pick<RunDeletion, "stopOrg" | "stopTree">,
     @Inject(Offboarding) private readonly offboarding: Pick<Offboarding, "stopRun">,
     @Inject(RunQueue) private readonly runs: Pick<RunQueue, "ensureRun">,
-    @Inject(OwnedPluginCleanup) private readonly ownedCleanup: Pick<OwnedPluginCleanup, "run">,
     @Inject(AutomationFirer)
     private readonly automations: Pick<AutomationFirer, "fire" | "settle">,
     @Inject(ScheduledRuns) private readonly scheduled: Pick<ScheduledRuns, "runNow">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "error" | "warn">,
     @Inject(SandboxOperationReconcileJob)
-    private readonly operations: Pick<SandboxOperationReconcileJob, "reconcile" | "revoke">,
-    @Inject(ShareObjects) private readonly shareObjects: Pick<ShareObjects, "deleteObject">,
+    private readonly operations: Pick<
+      SandboxOperationReconcileJob,
+      "reconcile" | "revoke" | "settleResumeProof"
+    >,
     @Inject(BlobObjects)
     private readonly blobObjects: Pick<BlobObjects, "deleteBlob" | "deleteStaging" | "releaseFile">,
     @Inject(FileLibraryHashJob)
     private readonly hashing: Pick<FileLibraryHashJob, "dispatch" | "runOrgBatch">,
-    @Inject(FileLibraryBackfill) private readonly backfill: Pick<FileLibraryBackfill, "run">,
     @Inject(PlatformIconObjects)
     private readonly platformIcons: Pick<PlatformIconObjects, "deleteObject">,
     @Inject(ConversationNoticeDelivery)
@@ -175,10 +168,8 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(TriggerDispatcher) private readonly triggers: Pick<TriggerDispatcher, "dispatch">,
     @Inject(EventCoalescer) private readonly coalescer: Pick<EventCoalescer, "flush">,
     @Inject(IdleCompactionJob) private readonly idleCompaction: Pick<IdleCompactionJob, "fire">,
+    @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(LoopbackGrants) private readonly loopback: Pick<LoopbackGrants, "refresh">,
-    @Optional()
-    @Inject(CloudPermissionSnapshots)
-    private readonly snapshots?: Pick<CloudPermissionSnapshots, "reconcileDevice">,
   ) {
     super();
   }
@@ -194,6 +185,28 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     void this.worker.run().catch((err) => this.error(err));
   }
 
+  private async inOwnerScope(
+    lookup: Promise<string | undefined>,
+    handle: () => Promise<unknown>,
+  ): Promise<void> {
+    const orgId = await lookup;
+    if (orgId !== undefined) await withOrgScope(orgId, handle);
+  }
+
+  private async waitOwner({ kind, id, runId }: WaitTimeoutData): Promise<string | undefined> {
+    if (kind === "subagents")
+      return runId === undefined ? undefined : resolveRunOrg(this.db.db, runId);
+    // org-filter: deployment-wide lookup of the owner of a queued approval or question timeout
+    const row = await asPlatform("resolve the org of a queued wait timeout", () =>
+      this.db
+        .selectFrom(kind === "approval" ? "approvals" : "questions")
+        .select("org_id")
+        .where("id", "=", id)
+        .executeTakeFirst(),
+    );
+    return row?.org_id;
+  }
+
   private async dispatch(job: Job, token: string | undefined): Promise<void> {
     switch (job.name) {
       case PERMISSION_APPROVAL_RECHECK:
@@ -202,9 +215,19 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       case OPERATION_RECONCILE:
         await this.operations.reconcile((job.data as { operationId: string }).operationId);
         return;
-      case OPERATION_REVOKE:
-        await this.operations.revoke((job.data as { operationId: string }).operationId);
+      case OPERATION_REVOKE: {
+        const { orgId, operationId, attempt, proof, repair } = job.data as {
+          orgId?: string;
+          operationId: string;
+          attempt?: number;
+          proof?: ResumeStopProof;
+          repair?: number;
+        };
+        if (proof && orgId)
+          await this.operations.settleResumeProof(orgId, operationId, proof, repair);
+        else await this.operations.revoke(operationId, attempt ?? 0, orgId);
         return;
+      }
       // a crashed sandbox holder's intents, owed before its record was forgotten (B-1)
       case HOLDER_REVOKE: {
         const { deviceId, token } = job.data as { deviceId: string; token: string };
@@ -215,13 +238,15 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         await this.deletion.stopOrg(job.data as StopDeletedOrgData);
         return;
       case WAIT_TIMEOUT_JOB:
-        await this.waits.processTimeout(job as Job<WaitTimeoutData>, token);
+        await this.inOwnerScope(this.waitOwner(job.data as WaitTimeoutData), () =>
+          this.waits.processTimeout(job as Job<WaitTimeoutData>, token),
+        );
         return;
       case SANDBOX_DESTROY_FOR_JOB:
         await runSandboxDestroyFor(this.sandbox, this.log, job);
         return;
       case SANDBOX_RESET_FILES_JOB:
-        await runSandboxResetFiles(this.sandbox, job, this.snapshots);
+        await runSandboxResetFiles(this.sandbox, job);
         return;
       case DRIFT_CONNECTOR_JOB: {
         const { orgId, connectorId, trigger } = job.data as DriftConnectorJobData;
@@ -234,7 +259,14 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       // a departed member's run stop, owed by the offboarding (transactional outbox spec §8.1)
       case RUN_STOP_JOB:
         try {
-          await this.offboarding.stopRun(job.data as RunStopJobData);
+          const data = job.data as RunStopJobData;
+          // A deleted run may already be purged. Its cancellation is a Redis signal only.
+          if (data.deleted) await this.offboarding.stopRun(data);
+          else
+            await this.inOwnerScope(
+              resolveRunOrg(this.db.db, data.runId, data.conversationId),
+              () => this.offboarding.stopRun(data),
+            );
         } catch (err) {
           // nothing stops the run after its last attempt: say so (the failed job is kept)
           if (job.attemptsMade + 1 >= (job.opts.attempts ?? 1)) {
@@ -251,25 +283,37 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       case BG_WAKE_JOB: {
         // fired before the window ended (clock skew): it reschedules under its next retry id
         const { conversationId, retry } = job.data as BgWakeJobData;
-        await this.runs.ensureRun(conversationId, { wakeRetry: (retry ?? 0) + 1 });
+        await this.inOwnerScope(resolveConversationOrg(this.db.db, conversationId), () =>
+          this.runs.ensureRun(conversationId, { wakeRetry: (retry ?? 0) + 1 }),
+        );
         return;
       }
       // the ensure-run backstop of a message, wake or run end (transactional outbox spec §6)
-      case ENSURE_RUN_JOB:
-        await this.runs.ensureRun((job.data as EnsureRunJobData).conversationId);
+      case ENSURE_RUN_JOB: {
+        const { conversationId } = job.data as EnsureRunJobData;
+        await this.inOwnerScope(resolveConversationOrg(this.db.db, conversationId), () =>
+          this.runs.ensureRun(conversationId),
+        );
         return;
+      }
       // the stops a run's end or a root's delete owes its sub-agent tree (outbox spec §6)
-      case STOP_TREE_JOB:
-        await processStopTree(this.waits, job.data as StopTreeJobData, this.deletion);
+      case STOP_TREE_JOB: {
+        const data = job.data as StopTreeJobData;
+        const owner =
+          "runId" in data
+            ? resolveRunOrg(this.db.db, data.runId)
+            : resolveConversationOrg(this.db.db, data.conversationId);
+        await this.inOwnerScope(owner, () => processStopTree(this.waits, data, this.deletion));
         return;
+      }
       // a finished sub-agent run's delivery to its parent (transactional outbox spec §6)
-      case DELIVER_TO_PARENT_JOB:
-        await processDeliverToParent(this.waits, job.data as DeliverToParentJobData);
+      case DELIVER_TO_PARENT_JOB: {
+        const data = job.data as DeliverToParentJobData;
+        await this.inOwnerScope(resolveRunOrg(this.db.db, data.childRunId), () =>
+          processDeliverToParent(this.waits, data),
+        );
         return;
-      // a removed org-owned plugin's extension (plugin scope phase 3, P3-20)
-      case OWNED_PLUGIN_CLEANUP_JOB:
-        await this.ownedCleanup.run((job.data as OwnedPluginCleanupData).itemId);
-        return;
+      }
       // one task run of an automation (scheduled tasks spec §6)
       case AUTOMATION_FIRE_JOB:
         await this.automations.fire((job.data as AutomationFireJobData).taskRunId);
@@ -289,10 +333,6 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       case AUTOMATION_COALESCE_JOB:
         await this.coalescer.flush(job.data as AutomationCoalesceJobData);
         return;
-      // a share snapshot a refresh or revoke stopped using (file sharing spec §2)
-      case SHARE_OBJECT_DELETE_JOB:
-        await this.shareObjects.deleteObject(job.data as ShareObjectDeleteData);
-        return;
       // a blob nothing points at any more, or an upload's unused staging object (file library §3)
       case BLOB_DELETE_JOB:
         await this.blobObjects.deleteBlob(job.data as BlobDeleteData);
@@ -309,10 +349,6 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         return;
       case FILE_LIBRARY_HASH_ORG_JOB:
         await this.hashing.runOrgBatch(job.data as HashOrgData);
-        return;
-      // the one-off catch-up of the file library's data copy after a deploy
-      case FILE_LIBRARY_BACKFILL_JOB:
-        await this.backfill.run();
         return;
       // a platform icon object no row names any more, or an upload's orphan check (§10.2.1)
       case PLATFORM_ICON_DELETE_JOB:
@@ -374,17 +410,13 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     SandboxModule,
     ToolsModule,
     OrgsModule,
-    // the removed org plugins' cleanup job (worker-only through this module)
-    OwnedPluginCleanupModule,
     // the automation fire job and the scanner (worker-only through this module)
     AutomationFireModule,
     // the trigger event dispatch job (worker-only through this module)
     TriggerDispatchModule,
-    // the share snapshot deletion
-    ShareObjectsModule,
     // the file library's blob and staging object deletions
     BlobObjectsModule,
-    // the file library's hashing and catch-up copy
+    // the file library's hashing
     FileLibraryJobsModule,
     // the platform icon object deletion
     PlatformIconObjectsModule,

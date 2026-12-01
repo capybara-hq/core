@@ -26,15 +26,6 @@ export interface OrgNoticeDetails {
     to: string;
     owner: Owner;
   };
-  /** `displayName`: the plugin's display name, which the inbox names it by (null without one). */
-  upload_confirmed: { itemId: string; name: string; displayName: LocalizedName; version: string };
-  upload_rejected: {
-    itemId: string;
-    name: string;
-    displayName: LocalizedName;
-    version: string;
-    reason: string | null;
-  };
 }
 
 type LocalizedName = { zh: string; en: string } | null;

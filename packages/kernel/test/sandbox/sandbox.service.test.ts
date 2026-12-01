@@ -1116,6 +1116,49 @@ describe("执行中发现实例已不在（SandboxGoneError，fix round 1）", (
     expect(await row()).toMatchObject({ status: "running", handle: out.h });
   });
 
+  it("a failed destroy leaves the gone handle for a fenced retry before any replacement is created", async () => {
+    const base = createFakeSandbox(root);
+    const confirmed: string[] = [];
+    let fail = true;
+    const s = service(
+      () => ({
+        ...base,
+        destroy: async (...args) => {
+          if (fail) throw new Error("destroy unavailable");
+          await base.destroy(...args);
+        },
+      }),
+      undefined,
+      {
+        operationIntents: {
+          recordDestruction: async (_org, _device, instance) => {
+            confirmed.push(instance.generation);
+          },
+        },
+      },
+    );
+    const old = await use(s);
+    const generation = (await row())?.created_at;
+    const useGone = () =>
+      managedUse(
+        s,
+        at(),
+        async (h) => {
+          if (h.id === old.h.id) throw new SandboxGoneError("Instance is gone");
+          return h.id;
+        },
+        signal(),
+      );
+    await expect(useGone()).rejects.toThrow("destroy unavailable");
+    expect(await row()).toMatchObject({ handle: old.h, created_at: generation });
+    expect(confirmed).toEqual([]);
+    expect(await ops("create")).toHaveLength(1);
+    fail = false;
+    expect(await useGone()).not.toBe(old.h.id);
+    expect(confirmed).toEqual([String(generation?.getTime())]);
+    expect(await ops("create")).toHaveLength(2);
+  });
+
   it("重试后仍然 gone：错误抛给调用方", async () => {
     const s = service();
     await use(s);
@@ -1692,7 +1735,9 @@ describe("taking over from a crashed holder", () => {
     const acked: string[] = [];
     const s = service(() => failing, undefined, {
       operationIntents: {
-        owedRevocations: async () => [{ operationId: "op-1", deadline: new Date() }],
+        owedRevocations: async () => [
+          { operationId: "op-1", deadline: new Date(), method: "exec" },
+        ],
         acknowledgeRevocation: async (id) => void acked.push(id),
       },
     });
@@ -1716,14 +1761,23 @@ describe("a resume revokes exactly, never killAll (B-1)", () => {
     const s = service(() => spy, undefined, {
       operationIntents: {
         revokeIncarnation: async (_env, inst) => void order.push(`incarnation ${inst.provider}`),
-        owedRevocations: async () => [{ operationId: "op-1", deadline: new Date() }],
+        owedRevocations: async () => [
+          { operationId: "op-1", deadline: new Date(), method: "exec" },
+          { operationId: "op-2", deadline: new Date(), method: "backgroundStart" },
+        ],
         acknowledgeRevocation: async (id) => void order.push(`ack ${id}`),
       },
     });
     await use(s);
     expect(await s.suspendIdle(later(DAY))).toBe(1);
     await managedUse(s, at(), async () => void order.push("fn"), signal());
-    expect(order).toEqual(["incarnation device-fake", "revoke op-1", "ack op-1", "fn"]);
+    expect(order).toEqual([
+      "incarnation device-fake",
+      "revoke op-1",
+      "ack op-1",
+      "revoke op-2",
+      "fn",
+    ]);
     expect(await ops("kill-all")).toHaveLength(0);
     // later uses of the running instance revoke nothing more
     order.length = 0;

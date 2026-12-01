@@ -34,7 +34,7 @@ import { TOOL_REVIEW_SYSTEM_PROMPT } from "../../src/tools/tool-review.js";
 import { scriptRules } from "../fixtures/plugins/model-script/index.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
-import { migrateLegacyFiles } from "../helpers/library-files.js";
+import { blobKeyOf, seedAttachedFile } from "../helpers/library-files.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
   createConv,
@@ -406,33 +406,14 @@ async function unattendedCall(
   return eventsOf(db, done.conversation_id as string);
 }
 
-/** A ready `chat` attachment of `conv`; returns its id and object key. */
+/** A ready library file attached to the conversation. */
 async function attachment(conv: string, bytes: Uint8Array) {
-  const id = randomUUID();
-  const objectKey = `attachments/${id}`;
-  await k.app.get(StorageService).kernel(orgId).put(objectKey, bytes, {
+  const id = await seedAttachedFile(k.app, orgId, conv, ownerId, {
+    name: "notes.txt",
     contentType: "text/plain",
-    size: bytes.byteLength,
+    bytes,
   });
-  await db
-    .insertInto("attachments")
-    .values({
-      id,
-      org_id: orgId,
-      conversation_id: conv,
-      account_id: ownerId,
-      name: "notes.txt",
-      content_type: "text/plain",
-      size: bytes.byteLength,
-      object_key: objectKey,
-      status: "ready",
-      etag: null,
-      purpose: "chat",
-    })
-    .execute();
-  // written as before the file library, then migrated by 0190
-  await migrateLegacyFiles(db);
-  return { id, objectKey };
+  return { id, objectKey: await blobKeyOf(db, id) };
 }
 
 describe("secure input under each profile", () => {

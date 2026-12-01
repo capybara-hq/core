@@ -1,5 +1,47 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.123
+
+### Patch Changes
+
+- a4bcdc0: Pin device-local rc.16, which drops the retired local device retirement proof.
+
+## 0.1.0-rc.122
+
+### Patch Changes
+
+- 84628a3: Restrict organization plugin uploads to declarative packages. A super admin can import packages with server extensions or browser client code as platform plugins.
+- 1d72888: Remove release-candidate sandbox retirement, cloud snapshots, and device retirement proof.
+  Keep managed task recovery on exact operation references and confirmed instance destruction.
+  
+  Treat `device_instance_destructions` rows created before migration 0206 as unconfirmed. The 0207
+  confirmation migration also leaves every existing row unconfirmed. Revocations supported only
+  by those rows stay unverified and cannot settle until exact provider evidence is available.
+  
+  Stop automatic managed revocation retries after the delivery budget is exhausted. A dead letter
+  preserves the exact revocation for operators, and affected tasks show an unknown end status with
+  a prompt to check the device directly.
+- 6e3f0ce: Check scope on org-owned queries in kernel integration tests. Scope session membership reads, personal tokens, org creation and selection, invitation acceptance and deployment config loading explicitly.
+  
+  Limit deferred queries to their observed test files, prevent additions to the temporary baseline, and report unused entries after the full main run.
+  
+  Carry the org scope through run, title, prompt suggestion and channel delivery jobs, background wake events, and catalog scope sync.
+- b2abd56: Enforce model request policy at the provider boundary, including eval judges and replays. Eval policy hooks receive an organization-scoped request with purpose `eval`.
+- d4253c8: Sweep eligible file blobs without a backfill marker, keep current share references fenced, and
+  remove pre-release file, share, attachment, and org extension config compatibility.
+  
+  Remove the integration scope exception for the retired share cleanup handler.
+- daad799: Use current device sandbox settings in configuration, stored policy, and the org settings API.
+  Reject unknown startup keys through ordinary config validation and retain the validated permission
+  publication barrier and transactional revocation.
+  
+  The database migration preserves restrictions from stored permission settings and inherited
+  device allowlists before the current readers start.
+- be24e4e: Remove the release-candidate permission cutover commands and their kernel entry points.
+- Updated dependencies [1d72888]
+- Updated dependencies [b2abd56]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.96
+
 ## 0.1.0-rc.121
 
 ### Patch Changes

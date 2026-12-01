@@ -357,8 +357,8 @@ end as transitional.
   methods whose correctness depends on the caller's lock (`softDeleteIn`, `revertVersionIn`, the
   `*Lock` providers, …). Reason: it restores the guarantee the old `trx` parameter gave. Cost: one
   more propagation mode.
-- **N9. Pending kernel-convention violations were a count ratchet** (`KC_PENDING`, `{ path, max }`;
-  empty since the refactor finished). Late binding is checked by proxy: `forwardRef(` only through
+- **N9. Kernel conventions report violations unless a permanent exception covers them.**
+  Late binding is checked by proxy: `forwardRef(` only through
   an allowlist with reasons, and `ModuleRef` `get` / `resolve` only in `infra/`. Reason: a general
   closure analysis is not feasible statically. Cost: a closure cycle could slip past the check, so
   review must catch it.

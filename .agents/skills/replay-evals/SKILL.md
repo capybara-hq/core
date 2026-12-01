@@ -1,6 +1,6 @@
 ---
 name: replay-evals
-description: Use when changing request building (runtime/context/build.ts, model-call.ts, anything model-visible in the event log), the trajectory viewer, or evals (step / full-run replay, case snapshots, the judge). Covers the replay invariant and zero drift for logs written by the current format (reconstruct.test.ts; no frozen copies before 0.1.0), new model-visible input logged with a DriftReason, the Claude Code tool map, skill invocations (skill_fork_result), the command review record (review, no DriftReason), background sub-agents, full-run replay from recorded tool results (RecordedToolPipeline), the eval queue cap-kernel-evals, per-org concurrency, token caps, privacy (trajectory 404, trajectory.viewed audit, no export), and hooks in replays (hook_denied is not model-visible; replays fire no hooks; compaction usage events).
+description: Use when changing request building (runtime/context/build.ts, model-call.ts, anything model-visible in the event log), the trajectory viewer, or evals (step / full-run replay, case snapshots, the judge). Covers the replay invariant and zero drift for logs written by the current format (reconstruct.test.ts; no frozen copies before 0.1.0), new model-visible input logged with a DriftReason, the Claude Code tool map, skill invocations (skill_fork_result), the command review record (review, no DriftReason), background sub-agents, full-run replay from recorded tool results (RecordedToolPipeline), the eval queue cap-kernel-evals, per-org concurrency, token caps, privacy (trajectory 404, trajectory.viewed audit, no export), and hooks in replays (hook_denied is not model-visible; eval requests run model-request policy; compaction usage events).
 ---
 
 # Evals and replay
@@ -530,16 +530,20 @@ see `.agents/skills/writing-web-ui`). Design basis: overall design §6 principle
   `tool.preExecute` denial reaches the model as the denied call's `tool_result` text, which is already
   in the log, so it needs **no `DriftReason`**. A model-path denial ends the step with a `RunError`
   and puts nothing in a request.
-- Replays fire no extension hooks, twice over: `runReplay` strips `hooks` from the loop deps, and the
-  loop runs with `conversationKind: "eval"` (hooks only fire for `"chat"`).
-- The one exception is metering: usage of a **full-run** replay is still enqueued to `usage.report`
-  and delivered with `conversationKind: "eval"`; single-step replays and judge calls are not reported.
+- The provider boundary runs `model.request` in policy-only mode with `purpose: "eval"` for judge,
+  single-step and full-run replay requests, including replay compactions. The payload carries the
+  case organization and the model request with media placeholders. A denial blocks the provider
+  call and writes `hook.denied` with `detail.purpose: "eval"`. Single-step and judge denials write
+  the audit in the same transaction as the claimed eval result. Full-run replay logs the denial
+  with its conversation events and uses recorded tool results.
+- Full-run replay still enqueues usage to `usage.report` with `conversationKind: "eval"`;
+  single-step replays and judge calls are not reported.
 - The trajectory shows denials: `toolCalls[].hookDenied` and `steps[].modelHookDenied`.
 
 ## Web tools and replays
 
 - `WebFetch`'s extraction logs a `usage` event with `purpose: "web_fetch"` and the call's `callId`. It is **not model-visible** (`build.ts` skips usage events), so it needs **no `DriftReason`**. Trajectory building counts it in the totals and keeps it out of step pairing, like a compaction or title call's usage (`evals/trajectory.ts`).
-- `WebSearch`'s date line is part of the recorded `tool_result`, so a replay shows the date of the original call. Full-run replay uses recorded results only: it never calls a web provider or the extraction model, and fires no hooks.
+- `WebSearch`'s date line is part of the recorded `tool_result`, so a replay shows the date of the original call. Full-run replay uses recorded results only: it never calls a web provider or the extraction model, so it fires no extraction hooks.
 
 ## Tests
 

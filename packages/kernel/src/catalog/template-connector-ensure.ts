@@ -4,6 +4,7 @@ import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
@@ -53,13 +54,12 @@ export interface EnsureResult {
  * `createDeferredIn`, no outbound call, `needs_config` when it needs an org credential or OAuth
  * client, recorded on the install). The create re-checks that the connector kind is available
  * in the org. A refusal (an `ApiError` from those checks) is logged and skipped. Any other error
- * is thrown: the caller's job retries, or the startup pass stops without its mark. A template
- * whose connector extension is not loaded on this replica is counted in `notLoaded` and not
- * attempted: the queued ensure retries until it loads.
+ * is thrown so the caller can retry. A template whose connector extension is still loading is
+ * counted in `notLoaded` and skipped. The queued ensure retries it.
  *
  * Callers: the `template-connectors-ensure` job (owed by an install's commit and by an org
- * switching an extension on), the plugin scope sync after it added a plugin's dependencies, and
- * the one-off startup reconciliation (`TemplateConnectorReconciler`).
+ * switching an extension on), the plugin scope sync after it adds a plugin's dependencies, and
+ * the cursor-based sweep.
  */
 @Injectable()
 export class TemplateConnectorEnsurer {
@@ -77,12 +77,6 @@ export class TemplateConnectorEnsurer {
 
   private get db(): KernelSchemaDb {
     return this.kdb.db;
-  }
-
-  /** The live orgs with at least one template connector they never had (the startup pass). */
-  async orgsMissing(): Promise<string[]> {
-    const rows = await this.missingQuery(undefined, undefined).execute();
-    return [...new Set(rows.map((r) => r.org_id))];
   }
 
   /**
@@ -106,35 +100,38 @@ export class TemplateConnectorEnsurer {
   }> {
     const loaded = new Set(this.installer.loadedConnectors().map((c) => c.plugin));
     if (loaded.size === 0) return { orgs: 0, created: 0 };
-    const rows = await this.missingQuery(undefined, undefined)
-      .where(sql<string>`t.file->'template'->>'plugin'`, "in", [...loaded])
-      .where("t.disabled", "=", false)
-      .where(({ not, exists, selectFrom }) =>
-        not(
-          exists(
-            selectFrom("component_org_switches as s")
-              .select("s.component_id")
-              .where("s.kind", "=", "connector_template")
-              .whereRef("s.component_id", "=", "t.id")
-              .whereRef("s.org_id", "=", "a.org_id")
-              .where("s.enabled", "=", false),
+    // org-filter: deployment-wide sweep of candidate installs, before checking each org's kinds.
+    const rows = await asPlatform("find template connector sweep candidates", () =>
+      this.missingQuery(undefined, undefined)
+        .where(sql<string>`t.file->'template'->>'plugin'`, "in", [...loaded])
+        .where("t.disabled", "=", false)
+        .where(({ not, exists, selectFrom }) =>
+          not(
+            exists(
+              selectFrom("component_org_switches as s")
+                .select("s.component_id")
+                .where("s.kind", "=", "connector_template")
+                .whereRef("s.component_id", "=", "t.id")
+                .whereRef("s.org_id", "=", "a.org_id")
+                .where("s.enabled", "=", false),
+            ),
           ),
-        ),
-      )
-      .where(({ or, eb, exists, selectFrom }) =>
-        or([
-          eb(sql<string>`coalesce(t.file->>'defaultEnabled', 'true')`, "<>", "false"),
-          exists(
-            selectFrom("component_org_switches as s")
-              .select("s.component_id")
-              .where("s.kind", "=", "connector_template")
-              .whereRef("s.component_id", "=", "t.id")
-              .whereRef("s.org_id", "=", "a.org_id")
-              .where("s.enabled", "=", true),
-          ),
-        ]),
-      )
-      .execute();
+        )
+        .where(({ or, eb, exists, selectFrom }) =>
+          or([
+            eb(sql<string>`coalesce(t.file->>'defaultEnabled', 'true')`, "<>", "false"),
+            exists(
+              selectFrom("component_org_switches as s")
+                .select("s.component_id")
+                .where("s.kind", "=", "connector_template")
+                .whereRef("s.component_id", "=", "t.id")
+                .whereRef("s.org_id", "=", "a.org_id")
+                .where("s.enabled", "=", true),
+            ),
+          ]),
+        )
+        .execute(),
+    );
     const kindsByOrg = new Map<string, { plugin: string; connector: string }[]>();
     for (const r of rows) {
       const t = (r.file as ConnectorTemplateFile).template;
@@ -154,7 +151,7 @@ export class TemplateConnectorEnsurer {
       const wanted = kindsByOrg.get(orgId) ?? [];
       if (orgs.length >= opts.limit) break;
       opts.signal?.throwIfAborted();
-      const available = await this.connectors.kinds(orgId);
+      const available = await withOrgScope(orgId, () => this.connectors.kinds(orgId));
       if (
         wanted.some((w) => available.some((k) => k.kind === w.connector && k.plugin === w.plugin))
       )
@@ -172,10 +169,12 @@ export class TemplateConnectorEnsurer {
     let created = 0;
     for (const orgId of orgs) {
       opts.signal?.throwIfAborted();
-      const r = await this.ensureTemplateConnectorsIn(orgId, undefined, {
-        ...(opts.signal !== undefined && { signal: opts.signal }),
-        via: "sweep",
-      });
+      const r = await withOrgScope(orgId, () =>
+        this.ensureTemplateConnectorsIn(orgId, undefined, {
+          ...(opts.signal !== undefined && { signal: opts.signal }),
+          via: "sweep",
+        }),
+      );
       created += r.created;
     }
     return { orgs: orgs.length, created };

@@ -15,11 +15,7 @@ import { DeviceRequestNotSentError } from "../../../src/dial-in/relay.js";
 import { ApiError } from "../../../src/errors.js";
 import type { PermissionAvailabilityCause } from "../../../src/sandbox/permission-availability.js";
 import { DeviceProgramRestartedError } from "../../../src/sandbox/request-not-sent.js";
-import {
-  providerRefusal,
-  recreateRequired,
-  retirementPending,
-} from "../../../src/sandbox/sandbox.service.js";
+import { providerRefusal } from "../../../src/sandbox/sandbox.service.js";
 import {
   admissionUnavailableText,
   DEVICE_OFFLINE_TEXT,
@@ -35,8 +31,6 @@ import {
   PERMISSION_UNSUPPORTED_TOOL_TEXT,
   PermissionAdmissionUnavailable,
   PLATFORM_OUTSIDE_SANDBOX_OFF_TOOL_TEXT,
-  RETIREMENT_PENDING_TOOL_TEXT,
-  RETIREMENT_RECREATE_TOOL_TEXT,
   SCOPE_DENIED_TOOL_TEXT,
   SCOPE_INVALID_TOOL_TEXT,
   WORK_UNSETTLED_TOOL_TEXT,
@@ -133,17 +127,6 @@ describe("sandbox tool errors", () => {
     );
   });
 
-  it("a device whose sandbox limits must be established again says how to recover", () => {
-    const mapped = mapSandboxError(
-      new ApiError("device.permission_reconcile_required", "internal detail"),
-      undefined,
-    );
-    expect(mapped).toBeInstanceOf(ToolError);
-    expect(message(mapped)).toMatch(/device/);
-    expect(message(mapped)).toMatch(/reset/);
-    expect(message(mapped)).not.toContain("internal detail");
-  });
-
   // B-13: running outside the sandbox off by policy: one actionable text per layer that blocks it,
   // never the kernel's message and never "Full access" (the profile no longer runs outside)
   it.each([
@@ -184,25 +167,6 @@ describe("sandbox tool errors", () => {
     expect(message(mapped)).toMatch(/device's owner/);
     expect(message(mapped)).not.toMatch(/capybara-device/);
     expect(message(mapped)).not.toContain("internal detail");
-  });
-
-  // the legacy retirement gate (8.5): its own actionable text, never the inactive-provider one
-  it.each([
-    [retirementPending(), /confirmed destroyed/, RETIREMENT_PENDING_TOOL_TEXT],
-    [recreateRequired(), /delete the device and create it again/, RETIREMENT_RECREATE_TOOL_TEXT],
-  ])("a retirement refusal (%#) says what clears it", (error, what, text) => {
-    const mapped = mapSandboxError(error, undefined);
-    expect(mapped).toBeInstanceOf(ToolError);
-    expect(message(mapped)).toMatch(/earlier version/);
-    expect(message(mapped)).toMatch(what);
-    expect(message(mapped)).not.toBe(ENV_UNAVAILABLE_TEXT);
-    expect(message(mapped)).toBe(text);
-  });
-
-  it("a local quarantine tells the owner how to check retirement", () => {
-    const mapped = mapSandboxError(recreateRequired(true), undefined);
-    expect(message(mapped)).toContain("Ask the device's owner");
-    expect(message(mapped)).toContain("Check again");
   });
 
   it("a scope the device refuses as invalid is a kernel invariant break: fixed text, logged", () => {

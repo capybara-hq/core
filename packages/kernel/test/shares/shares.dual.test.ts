@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   fakeExtensionEntry,
   startTestPostgres,
@@ -10,7 +9,6 @@ import {
 import { SchedulerRegistry } from "@nestjs/schedule";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { EventLog } from "../../src/conversations/event-log.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
@@ -18,11 +16,10 @@ import { scheduledTick } from "../../src/infra/schedule/cron-tick.js";
 import { ScheduledRuns } from "../../src/infra/schedule/scheduled-runs.js";
 import { createLogger } from "../../src/log.js";
 import { ShareLiveness } from "../../src/shares/liveness.js";
-import { ShareObjects } from "../../src/shares/share-objects.js";
 import { SHARE_SWEEP_CRON, SHARE_SWEEP_JOB, ShareSweepJob } from "../../src/shares/sweep.job.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { accountsFor } from "../helpers/identity.js";
-import { migrateLegacyFiles } from "../helpers/library-files.js";
+import { seedDeliveredFile } from "../helpers/library-files.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
   createAgent,
@@ -39,8 +36,7 @@ import {
 /**
  * File sharing spec §2 and file library spec §6, two replicas: a share points at its file's blob
  * (nothing copied), locked `ready` in the inserting transaction, so a blob a deletion claims is
- * never pointed at; a legacy snapshot deletion delivered twice is harmless and never deletes a
- * blob's key; a share created on one replica is revoked or refreshed on the other. §9: the daily
+ * never pointed at. A share created on one replica is revoked or refreshed on the other. §9: the daily
  * share sweep runs once per tick across replicas and lets go of old shares' blobs.
  */
 
@@ -97,26 +93,11 @@ afterAll(async () => {
 const store = (k: TestKernel) => k.app.get(StorageService).kernel(orgId);
 
 async function deliver(text: string): Promise<string> {
-  const artifactId = randomUUID();
-  const objectKey = `artifacts/${conv}/${artifactId}`;
-  const bytes = Buffer.from(text);
-  await store(a).put(objectKey, bytes, { contentType: "text/plain", size: bytes.byteLength });
-  await a.app.get(EventLog).append(conv, [
-    {
-      type: "artifact_created",
-      payload: {
-        artifactId,
-        name: "r.txt",
-        contentType: "text/plain",
-        size: bytes.byteLength,
-        objectKey,
-        sourcePath: "/workspace/r.txt",
-        callId: `call-${artifactId}`,
-      },
-    },
-  ]);
-  // logged the way deliveries were before the file library, then migrated (0190)
-  await migrateLegacyFiles(db);
+  const { artifactId } = await seedDeliveredFile(a.app, orgId, conv, {
+    name: "r.txt",
+    bytes: Buffer.from(text),
+    contentType: "text/plain",
+  });
   return artifactId;
 }
 
@@ -127,7 +108,7 @@ const create = (req: Req, fileId: string) =>
     payload: { audience: "internal", expiresInDays: null },
   });
 
-const shareKeys = async () => (await store(a).list("shares/")).items.map((o) => o.key);
+const objectKeys = async () => (await store(a).list("")).items.map((o) => o.key);
 const shareRow = (id: string) =>
   db.selectFrom("file_shares").selectAll().where("id", "=", id).executeTakeFirstOrThrow();
 const blobOf = async (fileId: string) =>
@@ -154,11 +135,12 @@ const keyOf = async (blobId: string) =>
 describe("shares on two replicas", () => {
   it("a share writes no object: its row points at the file's blob", async () => {
     const fileId = await deliver("one");
+    const keysBeforeShare = await objectKeys();
     const r = await create(ownerA, fileId);
     expect(r.statusCode, r.body).toBe(201);
     const id = (r.json() as { share: { id: string } }).share.id;
-    expect(await shareRow(id)).toMatchObject({ blob_id: await blobOf(fileId), object_key: null });
-    expect(await shareKeys()).toEqual([]);
+    expect(await shareRow(id)).toMatchObject({ blob_id: await blobOf(fileId) });
+    expect(await objectKeys()).toEqual(keysBeforeShare);
   });
 
   it("a create on B waiting on a blob a deletion claims on A's side is refused, leaving no row", async () => {
@@ -194,58 +176,6 @@ describe("shares on two replicas", () => {
     await sql`UPDATE capybara.blobs SET status = 'ready' WHERE id = ${blobId}`.execute(raw);
   });
 
-  it("a legacy snapshot deletion delivered twice (once per replica) deletes once; a blob's key never", async () => {
-    const r = await create(ownerA, await deliver("two"));
-    expect(r.statusCode, r.body).toBe(201);
-    const id = (r.json() as { share: { id: string } }).share.id;
-    // a generation's snapshot owed for deletion before the deploy
-    await store(a).put(`shares/${id}/7`, Buffer.from("old"), { contentType: "text/plain" });
-    const data = { orgId, shareId: id, generation: 7, objectKey: `shares/${id}/7` };
-    // a snapshot 0190 made a blob (keeping its key), still owed by a row from before the deploy
-    await store(a).put(`shares/${id}/1`, Buffer.from("kept"), { contentType: "text/plain" });
-    await db
-      .insertInto("blobs")
-      .values({
-        id: randomUUID(),
-        org_id: orgId,
-        sha256: null,
-        size: 4,
-        etag: null,
-        object_key: `shares/${id}/1`,
-        status: "ready",
-      })
-      .execute();
-    const deletes: string[] = [];
-    const spies = [a, b].map((k) => {
-      const storage = k.app.get(StorageService);
-      const kernel = storage.kernel.bind(storage);
-      return vi.spyOn(storage, "kernel").mockImplementation((org: string) => {
-        const s = kernel(org);
-        return {
-          ...s,
-          delete: async (key: string) => {
-            deletes.push(key);
-            return s.delete(key);
-          },
-        };
-      });
-    });
-    try {
-      await a.app.get(ShareObjects).deleteObject(data);
-      await b.app.get(ShareObjects).deleteObject(data);
-      expect(deletes).toEqual([`shares/${id}/7`]);
-      expect(await store(a).head(`shares/${id}/7`)).toBeNull();
-      await sql`UPDATE capybara.file_shares SET revoked_at = now() WHERE id = ${id}`.execute(raw);
-      await b.app
-        .get(ShareObjects)
-        .deleteObject({ orgId, shareId: id, generation: 1, objectKey: `shares/${id}/1` });
-      expect(await text(`shares/${id}/1`)).toBe("kept");
-      expect(deletes).toEqual([`shares/${id}/7`]);
-    } finally {
-      for (const s of spies) s.mockRestore();
-    }
-  });
-
   it("a share created on replica A is revoked on replica B: nothing is owed, the bytes stay the file's", async () => {
     const fileId = await deliver("three");
     const r = await create(ownerA, fileId);
@@ -256,13 +186,6 @@ describe("shares on two replicas", () => {
     const row = await shareRow(id);
     expect(row.revoke_reason).toBe("creator");
     expect(row.revoked_at).not.toBeNull();
-    expect(
-      await db
-        .selectFrom("outbox")
-        .select("job_id")
-        .where("job_name", "=", "share-object-delete")
-        .execute(),
-    ).toEqual([]);
     expect(await text(await keyOf(await blobOf(fileId)))).toBe("three");
     // listed as revoked on A
     const listed = await ownerA({ method: "GET", url: `/api/v1/orgs/${orgId}/shares` });
@@ -300,14 +223,13 @@ describe("shares on two replicas", () => {
     expect(results.map((x) => x.statusCode).sort()).toEqual([200, 410]);
     const row = await db
       .selectFrom("file_shares")
-      .select(["generation", "size", "blob_id", "object_key"])
+      .select(["generation", "size", "blob_id"])
       .where("id", "=", id)
       .executeTakeFirstOrThrow();
     expect(row).toEqual({
       generation: 2,
       size: "8",
       blob_id: await blobOf(newer),
-      object_key: null,
     });
   });
 

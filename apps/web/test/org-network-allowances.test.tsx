@@ -8,6 +8,7 @@ import { AUDIT_ACTION_KEYS } from "../src/lib/audit-actions";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
+import { ORG_SETTINGS } from "./support/org-settings";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 
@@ -141,7 +142,7 @@ describe("org internal endpoints", () => {
   it.each(LOCALES)("an org admin reads the list without any control (%s)", async (locale) => {
     const o = msgs[locale].orgNetwork;
     const calls = stubApi({
-      [`GET ${SETTINGS}`]: () => json(200, { settings: { toolSearch: "on" } }),
+      [`GET ${SETTINGS}`]: () => json(200, ORG_SETTINGS),
       [`GET ${ORG_PATH}`]: () => json(200, { allowances: [ENTRY] }),
       "GET /api/v1/orgs/o1/ui/contributions": () => json(200, { items: [] }),
     });
@@ -160,7 +161,7 @@ describe("org internal endpoints", () => {
 
   it("a member sees no section and does not read the list", async () => {
     const calls = stubApi({
-      [`GET ${SETTINGS}`]: () => json(200, { settings: { toolSearch: "on" } }),
+      [`GET ${SETTINGS}`]: () => json(200, ORG_SETTINGS),
       "GET /api/v1/orgs/o1/ui/contributions": () => json(200, { items: [] }),
     });
     resetNavigation("/settings/organization");

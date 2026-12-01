@@ -77,8 +77,7 @@ export const creatorStillHasAccess = (eb: ExpressionBuilder<KernelDatabase, "fil
  * org that is `ready`, and the library file it was made from is not deleted and is still its
  * creator's. Only a conversation's share may name no file (`source_file_id` is set null when the
  * file row is purged; the conversation checks still hold it); a library share whose file row is
- * gone never serves again, whether or not its revoke landed. `object_key` is never read: it stays only for old replicas
- * during a rolling deploy.
+ * gone never serves again, whether or not its revoke landed.
  */
 export const shareSourceOk = (eb: ExpressionBuilder<KernelDatabase, "file_shares">) =>
   eb.and([

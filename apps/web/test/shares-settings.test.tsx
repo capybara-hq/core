@@ -6,6 +6,7 @@ import zh from "../messages/zh.json";
 import type { Me } from "../src/lib/session";
 import { json, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
+import { ORG_SETTINGS } from "./support/org-settings";
 import { personAvatarSrc, personInitial } from "./support/person";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -117,7 +118,7 @@ describe("Shares pages", () => {
 
   it("a member does not get the org Shares nav item or the page", async () => {
     stubApi({
-      "GET /api/v1/orgs/o1/settings": () => json(200, { settings: { toolSearch: "on" } }),
+      "GET /api/v1/orgs/o1/settings": () => json(200, ORG_SETTINGS),
       "GET /api/v1/orgs/o1/ui/contributions": () => json(200, { items: [] }),
       "GET /api/v1/orgs/o1/network-allowances": () => json(200, { allowances: [] }),
     });

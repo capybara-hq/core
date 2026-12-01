@@ -117,6 +117,7 @@ function replica(pool: ReturnType<typeof createDb>) {
       authority,
       outbox,
       new OperationPayloads(db, host),
+      { publishChanged: async () => {} },
     ),
   };
 }

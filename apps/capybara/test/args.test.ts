@@ -26,6 +26,11 @@ describe("parseCli", () => {
     expect(USAGE).not.toMatch(/enterprise/i);
   });
 
+  it("rejects the retired permission cutover command", () => {
+    expect(() => parseCli(["permissions", "cutover", "report"])).toThrow(UsageError);
+    expect(USAGE).not.toContain("permissions cutover");
+  });
+
   it("admin create", () => {
     expect(parseCli(["admin", "create", "--login", "root", "--display-name", "Root"])).toEqual({
       command: "admin-create",
@@ -239,6 +244,12 @@ describe("parseCli", () => {
     expect(() => parseCli(["bootstrap", "--bootstrap-dir", "/b"])).toThrow(UsageError);
     expect(USAGE).not.toContain("--bootstrap-dir");
     expect(USAGE).toContain("capybara bootstrap [--dir <path>] [--manifest <path>]");
+  });
+
+  it("rejects the removed permission migration command", () => {
+    expect(() => parseCli(["config", "migrate-permissions", "--in", "a", "--out", "b"])).toThrow(
+      UsageError,
+    );
   });
 
   it("非法输入抛 UsageError", () => {

@@ -1,8 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { INestApplicationContext } from "@nestjs/common";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
+import { FileDeliveries } from "../../src/files/deliveries.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 
 /**
@@ -77,6 +79,49 @@ export async function seedLibraryFile(
   return id;
 }
 
+/** Records a delivered file through the same blob and event transaction as Deliver. */
+export function seedDeliveredFile(
+  app: Pick<INestApplicationContext, "get">,
+  orgId: string,
+  conversationId: string,
+  file: SeedFile,
+  sourcePath = `/workspace/${file.name}`,
+): Promise<{ artifactId: string; objectKey: string }> {
+  return withOrgScope(orgId, async () => {
+    const deliveries = app.get(FileDeliveries);
+    const sha256 = createHash("sha256").update(file.bytes).digest("hex");
+    const blob = await deliveries.ensureBlob(orgId, sha256, file.bytes, {
+      contentType: file.contentType,
+    });
+    const artifactId = randomUUID();
+    const metadata = {
+      name: file.name,
+      contentType: file.contentType,
+      size: file.bytes.byteLength,
+      sourcePath,
+    };
+    await deliveries.appendDelivered(
+      orgId,
+      conversationId,
+      [
+        {
+          type: "artifact_created",
+          payload: {
+            ...metadata,
+            artifactId,
+            fileId: artifactId,
+            objectKey: blob.objectKey,
+            sha256,
+            callId: `call-${artifactId}`,
+          },
+        },
+      ],
+      [{ ...metadata, id: artifactId, blobId: blob.id, origin: "delivered" }],
+    );
+    return { artifactId, objectKey: blob.objectKey };
+  });
+}
+
 /** The object key of a file's blob (to delete or replace the bytes under it). */
 export async function blobKeyOf(db: KernelSchemaDb, fileId: string): Promise<string> {
   const row = await db
@@ -109,13 +154,15 @@ export async function seedAttachedFile(
   file: SeedFile,
   opts: { key?: (fileId: string) => string } = {},
 ): Promise<string> {
-  const id = await seedLibraryFile(app, orgId, accountId, file, { ...opts, status: "ready" });
-  await app
-    .get(KernelDb)
-    .insertInto("conversation_files")
-    .values({ conversation_id: conversationId, file_id: id, org_id: orgId, role: "attached" })
-    .execute();
-  return id;
+  return withOrgScope(orgId, async () => {
+    const id = await seedLibraryFile(app, orgId, accountId, file, { ...opts, status: "ready" });
+    await app
+      .get(KernelDb)
+      .insertInto("conversation_files")
+      .values({ conversation_id: conversationId, file_id: id, org_id: orgId, role: "attached" })
+      .execute();
+    return id;
+  });
 }
 
 /**

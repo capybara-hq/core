@@ -4,6 +4,7 @@ import type { FastifyReply } from "fastify";
 import { sql } from "kysely";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { avatarColumns, ownAvatar, safeSsoUrl } from "./account-avatar.js";
 import { AccountAvatarsService } from "./account-avatars.service.js";
@@ -60,28 +61,31 @@ export class AccountAvatarController {
       return notFound();
     };
     if (reader.mustChangePassword && accountId !== reader.id) throw refuse();
-    const row = await this.db
-      .selectFrom("accounts")
-      .select((eb) => avatarColumns(eb, "accounts", "target"))
-      .where("accounts.id", "=", accountId)
-      .$if(!reader.isSuperAdmin, (q) =>
-        q.where((eb) =>
-          eb.or([
-            eb("accounts.id", "=", reader.id),
-            eb.exists(
-              eb
-                .selectFrom("memberships as target_m")
-                .innerJoin("memberships as reader_m", "reader_m.org_id", "target_m.org_id")
-                .innerJoin("orgs as shared_org", "shared_org.id", "target_m.org_id")
-                .select(sql<number>`1`.as("one"))
-                .where("target_m.account_id", "=", eb.ref("accounts.id"))
-                .where("reader_m.account_id", "=", reader.id)
-                .where("shared_org.deleted_at", "is", null),
-            ),
-          ]),
-        ),
-      )
-      .executeTakeFirst();
+    // org-filter: deployment-wide check for any live org shared by the authenticated reader and target.
+    const row = await asPlatform("Check avatar visibility across the reader's memberships", () =>
+      this.db
+        .selectFrom("accounts")
+        .select((eb) => avatarColumns(eb, "accounts", "target"))
+        .where("accounts.id", "=", accountId)
+        .$if(!reader.isSuperAdmin, (q) =>
+          q.where((eb) =>
+            eb.or([
+              eb("accounts.id", "=", reader.id),
+              eb.exists(
+                eb
+                  .selectFrom("memberships as target_m")
+                  .innerJoin("memberships as reader_m", "reader_m.org_id", "target_m.org_id")
+                  .innerJoin("orgs as shared_org", "shared_org.id", "target_m.org_id")
+                  .select(sql<number>`1`.as("one"))
+                  .where("target_m.account_id", "=", eb.ref("accounts.id"))
+                  .where("reader_m.account_id", "=", reader.id)
+                  .where("shared_org.deleted_at", "is", null),
+              ),
+            ]),
+          ),
+        )
+        .executeTakeFirst(),
+    );
     if (!row) throw refuse();
 
     let location: string | null = null;

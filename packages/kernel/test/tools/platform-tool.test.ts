@@ -2,6 +2,7 @@ import { ToolError } from "@capybara-hq/plugin-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ApiError } from "../../src/errors.js";
+import { currentScope, scopeKey, withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
 import { PLATFORM_UNAVAILABLE_OFF } from "../../src/platform/availability.js";
 import { nextStepFor, OPERATION_ERROR_NEXT, toToolError } from "../../src/platform/errors.js";
@@ -238,6 +239,59 @@ const policyCtx: CallPolicyContext = {
   conversationId: "conv-1",
   runId: "run-1",
 };
+
+it("scopes deployment operations after authorization and preserves the org for actor checks", async () => {
+  const ops = new PlatformOperations();
+  const seen: string[] = [];
+  const observe = () => {
+    seen.push(scopeKey(currentScope()));
+  };
+  ops.register([
+    defineOperation({
+      id: "extensions.scope-test",
+      description: "Check the deployment scope.",
+      input: z.object({}),
+      example: {},
+      authz: { superAdmin: true },
+      mirrors: [],
+      confirm: "platform",
+      precheck: async () => {
+        observe();
+        return { ok: true };
+      },
+      summary: () => {
+        observe();
+        return { zh: "范围", en: "Scope" };
+      },
+      run: async () => {
+        observe();
+        return {};
+      },
+    }),
+  ]);
+  const scopedTool = platformTool({
+    ops,
+    actor: {
+      facts: async () => {
+        observe();
+        return facts;
+      },
+    },
+    docs: { topics: () => [], read: () => null },
+    setting: async () => "on",
+  });
+  const input = { action: "call", operation: "extensions.scope-test", params: {} };
+  await withOrgScope(ctx.orgId, async () => {
+    expect((await scopedTool.callPolicy?.(input, policyCtx))?.policy).toBe("deny");
+    expect(seen).toEqual(["org:org-1"]);
+    seen.length = 0;
+    facts = { ...ADMIN, isSuperAdmin: true };
+    expect((await scopedTool.callPolicy?.(input, policyCtx))?.policy).toBe("ask");
+    await scopedTool.run(input, ctx);
+    expect(seen).toEqual(["org:org-1", "platform", "platform", "org:org-1", "platform"]);
+    expect(scopeKey(currentScope())).toBe("org:org-1");
+  });
+});
 
 /** Runs the tool and parses its JSON text result. */
 async function run(input: Record<string, unknown>): Promise<Record<string, unknown>> {

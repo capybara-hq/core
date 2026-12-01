@@ -132,18 +132,10 @@ Only built-in (bootstrap) plugins may be installed first and have their permissi
 
 ### 4.2 Org admin
 
-An org admin can upload a plugin package, or a single skill `.zip`, from the workspace (decided):
-
-- **without an extension**: installed at once, owned by the org, scope "named: this org";
-- **with an extension**: stored as pending; the super admin reviews it in 待确认 (the same review
-  as §4.1) and confirming installs it, owned by the org, scope "named: this org". Until then the org
-  sees 等待超级管理员确认 and nothing of the plugin is usable, not even its skills (designer's
-  call: one plugin, one state).
-
-Extension names stay deployment-global (`extension_installs` PK `name`, `extension_name_owners`): an
-org upload whose extension name is taken is refused at upload, naming the owner. The confirmation
-text says plainly that the code runs in the kernel process for the whole deployment, whatever its
-scope.
+An org admin can upload a plugin package, or a single skill `.zip`, from the workspace.
+The upload accepts declarative packages. The org reviews and confirms the package, which
+installs in scope `named: [owner]`. Packages carrying a server extension or browser client code
+are refused during upload. A super admin may import such packages as platform plugins.
 
 ## 5. Scope
 
@@ -405,7 +397,7 @@ A full map is in the brainstorming record; the facts that shape the work:
 - Whether the work ships in phases. Suggested order (designer's call): (1) import = install, scope
   for plugins and extensions, the new admin 插件 / 扩展 pages and workspace pages, bootstrap plugins
   as built-in; (2) deployment-level skills, connector templates and agent templates with scope and
-  independent updates; (3) org uploads with super admin confirmation; (4) agent templates as agent
+  independent updates; (3) declarative org uploads; (4) agent templates as agent
   starters.
 - HTTP routes and their shapes; the review's exact layout; empty and loading states.
 
@@ -531,7 +523,7 @@ they win. Cited in code and docs as "ruling <id>".
   Amended by 2026-11-24-plugin-pages-redesign-design.md §5.2.3: an update creates a connector for every added template in each org where the plugin is on (deferred until the connector plugin is on in that org, then created by the ensure job and the template-connector sweep).
 - **P2-10** An installed plugin with an on template lacking a connector is `needs_config` in the org,
   and `POST /orgs/:orgId/catalog/:itemId/connectors` creates the missing connectors (补充配置).
-  Amended by 2026-11-24-plugin-pages-redesign-design.md §5.2.3: plugin `needs_config` comes only from an invalid effective extension config; a missing template connector is created by install, upgrade, the ensure job, the sweep or the startup reconciler, so no plugin waits for one.
+  Amended by 2026-11-24-plugin-pages-redesign-design.md §5.2.3: plugin `needs_config` comes only from an invalid effective extension config; a missing template connector is created by install, upgrade, the ensure job or the cursor-based sweep, so no plugin waits for one.
 - **P2-11** (§9, goal 5) `GET admin/components` also lists org-owned skills and agent templates
   (owner = the org, read-only in the admin console), with the tabs 全部 / 平台 / 组织创建.
 - **P2-12** Scope sync failures are kept in `plugin_scope_sync_failures` (migration 0083), one row per
@@ -562,11 +554,10 @@ The rulings of §13.5 and §13.6 stay binding. Cited in code and docs as "ruling
 
 ### 14.1 Decided by the maintainer (2026-11-06)
 
-1. **Org uploads.** An org admin uploads a plugin package (`.tgz`) or a single skill `.zip` from the
-   workspace. A package without an extension installs at once, owned by the org, scope
-   `named: [owner]`. A package with an extension stays pending until the super admin confirms it in
-   待确认; until then nothing of the plugin is usable. **Every** new version of an org plugin that
-   carries an extension needs confirmation again; a new version without an extension applies at once.
+1. **Org uploads.** An org admin uploads a declarative plugin package (`.tgz`) or a single skill
+   `.zip` from the workspace. The owner confirms the review. A new plugin is installed for its
+   owner and a new version applies through the owner update. Only the super admin's platform
+   import path accepts an extension or browser client code.
 2. **Names.** Extension names and plugin names stay deployment-global. A taken name is refused at
    upload, and the refusal names the owner (平台 or the org's name). `customSkills` /
    `customConnectors` = `deny` also blocks org plugin uploads.
@@ -626,29 +617,13 @@ Uploads
   only between the org's prepare and its confirm, so the 24 h TTL stays; the pending state is written
   at the org's confirm as a committed catalog item and version, so nothing later reads staging.
   Org routes only see their org's staging rows, admin routes only the platform's.
-- **P3-9** Pending state: `catalog_items.awaiting_confirmation boolean` (a first version not
-  confirmed yet) and `pending_version text NULL` with `pending_by` / `pending_at` (a version waiting
-  for the super admin; equals `latest_version` while `awaiting_confirmation`). While awaiting, the
-  item has no platform components, is never installed by the scope sync or an org switch, is in no
-  org's catalog except the owner's (as 等待超级管理员确认), is no dependency target, not requestable,
-  refused by scope edits (409 `catalog.item_pending`) and skipped by the `platform-components-migrate`
-  job. A pending new version leaves the item serving its platform version, and the generic platform
-  update route refuses that version (409 `catalog.item_pending`: confirm it in 待确认).
-- **P3-10** An org confirm with an extension stores the package (content-addressed, nothing runs),
-  claims the extension name in `extension_name_owners` under the install lock, and writes no
-  permission snapshot and no install. The super admin's existing confirmation (`POST
-  admin/catalog/items/:id/confirm` with the permissions digest) is extended: it approves, installs or
-  upgrades the extension, writes the platform components (first version) or runs the platform update
-  to the pending version, clears the pending state, enqueues the scope sync and notifies the owner
-  (`upload_confirmed`). New: `POST admin/catalog/items/:id/reject { reason? }` (a first version: the
-  item is soft-deleted and the name claim released; a new version: the pending state is cleared),
-  owner notice `upload_rejected`. The owner org may withdraw a pending upload
-  (`DELETE orgs/:orgId/owned-plugins/:id/pending`), with no notice.
-- **P3-11** A second upload while a version is pending replaces the pending one; the super admin's
-  confirmation carries the digest they reviewed, so a confirmation of the replaced one is stale
-  (409 `extension.approval_stale`).
-- **P3-12** A new version without an extension (including one that drops the previous version's
-  extension: removing code runs none) applies at once through the platform updater acting for the
+- **P3-9** Org uploads may contain declarative content such as skills, agent templates, connector
+  templates and themes. The package reader refuses any `extension` section, including browser
+  client declarations in `extension.client`, with 403 `catalog.org_upload_code` before staging.
+- **P3-10** An org confirms its own staged declarative package. A new item is installed in its owner
+  org. To distribute a package with an extension, ask a super admin to import it as a platform plugin.
+- **P3-11** A new version uses the same code restriction as a first upload.
+- **P3-12** A new declarative version applies at once through the platform updater acting for the
   owner org; the org's review shows the update preview, and one hash covers both. A failure undoes the
   update (as today) and leaves the version imported; uploading it again retries.
 - **P3-13** Dependencies of an org upload must each resolve to a confirmed, non-disabled item the
@@ -659,7 +634,7 @@ Uploads
 - **P3-14** Names: prepare and, under the item-name lock, commit refuse a plugin name live for
   another owner: 409 `plugin.name_taken` with `owner: { kind: "platform" } | { kind: "org", orgId,
   name }`; the same `owner` is added to `extension.name_conflict` (package → item → owner). A super
-  admin import of a name an org owns is refused too (the super admin acts on it in 待确认). The same
+  admin import of a name an org owns is refused too. The same
   org uploading its own name is a new version.
 - **P3-15** `customSkills` **or** `customConnectors` = `deny` refuses every org plugin upload
   (403 `catalog.custom_disabled`), whatever the package carries.
@@ -681,23 +656,17 @@ Sharing
   removed from its list, platform notice `ownership_transferred`); otherwise removed as usual. The
   preview lists the other orgs (their names are already disclosed by `item_shared` notices) and the
   owner's agents that lose it.
-- **P3-20** Org deletion runs the same rule for every item the org owns, inside
-  `OrgsService.softDeleteIn`'s transaction (PG writes only); pending uploads are removed (first
-  version) or cleared (new version). Removing an org-owned plugin also uninstalls its extension when
-  no live item references it: after the commit, a job `owned-plugin-cleanup-<itemId>` on
-  `cap-kernel-maintenance`, with a daily `@LockedCron` sweep (worker-only) repairing lost enqueues.
-- **P3-21** A super admin confirmation racing a removal re-reads the pending state under the item row
-  lock at each step; when the item was removed meanwhile, the cleanup job takes the just-installed
-  extension out and the confirmation answers 409 `catalog.item_removed`.
+- **P3-20** Org deletion runs the same rule for every item the org owns inside
+  `OrgsService.softDeleteIn`'s transaction.
+- **P3-21** Org upload confirmation rechecks that the owner org is live and that the actor is
+  still authorized inside the org row lock.
 
 Notices
 
 - **P3-22** `org_notices.kind` gains `item_shared` (an org added to the list, or the scope widened;
   the detail names the org, or 全部组织), `shared_item_updated` (to the orgs where a shared org-owned
-  item is on, except the owner), `upload_confirmed` and `upload_rejected`. A new `platform_notices`
-  table (kind `ownership_transferred`, dismissed by any super admin) feeds the platform inbox, which
-  also gains `org_upload_pending` (an org-owned item waiting in 待确认; such items leave
-  `permission_confirmation`).
+  item is on, except the owner). The platform inbox includes the `ownership_transferred` notice,
+  which a super admin may dismiss.
 
 Admin component routes and 新建技能
 
@@ -712,8 +681,6 @@ Admin component routes and 新建技能
 
 Rulings made during implementation (2026-11-06)
 
-- **P3-12'** (controller) A version without an extension that drops the previous version's extension
-  applies at once (removing code never widens trust); the orgs using it get `shared_item_updated`.
 - **P3-15'** (controller, replaces P3-15) `customSkills` = deny refuses org uploads carrying skills or
   agent templates, `customConnectors` = deny those carrying connector templates; a package with
   neither is allowed.
@@ -723,25 +690,18 @@ Rulings made during implementation (2026-11-06)
   `catalog.not_shareable`) before any request is marked.
 - **P3-27** `catalog.owner_required` also guards a component's own `named` scope; ownership transfer
   writes the list directly.
-- **P3-28** Org uploads refuse a plugin or extension name in the bundled bootstrap manifest or in any
-  marketplace entry the deployment has read (409 `plugin.name_reserved`); bootstrap takes no name over.
+- **P3-28** Org uploads refuse a plugin name reserved by the bundled bootstrap manifest or by a
+  marketplace entry the deployment has read (409 `plugin.name_reserved`).
 - **P3-29** The org upload route checks membership and `catalog.upload` before reading the body.
 - **P3-30** An owner may move its plugin to a lower version; the review shows the downgrade and the
   using orgs get `shared_item_updated`.
-- **P3-31** The super admin's confirmation of an org upload carries `pendingDigest(sha256,
-  reviewHash)`, tied to the exact package.
-- **P3-32** An awaiting item that gets a version without an extension takes it as its first version
-  (installed, pending cleared, name claim released; the old digest answers 409
-  `extension.not_pending`).
-- **P3-33** An upload claims its extension name before the plugin-name check.
-- **P3-34** A pending or rejected version never becomes `latest_version`; every reader of an
-  org-owned item (resolution, scope sync, migration job, org catalog views) reads applied versions only.
-- **P3-35** `confirmOrgUpload` runs every step under the item's lock; the take-out runs only when the
-  confirmation did not win.
-- **P3-36** A confirmation whose extension name has a leftover install of another package is refused
-  (409 `extension.name_conflict`): org code never inherits another package's config or secrets.
-- **P3-37** Approve before applying (pending restored on failure); a super admin delete of an awaiting
-  item and the take-out release its name claim; the generic update refuses a never-applied org version.
+- **P3-31 through P3-33** An org reviews and confirms its own declarative upload with the staging
+  review hash. The package may not claim an extension name.
+- **P3-34** Each reader of an org-owned plugin uses its applied version, including dependency
+  resolution, scope sync and the org catalog.
+- **P3-35 through P3-37** The item-name lock serializes competing uploads during confirmation. The
+  owner update holds the per-item update lock. The generic platform update refuses unapplied org
+  versions.
 - **P3-38** A scope sync job whose extension is enabled but not loaded on its replica converges its
   other pairs, then fails, and BullMQ retries it with the scope queue's one backoff (its last attempt
   installs anyway and records what fails); the item sync is owed by the extension's deploy, so no
@@ -770,16 +730,33 @@ Rulings made during implementation (2026-11-06)
   `PlatformPluginUpdater.commit` locks the connector orgs and the owner org first. Files of deleted
   promoted skills under `deployment/` are not collected in phase 3.
 - **P3-51** An npm package name is an identity only within one owner: an org upload whose package
-  another owner holds (another org, the platform, a removed item whose extension is still installed
-  or claimed) is refused with 409 `plugin.name_taken` naming the owner; the cleanup's `referenced` and
-  the confirm's existing-install check compare the catalog item and its owner, never the package name
-  alone.
-- **P3-52** Version rows record `applied_at` / `rejected_at` (migration 0084); the generic update, org
-  version lists, dependency resolution and the admin item views of platform items use only applied,
-  not rejected versions, whoever owns the item, so a transfer never makes an unapplied or rejected
-  upload a usable platform version.
+  another owner holds is refused with 409 `plugin.name_taken` naming the owner.
+- **P3-52** Version rows record `applied_at`. The generic update, org version lists, dependency
+  resolution and the admin views of platform items use applied versions, whoever owns the item.
+  An ownership transfer preserves that distinction. This keeps a failed owner update out of the
+  platform version list.
 
-### 14.3 Not in phase 3
+### 14.3 Retiring code-bearing org upload state
+
+Migration `0206_retire_org_extension_uploads.sql` soft-deletes items still waiting for their
+first confirmation and releases unused extension name claims for those items. An interrupted
+confirmation may have enabled an install before the catalog item was confirmed. The migration
+disables that install and preserves its name claim. It clears all pending upload metadata and
+keeps rejected versions unapplied.
+
+An active org-owned plugin with an extension becomes platform-owned with scope
+`named: [former owner]`. The former owner's switch and the extension's installation stay in
+place. The plugin's components move to the platform and retain their origins and independent
+scopes. An `ownership_transferred` notice records the transfer for super admins. Each transfer
+records its scope sync in the same transaction. Declarative org-owned items retain
+their owners and applied versions.
+
+Before deleting the old cleanup jobs, the migration disables installs still attached to a deleted
+org-owned item. An install already adopted by a live catalog item for the same package stays
+enabled. The migration deletes the retired upload decision notices, narrows the organization
+notice constraint to the supported kinds, and drops the approval columns.
+
+### 14.4 Not in phase 3
 
 Editing a skill's text after creation, files for 新建技能, org-created agent templates and
 用它创建智能体 (phase 4), an org changing who it shares with, and per-org versions of shared items.

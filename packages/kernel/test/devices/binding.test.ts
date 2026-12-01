@@ -17,6 +17,7 @@ import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../src/devices/device-projects.service.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { ApiError } from "../../src/errors.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { createFakeSandbox } from "../fixtures/plugins/device-fake/index.js";
@@ -630,13 +631,15 @@ describe("binding a conversation to a project", () => {
     const projects = k.app.get(DeviceProjectsService);
     const message = { text: "hello", clientMessageId: randomUUID() };
     const send = () =>
-      convs.createWithMessage(
-        orgId,
-        m.id,
-        agentId,
-        message,
-        { deviceId: device, project: "core" },
-        { source: "web" },
+      withOrgScope(orgId, () =>
+        convs.createWithMessage(
+          orgId,
+          m.id,
+          agentId,
+          message,
+          { deviceId: device, project: "core" },
+          { source: "web" },
+        ),
       );
     const original = projects.resolveForBinding.bind(projects);
     let first: Awaited<ReturnType<typeof send>> | undefined;
@@ -910,16 +913,18 @@ describe("project skills before a conversation's first run (design 2026-11-28)",
     const m = await member();
     const device = await localDevice(m.id, { projects: [CORE] });
     const send = () =>
-      k.app
-        .get(ConversationsService)
-        .createWithMessage(
-          orgId,
-          m.id,
-          agentId,
-          { text: "1063", clientMessageId: randomUUID(), skill: { name: "project:fix-issue" } },
-          { deviceId: device, project: "core" },
-          { source: "web" },
-        );
+      withOrgScope(orgId, () =>
+        k.app
+          .get(ConversationsService)
+          .createWithMessage(
+            orgId,
+            m.id,
+            agentId,
+            { text: "1063", clientMessageId: randomUUID(), skill: { name: "project:fix-issue" } },
+            { deviceId: device, project: "core" },
+            { source: "web" },
+          ),
+      );
     await expect(send()).rejects.toMatchObject({
       code: "skill.not_invocable",
       details: [{ reason: "not_found" }],

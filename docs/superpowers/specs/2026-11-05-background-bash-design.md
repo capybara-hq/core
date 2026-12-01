@@ -108,9 +108,9 @@ shown as failed, a wait shown as "Reading file") is core#385.
 ### 2.3 `TaskStop`
 
 - **Input:** `task_id`.
-- **Behaviour:** sends `SIGTERM` to every process in the task's session (`pkill -TERM -s <sid>`),
-  then `SIGKILL` after 5 s (§4.2 explains why the session rather than a process group). The result
-  gives the final status and the last 20 lines of output.
+- **Behaviour:** the provider stops the task identified by its exact execution reference,
+  with a five-second grace period. The result gives its status and the last 20 retained
+  lines when available.
 - Stopping a task that has already finished is not an error: the result says it had already
   finished.
 - **A stop is durable intent** (fix 2026-11-25, core#846): before the device is asked, the stop is
@@ -213,117 +213,31 @@ next person message would pick it up.
 
 ### 4.1 State
 
-- A new table, `capybara.background_tasks`:
-  - `id` (`bt_` + 6 base32), `org_id`;
-  - `conversation_id`: the owner, which is the child conversation for a sub-agent;
-  - `sandbox_conversation_id`: the root, which owns the sandbox;
-  - `run_id` and `call_id` of the launch;
-  - `trigger_account_id`;
-  - `description` and `command` (the command is kept for display and audit);
-  - `sid`: the session id, which is the pid that `setsid` started. It is null while a launch is
-    reserved (the row is inserted, counted against `maxTasks`, before the launch exec); the poller
-    and stops skip such a row, and a failed launch finishes it as `failed`;
-  - `output_path`, relative to `/workspace` (`.capybara/tasks/<id>.out`);
-  - `status`: `running`, `completed`, `failed`, `stopped`, `timed_out` or `lost`, plus a
-    `lost_reason`;
-  - `exit_code`;
-  - `started_at`, `finished_at`, `deadline_at`;
-  - `sandbox_created_at`: the sandbox instance the task runs in. The kernel's instance check uses
-    the handle plus `created_at` (`isInstance()`). `sandboxes.generation` is a fencing counter that
-    every lease bumps, so it can't tell whether the sandbox was rebuilt;
-  - `kill_pending`: a task marked lost while its process may still exist (§4.3);
-  - `read_offset`: the bytes `TaskOutput` has already returned.
-- Indexes:
-  - `(sandbox_conversation_id) WHERE status = 'running'`;
-  - `(conversation_id, started_at DESC)`.
-- Rows are deleted with their conversation. Finished rows are pruned after
-  `tools.outputRetentionDays`.
+The `background_tasks` row holds the originating conversation, root conversation, device, run,
+tool call and trigger account. It records launch state and the exact operation and execution
+reference, with the recorded instance generation. State, finish reason and output cursor support
+the API and tools. A durable cancellation records its requester, claim and retry outcome.
 
-### 4.2 Launch: no sandbox contract change
+The root conversation indexes concurrent task count. Conversation and run lookups support
+normal access and cleanup. Conversation deletion removes its task rows, and terminal rows are
+pruned after the configured retention period. An independently owed operation revocation
+carries the exact reference even after the task row is gone.
 
-- The command must outlive the exec. sandbox@1 has no detach primitive, but `exec` waits only for
-  its process and its stdio. So the launch is one short exec under the call's shared lease. It:
-  1. runs with `cwd: /workspace`. Every path is relative (`.capybara/tasks/<id>.*`), so a provider
-     that maps `/workspace` (sandbox-fake) needs no rewriting inside the script;
-  2. writes the command to `.capybara/tasks/<id>.sh`. The command arrives base64 in the exec, so
-     nothing is quoted by hand;
-  3. runs `setsid nohup sh -c 'timeout -s KILL <s> bash <id>.sh; echo $? > <id>.exit' > <id>.out 2>&1 < /dev/null & echo $!`.
-     The command runs in `bash`, the shell a foreground `Bash` call uses (sandbox-docker and
-     sandbox-e2b run `/bin/bash -c`), so bash syntax works the same in the background. `$!` is
-     written to `<id>.sid` before it is printed, so a launch that ends before its output comes back
-     (aborted, timed out) still leaves the id of what it started, which the launch then kills;
-  4. reads the pid. It is the session id (`sid`). GNU `timeout` without `--foreground` puts itself
-     in a process group of its own, so the command does not run in the `setsid` process group.
-     The session holds every process: stopping uses `pkill -s <sid>` and liveness uses
-     `pgrep -s <sid>`, the same approach as sandbox-docker's `KILL_TREE`.
-- This works on every provider that runs `sh` and `bash` with `setsid`, `nohup`, `timeout`, `pkill`,
-  `pgrep` and `base64`:
-  sandbox-docker and sandbox-e2b. A provider without them fails the launch with a readable error.
-- **macOS devices** (no `setsid`, no GNU `timeout`, `pgrep` / `pkill` without `-s`; inside the OS
-  sandbox a command can neither list processes nor signal another command's processes). Every
-  script starts with a mode test: where `pgrep -s 0` works (exit 0 or 1) it uses the session as
-  above; elsewhere the process group:
-  - the launch runs a small perl launcher (`perl` ships with macOS) under `nohup`. It calls
-    `setsid()` to leave the exec's group, starts `bash <id>.sh` as the leader of a new process
-    group, writes that group id to `<id>.sid` (the launch waits for it and prints it) and watches
-    the group every 0.1 s from outside it: the command's exit status goes to `<id>.exit` and what
-    it left running is SIGKILLed; at the time limit it writes 137 and SIGKILLs the group;
-  - liveness is `kill(0, -<sid>)`, where "not permitted" (a group of another sandboxed command)
-    still means the group exists;
-  - a stop or kill appends the signal to `.capybara/tasks/g<sid>.ctl`; the launcher, which may
-    signal its own group, sends it to the group and writes no exit file afterwards.
-  The programs needed there are `bash`, `perl`, `nohup` and `base64`.
-- **sandbox-fake** (the test fixture, which runs on the host) changes:
-  - it puts small node shims for `setsid`, `timeout`, `pkill -s` and `pgrep -s` first on its PATH,
-    so the tests also run on macOS;
-  - it kills a sandbox's processes on `suspend` and `destroy`, which also emulates Docker.
-- **Consequences:**
-  - the exec wrapper's `timeout`, abort, `killTagged` and `killAll` don't reach the task. Its
-    deadline is its own `timeout -s KILL`, and stopping it is `pkill -s <sid>` (§2.3);
-  - the task holds no lease slot while it runs.
+### 4.2 Managed launch
 
-### 4.3 Status: a poller on the worker
+The provider starts commands through the managed background operation under the device lease.
+The kernel records the launch intent before dispatch and binds the provider's execution
+reference to the exact device and instance generation. Recovery queries that same operation
+after a lost acknowledgement. The task holds no lease slot once it starts.
 
-- `BackgroundTaskPollJob` is a `@LockedInterval("background-task-poll", cfg => cfg.sandbox.background.pollSeconds * 1000)`,
-  default 10 s. It is provided under `WorkerModule`.
-- For each sandbox with running tasks, it goes through a new `SandboxService` entry,
-  `ifRunning(conversationId, fn)`. It takes a shared lease only when the row is `running` and its
-  instance is the one the tasks started in, and it never creates or resumes a sandbox. Otherwise it
-  returns `not_running` or `other_instance`. `withSandbox` would resume, so it doesn't fit. A
-  provider whose `exec` auto-starts a stopped instance behind a `running` row does no harm: the
-  tasks are then found gone (`process_gone`).
-- That exec reports, for every task, whether `<id>.exit` exists, its content, and whether
-  `pgrep -s <sid>` finds a process.
-- **Outcomes:**
-  - an exit file means `completed` (exit 0) or `failed`; exit 137 past the deadline means
-    `timed_out`. A task ends when its command exits: processes it left running in its session
-    (`server &`) are killed in the same exec (the looping session kill) before it finishes, and a
-    task whose session could not be confirmed empty is checked again next poll;
-  - no exit file and no process means `lost` (`process_gone`);
-  - another instance (a rebuild) means `lost` (`sandbox_recreated`);
-  - a sandbox that is suspended or gone means `lost` (`sandbox_suspended` / `sandbox_gone`).
-  - a reservation (`sid` null, no live stop claim) older than `launchAbandonedAfterMs` means `failed`
-    (`launch_abandoned`): the launching process died before it started the command. The threshold is
-    twice the pipeline's limit for a background `Bash` call (the 30 s launch exec plus the tool
-    timeout, `sandbox.lockWaitSeconds` and the setup margin), never under 2 minutes: 690 s with
-    the defaults (30 + 60 + 75 + 180 s, doubled), derived from config, not a constant.
-- **A lost task whose process may live on** gets `kill_pending = true`. This is the case for E2B,
-  whose pause keeps processes, and for a suspended sandbox. Right after any resume of that sandbox,
-  `SandboxService` (under the exclusive lease, next to its existing `killAll`) runs
-  `pkill -KILL -s <sid>` for each `kill_pending` task of that instance and clears the flag. A
-  rebuilt instance has no such processes, so its flags are simply cleared.
-- **Each change** is one transaction: the conditional update from `running` to the new status,
-  and the `background_task_finished` event, appended in the same transaction (`EventLog.append`
-  joins it). After the commit come the notify, the `changed: "background"` frame and, when §3
-  applies, `ensureRun`. A crash between the update and the append can't lose the event.
-- **Keep-alive:** each poll takes and releases a lease, so `last_used_at` stays fresh, and a
-  sandbox with running tasks is never idle-suspended. `maxRunningMinutes` (120) still suspends it;
-  its tasks then become `lost` (`sandbox_suspended`). The Bash description says so.
-- **Stops:** a sub-agent's running tasks are stopped (`pkill -s`, while the sandbox still runs)
-  when its run ends (*my call*). Nobody can read
-  or stop them through the child's model after that. Deleting a conversation stops its tasks. A
-  person can stop any task in the panel. Stopping or aborting a run does not stop its tasks: the
-  same as Claude Code, where Esc leaves background shells running.
+### 4.3 Status and cancellation on the worker
+
+The locked background poller finds work across organizations, then enters each task's organization
+scope. It reads status and output by exact execution reference and retries owed cancellations on the
+recorded instance. The current operation reconciler handles revoked
+starts. A stop, observed exit, or confirmed destruction of the recorded incarnation can settle
+the obligation. A replaced instance, lost supervision or temporary outage cannot establish an
+end. Preserve the original terminal event and the requester's wake rule when a retry settles.
 
 ### 4.4 Replay and evals
 
@@ -383,13 +297,19 @@ next person message would pick it up.
 - `sandbox.background.pollSeconds` (10, hot);
 - `runtime.wakeOnBackgroundTask` (§3).
 
+When the managed revocation retry budget is exhausted, the task shows **End status unknown**
+and directs the person to check whether the task is still running on the device. The dead
+letter preserves the exact revocation for an explicit operator retry. See the
+[permission runtime cutover design](2026-11-16-permission-runtime-cutover-design.md) for the
+delivery budget and the required evidence.
+
 ## 5. The background section (web)
 
 - The properties panel's "后台" / "Background" section lists, newest first:
   - **the conversation's background tasks:**
     - a running row: a spinner, the description, the elapsed time, a stop button, and the task's
       output on click;
-    - a finished row: a status mark (done, failed, stopped, timed out, lost) instead of the spinner;
+    - a finished row: a status mark (done, failed, stopped, timed out, lost, end status unknown) instead of the spinner;
   - **sub-agents**, as today;
   - **each sub-agent's own tasks**, indented under it, while the sub-agent runs.
 - "N 个已完成 ›" counts the finished tasks and sub-agents together. It opens their list in the
@@ -464,38 +384,22 @@ one bullet each.
 - `ifRunning` takes an optional abort signal, so the poll stops at shutdown.
 - The cap refusal ends with ", then retry": the spec's first text failed the tool design check
   (`tool-error-actionable`), and the check is the authority (§2.1 now has the code's text).
-- The cap holds under parallel tool calls: the launch reserves its row first (`running`, `sid` null,
-  counted under a per-sandbox `XactLock`), then launches, then sets `sid`; a failed launch finishes
-  the row `failed`. No process ever runs without a row.
-- The task file runs with the same shell as a foreground `Bash`.
-- That shell is `bash` (the providers run `/bin/bash -c`), not `sh`: dash would silently break bash
-  syntax. `bash` joins the programs a sandbox needs (§4.2).
-- The launch refuses a call without a run, validates the task id and seconds, has a launch-failure
-  test, and a command too large for one exec gets a launch error that names the size limit.
-- Org limits need no background code: `sandboxLimitOverrides` covers only CPU and memory, and
-  `maxCommandSeconds` is deployment-wide, so a background task is limited like a foreground command.
-- The launch writes the session id to `<id>.sid` before printing it, so an abort between `setsid` and
-  the echo can still kill the session; the kill and size wording and the `pkill` exit codes are exact.
-- Stops run inline in the run worker or in the delete request (up to about 5 s): a stop is rare and
-  bounded.
+- The cap holds under parallel tool calls. The launch reserves its row under a root
+  conversation lock and persists the operation before it asks the provider to start.
+- Org CPU and memory limits affect the device as usual. The background command has its
+  own deadline within the deployment's command limit.
 - The event's `outputPath` is absolute (`/workspace/...`), as §2.4 shows it.
 - A stop claims its task in PG before signalling (`stopping_at`); the poll skips claimed rows, and the
   stop's finish is the only one for its task. PG rather than Redis, so the claim lives with the row.
 - A sub-agent's tasks are stopped in `Waits.childFinished`, which every way a child ends goes through,
   not in the run worker. Only the tasks the ending child run started (`run_id`): a follow-up run of
   the same child keeps its own when an older run's end is handled late.
-- A stop that can't confirm the session is empty while the sandbox runs leaves the row `running`
-  (claim cleared) and reports the failure, so the poll and the cap still see the task.
-- Stopping a reservation (`sid` null) sets the claim; the launch then kills the session as soon as it
-  starts and finishes the row `stopped`.
+- A stop with an uncertain outcome leaves the task running and owed, so the poller
+  can retry it and the cap still sees it.
 - A stop claim older than 5 minutes counts as abandoned (`STOP_CLAIM_TTL_MS`), so a crashed stopper
   can't hide a task from the poll.
-- A task whose exit file existed before the SIGTERM finishes by its exit code, not as `stopped` (it
-  "had already finished", §2.3); processes it left running are killed all the same.
-- A reservation stopped during its launch ends `stopped` without an event, and the launching call gets
-  a tool error: the model never saw a started task.
-- The poll fails a reservation still without a session after `launchAbandonedAfterMs` (`launch_abandoned`; §4.3): its
-  launcher died, and it would otherwise hold a cap slot forever.
+- The existing provider outcome determines a verified exit or stop. Unknown or expired
+  launch acknowledgement is reconciled by exact operation identity before terminal settlement.
 - `TaskOutput` and `TaskStop` are offered whenever the agent has `Bash` (the registry adds them); a
   definition need not name them, or an agent could start tasks it can neither read nor stop. Old
   recordings of a `Bash` agent show the expected `tools_changed`.

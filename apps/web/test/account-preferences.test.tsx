@@ -6,6 +6,7 @@ import zh from "../messages/zh.json";
 import { timeZoneOptions } from "../src/lib/account-preferences";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
+import { ORG_SETTINGS, orgSettingsReply } from "./support/org-settings";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { openSelect, optionOf, pickOption } from "./support/select";
@@ -24,7 +25,7 @@ const api = (routes: Parameters<typeof stubApi>[0]) =>
     [`GET ${BASE}/themes`]: () =>
       json(200, { themes: [], resolved: null, org: { id: null, personal: "allowed" } }),
     "GET /api/v1/platform/theme": () => json(200, null),
-    [`GET ${BASE}/settings`]: () => json(200, { settings: {}, deployment: { compaction: {} } }),
+    [`GET ${BASE}/settings`]: () => json(200, ORG_SETTINGS),
     ...routes,
   });
 
@@ -149,10 +150,7 @@ describe("/account/preferences: idle compaction", () => {
     api({
       [`GET ${PREFS}`]: () => json(200, { timeZone: null, theme: null, idleCompaction: null }),
       [`GET ${BASE}/settings`]: () =>
-        json(200, {
-          settings: { compaction: { idleEnabled: false } },
-          deployment: { compaction: {} },
-        }),
+        json(200, orgSettingsReply({ settings: { compaction: { idleEnabled: false } } })),
     });
     await renderRouteWithCache("/account/preferences", lastStubRoutes(), { locale });
     const section = await sectionOf(m.title);
@@ -178,7 +176,7 @@ describe("/account/preferences: idle compaction", () => {
     const section = await sectionOf(m.title);
     const toggle = within(section).getByRole("switch", { name: m.label });
     expect(toggle.hasAttribute("disabled")).toBe(true);
-    release(json(200, { settings: {}, deployment: { compaction: {} } }));
+    release(json(200, ORG_SETTINGS));
     await vi.waitFor(() =>
       expect(within(section).getByRole("switch", { name: m.label }).hasAttribute("disabled")).toBe(
         false,

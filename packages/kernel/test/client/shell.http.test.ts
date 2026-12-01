@@ -2,7 +2,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type OrgEnv, startOrgEnv } from "../catalog/org-env.js";
 import { accountsFor } from "../helpers/identity.js";
 import { createOrg, enableExtensions, PW, type Req } from "../helpers/runs.js";
-import { clientPlugin, importClientPlugin, setKillSwitch, sha256, signIn } from "./client-env.js";
+import {
+  clientPlugin,
+  importClientPlugin,
+  setKillSwitch,
+  sha256,
+  signIn,
+  stageClientPlugin,
+} from "./client-env.js";
 
 /**
  * The shell reads of client extensions (client extensions spec §9.2, §9.6, §10.2; plan Task 10):
@@ -147,26 +154,14 @@ describe("client shell reads", () => {
         },
       ],
     });
-    // an awaiting org upload switched on in the org is not listed
+    // A stored build must also be deployed before the org shell lists it.
+    const name = "cx-staged";
     const bytes = await clientPlugin({
-      name: "cx-org",
+      name,
       components: [{ id: "hud", slot: "conversation.properties.section" }],
     });
-    const base = `/api/v1/orgs/${env.orgId}/catalog/uploads`;
-    const p = await env.boss({
-      method: "POST",
-      url: `${base}/file`,
-      headers: { "content-type": "application/octet-stream" },
-      payload: Buffer.from(bytes),
-    });
-    expect(p.statusCode, p.body).toBe(200);
-    const c = await env.boss({
-      method: "POST",
-      url: `${base}/${p.json().stagingId}/confirm`,
-      payload: { reviewHash: p.json().review.reviewHash },
-    });
-    expect(c.statusCode, c.body).toBe(201);
-    await enableExtensions(env.db, env.orgId, "cx-org");
+    await stageClientPlugin(env, bytes);
+    await enableExtensions(env.db, env.orgId, name);
     expect((await orgRead(env.mem)).items.map((i) => i.plugin)).toEqual([PAGE, PLAIN]);
   });
 

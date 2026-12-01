@@ -15,7 +15,6 @@ import {
 import { deviceLabel } from "../../devices/label.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { rootConversationOf } from "../../runtime/subagents/child.js";
-import { LOCAL_RETIREMENT_PROVIDER } from "../../sandbox/providers.js";
 import { defineOperation, type OperationContext, type PrecheckResult } from "../operation.js";
 import { PlatformOperations } from "../registry.js";
 import { precheckBy, viaAgent } from "./errors.js";
@@ -44,36 +43,6 @@ function stateOf(e: DeviceView): { state: string; reason?: string; next?: string
         e.report?.reset === false
           ? "Its provider offers no file reset: ask the person to set the device up again where its provider keeps its files, or use another device."
           : "Wipe its files with devices.reset-files to use it again.",
-    };
-  }
-  if (e.reconcileRequired) {
-    return {
-      state: "reconcile_required",
-      reason:
-        "Its sandbox limits must be established again after the permission migration; nothing runs on it until then.",
-      next: "Rebuild its files with devices.reset-files (the workspace is wiped), or ask the person to do it on its device page.",
-    };
-  }
-  if (e.retirement === "recreateRequired") {
-    if (e.provider === LOCAL_RETIREMENT_PROVIDER && e.dialIn)
-      return {
-        state: "recreate_required",
-        reason: "Earlier background work on the connected machine has not been confirmed stopped.",
-        next: "Ask the device owner to open the device page and choose Check again.",
-      };
-    return {
-      state: "recreate_required",
-      reason:
-        "Background work an earlier instance of it started may still run and can no longer be confirmed stopped; nothing runs on it.",
-      next: "Ask the person to delete the device and create it again (a device served by their own machine: sign the machine in again); use another device meanwhile.",
-    };
-  }
-  if (e.retirement === "pending") {
-    return {
-      state: "retirement_pending",
-      reason:
-        "An earlier instance of it has not been confirmed destroyed yet; nothing runs on it until its provider confirms it.",
-      next: "It is retried on its own; use another device meanwhile.",
     };
   }
   return { state: e.instance?.status ?? "ready" };

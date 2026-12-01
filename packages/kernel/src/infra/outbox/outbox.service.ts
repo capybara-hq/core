@@ -135,6 +135,17 @@ export class OutboxService {
     });
   }
 
+  /** Parks an exhausted operation directly in the admin dead-letter queue with its retry payload. */
+  @Transactional({ propagation: "mandatory" })
+  async addDead<T>(job: OutboxJob<T>, attempts: number, reason: string): Promise<void> {
+    await asPlatform("the outbox is a deployment-wide table", () =>
+      this.db
+        .insertInto("outbox")
+        .values({ ...rowOf(job), dead_at: new Date(), attempts, last_error: reason })
+        .execute(),
+    );
+  }
+
   /**
    * {@link add} for many jobs in one multi-row insert per {@link ADD_MANY_CHUNK} jobs (an eval
    * run's cases). A job whose (queue, jobId) is already owed is skipped without comparing its data.

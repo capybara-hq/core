@@ -2,7 +2,7 @@ import { type CanActivate, type ExecutionContext, Inject, Injectable } from "@ne
 import { Reflector } from "@nestjs/core";
 import type { FastifyRequest } from "fastify";
 import { ApiError } from "../errors.js";
-import { asPlatform, bindRequestScope } from "../infra/database/org-scope.js";
+import { bindRequestScope } from "../infra/database/org-scope.js";
 import { ORG_ACTION_KEY } from "../orgs/org.guard.js";
 import { type Account, AccountsService } from "./accounts.js";
 import { ApiTokenService } from "./api-tokens.js";
@@ -52,7 +52,7 @@ async function resolveBearer(
   const bearer = BEARER_RE.exec(req.headers.authorization ?? "")?.[1];
   if (bearer === undefined) return undefined;
   // looked up by token hash before any org is known: personal tokens have no org (RLS spec §9.4)
-  const rec = await asPlatform("api token lookup by hash", () => s.tokens.authenticate(bearer));
+  const rec = await s.tokens.authenticate(bearer);
   if (!rec) throw new ApiError("auth.required", "Authentication required");
   if (rec.kind === "service") {
     return {

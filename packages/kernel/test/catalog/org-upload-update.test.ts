@@ -480,28 +480,6 @@ describe("owner updates without an extension", () => {
     expect(itemId).toBeTruthy();
   });
 
-  it("a no-extension upload clears a pending version (pre-flight F7)", async () => {
-    const itemId = await sharedCrm();
-    await env.db
-      .updateTable("catalog_items")
-      .set({ pending_version: "1.5.0", pending_by: env.bossId, pending_at: new Date() })
-      .where("id", "=", itemId)
-      .execute();
-    const p = await prepared(
-      env.boss,
-      orgA,
-      await bundlePlugin({ name: "crm", version: "2.0.0", skills: ["crm-notes"] }),
-    );
-    const c = await confirm(env.boss, orgA, p);
-    expect(c.statusCode, c.body).toBe(201);
-    expect(await itemRow("crm")).toMatchObject({
-      platform_synced_version: "2.0.0",
-      pending_version: null,
-      pending_by: null,
-      pending_at: null,
-    });
-  });
-
   it("a failed update retries on re-upload", async () => {
     await sharedCrm();
     const v2 = await bundlePlugin({

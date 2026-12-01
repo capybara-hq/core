@@ -6,15 +6,17 @@ import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { newTaskId, taskOutputPath } from "../../src/background/launch.js";
+import { newTaskId } from "../../src/background/launch.js";
 import { BackgroundTaskPollJob } from "../../src/background/poll.job.js";
 import { type BackgroundTaskRow, BackgroundTaskStore } from "../../src/background/store.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { fakeWorkspaceDir } from "../fixtures/plugins/device-fake/index.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
 import { launchManaged } from "../helpers/background-fake.js";
+import { taskReservation } from "../helpers/background-reservation.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { asUser, cookieJar } from "../helpers/http.js";
@@ -144,7 +146,8 @@ afterAll(async () => {
 });
 
 afterEach(async () => {
-  for (const e of new Set(used)) await sandbox.destroyDevice(e).catch(() => {});
+  for (const e of new Set(used))
+    await withOrgScope(orgId, () => sandbox.destroyDevice(e)).catch(() => {});
   used = [];
   await sql`UPDATE capybara.background_tasks SET status = 'lost', finished_at = now()
     WHERE status = 'running'`.execute(raw);
@@ -310,7 +313,7 @@ describe("background task routes", () => {
         expect([r.statusCode, code(r)]).toEqual([404, "background_task.not_found"]);
       }
     }
-    expect((await store.get(t.id))?.status).toBe("running");
+    expect((await withOrgScope(orgId, () => store.get(t.id)))?.status).toBe("running");
   });
 
   it("stops a task like a person (200, finished stopped, no wake), a sub-agent's too, and audits it", async () => {
@@ -352,12 +355,12 @@ describe("background task routes", () => {
   it("returns a task another stop already claimed as running and stopping (200, not an error)", async () => {
     const c = await conversation();
     const t = await launch(c, "sleep 326");
-    expect(await store.claimStop(t.id)).toBe(true);
+    expect(await withOrgScope(orgId, () => store.claimStop(t.id))).toBe(true);
     const r = await owner({ method: "POST", url: `${base(c.conversationId)}/${t.id}/stop` });
     expect(r.statusCode, r.body).toBe(200);
     expect((r.json() as { task: View }).task).toMatchObject({ status: "running", stopping: true });
     expect((await listOf(c.conversationId))[0]?.stopping).toBe(true);
-    await store.releaseStop(t.id);
+    await withOrgScope(orgId, () => store.releaseStop(t.id));
   });
 
   it("reads the live end of the output; tail above 65536 or below 1 is a 400", async () => {
@@ -413,13 +416,17 @@ describe("background task routes", () => {
     await waitFor(
       async () => {
         await job.pollOnce();
-        return (await store.get(done.id))?.status === "completed";
+        return (await withOrgScope(orgId, () => store.get(done.id)))?.status === "completed";
       },
       15_000,
       "the finished task",
       200,
     );
-    expect(await sandbox.suspendIdle(new Date(Date.now() + 2 * 86_400_000))).toBeGreaterThan(0);
+    expect(
+      await asPlatform("run the idle suspension sweep", () =>
+        sandbox.suspendIdle(new Date(Date.now() + 2 * 86_400_000)),
+      ),
+    ).toBeGreaterThan(0);
     const ev = await owner({ method: "GET", url: `${base(c.conversationId)}/${done.id}/output` });
     expect(ev.statusCode, ev.body).toBe(200);
     expect(ev.json()).toEqual({
@@ -447,28 +454,21 @@ describe("background task routes", () => {
     const c = await conversation();
     const id = newTaskId();
     const startedAt = new Date();
-    await store.insert({
-      id,
-      orgId: c.orgId,
-      conversationId: c.conversationId,
-      sandboxConversationId: c.conversationId,
-      deviceId: c.deviceId,
-      runId: "run-x",
-      callId: "call-x",
-      triggerAccountId: c.accountId,
-      description: "Never started",
-      command: "true",
-      sid: null,
-      outputPath: taskOutputPath(id),
-      startedAt,
-      deadlineAt: new Date(startedAt.getTime() + 60_000),
-      sandboxCreatedAt: null,
-    });
-    // a managed launch refused before it was dispatched: settled, never started
+    await withOrgScope(c.orgId, () =>
+      store.reserveManaged(
+        taskReservation({
+          id,
+          orgId: c.orgId,
+          conversationId: c.conversationId,
+          deviceId: c.deviceId,
+          triggerAccountId: c.accountId,
+          startedAt,
+        }),
+        1,
+      ),
+    );
     await sql`UPDATE capybara.background_tasks SET status = 'failed', finished_at = now(),
-      launch_state = 'terminal', operation_id = ${`op-${id}`}, working_root = '/workspace',
-      retain_until = now() + interval '1 day', output_path = ${`/workspace/${taskOutputPath(id)}`},
-      lost_reason = 'launch refused: the device refused the start'
+      launch_state = 'terminal', lost_reason = 'launch refused: the device refused the start'
       WHERE id = ${id}`.execute(raw);
     const no = await owner({ method: "GET", url: `${base(c.conversationId)}/${id}/output` });
     expect([no.statusCode, code(no)]).toEqual([409, "background_task.output_unavailable"]);
@@ -516,7 +516,7 @@ describe("background task routes", () => {
     await waitFor(
       async () => {
         await job.pollOnce();
-        return (await store.get(done.id))?.status === "completed";
+        return (await withOrgScope(orgId, () => store.get(done.id)))?.status === "completed";
       },
       15_000,
       "the finished task",
@@ -559,7 +559,7 @@ describe("background task routes", () => {
     try {
       await postMessage(owner, orgId, conv, "SCENARIO start");
       await waitForTerminal(db, conv, 1, 30_000);
-      const [task] = await store.listFor([conv]);
+      const [task] = await withOrgScope(orgId, () => store.listFor([conv]));
       expect(task?.status).toBe("running");
       await sse.until((m) => frames(m) >= 1, 10_000, "changed: background on start");
       const before = frames(sse.messages);

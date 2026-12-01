@@ -1,6 +1,7 @@
 import { ToolError, type ToolSpec } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { type ToolView, ToolViewSchema } from "../../conversations/events.js";
+import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
 import type { KernelLogger } from "../../log.js";
 import type { OrgSettings } from "../../orgs/settings.service.js";
 import type { ActorFacts } from "../../platform/actor.js";
@@ -443,6 +444,14 @@ const factsCtx = (ctx: BuiltinCallContext): CallPolicyContext => ({
   runId: ctx.runId ?? null,
 });
 
+/** Called only after the runtime actor is authorized for the operation. */
+function inOperationScope<T>(op: PlatformOperation, orgId: string, run: () => T): T {
+  // org-filter: deployment-wide operation restricted to a verified super admin.
+  return "superAdmin" in op.authz
+    ? asPlatform(`Run verified super admin operation ${op.id}`, run)
+    : withOrgScope(orgId, run);
+}
+
 export function platformTool(deps: PlatformToolDeps): BuiltinTool {
   const spec: ToolSpec = {
     name: BUILTIN.Platform,
@@ -496,19 +505,14 @@ export function platformTool(deps: PlatformToolDeps): BuiltinTool {
     const octx = confirmCtx(ctx, role);
     let personFields: { target: { zh: string; en: string }; fields: PersonFieldSpec[] } | null;
     try {
-      personFields = await personFieldsOf(op, params, octx);
+      personFields = await inOperationScope(op, ctx.orgId, () => personFieldsOf(op, params, octx));
     } catch (e) {
       if (e instanceof PersonFieldsRefused) return deny(e.message);
       // a target that cannot be read (gone, not allowed) is the write's own error
       return deny(toToolError(e, (code) => nextStepFor(op.errors, code, role)).message);
     }
-    const failed = await precheckOf(
-      op,
-      params,
-      ctx,
-      role,
-      deps.precheckTimeoutMs ?? PRECHECK_TIMEOUT_MS,
-      deps.log,
+    const failed = await inOperationScope(op, ctx.orgId, () =>
+      precheckOf(op, params, ctx, role, deps.precheckTimeoutMs ?? PRECHECK_TIMEOUT_MS, deps.log),
     );
     if (failed !== null) {
       const next = resolveNext(failed.next, role) ?? nextStepFor(op.errors, failed.code, role);
@@ -538,10 +542,9 @@ export function platformTool(deps: PlatformToolDeps): BuiltinTool {
       }),
       ...(file !== null && { file }),
     };
-    const [cls, summary] = await Promise.all([
-      classOf(op, params, octx),
-      summaryOf(op, params, sctx),
-    ]);
+    const [cls, summary] = await inOperationScope(op, ctx.orgId, () =>
+      Promise.all([classOf(op, params, octx), summaryOf(op, params, sctx)]),
+    );
     return {
       key,
       policy: "ask",
@@ -689,7 +692,7 @@ export function platformTool(deps: PlatformToolDeps): BuiltinTool {
         if (bound === null || bound !== file.sha256) throw new ToolError(FILE_CHANGED_TEXT);
         octx.file = file;
       }
-      const person = await personFieldsOf(op, params, octx);
+      const person = await inOperationScope(op, ctx.orgId, () => personFieldsOf(op, params, octx));
       // what the secure input asked (its stored specs) binds what runs: the run-time plan must
       // ask exactly those fields, and the sealed values must carry exactly them
       const secureInputId = ctx.secureInputId;
@@ -720,19 +723,21 @@ export function platformTool(deps: PlatformToolDeps): BuiltinTool {
             applied = true;
             // the person who typed the values is the run's trigger account, the secure input's
             // `requested_for` (a role escalation is refused before any card, R5)
-            return sealed.consume(secureInputId, ctx.accountId, async (values) => {
-              // a throw here rolls the row's delete back: nothing is applied
-              if (!sameSet(Object.keys(values), shown) || !sameSet(asked, shown)) {
-                throw new PersonFieldsChanged();
-              }
-              const out = await fn(values);
-              entered = Object.keys(values).sort();
-              return out;
-            });
+            return withOrgScope(ctx.orgId, () =>
+              sealed.consume(secureInputId, ctx.accountId, async (values) => {
+                // Throw before applying so the transaction keeps the submitted values.
+                if (!sameSet(Object.keys(values), shown) || !sameSet(asked, shown)) {
+                  throw new PersonFieldsChanged();
+                }
+                const out = await inOperationScope(op, ctx.orgId, () => fn(values));
+                entered = Object.keys(values).sort();
+                return out;
+              }),
+            );
           },
         };
       }
-      result = await op.run(params, octx);
+      result = await inOperationScope(op, ctx.orgId, () => op.run(params, octx));
     } catch (e) {
       if (e instanceof SealedInputsExpiredError) throw new ToolError(PERSON_INPUTS_EXPIRED_TEXT);
       if (e instanceof PersonFieldsChanged) throw new ToolError(PERSON_FIELDS_CHANGED_TEXT);

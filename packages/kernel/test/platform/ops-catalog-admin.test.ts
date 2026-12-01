@@ -735,7 +735,7 @@ describe("the org's plugin installs and own plugins", () => {
     await expectViaAgent("plugin.org_uninstalled", "plugins.uninstall", boss);
   });
 
-  it("an own plugin: share, nothing to withdraw, delete after the preview; another org's is not found", async () => {
+  it("an own plugin: share and delete after the preview; another org's is not found", async () => {
     const item = await importSkill(env, { name: "own-tool" });
     await env.db
       .updateTable("catalog_items")
@@ -748,10 +748,6 @@ describe("the org's plugin installs and own plugins", () => {
     ).toEqual({ ok: true });
     await run("plugins.set-shareable", { itemId: item, shareable: true }, boss);
     await expectViaAgent("catalog.shareable_changed", "plugins.set-shareable", boss);
-    expect(await precheck("plugins.withdraw-upload", { itemId: item }, boss)).toMatchObject({
-      ok: false,
-      code: "extension.not_pending",
-    });
     const p = (await run("plugins.owned-delete-preview", { itemId: item }, boss)) as {
       outcome: string;
       previewHash: string;

@@ -497,7 +497,7 @@ describe("org deletion", () => {
     expect(Math.max(...entered)).toBeLessThan(MAX_WRITES);
   });
 
-  it("does not deadlock with rejecting a pending upload (an org foreign key check)", async () => {
+  it("does not deadlock with writing an org notice (an org foreign key check)", async () => {
     const orgId = await createOrgWithProviders(kernelA(), req, "Upload");
     const itemId = randomUUID();
     await db
@@ -513,29 +513,29 @@ describe("org deletion", () => {
         owner_org_id: orgId,
       })
       .execute();
-    // the rejection's order: the catalog item FOR UPDATE, then an org notice (a foreign key check,
+    // the notice writer's order: the catalog item FOR UPDATE, then an org notice (a foreign key check,
     // FOR KEY SHARE on the org row) while the deletion waits for the item
     const locked = gate();
     const insert = gate();
-    let rejectPid = 0;
-    const reject = raw.transaction().execute(async (t) => {
-      rejectPid = (await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(t)).rows[0]
+    let writerPid = 0;
+    const writer = raw.transaction().execute(async (t) => {
+      writerPid = (await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(t)).rows[0]
         ?.pid as number;
       await sql`SELECT id FROM capybara.catalog_items WHERE id = ${itemId} FOR UPDATE`.execute(t);
       locked.open();
       await insert.promise;
       await sql`INSERT INTO capybara.org_notices (id, org_id, kind, detail)
-        VALUES (${randomUUID()}, ${orgId}, 'upload_rejected', '{}'::jsonb)`.execute(t);
+        VALUES (${randomUUID()}, ${orgId}, 'item_shared', '{}'::jsonb)`.execute(t);
     });
     await locked.promise;
     const deletion = track(req({ method: "DELETE", url: `/api/v1/orgs/${orgId}` }));
     await waitFor(
-      () => blockedBy([rejectPid], "catalog_items"),
+      () => blockedBy([writerPid], "catalog_items"),
       10_000,
       "deletion waiting for the catalog item",
     );
     insert.open();
-    await within(reject, 10_000, "the rejection");
+    await within(writer, 10_000, "the notice writer");
     const res = await within(deletion.p, 10_000, "deletion");
     expect(res.statusCode, res.body).toBe(204);
   });

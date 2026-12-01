@@ -1099,8 +1099,8 @@ it("keeps a native read's bytes out of the journal; a restarted retry gets an un
     expect(await readFile(join(stateDir, name), "utf8")).not.toContain(dataB64.slice(0, 40));
   const recovered = new MacOperationSupervisor(options);
   await expect(recovered.execute(read, "hash", signal)).rejects.toThrow(/outcome is unknown/);
-  // the read completed: it is no retirement obligation for another generation
-  expect(recovered.retirementObligations("next")).toBe(0);
+  // The completed read allows a new generation to bind.
+  expect(recovered.unsettledOtherGenerations("next")).toBe(0);
   await expect(recovered.execute(read, "changed", signal)).rejects.toThrow(/input/);
 });
 it("bounds the read bytes it retains in memory: past the budget the oldest reads answer unknown", async () => {
@@ -1143,7 +1143,7 @@ it("bounds the read bytes it retains in memory: past the budget the oldest reads
       dataB64: payload(n),
       truncated: false,
     });
-  expect(supervisor.retirementObligations("next")).toBe(0);
+  expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
 });
 
 describe("expired entries of an earlier generation", () => {
@@ -1185,19 +1185,19 @@ describe("expired entries of an earlier generation", () => {
       legacyEntry("a"),
       legacyEntry("b", { stop: { outcome: "cancel-pending" } }),
     ]);
-    expect(supervisor.retirementObligations("next")).toBe(0);
+    expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
     expect(supervisor.blockersBesidesLiveBackground("next")).toBe(0);
   });
 
   it("an entry that still has a launch identity blocks, expired or not", async () => {
     const supervisor = await recovered([legacyEntry("a", { identity: { pid: 123, token: "t" } })]);
-    expect(supervisor.retirementObligations("next")).toBe(1);
+    expect(supervisor.unsettledOtherGenerations("next")).toBe(1);
     expect(supervisor.blockersBesidesLiveBackground("next")).toBe(1);
   });
 
   it("an unknown entry within its retention blocks", async () => {
     const supervisor = await recovered([legacyEntry("a")], 50);
-    expect(supervisor.retirementObligations("next")).toBe(1);
+    expect(supervisor.unsettledOtherGenerations("next")).toBe(1);
     expect(supervisor.blockersBesidesLiveBackground("next")).toBe(1);
   });
 
@@ -1211,7 +1211,7 @@ describe("expired entries of an earlier generation", () => {
         },
       }),
     ]);
-    expect(supervisor.retirementObligations("next")).toBe(1);
+    expect(supervisor.unsettledOtherGenerations("next")).toBe(1);
   });
 });
 
@@ -1240,7 +1240,7 @@ it("a completed exec stays settled once its retained payload expired", async () 
   expect(swept).toMatchObject({ state: "completed" });
   expect(swept.result).toBeUndefined();
   expect(swept.request).toBeUndefined();
-  expect(f.supervisor.retirementObligations("next")).toBe(0);
+  expect(f.supervisor.unsettledOtherGenerations("next")).toBe(0);
   expect(f.supervisor.blockersBesidesLiveBackground("next")).toBe(0);
   // a retry past retention reports an unknown outcome, never an empty result
   await expect(
@@ -1279,7 +1279,7 @@ it("an unknown exec of a lost process keeps its identity past retention and keep
   const lost = entries.find((e: { ref: { operationId: string } }) => e.ref.operationId === "op");
   expect(lost).toMatchObject({ state: "unknown", identity: { pid: 123 } });
   expect(lost.request).toBeUndefined();
-  expect(restarted.retirementObligations("next")).toBe(1);
+  expect(restarted.unsettledOtherGenerations("next")).toBe(1);
   expect(restarted.blockersBesidesLiveBackground("next")).toBe(1);
   f.finish();
   await running;
@@ -1563,17 +1563,17 @@ describe("orphans a lost device process left behind", () => {
     ]);
     // without orphan reaping (the earlier behaviour) the three lost execs block for good
     const before = open(stateDir);
-    expect(before.retirementObligations("next")).toBe(3);
+    expect(before.unsettledOtherGenerations("next")).toBe(3);
     before.close();
     const t = table([]);
     const supervisor = open(stateDir, t.processes);
     await supervisor.settleOrphans();
-    expect(supervisor.retirementObligations("next")).toBe(0);
+    expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
     expect(supervisor.blockersBesidesLiveBackground("next")).toBe(0);
     expect(t.signals).toEqual([]);
     // durable: a restarted program without reaping finds them settled too
     supervisor.close();
-    expect(open(stateDir).retirementObligations("next")).toBe(0);
+    expect(open(stateDir).unsettledOtherGenerations("next")).toBe(0);
     const entries = JSON.parse(await readFile(file, "utf8")).entries;
     expect(byId(entries, "a")).toMatchObject({ state: "unknown", stop: { outcome: "stopped" } });
     expect(byId(entries, "a").identity).toBeUndefined();
@@ -1584,9 +1584,9 @@ describe("orphans a lost device process left behind", () => {
       entry("r1", { revoked: true, hash: "revoked", stop: { outcome: "cancel-pending" } }),
     ]);
     const supervisor = open(stateDir, table([]).processes);
-    expect(supervisor.retirementObligations("next")).toBe(0);
+    expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
     await supervisor.settleOrphans();
-    expect(supervisor.retirementObligations("next")).toBe(0);
+    expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
   });
 
   it("a revoked operation that never launched stops for good: the owner reconcile no longer rewrites the journal", async () => {
@@ -1648,7 +1648,7 @@ describe("orphans a lost device process left behind", () => {
     ]);
     const supervisor = open(stateDir, t.processes);
     await supervisor.settleOrphans();
-    expect(supervisor.retirementObligations("next")).toBe(0);
+    expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
     expect(t.signals).toEqual([]);
   });
 
@@ -1669,7 +1669,7 @@ describe("orphans a lost device process left behind", () => {
     const supervisor = open(stateDir, t.processes);
     await supervisor.settleOrphans();
     expect(t.signals).toEqual([]);
-    expect(supervisor.retirementObligations("next")).toBe(3);
+    expect(supervisor.unsettledOtherGenerations("next")).toBe(3);
   });
 
   it("kills a provably ours process tree, settles once it is gone, and blocks while it is not", async () => {
@@ -1684,7 +1684,7 @@ describe("orphans a lost device process left behind", () => {
     const blocked = open(stubborn.stateDir, refused.processes);
     await blocked.settleOrphans();
     expect(refused.signals).toContain("SIGKILL 64001");
-    expect(blocked.retirementObligations("next")).toBe(1);
+    expect(blocked.unsettledOtherGenerations("next")).toBe(1);
     // nothing was written: the journal on disk keeps the entry unsettled, identity and all
     const kept = byId(JSON.parse(await readFile(stubborn.file, "utf8")).entries, "live");
     expect(kept).toMatchObject({ state: "unknown", identity: { pid: 64001, launchedAtMs } });
@@ -1696,7 +1696,7 @@ describe("orphans a lost device process left behind", () => {
     expect(() => blocked.close()).toThrow(SandboxWorkUnsettledError);
     owned.mockRestore();
     blocked.close();
-    expect(open(stubborn.stateDir).retirementObligations("next")).toBe(1);
+    expect(open(stubborn.stateDir).unsettledOtherGenerations("next")).toBe(1);
 
     const { stateDir } = await journalAt(journal);
     const t = table(rows());
@@ -1710,7 +1710,7 @@ describe("orphans a lost device process left behind", () => {
       "SIGKILL -64001",
     ]);
     expect(t.rows).toEqual([]);
-    expect(supervisor.retirementObligations("next")).toBe(0);
+    expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
   });
 
   it("a settlement whose journal write fails is rolled back and retried by a later pass", async () => {
@@ -1733,13 +1733,13 @@ describe("orphans a lost device process left behind", () => {
     });
     await supervisor.settleOrphans();
     // not durable, so not settled: neither in memory nor on disk
-    expect(supervisor.retirementObligations("next")).toBe(1);
+    expect(supervisor.unsettledOtherGenerations("next")).toBe(1);
     expect(byId(JSON.parse(await readFile(file, "utf8")).entries, "a")).toMatchObject({
       identity: { pid: 67001 },
     });
     failWrites = false;
     await supervisor.settleOrphans();
-    expect(supervisor.retirementObligations("next")).toBe(0);
+    expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
     expect(byId(JSON.parse(await readFile(file, "utf8")).entries, "a")).toMatchObject({
       stop: { outcome: "stopped" },
     });
@@ -1781,12 +1781,12 @@ describe("orphans a lost device process left behind", () => {
     await expect(supervisor.execute(write, "hash", signal)).rejects.toThrow(/ENOTDIR/);
     await vi.waitFor(() => expect(supervisor.ownership().workers).toBe(0));
     await supervisor.settleOrphans();
-    expect(supervisor.retirementObligations("next")).toBe(0);
+    expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
     // a later program run (of another generation) finds it settled on disk
     supervisor.close();
     const { orphans: _, ...withoutReaping } = options;
     const next = new MacOperationSupervisor(withoutReaping);
-    expect(next.retirementObligations("next")).toBe(0);
+    expect(next.unsettledOtherGenerations("next")).toBe(0);
   });
 
   it("journals the launch time the spawner read next to its spawn, not a later one", async () => {

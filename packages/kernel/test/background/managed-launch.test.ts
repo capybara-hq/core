@@ -11,9 +11,11 @@ import {
   ToolError,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { OutboxDeadService } from "../../src/admin/outbox-dead.service.js";
 import { BackgroundTaskFinisher } from "../../src/background/finish.js";
 import {
   backgroundMaxSeconds,
@@ -34,6 +36,7 @@ import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import type { LockService } from "../../src/infra/lock/lock.service.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
@@ -54,7 +57,7 @@ import { accountsFor } from "../helpers/identity.js";
 import { seedInstalledEvidence } from "../helpers/installed-evidence.js";
 import { recordingDeviceContext } from "../helpers/managed-tool-stubs.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
-import { enableModelProviders, startKernel, type TestKernel } from "../helpers/runs.js";
+import { enableModelProviders, startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
 
 /**
  * Durable managed background launches (permission runtime cutover phase 8.2): the launch identity
@@ -440,19 +443,23 @@ async function fixture(opts: { project?: string; providerGeneration?: string } =
     signal: new AbortController().signal,
     executionClaim: claim ?? (await claimFor()),
   });
-  const run = async (input: { command: string; timeout?: number }, claim?: ExecutionClaim) =>
-    runInBackgroundManaged(deps, await ctxFor(claim), {
-      ...input,
-      description: "Serve",
-      run_in_background: true,
-    });
+  const run = (input: { command: string; timeout?: number }, claim?: ExecutionClaim) =>
+    withOrgScope(orgId, async () =>
+      runInBackgroundManaged(deps, await ctxFor(claim), {
+        ...input,
+        description: "Serve",
+        run_in_background: true,
+      }),
+    );
   /** A second Bash call of the same run (a sibling task in the same tree). */
   const runCall = async (call: string, input: { command: string }) => {
     await event("tool_call_started", { callId: call, toolKey: "Bash" });
-    return runInBackgroundManaged(
-      deps,
-      { ...(await ctxFor()), callId: call },
-      { ...input, description: "Serve", run_in_background: true },
+    return withOrgScope(orgId, async () =>
+      runInBackgroundManaged(
+        deps,
+        { ...(await ctxFor()), callId: call },
+        { ...input, description: "Serve", run_in_background: true },
+      ),
     );
   };
   const opFor = (call: string) => operationIdFor({ claim: { runId }, callId: call, ordinal: 0 });
@@ -494,6 +501,7 @@ async function fixture(opts: { project?: string; providerGeneration?: string } =
     added.filter((j) => j.name === "sandbox-operation-revoke" && j.jobId.includes(operationId));
   const jobs = () => added;
   return {
+    inOrg: <T>(call: () => T) => withOrgScope(orgId, call),
     orgId,
     deviceId,
     conversationId,
@@ -520,8 +528,14 @@ async function fixture(opts: { project?: string; providerGeneration?: string } =
 }
 
 /** The reconcile job as the maintenance consumer builds it. */
-const reconcileJob = () =>
-  new SandboxOperationReconcileJob(
+const reconcileJob = (
+  orgId: string,
+  events?: EventLog,
+): Pick<
+  SandboxOperationReconcileJob,
+  "reconcile" | "revoke" | "recoverBackground" | "settleResumeProof"
+> => {
+  const job = new SandboxOperationReconcileJob(
     k.app.get(SandboxOperationIntents),
     k.app.get(KernelDb),
     k.app.get(DeviceProviders),
@@ -529,18 +543,32 @@ const reconcileJob = () =>
     k.app.get(BackgroundTaskStore),
     k.app.get(BackgroundTaskStopper),
     k.app.get(KernelConfigService),
+    undefined,
+    events,
   );
+  // These direct deliveries bypass runJob, which normally enters the job payload's org.
+  return {
+    reconcile: (id) => withOrgScope(orgId, () => job.reconcile(id)),
+    revoke: (id, attempt, deliveryOrg) =>
+      withOrgScope(deliveryOrg ?? orgId, () => job.revoke(id, attempt, deliveryOrg)),
+    recoverBackground: (id) => withOrgScope(orgId, () => job.recoverBackground(id)),
+    settleResumeProof: (deliveryOrg, id, proof, repair) =>
+      withOrgScope(deliveryOrg, () => job.settleResumeProof(deliveryOrg, id, proof, repair)),
+  };
+};
 
 /** Publishes an actual ceiling write at `level`, revoking what it selects. */
 async function narrow(
   subject: { orgId: string; deviceId?: string; rootConversationId?: string },
   level: "device" | "root",
 ) {
-  await k.app.get(TransactionHost).run(async () => {
-    const ceiling = k.app.get(PermissionCeilingWrites);
-    await ceiling.lock(subject, level);
-    await ceiling.publishLocked(subject, level);
-  });
+  await withOrgScope(subject.orgId, () =>
+    k.app.get(TransactionHost).run(async () => {
+      const ceiling = k.app.get(PermissionCeilingWrites);
+      await ceiling.lock(subject, level);
+      await ceiling.publishLocked(subject, level);
+    }),
+  );
 }
 
 const textOf = (r: unknown): string =>
@@ -585,7 +613,6 @@ describe("managed background launch identity", () => {
     expect(row.launch_state).toBe("acknowledged");
     expect(row.execution_ref).toEqual(f.provider.launched.get(f.operationId));
     expect(new Date(row.sandbox_created_at ?? 0).getTime()).toBe(GENERATION);
-    expect(row.sid).toBeNull();
     const i = await f.intent();
     expect(i?.state).toBe("background-running");
     expect(i?.execution_ref).toEqual(row.execution_ref);
@@ -650,7 +677,7 @@ describe("managed background launch identity", () => {
     expect((await f.outcome(f.run({ command: "sleep 100" }))).ok).toBe(false);
     f.provider.hooks.afterEffect = undefined;
     await f.db.updateTable("runs").set({ status: "completed" }).where("id", "=", f.runId).execute();
-    await reconcileJob().reconcile(f.operationId);
+    await reconcileJob(f.orgId).reconcile(f.operationId);
     const row = await f.task();
     expect(row?.launch_state).toBe("acknowledged");
     expect(row?.execution_ref).toEqual(f.provider.launched.get(f.operationId));
@@ -674,7 +701,7 @@ describe("managed background launch identity", () => {
     f.provider.hooks.afterEffect = undefined;
     const recorded = (await f.intent())?.instance_generation;
     expect(recorded).toBe(String(GENERATION));
-    await reconcileJob().reconcile(f.operationId);
+    await reconcileJob(f.orgId).reconcile(f.operationId);
     expect((await f.intent())?.state).toBe("background-running");
     expect(f.provider.calls.map((c) => c.args.instanceGeneration)).toEqual([
       String(GENERATION),
@@ -700,7 +727,7 @@ describe("managed background launch identity", () => {
     expect(textOf(result)).toContain(`Output: /work/.capybara/tasks/${row.id}.out`);
     // the exact consumers act by the provider's ref on the kernel's generation
     f.provider.statusWith({ state: "exited", exitCode: 0, timedOut: false });
-    await poller().pollOnce();
+    await pollOnce();
     expect(await f.task()).toMatchObject({ status: "completed", launch_state: "terminal" });
   });
 
@@ -712,13 +739,13 @@ describe("managed background launch identity", () => {
     expect((await f.outcome(f.run({ command: "sleep 100" }))).ok).toBe(false);
     f.provider.hooks.afterEffect = undefined;
     expect(await f.intent()).toMatchObject({ state: "started-or-unknown" });
-    await reconcileJob().reconcile(f.operationId);
+    await reconcileJob(f.orgId).reconcile(f.operationId);
     expect(await f.intent()).toMatchObject({ state: "background-running" });
     expect((await f.task())?.launch_state).toBe("acknowledged");
     expect(f.provider.launched.size).toBe(1);
     // a revoke stops it by its exact ref
     await narrow({ orgId: f.orgId, deviceId: f.deviceId }, "device");
-    await reconcileJob().revoke(f.operationId);
+    await reconcileJob(f.orgId).revoke(f.operationId);
     expect(f.provider.stops).toEqual([f.provider.launched.get(f.operationId)]);
     expect(await f.intent()).toMatchObject({ revoke_acknowledged: true });
   });
@@ -746,37 +773,19 @@ describe("managed background launch identity", () => {
     });
     const tasks = k.app.get(BackgroundTasks);
     const listed = async () =>
-      (await tasks.list(f.orgId, f.conversationId, owner.id)).find((t) => t.id === row.id);
+      (await f.inOrg(() => tasks.list(f.orgId, f.conversationId, owner.id))).find(
+        (t) => t.id === row.id,
+      );
     expect(await listed()).toMatchObject({ status: "running", starting: true, stopping: false });
     // recovery confirms it, and tells the pages listing it to read the list again
     const eventLog = k.app.get(EventLog);
     const published = vi.spyOn(eventLog, "publishChanged");
-    await new SandboxOperationReconcileJob(
-      k.app.get(SandboxOperationIntents),
-      k.app.get(KernelDb),
-      k.app.get(DeviceProviders),
-      k.app.get(SandboxService),
-      k.app.get(BackgroundTaskStore),
-      k.app.get(BackgroundTaskStopper),
-      k.app.get(KernelConfigService),
-      undefined,
-      eventLog,
-    ).reconcile(f.operationId);
+    await reconcileJob(f.orgId, eventLog).reconcile(f.operationId);
     expect(await listed()).toMatchObject({ status: "running", starting: false });
     expect(published).toHaveBeenCalledWith(f.conversationId, "background");
     // a reconcile that moves nothing publishes nothing
     published.mockClear();
-    await new SandboxOperationReconcileJob(
-      k.app.get(SandboxOperationIntents),
-      k.app.get(KernelDb),
-      k.app.get(DeviceProviders),
-      k.app.get(SandboxService),
-      k.app.get(BackgroundTaskStore),
-      k.app.get(BackgroundTaskStopper),
-      k.app.get(KernelConfigService),
-      undefined,
-      eventLog,
-    ).reconcile(f.operationId);
+    await reconcileJob(f.orgId, eventLog).reconcile(f.operationId);
     expect(published).not.toHaveBeenCalled();
   });
 
@@ -791,7 +800,7 @@ describe("managed background launch identity", () => {
       .set({ status: "suspended" })
       .where("device_id", "=", f.deviceId)
       .execute();
-    await reconcileJob().reconcile(f.operationId);
+    await reconcileJob(f.orgId).reconcile(f.operationId);
     expect((await f.task())?.launch_state).toBe("dispatched");
     expect((await f.intent())?.state).toBe("started-or-unknown");
     expect(f.jobs().some((j) => j.jobId.includes(`${f.operationId}-recover-1`))).toBe(true);
@@ -809,26 +818,28 @@ describe("managed background launch identity", () => {
     if (!row?.retain_until) throw new Error("no reservation");
     const claim = await f.claimFor();
     const service = k.app.get(SandboxService);
-    const changed = service.withOperations(
-      {
-        orgId: f.orgId,
-        deviceId: f.deviceId,
-        holderConversationId: f.conversationId,
-        actor: { accountId: owner.id, conversationId: f.conversationId, runId: f.runId },
-      },
-      { claim, callId: f.callId, deadlineMs: Date.now() + 30_000 },
-      async (h, p, _i, signal) =>
-        p.backgroundStart?.(h, {
-          command: "npm run dev",
-          cwd: "/work",
-          timeoutMs: 1000,
-          maxOutputBytes: 1024,
-          taskId: row.id,
-          outputPath: row.output_path,
-          retainUntilMs: row.retain_until?.getTime() ?? 0,
-          signal,
-        }),
-      new AbortController().signal,
+    const changed = f.inOrg(() =>
+      service.withOperations(
+        {
+          orgId: f.orgId,
+          deviceId: f.deviceId,
+          holderConversationId: f.conversationId,
+          actor: { accountId: owner.id, conversationId: f.conversationId, runId: f.runId },
+        },
+        { claim, callId: f.callId, deadlineMs: Date.now() + 30_000 },
+        async (h, p, _i, signal) =>
+          p.backgroundStart?.(h, {
+            command: "npm run dev",
+            cwd: "/work",
+            timeoutMs: 1000,
+            maxOutputBytes: 1024,
+            taskId: row.id,
+            outputPath: row.output_path,
+            retainUntilMs: row.retain_until?.getTime() ?? 0,
+            signal,
+          }),
+        new AbortController().signal,
+      ),
     );
     await expect(changed).rejects.toThrow(/different input/);
     expect(f.provider.calls).toHaveLength(1);
@@ -879,7 +890,7 @@ describe("managed background launch identity", () => {
     await entered.promise;
     const row = await f.task();
     if (!row) throw new Error("no reservation");
-    expect(await k.app.get(BackgroundTaskStore).claimStop(row.id)).toBe(true);
+    expect(await f.inOrg(() => k.app.get(BackgroundTaskStore).claimStop(row.id))).toBe(true);
     release.resolve();
     const r = await work;
     expect(r.ok).toBe(false);
@@ -919,7 +930,7 @@ describe("managed background launch identity", () => {
       execution_ref: f.provider.launched.get(f.operationId),
     });
     expect((await f.revokeJobs()).length).toBeGreaterThanOrEqual(1);
-    await reconcileJob().revoke(f.operationId);
+    await reconcileJob(f.orgId).revoke(f.operationId);
     // the ref is known: the exact stop of the task, not the operation revoke (8.4 B3)
     expect(f.provider.stops).toEqual([f.provider.launched.get(f.operationId)]);
     expect(f.provider.revoked).toEqual([]);
@@ -931,10 +942,12 @@ describe("managed background launch identity", () => {
     await f.run({ command: "npm run dev" });
     await f.db.updateTable("runs").set({ status: "completed" }).where("id", "=", f.runId).execute();
     // the real profile writer only bumps the root epoch; started work keeps its starting envelope
-    await k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, owner.id, {
-      profile: "request-approval",
-      expectedRevision: 0,
-    });
+    await f.inOrg(() =>
+      k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, owner.id, {
+        profile: "request-approval",
+        expectedRevision: 0,
+      }),
+    );
     expect((await f.intent())?.state).toBe("background-running");
     expect((await f.task())?.launch_state).toBe("acknowledged");
     await narrow({ orgId: f.orgId, deviceId: f.deviceId }, "device");
@@ -970,7 +983,10 @@ describe("managed background launch identity", () => {
         trigger_account_id: owner.id,
         description: "other",
         command: "other",
-        sid: "123",
+        launch_state: "pending",
+        operation_id: randomUUID(),
+        working_root: "/work",
+        retain_until: new Date(Date.now() + 86_400_000),
         output_path: "/work/.capybara/tasks/bt_aaaaaa.out",
         deadline_at: new Date(Date.now() + 60_000),
         sandbox_created_at: new Date(GENERATION),
@@ -1003,20 +1019,22 @@ describe("managed background launch identity", () => {
       managedDeviceContext: recordingDeviceContext(),
     } as unknown as SandboxToolDeps;
     await expect(
-      runInBackgroundManaged(
-        deps,
-        {
-          orgId: f.orgId,
-          accountId: owner.id,
-          agentId: "a",
-          conversationId: f.conversationId,
-          rootConversationId: f.conversationId,
-          callId,
-          runId: f.runId,
-          signal: new AbortController().signal,
-          executionClaim: await f.claimFor(),
-        },
-        { command: "second", description: "second", run_in_background: true },
+      f.inOrg(async () =>
+        runInBackgroundManaged(
+          deps,
+          {
+            orgId: f.orgId,
+            accountId: owner.id,
+            agentId: "a",
+            conversationId: f.conversationId,
+            rootConversationId: f.conversationId,
+            callId,
+            runId: f.runId,
+            signal: new AbortController().signal,
+            executionClaim: await f.claimFor(),
+          },
+          { command: "second", description: "second", run_in_background: true },
+        ),
       ),
     ).rejects.toThrow(`${MAX_TASKS} background tasks are already running`);
     expect(f.provider.calls).toHaveLength(1);
@@ -1038,10 +1056,12 @@ describe("managed background launch identity", () => {
     const results = await Promise.all(
       calls.map((call, i) =>
         f.outcome(
-          runInBackgroundManaged(
-            f.deps,
-            { ...ctx, callId: call },
-            { command: `serve ${i}`, description: "Serve", run_in_background: true },
+          f.inOrg(() =>
+            runInBackgroundManaged(
+              f.deps,
+              { ...ctx, callId: call },
+              { command: `serve ${i}`, description: "Serve", run_in_background: true },
+            ),
           ),
         ),
       ),
@@ -1100,16 +1120,18 @@ describe("managed background launch identity", () => {
     };
     // the sub-agent's tasks fill the root's slots
     for (let i = 0; i < MAX_TASKS; i++) {
-      const r = await store.reserveManaged(reservation(childId), MAX_TASKS);
+      const r = await f.inOrg(() => store.reserveManaged(reservation(childId), MAX_TASKS));
       expect(r.kind).toBe("reserved");
       if (r.kind === "reserved") expect(r.row.conversationId).toBe(childId);
     }
     // the parent's own launch, and another of the sub-agent's, find the tree full
-    expect((await store.reserveManaged(reservation(f.conversationId), MAX_TASKS)).kind).toBe(
+    expect(
+      (await f.inOrg(() => store.reserveManaged(reservation(f.conversationId), MAX_TASKS))).kind,
+    ).toBe("full");
+    expect((await f.inOrg(() => store.reserveManaged(reservation(childId), MAX_TASKS))).kind).toBe(
       "full",
     );
-    expect((await store.reserveManaged(reservation(childId), MAX_TASKS)).kind).toBe("full");
-    expect(await store.countRunning(f.conversationId)).toBe(MAX_TASKS);
+    expect(await f.inOrg(() => store.countRunning(f.conversationId))).toBe(MAX_TASKS);
   });
 
   it("clamps the task to the background maximum duration in the persisted deadline and start input", async () => {
@@ -1204,7 +1226,9 @@ describe("managed background launch identity", () => {
     const f = await fixture();
     await f.run({ command: "npm run dev" });
     expect((await f.intent())?.state).toBe("background-running");
-    await k.app.get(ConversationsService).remove(f.orgId, f.conversationId, owner.id);
+    await f.inOrg(() =>
+      k.app.get(ConversationsService).remove(f.orgId, f.conversationId, owner.id),
+    );
     expect(await f.intent()).toMatchObject({ state: "revoked" });
     // the deletion's own stop applies the exact cancellation (phase 8.3), with no wake
     expect(await f.task()).toMatchObject({ launch_state: "terminal", status: "stopped" });
@@ -1219,7 +1243,7 @@ describe("managed background launch identity", () => {
     ]);
     expect((await f.revokeJobs()).length).toBeGreaterThanOrEqual(1);
     // the deletion's verified stop already settled it: the owed revoke is acknowledged as is
-    await reconcileJob().revoke(f.operationId);
+    await reconcileJob(f.orgId).revoke(f.operationId);
     expect(f.provider.stops).toHaveLength(1);
     expect(f.provider.revoked).toEqual([]);
     expect(await f.intent()).toMatchObject({ revoke_acknowledged: true });
@@ -1240,48 +1264,52 @@ describe("managed background launch identity", () => {
         .deleteFrom("sandbox_operation_intents")
         .where("operation_id", "=", f.operationId)
         .execute();
-      const reserved = await store.reserveManaged(
-        {
-          id,
-          orgId: f.orgId,
-          conversationId: f.conversationId,
-          sandboxConversationId: f.conversationId,
-          deviceId: f.deviceId,
-          runId: f.runId,
-          callId: f.callId,
-          triggerAccountId: owner.id,
-          description: "d",
-          command: "npm run dev",
-          operationId: f.operationId,
-          workingRoot: root,
-          outputPath: `${root}/.capybara/tasks/${id}.out`,
-          startedAt,
-          deadlineAt: new Date(startedAt.getTime() + 60_000),
-          retainUntil: new Date(startedAt.getTime() + 120_000),
-        },
-        MAX_TASKS,
+      const reserved = await f.inOrg(() =>
+        store.reserveManaged(
+          {
+            id,
+            orgId: f.orgId,
+            conversationId: f.conversationId,
+            sandboxConversationId: f.conversationId,
+            deviceId: f.deviceId,
+            runId: f.runId,
+            callId: f.callId,
+            triggerAccountId: owner.id,
+            description: "d",
+            command: "npm run dev",
+            operationId: f.operationId,
+            workingRoot: root,
+            outputPath: `${root}/.capybara/tasks/${id}.out`,
+            startedAt,
+            deadlineAt: new Date(startedAt.getTime() + 60_000),
+            retainUntil: new Date(startedAt.getTime() + 120_000),
+          },
+          MAX_TASKS,
+        ),
       );
       expect(reserved.kind).toBe("reserved");
-      const attempt = k.app.get(SandboxService).withOperations(
-        {
-          orgId: f.orgId,
-          deviceId: f.deviceId,
-          holderConversationId: f.conversationId,
-          actor: { accountId: owner.id, conversationId: f.conversationId, runId: f.runId },
-        },
-        { claim, callId: f.callId, deadlineMs: Date.now() + 30_000 },
-        async (h, p, _i, signal) =>
-          p.backgroundStart?.(h, {
-            command: "npm run dev",
-            cwd: root,
-            timeoutMs: 60_000,
-            maxOutputBytes: 1024,
-            taskId: id,
-            outputPath: `${root}/.capybara/tasks/${id}.out`,
-            retainUntilMs: startedAt.getTime() + 120_000,
-            signal,
-          }),
-        new AbortController().signal,
+      const attempt = f.inOrg(() =>
+        k.app.get(SandboxService).withOperations(
+          {
+            orgId: f.orgId,
+            deviceId: f.deviceId,
+            holderConversationId: f.conversationId,
+            actor: { accountId: owner.id, conversationId: f.conversationId, runId: f.runId },
+          },
+          { claim, callId: f.callId, deadlineMs: Date.now() + 30_000 },
+          async (h, p, _i, signal) =>
+            p.backgroundStart?.(h, {
+              command: "npm run dev",
+              cwd: root,
+              timeoutMs: 60_000,
+              maxOutputBytes: 1024,
+              taskId: id,
+              outputPath: `${root}/.capybara/tasks/${id}.out`,
+              retainUntilMs: startedAt.getTime() + 120_000,
+              signal,
+            }),
+          new AbortController().signal,
+        ),
       );
       await expect(attempt).rejects.toThrow(/outside the admitted write roots/);
       expect(f.provider.calls).toHaveLength(0);
@@ -1308,7 +1336,7 @@ describe("managed background launch identity", () => {
     await sql`UPDATE capybara.sandbox_operation_intents
       SET scope = jsonb_set(scope, '{filesystem,writeRoots}', '["/elsewhere"]'::jsonb)
       WHERE operation_id = ${f.operationId}`.execute(raw);
-    await reconcileJob().reconcile(f.operationId);
+    await reconcileJob(f.orgId).reconcile(f.operationId);
     expect(f.provider.calls).toHaveLength(1);
     expect(f.provider.launched.size).toBe(0);
     // the uncertainty obligation stays owed while the slot is freed
@@ -1333,7 +1361,7 @@ describe("managed background launch identity", () => {
     await entered.promise;
     expect((await f.intent())?.state).toBe("dispatching");
     // the admission-deadline reconcile fires while the first start is still in the provider
-    const recovery = reconcileJob().reconcile(f.operationId);
+    const recovery = reconcileJob(f.orgId).reconcile(f.operationId);
     await Promise.race([recovery, second.promise]);
     release.resolve();
     await recovery;
@@ -1355,14 +1383,14 @@ describe("managed background launch identity", () => {
     const row = await f.task();
     if (!row) throw new Error("no task");
     expect(row.launch_state).toBe("dispatched");
-    expect(await k.app.get(BackgroundTaskStore).claimStop(row.id)).toBe(true);
-    await reconcileJob().reconcile(f.operationId);
+    expect(await f.inOrg(() => k.app.get(BackgroundTaskStore).claimStop(row.id))).toBe(true);
+    await reconcileJob(f.orgId).reconcile(f.operationId);
     expect(f.provider.calls).toHaveLength(1);
     expect(f.provider.launched.size).toBe(0);
     expect(await f.intent()).toMatchObject({ state: "revoked", outcome_unknown: true });
     expect(await f.task()).toMatchObject({ launch_state: "cancel-pending", execution_ref: null });
     expect((await f.revokeJobs()).length).toBeGreaterThanOrEqual(1);
-    await reconcileJob().revoke(f.operationId);
+    await reconcileJob(f.orgId).revoke(f.operationId);
     expect(f.provider.revoked).toEqual([f.operationId]);
   });
 
@@ -1378,11 +1406,11 @@ describe("managed background launch identity", () => {
     const row = await f.task();
     if (!row) throw new Error("no task");
     const store = k.app.get(BackgroundTaskStore);
-    expect(await store.claimStop(row.id)).toBe(true);
-    await store.requestCancel(row.id, "person", false);
-    await reconcileJob().reconcile(f.operationId);
+    expect(await f.inOrg(() => store.claimStop(row.id))).toBe(true);
+    await f.inOrg(() => store.requestCancel(row.id, "person", false));
+    await reconcileJob(f.orgId).reconcile(f.operationId);
     expect(await f.task()).toMatchObject({ launch_state: "cancel-pending", execution_ref: null });
-    await reconcileJob().revoke(f.operationId);
+    await reconcileJob(f.orgId).revoke(f.operationId);
     expect(f.provider.revoked).toEqual([f.operationId]);
     expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: true });
     // the end is reported; the record stays owed should a ref still be attached
@@ -1402,7 +1430,7 @@ describe("managed background launch identity", () => {
       .set({ retain_until: new Date(Date.now() - 1000) })
       .where("operation_id", "=", f.operationId)
       .execute();
-    await reconcileJob().reconcile(f.operationId);
+    await reconcileJob(f.orgId).reconcile(f.operationId);
     expect(await f.task()).toMatchObject({ status: "stopped", launch_state: "terminal" });
   });
 
@@ -1415,7 +1443,7 @@ describe("managed background launch identity", () => {
     f.provider.hooks.beforeEffect = async () => {
       throw new SandboxScopeDeniedError("The task directory parent is a symbolic link");
     };
-    await reconcileJob().reconcile(f.operationId);
+    await reconcileJob(f.orgId).reconcile(f.operationId);
     expect(f.provider.launched.size).toBe(0);
     expect(await f.task()).toMatchObject({ status: "failed", launch_state: "terminal" });
     expect((await f.intent())?.state).toBe("completed");
@@ -1436,7 +1464,7 @@ describe("managed background launch identity", () => {
     const delays: number[] = [];
     for (let i = 0; i < 2; i++) {
       const before = Date.now();
-      await reconcileJob().reconcile(f.operationId);
+      await reconcileJob(f.orgId).reconcile(f.operationId);
       const job = await f.db
         .selectFrom("outbox")
         .select("run_at")
@@ -1461,16 +1489,18 @@ describe("managed background launch identity", () => {
       .set({ retain_until: new Date(Date.now() - 1000) })
       .where("operation_id", "=", f.operationId)
       .execute();
-    await reconcileJob().reconcile(f.operationId);
+    await reconcileJob(f.orgId).reconcile(f.operationId);
     expect(await f.task()).toMatchObject({
       status: "lost",
       launch_state: "terminal",
       lost_reason: "launch_unknown",
     });
-    expect(await k.app.get(BackgroundTaskStore).countRunning(f.conversationId)).toBe(0);
+    expect(await f.inOrg(() => k.app.get(BackgroundTaskStore).countRunning(f.conversationId))).toBe(
+      0,
+    );
     expect(await f.intent()).toMatchObject({ state: "revoked", outcome_unknown: true });
     expect((await f.revokeJobs()).length).toBeGreaterThanOrEqual(1);
-    await reconcileJob().revoke(f.operationId);
+    await reconcileJob(f.orgId).revoke(f.operationId);
     expect(f.provider.revoked).toEqual([f.operationId]);
   });
 
@@ -1485,12 +1515,21 @@ describe("managed background launch identity", () => {
     const work = f.outcome(f.run({ command: "npm run dev" }));
     await entered.promise;
     await narrow({ orgId: f.orgId, deviceId: f.deviceId }, "device");
-    await reconcileJob().revoke(f.operationId);
+    vi.spyOn(f.provider.impl, "revokeOperation").mockRejectedValueOnce(new Error("unreachable"));
+    await reconcileJob(f.orgId).revoke(f.operationId, 0);
+    await reconcileJob(f.orgId).revoke(f.operationId, 1);
     expect((await f.intent())?.revoke_acknowledged).toBe(true);
+    const queued = vi.spyOn(k.app.get(OutboxService), "add");
     release.resolve();
     await work;
     expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: false });
-    await reconcileJob().revoke(f.operationId);
+    const delivery = queued.mock.calls.map(([j]) => j).find((j) => j.jobId.endsWith("-ack"));
+    if (!delivery) throw new Error("Missing late execution reference delivery");
+    expect(delivery.data).toMatchObject({ operationId: f.operationId, attempt: 1 });
+    await reconcileJob(f.orgId).revoke(
+      f.operationId,
+      (delivery.data as { attempt: number }).attempt,
+    );
     // before the ref: the exact operation revoke; after it: the exact stop by that ref
     expect(f.provider.revoked).toEqual([f.operationId]);
     expect(f.provider.stops).toEqual([f.provider.launched.get(f.operationId)]);
@@ -1518,7 +1557,7 @@ describe("managed background launch identity", () => {
     f.provider.hooks.onCall = () => {
       if (f.provider.calls.length === 3) third.resolve();
     };
-    const recovery = reconcileJob().reconcile(f.operationId);
+    const recovery = reconcileJob(f.orgId).reconcile(f.operationId);
     await Promise.race([recovery, third.promise]);
     expect(f.provider.calls).toHaveLength(2);
     release.resolve();
@@ -1540,7 +1579,7 @@ describe("managed background launch identity", () => {
     const row = await f.task();
     if (!row) throw new Error("no task");
     expect(row.launch_state).toBe("dispatched");
-    expect(await k.app.get(BackgroundTaskStore).claimStop(row.id)).toBe(true);
+    expect(await f.inOrg(() => k.app.get(BackgroundTaskStore).claimStop(row.id))).toBe(true);
     await f.reclaim();
     const r = await f.outcome(f.run({ command: "sleep 100" }));
     expect(r.ok).toBe(false);
@@ -1550,7 +1589,7 @@ describe("managed background launch identity", () => {
     expect(await f.intent()).toMatchObject({ state: "revoked", outcome_unknown: true });
     expect(await f.task()).toMatchObject({ launch_state: "cancel-pending", execution_ref: null });
     expect((await f.revokeJobs()).some((j) => j.jobId.endsWith("-retry"))).toBe(true);
-    await reconcileJob().revoke(f.operationId);
+    await reconcileJob(f.orgId).revoke(f.operationId);
     expect(f.provider.revoked).toEqual([f.operationId]);
   });
 
@@ -1565,7 +1604,7 @@ describe("managed background launch identity", () => {
     const work = f.outcome(f.run({ command: "npm run dev" }));
     await entered.promise;
     const intents = k.app.get(SandboxOperationIntents);
-    await intents.unknown(f.operationId, "a-superseded-execution");
+    await f.inOrg(() => intents.unknown(f.operationId, "a-superseded-execution"));
     expect((await f.intent())?.state).toBe("dispatching");
     release.resolve();
     expect((await work).ok).toBe(true);
@@ -1573,31 +1612,352 @@ describe("managed background launch identity", () => {
 });
 
 /** The poller as the worker builds it (this kernel is API-only). */
-const poller = () =>
-  new BackgroundTaskPollJob(
-    k.app.get(BackgroundTaskStore),
-    k.app.get(BackgroundTaskFinisher),
-    k.app.get(EventLog),
-    k.app.get(SandboxService),
-    k.app.get(KernelConfigService),
-    {} as LockService,
-    createLogger("error", { write: () => {} }),
-    k.app.get(BackgroundTaskStopper),
+const pollOnce = () =>
+  asPlatform("cron background-task-poll", () =>
+    new BackgroundTaskPollJob(
+      k.app.get(BackgroundTaskStore),
+      k.app.get(BackgroundTaskFinisher),
+      k.app.get(EventLog),
+      k.app.get(SandboxService),
+      k.app.get(KernelConfigService),
+      {} as LockService,
+      createLogger("error", { write: () => {} }),
+      k.app.get(BackgroundTaskStopper),
+    ).pollOnce(),
   );
 
 describe("exact revocation of running background authority (8.4 B3)", () => {
+  it.each(["acknowledged", "unconfirmed"] as const)(
+    "settles an %s start only on evidence for its exact destroyed incarnation",
+    async (launch) => {
+      const f = await fixture({ providerGeneration: "8844" });
+      if (launch === "unconfirmed")
+        f.provider.hooks.afterEffect = async () => {
+          throw new Error("acknowledgement lost after dispatch");
+        };
+      expect((await f.outcome(f.run({ command: "npm run dev" }))).ok).toBe(
+        launch === "acknowledged",
+      );
+      await narrow({ orgId: f.orgId, deviceId: f.deviceId }, "device");
+      await f.db
+        .updateTable("device_instances")
+        .set({ created_at: new Date(GENERATION + 1) })
+        .where("device_id", "=", f.deviceId)
+        .execute();
+      await f.db
+        .updateTable("sandbox_operation_intents")
+        .set({ deadline: new Date(0) })
+        .where("operation_id", "=", f.operationId)
+        .execute();
+      const exact = {
+        device_id: f.deviceId,
+        provider: PROVIDER,
+        instance_generation: String(GENERATION),
+        confirmed: true,
+      };
+      await f.db
+        .insertInto("device_instance_destructions")
+        .values([
+          { ...exact, device_id: randomUUID() },
+          { ...exact, provider: "another-provider" },
+          { ...exact, instance_generation: String(GENERATION + 1) },
+        ])
+        .execute();
+      const job = reconcileJob(f.orgId);
+      await job.revoke(f.operationId);
+      expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: false });
+
+      await f.db.insertInto("device_instance_destructions").values(exact).execute();
+      await job.revoke(f.operationId);
+      expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: true });
+      expect(await f.task()).toMatchObject({
+        launch_state: "terminal",
+        status: "lost",
+        lost_reason: launch === "acknowledged" ? "sandbox_recreated" : "sandbox_gone",
+      });
+      expect(f.jobs().filter((job) => job.name === "ensure-run")).toHaveLength(1);
+      expect(f.provider.stops).toEqual([]);
+      expect(f.provider.revoked).toEqual([]);
+    },
+  );
+
+  it("settles a deleted task's intent only when its provider confirms destruction", async () => {
+    const f = await fixture();
+    await f.run({ command: "npm run dev" });
+    await narrow({ orgId: f.orgId, deviceId: f.deviceId }, "device");
+    await sql`DELETE FROM capybara.conversations WHERE id = ${f.conversationId}`.execute(raw);
+    expect(await f.task()).toBeUndefined();
+    await f.db.deleteFrom("device_instances").where("device_id", "=", f.deviceId).execute();
+    await f.db
+      .insertInto("device_instance_destructions")
+      .values({
+        device_id: f.deviceId,
+        provider: PROVIDER,
+        instance_generation: String(GENERATION),
+      })
+      .execute();
+    // Historical best-effort records carry no attestation even when a provider is loaded.
+    await reconcileJob(f.orgId).revoke(f.operationId);
+    expect((await f.intent())?.revoke_acknowledged).toBe(false);
+    await f.db
+      .updateTable("device_instance_destructions")
+      .set({ confirmed: true })
+      .where("device_id", "=", f.deviceId)
+      .where("provider", "=", PROVIDER)
+      .where("instance_generation", "=", String(GENERATION))
+      .execute();
+    vi.spyOn(k.app.get(DeviceProviders), "forDevice").mockReturnValue(undefined);
+    await reconcileJob(f.orgId).revoke(f.operationId);
+    expect((await f.intent())?.revoke_acknowledged).toBe(true);
+    expect(f.provider.stops).toEqual([]);
+    expect(f.provider.revoked).toEqual([]);
+  });
+
+  it("a pre-resume exit receipt settles a pending person stop once without contacting the device", async () => {
+    const f = await fixture();
+    await f.run({ command: "npm run dev" });
+    f.provider.stopWith({ outcome: "cancel-pending" });
+    const task = await f.inOrg(() => k.app.get(BackgroundTaskStore).byOperation(f.operationId));
+    if (!task?.executionRef) throw new Error("Missing execution reference");
+    await f.inOrg(() => k.app.get(BackgroundTaskStopper).stop(task, "person"));
+    expect(await f.intent()).toMatchObject({ state: "background-running" });
+    const proof = {
+      deviceId: f.deviceId,
+      provider: PROVIDER,
+      instanceGeneration: String(GENERATION),
+      ref: task.executionRef,
+      result: { outcome: "already-exited", exitCode: 17, timedOut: false } as const,
+    };
+    const intents = k.app.get(SandboxOperationIntents);
+    const jobs = vi.spyOn(k.app.get(OutboxService), "add");
+    await f.inOrg(() => intents.recordResumeProof(f.orgId, f.operationId, proof));
+    expect(jobs.mock.calls.map(([j]) => j.data)).toContainEqual({
+      orgId: f.orgId,
+      operationId: f.operationId,
+      proof,
+    });
+    const worker = reconcileJob(f.orgId);
+    await worker.settleResumeProof(f.orgId, f.operationId, {
+      ...proof,
+      ref: { ...proof.ref, executionId: "other" },
+    });
+    await worker.settleResumeProof(f.orgId, f.operationId, {
+      ...proof,
+      instanceGeneration: "other",
+    });
+    await worker.settleResumeProof(randomUUID(), f.operationId, proof);
+    await worker.settleResumeProof(f.orgId, f.operationId, {
+      ...proof,
+      ref: null,
+      result: { outcome: "tombstone" },
+    });
+    expect(await f.task()).toMatchObject({ status: "running" });
+    vi.spyOn(k.app.get(BackgroundTaskStore), "settleOwedCancel").mockRejectedValueOnce(
+      new Error("database failure after finish"),
+    );
+    await worker.settleResumeProof(f.orgId, f.operationId, proof);
+    expect(await f.task()).toMatchObject({ status: "running" });
+    expect(await f.intent()).toMatchObject({
+      state: "background-running",
+      revoke_acknowledged: false,
+    });
+    expect(jobs.mock.calls.map(([j]) => j.data)).toContainEqual({
+      orgId: f.orgId,
+      operationId: f.operationId,
+      proof,
+      repair: 1,
+    });
+    await Promise.all([
+      worker.settleResumeProof(f.orgId, f.operationId, proof),
+      worker.settleResumeProof(f.orgId, f.operationId, proof),
+    ]);
+    expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: true });
+    expect(await f.task()).toMatchObject({
+      status: "failed",
+      exit_code: 17,
+      launch_state: "terminal",
+    });
+    expect(
+      await f.db
+        .selectFrom("conversation_events")
+        .select("payload")
+        .where("conversation_id", "=", f.conversationId)
+        .where("type", "=", "background_task_finished")
+        .execute(),
+    ).toEqual([
+      { payload: expect.objectContaining({ status: "failed", exitCode: 17, stoppedBy: "person" }) },
+    ]);
+    expect(f.provider.stops).toHaveLength(1);
+    expect(f.jobs().filter((j) => j.name === "ensure-run")).toHaveLength(0);
+  });
+
+  it("exhausted exact stops are handed to one dead letter without a false acknowledgement", async () => {
+    const f = await fixture();
+    await f.run({ command: "npm run dev" });
+    f.provider.stopWith({ outcome: "cancel-pending" });
+    const task = await f.inOrg(() => k.app.get(BackgroundTaskStore).byOperation(f.operationId));
+    if (!task) throw new Error("Missing background task");
+    await f.inOrg(() => k.app.get(BackgroundTaskStopper).stop(task, "person"));
+    expect(await f.intent()).toMatchObject({ state: "background-running" });
+    expect(f.jobs().map((j) => j.jobId)).toContain(
+      `sandbox-operation-revoke-${f.operationId}-stop`,
+    );
+    const job = reconcileJob(f.orgId);
+    await job.revoke(f.operationId, 0, randomUUID());
+    expect(await f.intent()).toMatchObject({ state: "background-running", revoke_attempt: 0 });
+    vi.spyOn(k.app.get(SandboxOperationIntents), "adoptOwedStop").mockRejectedValueOnce(
+      new Error("temporary adoption failure"),
+    );
+    await expect(job.revoke(f.operationId, 0, f.orgId)).rejects.toThrow(
+      "temporary adoption failure",
+    );
+    expect(await f.intent()).toMatchObject({ state: "background-running", revoke_attempt: 0 });
+    for (let attempt = 0; attempt < 8; attempt++)
+      await Promise.all([job.revoke(f.operationId, attempt), job.revoke(f.operationId, attempt)]);
+    const dead = await f.db
+      .selectFrom("outbox")
+      .selectAll()
+      .where("org_id", "=", f.orgId)
+      .where("job_name", "=", "sandbox-operation-revoke")
+      .where("dead_at", "is not", null)
+      .execute();
+    expect(dead).toHaveLength(1);
+    expect(dead[0]).toMatchObject({
+      attempts: 8,
+      data: { operationId: f.operationId, attempt: 8 },
+    });
+    expect(await f.task()).toMatchObject({
+      status: "lost",
+      launch_state: "cancel-pending",
+      lost_reason: "stop_unconfirmed",
+    });
+    expect(await f.intent()).toMatchObject({ revoke_acknowledged: false, revoke_attempt: 8 });
+    expect(f.jobs().filter((j) => j.name === "ensure-run")).toHaveLength(0);
+    const calls = f.provider.stops.length;
+    await pollOnce();
+    await job.revoke(f.operationId);
+    await job.revoke(f.operationId, 7);
+    expect(f.provider.stops).toHaveLength(calls);
+    // An administrator's retry carries its org and operation through the actual outbox relay.
+    // A failed replay after deletion must re-park the debt instead of discarding it.
+    const letter = dead[0];
+    if (!letter) throw new Error("Missing dead letter");
+    const admin = await accounts.createLocal({
+      login: "root",
+      displayName: "Root",
+      password: PW,
+      superAdmin: true,
+    });
+    const queue = new Queue("cap-kernel-maintenance", { connection: redis });
+    const retry = async (row: typeof letter, attempt: number) => {
+      expect(await k.app.get(OutboxDeadService).retry(row.id, { accountId: admin.id })).toEqual({
+        outcome: "retried",
+      });
+      const replay = await waitFor(() => queue.getJob(row.job_id));
+      expect(replay.data).toMatchObject({ orgId: f.orgId, operationId: f.operationId, attempt });
+      await job.revoke(replay.data.operationId, replay.data.attempt, replay.data.orgId);
+    };
+    try {
+      await f.db
+        .updateTable("devices")
+        .set({ deleted_at: new Date() })
+        .where("id", "=", f.deviceId)
+        .execute();
+      await retry(letter, 8);
+      const parked = await f.db
+        .selectFrom("outbox")
+        .selectAll()
+        .where("org_id", "=", f.orgId)
+        .where("dead_at", "is not", null)
+        .execute();
+      expect(parked).toHaveLength(1);
+      const next = parked[0];
+      if (!next) throw new Error("Missing dead letter for the failed retry");
+      expect(next).toMatchObject({ attempts: 9 });
+      await f.db
+        .updateTable("devices")
+        .set({ deleted_at: null })
+        .where("id", "=", f.deviceId)
+        .execute();
+      f.provider.stopWith({ outcome: "stopped" });
+      await retry(next, 9);
+    } finally {
+      await queue.close();
+    }
+    expect(await f.intent()).toMatchObject({ revoke_acknowledged: true });
+    expect(await f.task()).toMatchObject({
+      launch_state: "terminal",
+      lost_reason: "stop_confirmed",
+    });
+    expect(f.provider.stops.at(-1)).toEqual(f.provider.launched.get(f.operationId));
+  });
+
+  it("a confirmed destruction settles an already lost, dead-lettered operation after a transient settlement failure", async () => {
+    const f = await fixture();
+    await f.run({ command: "npm run dev" });
+    f.provider.statusWith({ state: "lost" });
+    await pollOnce();
+    const events = () =>
+      f.db
+        .selectFrom("conversation_events")
+        .select("payload")
+        .where("conversation_id", "=", f.conversationId)
+        .where("type", "=", "background_task_finished")
+        .execute();
+    const history = await events();
+    expect(history).toHaveLength(1);
+    f.provider.stopWith({ outcome: "lost" });
+    await f.db
+      .updateTable("sandbox_operation_intents")
+      .set({ revoke_attempt: 7 })
+      .where("operation_id", "=", f.operationId)
+      .execute();
+    const changed = vi.spyOn(k.app.get(EventLog), "publishChanged");
+    await reconcileJob(f.orgId).revoke(f.operationId, 7);
+    expect(await f.task()).toMatchObject({ lost_reason: "stop_unconfirmed" });
+    expect(changed).toHaveBeenCalledWith(f.conversationId, "background");
+    await f.inOrg(() =>
+      k.app.get(SandboxOperationIntents).recordDestruction(f.orgId, f.deviceId, {
+        provider: PROVIDER,
+        generation: String(GENERATION),
+      }),
+    );
+    vi.spyOn(k.app.get(BackgroundTaskStore), "settleOwedCancel").mockRejectedValueOnce(
+      new Error("transient database failure"),
+    );
+    await reconcileJob(f.orgId).revoke(f.operationId, 0);
+    expect(await f.intent()).toMatchObject({ revoke_attempt: 8, revoke_acknowledged: false });
+    expect(
+      f.jobs().some((j) => j.jobId.startsWith(`sandbox-operation-revoke-${f.operationId}-check-`)),
+    ).toBe(true);
+    await reconcileJob(f.orgId).revoke(f.operationId, 0);
+    expect(await f.intent()).toMatchObject({ revoke_acknowledged: true });
+    expect(await f.task()).toMatchObject({ lost_reason: "sandbox_gone", launch_state: "terminal" });
+    expect(
+      await f.db
+        .selectFrom("outbox")
+        .select("id")
+        .where("org_id", "=", f.orgId)
+        .where("dead_at", "is not", null)
+        .execute(),
+    ).toEqual([]);
+    expect(await events()).toEqual(history);
+  });
+
   it("a pending exact cancellation stays owed and settles on a later delivery", async () => {
     const f = await fixture();
     await f.run({ command: "npm run dev" });
     f.provider.stopWith({ outcome: "cancel-pending" });
     await narrow({ orgId: f.orgId, deviceId: f.deviceId }, "device");
-    await reconcileJob().revoke(f.operationId);
+    await reconcileJob(f.orgId).revoke(f.operationId);
     expect(f.provider.stops).toHaveLength(1);
     expect(await f.task()).toMatchObject({ status: "running", launch_state: "cancel-pending" });
     expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: false });
-    expect(f.jobs().map((j) => j.jobId)).toContain(`sandbox-operation-revoke-${f.operationId}-1`);
+    expect(f.jobs().map((j) => j.jobId)).toContain(
+      `sandbox-operation-revoke-${f.operationId}-attempt-1`,
+    );
     f.provider.stopWith({ outcome: "stopped" });
-    await reconcileJob().revoke(f.operationId);
+    await reconcileJob(f.orgId).revoke(f.operationId);
     expect(await f.task()).toMatchObject({ status: "stopped", launch_state: "terminal" });
     expect(await f.intent()).toMatchObject({ revoke_acknowledged: true });
     expect(f.provider.revoked).toEqual([]);
@@ -1611,7 +1971,7 @@ describe("exact revocation of running background authority (8.4 B3)", () => {
     // a hard delete cascades the task row; the intent has no conversation foreign key
     await sql`DELETE FROM capybara.conversations WHERE id = ${f.conversationId}`.execute(raw);
     expect(await f.task()).toBeUndefined();
-    await reconcileJob().revoke(f.operationId);
+    await reconcileJob(f.orgId).revoke(f.operationId);
     expect(f.provider.stops).toEqual([ref]);
     expect(f.provider.revoked).toEqual([]);
     expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: true });
@@ -1621,17 +1981,17 @@ describe("exact revocation of running background authority (8.4 B3)", () => {
     const f = await fixture();
     await f.run({ command: "npm run dev" });
     f.provider.statusWith({ state: "lost" });
-    await poller().pollOnce();
+    await pollOnce();
     expect(await f.task()).toMatchObject({ status: "lost", launch_state: "cancel-pending" });
     // supervision loss is not proof the process is gone: the authority is retired, the stop owed
     expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: false });
     expect((await f.revokeJobs()).length).toBeGreaterThanOrEqual(1);
     f.provider.stopWith({ outcome: "lost" });
-    await reconcileJob().revoke(f.operationId);
+    await reconcileJob(f.orgId).revoke(f.operationId);
     expect(await f.intent()).toMatchObject({ revoke_acknowledged: false });
     expect((await f.task())?.launch_state).toBe("cancel-pending");
     f.provider.stopWith({ outcome: "stopped" });
-    await reconcileJob().revoke(f.operationId);
+    await reconcileJob(f.orgId).revoke(f.operationId);
     expect(await f.intent()).toMatchObject({ revoke_acknowledged: true });
     // the finish stays as it was; only the record is settled
     expect(await f.task()).toMatchObject({ status: "lost", launch_state: "terminal" });
@@ -1642,19 +2002,21 @@ describe("exact revocation of running background authority (8.4 B3)", () => {
     const f = await fixture();
     await f.run({ command: "npm run dev" });
     const intents = k.app.get(SandboxOperationIntents);
-    const row = await intents.read(f.operationId);
+    const row = await f.inOrg(() => intents.read(f.operationId));
     expect(row.state).toBe("background-running");
-    const input = await intents.input(row);
+    const input = await f.inOrg(() => intents.input(row));
     // the same exact admission check as the first dispatch; it throws when the state is refused
-    await k.app
-      .get(PermissionCallGrants)
-      .forExecution(
-        f.operationId,
-        f.deviceId,
-        "backgroundStart",
-        row.scope as SandboxOperationScope,
-        input,
-      );
+    await f.inOrg(() =>
+      k.app
+        .get(PermissionCallGrants)
+        .forExecution(
+          f.operationId,
+          f.deviceId,
+          "backgroundStart",
+          row.scope as SandboxOperationScope,
+          input,
+        ),
+    );
   });
 
   it("a dispatcher released after recovery acknowledged gets the recorded authority and the same ref (8.4 M1)", async () => {
@@ -1701,8 +2063,8 @@ describe("exact revocation of running background authority (8.4 B3)", () => {
       .where("operation_id", "=", f.operationId)
       .executeTakeFirstOrThrow();
     // its holder is declared lost; recovery takes over and acknowledges the same identity
-    await k.app.get(SandboxOperationIntents).unknown(f.operationId, execution_id);
-    await reconcileJob().recoverBackground(f.operationId);
+    await f.inOrg(() => k.app.get(SandboxOperationIntents).unknown(f.operationId, execution_id));
+    await reconcileJob(f.orgId).recoverBackground(f.operationId);
     expect((await f.intent())?.state).toBe("background-running");
     release.resolve();
     const r = await work;

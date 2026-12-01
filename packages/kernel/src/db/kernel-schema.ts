@@ -126,6 +126,7 @@ export interface SandboxOperationIntentsTable {
   holder_token: Generated<string>;
   result: Json<unknown>;
   reconcile_attempt: Generated<number>;
+  revoke_attempt: Generated<number>;
   outcome_unknown: Generated<boolean>;
   revoke_acknowledged: Generated<boolean>;
   created_at: Ts;
@@ -350,10 +351,6 @@ export interface ExtensionOrgConfigsTable {
   plugin: string;
   org_id: string;
   enabled: Generated<boolean>;
-  /**
-   * Retired (the org-only config): neither read nor written; dropped by a later contract migration.
-   */
-  config: ColumnType<Record<string, unknown> | null, string | null | undefined, string | null>;
   updated_by: string | null;
   updated_at: Ts;
 }
@@ -1110,7 +1107,7 @@ export interface AttachmentsTable {
  * What an attachment row is for: a chat attachment, a skill package zip, an agent avatar image, or
  * (0163) an image the builtin Read stored with the calling conversation.
  */
-export type AttachmentPurpose = "chat" | "skill-package" | "agent-avatar" | "read";
+export type AttachmentPurpose = "skill-package" | "agent-avatar" | "read";
 
 /** 技能版本的清单（`skill_versions.manifest`）。 */
 export interface SkillManifest {
@@ -1969,7 +1966,7 @@ export interface PlatformIconsTable {
 
 /**
  * 0161: a link to a frozen snapshot of one conversation file (file sharing spec §1). The row stays
- * after a revoke or expiry; `object_key` is null once the snapshot is freed.
+ * after a revoke or expiry; `blob_id` is null once the snapshot reference is released.
  */
 export interface FileSharesTable {
   id: string;
@@ -1985,7 +1982,6 @@ export interface FileSharesTable {
   content_type: string;
   /** bigint: pg returns it as a string. */
   size: ColumnType<string, number | string, number | string>;
-  object_key: NullableText;
   generation: ColumnType<number, number | undefined, number>;
   expires_at: NullableTs;
   revoked_at: NullableTs;
@@ -1998,7 +1994,7 @@ export interface FileSharesTable {
   last_opened_at: NullableTs;
   created_at: Ts;
   updated_at: Ts;
-  /** 0190: the blob holding the snapshot (replaces `object_key`). */
+  /** 0190: the blob holding the snapshot. */
   blob_id: NullableText;
   /** 0190: the library file the share was made from, when it still exists. */
   source_file_id: NullableText;
@@ -2284,6 +2280,7 @@ export interface DeviceInstanceRetirementIdentitiesTable {
 }
 
 export interface DeviceInstanceDestructionsTable {
+  confirmed: Generated<boolean>;
   device_id: string;
   provider: string;
   instance_generation: string;
@@ -2512,11 +2509,7 @@ export interface ExtensionClientReportsTable {
 }
 
 /** 0084 (0121 dropped `skill_renamed`): the kinds of {@link OrgNoticesTable}. */
-export type OrgNoticeKind =
-  | "item_shared"
-  | "shared_item_updated"
-  | "upload_confirmed"
-  | "upload_rejected";
+export type OrgNoticeKind = "item_shared" | "shared_item_updated";
 
 /** 0082: a notice for an org's admins (an inbox item), until one of them dismisses it. */
 export interface OrgNoticesTable {
@@ -2632,11 +2625,7 @@ export interface CatalogItemsTable {
   /** 0084: the owner shares it with other orgs (the gate is `owner_org_id IS NULL OR shareable`). */
   shareable: Dflt<boolean>;
   /** 0084: an upload waits for the super admin's confirmation of its permission digest. */
-  awaiting_confirmation: Dflt<boolean>;
   /** 0084: the uploaded version not yet confirmed. */
-  pending_version: NullableDflt<string>;
-  pending_by: NullableDflt<string>;
-  pending_at: NullableDflt<Date | string>;
 }
 
 /** 0075: the orgs a `named` item is offered to. */
@@ -2848,7 +2837,6 @@ export interface CatalogItemVersionsTable {
    */
   applied_at: TsNullable;
   /** 0084 (ruling P3-52): when the super admin rejected this pending org version. */
-  rejected_at: TsNullable;
   /**
    * 0107: the keys of `suggestedAppearance.replacements` in plugin.json order (jsonb does not keep
    * key order); null without replacements.

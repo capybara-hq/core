@@ -1,5 +1,20 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.59
+
+### Patch Changes
+
+- 1d72888: Remove release-candidate sandbox retirement, cloud snapshots, and device retirement proof.
+  Keep managed task recovery on exact operation references and confirmed instance destruction.
+  
+  Treat `device_instance_destructions` rows created before migration 0206 as unconfirmed. The 0207
+  confirmation migration also leaves every existing row unconfirmed. Revocations supported only
+  by those rows stay unverified and cannot settle until exact provider evidence is available.
+  
+  Stop automatic managed revocation retries after the delivery budget is exhausted. A dead letter
+  preserves the exact revocation for operators, and affected tasks show an unknown end status with
+  a prompt to check the device directly.
+
 ## 0.2.0-rc.58
 
 ### Minor Changes

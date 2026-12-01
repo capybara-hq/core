@@ -1,5 +1,32 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.151
+
+No changes in this release.
+
+## 0.1.0-rc.150
+
+### Patch Changes
+
+- 1d72888: Remove release-candidate sandbox retirement, cloud snapshots, and device retirement proof.
+  Keep managed task recovery on exact operation references and confirmed instance destruction.
+  
+  Treat `device_instance_destructions` rows created before migration 0206 as unconfirmed. The 0207
+  confirmation migration also leaves every existing row unconfirmed. Revocations supported only
+  by those rows stay unverified and cannot settle until exact provider evidence is available.
+  
+  Stop automatic managed revocation retries after the delivery budget is exhausted. A dead letter
+  preserves the exact revocation for operators, and affected tasks show an unknown end status with
+  a prompt to check the device directly.
+- daad799: Use current device sandbox settings in configuration, stored policy, and the org settings API.
+  Reject unknown startup keys through ordinary config validation and retain the validated permission
+  publication barrier and transactional revocation.
+  
+  The database migration preserves restrictions from stored permission settings and inherited
+  device allowlists before the current readers start.
+- Updated dependencies [1d72888]
+  - @capybara-hq/design@0.2.0-rc.59
+
 ## 0.1.0-rc.149
 
 No changes in this release.

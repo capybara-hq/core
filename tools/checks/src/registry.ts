@@ -295,6 +295,16 @@ export const CHECKS: readonly CheckEntry[] = [
     inAll: true,
   },
   {
+    name: "integration-scope",
+    cli: "integration-scope",
+    ciMode: "full",
+    takesBase: true,
+    reason:
+      "compares one small baseline against the PR base on every PR and reports unused entries from all main shards",
+    description: "The integration suite's deferred scope exceptions may only shrink.",
+    inAll: false,
+  },
+  {
     name: "api-changeset",
     cli: "api-changeset",
     ciMode: "full",
@@ -325,5 +335,14 @@ export const CHECKS: readonly CheckEntry[] = [
       "runs on every PR as a cheap diff inspection against a base (`--base`); own PR-only CI step, skipped on main",
     description: "Applied migrations are immutable and new ones are numbered above the base.",
     inAll: false,
+  },
+  {
+    name: "model-provider-calls",
+    cli: "model-provider-calls",
+    ciMode: "full",
+    reason:
+      "A change anywhere in kernel source can call a provider directly. The type checker examines only provider method names.",
+    description: "Model provider calls pass through the request hook boundary.",
+    inAll: true,
   },
 ];

@@ -8,10 +8,10 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { getQueueToken } from "@nestjs/bullmq";
-import type { Queue } from "bullmq";
+import { Job, type Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EventLog } from "../../src/conversations/event-log.js";
 import {
   cleanTitle,
@@ -19,6 +19,7 @@ import {
   TITLE_MAX_WIDTH,
   TITLE_PROMPT,
   TITLE_QUEUE,
+  TitleGenerator,
   TitleQueue,
   titleAttemptDue,
   titleExcerpt,
@@ -27,10 +28,13 @@ import {
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { HookRegistry } from "../../src/extensions/hooks.js";
+import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { type ModelPurposesService, PurposeAttemptError } from "../../src/models/purposes.js";
 import type { HookRunner } from "../../src/runtime/hook-calls.js";
+import { ModelRequestDenied, prepareModelStream } from "../../src/runtime/providers.js";
+import { TitleProcessor } from "../../src/runtime/run-processors.js";
 import { evalModelState, resetEvalModel } from "../fixtures/plugins/model-eval/index.js";
 import { eventLogFor, legacyDbFor } from "../helpers/conversations.js";
 import { truncateTables } from "../helpers/db.js";
@@ -168,6 +172,24 @@ describe("titleExcerpt / cleanTitle", () => {
 });
 
 describe("title job (kernel, fake model)", () => {
+  it("resolves the org of a queued title job from its conversation", async () => {
+    const conversationId = await createConv(owner.req, orgId, agentId);
+    const queue = k.app.get<Queue>(getQueueToken(TITLE_QUEUE));
+    const processor = k.app.get(TitleProcessor);
+    const run = vi.spyOn(k.app.get(TitleGenerator), "run").mockImplementation(async () => {
+      expect(currentScope()).toEqual({ kind: "org", orgId });
+    });
+    try {
+      await processor.process(new Job(queue, "title", { conversationId, attempt: 0 }));
+      await processor.process(
+        new Job(queue, "title", { conversationId: randomUUID(), attempt: 0 }),
+      );
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      run.mockRestore();
+    }
+  });
+
   it("after the first completed run: generated title, usage purpose title, SSE changed", async () => {
     const conv = await createConv(owner.req, orgId, agentId);
     const sse = await openSse(
@@ -270,12 +292,12 @@ describe("title job (kernel, fake model)", () => {
     expect((await titleUsage(conv)).map((u) => (u.payload as { model?: string }).model)).toEqual(
       Array(TITLE_MAX_ATTEMPTS).fill("eval-1"),
     );
-    expect(await titleAttemptDue(db, conv)).toBeNull();
+    expect(await titleAttemptDue(db, orgId, conv)).toBeNull();
   });
 
   it("no assistant text yet → no job due; a renamed conversation is never due", async () => {
     const conv = await createConv(owner.req, orgId, agentId);
-    expect(await titleAttemptDue(db, conv)).toBeNull();
+    expect(await titleAttemptDue(db, orgId, conv)).toBeNull();
     await postMessage(owner.req, orgId, conv, "echo:hi");
     await waitForTerminal(db, conv, 1, 20_000);
     const res = await owner.req({
@@ -284,7 +306,7 @@ describe("title job (kernel, fake model)", () => {
       payload: { title: "Mine" },
     });
     expect(res.statusCode).toBe(200);
-    expect(await titleAttemptDue(db, conv)).toBeNull();
+    expect(await titleAttemptDue(db, orgId, conv)).toBeNull();
   });
 });
 
@@ -358,15 +380,15 @@ describe("runTitleJob (direct)", () => {
       },
     );
     try {
-      await k.app.get(TitleQueue).maybeEnqueue(id);
+      await withOrgScope(orgId, () => k.app.get(TitleQueue).maybeEnqueue(orgId, id));
       expect(await queue.getJob(titleJobId(id, 1))).toBeUndefined();
     } finally {
       await (await queue.getJob(titleJobId(id, 0)))?.remove();
     }
     // once that attempt is gone (it failed), the next completed run enqueues the next attempt
-    await k.app.get(TitleQueue).maybeEnqueue(id);
+    await withOrgScope(orgId, () => k.app.get(TitleQueue).maybeEnqueue(orgId, id));
     const next = await queue.getJob(titleJobId(id, 1));
-    expect(next).toBeDefined();
+    expect(next?.data).toEqual({ conversationId: id, attempt: 1 });
     await next?.remove().catch(() => {});
   });
 
@@ -450,9 +472,19 @@ describe("runTitleJob (direct)", () => {
     seen: { sent: number; text?: string },
     reply: () => Promise<Awaited<ReturnType<ModelPurposesService["chat"]>>>,
   ): Pick<ModelPurposesService, "chat"> => ({
-    chat: async (_org, _purpose, req, _signal, opts = {}) => {
-      const request = { ...req, model: "fake-1", params: {} };
-      await opts.beforeSend?.({ provider: "model-fake", model: "fake-1" }, request);
+    chat: async (orgId, purpose, req, signal, opts) => {
+      const target = { provider: "model-fake", model: "fake-1" };
+      const request = { ...req, model: target.model, params: {} };
+      await prepareModelStream(
+        { async *stream() {} },
+        request,
+        { ...target, orgId, purpose, hooks: opts.hooks, scope: opts.scope, step: 0, attempt: 1 },
+        signal,
+      ).catch(async (err: unknown) => {
+        if (err instanceof ModelRequestDenied) await opts.onDenied?.(err.verdict);
+        throw err;
+      });
+      await opts.beforeSend?.(target, request);
       seen.sent++;
       const first = req.messages[0];
       if (first?.role === "user" && first.content[0]?.type === "text") {
@@ -474,7 +506,7 @@ describe("runTitleJob (direct)", () => {
     let defaults: unknown;
     const warned: string[] = [];
     const purposes: Pick<ModelPurposesService, "chat"> = {
-      chat: async (_org, _purpose, _req, _signal, opts = {}) => {
+      chat: async (_org, _purpose, _req, _signal, opts) => {
         defaults = opts.paramDefaults;
         // a thinking model that spent the whole budget on thinking
         return { content: [], stopReason: "max_tokens" as const, usage, provider: "p", model: "m" };

@@ -1,23 +1,38 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CatalogScopeService } from "../../src/catalog/catalog-scope.service.js";
 import { OwnedItems } from "../../src/catalog/owned-items.js";
-import { OwnedPluginCleanup } from "../../src/catalog/owned-plugin-cleanup.js";
-import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
-import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { PlatformComponents } from "../../src/catalog/platform-components.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import {
+  runOutsideTransaction,
+  TransactionHost,
+} from "../../src/infra/database/transaction-host.js";
+import { SkillsService } from "../../src/skills/skills.service.js";
 import { usableSkills } from "../../src/skills/usable.js";
+import { StorageService } from "../../src/storage/storage.service.js";
 import { accountsFor } from "../helpers/identity.js";
-import { lifePkg } from "../helpers/plugin-packages.js";
-import { createOrg, PW, type Req, session, waitFor } from "../helpers/runs.js";
-import { type OrgEnv, resetOrgCatalog, setScope, settleScope, startOrgEnv } from "./org-env.js";
+import { createOrg, enableExtensions, PW, type Req, session, waitFor } from "../helpers/runs.js";
+import { SKILL_MD } from "../skills/zip.js";
+import {
+  configureConnector,
+  type OrgEnv,
+  resetOrgCatalog,
+  seedPlugin,
+  setDeployment,
+  setScope,
+  settleScope,
+  startOrgEnv,
+  templateConnectors,
+} from "./org-env.js";
 import { skillPlugin } from "./packages.js";
 
 /**
  * Plugin scope phase 3, Task 7 (spec §14, P3-17 to P3-21; pre-flight F9, F13 to F15): the owner
  * org's admin toggles 可共享 on its own plugin and deletes it after a preview. A plugin no other
- * org uses is removed (its extension uninstalled by the cleanup job); a plugin another org uses is
- * transferred to the platform with a platform notice.
+ * org uses is removed. A plugin another org uses transfers to the platform with a notice.
+ * Org deletion applies the same rule to every item the org owns.
  */
 
 let env: OrgEnv;
@@ -57,8 +72,13 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await resetOrgCatalog(env);
+  await setDeployment(env, { customSkills: "allow" });
   await env.db.deleteFrom("org_notices").execute();
   await env.db.deleteFrom("platform_notices").execute();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 const errorOf = (r: { statusCode: number; body: string }) =>
@@ -67,13 +87,7 @@ const errorOf = (r: { statusCode: number; body: string }) =>
 const uploads = (orgId: string) => `/api/v1/orgs/${orgId}/catalog/uploads`;
 const owned = (orgId: string, itemId: string) => `/api/v1/orgs/${orgId}/owned-plugins/${itemId}`;
 
-/** Uploads and confirms a package in the org; returns the item id after asserting the outcome. */
-async function uploaded(
-  req: Req,
-  orgId: string,
-  bytes: Uint8Array,
-  outcome: "pending" | "installed",
-): Promise<string> {
+async function prepare(req: Req, orgId: string, bytes: Uint8Array) {
   const p = await req({
     method: "POST",
     url: `${uploads(orgId)}/file`,
@@ -81,62 +95,45 @@ async function uploaded(
     payload: Buffer.from(bytes),
   });
   expect(p.statusCode, p.body).toBe(200);
-  const prepared = p.json() as { stagingId: string; review: { reviewHash: string } };
+  return p.json() as { stagingId: string; review: { reviewHash: string } };
+}
+
+/** Uploads and confirms a package in the org; returns the item id after asserting the outcome. */
+async function uploaded(req: Req, orgId: string, bytes: Uint8Array): Promise<string> {
+  const prepared = await prepare(req, orgId, bytes);
   const c = await req({
     method: "POST",
     url: `${uploads(orgId)}/${prepared.stagingId}/confirm`,
     payload: { reviewHash: prepared.review.reviewHash },
   });
   expect(c.statusCode, c.body).toBe(201);
-  expect((c.json() as { outcome: string }).outcome).toBe(outcome);
+  expect((c.json() as { outcome: string }).outcome).toBe("installed");
   return (c.json() as { item: { id: string } }).item.id;
 }
 
 const usable = async (orgId: string) => (await usableSkills(env.db, orgId)).map((s) => s.name);
 
-const installRow = (name: string) =>
-  env.db
-    .selectFrom("extension_installs")
-    .select(["sha256", "desired_state"])
-    .where("name", "=", name)
-    .executeTakeFirst();
-
-/** Org A uploads `name` 1.0.0 (extension + skill `<name>-notes`), the super admin confirms it. */
-async function confirmedV1(name: string): Promise<string> {
-  const itemId = await uploaded(
-    env.boss,
-    orgA,
-    await lifePkg({ name, version: "1.0.0", skills: [`${name}-notes`] }),
-    "pending",
-  );
-  const list = await env.root({ method: "GET", url: "/api/v1/admin/catalog/items?pending=true" });
-  const digest = (list.json() as { items: { id: string; permissionsHash: string }[] }).items.find(
-    (i) => i.id === itemId,
-  )?.permissionsHash;
-  expect(digest).toBeTruthy();
-  const c = await env.root({
-    method: "POST",
-    url: `/api/v1/admin/catalog/items/${itemId}/confirm`,
-    payload: { permissionsHash: digest },
-  });
-  expect(c.statusCode, c.body).toBe(200);
+/** Uploads a declarative plugin with a skill in the owner org. */
+async function uploadSkillPlugin(name: string): Promise<string> {
+  const skill = `${name}-notes`;
+  const itemId = await uploaded(env.boss, orgA, await skillPlugin(name, { skill }));
   await waitFor(
-    async () => (await usable(orgA)).includes(`${name}-notes`),
+    async () => (await usable(orgA)).includes(skill),
     30_000,
-    `${name}-notes usable in A`,
+    `${skill} usable in its owner org`,
   );
   return itemId;
 }
 
 /** Shares a confirmed item of org A with org B (the super admin's association), where it is on. */
-async function sharedWithB(itemId: string, skill: string): Promise<void> {
-  const s = await env.boss({
+async function sharedWithB(orgId: string, itemId: string, skill: string, req: Req): Promise<void> {
+  const s = await req({
     method: "PUT",
-    url: `${owned(orgA, itemId)}/shareable`,
+    url: `${owned(orgId, itemId)}/shareable`,
     payload: { shareable: true },
   });
   expect(s.statusCode, s.body).toBe(204);
-  await setScope(env, itemId, "named", [orgA, orgB]);
+  await setScope(env, itemId, "named", [orgId, orgB]);
   await env.db
     .updateTable("catalog_items")
     .set({ scope_version: sql<number>`scope_version + 1` })
@@ -206,7 +203,7 @@ const del = (req: Req, orgId: string, itemId: string, previewHash: string) =>
 
 describe("org-owned plugins", () => {
   it("shareable toggles the plugin and its components", async () => {
-    const itemId = await uploaded(env.boss, orgA, await skillPlugin("share-a"), "installed");
+    const itemId = await uploaded(env.boss, orgA, await skillPlugin("share-a"));
     const put = (req: Req, orgId: string, shareable: boolean) =>
       req({ method: "PUT", url: `${owned(orgId, itemId)}/shareable`, payload: { shareable } });
     const r = await put(env.boss, orgA, true);
@@ -241,7 +238,7 @@ describe("org-owned plugins", () => {
   });
 
   it("delete an unshared plugin removes it", async () => {
-    const itemId = await confirmedV1("own-rm");
+    const itemId = await uploadSkillPlugin("own-rm");
     const agentId = await agentUsingSkill(orgA, itemId, "Helper");
     // another org's admin, a member, a guest and an outsider cannot preview or delete it
     const other = await env.root({ method: "POST", url: `${owned(orgB, itemId)}/delete/preview` });
@@ -298,23 +295,6 @@ describe("org-owned plugins", () => {
         { action: "catalog.removed", org_id: orgA },
       ]),
     );
-    // the cleanup job enqueued after the commit takes its extension out; running it again is a
-    // no-op
-    await waitFor(
-      async () => (await installRow("own-rm")) === undefined,
-      30_000,
-      "own-rm uninstalled by the cleanup job",
-    );
-    await env.k.app.get(OwnedPluginCleanup).run(itemId);
-    await env.k.app.get(OwnedPluginCleanup).run(itemId);
-    expect(await installRow("own-rm")).toBeUndefined();
-    expect(
-      await env.db
-        .selectFrom("extension_name_owners")
-        .select("name")
-        .where("name", "=", "own-rm")
-        .executeTakeFirst(),
-    ).toBeUndefined();
     // gone: a second delete is a 404
     expect(errorOf(await del(env.boss, orgA, itemId, p.previewHash))).toEqual([
       404,
@@ -322,97 +302,9 @@ describe("org-owned plugins", () => {
     ]);
   });
 
-  it("the super admin deleting an org-owned plugin owes its cleanup: the extension and its name claim go", async () => {
-    const itemId = await confirmedV1("own-sa-rm");
-    expect((await installRow("own-sa-rm"))?.desired_state).toBe("enabled");
-    const d = await env.root({ method: "DELETE", url: `/api/v1/admin/catalog/items/${itemId}` });
-    expect(d.statusCode, d.body).toBe(204);
-    // the removal's transaction owed the cleanup job, which takes the extension out
-    await waitFor(
-      async () => (await installRow("own-sa-rm")) === undefined,
-      30_000,
-      "own-sa-rm uninstalled by the cleanup job",
-    );
-    await waitFor(
-      async () =>
-        (await env.db
-          .selectFrom("extension_name_owners")
-          .select("name")
-          .where("name", "=", "own-sa-rm")
-          .executeTakeFirst()) === undefined,
-      30_000,
-      "own-sa-rm name claim released",
-    );
-  });
-
-  it("removing an upload still awaiting confirmation owes its cleanup: an extension a confirmation installed goes", async () => {
-    const itemId = await uploaded(
-      env.boss,
-      orgA,
-      await lifePkg({ name: "own-aw", version: "1.0.0", skills: ["own-aw-notes"] }),
-      "pending",
-    );
-    // a confirmation committed its install and stopped before its take-out (the crash window)
-    const { extension_sha256: sha } = await env.db
-      .selectFrom("catalog_item_versions")
-      .select("extension_sha256")
-      .where("item_id", "=", itemId)
-      .where("version", "=", "1.0.0")
-      .executeTakeFirstOrThrow();
-    await env.k.app.get(ExtensionAdminOps).install("own-aw", sha as string, env.rootId, undefined, {
-      catalogItemId: itemId,
-      liveItem: true,
-    });
-    expect(await installRow("own-aw")).toBeDefined();
-    const d = await env.root({ method: "DELETE", url: `/api/v1/admin/catalog/items/${itemId}` });
-    expect(d.statusCode, d.body).toBe(204);
-    await waitFor(
-      async () => (await installRow("own-aw")) === undefined,
-      30_000,
-      "own-aw uninstalled by the cleanup job",
-    );
-    expect(
-      await env.db
-        .selectFrom("extension_name_owners")
-        .select("name")
-        .where("name", "=", "own-aw")
-        .executeTakeFirst(),
-    ).toBeUndefined();
-  });
-
-  it("a cleanup that uninstalled but did not release the claim releases it when run again", async () => {
-    const itemId = await confirmedV1("own-gap");
-    const claim = await env.db
-      .selectFrom("extension_name_owners")
-      .selectAll()
-      .where("name", "=", "own-gap")
-      .executeTakeFirstOrThrow();
-    const d = await env.root({ method: "DELETE", url: `/api/v1/admin/catalog/items/${itemId}` });
-    expect(d.statusCode, d.body).toBe(204);
-    await waitFor(
-      async () => (await installRow("own-gap")) === undefined,
-      30_000,
-      "own-gap uninstalled",
-    );
-    // the gap: the extension is gone but its claim is back (a run that stopped in between)
-    await env.db
-      .insertInto("extension_name_owners")
-      .values(claim)
-      .onConflict((oc) => oc.doNothing())
-      .execute();
-    await env.k.app.get(OwnedPluginCleanup).run(itemId);
-    expect(
-      await env.db
-        .selectFrom("extension_name_owners")
-        .select("name")
-        .where("name", "=", "own-gap")
-        .executeTakeFirst(),
-    ).toBeUndefined();
-  });
-
   it("delete a shared plugin transfers it", async () => {
-    const itemId = await confirmedV1("own-tx");
-    await sharedWithB(itemId, "own-tx-notes");
+    const itemId = await uploadSkillPlugin("own-tx");
+    await sharedWithB(orgA, itemId, "own-tx-notes", env.boss);
     expect(await env.k.app.get(OwnedItems).usedByOthers({ kind: "plugin", id: itemId })).toEqual([
       { id: orgB, name: "B" },
     ]);
@@ -422,10 +314,10 @@ describe("org-owned plugins", () => {
     expect(d.statusCode, d.body).toBe(204);
     const row = await env.db
       .selectFrom("catalog_items")
-      .select(["deleted_at", "owner_org_id", "pending_version"])
+      .select(["deleted_at", "owner_org_id"])
       .where("id", "=", itemId)
       .executeTakeFirstOrThrow();
-    expect(row).toEqual({ deleted_at: null, owner_org_id: null, pending_version: null });
+    expect(row).toEqual({ deleted_at: null, owner_org_id: null });
     const comps = await env.db
       .selectFrom("platform_skills")
       .select("owner_org_id")
@@ -458,9 +350,6 @@ describe("org-owned plugins", () => {
       fromOrg: { id: orgA, name: "Acme" },
       usedBy: 1,
     });
-    // the extension stays installed for B, even after a cleanup run
-    await env.k.app.get(OwnedPluginCleanup).run(itemId);
-    expect((await installRow("own-tx"))?.desired_state).toBe("enabled");
     // the former owner can no longer act on it
     expect(
       errorOf(await env.boss({ method: "POST", url: `${owned(orgA, itemId)}/delete/preview` })),
@@ -468,7 +357,7 @@ describe("org-owned plugins", () => {
   });
 
   it("a transfer narrows an `all` item and an own-scope `all` component", async () => {
-    const itemId = await uploaded(env.boss, orgA, await skillPlugin("own-all"), "installed");
+    const itemId = await uploaded(env.boss, orgA, await skillPlugin("own-all"));
     const s = await env.boss({
       method: "PUT",
       url: `${owned(orgA, itemId)}/shareable`,
@@ -537,7 +426,7 @@ describe("org-owned plugins", () => {
   });
 
   it("stale preview", async () => {
-    const itemId = await uploaded(env.boss, orgA, await skillPlugin("own-stale"), "installed");
+    const itemId = await uploaded(env.boss, orgA, await skillPlugin("own-stale"));
     const s = await env.boss({
       method: "PUT",
       url: `${owned(orgA, itemId)}/shareable`,
@@ -564,5 +453,217 @@ describe("org-owned plugins", () => {
     ]);
     const now = await preview(env.boss, orgA, itemId);
     expect(now).toMatchObject({ outcome: "transferred", orgs: [{ id: orgC, name: "C" }] });
+  });
+});
+
+let deletedOrgSequence = 0;
+const newOrg = () => createOrg(env.root, `Gone ${++deletedOrgSequence}`);
+const deleteOrg = (orgId: string) => env.root({ method: "DELETE", url: `/api/v1/orgs/${orgId}` });
+
+const itemRow = (itemId: string) =>
+  env.db
+    .selectFrom("catalog_items")
+    .select(["deleted_at", "owner_org_id"])
+    .where("id", "=", itemId)
+    .executeTakeFirstOrThrow();
+
+/** An org skill of `orgId` made shareable and associated with org B (promoted); its platform id. */
+async function promotedSkill(orgId: string, name: string): Promise<string> {
+  const md = new TextEncoder().encode(SKILL_MD(name, `Use for ${name} work.`));
+  const r = await withOrgScope(orgId, () =>
+    env.k.app.get(SkillsService).createVersionFromFiles(orgId, env.rootId, {
+      name,
+      description: `Use for ${name} work.`,
+      files: [
+        {
+          path: "SKILL.md",
+          size: md.byteLength,
+          sha256: createHash("sha256").update(md).digest("hex"),
+          data: md,
+        },
+      ],
+    }),
+  );
+  const id = r.skill.id;
+  const s = await env.root({
+    method: "PUT",
+    url: `/api/v1/orgs/${orgId}/skills/${id}/shareable`,
+    payload: { shareable: true },
+  });
+  expect(s.statusCode, s.body).toBe(200);
+  const body = { scope: "named", orgs: [orgId, orgB] };
+  const p = await env.root({
+    method: "POST",
+    url: `/api/v1/admin/components/skill/${id}/scope/preview`,
+    payload: body,
+  });
+  expect(p.statusCode, p.body).toBe(200);
+  const put = await env.root({
+    method: "PUT",
+    url: `/api/v1/admin/components/skill/${id}/scope`,
+    payload: { ...body, scopeHash: p.json().scopeHash },
+  });
+  expect(put.statusCode, put.body).toBe(200);
+  const platformId = put.json().id as string;
+  expect(platformId).not.toBe(id);
+  return platformId;
+}
+
+describe("org deletion and what the org owns", () => {
+  it("shared items survive their org", async () => {
+    const orgX = await newOrg();
+    const shared = await uploaded(env.root, orgX, await skillPlugin("del-shared"));
+    await sharedWithB(orgX, shared, "del-shared", env.root);
+    const report = await promotedSkill(orgX, "del-report");
+    await waitFor(
+      async () => (await usable(orgB)).includes("del-report"),
+      30_000,
+      "del-report usable in B",
+    );
+    const solo = await uploaded(env.root, orgX, await skillPlugin("del-solo"));
+
+    const d = await deleteOrg(orgX);
+    expect(d.statusCode, d.body).toBe(204);
+
+    // the shared plugin and the promoted skill are the platform's now, still on in B
+    expect(await itemRow(shared)).toMatchObject({ deleted_at: null, owner_org_id: null });
+    const skill = await env.db
+      .selectFrom("platform_skills")
+      .select(["owner_org_id", "deleted_at"])
+      .where("id", "=", report)
+      .executeTakeFirstOrThrow();
+    expect(skill).toEqual({ owner_org_id: null, deleted_at: null });
+    expect(await usable(orgB)).toEqual(expect.arrayContaining(["del-shared", "del-report"]));
+    const notices = await env.db
+      .selectFrom("platform_notices")
+      .select(["kind", "detail"])
+      .execute();
+    expect(notices).toHaveLength(2);
+    expect(notices.map((n) => n.kind)).toEqual(["ownership_transferred", "ownership_transferred"]);
+    expect(notices.map((n) => (n.detail as { ref: unknown }).ref)).toEqual(
+      expect.arrayContaining([
+        { kind: "plugin", id: shared },
+        { kind: "skill", id: report },
+      ]),
+    );
+    for (const n of notices) {
+      expect(n.detail).toMatchObject({ reason: "org_deleted", fromOrg: { id: orgX }, usedBy: 1 });
+    }
+
+    // An unshared plugin is removed.
+    expect((await itemRow(solo)).deleted_at).not.toBeNull();
+
+    // the deleted org's storage purge leaves the promoted skill's files readable
+    await env.k.app.get(StorageService).deleteOrg(orgX);
+    const v = await env.db
+      .selectFrom("platform_skill_versions")
+      .select(["object_prefix"])
+      .where("skill_id", "=", report)
+      .executeTakeFirstOrThrow();
+    expect(v.object_prefix).toBeTruthy();
+    const md = await env.k.app.get(StorageService).deployment().get(`${v.object_prefix}SKILL.md`);
+    expect(md).not.toBeNull();
+    expect(await new Response(md?.body).text()).toContain("name: del-report");
+  });
+
+  it("upload confirmed after its org was deleted", async () => {
+    const orgX = await newOrg();
+    const prepared = await prepare(env.root, orgX, await skillPlugin("del-late"));
+    expect((await deleteOrg(orgX)).statusCode).toBe(204);
+    const c = await env.root({
+      method: "POST",
+      url: `${uploads(orgX)}/${prepared.stagingId}/confirm`,
+      payload: { reviewHash: prepared.review.reviewHash },
+    });
+    expect(errorOf(c)).toEqual([404, "org.not_found"]);
+    expect(
+      await env.db
+        .selectFrom("catalog_items")
+        .select("id")
+        .where("name", "=", "del-late")
+        .execute(),
+    ).toEqual([]);
+  });
+
+  it("a platform update and the owner org's deletion take their locks in one order", async () => {
+    // ruling P3-50: the orgs first, then the item, then its components
+    const orgX = await newOrg();
+    await enableExtensions(env.db, orgX, "fake-connector");
+    const itemId = await seedPlugin(env, {
+      name: "del-upd",
+      skills: ["upd-notes"],
+      templates: { gh: { defaultToolPolicies: { search: "allow", delete_all: "allow" } } },
+    });
+    await seedPlugin(env, {
+      name: "del-upd",
+      addTo: itemId,
+      version: "2.0.0",
+      skills: ["upd-notes"],
+      templates: { gh: { defaultToolPolicies: { search: "ask", delete_all: "allow" } } },
+    });
+    await setScope(env, itemId, "named", [orgX]);
+    const ins = await env.root({
+      method: "POST",
+      url: `/api/v1/orgs/${orgX}/catalog/${itemId}/install`,
+      payload: {},
+    });
+    expect(ins.statusCode, ins.body).toBe(201);
+    const [made] = await templateConnectors(env, { orgId: orgX, itemId });
+    await configureConnector(env, made?.id as string, { orgId: orgX, req: env.root });
+    // org X owns it, at its applied version 2.0.0 (the super admin's generic update reaches it)
+    await env.db
+      .updateTable("catalog_items")
+      .set({ owner_org_id: orgX, latest_version: "2.0.0" })
+      .where("id", "=", itemId)
+      .execute();
+    for (const table of ["platform_skills", "platform_connector_templates"] as const) {
+      await env.db
+        .updateTable(table as "platform_skills")
+        .set({ owner_org_id: orgX })
+        .where("catalog_item_id", "=", itemId)
+        .execute();
+    }
+    const p = await env.root({
+      method: "POST",
+      url: `/api/v1/admin/catalog/items/${itemId}/update/preview`,
+      payload: { version: "2.0.0" },
+    });
+    expect(p.statusCode, p.body).toBe(200);
+    expect(
+      (p.json() as { connectorOrgs: { orgId: string }[] }).connectorOrgs.map((c) => c.orgId),
+    ).toEqual([orgX]);
+    // the deletion starts while the update holds its rows, and waits on a lock before it goes on
+    let deletion: Promise<{ statusCode: number; body: string }> | undefined;
+    const original = PlatformComponents.prototype.applySyncIn;
+    vi.spyOn(PlatformComponents.prototype, "applySyncIn").mockImplementationOnce(async function (
+      this: PlatformComponents,
+      ...args
+    ) {
+      const r = await original.apply(this, args);
+      // a request of its own, outside the update's transaction context
+      deletion = runOutsideTransaction(() => deleteOrg(orgX));
+      await waitFor(
+        async () => {
+          const row = await sql<{ n: number }>`
+              SELECT count(*)::int AS n FROM pg_stat_activity
+              WHERE wait_event_type = 'Lock' AND datname = current_database()`.execute(env.db);
+          return (row.rows[0]?.n ?? 0) > 0;
+        },
+        10_000,
+        "the deletion waits on a lock",
+      );
+      return r;
+    });
+    const u = await env.root({
+      method: "PUT",
+      url: `/api/v1/admin/catalog/items/${itemId}/update`,
+      payload: { version: "2.0.0", diffHash: p.json().diffHash },
+    });
+    expect(deletion).toBeDefined();
+    const d = await (deletion as Promise<{ statusCode: number; body: string }>);
+    // no deadlock (40P01 -> 500) on either side
+    expect(u.statusCode, u.body).toBe(200);
+    expect(d.statusCode, d.body).toBe(204);
+    expect((await itemRow(itemId)).deleted_at).not.toBeNull();
   });
 });

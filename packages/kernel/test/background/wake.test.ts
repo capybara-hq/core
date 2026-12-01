@@ -10,7 +10,7 @@ import type { Queue } from "bullmq";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { BackgroundTaskFinisher } from "../../src/background/finish.js";
-import { newTaskId, taskOutputPath } from "../../src/background/launch.js";
+import { newTaskId } from "../../src/background/launch.js";
 import { renderBackgroundFinished } from "../../src/background/render.js";
 import { BackgroundTaskStopper } from "../../src/background/stop.js";
 import { BackgroundTaskStore } from "../../src/background/store.js";
@@ -26,6 +26,7 @@ import { createDb } from "../../src/db/pool.js";
 import { reconstructRequest } from "../../src/evals/reconstruct.js";
 import { takeSnapshot, toEvents } from "../../src/evals/snapshot.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   OUTBOX_DISPATCH_FAILS,
   OutboxDispatcher,
@@ -36,6 +37,7 @@ import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { RUN_ORPHAN_CHECK_JOB, RunOrphanCheck } from "../../src/runtime/run-orphan-check.job.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
+import { seedAcknowledgedTask } from "../helpers/background-reservation.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -231,25 +233,16 @@ type Finished = Extract<ConversationEvent, { type: "background_task_finished" }>
 async function runningTask(conversationId: string, account = ownerId) {
   const id = newTaskId();
   const startedAt = new Date(Date.now() - 5_000);
-  await store.insert({
+  await seedAcknowledgedTask(raw, {
     id,
     orgId,
     conversationId,
     sandboxConversationId: conversationId,
-    // a row without a process: no instance to address
-    deviceId: null,
     runId: "run-x",
-    callId: "call-x",
     triggerAccountId: account,
-    description: `Task ${id}`,
-    command: "true",
-    sid: "4242",
-    outputPath: taskOutputPath(id),
     startedAt,
-    deadlineAt: new Date(startedAt.getTime() + 3_600_000),
-    sandboxCreatedAt: new Date(),
   });
-  const task = await store.get(id);
+  const task = await withOrgScope(orgId, () => store.get(id));
   if (!task) throw new Error("task row missing");
   return task;
 }
@@ -266,31 +259,24 @@ async function finishTask(
 ): Promise<Finished> {
   const id = newTaskId();
   const startedAt = new Date(Date.now() - 5_000);
-  await store.insert({
+  await seedAcknowledgedTask(raw, {
     id,
     orgId,
     conversationId,
     sandboxConversationId: conversationId,
-    // a row without a process: no instance to address
-    deviceId: null,
     runId: "run-x",
-    callId: "call-x",
     triggerAccountId: opts.account ?? ownerId,
-    description: `Task ${id}`,
-    command: "true",
-    sid: "4242",
-    outputPath: taskOutputPath(id),
     startedAt,
-    deadlineAt: new Date(startedAt.getTime() + 3_600_000),
-    sandboxCreatedAt: new Date(),
   });
-  const task = await store.get(id);
+  const task = await withOrgScope(orgId, () => store.get(id));
   if (!task) throw new Error("task row missing");
-  const done = await finisher.finish(
-    task,
-    { status: "completed", exitCode: 0 },
-    `out of ${id}\n`,
-    opts.reported ?? false,
+  const done = await withOrgScope(orgId, () =>
+    finisher.finish(
+      task,
+      { status: "completed", exitCode: 0 },
+      `out of ${id}\n`,
+      opts.reported ?? false,
+    ),
   );
   expect(done).toBe(true);
   return (await eventsOf(db, conversationId)).find(
@@ -686,7 +672,7 @@ describe("fix round 1", () => {
   it("a person's stop on an idle conversation wakes nothing; the next message's run absorbs it", async () => {
     const conv = await idleConversation("SCENARIO person stop");
     const task = await runningTask(conv);
-    await k.app.get(BackgroundTaskStopper).stop(task, "person");
+    await withOrgScope(orgId, () => k.app.get(BackgroundTaskStopper).stop(task, "person"));
     const f = await finishedEvent(conv, task.id);
     expect(f.payload).toMatchObject({ reported: false, stoppedBy: "person" });
     await expectNoWake(conv, 1);

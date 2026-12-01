@@ -117,13 +117,11 @@ Anti-goals (a failure even if it works):
    personal environment. `/env <name>` applies to the next new thread (after `/new`); `/env` alone
    lists the environments the person may use. Anonymous IM senders (no linked account) get no
    environment, and their sandbox tools are unavailable.
-9. **No compatibility with per-conversation sandboxes** **(decided)**: nothing has been released
-   (AGENTS.md "Before 0.1.0"), so phase 1 replaces them outright. Kernel code stops using the
-   `sandboxes` table; a one-off cleanup job destroys every instance and file system it lists
-   (`destroyByName` and `destroyFileSystemByName` on `cap-<conversationId>`) and deletes the row.
-   The table itself is dropped by a later migration, after the cleanup has run everywhere (the
-   expand-then-contract rule of the writing-migrations skill). Existing conversations get the
-   owner's default environment on their next sandbox tool call.
+9. **One instance per device** **(decided)**: the kernel provisions a device's instance and files
+   only through its registered provider. Operators recreate rc devices during the pre-release
+   cleanup rollout. Existing conversations continue to use the selected device or the owner's
+   default on the next device call. The contract migration removes obsolete per-conversation
+   sandbox rows.
 10. **Instance lifetime follows all sessions.** An environment's instance is suspended after
     `sandbox.limits.suspendAfterIdleMinutes` (10) with no command from any session, and resumed on
     the next one. `maxRunningMinutes` stays as the backstop. `destroyAfterInactiveDays` now destroys

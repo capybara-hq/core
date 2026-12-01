@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   type Finding,
   isParseError,
@@ -21,7 +21,6 @@ import {
  * /dev/ui catalog draw) is the jsdom guard `findNestedBoxes` of `@capybara-hq/design/reference`.
  */
 export const BOX_RULE = "web-ui-box-in-box";
-export const BOX_STALE_RULE = "web-ui-box-stale-pending";
 const DESIGN_PKG = "@capybara-hq/design";
 const SPEC = "docs/design/spec.md §1";
 
@@ -113,31 +112,6 @@ const FIX: Readonly<Record<string, string>> = {
   ObjectCard: "an ItemListItem row (the ObjectCard belongs in a CardGrid on the page ground)",
   OverviewSection: "the OverviewSection on the page ground (it is the section's Card)",
 };
-
-/**
- * Occurrences found when the rule came (acceptance item AB); a ratchet bounded like `KC_PENDING`.
- * An entry hides up to `max` findings in its file whose inner box is `inner`: more fail (each
- * finding is reported with the allowance), fewer fail as "lower max", none as a stale entry
- * (`web-ui-box-stale-pending`), and so does an entry whose file is gone. New code adds no entry.
- */
-export interface BoxPending {
-  /** Under apps/web/src: the file where the inner box sits inside the outer one. */
-  path: string;
-  /** The inner box as the finding names it (a design component or an apps/web name). */
-  inner: string;
-  /** How many such findings the file may still hold. */
-  max: number;
-  /** The pattern of the AB brief and its approved fix. */
-  fix: string;
-}
-
-export const BOX_PENDING: readonly BoxPending[] = [
-  // Empty since AB wave 2. Occurrences 5 (Repeater cards in a form card), 12's arrays, 14, 15, 16
-  // (a CodeBlock in a card) and 20-24 (an embed, a plugin view and the narrow properties sheet)
-  // were fixed in the design package by wave 1: those pieces draw their unboxed form inside a box
-  // by themselves. Wave 2 rewired the pages for 1-4, 6-13 and 17-19 (item rows, subsections, the
-  // Callout above the card, warn lines and headings inside the overlays).
-];
 
 type Box = { name: string; flush: boolean } | null;
 /** A node of a file: a component, a helper, a `const` initializer, a hook's render function. */
@@ -716,13 +690,10 @@ export class BoxReader {
   }
 }
 
-/** Every box-in-box finding of apps/web/src (test files aside), bounded by the pending list. */
-export function boxFindings(
-  webSrcDir: string,
-  pending: readonly BoxPending[] = BOX_PENDING,
-): Finding[] {
+/** Every box-in-box finding in non-test web source files. */
+export function boxFindings(webSrcDir: string): Finding[] {
   const reader = new BoxReader(webSrcDir);
-  const raw: (Finding & { inner: string })[] = [];
+  const out: Finding[] = [];
   const seen = new Set<string>();
   for (const { file, isTest } of listSourceFiles(webSrcDir)) {
     if (isTest || !/\.tsx$/.test(file)) continue;
@@ -740,44 +711,11 @@ export function boxFindings(
           const key = `${file}:${line}:${message}`;
           if (seen.has(key)) return;
           seen.add(key);
-          raw.push({ file, line, rule: BOX_RULE, inner, message });
+          out.push({ file, line, rule: BOX_RULE, message });
         },
         null,
         null,
       );
-    }
-  }
-  const rel = (f: string) => relative(webSrcDir, f).split(sep).join("/");
-  const where = "BOX_PENDING in tools/checks/src/box-in-box.ts";
-  const hidden = new Map<BoxPending, Finding[]>();
-  const out: Finding[] = [];
-  for (const { inner, ...f } of raw) {
-    const e = pending.find((p) => p.path === rel(f.file) && p.inner === inner);
-    if (e) hidden.set(e, [...(hidden.get(e) ?? []), f]);
-    else out.push(f);
-  }
-  for (const e of pending) {
-    const file = join(webSrcDir, ...e.path.split("/"));
-    const found = hidden.get(e) ?? [];
-    const entry = `"${e.path}" <${e.inner}>`;
-    if (found.length > e.max) {
-      // The ratchet: past its allowance every finding of the entry is reported.
-      for (const f of found)
-        out.push({
-          ...f,
-          message: `${f.message} (pending ${entry} allows ${e.max}, found ${found.length})`,
-        });
-    } else if (found.length < e.max) {
-      out.push({
-        file,
-        line: 1,
-        rule: BOX_STALE_RULE,
-        message: !existsSync(file)
-          ? `${entry}: the file does not exist; remove the entry from ${where}`
-          : found.length === 0
-            ? `no box-in-box finding left for ${entry}: remove the entry from ${where} (the list only shrinks)`
-            : `${found.length} box-in-box finding(s) left for ${entry}: lower max to ${found.length} in ${where}`,
-      });
     }
   }
   return out;

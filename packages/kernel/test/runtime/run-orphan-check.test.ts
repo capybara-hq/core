@@ -14,6 +14,7 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { asPlatform, currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import { createLogger } from "../../src/log.js";
 import { ConversationLock } from "../../src/runtime/conversation-lock.js";
@@ -203,7 +204,10 @@ type Ev<T extends ConversationEvent["type"]> = ConversationEvent & {
 const ofType = <T extends ConversationEvent["type"]>(events: ConversationEvent[], type: T) =>
   events.filter((e): e is Ev<T> => e.type === type);
 
-const check = () => k.app.get(RunOrphanCheck).check();
+const check = () =>
+  asPlatform("the scheduled orphan check scans all organizations", () =>
+    k.app.get(RunOrphanCheck).check(),
+  );
 
 /** The conversation's runs, oldest first. */
 const runsOf = (conv: string) =>
@@ -221,12 +225,14 @@ const runsOf = (conv: string) =>
  */
 async function runningOrphan(): Promise<{ conv: string; runId: string; seq: number }> {
   const conv = await createConv(owner, orgId, agentId);
-  const [msg] = await k.app.get(EventLog).append(conv, [
-    {
-      type: "user_message",
-      payload: { content: [{ type: "text", text: "lost" }], authorAccountId: ownerId },
-    },
-  ]);
+  const [msg] = await withOrgScope(orgId, () =>
+    k.app.get(EventLog).append(conv, [
+      {
+        type: "user_message",
+        payload: { content: [{ type: "text", text: "lost" }], authorAccountId: ownerId },
+      },
+    ]),
+  );
   const seq = msg?.seq as number;
   const runId = randomUUID();
   await db
@@ -300,7 +306,19 @@ describe("run-orphan-check", () => {
     const next = await postMessage(owner, orgId, conv, "after");
     expect((await runsOf(conv)).map((r) => r.status)).toEqual(["running"]);
 
-    expect(await check()).toEqual({ runningRepaired: 1, queuedReadded: 0 });
+    const finisher = k.app.get(RunFinish);
+    const finish = finisher.finishIn.bind(finisher);
+    const scopes: ReturnType<typeof currentScope>[] = [];
+    const observed = vi.spyOn(finisher, "finishIn").mockImplementation((input) => {
+      if (input.runId === runId) scopes.push(currentScope());
+      return finish(input);
+    });
+    try {
+      expect(await check()).toEqual({ runningRepaired: 1, queuedReadded: 0 });
+      expect(scopes).toEqual([{ kind: "org", orgId }]);
+    } finally {
+      observed.mockRestore();
+    }
     const evs = await eventsOf(db, conv);
     const terminal = evs.filter((e) => e.runId === runId && e.type.startsWith("run_"));
     expect(
@@ -723,13 +741,15 @@ describe("run-orphan-check", () => {
       .set({ status: "running", waiting_since: null, wait_expires_at: null })
       .where("id", "=", approval.run_id)
       .execute();
-    await k.app.get(RunFinish).finish({
-      conversationId: conv,
-      runId: approval.run_id,
-      status: "failed",
-      consumed: null,
-      event: { type: "run_failed", payload: { error: { code: "test", message: "failed" } } },
-    });
+    await withOrgScope(orgId, () =>
+      k.app.get(RunFinish).finish({
+        conversationId: conv,
+        runId: approval.run_id,
+        status: "failed",
+        consumed: null,
+        event: { type: "run_failed", payload: { error: { code: "test", message: "failed" } } },
+      }),
+    );
     expect(
       await db
         .selectFrom("approvals")

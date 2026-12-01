@@ -28,20 +28,6 @@ const request = (op: string, args: unknown) =>
   ({ type: "req", id: "request", op, args, deadlineMs: 1000 }) as KernelRequest;
 const signal = new AbortController().signal;
 describe("dormant v3 dispatch", () => {
-  it("serves exact retirement proof independently of an operation backend", async () => {
-    const attestRetired = vi.fn(async () => true);
-    const args = { deviceId: "d", generation: "123" };
-    const backend = {} as MacOperationBackend;
-    const result = await serveOperationV3(backend, handle, request("attestRetired", args), signal, {
-      attestRetired,
-    });
-    expect(result).toMatchObject({ ok: true, result: { ...args, retired: true } });
-    expect(attestRetired).toHaveBeenCalledWith("d", "123", signal);
-    expect(
-      await serveOperationV3(backend, handle, request("attestRetired", args), signal),
-    ).toMatchObject({ ok: false, error: { kind: "unsupported" } });
-  });
-
   it("validates before any factory and binds authenticated exec grants to this operation", async () => {
     const exec = vi.fn(async () => ({
         stdout: "",

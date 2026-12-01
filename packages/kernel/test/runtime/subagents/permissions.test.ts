@@ -14,6 +14,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ConversationEvent, EventPayload } from "../../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { StepLog } from "../../../src/runtime/step-log.js";
 import {
   openBarrier,
@@ -772,21 +773,23 @@ describe("hooks and usage reports of a sub-agent", () => {
     // written through the step writes, which owe its usage.report delivery with it
     const {
       written: [usage],
-    } = await k.app.get(StepLog).appendReported(child, [
-      {
-        type: "usage",
-        runId: wakeRun,
-        payload: {
-          step: 1,
-          provider: "model-script",
-          model: "script-1",
-          inputTokens: 3,
-          outputTokens: 1,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
+    } = await withOrgScope(orgId, () =>
+      k.app.get(StepLog).appendReported(child, [
+        {
+          type: "usage",
+          runId: wakeRun,
+          payload: {
+            step: 1,
+            provider: "model-script",
+            model: "script-1",
+            inputTokens: 3,
+            outputTokens: 1,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          },
         },
-      },
-    ]);
+      ]),
+    );
     if (!usage) throw new Error("usage not appended");
     const id = `${child}/${usage.seq}`;
     type Delivery = { calls: number; last: UsageReportPayload | null };

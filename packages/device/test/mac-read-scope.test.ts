@@ -510,7 +510,10 @@ it.runIf(process.platform === "darwin")(
         await mkdir(dir, { recursive: true });
       await mkdir(own, { recursive: true, mode: 0o700 });
       await mkdir(join(stateRoot, CONNECTIONS_DIR, outId), { recursive: true, mode: 0o700 });
-      writePolicy(own, DEFAULT_POLICY);
+      writePolicy(own, {
+        ...DEFAULT_POLICY,
+        ownerCeiling: { ...DEFAULT_POLICY.ownerCeiling, projectReach: "machine" },
+      });
       const outWork = defaultWorkDir(outId, home);
       await mkdir(outWork, { recursive: true });
       await writeFile(join(outWork, "secret"), "logged-out connection");

@@ -97,7 +97,6 @@ interface OwnedRow {
   owner_org_id: string | null;
   shareable: boolean;
   scope: "all" | "optional" | "named";
-  awaiting_confirmation: boolean;
 }
 
 /** The hash of a delete preview: sha256 over its outcome and sorted ids. */
@@ -475,7 +474,7 @@ export class OwnedItems {
   /**
    * The owner leaves its item, in the caller's transaction (P3-19, P3-20; pre-flight F14, F15).
    * Another live org uses it ({@link orgsUsing}) -> `transferred`: the item and its components
-   * become platform-owned, a pending version is cleared, `shown_to_others` is turned off when the
+   * become platform-owned, `shown_to_others` is turned off when the
    * owner had not made it shareable (no exposure the owner switched off), the former owner leaves
    * the list and its switches (an `all` scope, the item's or a component's own, is narrowed to
    * `named` = the orgs using it, ruling P3-39; an `optional` item stays `optional`, ruling P3-40:
@@ -484,11 +483,9 @@ export class OwnedItems {
    * directly rather than through the guarded scope writer (ruling P3-27); platform notice
    * `ownership_transferred`, audit `catalog.ownership_transferred`, the scope sync owed with it
    * (it uninstalls the former owner's install). Otherwise -> `removed`: the soft delete of
-   * `catalog.remove` ({@link CatalogService.removeIn}, which owes the cleanup job
-   * `owned-plugin-cleanup-<itemId>` that takes its extension out); an owner delete
+   * `catalog.remove` ({@link CatalogService.removeIn}); an owner delete
    * (`owner_deleted`) also uninstalls it in the owner org through the normal uninstall, keeping the
-   * connectors it created as the org's own (ruling P3-41). A first upload still waiting is never
-   * transferred. A gone or platform item -> 404.
+   * connectors it created as the org's own (ruling P3-41). A gone or platform item -> 404.
    */
   @Transactional({ propagation: "mandatory" })
   async transferOrRemove(
@@ -502,18 +499,16 @@ export class OwnedItems {
     const t = this.db;
     const item = await t
       .selectFrom("catalog_items")
-      .select(["id", "name", "owner_org_id", "shareable", "scope", "awaiting_confirmation"])
+      .select(["id", "name", "owner_org_id", "shareable", "scope"])
       .where("id", "=", ref.id)
       .where("deleted_at", "is", null)
       .forUpdate()
       .executeTakeFirst();
     if (!item || item.owner_org_id === null) throw notFound();
     const owner = item.owner_org_id;
-    const others = item.awaiting_confirmation ? [] : await orgsUsing(t, ref, { except: owner });
+    const others = await orgsUsing(t, ref, { except: owner });
     if (others.length === 0) {
       await this.catalog.removeIn(actor, item.id, { ...opts, reason });
-      // removeIn owes the cleanup job of a confirmed plugin (a first upload still waiting has
-      // nothing installed: its name claim is released there)
       if (reason === "owner_deleted") await this.uninstallInOwner(owner, actor, item.id, opts);
       return "removed";
     }
@@ -539,9 +534,7 @@ export class OwnedItems {
       .updateTable("catalog_items")
       .set({
         owner_org_id: null,
-        pending_version: null,
-        pending_by: null,
-        pending_at: null,
+
         ...(!item.shareable && { shown_to_others: false }),
         ...(item.scope === "all" && { scope: "named" as const }),
         updated_at: now,
@@ -652,12 +645,9 @@ export class OwnedItems {
    * An org is deleted (P3-20), in `OrgsService.softDeleteIn`'s transaction (PG writes only; the
    * org row is already marked deleted, so it counts as no user): the org's live plugins and the
    * platform skills and agent templates it promoted (ruling P3-3) are locked `FOR UPDATE`, then
-   * each goes through {@link transferOrRemove} with reason `org_deleted`. A first upload still
-   * waiting is removed and its extension name released here (nothing is installed under it,
-   * pre-flight F10); a pending new version of a transferred plugin is cleared; a removed plugin's
-   * extension is taken out by the cleanup job the deletion owes. The org's unpromoted rows (its own
-   * skills, copies, installs) are left: they go with the org as before. Must not inject
-   * `OrgsService` (it calls this).
+   * each goes through {@link transferOrRemove} with reason `org_deleted`. Unpromoted rows
+   * (the org’s own skills, copies and installs) are left for org deletion.
+   * `OrgsService` calls this method, so do not inject it here.
    */
   @Transactional({ propagation: "mandatory" })
   async onOrgDeleted(
@@ -870,7 +860,7 @@ export class OwnedItems {
 
   private async computeDelete(orgId: string, item: OwnedRow): Promise<OwnedDeletePreview> {
     const ref: OwnedRef = { kind: "plugin", id: item.id };
-    const orgs = item.awaiting_confirmation ? [] : await orgsUsing(this.db, ref, { except: orgId });
+    const orgs = await orgsUsing(this.db, ref, { except: orgId });
     const agents = new Map<string, string>();
     for (const kind of COMPONENT_KINDS) {
       const ids = (await loadComponents(this.db, kind, { itemId: item.id })).map((c) => c.id);
@@ -891,7 +881,7 @@ export class OwnedItems {
     if (!UUID_RE.test(itemId)) throw notFound();
     let q = this.db
       .selectFrom("catalog_items")
-      .select(["id", "name", "owner_org_id", "shareable", "scope", "awaiting_confirmation"])
+      .select(["id", "name", "owner_org_id", "shareable", "scope"])
       .where("id", "=", itemId)
       .where("deleted_at", "is", null);
     if (forUpdate) q = q.forUpdate();

@@ -136,8 +136,7 @@ const notFound = () => new ApiError("attachment.not_found", "Attachment not foun
 
 /**
  * The one purpose conversations read here: the `read` copies of the builtin Read and of tool
- * result images. A person's files (the `chat` rows the file library migrated) are read through the
- * library (`ReferencedFiles`), never here.
+ * result images. ReferencedFiles reads uploads from the file library.
  */
 const READ_PURPOSE: AttachmentPurpose = "read";
 
@@ -147,7 +146,7 @@ export const normalizeContentType = (ct: string): string =>
 
 /**
  * The object key: the attachment id only (the user's file name never goes into a key), under one
- * prefix per purpose this service still writes (legacy `chat` rows are the file library's).
+ * prefix per purpose.
  */
 const objectKey = (id: string, purpose: UploadPurpose | "read") =>
   purpose === "agent-avatar"
@@ -1173,8 +1172,7 @@ export class AttachmentsService {
               .selectFrom("attachments")
               .select("id")
               .where("conversation_id", "is", null)
-              // chat rows are the file library's now (a migrated draft's object is a blob's)
-              .where("purpose", "<>", "chat")
+              .where("purpose", "in", ["skill-package", "agent-avatar", "read"])
               .where("expires_at", "<", sql<Date>`now()`)
               .$if(failed.length > 0, (q) => q.where("id", "not in", failed))
               .orderBy("expires_at")

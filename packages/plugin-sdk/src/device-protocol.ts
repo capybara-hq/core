@@ -60,15 +60,10 @@ export type DeviceOp =
  * carry `network`; `projects` means the device serves `list` and `scan` (the provider never sends
  * `list` or `scan` to a device that did not announce `projects`); `loopbackPorts` means the device
  * accepts `service.ensure` `network.loopbackPorts` (the provider never sends that key to a device
- * that did not announce it). `retirementProof` means the device serves exact retirement queries.
+ * that did not announce it).
  */
-export type DeviceFeature = "networkReport" | "projects" | "loopbackPorts" | "retirementProof";
-const DEVICE_FEATURES: readonly DeviceFeature[] = [
-  "networkReport",
-  "projects",
-  "loopbackPorts",
-  "retirementProof",
-];
+export type DeviceFeature = "networkReport" | "projects" | "loopbackPorts";
+const DEVICE_FEATURES: readonly DeviceFeature[] = ["networkReport", "projects", "loopbackPorts"];
 
 /**
  * What a device knows of its local policy and reports (in the hello or a `policy` event). The owner
@@ -620,8 +615,7 @@ export type DeviceOperation =
   | "backgroundReadOutput"
   | "backgroundStop"
   | "revokeOperation"
-  | "bindInstance"
-  | "attestRetired";
+  | "bindInstance";
 /**
  * How far a connection's project paths reach: `machine` (any path the deny list leaves), `paths`
  * (the listed project paths) or `workspace` (the connection's working directory only).
@@ -703,16 +697,6 @@ export interface BindInstanceResult {
   permissionSupport: SandboxPermissionSupport;
   ownerCeiling: DeviceOwnerCeiling;
 }
-/** Query the authenticated machine's durable proof for this exact local generation. */
-export interface AttestRetiredRequest {
-  deviceId: string;
-  generation: string;
-}
-
-export interface AttestRetiredResult extends AttestRetiredRequest {
-  retired: boolean;
-}
-
 export interface BackgroundReadOutputRequest {
   offset: number;
   maxBytes: number;
@@ -1051,11 +1035,6 @@ function requestBody(value: unknown): DeviceRequestBody {
   if (op === "bindInstance") {
     keys(a, ["instanceId", "instanceGeneration", "bindingId", "expectedPreviousGeneration"]);
     bindRequest(a);
-  } else if (op === "attestRetired") {
-    keys(a, ["deviceId", "generation"]);
-    string(a.deviceId);
-    if (generation(a.generation).startsWith("0"))
-      throw new DeviceProtocolError("Expected a canonical positive instance generation");
   } else if (op === "revokeOperation") {
     keys(a, ["ref"]);
     a.ref = parseSandboxOperationRef(a.ref);
@@ -1287,21 +1266,8 @@ export function parseDeviceFrame(
 export function parseOperationResult(
   op: DeviceOperation,
   result: unknown,
-  request?: BackgroundReadOutputRequest | BindInstanceRequest | AttestRetiredRequest,
+  request?: BackgroundReadOutputRequest | BindInstanceRequest,
 ): unknown {
-  if (op === "attestRetired") {
-    if (!request || !("deviceId" in request))
-      throw new DeviceProtocolError("Retirement validation requires the exact request");
-    const o = object(result);
-    keys(o, ["deviceId", "generation", "retired"]);
-    if (o.deviceId !== request.deviceId || o.generation !== request.generation)
-      throw new DeviceProtocolError("Retirement answer belongs to another device or generation");
-    return freeze({
-      deviceId: request.deviceId,
-      generation: request.generation,
-      retired: strictBoolean(o, "retired", "retirement answer"),
-    } satisfies AttestRetiredResult);
-  }
   if (op === "bindInstance") {
     if (!request || !("bindingId" in request))
       throw new DeviceProtocolError("Binding validation requires the exact request");

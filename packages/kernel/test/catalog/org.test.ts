@@ -6,6 +6,7 @@ import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { enabledExtensionsQuery } from "../../src/extensions/enabled.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { type PluginIconScope, PluginIcons } from "../../src/extensions/plugin-icons.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { SkillsService } from "../../src/skills/skills.service.js";
 import { usableSkills } from "../../src/skills/usable.js";
 import { StorageService } from "../../src/storage/storage.service.js";
@@ -300,15 +301,17 @@ describe("组织从目录安装：三档策略", () => {
         .where("connector_id", "=", connectorId)
         .execute(),
     ).toHaveLength(0);
-    // 首个成员连接后（这里直接写入其个人 token）刷新：首个快照
-    await env.k.app
-      .get(Credentials)
-      .setOAuthTokens(
-        env.orgId,
-        connectorId,
-        { kind: "user", accountId: env.bossId },
-        { access_token: MCP_TOKEN, token_type: "bearer", expires_at: null },
-      );
+    // Seed the member's tokens, then refresh their first tool snapshot.
+    await withOrgScope(env.orgId, () =>
+      env.k.app
+        .get(Credentials)
+        .setOAuthTokens(
+          env.orgId,
+          connectorId,
+          { kind: "user", accountId: env.bossId },
+          { access_token: MCP_TOKEN, token_type: "bearer", expires_at: null },
+        ),
+    );
     const refreshed = await env.boss({
       method: "POST",
       url: `/api/v1/orgs/${env.orgId}/connectors/${connectorId}/refresh`,
@@ -594,7 +597,9 @@ describe("直接启用来自目录的插件（C22，按全部来源条目判定�
     expect((await enable(true)).statusCode).toBe(200);
     expect((await enable(false)).statusCode).toBe(200);
     // 不经目录重装同一个包：来源条目保留，插件条目禁用后照样拦住
-    await env.k.app.get(ExtensionAdminOps).install("dirplug", sha256, env.rootId);
+    await asPlatform("Reinstall the deployment extension as the super admin", () =>
+      env.k.app.get(ExtensionAdminOps).install("dirplug", sha256, env.rootId),
+    );
     const kept = await env.db
       .selectFrom("extension_installs")
       .select("catalog_item_id")
@@ -655,8 +660,11 @@ describe("直接启用来自目录的插件（C22，按全部来源条目判定�
         .execute(),
     ).toEqual([]);
     // 不经目录重装（同一个包，已在包存储里）：没有来源条目，不受条目 disabled 约束
-    await env.k.app.get(ExtensionAdminOps).install("dirplug2", sha256, env.rootId);
-    await env.k.app.get(ExtensionAdminOps).enable("dirplug2", env.rootId);
+    await asPlatform("Install and enable the deployment extension as the super admin", async () => {
+      const admin = env.k.app.get(ExtensionAdminOps);
+      await admin.install("dirplug2", sha256, env.rootId);
+      await admin.enable("dirplug2", env.rootId);
+    });
     await waitFor(
       async () => env.k.app.get(ExtensionHost).current("dirplug2") !== undefined,
       15_000,
@@ -686,18 +694,20 @@ describe("skill provenance follows the latest version (a skill of the same name 
       .executeTakeFirstOrThrow();
   const customUpload = async () => {
     const md = new TextEncoder().encode(SKILL_MD("pdf-tools"));
-    return env.k.app.get(SkillsService).createVersionFromFiles(env.orgId, env.bossId, {
-      name: "pdf-tools",
-      description: "Custom",
-      files: [
-        {
-          path: "SKILL.md",
-          size: md.byteLength,
-          sha256: createHash("sha256").update(md).digest("hex"),
-          data: md,
-        },
-      ],
-    });
+    return withOrgScope(env.orgId, () =>
+      env.k.app.get(SkillsService).createVersionFromFiles(env.orgId, env.bossId, {
+        name: "pdf-tools",
+        description: "Custom",
+        files: [
+          {
+            path: "SKILL.md",
+            size: md.byteLength,
+            sha256: createHash("sha256").update(md).digest("hex"),
+            data: md,
+          },
+        ],
+      }),
+    );
   };
 
   it("a catalog skill over the org's own skill of the same name: 409 plugin.skill_conflict, the skill and the org list unchanged", async () => {

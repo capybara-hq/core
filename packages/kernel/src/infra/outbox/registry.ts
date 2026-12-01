@@ -68,15 +68,6 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
-  // `shares/share-objects.ts` SHARE_OBJECT_DELETE_JOB: owed before the file library by a share's
-  // refresh and revoke (`shareObjectDeleteJobId`); no longer owed, handled for rows owed before the
-  // deploy (a key a blob uses is never deleted)
-  "share-object-delete": {
-    queue: "cap-kernel-maintenance",
-    idempotent: "Deletes one object key; deleting a missing object is a no-op",
-    processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: { attempts: 10, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
-  },
   // `files/blob-objects.ts` BLOB_DELETE_JOB: owed with a blob turned `deleting` (an upload dropped
   // before use whose own blob nothing else points at; the blob sweep; a hashing merge's
   // duplicate), under `blobDeleteJobId`
@@ -118,20 +109,6 @@ export const OUTBOX_JOBS = {
     opts: {
       attempts: 5,
       backoff: { type: "exponential", delay: 5000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
-  },
-  // `files/library-backfill.ts` FILE_LIBRARY_BACKFILL_JOB: the one-off catch-up copy, owed by the
-  // kickoff until it settled, under its own name as id
-  "file-library-backfill": {
-    queue: "cap-kernel-maintenance",
-    idempotent:
-      "Does nothing once the settled marker exists; the copy itself is idempotent and writes the marker in its own transaction",
-    processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 5,
-      backoff: { type: "exponential", delay: 30000 },
       removeOnComplete: true,
       removeOnFail: true,
     },
@@ -426,22 +403,6 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/catalog/scope-sync-workers.ts",
     // as a chunk job: retried while one of its items' extensions is not loaded on the replica
     opts: SCOPE_JOB_OPTS,
-  },
-  // `catalog/job-ids.ts` OWNED_PLUGIN_CLEANUP_JOB: owed by the removal of an org-owned plugin
-  // (and by a confirmation that took out the extension of an item removed meanwhile), under
-  // `ownedPluginCleanupJobId` (spec §8.1)
-  "owned-plugin-cleanup": {
-    queue: "cap-kernel-maintenance",
-    idempotent:
-      "the cleanup takes the extension out only while no live item uses it, and a missing install or a released claim changes nothing",
-    processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    // a few retries while PG is briefly unavailable; removed once done
-    opts: {
-      attempts: 3,
-      backoff: { type: "exponential", delay: 5_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
   },
   // `automations/job-ids.ts` AUTOMATION_FIRE_JOB: owed by the transaction that writes a pending task run
   // (the scan's tick, a person's "run now"), under `automationFireJobId` (spec §8.1)

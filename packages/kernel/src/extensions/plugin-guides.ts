@@ -153,7 +153,7 @@ function latestItems(db: KernelDb, by: "name" | "id", keys: string[]) {
       "i.shown_to_others",
       "i.owner_org_id",
       "i.shareable",
-      "i.awaiting_confirmation",
+
       "i.latest_version",
       "v.manifest",
       "v.files",

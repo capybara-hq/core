@@ -47,7 +47,6 @@ export interface OrgVisibilityRow {
   shown_to_others: boolean;
   owner_org_id: string | null;
   shareable: boolean;
-  awaiting_confirmation: boolean;
 }
 
 /**
@@ -82,7 +81,6 @@ export async function orgVisibleItems<T extends OrgVisibilityRow>(
     const own = r.owner_org_id === orgId;
     return (
       (isAdmin || !r.disabled) &&
-      (!r.awaiting_confirmation || own) &&
       // the share gate: another org's item reaches this org only when shareable or listed here
       (r.owner_org_id === null || own || r.shareable || inList) &&
       (r.builtin || r.scope !== "named" || inList || requestable(r, inList))
@@ -330,7 +328,6 @@ export class PluginIcons {
         "i.shown_to_others",
         "i.owner_org_id",
         "i.shareable",
-        "i.awaiting_confirmation",
       ])
       .where("t.id", "in", unique)
       .where("t.deleted_at", "is", null)
@@ -391,7 +388,7 @@ export class PluginIcons {
         "i.shown_to_others",
         "i.owner_org_id",
         "i.shareable",
-        "i.awaiting_confirmation",
+
         "i.latest_version",
         sql<string | null>`v.manifest->>'icon'`.as("icon"),
         "v.files",

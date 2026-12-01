@@ -1044,7 +1044,7 @@ it.runIf(process.platform === "darwin")(
     const entries = JSON.parse(await readFile(join(stateDir, journal), "utf8")).entries;
     expect(entries).toHaveLength(1);
     await backend.lifecycle.settleOrphans();
-    expect(backend.lifecycle.retirementObligations("second")).toBe(0);
+    expect(backend.lifecycle.unsettledOtherGenerations("second")).toBe(0);
   },
 );
 

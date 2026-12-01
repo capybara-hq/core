@@ -1,9 +1,12 @@
-import { isSandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
-import { describe, expect, it } from "vitest";
+import { isSandboxScopeDeniedError, ToolError } from "@capybara-hq/plugin-sdk";
+import { describe, expect, it, vi } from "vitest";
 import {
   assertManagedArtifactAdmitted,
   managedTaskArtifactPath,
+  newTaskId,
 } from "../../src/background/launch.js";
+import { launchRefusedText } from "../../src/sandbox/operation-intents.js";
+import { sandboxBashTool } from "../../src/tools/builtins/sandbox/bash.js";
 
 /** The managed task artifact placement and its pre-effect admission (cutover phase 8.2). */
 
@@ -87,5 +90,67 @@ describe("assertManagedArtifactAdmitted", () => {
     expect(
       denied(() => assertManagedArtifactAdmitted(scoped("/work"), { ...a, taskId: "bt_x" })),
     ).toMatch(/task id/);
+  });
+});
+
+describe("newTaskId", () => {
+  it("is bt_ plus 6 lowercase base32 characters, different each time", () => {
+    const ids = new Set(Array.from({ length: 50 }, () => newTaskId()));
+    for (const id of ids) expect(id).toMatch(/^bt_[a-z2-7]{6}$/);
+    expect(ids.size).toBeGreaterThan(45);
+  });
+});
+
+describe("Bash run_in_background without the managed route", () => {
+  it("requires a managed execution claim before reservation or dispatch", async () => {
+    const reserveManaged = vi.fn();
+    const withOperations = vi.fn();
+    const tool = sandboxBashTool({
+      sandbox: {
+        availableFor: async () => true,
+        withOperations,
+        currentInstance: async () => ({ provider: "p", createdAt: new Date(1) }),
+      },
+      devices: { forTool: async () => "00000000-0000-4000-8000-000000000003" },
+      background: { reserveManaged, get: async () => undefined } as never,
+      attachments: {} as never,
+      storage: {} as never,
+      eventLog: {} as never,
+      config: {
+        get: () =>
+          ({
+            sandbox: {
+              background: { maxSeconds: 60, maxTasks: 4 },
+              limits: { maxCommandSeconds: 60 },
+              lockWaitSeconds: 1,
+            },
+            tools: { outputRetentionDays: 1 },
+          }) as never,
+      },
+    } as never);
+    const ctx = {
+      orgId: "00000000-0000-4000-8000-000000000001",
+      conversationId: "00000000-0000-4000-8000-000000000004",
+      accountId: "00000000-0000-4000-8000-000000000002",
+      runId: "00000000-0000-4000-8000-000000000005",
+      callId: "c1",
+      signal: new AbortController().signal,
+    } as never;
+    // the managed launch's own precondition (no execution claim)
+    await expect(tool.run({ command: "sleep 1", run_in_background: true }, ctx)).rejects.toThrow(
+      new ToolError(
+        "Background tasks are not available here; call Bash without run_in_background.",
+      ),
+    );
+    expect(reserveManaged).not.toHaveBeenCalled();
+    expect(withOperations).not.toHaveBeenCalled();
+  });
+});
+
+describe("launch failures are actionable kernel text", () => {
+  it("an unclassified refusal says what to do next", () => {
+    const text = launchRefusedText(undefined);
+    expect(text).toMatch(/retry/i);
+    expect(text).toMatch(/device/);
   });
 });

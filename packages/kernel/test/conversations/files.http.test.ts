@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,20 +13,22 @@ import {
   type TestS3,
 } from "@capybara-hq/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { EventLog } from "../../src/conversations/event-log.js";
+import { AttachmentsService } from "../../src/conversations/attachments.service.js";
 import { ConversationFiles } from "../../src/conversations/files.js";
-import {
-  type AttachmentPurpose,
-  type KernelSchemaDb,
-  kernelDb,
-} from "../../src/db/kernel-schema.js";
+import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { truncateTables } from "../helpers/db.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor } from "../helpers/identity.js";
-import { migrateLegacyFiles, seedLibraryFile } from "../helpers/library-files.js";
+import {
+  blobKeyOf,
+  seedAttachedFile,
+  seedDeliveredFile,
+  seedLibraryFile,
+} from "../helpers/library-files.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -140,43 +142,14 @@ async function callTool(conv: string, key: string, input: unknown, n: number): P
   await waitForTerminal(db, conv, n, 30_000);
 }
 
-/**
- * Stores an object and logs its `artifact_created` the way `Deliver` did before the file library,
- * then runs the 0190 copy: a delivery migrated with its id and key.
- */
-async function deliver(
+function deliver(
   conv: string,
   name: string,
   bytes: Buffer,
   contentType: string,
-  sourcePath = `/workspace/${name}`,
+  sourcePath?: string,
 ): Promise<{ artifactId: string; objectKey: string }> {
-  const artifactId = randomUUID();
-  const objectKey = `artifacts/${conv}/${artifactId}`;
-  await k.app
-    .get(StorageService)
-    .kernel(orgId)
-    .put(objectKey, bytes, {
-      contentType,
-      size: bytes.byteLength,
-      signal: AbortSignal.timeout(10_000),
-    });
-  await k.app.get(EventLog).append(conv, [
-    {
-      type: "artifact_created",
-      payload: {
-        artifactId,
-        name,
-        contentType,
-        size: bytes.byteLength,
-        objectKey,
-        sourcePath,
-        callId: `call-${name}`,
-      },
-    },
-  ]);
-  await migrateLegacyFiles(db);
-  return { artifactId, objectKey };
+  return seedDeliveredFile(k.app, orgId, conv, { name, bytes, contentType }, sourcePath);
 }
 
 interface FileOutput {
@@ -406,53 +379,8 @@ async function upload(name: string, contentType: string, bytes: Buffer): Promise
   return seedLibraryFile(k.app, orgId, ownerId, { name, contentType, bytes });
 }
 
-/**
- * Stores an object and writes an attachment row directly, as attachments were before the file
- * library, then runs the 0190 copy (a bound ready chat attachment becomes a file the conversation
- * refers to, with the same id and key; other rows do not).
- */
-async function attachRow(
-  conv: string | null,
-  name: string,
-  bytes: Buffer,
-  contentType: string,
-  o: {
-    org?: string;
-    purpose?: AttachmentPurpose;
-    status?: "pending" | "ready";
-    /** Record the stored object's etag, as finalize does. */
-    etag?: boolean;
-  } = {},
-): Promise<string> {
-  const id = randomUUID();
-  const org = o.org ?? orgId;
-  const objectKey = `attachments/${id}`;
-  const store = k.app.get(StorageService).kernel(org);
-  await store.put(objectKey, bytes, {
-    contentType,
-    size: bytes.byteLength,
-    signal: AbortSignal.timeout(10_000),
-  });
-  const etag = o.etag ? ((await store.head(objectKey))?.etag ?? null) : null;
-  if (o.etag) expect(etag).not.toBeNull();
-  await db
-    .insertInto("attachments")
-    .values({
-      id,
-      org_id: org,
-      conversation_id: conv,
-      account_id: ownerId,
-      name,
-      content_type: contentType,
-      size: bytes.byteLength,
-      object_key: objectKey,
-      status: o.status ?? "ready",
-      purpose: o.purpose ?? "chat",
-      etag,
-    })
-    .execute();
-  await migrateLegacyFiles(db);
-  return id;
+function attach(conv: string, name: string, bytes: Buffer, contentType: string): Promise<string> {
+  return seedAttachedFile(k.app, orgId, conv, ownerId, { name, bytes, contentType });
 }
 
 const errCode = (r: { json(): unknown }) => (r.json() as { error?: { code?: string } }).error?.code;
@@ -552,10 +480,10 @@ describe("uploaded attachments (file preview: attachments join the conversation'
   it("paging with limit=1 walks both kinds once each, newest first", async () => {
     const conv = await sandboxConversation();
     const a = (await deliver(conv, "a.txt", Buffer.from("a"), "text/plain")).artifactId;
-    const b = await attachRow(conv, "b.png", Buffer.from([0x89, 0x50]), "image/png");
+    const b = await attach(conv, "b.png", Buffer.from([0x89, 0x50]), "image/png");
     const c = (await deliver(conv, "c.bin", Buffer.from([1]), "application/octet-stream"))
       .artifactId;
-    const d = await attachRow(conv, "d.bin", Buffer.from([2]), "application/octet-stream");
+    const d = await attach(conv, "d.bin", Buffer.from([2]), "application/octet-stream");
     const seen: [string, string, string | null][] = [];
     let after: string | null = null;
     for (let i = 0; i < 10; i++) {
@@ -571,8 +499,11 @@ describe("uploaded attachments (file preview: attachments join the conversation'
       [a, "delivered", "text"],
     ]);
     // an attachment whose object is gone is marked removed and its content is 410
-    const gone = await attachRow(conv, "e.txt", Buffer.from("e"), "text/plain");
-    await k.app.get(StorageService).kernel(orgId).delete(`attachments/${gone}`);
+    const gone = await attach(conv, "e.txt", Buffer.from("e"), "text/plain");
+    await k.app
+      .get(StorageService)
+      .kernel(orgId)
+      .delete(await blobKeyOf(db, gone));
     expect((await listFiles(conv)).files.find((f) => f.id === gone)?.status).toBe("removed");
     const r = await owner({ method: "GET", url: `${filesUrl(conv)}/${gone}/content` });
     expect(r.statusCode).toBe(410);
@@ -582,22 +513,24 @@ describe("uploaded attachments (file preview: attachments join the conversation'
     const conv = await sandboxConversation();
     const store = k.app.get(StorageService).kernel(orgId);
     const replace = async (id: string, bytes: Buffer) =>
-      store.put(`attachments/${id}`, bytes, {
+      store.put(await blobKeyOf(db, id), bytes, {
         contentType: "text/plain",
         size: bytes.byteLength,
         signal: AbortSignal.timeout(10_000),
       });
     // same size, other bytes: only the etag tells
-    const swapped = await attachRow(conv, "s.txt", Buffer.from("aaaa"), "text/plain", {
-      etag: true,
-    });
+    const swapped = await attach(conv, "s.txt", Buffer.from("aaaa"), "text/plain");
     await replace(swapped, Buffer.from("bbbb"));
-    // another size: the size tells (also with no etag recorded)
-    const resized = await attachRow(conv, "r.txt", Buffer.from("aaaa"), "text/plain");
+    // When the store supplies no etag, size still detects a replacement.
+    const resized = await attach(conv, "r.txt", Buffer.from("aaaa"), "text/plain");
+    await db
+      .updateTable("blobs")
+      .set({ etag: null })
+      .where("object_key", "=", await blobKeyOf(db, resized))
+      .where("org_id", "=", orgId)
+      .execute();
     await replace(resized, Buffer.from("longer bytes"));
-    const intact = await attachRow(conv, "i.txt", Buffer.from("same"), "text/plain", {
-      etag: true,
-    });
+    const intact = await attach(conv, "i.txt", Buffer.from("same"), "text/plain");
     const listed = new Map((await listFiles(conv)).files.map((f) => [f.id, f.status]));
     expect(listed).toEqual(
       new Map([
@@ -635,7 +568,7 @@ describe("uploaded attachments (file preview: attachments join the conversation'
   it("a text attachment larger than the read range is truncated, not removed", async () => {
     const conv = await sandboxConversation();
     const big = Buffer.alloc(1024 * 1024 + 4096, "a");
-    const id = await attachRow(conv, "big.txt", big, "text/plain", { etag: true });
+    const id = await attach(conv, "big.txt", big, "text/plain");
     const listed = (await listFiles(conv)).files.find((f) => f.id === id);
     expect(listed?.status).toBe("available");
     const r = await owner({ method: "GET", url: `${filesUrl(conv)}/${id}/content` });
@@ -644,19 +577,37 @@ describe("uploaded attachments (file preview: attachments join the conversation'
     expect(r.body.length).toBe(1024 * 1024);
   });
 
-  it("only this conversation's ready chat uploads in this org: everything else is not found", async () => {
+  it("only files attached to this conversation in its org are visible", async () => {
     const conv = await sandboxConversation();
     const elsewhere = await sandboxConversation();
     const otherOrg = await createOrg(owner, "Other");
     const txt = Buffer.from("secret text");
-    const ids = {
-      otherOrg: await attachRow(conv, "o.txt", txt, "text/plain", { org: otherOrg }),
-      otherConversation: await attachRow(elsewhere, "c.txt", txt, "text/plain"),
-      unbound: await attachRow(null, "u.txt", txt, "text/plain"),
-      skillPackage: await attachRow(conv, "s.txt", txt, "text/plain", {
-        purpose: "skill-package",
+    const file = { name: "other.txt", bytes: txt, contentType: "text/plain" };
+    const pending = await owner({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/files`,
+      payload: {
+        name: "pending.txt",
+        contentType: "text/plain",
+        size: txt.length,
+        sha256: createHash("sha256").update(txt).digest("hex"),
+        purpose: "composer",
+      },
+    });
+    expect(pending.statusCode, pending.body).toBe(201);
+    const skillPackage = await withOrgScope(orgId, () =>
+      k.app.get(AttachmentsService).createFromBytes(orgId, ownerId, "skill-package", {
+        name: "skill.zip",
+        contentType: "application/zip",
+        bytes: txt,
       }),
-      pending: await attachRow(conv, "p.txt", txt, "text/plain", { status: "pending" }),
+    );
+    const ids = {
+      otherOrg: await seedAttachedFile(k.app, otherOrg, conv, ownerId, file),
+      otherConversation: await attach(elsewhere, "c.txt", txt, "text/plain"),
+      unbound: await upload("u.txt", "text/plain", txt),
+      skillPackage: skillPackage.id,
+      pending: (pending.json() as { file: { id: string } }).file.id,
     };
     expect((await listFiles(conv)).files).toEqual([]);
     for (const [what, id] of Object.entries(ids)) {
@@ -670,7 +621,7 @@ describe("uploaded attachments (file preview: attachments join the conversation'
 
   it("a member who cannot read the conversation gets its usual refusal for an attachment", async () => {
     const conv = await sandboxConversation();
-    const att = await attachRow(conv, "n.txt", Buffer.from("secret"), "text/plain");
+    const att = await attach(conv, "n.txt", Buffer.from("secret"), "text/plain");
     for (const url of [
       filesUrl(conv),
       `${filesUrl(conv)}/${att}/content`,

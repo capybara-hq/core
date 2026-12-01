@@ -1,11 +1,16 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
+import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { PluginImport } from "../../src/catalog/plugin-import.js";
+import { readPluginPackage } from "../../src/catalog/plugin-package.js";
+import { PlatformPluginUpdater } from "../../src/catalog/plugin-upgrade.js";
 import { blobKey } from "../../src/extensions/blobs.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { usableSkills } from "../../src/skills/usable.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { accountsFor } from "../helpers/identity.js";
+import { pluginTgz } from "../helpers/plugin-packages.js";
 import { createOrg, PW, type Req, session, waitFor } from "../helpers/runs.js";
 import {
   importPlugin,
@@ -78,7 +83,12 @@ async function prepared(req: Req, orgId: string, bytes: Uint8Array) {
   expect(r.statusCode, r.body).toBe(200);
   return r.json() as {
     stagingId: string;
-    review: { name: string; reviewHash: string; skills: { name: string }[] };
+    review: {
+      name: string;
+      reviewHash: string;
+      skills: { name: string }[];
+      connectorTemplates: { id: string }[];
+    };
     update: unknown;
   };
 }
@@ -95,6 +105,35 @@ const confirm = (
     payload: { reviewHash: p.review.reviewHash, ...body },
   });
 
+async function expectNoCodeUploadWrites(name: string, bytes: Uint8Array) {
+  const sha = createHash("sha256").update(bytes).digest("hex");
+  expect(
+    await env.db
+      .selectFrom("plugin_import_staging")
+      .select("id")
+      .where("org_id", "=", orgA)
+      .execute(),
+  ).toEqual([]);
+  expect(
+    await env.db
+      .selectFrom("extension_packages")
+      .select("sha256")
+      .where("sha256", "=", sha)
+      .execute(),
+  ).toEqual([]);
+  expect(
+    await env.db.selectFrom("extension_blobs").select("sha256").where("sha256", "=", sha).execute(),
+  ).toEqual([]);
+  expect(await env.k.app.get(StorageService).deployment().head(blobKey(sha))).toBeNull();
+  expect(
+    await env.db
+      .selectFrom("extension_name_owners")
+      .select("name")
+      .where("name", "=", name)
+      .execute(),
+  ).toEqual([]);
+}
+
 const liveItem = (name: string) =>
   env.db
     .selectFrom("catalog_items")
@@ -105,9 +144,18 @@ const liveItem = (name: string) =>
 
 describe("org plugin upload without an extension", () => {
   it("org admin uploads a declarative plugin", async () => {
-    const p = await prepared(env.boss, orgA, await skillPlugin("crm", { skill: "crm-notes" }));
+    const p = await prepared(
+      env.boss,
+      orgA,
+      await bundlePlugin({
+        name: "crm",
+        skills: ["crm-notes"],
+        templates: { docs: mcpTemplate() },
+      }),
+    );
     expect(p.review.name).toBe("crm");
     expect(p.review.skills.map((s) => s.name)).toEqual(["crm-notes"]);
+    expect(p.review.connectorTemplates.map((t) => t.id)).toEqual(["docs"]);
     expect(p.update).toBeNull();
     // the removed pinned suggestions are an unknown field (skills default-on)
     const pinned = await confirm(env.boss, orgA, p, { pinnedSuggestions: ["crm-notes"] });
@@ -234,46 +282,28 @@ describe("org plugin upload without an extension", () => {
     }
   });
 
-  it("an expired org staging takes its extension package with it", async () => {
-    const p = await prepared(env.boss, orgA, await skillPlugin("ext-expire", { extension: {} }));
-    const sha = (p.review as unknown as { extension: { sha256: string } }).extension.sha256;
-    const pkg = await env.db
-      .selectFrom("extension_packages")
-      .select("blob_store")
-      .where("sha256", "=", sha)
+  it("removes an expired org staging and its files", async () => {
+    const p = await prepared(env.boss, orgA, await skillPlugin("expired"));
+    const row = await env.db
+      .selectFrom("plugin_import_staging")
+      .select("object_prefix")
+      .where("id", "=", p.stagingId)
       .executeTakeFirstOrThrow();
-    expect(pkg.blob_store).toBe("object");
+    const prefix = row.object_prefix;
+    expect(prefix).not.toBeNull();
     const store = env.k.app.get(StorageService).deployment();
-    expect(await store.head(blobKey(sha))).not.toBeNull();
-    // a platform staging of another extension package keeps its package (it may be confirmed later)
-    const a = await env.root({
-      method: "POST",
-      url: "/api/v1/admin/catalog/import/file",
-      headers: { "content-type": "application/octet-stream" },
-      payload: Buffer.from(await skillPlugin("ext-platform", { extension: {} })),
-    });
-    expect(a.statusCode, a.body).toBe(200);
-    const platformSha = a.json().review.extension.sha256 as string;
+    const path = `${prefix}skills/expired/SKILL.md`;
+    expect(await store.head(path)).not.toBeNull();
     await env.db
       .updateTable("plugin_import_staging")
       .set({ expires_at: new Date(Date.now() - 1000) })
+      .where("id", "=", p.stagingId)
       .execute();
-    expect(await env.k.app.get(PluginImport).cleanupExpired()).toBe(2);
-    expect(
-      await env.db
-        .selectFrom("extension_packages")
-        .select("sha256")
-        .where("sha256", "=", sha)
-        .executeTakeFirst(),
-    ).toBeUndefined();
-    expect(await store.head(blobKey(sha))).toBeNull();
-    expect(
-      await env.db
-        .selectFrom("extension_packages")
-        .select("sha256")
-        .where("sha256", "=", platformSha)
-        .executeTakeFirst(),
-    ).toBeDefined();
+    expect(await env.k.app.get(PluginImport).cleanupExpired()).toBe(1);
+    expect(await store.head(path)).toBeNull();
+    expect(errorOf(await env.boss({ method: "GET", url: `${base(orgA)}/${p.stagingId}` }))).toEqual(
+      [404, "plugin.staging_not_found"],
+    );
   });
 
   it("staging is per org", async () => {
@@ -451,19 +481,87 @@ describe("org plugin upload without an extension", () => {
     expect(errorOf(unknown)).toEqual([409, "plugin.dependency_unavailable"]);
   });
 
-  it("a package with an extension is reviewed and waits for the super admin (Task 6)", async () => {
+  it("refuses a package with an extension before staging it", async () => {
     const bytes = await skillPlugin("with-ext", { extension: {} });
-    const p = await prepared(env.boss, orgA, bytes);
-    expect(p.review).toMatchObject({ extension: { name: "with-ext", action: "install" } });
-    const c = await confirm(env.boss, orgA, p);
-    expect(c.statusCode, c.body).toBe(201);
-    expect((c.json() as { outcome: string }).outcome).toBe("pending");
-    expect(await liveItem("with-ext")).toMatchObject({ awaiting_confirmation: true });
+    expect(errorOf(await upload(env.boss, orgA, bytes))).toEqual([403, "catalog.org_upload_code"]);
+    await expectNoCodeUploadWrites("with-ext", bytes);
+  });
+
+  it("refuses a package with browser client code before staging it", async () => {
+    const entry = "./dist/client/client.mjs";
+    const code = "export default {};";
+    const sri = `sha384-${createHash("sha384").update(code).digest("base64")}`;
+    const bytes = await pluginTgz({
+      manifest: { name: "with-client" },
+      extension: {
+        manifest: { permissions: { client: true } },
+        section: { client: { entry, apiVersion: 1, integrity: { [entry]: sri } } },
+      },
+      files: { [entry.slice(2)]: code },
+    });
+    expect(errorOf(await upload(env.boss, orgA, bytes))).toEqual([403, "catalog.org_upload_code"]);
+    await expectNoCodeUploadWrites("with-client", bytes);
+    const staged = await env.root({
+      method: "POST",
+      url: "/api/v1/admin/catalog/import/file",
+      headers: { "content-type": "application/octet-stream" },
+      payload: Buffer.from(bytes),
+    });
+    expect(staged.statusCode, staged.body).toBe(200);
+    expect(staged.json().review.extension.name).toBe("with-client");
+  });
+
+  it("refuses a version that adds an extension to an existing declarative org plugin", async () => {
+    const name = "adds-code";
+    const first = await prepared(env.boss, orgA, await skillPlugin(name));
+    const confirmed = await confirm(env.boss, orgA, first);
+    expect(confirmed.statusCode, confirmed.body).toBe(201);
+    const itemId = (confirmed.json() as { item: { id: string } }).item.id;
+    const version = "2.0.0";
+    const bytes = await skillPlugin(name, { version, extension: {} });
+    expect(errorOf(await upload(env.boss, orgA, bytes))).toEqual([403, "catalog.org_upload_code"]);
+    await expectNoCodeUploadWrites(name, bytes);
+
+    const { manifest } = await readPluginPackage(bytes, {
+      hostSdkVersion: SDK_VERSION,
+      maxBytes: bytes.byteLength,
+    });
+    const updater = env.k.app.get(PlatformPluginUpdater);
+    const error = { status: 403, code: "catalog.org_upload_code" };
+    await expect(
+      updater.previewForOwner(orgA, itemId, version, {
+        version,
+        manifest,
+        extension_sha256: null,
+        object_prefix: null,
+        files: [],
+      }),
+    ).rejects.toMatchObject(error);
+
+    // The owner update must enforce the same restriction when reading an imported target.
+    await env.db
+      .insertInto("catalog_item_versions")
+      .values({
+        item_id: itemId,
+        version,
+        manifest: JSON.stringify(manifest),
+        size: bytes.byteLength,
+        source: "file",
+        source_ref: "upload",
+        applied_at: null,
+      })
+      .execute();
+    await expect(
+      withOrgScope(orgA, () =>
+        updater.updateAsOwner(orgA, env.bossId, itemId, version, "unused-diff-hash"),
+      ),
+    ).rejects.toMatchObject(error);
+    expect(await liveItem(name)).toMatchObject({ latest_version: "1.0.0" });
     expect(
       await env.db
         .selectFrom("extension_installs")
         .select("name")
-        .where("name", "=", "with-ext")
+        .where("name", "=", name)
         .execute(),
     ).toEqual([]);
   });

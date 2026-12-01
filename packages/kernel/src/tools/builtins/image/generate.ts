@@ -24,7 +24,6 @@ import {
 } from "../../../models/image-usable.js";
 import {
   billedImages,
-  ImageCallDenied,
   type ImageCallInput,
   type ModelImages,
   type PreparedImageCall,
@@ -38,7 +37,11 @@ import {
   hookScope,
 } from "../../../runtime/hook-calls.js";
 import { appendCounted } from "../../../runtime/model-call.js";
-import { ProviderListError, type ProviderRegistry } from "../../../runtime/providers.js";
+import {
+  ModelRequestDenied,
+  ProviderListError,
+  type ProviderRegistry,
+} from "../../../runtime/providers.js";
 import type { StepLog } from "../../../runtime/step-log.js";
 import type { StorageService } from "../../../storage/storage.service.js";
 import type { BuiltinCallContext, BuiltinTool } from "../../registry.js";
@@ -474,8 +477,8 @@ async function resolveReferences(
 }
 
 /**
- * Runs the prepared call (the hooks fire for a `chat` or `subagent` conversation only). A policy
- * denial is recorded (`hook_denied` with its audit row) and becomes the denial tool error.
+ * Runs the prepared call through model policy. Conversation identity is included when available.
+ * A denial writes `hook_denied` with its audit row and becomes the denial tool error.
  */
 async function generate(
   deps: GenerateImageDeps,
@@ -499,23 +502,15 @@ async function generate(
       prepared,
       {
         kind: "conversation",
-        // without a scope no hook fires (the runner is not passed), so the fields are unused
-        scope: scope ?? {
-          orgId: ctx.orgId,
-          accountId: ctx.accountId,
-          agentId: ctx.agentId,
-          agentVersion: ctx.agentVersion ?? 1,
-          conversationId: ctx.conversationId,
-          runId,
-        },
+        scope,
         step: ctx.step ?? 0,
         callId: ctx.callId,
       },
       ctx.signal,
-      scope ? deps.hooks : undefined,
+      deps.hooks,
     );
   } catch (e) {
-    if (e instanceof ImageCallDenied) {
+    if (e instanceof ModelRequestDenied) {
       await recordDenial(deps, ctx, runId, e.verdict);
       throw new ToolError(GENERATE_IMAGE_DENIED_TEXT);
     }

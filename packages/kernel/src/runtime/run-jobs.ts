@@ -68,7 +68,7 @@ export async function lockWaitRowsIn(
   };
 }
 
-/** 运行任务的数据。 */
+/** Run workers resolve the owning org from the conversation. */
 export interface RunJobData {
   runId: string;
   conversationId: string;
@@ -172,7 +172,7 @@ export class RunJobs {
    * false when the same job id is already owed (nothing written; the caller creates no run).
    */
   owe(data: RunJobData, jobId: string, kind: ConversationKind, orgId: string): Promise<boolean> {
-    return this.outbox.add({
+    return this.outbox.add<RunJobData>({
       queue: runQueueNameFor(kind),
       name: RUN_JOB,
       jobId,

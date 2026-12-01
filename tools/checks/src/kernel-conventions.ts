@@ -95,11 +95,7 @@ import {
  * path not visible statically and no handler argument (a `Map` or Redis `get` looks the same). A
  * name given values in several scopes of one file is read as all of them, which can only add.
  *
- * Exceptions ({@link KC_EXCEPTIONS}) are permanent and carry their reason; pending entries
- * ({@link KC_PENDING}) are the directories and files not converted yet, each with the number of
- * violations it may still hide (a ratchet): more fails with the violations listed, fewer fails as
- * "lower max", none fails as a stale entry (`kc-stale-pending`). A stale exception fails too
- * (`kc-stale-exception`). Both lists only shrink.
+ * Exceptions carry their reason. An exception with no matching finding fails as kc-stale-exception.
  */
 export const KC_RULES = [
   "kc-transaction",
@@ -142,17 +138,6 @@ export interface KcException {
   reason: string;
 }
 
-/** A directory (ending in `/`) or file not converted yet, and how many violations it may hide. */
-export interface KcPendingEntry {
-  path: string;
-  max: number;
-  /** Why it is not converted yet, and where it moves. */
-  reason?: string;
-}
-
-/** Rule → the directories and files not converted yet. */
-export type KcPending = Partial<Record<KcRule, readonly KcPendingEntry[]>>;
-
 /** A token one module may provide with `useFactory` / `useValue` (not a domain class). */
 export interface KcFactoryAllowance {
   /** The token's identifier, exactly. */
@@ -163,7 +148,6 @@ export interface KcFactoryAllowance {
 }
 
 export interface KcOptions {
-  pending?: KcPending;
   exceptions?: readonly KcException[];
   /** Defaults to {@link KC_ALLOWED_FACTORY_TOKENS}. */
   factoryTokens?: readonly KcFactoryAllowance[];
@@ -414,14 +398,6 @@ export const KC_EXCEPTIONS: readonly KcException[] = [
   },
   {
     rule: "kc-cache",
-    path: "packages/kernel/src/sandbox/sandbox.service.ts",
-    within: "reconcileMarkedOf",
-    reason:
-      "the reconcile sweep's keyset cursor per provider (the last device id visited), read and " +
-      "moved once per tick of a once-per-tick cron; sweep progress, not a read-through cache",
-  },
-  {
-    rule: "kc-cache",
     path: "packages/kernel/src/runtime/media-cache.ts",
     reason:
       "a per-run in-process LRU of immutable attachment bytes (keyed by etag), dropped with the " +
@@ -495,15 +471,6 @@ export const KC_EXCEPTIONS: readonly KcException[] = [
       "the pattern (owner-approved)",
   },
 ];
-
-/**
- * Not converted yet: a directory (ending with `/`) or file with the number of violations it may
- * still hide. Empty: the Nest refactor converted everything, and the transactional outbox moved or
- * excepted every direct enqueue. The mechanism stays for a future migration; never add an entry
- * for new code: more violations than `max` fail, and so do fewer (`kc-stale-pending`), so each
- * conversion deletes its entry.
- */
-export const KC_PENDING: KcPending = {};
 
 // ---------------------------------------------------------------------------------------------
 // Implementation
@@ -813,12 +780,8 @@ const within = (rel: string, dir: string) => rel === dir || rel.startsWith(`${di
 
 const toPosix = (p: string) => p.split(sep).join("/");
 
-/**
- * Runs every rule on `root` (the repository root, or a fixture laid out like it). Pending entries
- * and exceptions default to {@link KC_PENDING} and {@link KC_EXCEPTIONS}.
- */
+/** Runs every rule on the repository or a fixture laid out like it. */
 export function checkKernelConventions(root: string, opts: KcOptions = {}): Finding[] {
-  const pending = opts.pending ?? KC_PENDING;
   const exceptions = opts.exceptions ?? KC_EXCEPTIONS;
   const factoryTokens = opts.factoryTokens ?? KC_ALLOWED_FACTORY_TOKENS;
   const usedFactoryTokens = new Set<KcFactoryAllowance>();
@@ -857,11 +820,9 @@ export function checkKernelConventions(root: string, opts: KcOptions = {}): Find
   checkDuplicateProviders(resolver, hits);
   checkWorkerOnly(resolver, hits);
 
-  // De-duplicate (rule, file, line), then apply exceptions and pending entries.
+  // De-duplicate (rule, file, line), then apply exceptions.
   const seen = new Set<string>();
   const usedException = new Set<KcException>();
-  /** Pending entry → the violations it hides. */
-  const hidden = new Map<KcPendingEntry, Finding[]>();
   const coveredBy = (p: string, rel: string) => (p.endsWith("/") ? rel.startsWith(p) : rel === p);
   for (const h of hits.sort((a, b) => a.rel.localeCompare(b.rel) || a.line - b.line)) {
     const key = `${h.rule} ${h.rel}:${h.line}`;
@@ -878,40 +839,9 @@ export function checkKernelConventions(root: string, opts: KcOptions = {}): Find
       usedException.add(ex);
       continue;
     }
-    const finding = { file: join(root, h.rel), line: h.line, rule: h.rule, message: h.message };
-    const pend = (pending[h.rule] ?? []).find((p) => coveredBy(p.path, h.rel));
-    if (pend !== undefined) {
-      hidden.set(pend, [...(hidden.get(pend) ?? []), finding]);
-      continue;
-    }
-    out.push(finding);
+    out.push({ file: join(root, h.rel), line: h.line, rule: h.rule, message: h.message });
   }
 
-  const where = "KC_PENDING in tools/checks/src/kernel-conventions.ts";
-  for (const [rule, entries] of Object.entries(pending) as [KcRule, readonly KcPendingEntry[]][]) {
-    for (const p of entries) {
-      const found = hidden.get(p) ?? [];
-      if (found.length > p.max) {
-        // The ratchet: a new violation under a pending path is reported like any other.
-        for (const f of found) {
-          out.push({
-            ...f,
-            message: `${f.message} (pending "${p.path}" allows ${p.max} ${rule}, found ${found.length})`,
-          });
-        }
-      } else if (found.length < p.max) {
-        out.push({
-          file: join(root, p.path),
-          line: 1,
-          rule: "kc-stale-pending",
-          message:
-            found.length === 0
-              ? `no ${rule} violation left here: remove "${p.path}" from ${where}`
-              : `${found.length} ${rule} violation(s) left here: lower max for "${p.path}" to ${found.length} in ${where}`,
-        });
-      }
-    }
-  }
   for (const a of factoryTokens) {
     if (usedFactoryTokens.has(a)) continue;
     out.push({

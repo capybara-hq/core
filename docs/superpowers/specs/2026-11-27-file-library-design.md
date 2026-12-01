@@ -153,8 +153,8 @@ Paths relative to `packages/kernel/src`.
 | `first_seq` | the event that first referred to it |
 | primary key | `(conversation_id, file_id)` |
 
-`file_shares` gains `blob_id` (`REFERENCES blobs(id)`) and `source_file_id`; `object_key` stays only
-for shares not yet migrated (§9) and is dropped by a later contract migration.
+`file_shares` records `blob_id` (`REFERENCES blobs(id)`) and `source_file_id`. The contract
+migration in pre-release cleanup slice 6 drops the retired `object_key` column.
 
 Indexes: `files (account_id, created_at DESC) WHERE status = 'ready'` for the library,
 `files (blob_id)` and `file_shares (blob_id)` for the sweep, a trigram or `lower(name)` index for
@@ -308,8 +308,10 @@ A daily `@LockedCron` `blob-sweep` (WorkerModule):
 - `deleted` files older than the retention → row deleted (`conversation_files` rows go with it; logs
   keep their refs and render the placeholder).
 
-Staging objects of uploads that never finalized are deleted with their expired `uploading` rows by
-`file-draft-cleanup`. Org purge is unchanged (everything is under `kernel/<org>/`).
+The sweep evaluates file and share references for every eligible blob, including unhashed blobs.
+Blob deletion checks the references again before it deletes the object. Staging objects of
+uploads that never finalized are deleted with their expired `uploading` rows by
+`file-draft-cleanup`. All objects are under `kernel/<org>/` for org purge.
 
 ### 8. Usage
 
@@ -333,8 +335,11 @@ total (sum of the org's blobs) appears on the org admin's storage line. No limit
    set it or, when a blob with that hash exists, repoint files and shares to that blob and owe the
    duplicate object's deletion. A missing object marks the blob gone (its files render the
    placeholder, as today).
-3. A later contract migration drops `file_shares.object_key` and the chat purpose from `attachments`
-   once the job reports done on every deployment we run.
+3. Pre-release cleanup slice 6 drops `file_shares.object_key` and deletes retired chat attachment
+   rows before removing that purpose from the SQL default and constraint. The metadata deletion
+   leaves objects to their existing blob and staging lifecycles. Expiry cleanup claims expired
+   unbound attachment intents for `skill-package`, `agent-avatar` and `read`. Bound read copies
+   keep their separate purge.
 
 ## Errors
 

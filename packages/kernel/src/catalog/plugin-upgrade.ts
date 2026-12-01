@@ -19,7 +19,7 @@ import { ExtensionRegistry } from "../extensions/registry.js";
 import type { SingleProviderNote } from "../extensions/single-provider.js";
 import { audit } from "../identity/audit.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
-import { addOrgNotice, itemDisplayName, notifySharedUpdate } from "../inbox/org-notices.js";
+import { notifySharedUpdate } from "../inbox/org-notices.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -73,9 +73,10 @@ import {
 import { credentialKey } from "./credential-key.js";
 import { LIVE_INSTALL_STATUSES } from "./install-status.js";
 import { CatalogItemLock } from "./locks.js";
-import { isUsable, itemPendingError, itemRemovedError } from "./ownership.js";
+import { isUsable } from "./ownership.js";
 import { PlanStale, PlatformComponents, type PreparedSync } from "./platform-components.js";
 import { catalogSkillNames, PluginInstaller } from "./plugin-install.js";
+import { assertDeclarativeUpload } from "./plugin-package.js";
 import { type PluginScope, wantedOn } from "./scope.js";
 import { PluginScopeSync } from "./scope-sync.js";
 import { oweTemplateConnectors } from "./template-connector-jobs.js";
@@ -320,15 +321,9 @@ const stale = () =>
     "plugin.upgrade_stale",
     "The update preview is out of date (the catalog version, the platform components, a pin or a connector changed); preview the update again",
   );
-/** The pending version a super admin confirms was replaced by another upload (P3-11). */
-const pendingStale = (name: string) =>
-  new ApiError(
-    "extension.approval_stale",
-    `The pending upload of ${name} changed since it was reviewed; review it again`,
-  );
 const targetInvalid = (message: string, details?: unknown[]) =>
   new ApiError("plugin.upgrade_target_invalid", message, details);
-/** A version an org uploaded that was never applied or confirmed, or was rejected (P3-37, P3-52). */
+/** A version an org uploaded that was never applied (P3-37, P3-52). */
 const notApplied = (name: string, version: string) =>
   targetInvalid(
     `Version ${version} of plugin ${name} was uploaded by an organization and never applied or confirmed (or was rejected); the generic update cannot apply it`,
@@ -576,7 +571,7 @@ export class PlatformPluginUpdater {
    * re-checked under the org row lock in the transaction), then the platform update as
    * {@link update} does, also removing the extension when the target drops it. In the update's
    * transaction the orgs using the shared plugin are told (`shared_item_updated`, one notice per
-   * plugin) and a pending version is cleared (pre-flight F7: the new version replaces it).
+   * plugin).
    */
   async updateAsOwner(
     orgId: string,
@@ -618,50 +613,8 @@ export class PlatformPluginUpdater {
   }
 
   /**
-   * The super admin's confirmation of an org upload's pending new version (rulings P3-10, P3-21,
-   * pre-flight F8): the update to `version` as {@link update} does it (the super admin's, the
-   * extension installed or upgraded on the deployment), with the version allowed although it is
-   * pending. Its transaction re-reads the item under the row lock: removed meanwhile -> 409
-   * `catalog.item_removed`, the pending version replaced -> 409 `extension.approval_stale` (both
-   * undo the extension step); then the pending state is cleared and the owner told
-   * (`upload_confirmed`). The caller checked the digest of the version's package.
-   */
-  async updateToPending(
-    actor: string,
-    itemId: string,
-    version: string,
-    opts: { actorTokenId?: string } = {},
-  ): Promise<PlatformUpdateResult> {
-    if (!UUID_RE.test(itemId)) throw itemNotFound();
-    return this.locked(itemId, () => this.updateToPendingLocked(actor, itemId, version, opts));
-  }
-
-  /**
-   * {@link updateToPending} for a caller already holding the item's update lock
-   * ({@link withItemLock}): the super admin's confirmation runs all its steps under it (ruling
-   * P3-35).
-   */
-  async updateToPendingLocked(
-    actor: string,
-    itemId: string,
-    version: string,
-    opts: { actorTokenId?: string } = {},
-  ): Promise<PlatformUpdateResult> {
-    const d = await this.diff(itemId, version, { confirmPending: version });
-    return this.updateLocked(
-      actor,
-      itemId,
-      { version, diffHash: d.diffHash },
-      opts,
-      undefined,
-      version,
-    );
-  }
-
-  /**
    * Runs `f` holding the item's update lock (the one every platform update of the item takes;
-   * another holder -> 409 `plugin.install_in_progress`): the super admin's confirmation of an org
-   * upload runs every step under it (ruling P3-35).
+   * another holder -> 409 `plugin.install_in_progress`).
    */
   withItemLock<T>(itemId: string, f: () => Promise<T>): Promise<T> {
     if (!UUID_RE.test(itemId)) throw itemNotFound();
@@ -682,9 +635,7 @@ export class PlatformPluginUpdater {
   }
 
   /**
-   * Runs an update confirmed with the preview's `diffHash` (see the class comment). A version an
-   * org upload waits with, or an item whose first version waits, -> 409 `catalog.item_pending`
-   * (confirmed in the admin console's pending confirmations instead, pre-flight F8). `actor`
+   * Runs an update confirmed with the preview's `diffHash` (see the class comment). `actor`
    * null: the kernel itself (the bootstrap step raising a pinned plugin without an extension): no
    * super admin is re-checked and the audits name no account.
    */
@@ -704,12 +655,10 @@ export class PlatformPluginUpdater {
     input: { version: string; diffHash: string },
     opts: { actorTokenId?: string; auditDetail?: Record<string, unknown> },
     owner?: OwnerMode,
-    confirmPending?: string,
   ): Promise<PlatformUpdateResult> {
     // Storage is read and written here, before any transaction (see the class comment)
     const checked = await this.diff(itemId, input.version, {
       ...(owner && { owner }),
-      ...(confirmPending !== undefined && { confirmPending }),
     });
     if (checked.diffHash !== input.diffHash) throw stale();
     const prepared = await this.platform.prepareSync(itemId, input.version);
@@ -771,7 +720,6 @@ export class PlatformPluginUpdater {
         },
         prepared,
         owner,
-        confirmPending,
       );
       return {
         itemId,
@@ -870,7 +818,6 @@ export class PlatformPluginUpdater {
     pre: Pre,
     prepared: PreparedSync,
     owner?: OwnerMode,
-    confirmPending?: string,
   ): Promise<UpdateDiff> {
     if (owner !== undefined && actor === null) {
       throw new Error("an owner update needs the acting account");
@@ -892,23 +839,9 @@ export class PlatformPluginUpdater {
       .executeTakeFirst();
     if (!named) throw itemNotFound();
     await this.itemLock.lock(named.name);
-    let pendingOwner: string | null = null;
-    if (confirmPending !== undefined) {
-      // The super admin's confirmation (P3-21): still pending with the version they reviewed
-      const row = await this.db
-        .selectFrom("catalog_items")
-        .select(["deleted_at", "pending_version", "owner_org_id"])
-        .where("id", "=", itemId)
-        .forUpdate()
-        .executeTakeFirstOrThrow();
-      if (row.deleted_at !== null) throw itemRemovedError(named.name);
-      if (row.pending_version !== confirmPending) throw pendingStale(named.name);
-      pendingOwner = row.owner_org_id;
-    }
     const diff = await this.diff(itemId, input.version, {
       pre,
       ...(owner && { owner }),
-      ...(confirmPending !== undefined && { confirmPending }),
     });
     if (diff.diffHash !== input.diffHash) throw stale();
     const t = this.db;
@@ -1006,31 +939,14 @@ export class PlatformPluginUpdater {
       .where("item_id", "=", itemId)
       .where("status", "in", [...LIVE_INSTALL_STATUSES])
       .execute();
-    if (owner !== undefined || confirmPending !== undefined) {
-      // An org's version becomes its latest once applied or confirmed (ruling P3-34)
+    if (owner !== undefined) {
+      // An org's version becomes its latest once applied
       await t
         .updateTable("catalog_items")
         .set({ latest_version: diff.to.version })
         .where("id", "=", itemId)
         .execute();
       await markVersionApplied(t, itemId, diff.to.version);
-      // An owner's new version replaces a version waiting for the super admin (pre-flight F7):
-      // their confirmation of it is then refused (409 extension.not_pending); the super admin's
-      // confirmation applied it
-      await t
-        .updateTable("catalog_items")
-        .set({ pending_version: null, pending_by: null, pending_at: null })
-        .where("id", "=", itemId)
-        .where("pending_version", "is not", null)
-        .execute();
-    }
-    if (confirmPending !== undefined && pendingOwner !== null) {
-      await addOrgNotice(t, pendingOwner, "upload_confirmed", {
-        itemId,
-        name: diff.name,
-        displayName: await itemDisplayName(t, itemId),
-        version: diff.to.version,
-      });
     }
     // The orgs using a shared org-owned plugin are told, one notice per plugin (a platform-owned
     // plugin tells nobody); a plugin never synced before has no version to come from
@@ -1155,7 +1071,7 @@ export class PlatformPluginUpdater {
   private async diff(
     itemId: string,
     version: string,
-    o: { pre?: Pre; target?: UpdateTarget; owner?: OwnerMode; confirmPending?: string } = {},
+    o: { pre?: Pre; target?: UpdateTarget; owner?: OwnerMode } = {},
   ): Promise<UpdateDiff> {
     const db = this.db;
     if (!UUID_RE.test(itemId)) throw itemNotFound();
@@ -1170,25 +1086,15 @@ export class PlatformPluginUpdater {
         "deleted_at",
         "platform_synced_version",
         "owner_org_id",
-        "awaiting_confirmation",
-        "pending_version",
+
         "latest_version",
       ])
       .where("id", "=", itemId)
       .executeTakeFirst();
     if (!item || item.deleted_at !== null) throw itemNotFound();
-    // A version waiting for the super admin applies only through their confirmation (P3-9, F8)
-    if (o.confirmPending !== version) {
-      if (item.awaiting_confirmation) throw itemPendingError(item.name);
-      if (item.pending_version !== null && item.pending_version === version) {
-        throw itemPendingError(item.name, version);
-      }
-      // The super admin's generic update of an org's plugin reaches only its applied version
-      // (`latest_version`, ruling P3-34/P3-37): one the org uploaded that was never applied or
-      // confirmed (a rejected or failed one) is not theirs to apply
-      if (o.owner === undefined && item.owner_org_id !== null && version !== item.latest_version) {
-        throw notApplied(item.name, version);
-      }
+    // A super admin can update an org's plugin only to its currently applied version.
+    if (o.owner === undefined && item.owner_org_id !== null && version !== item.latest_version) {
+      throw notApplied(item.name, version);
     }
     if (o.owner !== undefined && item.owner_org_id !== o.owner.orgId) throw itemNotFound();
     if (item.disabled) {
@@ -1200,33 +1106,19 @@ export class PlatformPluginUpdater {
     const name = item.name;
     const versions = (await db
       .selectFrom("catalog_item_versions")
-      .select([
-        "version",
-        "manifest",
-        "object_prefix",
-        "files",
-        "extension_sha256",
-        "applied_at",
-        "rejected_at",
-      ])
+      .select(["version", "manifest", "object_prefix", "files", "extension_sha256", "applied_at"])
       .where("item_id", "=", itemId)
-      .execute()) as (VersionRow & { applied_at: Date | null; rejected_at: Date | null })[];
+      .execute()) as (VersionRow & { applied_at: Date | null })[];
     const to = o.target ?? versions.find((v) => v.version === version);
     if (!to)
       throw new ApiError("catalog.item_not_found", `Version ${version} of this item not found`);
     // Whoever owns the item now (a transfer keeps the version rows), the generic update never
-    // reaches a version that was rejected or never applied (ruling P3-52)
+    // reaches a version that was never applied (ruling P3-52)
     const row = versions.find((v) => v.version === version);
-    if (o.owner === undefined && o.confirmPending !== version && row && !versionUsable(row)) {
+    if (o.owner === undefined && row && !versionUsable(row)) {
       throw notApplied(item.name, version);
     }
-    if (o.owner !== undefined && to.manifest.extension) {
-      // An org's version with an extension waits for the super admin's confirmation (plan Task 6)
-      throw new ApiError(
-        "plugin.extension_upload_pending",
-        `Version ${to.version} of plugin ${item.name} has an extension; it applies once a super admin confirms it`,
-      );
-    }
+    if (o.owner !== undefined) assertDeclarativeUpload(to.manifest);
     const from = item.platform_synced_version;
     const fromRow = versions.find((v) => v.version === from);
     if (from === to.version) {
@@ -2070,7 +1962,6 @@ export class PlatformPluginUpdater {
       disabled: boolean;
       builtin: boolean;
       deleted_at: Date | null;
-      awaiting_confirmation: boolean;
     },
     onOrgs: readonly string[],
   ): Promise<PlatformUpdatePreview["scopeInstalls"]> {

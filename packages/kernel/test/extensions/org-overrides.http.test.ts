@@ -18,6 +18,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { EffectiveConfigs, mergeCopy } from "../../src/extensions/effective-config.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -142,6 +143,12 @@ async function deploy(dir: string, version: string): Promise<void> {
 
 const host = () => k?.app.get(ExtensionHost) as ExtensionHost;
 const effective = () => k?.app.get(EffectiveConfigs) as EffectiveConfigs;
+const effectiveForOrg = (orgId: string) =>
+  withOrgScope(orgId, () => effective().get(orgId, "orglevels"));
+const orgsNeedingConfig = () =>
+  asPlatform("Test the super admin extension configuration count", () =>
+    effective().countNeedingConfig("orglevels"),
+  );
 const ovUrl = (orgId: string) => `/api/v1/orgs/${orgId}/extensions/orglevels/overrides`;
 
 /** Saves platform values; this replica applies them before the call returns. */
@@ -406,12 +413,12 @@ describe("org copies of overridable config", () => {
       platform: { set: true },
       org: { set: true },
     });
-    expect(await effective().get(orgA, "orglevels")).toEqual({
+    expect(await effectiveForOrg(orgA)).toEqual({
       ok: true,
       source: "copy",
       config: { host: "h", limit: 5, baseUrl: "https://o.example", apiKey: OK },
     });
-    expect(await effective().get(orgB, "orglevels")).toEqual({
+    expect(await effectiveForOrg(orgB)).toEqual({
       ok: true,
       source: "platform",
       config: { host: "h", limit: 5, baseUrl: "https://p.example", apiKey: PK },
@@ -442,7 +449,7 @@ describe("org copies of overridable config", () => {
       .where("key", "=", "plugin-override:orglevels:apiKey")
       .execute();
     await effective().invalidate(orgA, "orglevels");
-    const r = await effective().get(orgA, "orglevels");
+    const r = await effectiveForOrg(orgA);
     expect(r.ok).toBe(false);
     expect(JSON.stringify(r)).not.toContain(PK);
     if (!r.ok) expect(r.issues.map((i) => i.path)).toEqual(["apiKey"]);
@@ -450,15 +457,15 @@ describe("org copies of overridable config", () => {
     // put the key back through the API (a save of the secret alone)
     const res = await save(orgA, { apiKey: OK });
     expect(res.statusCode, res.body).toBe(200);
-    expect(await effective().get(orgA, "orglevels")).toMatchObject({ ok: true });
+    expect(await effectiveForOrg(orgA)).toMatchObject({ ok: true });
   });
 
   it("4. platform changes reach following orgs only; GET marks the differing field", async () => {
     await platform({ baseUrl: "https://p2.example" });
-    expect(await effective().get(orgA, "orglevels")).toMatchObject({
+    expect(await effectiveForOrg(orgA)).toMatchObject({
       config: { baseUrl: "https://o.example" },
     });
-    expect(await effective().get(orgB, "orglevels")).toMatchObject({
+    expect(await effectiveForOrg(orgB)).toMatchObject({
       source: "platform",
       config: { baseUrl: "https://p2.example" },
     });
@@ -487,7 +494,7 @@ describe("org copies of overridable config", () => {
       org: { value: "https://p2.example" },
       differs: false,
     });
-    expect(await effective().get(orgA, "orglevels")).toMatchObject({
+    expect(await effectiveForOrg(orgA)).toMatchObject({
       source: "copy",
       config: { baseUrl: "https://p2.example", apiKey: OK },
     });
@@ -530,7 +537,7 @@ describe("org copies of overridable config", () => {
   it("7. DELETE drops the copy and its secrets; the org follows the platform again; save, take and reset are audited", async () => {
     // a read that started before the reset and caches its (old) copy after the reset committed:
     // simulated by caching the copy now and writing that entry back after the reset
-    expect(await effective().get(orgA, "orglevels")).toMatchObject({ source: "copy" });
+    expect(await effectiveForOrg(orgA)).toMatchObject({ source: "copy" });
     const redis = new Redis(rd.url);
     const stale = new Map<string, string>();
     for (const key of await redis.keys(`cache:effective-config:${orgA}:orglevels:*`)) {
@@ -542,7 +549,7 @@ describe("org copies of overridable config", () => {
     redis.disconnect();
     expect(res.statusCode, res.body).toBe(200);
     expect((res.json() as OverrideView).state).toBe("following");
-    expect(await effective().get(orgA, "orglevels")).toEqual({
+    expect(await effectiveForOrg(orgA)).toEqual({
       ok: true,
       source: "platform",
       config: { host: "h", limit: 5, baseUrl: "https://p2.example", apiKey: PK },
@@ -608,18 +615,18 @@ describe("org copies of overridable config", () => {
     });
     expect(on.statusCode, on.body).toBe(200);
     expect(await orgRow(orgB)).toMatchObject({ overrideState: "following", needsConfig: true });
-    const r = await effective().get(orgB, "orglevels");
+    const r = await effectiveForOrg(orgB);
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.issues.map((i) => i.path).sort()).toEqual(["apiKey", "baseUrl"]);
     // orgA follows too but has the extension off: only orgs where it is on count
-    expect(await effective().countNeedingConfig("orglevels")).toBe(1);
+    expect(await orgsNeedingConfig()).toBe(1);
     const admin1 = await root({ method: "GET", url: "/api/v1/admin/extensions/orglevels" });
     expect(admin1.json()).toMatchObject({ status: "enabled", orgsNeedingConfig: 1 });
 
     const res = await save(orgB, { baseUrl: "https://o.example", apiKey: OK2 });
     expect(res.statusCode, res.body).toBe(200);
     expect(await orgRow(orgB)).toMatchObject({ overrideState: "copy", needsConfig: false });
-    expect(await effective().countNeedingConfig("orglevels")).toBe(0);
+    expect(await orgsNeedingConfig()).toBe(0);
     const admin2 = await root({ method: "GET", url: "/api/v1/admin/extensions/orglevels" });
     expect(admin2.json()).toMatchObject({ orgsNeedingConfig: 0 });
   });
@@ -660,7 +667,7 @@ describe("org copies of overridable config", () => {
     expect(on.statusCode, on.body).toBe(200);
     await waitFor(async () => host().current("orglevels"), 20_000, "orglevels loaded again");
     expect((await getOverrides(orgB)).state).toBe("copy");
-    expect(await effective().get(orgB, "orglevels")).toMatchObject({
+    expect(await effectiveForOrg(orgB)).toMatchObject({
       ok: true,
       config: { baseUrl: "https://o.example", apiKey: OK2 },
     });
@@ -673,7 +680,7 @@ describe("org copies of overridable config", () => {
     await deploy("orglevels-v2", "0.2.0");
     // orgB's copy still holds baseUrl, now platform-only: the platform's value applies; the
     // transforms of 0.2.0 ran exactly once (host "h!", tags split once)
-    expect(await effective().get(orgB, "orglevels")).toEqual({
+    expect(await effectiveForOrg(orgB)).toEqual({
       ok: true,
       source: "copy",
       config: {
@@ -684,7 +691,7 @@ describe("org copies of overridable config", () => {
         apiKey: OK2,
       },
     });
-    expect(await effective().get(orgC, "orglevels")).toMatchObject({
+    expect(await effectiveForOrg(orgC)).toMatchObject({
       ok: true,
       source: "platform",
       config: { host: "h!", tags: ["a", "b"] },
@@ -693,7 +700,7 @@ describe("org copies of overridable config", () => {
     expect(vb).toMatchObject({ state: "copy", valid: true });
     expect(vb.fields.map((f) => f.path)).toEqual(["limit", "apiKey"]);
     // orgA's key is too short for 0.2.0: only orgA needs config
-    const ra = await effective().get(orgA, "orglevels");
+    const ra = await effectiveForOrg(orgA);
     expect(ra.ok).toBe(false);
     expect((await orgRow(orgA))?.needsConfig).toBe(true);
     expect((await orgRow(orgB))?.needsConfig).toBe(false);
@@ -722,11 +729,11 @@ describe("org copies of overridable config", () => {
     });
     const res = await save(orgA, { baseUrl: "https://a2.example", apiKey: LONG });
     expect(res.statusCode, res.body).toBe(200);
-    expect(await effective().get(orgA, "orglevels")).toMatchObject({
+    expect(await effectiveForOrg(orgA)).toMatchObject({
       ok: true,
       config: { baseUrl: "https://a2.example", apiKey: LONG },
     });
-    expect(await effective().get(orgC, "orglevels")).toMatchObject({
+    expect(await effectiveForOrg(orgC)).toMatchObject({
       source: "platform",
       config: { baseUrl: "https://env.example", apiKey: PK },
     });

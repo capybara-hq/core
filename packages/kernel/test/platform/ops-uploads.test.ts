@@ -20,7 +20,7 @@ import type { BuiltinCallContext } from "../../src/tools/registry.js";
 import { skillPlugin } from "../catalog/packages.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
-import { migrateLegacyFiles, seedLibraryFile } from "../helpers/library-files.js";
+import { seedAttachedFile, seedLibraryFile } from "../helpers/library-files.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { greeterPkg } from "../helpers/plugin-packages.js";
 import {
@@ -306,29 +306,11 @@ describe("acceptance: files instead of uploads", () => {
       .toBuffer();
     const bytes = new Uint8Array(3 * 1024 * 1024);
     bytes.set(big);
-    const id = randomUUID();
-    await k.app.get(StorageService).kernel(orgId).put(`attachments/${id}`, bytes, {
+    const id = await seedAttachedFile(k.app, orgId, conv, rootId, {
+      name: "huge.png",
       contentType: "image/png",
-      size: bytes.byteLength,
+      bytes,
     });
-    await db
-      .insertInto("attachments")
-      .values({
-        id,
-        org_id: orgId,
-        conversation_id: conv,
-        account_id: rootId,
-        name: "huge.png",
-        content_type: "image/png",
-        size: bytes.byteLength,
-        object_key: `attachments/${id}`,
-        status: "ready",
-        etag: null,
-        purpose: "chat",
-      })
-      .execute();
-    // written as before the file library, then migrated by 0190
-    await migrateLegacyFiles(db);
     await postMessage(
       root,
       orgId,

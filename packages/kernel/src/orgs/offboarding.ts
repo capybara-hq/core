@@ -154,8 +154,8 @@ export class Offboarding {
    *    destruction of each (instance and files, `device-destroy-<deviceId>`);
    * 10. Owes the `org.member_removed` lifecycle hook deliveries (outbox jobs, one per subscribing
    *    plugin);
-   * 11. Revokes the person's file shares in the org (`member_offboarded`) and owes the deletion of
-   *    each snapshot (`share-object-delete-<shareId>-<generation>`, file sharing spec §9).
+   * 11. Revokes the person's file shares in the org (`member_offboarded`). The share and blob
+   *    sweeps reclaim unreferenced snapshot bytes (file sharing spec §9).
    */
   @Transactional({ propagation: "mandatory" })
   async offboard(

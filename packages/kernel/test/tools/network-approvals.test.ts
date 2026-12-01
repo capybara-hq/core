@@ -12,6 +12,7 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
 import { Waits } from "../../src/runtime/waits.js";
 import { instanceLimitsJson } from "../../src/sandbox/modes.js";
@@ -429,7 +430,9 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
   it("always on a fileSystem provider: appliesAt files-reset, hosts stored, pendingFilesReset", async () => {
     const device = await ownListDevice(FAKE_INSTANCE_PERMISSION_SUPPORT);
     // a file system made with the device's current limits: nothing pending yet
-    const { effective } = await k.app.get(SandboxService).limitsState({ orgId, deviceId: device });
+    const { effective } = await withOrgScope(orgId, () =>
+      k.app.get(SandboxService).limitsState({ orgId, deviceId: device }),
+    );
     await sql`INSERT INTO capybara.device_instances (device_id, org_id, provider, status, handle,
         fs_status, fs_handle, instance_limits)
       VALUES (${device}, ${orgId}, 'device-fake', 'suspended',

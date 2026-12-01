@@ -333,9 +333,13 @@ export class HookRegistry {
     mount: K,
     payload: HookPayloads[K],
     signal: AbortSignal,
+    options: { policyOnly?: boolean } = {},
   ): Promise<HookOutcome> {
     if (signal.aborted) throw signal.reason;
-    const all = this.entries(mount);
+    const entries = this.entries(mount);
+    const all = options.policyOnly
+      ? entries.filter((entry) => entry.hook.mode === "policy")
+      : entries;
     const unloaded = this.unloadedPolicy(mount);
     if (all.length === 0 && unloaded.length === 0) return { allowed: true };
     let enabled: Set<string>;
@@ -437,6 +441,7 @@ export class HookRegistry {
         break;
       }
     }
+    if (options.policyOnly) return outcome;
     // observe hooks are resolved again now: if the plugin was upgraded while the policy hooks ran,
     // the current generation observes (the retiring one no longer accepts calls)
     for (const e of this.entries(mount)) {

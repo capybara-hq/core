@@ -1235,10 +1235,6 @@ export interface DeviceProvider {
     } | null>;
     report(device: DeviceRef, signal: AbortSignal): Promise<DeviceReport>;
     resume(h: SandboxHandle, signal: AbortSignal): Promise<"resumed" | "gone">;
-    readonly retirement?: {
-        generation(handle: SandboxHandle): string | null;
-        attestRetired(deviceId: string, generation: string, signal: AbortSignal): Promise<boolean>;
-    };
     revokeOperation?(h: SandboxHandle, ref: SandboxOperationRef, signal: AbortSignal): Promise<void>;
     scan?(h: SandboxHandle, base: string, opts: {
         signal: AbortSignal;
@@ -3151,7 +3147,7 @@ export interface ModelRequest {
 }
 
 // @public
-export type ModelRequestHookPayload = ModelCallRequestHookPayload | EmbeddingRequestHookPayload | ImageRequestHookPayload;
+export type ModelRequestHookPayload = ModelCallRequestHookPayload | UnscopedModelCallRequestHookPayload | EmbeddingRequestHookPayload | ImageRequestHookPayload;
 
 // @public
 export interface ModelResponseHookPayload extends HookScope {
@@ -4443,7 +4439,7 @@ export function sanitizeThemeSvg(bytes: Uint8Array): {
 };
 
 // @public
-export const SDK_VERSION = "0.1.0-rc.95";
+export const SDK_VERSION = "0.1.0-rc.96";
 
 // @public
 export function secret<T extends z.ZodTypeAny>(schema: T): T;
@@ -5828,6 +5824,23 @@ export interface UiView {
     blocks: UiBlock[];
     data?: JsonValue;
     open?: UiOpen;
+}
+
+// @public
+export interface UnscopedModelCallRequestHookPayload {
+    accountId?: undefined;
+    agentId?: undefined;
+    agentVersion?: undefined;
+    attempt: number;
+    conversationId?: undefined;
+    model: string;
+    orgId: string;
+    parent?: undefined;
+    provider: string;
+    purpose: ModelCallRequestHookPayload["purpose"] | "eval";
+    request: Readonly<HookModelRequest>;
+    runId?: undefined;
+    step: number;
 }
 
 // @public

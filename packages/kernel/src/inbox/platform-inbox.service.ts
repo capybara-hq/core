@@ -51,8 +51,6 @@ export interface ExtensionDisabledView {
  *   it; `import`: bring in a marketplace entry), as `GET /admin/catalog/requests` lists them;
  * - `permission_confirmation`: a platform plugin whose extension permissions wait for a super
  *   admin's confirmation (`GET /admin/catalog/items?pending=true`), `id` = the item's;
- * - `org_upload_pending`: an org-owned plugin whose uploaded version (with an extension) waits for
- *   the super admin in 待确认 (ruling P3-22; confirmed or rejected there), `id` = the item's;
  * - `scope_sync_failed`: an open scope sync failure, `id` = `<itemId>/<orgId>`;
  * - `extension_disabled`: a plugin its scope turns on whose extension is disabled on the deployment
  *   ({@link ExtensionDisabledView}), `id` = the item's; gone once the extension is enabled (or the
@@ -65,7 +63,6 @@ export interface ExtensionDisabledView {
 export type PlatformInboxItem =
   | { type: "catalog_request"; id: string; createdAt: string; request: CatalogRequestView }
   | { type: "permission_confirmation"; id: string; createdAt: string; item: CatalogItemView }
-  | { type: "org_upload_pending"; id: string; createdAt: string; item: CatalogItemView }
   | { type: "scope_sync_failed"; id: string; createdAt: string; failure: ScopeSyncFailureView }
   | {
       type: "extension_disabled";
@@ -90,7 +87,6 @@ export type PlatformInboxItem =
 export const PLATFORM_INBOX_TYPES = [
   "catalog_request",
   "permission_confirmation",
-  "org_upload_pending",
   "scope_sync_failed",
   "extension_disabled",
   "ownership_transferred",
@@ -168,7 +164,7 @@ export class PlatformInboxService {
       ),
       ...pending.map(
         (i): PlatformInboxItem => ({
-          type: i.owner.kind === "org" ? "org_upload_pending" : "permission_confirmation",
+          type: "permission_confirmation",
           id: i.id,
           createdAt: i.updatedAt,
           item: i,
@@ -211,11 +207,9 @@ export class PlatformInboxService {
             ? 1
             : 0,
     );
-    const orgUploads = pending.filter((i) => i.owner.kind === "org").length;
     const byType: PlatformInboxCounts = {
       catalog_request: requestCount,
-      permission_confirmation: pending.length - orgUploads,
-      org_upload_pending: orgUploads,
+      permission_confirmation: pending.length,
       scope_sync_failed: failureCount,
       extension_disabled: disabledCount,
       ownership_transferred: noticeCount.ownership_transferred,
@@ -406,7 +400,6 @@ function disabledExtensionRows(kdb: KernelDb) {
     .where("i.deleted_at", "is", null)
     .where("i.builtin", "=", false)
     .where("i.disabled", "=", false)
-    .where("i.awaiting_confirmation", "=", false)
     .where("i.scope", "<>", "optional")
     .where("e.desired_state", "=", "disabled")
     .where((eb) =>

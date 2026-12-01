@@ -31,6 +31,7 @@ import {
   session,
   type TestKernel,
 } from "../helpers/runs.js";
+import { runBootstrap } from "./bootstrap-run.js";
 
 /**
  * The extra bootstrap manifest's `defaultTheme` (bootstrap extra manifest spec §7): every start
@@ -486,7 +487,7 @@ describe("a replica without the extra manifest that raced one with it (ruling R1
     expect(err?.fields).toMatchObject({ marketplaces: ["dist"] });
     // The step itself refuses once it holds the lock (the CLI goes through it too)
     await expect(
-      svc.run({
+      runBootstrap(svc, {
         manifest: fx.manifest,
         dir: fx.dir,
         imports: k.app.get(PluginImport),
@@ -522,7 +523,7 @@ describe("the last bootstrap run tells an extra manifest apart (ruling R17)", ()
     expect(err?.fields).toMatchObject({ marketplaces: [], plugins: ["brand"] });
     // The step refuses under the lock too
     await expect(
-      k.app.get(BootstrapService).run({
+      runBootstrap(k.app.get(BootstrapService), {
         manifest: fx.manifest,
         dir: fx.dir,
         imports: k.app.get(PluginImport),
@@ -536,7 +537,7 @@ describe("the last bootstrap run tells an extra manifest apart (ruling R17)", ()
     const k = await boot(OBJECT_STORE_CONFIG, createLogger("error"), null);
     expect(await requiredInstall("fake-bootstrap-b")).toBe(true);
     const dropped = { ...fx.manifest, plugins: [] };
-    const r = await k.app.get(BootstrapService).run({
+    const r = await runBootstrap(k.app.get(BootstrapService), {
       manifest: dropped,
       dir: fx.dir,
       imports: k.app.get(PluginImport),
@@ -589,7 +590,7 @@ describe("a run that has written but not completed (ruling R19)", () => {
     });
     // The first pass installs the required extra entry and defers the builtin one: not recorded
     await expect(
-      svc.run({ manifest: npmOnly, dir: fx.dir, imports, updater, deferBuiltin: true }),
+      runBootstrap(svc, { manifest: npmOnly, dir: fx.dir, imports, updater, deferBuiltin: true }),
     ).rejects.toBeInstanceOf(BootstrapFailedError);
     expect(await runs()).toEqual([]);
     expect(await marketplaceRows()).toEqual([]);
@@ -600,7 +601,7 @@ describe("a run that has written but not completed (ruling R19)", () => {
     });
     // A process without the extra manifest whose built-in manifest is not done yet
     await expect(
-      svc.run({ manifest: fx.manifest, dir: fx.dir, imports, updater }),
+      runBootstrap(svc, { manifest: fx.manifest, dir: fx.dir, imports, updater }),
     ).rejects.toBeInstanceOf(BootstrapExtraMismatchError);
     expect(await runs()).toEqual([]);
     expect(await requiredInstall("fake-bootstrap-a")).toBe(true);

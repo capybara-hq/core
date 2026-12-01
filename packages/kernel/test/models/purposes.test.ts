@@ -605,7 +605,7 @@ describe("a target the org cannot use", () => {
 });
 
 describe("chat", () => {
-  it("按映射的模型发请求，参数按它的声明补默认值", async () => {
+  it("sends to the mapped model and fills in its parameter defaults", async () => {
     await put(ent, adminUrl("eval"), J);
     const out = await k.app.get(ModelPurposesService).chat(
       orgId,
@@ -617,6 +617,7 @@ describe("chat", () => {
         maxOutputTokens: 64,
       },
       new AbortController().signal,
+      { hooks: undefined },
     );
     expect(out.provider).toBe("model-eval");
     expect(out.model).toBe("eval-j");
@@ -640,7 +641,7 @@ describe("chat", () => {
         },
         new AbortController().signal,
         // thinking is not declared by eval-j: dropped like any other parameter
-        { paramDefaults: { "model-eval.level": 2, thinking: "off" } },
+        { hooks: undefined, paramDefaults: { "model-eval.level": 2, thinking: "off" } },
       );
     await put(ent, adminUrl("eval"), J);
     await send();
@@ -658,12 +659,12 @@ describe("chat", () => {
         "eval",
         { system: [], messages: [], tools: [], maxOutputTokens: 64 },
         new AbortController().signal,
-        { paramDefaults: { "model-eval.level": 5 } },
+        { hooks: undefined, paramDefaults: { "model-eval.level": 5 } },
       );
     expect(evalModelState().requests.at(-1)?.params).toEqual({ "model-eval.level": 1 });
   });
 
-  it("输出上限不超过目标模型的 maxOutputTokens（eval-j 为 2000）", async () => {
+  it("caps output to the target model maximum", async () => {
     await put(ent, adminUrl("eval"), J);
     await k.app.get(ModelPurposesService).chat(
       orgId,
@@ -675,6 +676,7 @@ describe("chat", () => {
         maxOutputTokens: 50_000,
       },
       new AbortController().signal,
+      { hooks: undefined },
     );
     expect(evalModelState().requests.at(-1)?.maxOutputTokens).toBe(2000);
   });

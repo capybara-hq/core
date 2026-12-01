@@ -20,6 +20,7 @@ import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { packPackageTgz } from "../../src/packages/tgz.js";
 import { truncateTables } from "../helpers/db.js";
@@ -718,7 +719,9 @@ describe("Claude Code git marketplaces", () => {
     });
     const bad = await addGit("bad-solo");
     const res = await admin({ method: "POST", url: `/api/v1/admin/marketplaces/${bad}/refresh` });
-    const v = await k.app.get(MarketplacesService).get(bad);
+    const v = await asPlatform("deployment marketplace administration fixture", () =>
+      k.app.get(MarketplacesService).get(bad),
+    );
     expect(res.json().error.code).toBe("marketplace.invalid");
     expect(v.lastStatus).toBe("error");
     expect(v.lastError).toContain(".claude-plugin/plugin.json name must match");

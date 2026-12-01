@@ -40,3 +40,10 @@ export async function sweepOutsidePlatform() {
   await db.selectFrom("notes").selectAll().execute(); // expect: org-filter-platform
   await asPlatform("later", async () => {});
 }
+
+export async function filteredInsidePlatform() {
+  // org-filter: this caller already filters the records by the organization id
+  return asPlatform("read selected records", () => // expect-above: org-filter-stale
+    db.selectFrom("things").where("org_id", "=", "selected").execute(),
+  );
+}

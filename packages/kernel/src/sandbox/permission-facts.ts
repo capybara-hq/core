@@ -37,7 +37,6 @@ import { readDeviceSandboxSettings } from "./device-sandbox-settings.js";
 import {
   appliedOf,
   appliedWider,
-  cloudChosenMode,
   coversHost,
   type DeviceNetwork,
   type EffectiveDevicePolicy,
@@ -275,9 +274,7 @@ export class PermissionFacts {
   /**
    * The device's lifecycle policy: the kernel-internal mode tier (`auto` / `sandbox`, recorded with
    * an instance's applied limits) and the network an instance is created with: its device sandbox
-   * network ({@link deviceSandbox}), the same for every provider. The B1 snapshot's
-   * `outer_network` is no longer read: migrations 0165 and 0167 and the snapshot writer copy an
-   * allowlist snapshot into the device's own network choice (`network_mode`, `network_hosts`).
+   * network ({@link deviceSandbox}), the same for every provider.
    */
   async devicePolicy(device: { orgId: string; deviceId?: string }): Promise<EffectiveDevicePolicy> {
     const [deployment, settings, chosen] = await Promise.all([
@@ -304,29 +301,8 @@ export class PermissionFacts {
   }
 
   /**
-   * Refuses admission on a cloud device whose B1 snapshot found applied limits it could not
-   * establish exactly (unknown, stale, wider or pending a reset): only a lifecycle action that
-   * establishes them clears the marker (`CloudPermissionSnapshots.reconcile`). Read under the
-   * caller's device authority lock, which the snapshot writer takes for writing.
-   */
-  async assertCloudReconciled(orgId: string, deviceId: string): Promise<void> {
-    const row = await this.db
-      .selectFrom("devices")
-      .select("permission_reconcile_required")
-      .where("id", "=", deviceId)
-      .where("org_id", "=", orgId)
-      .executeTakeFirst();
-    if (row?.permission_reconcile_required)
-      throw new ApiError(
-        "device.permission_reconcile_required",
-        "This device's sandbox limits must be established again before it runs anything; reset the device's files to apply them",
-      );
-  }
-
-  /**
-   * The mode tier a device chose: the narrower of its old switch and its B1 owner snapshot
-   * (`cloudChosenMode`), or null for a device that follows the platform and the org; `found`:
-   * a live device of the org. The tier is kernel-internal (instance limits); whether a call may
+   * The device's narrowing switch, or null to follow the platform and org. `found` denotes a live
+   * device of the org. The tier is kernel-internal (instance limits); whether a call may
    * run outside the sandbox is the device sandbox's.
    */
   private async chosenMode(
@@ -335,14 +311,12 @@ export class PermissionFacts {
   ): Promise<{ found: boolean; mode: EffectiveDevicePolicy["mode"] | null }> {
     const row = await this.db
       .selectFrom("devices")
-      .select(["mode", "owner_full_access"])
+      .select("mode")
       .where("id", "=", deviceId)
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
       .executeTakeFirst();
-    return row === undefined
-      ? { found: false, mode: null }
-      : { found: true, mode: cloudChosenMode(row) };
+    return row === undefined ? { found: false, mode: null } : { found: true, mode: row.mode };
   }
 
   /**
@@ -808,8 +782,7 @@ export function networkOfSandbox(box: DeviceSandbox): DeviceNetwork {
 
 /**
  * A device's own sandbox network, whatever its provider: its stored choice (`network_mode`,
- * `network_hosts`; null follows the org). A B1 snapshot is copied into it by migrations 0165 and
- * 0167, the snapshot writer and every publication (`copyCloudSnapshotNetworks`), never read here.
+ * `network_hosts`; null follows the org).
  */
 export function ownNetwork(row: { network_mode?: unknown; network_hosts?: unknown } | undefined): {
   networkMode: "open" | "allowlist" | "none" | null;

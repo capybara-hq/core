@@ -293,16 +293,15 @@ Before 0.1.0 these are renamed directly, with no aliases.
 | `capybara-device ceiling set --full-access` | `capybara-device ceiling set --outside-sandbox on\|off --network open\|allowlist` |
 | facts `fullAccessCeiling`, `escalationRefusal` text "Full access ceiling" | `outsideSandboxCeiling`; texts say "running outside the sandbox" |
 
-**Conversion of old keys:**
+**Configuration and responses**
 
-- `config/load.ts` refuses the old config keys with a conversion message.
-- `capybara config migrate-permissions` converts file and Nacos documents.
-- Stored values are converted, not aliased. `convertStoredPermissionKeys` gains the conversions in
-  section "Migration"; it moves from `sandbox/platform-full-access.ts` to
-  `sandbox/device-sandbox-settings.ts`.
-- The device's strict policy parser converts an old `policy.json` once on start.
-- The permission config fingerprint covers the new keys. A deployment that changes them activates
-  with `--activate-permission-config`; that mechanism is unchanged.
+The kernel validates each winning config input against the current strict schema. The
+permission configuration fingerprint covers `devices.outsideSandbox` and both network
+fields. Changes use the existing live publication or `--activate-permission-config`.
+
+Org settings GET and PATCH return the current `sandboxToolPolicy`, `deployment`,
+`sandboxLimits` and `effectiveNetwork` fields. The Web can update individual cache fields
+locally after a write. The kernel supplies the effective policy and network on each response.
 
 ## Open network
 
@@ -548,28 +547,11 @@ existing settings section shows two groups, in one box with no nesting:
 
 The migration never widens.
 
-- **Platform and org settings:** stored keys are converted on read and on the next write, as
-  `convertStoredPermissionKeys` does today.
-  - `devicesFullAccess` → `devicesOutsideSandbox`.
-  - org `fullAccess` → `outsideSandbox`.
-  - org `cloudNetwork.mode: "allowlist"` → `deviceNetwork.ceiling: "allowlist"`, keeping `base`,
-    `extraHosts` and `excludedHosts`.
-  - `mode: "open"` or absent → absent.
-  - **An old `off` also keeps the network on the allowlist** (never wider: an old platform or org
-    `off` kept every local device on the allowlist). It converts to `outsideSandbox: off` plus the
-    allowlist network ceiling, wherever it comes from: the platform's stored `devicesFullAccess` /
-    `devicesAutoMode` (→ `devicesNetwork.ceiling: allowlist`), an org's `fullAccess` / `autoMode`
-    (→ `deviceNetwork.ceiling: allowlist`), the file or Nacos key `devices.fullAccess` /
-    `devices.autoMode` (`capybara config migrate-permissions` adds `devices.network.ceiling:
-    allowlist`), the environment variable (the CLI names `CAPYBARA_DEVICES__NETWORK__CEILING=allowlist`
-    to add), and an invalid old value, which already read as `off`. Side effect: cloud devices of a
-    platform or org that had `off` and ran on the open network get the allowlist. The conversion
-    logs one warning per platform or org it narrowed, with how to reopen it.
-  - The publication converts the stored keys at every publication (idempotent; old keys an old
-    replica writes later convert too) and stores exactly what every reader saw. Until then, a write
-    keeps the old keys in step for replicas of the previous version: their Full switch reads
-    `allowed` only when running outside the sandbox is allowed and the effective network ceiling is
-    open, else `off`.
+- **Platform and org settings:** the admin and org writers persist their current
+  outside-sandbox and network keys. Current stored settings are validated before use, with an
+  invalid value read as the restrictive policy. Set an allowlist ceiling explicitly when the
+  intended network policy requires one.
+
 - **Local devices:** converted once by the device's strict parser.
   - `fullAccess: true` → `outsideSandbox: true, network: "open"`.
   - `fullAccess: false` → `outsideSandbox: false, network: "allowlist"` with the old

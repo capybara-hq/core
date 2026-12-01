@@ -63,10 +63,10 @@ export const narrowerNetwork = (a: DeviceNetworkMode, b: DeviceNetworkMode): Dev
   a === "allowlist" || b === "allowlist" ? "allowlist" : "open";
 
 /**
- * 组织设置（`packages/kernel/src/orgs/settings.controller.ts`）：成员可读，管理员可改。
- * - `toolSearch`：工具很多时改用目录 + `ToolSearch` 按需加载（默认 on）；
- * - `locale`：组织默认语言（默认 en），机器人在 IM 里说的固定话术按它选择；
- * - `sandboxToolPolicy`：沙箱工具的默认策略（默认 allow；ask 时除只读工具外都要审批）；
+ * Members read organization settings and admins change them (`orgs/settings.controller.ts`).
+ * - `toolSearch`: load tools on demand through the catalog and `ToolSearch` (default on).
+ * - `locale`: the org's default language for IM messages (default en).
+ * - `sandboxToolPolicy`: the default sandbox tool policy (allow or ask for non-read-only tools).
  * - `outsideSandbox`: whether a call on the org's devices may be granted running outside the
  *   sandbox; absent follows the platform;
  * - `deviceNetwork`: the org's device network (default, ceiling and hosts as a delta over the
@@ -76,8 +76,7 @@ export const narrowerNetwork = (a: DeviceNetworkMode, b: DeviceNetworkMode): Dev
 export interface OrgSettings {
   toolSearch: "on" | "off";
   locale: "zh" | "en";
-  /** 旧内核没有这个字段：缺省按 allow。 */
-  sandboxToolPolicy?: "allow" | "ask";
+  sandboxToolPolicy: "allow" | "ask";
   /** The org's outside-sandbox ceiling; absent = follow the platform. */
   outsideSandbox?: "allowed" | "off";
   /** The org's device network; absent = follow the platform. */
@@ -173,7 +172,7 @@ export interface OrgSettingsDeployment {
   promptSuggestions?: "on" | "off";
 }
 
-/** 组织实际生效的沙箱 cpu / 内存（只读：超级管理员在部署设置里按组织覆盖；旧内核不返回）。 */
+/** Effective sandbox resources, read-only outside deployment settings. */
 export interface OrgSandboxLimits {
   cpu: number;
   memoryMb: number;
@@ -182,12 +181,11 @@ export interface OrgSandboxLimits {
 
 export interface OrgSettingsResponse {
   settings: OrgSettings;
-  deployment?: OrgSettingsDeployment;
-  sandboxLimits?: OrgSandboxLimits;
+  deployment: OrgSettingsDeployment;
+  sandboxLimits: OrgSandboxLimits;
   /** The org's ready file library blobs, returned by GET for org admins. */
   fileLibraryBytes?: number;
-  /** The org's effective device network (the kernel always sends it; optional for the cache merge). */
-  effectiveNetwork?: OrgEffectiveNetwork;
+  effectiveNetwork: OrgEffectiveNetwork;
 }
 
 /** The PATCH body: `deviceNetwork: null` follows the platform again. */
@@ -236,7 +234,7 @@ const path = (orgId: string) => `/api/v1/orgs/${encodeURIComponent(orgId)}/setti
 export const getOrgSettings = (orgId: string) => apiFetch<OrgSettingsResponse>(path(orgId));
 
 export const updateOrgSettings = (orgId: string, patch: OrgSettingsPatch) =>
-  apiFetch<OrgSettingsResponse>(path(orgId), {
+  apiFetch<Omit<OrgSettingsResponse, "fileLibraryBytes">>(path(orgId), {
     method: "PATCH",
     body: JSON.stringify(patch),
   });

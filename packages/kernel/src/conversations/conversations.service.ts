@@ -1120,9 +1120,9 @@ export class ConversationsService {
   /**
    * Soft-deletes a conversation (owner only; a sub-agent's conversation is `conversation.read_only`):
    * stops an active run, hides the conversation everywhere for its owner and drops its channel
-   * bindings, stops every running background task in its sandbox (its sub-agents' too; outside
-   * the delete's transaction, a task whose sandbox cannot be reached ends `lost` with
-   * `kill_pending`), then every active run of its sub-agent tree (agent map spec §10). The tasks
+   * bindings, requests cancellation of every running background task in its sandbox (its
+   * sub-agents' too) after commit, then stops every active run of its sub-agent tree (agent map
+   * spec §10). Task cancellations stay owed until the provider confirms them. The tasks
    * are stopped after the conversation is marked deleted, so no finish
    * (the stops' own, or one the poller writes meanwhile) can wake a run on it: `ensureRun` refuses a
    * deleted conversation (the stops' finishes carry `stoppedBy: "deletion"` as well). The event

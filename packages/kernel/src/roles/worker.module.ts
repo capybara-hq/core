@@ -2,7 +2,6 @@ import { type DynamicModule, Module } from "@nestjs/common";
 import { AutomationFireModule } from "../automations/fire.js";
 import { BackgroundModule } from "../background/background.module.js";
 import { BackgroundTaskPollJob } from "../background/poll.job.js";
-import { RetireLegacyTasksJob } from "../background/retire-legacy-tasks.job.js";
 import { CatalogModule } from "../catalog/catalog.module.js";
 import { CatalogJobs } from "../catalog/jobs.js";
 import { PluginScopeWorkersModule } from "../catalog/scope-sync-workers.js";
@@ -22,7 +21,6 @@ import {
   ConversationNoticesModule,
 } from "../device-access/conversation-notice-delivery.js";
 import { DeviceSiteGrantsModule } from "../device-access/site-grants.module.js";
-import { LegacySandboxCleanupJob } from "../devices/legacy-cleanup.job.js";
 import { EvalWorkersModule } from "../evals/evals.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { PluginsReconcileJob } from "../extensions/lifecycle.js";
@@ -50,7 +48,6 @@ import { UsageReportModule } from "../runtime/usage-report.js";
 import { SandboxSweepJobs } from "../sandbox/jobs.js";
 import { LoopbackExpiryJob } from "../sandbox/loopback-expiry.job.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
-import { ShareObjectsModule } from "../shares/share-objects.js";
 import { ShareSweepJob } from "../shares/sweep.job.js";
 import { StoragePurgeJob } from "../storage/purge.js";
 import { StorageModule } from "../storage/storage.module.js";
@@ -121,8 +118,6 @@ export class WorkerModule {
         ChannelsModule,
         // the automation scanner (`@LockedCron`) and the fire job's body
         AutomationFireModule,
-        // the legacy share snapshot deletions the maintenance processor still runs
-        ShareObjectsModule,
         // the owed conversation notices the sweep delivers
         ConversationNoticesModule,
       ],
@@ -137,15 +132,11 @@ export class WorkerModule {
         FileLibraryKickoffJob,
         StoragePurgeJob,
         SandboxSweepJobs,
-        LegacySandboxCleanupJob,
         BackgroundTaskPollJob,
         // owed conversation notices to devices' services (close tabs on delete design §4.3)
         ConversationNoticeSweepJob,
         // loopback port grants past their 24 hours (browser loopback port grants design §4)
         LoopbackExpiryJob,
-        // legacy retirement (permission runtime cutover 8.5): bounded, retryable; the sandbox
-        // service's inline gate holds without it
-        RetireLegacyTasksJob,
         ToolJobs,
         InitialPasswordCleanupJob,
         // expired, unbound avatar uploads of accounts (account profile spec §5.3)

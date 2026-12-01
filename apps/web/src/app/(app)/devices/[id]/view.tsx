@@ -28,7 +28,6 @@ import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useDeviceName } from "../../../../components/use-device-name";
 import { useRouter } from "../../../../i18n/navigation";
 import {
-  checkDeviceRetirement,
   type Device,
   deleteDevice,
   deviceCeilingMark,
@@ -58,8 +57,7 @@ import NotFound from "../../not-found";
  * setting, recent changes, files, then the danger zone: sections in columns by count) and Projects
  * (the projects: one section, so stacked; spec §5.3 "Columns by count").
  * Rename, Rebuild files (only when the provider's report offers a reset and its files are lost, a
- * change waits for a file reset or its sandbox limits must be established again, said up front in
- * a callout; behind a confirmation; a job, so the page then polls until the files are back) and
+ * change waits for a file reset. The reset runs as a job, so the page polls until the files are back) and
  * Delete (typing its name; deleting the personal device says a new empty one is created the next
  * time one is needed). A provider not on in the org is one callout naming it.
  * From the query cache (the layout prefetched it on a first load); a device the kernel does not
@@ -144,7 +142,6 @@ function Detail({
   const t = useTranslations("devices");
   const router = useRouter();
   const toast = useToast();
-  const errorMessage = useErrorMessage();
   const [open, setOpen] = useState<Dialogs>(null);
   const [tab, setTab] = useState<Tab>("overview");
   const lang = labelLocale(useLocale());
@@ -156,17 +153,6 @@ function Detail({
     invalidates,
   });
   const reset = useAppMutation({ fn: () => resetDeviceFiles(orgId, e.id), invalidates });
-  const checkRetirement = useAppMutation({
-    fn: () => checkDeviceRetirement(orgId, e.id),
-    invalidates,
-    onError: (error) => toast.error(errorMessage(error)),
-  });
-  const canCheckRetirement =
-    e.available &&
-    !e.filesLost &&
-    e.dialIn &&
-    e.provider === "device-local" &&
-    e.retirement === "recreateRequired";
   // A delete invalidates the list this page goes back to and forgets the device once the page
   // is left.
   const remove = useAppMutation({
@@ -176,9 +162,7 @@ function Detail({
   });
   const provider = providerLabel(e, lang) || t("none");
   const canReset =
-    e.report?.reset === true &&
-    e.available &&
-    (e.filesLost || e.sandbox.pendingFilesReset || e.reconcileRequired);
+    e.report?.reset === true && e.available && (e.filesLost || e.sandbox.pendingFilesReset);
   const npState: DeviceNameplateState =
     state === "running"
       ? "running"
@@ -198,16 +182,6 @@ function Detail({
           titleHidden: true,
           actions: [
             { label: t("detail.rename"), variant: "default", onSelect: () => setOpen("rename") },
-            ...(canCheckRetirement
-              ? [
-                  {
-                    label: t("detail.checkRetirement"),
-                    variant: "default" as const,
-                    loading: checkRetirement.isPending,
-                    onSelect: () => checkRetirement.mutate(),
-                  },
-                ]
-              : []),
             ...(canReset
               ? [
                   {
@@ -242,24 +216,6 @@ function Detail({
         {e.available && e.filesLost && (
           <Callout tone="warn">
             {t(e.report?.reset === true ? "detail.filesLostNote" : "detail.filesLostNoReset")}
-          </Callout>
-        )}
-        {e.available && e.reconcileRequired && !e.filesLost && (
-          <Callout tone="warn">{t("detail.reconcileNote")}</Callout>
-        )}
-        {e.available && !e.filesLost && e.retirement !== null && (
-          <Callout tone="warn">
-            {t(
-              canCheckRetirement
-                ? checkRetirement.data?.status === "blocked"
-                  ? "detail.localRetirementBlocked"
-                  : checkRetirement.data?.status === "busy"
-                    ? "detail.localRetirementBusy"
-                    : "detail.localRetirementNote"
-                : e.retirement === "recreateRequired"
-                  ? "detail.recreateRequiredNote"
-                  : "detail.retirementPendingNote",
-            )}
           </Callout>
         )}
         {tab === "overview" ? (

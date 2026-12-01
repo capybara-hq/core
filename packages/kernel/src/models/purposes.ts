@@ -23,8 +23,16 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { estimateTokens } from "../runtime/context/tokens.js";
+import type { HookDenial } from "../runtime/hook-calls.js";
 import { consumeModelStream, deltaChars } from "../runtime/model-call.js";
-import { type ListedModelInfo, ProviderListError, ProviderRegistry } from "../runtime/providers.js";
+import {
+  type ChatRequestSite,
+  type ListedModelInfo,
+  ModelRequestDenied,
+  ProviderListError,
+  ProviderRegistry,
+  prepareModelStream,
+} from "../runtime/providers.js";
 import { StorageService } from "../storage/storage.service.js";
 import { IMAGE_PURPOSE, imagePurposeState } from "./image-usable.js";
 
@@ -699,14 +707,18 @@ export class ModelPurposesService {
    */
   async chat(
     orgId: string,
-    purpose: string,
+    purpose: ChatRequestSite["purpose"],
     req: Omit<ModelRequest, "model" | "params">,
     signal: AbortSignal,
     opts: {
       fallback?: PurposeTarget;
+      hooks: ChatRequestSite["hooks"];
+      scope?: ChatRequestSite["scope"];
+      step?: number;
+      onDenied?: (verdict: HookDenial) => Promise<void>;
       beforeSend?: (target: ModelRef, request: ModelRequest) => Promise<void>;
       paramDefaults?: Record<string, ParamValue>;
-    } = {},
+    },
   ): Promise<{
     content: ContentBlock[];
     stopReason: StopReason;
@@ -725,12 +737,30 @@ export class ModelPurposesService {
       maxOutputTokens: Math.min(req.maxOutputTokens, info.maxOutputTokens),
     };
     const idleMs = info.streamIdleTimeoutMs ?? this.config.get().runtime.streamIdleMs;
+    const stream = await prepareModelStream(
+      provider,
+      request,
+      {
+        ...target.model,
+        orgId,
+        purpose,
+        hooks: opts.hooks,
+        scope: opts.scope,
+        step: opts.step ?? 0,
+        attempt: 1,
+      },
+      signal,
+      this.log,
+    ).catch(async (error: unknown) => {
+      if (error instanceof ModelRequestDenied) await opts.onDenied?.(error.verdict);
+      throw error;
+    });
     await opts.beforeSend?.(target.model, request);
     let chars = 0;
     try {
       const out = await consumeModelStream(
-        provider,
-        request,
+        stream,
+        request.model,
         idleMs,
         signal,
         (ev) => {

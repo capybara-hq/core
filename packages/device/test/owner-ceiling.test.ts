@@ -129,8 +129,8 @@ const cli = async (
 };
 
 describe("local owner policy format", () => {
-  it("a new policy reads the whole machine and lists no project paths", () => {
-    expect(DEFAULT_POLICY.ownerCeiling.projectReach).toBe("machine");
+  it("a new policy restricts project reach to the listed paths and starts with an empty list", () => {
+    expect(DEFAULT_POLICY.ownerCeiling.projectReach).toBe("paths");
     expect(DEFAULT_POLICY.projectPaths).toEqual([]);
   });
 

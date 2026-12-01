@@ -20,6 +20,7 @@ import { createLogger } from "../../src/log.js";
 import { packPackageTgz, unpackPackageTgz } from "../../src/packages/tgz.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
+import { runBootstrap } from "./bootstrap-run.js";
 
 // `capybara bootstrap` runs in compose `init`, before any kernel start: no marketplace rows exist
 // yet, and the git entries of the extra manifest are read all the same (spec
@@ -94,7 +95,11 @@ describe("capybara bootstrap with git entries", () => {
         ],
       },
     );
-    const r = await cli.bootstrap.run({ manifest, imports: cli.imports, updater: cli.updater });
+    const r = await runBootstrap(cli.bootstrap, {
+      manifest,
+      imports: cli.imports,
+      updater: cli.updater,
+    });
     expect(r.results).toEqual([
       { name: "cli-ext", action: "installed", version: "1.0.0", extra: true },
     ]);

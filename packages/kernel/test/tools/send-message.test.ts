@@ -10,11 +10,12 @@ import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { normalizeStoredDefinition } from "../../src/agents/definition.js";
-import { newTaskId, taskOutputPath } from "../../src/background/launch.js";
+import { newTaskId } from "../../src/background/launch.js";
 import { BackgroundTaskStore } from "../../src/background/store.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { ensureRunJobId, RunQueue } from "../../src/runtime/run-queue.js";
 import { RUN_HOOKS } from "../../src/runtime/run-worker.js";
@@ -34,6 +35,7 @@ import {
 import type { ToolStepContext } from "../../src/tools/pipeline.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
+import { seedAcknowledgedTask } from "../helpers/background-reservation.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -811,32 +813,21 @@ describe("SendMessage to a sub-agent", () => {
     const store = k.app.get(BackgroundTaskStore);
     const task = async (runId: string) => {
       const id = newTaskId();
-      const startedAt = new Date();
-      await store.insert({
+      await seedAcknowledgedTask(raw, {
         id,
         orgId,
         conversationId: childId,
         sandboxConversationId: ctx.conversationId,
-        // a row without a process: no instance to address
-        deviceId: null,
         runId,
-        callId: `call-${id}`,
         triggerAccountId: ownerId,
-        description: `Task of ${runId}`,
-        command: "true",
-        sid: "4242",
-        outputPath: taskOutputPath(id),
-        startedAt,
-        deadlineAt: new Date(startedAt.getTime() + 3_600_000),
-        sandboxCreatedAt: new Date(),
       });
       return id;
     };
     const ofNew = await task(later.id);
     const ofStopped = await task(childRunId);
-    await k.app.get(Waits).childFinished(childRunId);
-    expect((await store.get(ofNew))?.status).toBe("running");
-    expect((await store.get(ofStopped))?.status).not.toBe("running");
+    await withOrgScope(orgId, () => k.app.get(Waits).childFinished(childRunId));
+    expect((await withOrgScope(orgId, () => store.get(ofNew)))?.status).toBe("running");
+    expect((await withOrgScope(orgId, () => store.get(ofStopped)))?.status).not.toBe("running");
     release("after-stop");
     await settled(childId, 2);
   });

@@ -14,6 +14,7 @@ import { DeviceProjectFilesService } from "../../src/devices/device-project-file
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { deviceNotRunning, SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -478,7 +479,9 @@ describe("project file tokens on send", () => {
     const conv = await conversation(d);
     const sandbox = k.app.get(SandboxService);
     const who = { orgId, deviceId: d.deviceId, accountId: d.accountId };
-    await sandbox.ensureRunningForOwner(who, new AbortController().signal);
+    await withOrgScope(orgId, () =>
+      sandbox.ensureRunningForOwner(who, new AbortController().signal),
+    );
     const status = async () =>
       (
         await db

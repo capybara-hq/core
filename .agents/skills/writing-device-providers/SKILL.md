@@ -32,7 +32,7 @@ changeset) and must keep the official providers working; check them in capybara-
 interface DeviceProvider {
   createFileSystem({ name, limits, signal }): Promise<FileSystemHandle>;  // name = cap-device-<deviceId>
   destroyFileSystem(fs, signal): Promise<void>;          // not being there counts as success
-  destroyFileSystemByName(name, signal): Promise<void>;  // no handle: a crash mid-create, the legacy cleanup
+  destroyFileSystemByName(name, signal): Promise<void>;  // no handle: a crash mid-create or device deletion
   create({ name, image?, limits, fileSystem, signal }): Promise<SandboxHandle>;  // an instance attached to the file system
   resume(h, signal): Promise<"resumed" | "gone">;
   suspend(h, signal): Promise<void>;          // files must be kept; an instance that is not there also counts as success
@@ -109,8 +109,7 @@ unavailableReason? }`. A report of any other shape reads unprobed and admits not
   scoped (Auto included); only an escalated call carries `device` + `environment`, and only within the device's
   outside-sandbox ceiling.
 
-Instance name: `cap-device-<deviceId>` for both the file system and the instance. Old per-conversation instances (`cap-<conversationId>`) are removed by the one-off
-job `devices-legacy-cleanup`, which calls `destroyByName` and `destroyFileSystemByName` on every `sandboxes` row (see Lifecycle).
+Instance name: `cap-device-<deviceId>` for both the file system and the instance.
 
 ### File system versus instance
 
@@ -136,7 +135,11 @@ Every provider must follow these; the kernel's behaviour below assumes them. How
   `{ exitCode: null, timedOut: false }` (with the output collected so far) and does not reject. A timeout resolves `timedOut: true, exitCode: null`.
 - **gone versus ordinary errors**: when the instance is **definitely** no longer there on the provider's side (container deleted, E2B sandbox expired), `exec` / `readFile` /
   `writeFile` / `stat` / `killAll` throw `SandboxGoneError` and `resume` returns `"gone"`. The kernel then recreates the instance on the same file system and retries once; the model sees a recreated notice (processes are gone, files are kept).
-  Before that rebuild, under the exclusive lease, the kernel destroys the gone incarnation through its provider with its fence token (`destroyGone` in `sandbox.service.ts`; a no-op where it is really gone, and it ends what is left on a provider whose `gone` means "never served again", such as `device-local` after its program restarted) and records the confirmed destruction in `device_instance_destructions`, so the incarnation's revoked starts and owed revokes settle once the new one runs instead of quarantining the device (incident 2026-11-28). A destroy that fails fails the use with nothing rebuilt: the row still names the gone incarnation, so the next use is told gone again and retries (never `device.recreate_required`).
+  Before rebuilding, the kernel uses `destroyForReplacement` under the exclusive lifecycle lease to
+  destroy the exact instance with its fence token. A successful non-dial-in destroy records confirmed
+  evidence in `device_instance_destructions`. For dial-in, a successful best-effort destroy leaves
+  revoked work awaiting an exact stop or exit. A failed destroy fails the rebuild and keeps the old
+  instance identity for the next attempt.
   In a managed operation the kernel records a dispatched operation that ends in `SandboxGoneError` as an **unknown outcome** (never retried under a new identity) and still rebuilds the instance.
   A provider that knows the instance is gone **before** the request reached the machine (#643: e.g. the machine's runtime changed) throws `DeviceRequestNotSentError` with the `SandboxGoneError` as its
   `cause`: the operation is a definite `not_sent` failure (the model is told nothing ran and may retry), and the instance is rebuilt at once (`goneBeforeSent` in `sandbox.service.ts`; tests
@@ -199,12 +202,12 @@ Every provider must follow these; the kernel's behaviour below assumes them. How
   generation, never the ref's: #765) and keeps the starting grants for the execution's lifetime. The poll, `TaskOutput` and `TaskStop` act only by that exact
   ref on its exact recorded generation, through `SandboxService.ifRunning` (a shared lease only on a running instance of that
   generation, never creating, resuming or rebuilding one): `status`, `readOutput` (an append-only prefix, at most 65,536 bytes
-  a read), `tail` and `stop` (a persisted pending cancellation when unreachable, applied before an explicit resume runs
-  work). No session id, PID or shell script is built or signalled (`test/background/legacy-removal.test.ts` scans the whole
-  kernel for the SID tools). A task holds no lease while it runs and counts against `sandbox.background.maxTasks`; a revoked
-  start is cancelled by its operation id (`revokeOperation`), and one on an incarnation that no longer runs becomes a
-  retirement member (below). Rows left by the old launcher (`launch_state = 'legacy'`) are never read or stopped live: they
-  belong to the legacy retirement.
+  a read), `tail` and `stop`. Before resuming a suspended instance, the kernel's `cancelBeforeResume`
+  calls `background.stop` for owed exact stops. If the suspended instance cannot apply the stop
+  immediately, the provider must durably record the request before returning `cancel-pending` and
+  honor it before `resume` can run work. A task holds no lease while it runs and counts against
+  `sandbox.background.maxTasks`. A revoked start without a reference is cancelled by operation ID
+  (`revokeOperation`). Confirmed destruction of the exact non-dial-in instance can settle the revocation.
 - **Cloud installed evidence** (B-15, `sandbox/permission-runtime-reports.ts`): a cloud device has no installed binding.
   Under the lifecycle lease the kernel reads `permissionSupport(handle)` (bounded at 30 s) from a just-created instance
   (recorded in the `commitHandle` transaction), after every resume, and whenever the recorded report is stale
@@ -225,120 +228,13 @@ Every provider must follow these; the kernel's behaviour below assumes them. How
   provisionable: provisioning is the lease's job, and the first operation is admitted only after it recorded the evidence.
   A cloud device never runs outside its sandbox: `effectiveDeviceSandbox` gives it no outside whatever the report says, and
   `cloudEnforceable` clears `outsideSandbox` from a report of an instance not applied as its own boundary.
-- **Cloud reconcile** (B-12, `CloudPermissionSnapshots.reconcile*`): reconciling a device that carries
-  `permission_reconcile_required` first narrows its authority to the applied limits the instance is known to run, by
-  intersection (the outer network cut to the applied one; a real narrowing is published
-  through the device ceiling writer), never the other way. The marker clears when the applied limits then are exactly the
-  effective ones with nothing `unapplied`; otherwise the outcome names the `target` (the effective limits, never wider than
-  the instance in any dimension). `SandboxService.reconcileLimits` (the worker's every-minute `sandbox-reconcile-limits`
-  cron, each device at most once per 10 minutes) applies that target through the provider's `update` under the exclusive
-  lease (a suspended instance is resumed, its leftovers killed, and suspended again), records it and reconciles again. No
-  `update`, `recreate`, a gone instance or a failure leave the marker and its file reset action.
-- **Legacy retirement** (permission runtime cutover 8.5, migration 0157, `sandbox/legacy-retirement.ts`):
-  - **Freeze.** `LegacyRetirementStore.freeze` writes the freeze row under the exclusive platform authority lock, then enumerates
-    before it returns. An R1 (protocol 2) kernel checked the freeze under the shared lock right before each SID launch's
-    dispatch, recording the exact incarnation (provider and generation) it dispatched into; this release launches no SID task
-    and only reads those marks.
-  - **Obligations.** One per device, provider and exact instance generation, for every legacy row whose processes may live on and
-    for each revoked managed start on an incarnation that no longer runs. A historical reservation without a recorded incarnation
-    is `unknown`, never the current instance.
-  - **Gate.** `SandboxService` enumerates the device itself and checks its obligations in `ensure`, under the exclusive lease,
-    before use, resume or rebuild. A device with an unresolved obligation, or with a candidate not yet
-    enumerated, never takes the shared path.
-    `RetireLegacyTasksJob` is retryable and bounded; the gate never depends on it.
-  - **Retirement.** The current cloud incarnation is destroyed whole by its provider (never resumed or `killAll`ed; files kept),
-    and the confirmed destruction is recorded in `device_instance_destructions`. `retire()` and `destroyRow` record theirs too,
-    and so do the rebuild of a gone instance (`destroyGone`) and the destroy before a limits recreate (`applyLimits`).
-    B-22: a **suspended** current cloud incarnation whose members are all revoked managed starts is not destroyed (its other
-    tasks would be lost): each revoked ref's exact `background.stop` is sent while suspended (the provider persists the
-    cancel), the instance is resumed, each stop is confirmed (`stopped` / `already-exited`) and the obligation resolves
-    `exact-cancelled` (migration 0159) and acknowledges exactly the stopped refs, under the obligation's row lock and only
-    while no other member exists; a use then goes on with the resumed instance, the worker suspends it again (a throw
-    after the resume suspends it too). A pre-resume answer other than `cancel-pending` / `stopped` / `already-exited`
-    destroys it while still suspended. A member recorded later (an unacknowledged revoked start or a legacy row) reopens
-    the obligation: in `addMember`, or on the next scan for a member an old replica added (never settled meanwhile). Any
-    failure is noted and falls back to the whole-instance destroy. The lifecycle reconcile (`reconcileLimits`) never
-    touches an instance while the device has an unresolved obligation.
-    A cloud incarnation the kernel cannot name (`unknown` provider or generation) resolves only once the device's current
-    incarnation is destroyed with confirmation (the gate destroys a live one), the row keeps no `prev_handle`, and the
-    obligation was recorded after the freeze. When the current row is not live (destroyed without a record, or `creating` with
-    no handle) but once had an instance, the gate calls the row's cloud provider's `destroyByName` for the device's instance
-    name and records that as the destruction of the row's incarnation; a failure keeps the obligation open. Any other
-    non-current cloud incarnation without a recorded destruction is quarantined for good (`device.recreate_required`), even
-    with a known provider and generation (kept fail-closed). A failed or impossible destroy stays retryable
-    (`device.unavailable`). The device view says so (`DeviceView.retirement`: `recreateRequired` for a quarantined
-    obligation, `pending` for an open one whose last try failed; the web shows "needs attention" with what helps, the
-    Platform tool `recreate_required` / `retirement_pending`).
-  - The owner of a quarantined `device-local` device may select **Check again** from its device
-    page. That Web-session action checks the exact older local binding under the device's lifecycle
-    lease. The optional `DeviceProvider.retirement` capability correlates the provider generation
-    with the kernel incarnation and asks the authenticated machine for durable journal proof.
-    The action records its attestation separately from physical destruction and resolves only the
-    matching quarantine. Missing, conflicting, or failed evidence leaves it blocked. Readiness
-    reports and newer generation numbers are insufficient. The worker settles validated members
-    after resolution, and a new member reopens the proof-based resolution. The
-    design and release order are in
-    [local retirement proof](../../../docs/superpowers/specs/2026-11-29-local-device-retirement-proof-design.md).
-  - **Same-name replacement carries the barrier.** The `unknown` rule holds only because every rebuild on one provider goes
-    through `create`, which first removes the old `cap-device-<id>` instance: a provider `gone` answer (E2B's token-failure
-    `gone` included) or `applyLimits`' swallowed destroy failure leaves nothing behind, and E2B's incarnations are one sandbox.
-    A provider or kernel path that rebuilds without same-name replacement breaks the barrier.
-  - **Deleted devices.** A device is gone when its row is missing, `deleted_at` is set, or its org is soft-deleted. The worker
-    (bounded per tick) leaves a cloud obligation alone while the device's instance row exists (its destroy is still owed and
-    records the destruction), then resolves an obligation by a recorded confirmed destruction, else moves it to `abandoned`. An
-    abandoned cloud obligation that later gains a matching recorded destruction resolves too. Abandonment is never evidence:
-    its members stay unsettled. `report()` keeps it out of `retired` and counts it in `abandoned` / `abandonedMembers`;
-    `cleanRetirement` also requires none.
-  - **What never clears an obligation.** A destroy the provider does not confirm, a service restart, a new generation, a
-    timeout or a SID.
-  - **After the freeze.** Nothing in `SandboxService` signals a SID or clears kill marks (the old `killPendingTasks` is gone).
-  - **`ifRunning`.** It refuses legacy SID polls, stops and reads and staged browse on such a device (`RetirementPendingError`).
-    Only exact-ref managed drains pass `exactRef: true`.
-  - **Freeze state.** `freeze()` returns once its own enumeration settled (`scanUntilStable`) and records `enumerated_at`
-    (migration 0158); a run whose enumeration keeps finding new legacy or revoked rows throws
-    `LegacyFreezeUnsettledError` and clears `enumerated_at`, leaving the freeze published but not enumerated.
-    `assertCutoverBarrier()` (the cutover barrier) refuses before the freeze, while `enumerated_at` is NULL, and while an
-    unmarked legacy row (`legacy_dispatch = 'unknown'`) started after `enumerated_at` exists (both stamped by the database
-    clock); rerunning the freeze once the old replica is stopped opens it.
-  - **Cutover runbook** (`capybara permissions cutover …`, `apps/capybara/src/commands/permissions.ts`; kernel side
-    `infra/cli/permission-cutover.ts`; `--json` on each). `report` and `freeze` use PostgreSQL only; `snapshot` needs
-    Redis (the lifecycle leases).
-    1. Release the boot-reporting device build and kernel (R1, protocol 2, dormant). Stop every old kernel replica before
-       the first new one starts: an old replica is not fenced by the freeze and B1 settings writes are not fenced either.
-       Drain the old workers too: an old retirement worker neither reopens an `exact-cancelled` obligation (B-22) nor
-       skips a member added to one after the cancel, so it could acknowledge a revoked start nobody stopped.
-    2. `report`. It lists `cloudUnknown` (cloud devices whose legacy rows name no incarnation; it reads the task rows and never empties by
-       itself: `prevHandle` / `noInstance` devices will answer `recreate_required`, `currentUnconfirmed` ones clear on
-       first use through `destroyByName` while their row's provider is loaded, unflagged ones clear on first use). Wait
-       until it is empty or accepted. Old replicas are detected where possible: live replicas (presence, Redis) whose
-       kernel version differs from the CLI's (an old replica, or the CLI is the different build; builds of one version
-       are not told apart), and `unfencedWriters` (legacy rows without the dispatch marker started after migration
-       0157; how many after the freeze, after its enumeration and in the last 15 minutes by the database clock: only a
-       replica without the 8.5 code writes them; `latestAt` never resets, so act on `recent` / `afterFreeze`). Replica presence reads `unknown`
-       when Redis does not answer; an old replica that never starts a legacy task is not detectable, so step 1 still
-       applies.
-    3. Convert the config (`capybara config migrate-permissions`) and start it with `--activate-permission-config`.
-    4. `freeze`: publishes the freeze, enumerates until stable before returning, fences pending producers (reserved
-       legacy launches are refused at dispatch: `fencedReservations`). Do this before managed starts are activated (a
-       revoked start recorded before the freeze with an unreadable generation stays `recreate_required`).
-    5. `snapshot`: `CloudPermissionSnapshots.snapshotAll` snapshots every live cloud device without a snapshot, each under
-       its exclusive lifecycle lease and in its own transaction. It refuses behind an open barrier (no freeze, or not
-       enumerated) and when this CLI's permission configuration is not the published one (`assertCurrent`, also checked
-       per device under the platform lock; that failure stops the run). A rerun visits nothing and publishes nothing; a
-       crash or a failed device (lease wait) leaves that device without a snapshot for the next run, never half written
-       or published twice. A narrowing goes through the device ceiling writer (epoch, Full consent reset, exact
-       revocation). Devices whose applied limits are not established keep `permission_reconcile_required` (listed)
-       until a file reset reconciles them. Exit 1 while any device failed or is pending. Ctrl-C stops between devices
-       (the device in flight commits or rolls back whole); `--lease-wait-ms` bounds each device's lease wait.
-    6. Right before R2, run `snapshot` again until `pending` is 0: cloud devices created after step 5 start with
-       `owner_full_access` NULL. Then R2, gated on `retired` (below). Deploying R2, again stop and drain every
-       replica of the previous release before the first R2 worker runs (its retirement worker must be the only one
-       settling `exact-cancelled` obligations, as in step 1).
-    Operator notes: upgrade the kernel before the devices at R2 (a v3 device that reaches a kernel not yet on R2 gets 426
-    "Update capybara-device"); running legacy background rows finish only after the freeze (step 4), and until then each
-    holds a background slot and keeps its instance from idling.
-  - **Release gate.** It passes on `retired`. With `abandoned > 0` it also needs the operator to acknowledge: "N old incarnations
-    were abandoned with their devices; legacy processes may still run on those computers; no device can reuse them".
+- **Confirmed destruction and managed revocation.** The kernel records provider-confirmed
+  destruction under the current lifecycle fence for the exact device, provider and generation.
+  Only a record explicitly confirmed by the current writer can settle owed revocations.
+  Dial-in providers may return from a best-effort destroy with prior work still unverified.
+  That response cannot settle a background revocation. The current operation reconciler
+  retries the exact revocation within its delivery budget. If the budget runs out before a
+  verified end, the kernel records a dead letter and reports the end status as unknown.
 
 ### Limits and the device sandbox network (`SandboxLimits`)
 
@@ -654,7 +550,7 @@ The kernel owns it; the extension implements only primitives. **Do not do schedu
     if that fails, the maintenance worker's job retries it. If the outbox write itself fails, the record stays for the next acquirer. A record whose
     TTL lapses before anyone reads it is dropped unowed (its operations are past their device-enforced deadline).
   - **Incarnation nobody else holds.** Under the exclusive lease, on an instance just resumed from `suspended`, after a failed limits change on it,
-    in the `reconcileLimits` resume and in a `quarantine` that cannot suspend, `revokeIncarnation` revokes every admitted, dispatching and
+    and in a `quarantine` that cannot suspend, `revokeIncarnation` revokes every admitted, dispatching and
     started-or-unknown intent of that provider and instance generation (no live dispatcher can exist). On a resume it runs before the row says
     `running`; if it fails, the instance is suspended again (best effort) and the use fails, so the next resume revokes again.
     `background-running` intents keep their starting grant.
@@ -678,8 +574,7 @@ The kernel owns it; the extension implements only primitives. **Do not do schedu
 - **Fencing token** (design `2026-11-23-device-update-fencing-design.md`): the record fence protects the kernel's row,
   not the provider's resources, so `update`, `create`, `destroy` and `destroyByName` made under the exclusive lease carry
   `{ token: fence.gen }` (`DeviceFence`): the generation the holder's own last fenced write committed, strictly higher for
-  every later exclusive holder (`destroyRow` and `resetFileSystem` do a fenced increment before their destroys for that;
-  the legacy cleanup, which holds no lease, passes `null`). Every fenced write on this path commits on its own before the
+  every later exclusive holder (`destroyRow` and `resetFileSystem` do a fenced increment before their destroys for that). Every fenced write on this path commits on its own before the
   provider call (no transaction around the lifecycle). A provider that can stores the highest token next to its state
   and throws `StaleFenceError`; the kernel handles it as `SandboxLockLostError` (`staleHolder`, warned once with both
   tokens), checked **before** the recreate fallback of `applyLimits`, and never recreates for it; when the holder's
@@ -687,7 +582,7 @@ The kernel owns it; the extension implements only primitives. **Do not do schedu
   `StaleFenceError.current`, so the next use heals. Fenced writes run outside any ambient transaction. A record write that
   fails after `updated` is outside the `update` try (a stale holder must not fall into the recreate branch and destroy
   the newer holder's instance), and the recreate path does a fenced write before its `destroy`.
-  **Intent first**: `applyLimits` and `reconcileLimits` write the target as `instance_limits.pending` (fenced) before
+  **Intent first**: `applyLimits` writes the target as `instance_limits.pending` (fenced) before
   calling `update`; `updated` records it and clears `pending`, a recreate writes a fresh record, a provider answer that
   changed nothing restores the record, and a thrown or aborted update keeps `pending`. `mustApply` is true while
   `pending` is present (the next exclusive holder re-sends the desired limits with its higher token, which wins whatever
@@ -717,11 +612,6 @@ The kernel owns it; the extension implements only primitives. **Do not do schedu
 - **File reset**: `POST …/devices/:id/files/reset` records the audit row and, after the commit, enqueues the one-off maintenance job `sandbox-reset-files`
   (producer `SandboxJobs.resetFiles(deviceId)`, job id `sandbox-reset-files-<deviceId>`: a second request while one waits or runs joins it; removed when
   it ends, so a later request is a new job; consumer `SandboxService.resetFileSystem`, which waits for the exclusive lease) and answers 202.
-- **Legacy cleanup**: the `@LockedInterval` job `devices-legacy-cleanup` (every 5 minutes, once per tick across replicas, `LegacySandboxCleanupJob`) takes up to 50 rows of the legacy
-  `sandboxes` table per tick and destroys each old per-conversation instance and file system through the row's provider (`lookup(provider)`: `destroyByName` and
-  `destroyFileSystemByName` on `cap-<conversationId>`, and `destroyByName` on a loaded `prev_provider`), then deletes the row. No lease: nothing holds a legacy row.
-  Rows of a provider that is not loaded are kept (warned on the first tick of each hour); a failed row gets `sweep_failed_at` and is retried after the others. With
-  no rows a tick is one `SELECT … LIMIT 1`; nothing else reads that table, and a later migration drops it.
 - **Skill directories accumulate**: `Skill` copies each skill version to its own `/skills/<name>@<digest12>/` in the device's file system, which every
   conversation of the device shares, and nothing deletes an old one (there is no delete primitive in `device-provider@1`, and another conversation may still use that
   version). They are small and stay until the files are reset or the device is deleted.
@@ -739,8 +629,7 @@ The kernel owns it; the extension implements only primitives. **Do not do schedu
   or its catalog item removed; never an in-process `@…` one): then `destroyDevice` abandons the instance (#675), one
   statement that sets `device_instances.abandoned_at` (0180; the row keeps `handle` / `fs_handle` / `prev_handle`) and
   writes the platform audit event `device.instance_abandoned` with those names, once; the job succeeds and nothing
-  retries the row. A plugin of that name installed again destroys it in the gone-sweep. The sweeps (`suspendIdle`, `destroyInactive`, `reconcileMarked`, the last with a cursor per
-  provider `capk:sandbox-reconcile-cursor:<plugin>`) run per loaded provider over its own rows; rows of a provider that is
+  retries the row. A plugin of that name installed again destroys it in the gone-sweep. The sweeps (`suspendIdle` and `destroyInactive`) run per loaded provider over its own rows; rows of a provider that is
   not loaded are never touched.
 - **Which provider a new device gets**: device creation (`POST /devices`) takes a provider name, one that is on in the org
   (`GET /devices` lists them); absent, the org's default (`DeviceProviderSelection.defaultFor`): the org setting

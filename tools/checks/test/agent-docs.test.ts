@@ -124,4 +124,26 @@ describe("checkAgentDocs", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("requires new specs to rule out compatibility for replaced pre-release formats", () => {
+    const root = mkdtempSync(join(tmpdir(), "agent-docs-format-"));
+    try {
+      cpSync(fixture("clean"), root, { recursive: true });
+      const specs = join(root, "docs/superpowers/specs");
+      mkdirSync(specs, { recursive: true });
+      const heading = "# Design\n\n## AGENTS.md rules touched\n\n";
+      writeFileSync(join(specs, "2026-11-29-older-design.md"), `${heading}none\n`);
+      writeFileSync(join(specs, "2026-11-30-bad-design.md"), `${heading}none\n`);
+      writeFileSync(
+        join(specs, "2026-11-30-good-design.md"),
+        `${heading}- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.\n`,
+      );
+      const findings = checkAgentDocs(root, { points, agentTemplateFields });
+      expect(findings.map(({ rule, file }) => [rule, file.slice(specs.length + 1)])).toEqual([
+        ["agent-docs-pre-release-format", "2026-11-30-bad-design.md"],
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

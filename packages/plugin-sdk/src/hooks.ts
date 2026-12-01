@@ -36,7 +36,7 @@ export interface HookParentScope {
 
 /**
  * Who and where a model or tool hook fires for. Hooks fire in chat conversations and in
- * sub-agents' conversations (never in eval replays).
+ * sub-agents' conversations.
  */
 export interface HookScope {
   orgId: string;
@@ -126,6 +126,23 @@ export interface ModelCallRequestHookPayload extends HookScope {
   provider: string;
   model: string;
   request: Readonly<HookModelRequest>;
+}
+
+/** A chat model request outside a live conversation, including eval judges and replays. */
+export interface UnscopedModelCallRequestHookPayload {
+  purpose: ModelCallRequestHookPayload["purpose"] | "eval";
+  orgId: string;
+  provider: string;
+  model: string;
+  step: number;
+  attempt: number;
+  request: Readonly<HookModelRequest>;
+  accountId?: undefined;
+  agentId?: undefined;
+  agentVersion?: undefined;
+  conversationId?: undefined;
+  runId?: undefined;
+  parent?: undefined;
 }
 
 /**
@@ -226,6 +243,7 @@ export interface ImageResponseHookPayload {
  */
 export type ModelRequestHookPayload =
   | ModelCallRequestHookPayload
+  | UnscopedModelCallRequestHookPayload
   | EmbeddingRequestHookPayload
   | ImageRequestHookPayload;
 
@@ -353,10 +371,11 @@ export interface OrgDeletedPayload {
  *   it.
  * - `offer_declined`: directed work was not run (`reason`): the person's rule is `off`, the person
  *   `declined` the offer, their acceptance automation is `paused`, the offer `expired` unanswered
- *   (seven days), or the event stayed `undelivered` (the kernel gave up routing it). No run and no
- *   conversation: `accountId` and `agentId` are the event's audience; `eventId` and `dedupeKey`
- *   name the event the decline is for, so a plugin can tell a stale decline (an older event of
- *   the subject) from one for its latest.
+ *   (seven days), or routing was refused as `undelivered` because automations are off in the
+ *   org, the audience is unavailable, or the type is not directed. The notice carries the
+ *   event audience (`accountId` and `agentId`), without a run or conversation.
+ *   The `eventId` and `dedupeKey` let a plugin tell a stale decline
+ *   from one for its latest event.
  */
 export interface RunLifecyclePayload {
   orgId: string;

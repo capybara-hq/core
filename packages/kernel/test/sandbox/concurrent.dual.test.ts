@@ -144,6 +144,21 @@ const until = (cond: () => Promise<boolean>, ms = 20_000) =>
   );
 
 describe("concurrent sandbox holders (two replicas)", () => {
+  it("two replicas racing on a fresh device create one instance and both enter it", async () => {
+    const fake = createFakeSandbox(root);
+    const a = replica(fake);
+    const b = replica(fake);
+
+    const [first, second] = await Promise.all([
+      run(a.s, "echo first", conversationId),
+      run(b.s, "echo second", convB),
+    ]);
+
+    expect(first.r.stdout).toBe("first\n");
+    expect(second.r.stdout).toBe("second\n");
+    expect(await ops("create")).toHaveLength(1);
+  });
+
   it("a crashed holder in a shared device is taken over without any kill; a live sibling runs on", async () => {
     const fake = createFakeSandbox(root);
     // A dies with its command still running: its provider never kills on abort (a managed command

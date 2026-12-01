@@ -37,7 +37,6 @@ import {
 } from "./catalog-content.js";
 import { putCatalogFiles } from "./catalog-items.js";
 import { CatalogItemLock } from "./locks.js";
-import { assertNotAwaiting } from "./ownership.js";
 import { relinkDeletedItemConnectors } from "./plugin-connectors.js";
 
 /** A skill, agent template or theme version a sync wrote (`from` null: the component was created). */
@@ -227,8 +226,7 @@ export interface UploadActor {
 
 /**
  * Writes the platform rows of a catalog version's components, in the transaction of the import
- * confirm that makes an item's first usable version, of the super admin's confirmation of an org
- * upload's first version, and of the platform plugin update to a new version.
+ * that creates an item and of a plugin update to a new version.
  */
 @Injectable()
 export class PlatformComponents {
@@ -263,17 +261,11 @@ export class PlatformComponents {
   // {@link applySyncIn} writes the rows and `platform_synced_version` in it.
 
   /**
-   * The first phase of a sync inside a caller's transaction (the platform plugin update, the super
-   * admin's confirmation of an org upload's first version: `confirming`, the item still awaiting
-   * it): plans the version's components and copies their files, outside any transaction (no
-   * storage call holds a row lock). {@link applySyncIn} writes the rows.
+   * Plans the version's components and copies files before taking a row lock.
+   * {@link applySyncIn} writes the rows in the caller's transaction.
    */
-  async prepareSync(
-    itemId: string,
-    version: string,
-    opts: { confirming?: boolean } = {},
-  ): Promise<PreparedSync> {
-    const plan = await this.planFrom(await this.source(itemId, version, opts.confirming === true));
+  async prepareSync(itemId: string, version: string): Promise<PreparedSync> {
+    const plan = await this.planFrom(await this.source(itemId, version));
     await this.writeFiles(plan);
     return { plan };
   }
@@ -602,17 +594,15 @@ export class PlatformComponents {
   }
 
   /**
-   * The stored catalog version `version` of live item `itemId`. An org upload still waiting for the
-   * super admin has no platform components (P3-9) unless this is its `confirming`.
+   * Reads the stored version of a live catalog item.
    */
-  private async source(itemId: string, version: string, confirming: boolean): Promise<SyncSource> {
+  private async source(itemId: string, version: string): Promise<SyncSource> {
     const item = await this.db
       .selectFrom("catalog_items")
-      .select(["name", "awaiting_confirmation"])
+      .select("name")
       .where("id", "=", itemId)
       .where("deleted_at", "is", null)
       .executeTakeFirst();
-    if (item !== undefined && !confirming) assertNotAwaiting(item);
     const row = item
       ? await this.db
           .selectFrom("catalog_item_versions")

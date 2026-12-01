@@ -185,6 +185,18 @@ describe("automations API", () => {
     expect((res.json() as { items: unknown[] }).items).toEqual([]);
   });
 
+  it("refuses an unknown automation grant as an unavailable tool", async () => {
+    const t = await create(alice);
+    const res = await alice({
+      method: "POST",
+      url: `${base()}/${t.id}/grants`,
+      payload: { grants: [{ toolKey: "MissingTool" }] },
+    });
+    expect(res.statusCode, res.body).toBe(400);
+    expect(codeOf(res)).toBe("automation.grant_not_allowed");
+    expect(res.body).toContain("MissingTool is not one of the agent's tools now");
+  });
+
   it("git push grants: a person adds git:push and git:push:<owner>/<repo>; bad keys and tokens are refused", async () => {
     const t = await create(alice);
     const add = (toolKey: string, req: Req = alice) =>

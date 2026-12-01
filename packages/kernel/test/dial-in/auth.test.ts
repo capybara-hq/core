@@ -20,6 +20,7 @@ import {
   USER_CODE_ALPHABET,
 } from "../../src/dial-in/auth.service.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_BUS } from "../../src/infra/tokens.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
@@ -847,7 +848,7 @@ describe("a dial-in device's sandbox network", () => {
       network: { mode: "allowlist", hosts: ["registry.npmjs.org"] },
     });
     expect(await o.precheck?.(input, ctx)).toEqual({ ok: true });
-    const r = (await o.run(input, ctx)) as {
+    const r = (await withOrgScope(ctx.orgId, () => o.run(input, ctx))) as {
       device: { dialIn: boolean; sandbox: { network: string; hosts: string[] } };
     };
     expect(r.device).toMatchObject({

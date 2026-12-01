@@ -186,10 +186,8 @@ function defaultOpen(platform: NodeJS.Platform) {
 
 /**
  * A new setup writes the default policy: running outside the sandbox per approved call, the open
- * network and the whole machine as the project reach. Written under the policy lock, and only while no policy file
- * exists: an existing policy is the owner's choice and is never changed here (a file in another
- * format version is rewritten only by the owner's `capybara-device ceiling set`). Returns whether
- * this call created the file.
+ * network, and project-path reach with an empty list. The policy lock protects creation and
+ * preserves the owner's existing file. Returns whether this call created the file.
  */
 function persistDefaultPolicy(stateDir: string): boolean {
   const file = policyPath(stateDir);

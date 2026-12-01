@@ -19,6 +19,7 @@ import {
 } from "../../src/extensions/lifecycle-hooks.js";
 import { AccountsService } from "../../src/identity/accounts.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { MembersService } from "../../src/orgs/members.service.js";
 import { Offboarding } from "../../src/orgs/offboarding.js";
@@ -92,7 +93,7 @@ async function newMember(orgId: string, login: string): Promise<string> {
   const acc = await k.app
     .get(AccountsService)
     .createLocal({ login, password: PW, displayName: login });
-  await k.app.get(MembersService).add(orgId, acc.id, "member", ownerId);
+  await withOrgScope(orgId, () => k.app.get(MembersService).add(orgId, acc.id, "member", ownerId));
   return acc.id;
 }
 
@@ -117,7 +118,7 @@ async function invalidCopy(orgId: string): Promise<void> {
     .execute();
   // written past the service: drop a cached read of the org's copy, as the service's write does
   await k.app.get(EffectiveConfigs).invalidate(orgId, PLUGIN);
-  const effective = await k.app.get(EffectiveConfigs).get(orgId, PLUGIN);
+  const effective = await withOrgScope(orgId, () => k.app.get(EffectiveConfigs).get(orgId, PLUGIN));
   expect(effective.ok).toBe(false);
 }
 
@@ -202,7 +203,7 @@ describe("lifecycle hooks", () => {
     const orgId = await createOrgWithProviders(k, req, "Agents");
     const agentId = await newAgent(orgId);
     await switchOff(orgId);
-    await k.app.get(AgentsService).softDelete(orgId, agentId, ownerId);
+    await withOrgScope(orgId, () => k.app.get(AgentsService).softDelete(orgId, agentId, ownerId));
     const payload = { orgId, agentId };
     expect(await delivered("agent.deleted", payload)).toEqual([
       { mount: "agent.deleted", payload },
@@ -213,7 +214,7 @@ describe("lifecycle hooks", () => {
     const orgId = await createOrgWithProviders(k, req, "Gone");
     await switchOff(orgId);
     const owner = await k.app.get(AccountsService).get(ownerId);
-    await k.app.get(OrgsService).softDelete(orgId, owner as never);
+    await withOrgScope(orgId, () => k.app.get(OrgsService).softDelete(orgId, owner as never));
     const payload = { orgId };
     expect(await delivered("org.deleted", payload)).toEqual([{ mount: "org.deleted", payload }]);
   });
@@ -223,7 +224,7 @@ describe("lifecycle hooks", () => {
     const accountId = await newMember(orgId, "offcfg");
     await switchOff(orgId);
     await invalidCopy(orgId);
-    await k.app.get(MembersService).remove(orgId, accountId, ownerId);
+    await withOrgScope(orgId, () => k.app.get(MembersService).remove(orgId, accountId, ownerId));
     const payload = { orgId, accountId };
     expect(await delivered("org.member_removed", payload)).toEqual([
       { mount: "org.member_removed", payload },
@@ -272,16 +273,22 @@ describe("lifecycle hooks", () => {
     const boom = new Error("roll back");
     let inTx: Awaited<ReturnType<typeof owed>> = [];
     await expect(
-      k.app.get(TransactionHost).run(async () => {
-        await k.app.get(Offboarding).offboard(orgId, accountId, "removed");
-        inTx = await k.app
-          .get(KernelDb)
-          .db.selectFrom("outbox")
-          .select(["queue", "job_name", "job_id", "data", "org_id"])
-          .where("job_id", "=", jobId)
-          .execute();
-        throw boom;
-      }),
+      withOrgScope(orgId, () =>
+        k.app.get(TransactionHost).run(async () => {
+          await k.app.get(Offboarding).offboard(orgId, accountId, "removed");
+          inTx = await asPlatform(
+            "Inspect the deployment lifecycle job inside the test transaction",
+            () =>
+              k.app
+                .get(KernelDb)
+                .db.selectFrom("outbox")
+                .select(["queue", "job_name", "job_id", "data", "org_id"])
+                .where("job_id", "=", jobId)
+                .execute(),
+          );
+          throw boom;
+        }),
+      ),
     ).rejects.toBe(boom);
     expect(inTx).toEqual([
       {
@@ -305,16 +312,18 @@ describe("lifecycle hooks", () => {
 
   it("a handler that throws twice is retried (2 s, 4 s) and delivered once", async () => {
     const config = k.app.get(ExtensionDeploymentConfigService);
-    await config.put(PLUGIN, { failTimes: 2 }, ownerId);
+    await asPlatform("Set the deployment fixture config", () =>
+      config.put(PLUGIN, { failTimes: 2 }, ownerId),
+    );
     try {
       const orgId = await createOrgWithProviders(k, req, "Retry");
       const accountId = await newMember(orgId, "flaky");
-      await k.app.get(MembersService).remove(orgId, accountId, ownerId);
+      await withOrgScope(orgId, () => k.app.get(MembersService).remove(orgId, accountId, ownerId));
       const payload = { orgId, accountId };
       expect(await delivered("org.member_removed", payload)).toHaveLength(1);
       expect(await calls(payload)).toBe(3);
     } finally {
-      await config.clear(PLUGIN, ownerId);
+      await asPlatform("Reset the deployment fixture config", () => config.clear(PLUGIN, ownerId));
     }
   });
 });

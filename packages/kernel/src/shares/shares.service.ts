@@ -29,7 +29,6 @@ import {
   readShareMaxExpiry,
 } from "./settings.js";
 import { newShareCode } from "./share-code.js";
-import { shareRefreshLockKey } from "./share-objects.js";
 
 /**
  * Shares of files (file sharing spec §1, §2; file library spec §6): a share is a frozen snapshot of
@@ -369,7 +368,7 @@ export class SharesService {
   ): Promise<ShareView> {
     if (!UUID_RE.test(shareId)) throw notFound();
     await this.locks.run(
-      shareRefreshLockKey(shareId),
+      `share-refresh-${shareId}`,
       { ttlMs: REFRESH_LOCK_TTL_MS, waitMs: REFRESH_LOCK_WAIT_MS },
       async () => {
         const s = await this.db

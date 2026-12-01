@@ -35,6 +35,7 @@ import {
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { packPackageTgz, unpackPackageTgz } from "../../src/packages/tgz.js";
 import { truncateTables } from "../helpers/db.js";
@@ -498,7 +499,13 @@ describe("git marketplaces", () => {
     expect(f.statusCode, f.body).toBe(502);
     expect(f.json().error.code).toBe("marketplace.git_failed");
     expect(f.json().error.details).toEqual([{ host: "127.0.0.1", repo: "does-not-exist" }]);
-    expect((await k.app.get(MarketplacesService).get(missing)).lastStatus).toBe("error");
+    expect(
+      (
+        await asPlatform("deployment marketplace administration fixture", () =>
+          k.app.get(MarketplacesService).get(missing),
+        )
+      ).lastStatus,
+    ).toBe("error");
   });
 
   it("a single-plugin repo is a marketplace with one entry (plugin.json name, else the repo name)", async () => {

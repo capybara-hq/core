@@ -3,12 +3,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PluginImport } from "../../src/catalog/plugin-import.js";
 import { type OrgEnv, startOrgEnv } from "../catalog/org-env.js";
 import { enableExtensions, type Req } from "../helpers/runs.js";
-import { clientPlugin, importClientPlugin, sha256 } from "./client-env.js";
+import { clientPlugin, importClientPlugin, sha256, stageClientPlugin } from "./client-env.js";
 
 /**
  * The client build in the permission reviews (client extensions spec §5.4): the admin catalog item
- * detail carries each version's client build (files with sizes, total, client API version), what
- * the confirmation of an org's upload shows while it waits; the org extension list carries the
+ * detail and the staged platform review carry client files with their sizes and API version.
+ * The org extension list carries the
  * running package's build for org admins (the Sheet's review), never for members.
  */
 
@@ -17,7 +17,6 @@ let itemId: string;
 let pageSha: string;
 
 const PAGE = "rb-page";
-const PENDING = "rb-pending";
 
 interface Summary {
   files: { path: string; bytes: number }[];
@@ -76,38 +75,27 @@ describe("the admin catalog item detail", () => {
     expect(v?.client?.files.every((f) => f.bytes > 0)).toBe(true);
   });
 
-  it("an org's upload waiting for the super admin shows its pending package's build", async () => {
+  it("the staged platform review shows its client build before deployment", async () => {
     const bytes = await clientPlugin({
-      name: PENDING,
+      name: "rb-staged",
       components: [{ id: "hero", slot: "conversation.empty" }],
     });
-    const base = `/api/v1/orgs/${env.orgId}/catalog/uploads`;
-    const p = await env.boss({
-      method: "POST",
-      url: `${base}/file`,
-      headers: { "content-type": "application/octet-stream" },
-      payload: Buffer.from(bytes),
+    const stagingId = await stageClientPlugin(env, bytes);
+    const r = await env.root({ method: "GET", url: `/api/v1/admin/catalog/imports/${stagingId}` });
+    expect(r.statusCode, r.body).toBe(200);
+    const sha = sha256(bytes);
+    const { files, ...summary } = await expected(sha);
+    expect(r.json().review.extension).toMatchObject({
+      sha256: sha,
+      client: { ...summary, files: files.map(({ path, bytes: size }) => ({ path, size })) },
     });
-    expect(p.statusCode, p.body).toBe(200);
-    const prepared = p.json() as { stagingId: string; review: { reviewHash: string } };
-    const c = await env.boss({
-      method: "POST",
-      url: `${base}/${prepared.stagingId}/confirm`,
-      payload: { reviewHash: prepared.review.reviewHash },
-    });
-    expect(c.statusCode, c.body).toBe(201);
-    const out = c.json() as { outcome: string; item: { id: string } };
-    expect(out.outcome).toBe("pending");
-    const v = await versionClient(out.item.id);
-    expect(v?.extensionSha256).toBe(sha256(bytes));
-    expect(v?.client).toEqual(await expected(sha256(bytes)));
   });
 
   it("a version without client code has client null", async () => {
     const r = await env.root({ method: "GET", url: "/api/v1/admin/catalog/items" });
     const items = (r.json() as { items: { id: string; name: string }[] }).items;
     // a bootstrap or test plugin without client code, when the deployment lists one
-    for (const i of items.filter((x) => x.name !== PAGE && x.name !== PENDING)) {
+    for (const i of items.filter((x) => x.name !== PAGE)) {
       const d = await env.root({ method: "GET", url: `/api/v1/admin/catalog/items/${i.id}` });
       for (const v of (d.json() as { versions: { client: unknown }[] }).versions) {
         expect(v.client).toBeNull();

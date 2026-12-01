@@ -4,7 +4,7 @@ import { EventLog } from "../conversations/event-log.js";
 import type { ConversationKind, KernelSchemaDb } from "../db/kernel-schema.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
-import { asPlatform } from "../infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
@@ -254,19 +254,9 @@ export class RunOrphanCheck {
       inspected++;
       for (const c of page) {
         try {
-          if (c.deleted) {
-            await this.deletion.stopDeletedConversation(c.conversationId, null);
-            continue;
-          }
-          if (!(await this.withoutJobOrHolder(c))) continue;
-          if (c.status === "running") {
-            if (await this.failRunning(c)) out.runningRepaired++;
-          } else if (await this.hasDeadDelivery(c)) {
-            await this.failRunning(c, true);
-          } else if (await this.oweAgainIn(c)) {
-            out.queuedReadded++;
-            lost.push(c);
-          }
+          const repaired = await withOrgScope(c.orgId, () => this.repair(c));
+          if (repaired) out[repaired]++;
+          if (repaired === "queuedReadded") lost.push(c);
         } catch (err) {
           this.log.error("run-orphan-check: cannot repair a run", { runId: c.runId, err });
         }
@@ -283,6 +273,20 @@ export class RunOrphanCheck {
       await this.lostJobs.report(lost.length);
     }
     return out;
+  }
+
+  private async repair(c: OrphanCandidate): Promise<keyof RunOrphanCheckResult | undefined> {
+    if (c.deleted) {
+      await this.deletion.stopDeletedConversation(c.conversationId, null);
+      return;
+    }
+    if (!(await this.withoutJobOrHolder(c))) return;
+    if (c.status === "running") return (await this.failRunning(c)) ? "runningRepaired" : undefined;
+    if (await this.hasDeadDelivery(c)) {
+      await this.failRunning(c, true);
+      return;
+    }
+    return (await this.oweAgainIn(c)) ? "queuedReadded" : undefined;
   }
 
   @Transactional({ propagation: "requires_new" })
@@ -365,21 +369,22 @@ export class RunOrphanCheck {
     if (deliveryFailed) {
       // Lock dead rows against admin retry. A pending retry always takes precedence over a
       // historical dead copy. Producers of replacement jobs also hold this conversation lock.
-      // org-filter: outbox rows by queue and deterministic kernel job id (unique across the
-      // deployment); outbox.org_id is nullable
-      const deliveries = await this.db
-        .selectFrom("outbox")
-        .select("dead_at")
-        .where("queue", "=", c.queue)
-        .where("job_id", "=", c.jobId)
-        .where((eb) =>
-          eb.or([
-            eb("dead_at", "is", null),
-            eb("dead_at", ">=", sql<Date>`${c.since}::timestamptz`),
-          ]),
-        )
-        .forUpdate()
-        .execute();
+      // org-filter: deployment-wide outbox rows by deterministic job id, including older unowned rows
+      const deliveries = await asPlatform("lock the orphan's outbox deliveries by job id", () =>
+        this.db
+          .selectFrom("outbox")
+          .select("dead_at")
+          .where("queue", "=", c.queue)
+          .where("job_id", "=", c.jobId)
+          .where((eb) =>
+            eb.or([
+              eb("dead_at", "is", null),
+              eb("dead_at", ">=", sql<Date>`${c.since}::timestamptz`),
+            ]),
+          )
+          .forUpdate()
+          .execute(),
+      );
       if (deliveries.length === 0 || deliveries.some((row) => row.dead_at === null)) return null;
     }
     return this.finisher.finishIn({

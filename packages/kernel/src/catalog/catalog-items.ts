@@ -39,14 +39,7 @@ import {
   sourceEffective,
   unimportable,
 } from "./marketplaces.service.js";
-import {
-  type Owner,
-  ownerOf,
-  ownersOf,
-  PLATFORM_OWNER,
-  packageOwner,
-  pendingDigest,
-} from "./ownership.js";
+import { type Owner, ownerOf, ownersOf, PLATFORM_OWNER, packageOwner } from "./ownership.js";
 import { schemaHasPath } from "./schema-path.js";
 import type { PluginScope } from "./scope.js";
 import { compareVersions, newestFirst, sameRelease, withBuild } from "./versions.js";
@@ -474,7 +467,7 @@ export async function writeCatalogVersion(
       translation: w.translation != null ? JSON.stringify(w.translation) : null,
       license_text: w.licenseText ?? null,
       license_truncated: w.licenseTruncated === true,
-      // an org's version is usable only once applied or confirmed (ruling P3-52)
+      // an org's version is usable only once applied (ruling P3-52)
       ...(w.keepLatest === true && { applied_at: null }),
     })
     .execute();
@@ -499,7 +492,7 @@ export async function writeCatalogVersion(
 }
 
 /**
- * Records that `version` of the item was applied or confirmed (ruling P3-52), in the caller's
+ * Records that `version` of the item was applied (ruling P3-52), in the caller's
  * transaction: from then on it may serve other orgs and the generic update. Idempotent.
  */
 export async function markVersionApplied(
@@ -518,10 +511,10 @@ export async function markVersionApplied(
 
 /**
  * Whether a version may serve other orgs, dependency resolution and the generic update (ruling
- * P3-52): applied or confirmed, and never rejected, whoever owns the item now.
+ * P3-52): applied, whoever owns the item now.
  */
-export function versionUsable(v: { applied_at: Date | null; rejected_at: Date | null }): boolean {
-  return v.applied_at !== null && v.rejected_at === null;
+export function versionUsable(v: { applied_at: Date | null }): boolean {
+  return v.applied_at !== null;
 }
 
 /**
@@ -777,30 +770,10 @@ export async function itemConfirmations(
     builtin: boolean;
     latest_version: string;
     owner_org_id: string | null;
-    pending_version: string | null;
   }[],
   versions: ReadonlyMap<string, { version: string; extension_sha256: string | null }[]>,
 ): Promise<ItemConfirmations> {
   const out = new Map<string, { pending: boolean; permissionsHash: string | null }>();
-  // An org-owned item waits only while an upload of it does (rulings P3-9, P3-10): the digest of
-  // that version's package (P3-11); nothing else of an org's item is the super admin's to confirm
-  for (const i of items) {
-    if (i.owner_org_id === null) continue;
-    const sha =
-      i.pending_version === null
-        ? null
-        : ((versions.get(i.id) ?? []).find((v) => v.version === i.pending_version)
-            ?.extension_sha256 ?? null);
-    if (sha === null) {
-      out.set(i.id, { pending: false, permissionsHash: null });
-      continue;
-    }
-    const hash = await admin.packageReviewHash(sha);
-    out.set(i.id, {
-      pending: true,
-      permissionsHash: hash === null ? null : pendingDigest(sha, hash),
-    });
-  }
   const withExtension = items.flatMap((i) => {
     if (i.owner_org_id !== null) return [];
     const sha =
@@ -944,8 +917,6 @@ export function itemView(
     marketplace_id?: string | null;
     updated_at: Date;
     shareable: boolean;
-    awaiting_confirmation: boolean;
-    pending_version: string | null;
   },
   versions: {
     version: string;
@@ -983,8 +954,6 @@ export function itemView(
     shownToOthers: i.shown_to_others,
     owner: facts.owner,
     shareable: i.shareable,
-    awaitingConfirmation: i.awaiting_confirmation,
-    pendingVersion: i.pending_version,
     enabledOrgs: facts.enabledOrgs,
     offCount: facts.offCount,
     pending: facts.pending,

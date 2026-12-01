@@ -72,7 +72,6 @@ const env = (id: string, name: string | null, over: Record<string, unknown> = {}
   online: null,
   machine: null,
   filesLost: false,
-  retirement: null,
   instance: null,
   limits: LIMITS,
   report: REPORT,

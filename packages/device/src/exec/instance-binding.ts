@@ -16,7 +16,6 @@ import type {
   DeviceRuntimeIdentity,
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { MacOperationBackend } from "./mac-operation-backend.js";
-import { hasRetirement, recordRetirement } from "./retirement-journal.js";
 import type { VerifiedRuntime } from "./runtime-manifest.js";
 
 /** The durable device side of one bound instance generation, one file per device. */
@@ -179,34 +178,12 @@ export class InstanceBinder {
   /**
    * A new instance is being created for this device (`create`): the bound generation is about to
    * become an older one, so its background tasks are exact-stopped by their refs (W3-M). Foreground
-   * work and uncertain work of earlier processes are left to the retirement rules of {@link bind}.
+   * work and uncertain work of earlier processes are left to the admission checks in {@link bind}.
    */
   async dropOlderGenerations(signal: AbortSignal): Promise<OwnedStop[]> {
     return this.serial(async () => {
       signal.throwIfAborted();
       return (await this.bound?.backend.lifecycle.stopOwned(this.dropOptions(signal))) ?? [];
-    });
-  }
-
-  /** Read-only evidence for an earlier binding of this authenticated device and credential. */
-  attestRetired(deviceId: string, generation: string, signal: AbortSignal): Promise<boolean> {
-    return this.serial(async () => {
-      signal.throwIfAborted();
-      if (deviceId !== this.options.deviceId) return false;
-      const stored = await this.stored();
-      if (
-        !stored ||
-        stored.credentialIdentity !== this.options.credentialIdentity ||
-        stored.instanceId !== deviceId
-      )
-        return false;
-      const retired = await hasRetirement(
-        this.options.stateDir,
-        { deviceId, credentialIdentity: this.options.credentialIdentity, generation },
-        { generation: stored.instanceGeneration, bindingId: stored.bindingId },
-      );
-      signal.throwIfAborted();
-      return retired;
     });
   }
 
@@ -300,10 +277,10 @@ export class InstanceBinder {
   ): Promise<BoundInstance> {
     const old = this.bound;
     const unsettled = (backend: MacOperationBackend) =>
-      ownedTotal(backend) + backend.lifecycle.retirementObligations(next.instanceGeneration);
+      ownedTotal(backend) + backend.lifecycle.unsettledOtherGenerations(next.instanceGeneration);
     const refuse = (pending: number) =>
       new SandboxWorkUnsettledError(
-        `Earlier work on this device is not settled (${pending}); stop or retire it before a new instance`,
+        `Earlier work on this device is not settled (${pending}); settle it before binding a new instance`,
       );
     if (old) {
       old.backend.lifecycle.beginDrain();
@@ -326,11 +303,9 @@ export class InstanceBinder {
         if (previous && previous !== next) await writeStored(this.options.stateDir, previous);
         throw refuse(pending);
       }
-      const proof = this.retirementCheckpoint(old.backend, previous, next);
       old.backend.lifecycle.dispose();
       this.bound = undefined;
-      await this.publishRetirement(previous, next, proof);
-      return this.enable(next, previous !== next);
+      return this.enable(next);
     }
     const candidate = await this.options.createBackend(next.instanceGeneration, next);
     await candidate.lifecycle.settleOrphans();
@@ -345,61 +320,13 @@ export class InstanceBinder {
       candidate.lifecycle.dispose();
       throw e;
     }
-    const proof = this.retirementCheckpoint(candidate, previous, next);
-    await this.publishRetirement(previous, next, proof);
-    if (previous !== next) await this.beginRetirementCoverage(candidate, next);
     this.bound = { binding: next, backend: candidate, handle: { id: this.options.deviceId } };
     return this.bound;
   }
 
-  private retirementCheckpoint(
-    backend: MacOperationBackend,
-    previous: StoredBinding | undefined,
-    next: StoredBinding,
-  ): string | undefined {
-    if (
-      !previous ||
-      previous.credentialIdentity !== next.credentialIdentity ||
-      previous.instanceGeneration === next.instanceGeneration ||
-      ownedTotal(backend) > 0
-    )
-      return undefined;
-    return backend.lifecycle.retirementCheckpoint(previous.instanceGeneration, previous.bindingId);
-  }
-
-  private async publishRetirement(
-    previous: StoredBinding | undefined,
-    next: StoredBinding,
-    checkpoint: string | undefined,
-  ): Promise<void> {
-    if (!previous || !checkpoint) return;
-    await recordRetirement(this.options.stateDir, {
-      version: 1,
-      deviceId: previous.deviceId,
-      credentialIdentity: previous.credentialIdentity,
-      generation: previous.instanceGeneration,
-      bindingId: previous.bindingId,
-      successorGeneration: next.instanceGeneration,
-      successorBindingId: next.bindingId,
-      checkpoint,
-    }).catch(() => {
-      // The binding is already durable. A partial receipt cannot substitute for its proof.
-    });
-  }
-
-  private async beginRetirementCoverage(
-    backend: MacOperationBackend,
-    binding: StoredBinding,
-  ): Promise<void> {
-    await backend.lifecycle.beginRetirementCoverage(binding.bindingId).catch(() => {
-      // The supervisor continues to enforce ordinary journal admission rules.
-    });
-  }
-
-  private async enable(binding: StoredBinding, fresh = false): Promise<BoundInstance> {
+  private async enable(binding: StoredBinding): Promise<BoundInstance> {
     if (this.bound) throw new Error("A supervisor already owns this device's journal");
     const backend = await this.options.createBackend(binding.instanceGeneration, binding);
-    if (fresh) await this.beginRetirementCoverage(backend, binding);
     this.bound = { binding, backend, handle: { id: this.options.deviceId } };
     return this.bound;
   }

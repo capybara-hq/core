@@ -224,15 +224,16 @@ export class ChannelJobs implements OnApplicationShutdown {
   }
 
   /**
-   * The {@link RESUME_JOB} job: 连接重新可投递（轮换了凭据 / 重新启用）：给该连接投递进度落后于会话日志的会话各排一个出站任务，
-   * 补投停用或凭据失效期间落下的内容（不必等下一条消息）。
+   * The {@link RESUME_JOB} job: queues a delivery for each conversation of this connection's org
+   * that fell behind while the connection was disabled or its credentials were invalid.
    */
-  async resumeConnection(connectionId: string): Promise<void> {
+  async resumeConnection(connectionId: string, orgId: string): Promise<void> {
     const rows = await this.db
       .selectFrom("channel_deliveries")
       .innerJoin("conversations", "conversations.id", "channel_deliveries.conversation_id")
       .select("channel_deliveries.conversation_id")
       .where("channel_deliveries.connection_id", "=", connectionId)
+      .where("conversations.org_id", "=", orgId)
       .whereRef("channel_deliveries.last_seq", "<", "conversations.last_seq")
       .execute();
     for (const r of rows) await this.enqueue(r.conversation_id, { followUp: true });

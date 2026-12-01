@@ -167,7 +167,7 @@ write it back. The state is independent of `status` (`active | disabled`), so "s
 
 (As built, ruling R17.) `connectors.created_by` became nullable by an expand-only migration
 (`DROP NOT NULL`, after 0076): a create with no acting admin (install by scope sync, upgrade, the
-ensure job, the reconciler) stores null, the admin list shows a system creator, and paths that need
+ensure job, or the sweep) stores null, the admin list shows a system creator, and paths that need
 an account fall back to the org owner. (As built, ruling R16.) A DCR connector
 (`oauth_code`, `client: "dcr"`) registers its client on the first connect, under `LockService`, not
 at create; its tools come after the first member connection, as for every `oauth_code` connector.
@@ -390,14 +390,8 @@ The builder adds a one-line pointer to this document at each amended section.
   same place as the missing-credential check, with a test.
 - **Plugins waiting today** (builder's call). Plugins that scope sync left as `needs_config`
   install on the next scope-sync tick after phase 2 deploys, because the input check is gone.
-  Installed plugins with `missingConnectors` get their connectors from a one-off reconciliation job,
-  enqueued at startup with a deterministic id so that it runs once across replicas. It creates the
-  missing template connectors under the §5.2.2 rule. Nothing is left waiting for an upgrade.
-  (As built, rulings R22, R23, R26, R30.) The reconciler runs after extensions load, under
-  `lock:bootstrap` taken by itself outside a transaction (replicas that lose it skip the pass), and
-  writes the `templateConnectorsReconciled` mark in `deployment_settings` so it runs once; a template
-  that cannot be planned is logged and skipped. The `@LockedInterval` sweep of §5.2.3 is the
-  backstop for templates whose connector kind was not loaded at that start.
+  Missing template connectors converge through the queued ensure after install or switch-on, or
+  through the cursor-based sweep (§5.2.3) when the connector kind becomes available later.
 - **Silent change for scope-synced orgs.** Plugins with templates now install by scope sync. The orgs
   get 待配置 connectors they did not ask for. This is the intended behavior (decision 2). The
   platform update preview names the orgs affected.

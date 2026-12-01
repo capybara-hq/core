@@ -61,7 +61,6 @@ import type { HeldDeviceContextEvidence } from "../../../sandbox/permission-cont
 import { isDeviceProgramRestarted } from "../../../sandbox/request-not-sent.js";
 import {
   type HeldProvider,
-  RetirementPendingError,
   SandboxLockLostError,
   type SandboxService,
 } from "../../../sandbox/sandbox.service.js";
@@ -502,24 +501,6 @@ export const PLATFORM_OUTSIDE_SANDBOX_OFF_TOOL_TEXT =
 export const OUTSIDE_SANDBOX_CEILING_TOOL_TEXT =
   "This device does not allow running commands outside the sandbox, so nothing ran. Run the command inside the sandbox, or ask the device's owner whether its provider can allow it.";
 /**
- * The legacy retirement gate's refusals (`RetirementPendingError`, permission runtime cutover
- * 8.5): the device's earlier instance may still run background work an earlier version started.
- * Each says what clears it; the generic `device.unavailable` text would name an inactive provider.
- */
-/** What still works without the device: attachments and artifacts are read from file storage. */
-const READ_BY_ID_HINT =
-  "Attachments and artifacts of this conversation can still be read without the device: if Read is available to you, Read with file_id.";
-export const RETIREMENT_PENDING_TOOL_TEXT = `This device is unavailable: background work started by an earlier version may still run on its previous instance, which has not been confirmed destroyed yet, so nothing ran. Retry later (a cloud device becomes usable once its provider confirms the old instance destroyed), continue without the device, or ask the user to start a new conversation on another device. ${READ_BY_ID_HINT}`;
-export const RETIREMENT_RECREATE_TOOL_TEXT = `Background work started by an earlier version may still be running on an earlier instance of this device, which can no longer be verified as destroyed, so nothing ran. Ask the device's owner to delete the device and create it again, or ask the user to start a new conversation on another device. ${READ_BY_ID_HINT}`;
-const RETIREMENT_LOCAL_TOOL_TEXT = `Earlier background work on this device's connected machine has not been confirmed stopped, so nothing ran. Ask the device's owner to open the device page and choose Check again, or use another device. ${READ_BY_ID_HINT}`;
-/** The model-facing text of a retirement refusal. */
-function retirementToolText(error: RetirementPendingError): string {
-  if (error.code !== "device.recreate_required") return RETIREMENT_PENDING_TOOL_TEXT;
-  const reason = (error.details?.[0] as { reason?: unknown } | undefined)?.reason;
-  if (reason === "local_retirement") return RETIREMENT_LOCAL_TOOL_TEXT;
-  return RETIREMENT_RECREATE_TOOL_TEXT;
-}
-/**
  * A managed operation outside the admitted scope (`SandboxScopeDeniedError`): fixed text, never
  * the refusal's own message (a provider may write it).
  */
@@ -574,8 +555,6 @@ export const OUTCOME_UNKNOWN_TOOL_TEXT =
  * error is logged to `log` as a warning (the pipeline logs only errors it did not get as a
  * `ToolError`).
  */
-const RECONCILE_REQUIRED_TEXT =
-  "This device's sandbox limits must be established again before it runs anything, so nothing ran. Ask the person to reset the device's files on the devices page, then retry, or to start a new conversation on another device.";
 
 /** The provider connection failure behind an unknown outcome, with the raw error to log. */
 function unreachableCause(
@@ -662,9 +641,6 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
     }
     return new ToolError(SANDBOX_CONNECTION_DROPPED_TEXT, { kind: "unavailable" });
   }
-  if (e instanceof RetirementPendingError) {
-    return new ToolError(retirementToolText(e));
-  }
   if (e instanceof ApiError) {
     if (e.code === "sandbox.busy") return new ToolError(BUSY_TEXT);
     if (e.code === "sandbox.unavailable") {
@@ -689,9 +665,6 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
       return new ToolError(ORG_OUTSIDE_SANDBOX_OFF_TOOL_TEXT);
     if (e.code === "deployment.outside_sandbox_not_allowed")
       return new ToolError(PLATFORM_OUTSIDE_SANDBOX_OFF_TOOL_TEXT);
-    if (e.code === "device.permission_reconcile_required") {
-      return new ToolError(RECONCILE_REQUIRED_TEXT, { kind: "unavailable" });
-    }
     if (e.code === "sandbox.open_network_refused") {
       return new ToolError(SANDBOX_OPEN_NETWORK_REFUSED_TEXT);
     }

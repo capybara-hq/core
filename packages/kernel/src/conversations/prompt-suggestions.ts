@@ -2,7 +2,6 @@ import {
   type ContentBlock,
   type HookScope,
   isModelError,
-  type ModelRequest,
   type ModelUsage,
 } from "@capybara-hq/plugin-sdk";
 import { getQueueToken } from "@nestjs/bullmq";
@@ -22,6 +21,7 @@ import { IdentityModule } from "../identity/identity.module.js";
 import { SettingsService } from "../identity/settings.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
@@ -32,16 +32,23 @@ import { resolveCompactionSettings } from "../runtime/compaction-settings.servic
 import {
   type AuditEntry,
   fireObserve,
+  type HookDenial,
   type HookRunner,
   hookDeniedAudit,
   hookDeniedEvent,
-  hookRequestOf,
 } from "../runtime/hook-calls.js";
 import { consumeModelStream, deltaChars } from "../runtime/model-call.js";
-import { type BoundProvider, ProviderRegistry, ProvidersModule } from "../runtime/providers.js";
+import {
+  type BoundProvider,
+  ModelRequestDenied,
+  ProviderRegistry,
+  ProvidersModule,
+  prepareModelStream,
+} from "../runtime/providers.js";
 import { UsageReportJobs, UsageReportJobsModule } from "../runtime/usage-report-jobs.js";
 import { type AppendEvent, EventLog, EventLogModule } from "./event-log.js";
 import type { ConversationEvent, EventPayload } from "./events.js";
+import { resolveConversationOrg } from "./job-org.js";
 import {
   buildSuggestionRequest,
   cleanSuggestion,
@@ -251,7 +258,28 @@ export class PromptSuggestionGenerator {
         runId,
       };
       const signal = AbortSignal.any([AbortSignal.timeout(this.timeoutMs()), shutdown]);
-      if (!(await this.allowed(scope, ref, request, signal))) return;
+      let stream: Awaited<ReturnType<typeof prepareModelStream>>;
+      try {
+        stream = await prepareModelStream(
+          provider,
+          request,
+          {
+            ...ref,
+            orgId: scope.orgId,
+            purpose: "suggestion",
+            hooks: this.host?.hooks,
+            scope,
+            step: 0,
+            attempt: 1,
+          },
+          signal,
+          this.log,
+        );
+      } catch (err) {
+        if (!(err instanceof ModelRequestDenied)) throw err;
+        await this.recordDenial(scope, err.verdict);
+        return;
+      }
       if (signal.aborted) return skip("shutdown");
 
       const sentAt = Date.now();
@@ -259,8 +287,8 @@ export class PromptSuggestionGenerator {
       let out: StreamOut;
       try {
         out = await consumeModelStream(
-          provider,
-          request,
+          stream,
+          request.model,
           info.streamIdleTimeoutMs ?? this.config.get().runtime.streamIdleMs,
           signal,
           (ev) => {
@@ -360,34 +388,8 @@ export class PromptSuggestionGenerator {
     };
   }
 
-  /**
-   * `model.request` (`purpose: "suggestion"`, the run's id, step 0, attempt 1): policy hooks first,
-   * failing closed (a policy extension not loaded on this replica denies), then observe. A denial
-   * writes the `hook.denied` audit row (`detail.purpose: "suggestion"`) and no `hook_denied`
-   * event (the call is not a step of the run).
-   */
-  private async allowed(
-    scope: HookScope,
-    ref: { provider: string; model: string },
-    request: ModelRequest,
-    signal: AbortSignal,
-  ): Promise<boolean> {
-    const hooks = this.host?.hooks;
-    if (!hooks?.has("model.request")) return true;
-    const verdict = await hooks.run(
-      "model.request",
-      {
-        ...scope,
-        purpose: "suggestion",
-        step: 0,
-        attempt: 1,
-        provider: ref.provider,
-        model: ref.model,
-        request: hookRequestOf(request, this.log),
-      },
-      signal,
-    );
-    if (verdict.allowed) return true;
+  /** Audits a denied suggestion request, which is outside the run's steps. */
+  private async recordDenial(scope: HookScope, verdict: HookDenial): Promise<void> {
     const site = {
       orgId: scope.orgId,
       conversationId: scope.conversationId,
@@ -409,7 +411,6 @@ export class PromptSuggestionGenerator {
       plugin: verdict.plugin,
       cause: verdict.cause,
     });
-    return false;
   }
 
   /**
@@ -589,11 +590,11 @@ export class PromptSuggestionQueue {
 
   /** One suggestion job (the `@Processor` calls it). */
   async process(j: Job<PromptSuggestionJob>): Promise<void> {
-    await this.generator.run(
-      j.data.conversationId,
-      j.data.runId,
-      j.data.finishedAt,
-      this.stopping.signal,
+    const { conversationId, runId, finishedAt } = j.data;
+    const orgId = await resolveConversationOrg(this.kdb.db, conversationId);
+    if (!orgId) return;
+    await withOrgScope(orgId, () =>
+      this.generator.run(conversationId, runId, finishedAt, this.stopping.signal),
     );
   }
 

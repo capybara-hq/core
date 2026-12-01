@@ -56,3 +56,17 @@ export class ThingJobs {
     return db.selectFrom("notes").selectAll().where("id", "=", id).execute();
   }
 }
+
+export const readReservedScope = () => {
+  // org-filter: deployment-wide read of records in the reserved deployment scope
+  return asPlatform("Read deployment records", () =>
+    db.selectFrom("things").where("org_id", "=", "_deployment").execute(),
+  );
+};
+
+export const insertPersonalRecord = () => {
+  // org-filter: deployment-wide write of an account-owned record with a null org_id
+  return asPlatform("Write account-owned record", () =>
+    db.insertInto("things").values({ org_id: null }).execute(),
+  );
+};

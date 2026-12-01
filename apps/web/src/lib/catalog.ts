@@ -25,14 +25,7 @@ export const PLUGIN_SCOPES = ["all", "optional", "named"] as const;
 export type PluginScope = (typeof PLUGIN_SCOPES)[number];
 
 /** The effective state of a plugin in one org (kernel `OrgPluginState`). */
-export type OrgPluginState =
-  | "on"
-  | "off"
-  | "needs_config"
-  | "unavailable"
-  | "not_offered"
-  /** The org's own upload, waiting for the super admin's confirmation (`awaitingConfirmation`). */
-  | "awaiting_confirmation";
+export type OrgPluginState = "on" | "off" | "needs_config" | "unavailable" | "not_offered";
 
 export interface LocalizedName {
   zh: string;
@@ -70,10 +63,6 @@ export interface CatalogItem {
   owner: Owner;
   /** An org-owned item's owner shares it with other orgs (false for platform items). */
   shareable: boolean;
-  /** An org's upload with an extension waits for the super admin's confirmation (P3-9). */
-  awaitingConfirmation: boolean;
-  /** The org-uploaded version that waits for that confirmation (null: none). */
-  pendingVersion: string | null;
   /** Orgs it is on in. */
   enabledOrgs: number;
   /** Its extension waits for a person's confirmation (`POST items/:id/confirm`). */
@@ -538,7 +527,7 @@ export interface OrgUploadReview {
 }
 
 /** What an org's confirmed upload did (kernel `OrgUploadOutcome`). */
-export type OrgUploadOutcome = "installed" | "pending" | "updated";
+export type OrgUploadOutcome = "installed" | "updated";
 
 /** What deleting an org's own plugin does (kernel `OwnedDeletePreview`, ruling P3-19). */
 export interface OwnedDeletePreview {
@@ -866,13 +855,7 @@ export interface OrgCatalogItem
     | "pending"
     | "permissionsHash"
     | "shownToOthers"
-    | "awaitingConfirmation"
-    | "pendingVersion"
   > {
-  /** The owner org only (absent for other orgs): its upload waits for the super admin (P3-9). */
-  awaitingConfirmation?: boolean;
-  /** The owner org only (absent for other orgs): the version waiting for that confirmation. */
-  pendingVersion?: string | null;
   /** Who the plugin is offered to (`all` for a builtin plugin). */
   scope: PluginScope;
   /** Shipped with the deployment: on in every org, never switchable. */
@@ -1223,12 +1206,6 @@ export const confirmPending = (id: string, body: { permissionsHash: string }) =>
  * Rejects an org upload's pending version (ruling P3-10; 204): a first version is removed, a new
  * version's pending state cleared. `reason` (optional) is told to the owner org.
  */
-export const rejectPending = (id: string, reason?: string) =>
-  apiFetch<void>(
-    `${admin}/items/${enc(id)}/reject`,
-    post(reason !== undefined && reason !== "" ? { reason } : {}),
-  );
-
 export const removeCatalogItem = (id: string) =>
   apiFetch<void>(`${admin}/items/${enc(id)}`, { method: "DELETE" });
 
@@ -1433,8 +1410,6 @@ export const confirmOrgUpload = (
     /** The org's plugin, admin view (kernel `CatalogItemView`). */
     item: CatalogItem;
     outcome: OrgUploadOutcome;
-    /** An update left the plugin's extension disabled (see `PlatformUpdateResult`). */
-    extensionLeftDisabled?: SingleProviderNote;
   }>(`${org(orgId)}/catalog/uploads/${enc(stagingId)}/confirm`, post(body));
 
 /** Sets 可共享 on the org's own plugin (P3-17). */
@@ -1448,10 +1423,6 @@ export const previewOwnedDelete = (orgId: string, itemId: string) =>
 /** Deletes the org's own plugin after its preview (409 `catalog.preview_stale` once it changed). */
 export const deleteOwned = (orgId: string, itemId: string, previewHash: string) =>
   apiFetch<void>(`${org(orgId)}/owned-plugins/${enc(itemId)}/delete`, post({ previewHash }));
-
-/** Withdraws the org's pending upload of its plugin (ruling P3-10). */
-export const withdrawPending = (orgId: string, itemId: string) =>
-  apiFetch<void>(`${org(orgId)}/owned-plugins/${enc(itemId)}/pending`, { method: "DELETE" });
 
 /** Whether the org owns the item (it uploaded it). */
 export const ownedBy = (item: { owner?: Owner }, orgId: string): boolean =>

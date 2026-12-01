@@ -1022,21 +1022,6 @@ describe("inbox: org notices of phase 3 (org admins)", () => {
           .replace("{to}", "v1.1.0"),
       extra: () => "Acme",
     },
-    {
-      kind: "upload_confirmed",
-      detail: { itemId: "i1", name: "crm", version: "2.0.0" },
-      label: (n) => n.uploadConfirmedLabel,
-      row: "crm",
-      title: (n) => n.uploadConfirmedTitle.replace("{name}", "crm").replace("{version}", "v2.0.0"),
-    },
-    {
-      kind: "upload_rejected",
-      detail: { itemId: "i1", name: "crm", version: "2.0.0", reason: "too broad" },
-      label: (n) => n.uploadRejectedLabel,
-      row: "crm",
-      title: (n) => n.uploadRejectedTitle.replace("{name}", "crm").replace("{version}", "v2.0.0"),
-      extra: () => "too broad",
-    },
   ];
 
   it.each(LOCALES.flatMap((locale) => cases.map((c, i) => [locale, c.kind, i] as const)))(
@@ -1081,9 +1066,8 @@ describe("inbox: org notices of phase 3 (org admins)", () => {
       "item_shared",
       { ref, name: "crm", org: { id: "o2", name: "Beta" } },
       "Beta 现在可以使用 crm",
-      null,
     ],
-    ["zh", "item_shared", { ref, name: "crm", org: "all_orgs" }, "所有组织现在可以使用 crm", null],
+    ["zh", "item_shared", { ref, name: "crm", org: "all_orgs" }, "所有组织现在可以使用 crm"],
     [
       "zh",
       "shared_item_updated",
@@ -1095,52 +1079,26 @@ describe("inbox: org notices of phase 3 (org admins)", () => {
         owner: { kind: "org", orgId: "o9", name: "Acme" },
       },
       "Acme 更新了 crm：v1.0.0 → v1.1.0",
-      null,
     ],
     [
       "zh",
       "shared_item_updated",
       { ref, name: "crm", from: "1", to: "2", owner: { kind: "platform" } },
       "平台 更新了 crm：v1 → v2",
-      null,
-    ],
-    [
-      "zh",
-      "upload_confirmed",
-      { itemId: "i1", name: "crm", version: "2.0.0" },
-      "超级管理员已确认 crm v2.0.0",
-      null,
-    ],
-    [
-      "zh",
-      "upload_rejected",
-      { itemId: "i1", name: "crm", version: "2.0.0", reason: "权限太宽" },
-      "超级管理员未通过 crm v2.0.0",
-      "权限太宽",
     ],
     [
       "en",
       "item_shared",
       { ref, name: "crm", org: { id: "o2", name: "Beta" } },
       "Beta can now use crm",
-      null,
     ],
     [
       "en",
       "item_shared",
       { ref, name: "crm", org: "all_orgs" },
       "All organizations can now use crm",
-      null,
     ],
-    [
-      "en",
-      "upload_rejected",
-      { itemId: "i1", name: "crm", version: "2.0.0", reason: null },
-      "The super admin did not approve crm v2.0.0",
-      null,
-    ],
-  ] as const)("%s %s reads as the spec says (%s)", async (locale, kind, detail, title, reason) => {
-    const n = msgs[locale].inbox.orgNotice;
+  ] as const)("%s %s reads as the spec says (%s)", async (locale, kind, detail, title) => {
     const notice = { id: "n1", kind, createdAt: T, detail };
     await renderInbox(
       {
@@ -1150,47 +1108,7 @@ describe("inbox: org notices of phase 3 (org admins)", () => {
       { locale },
     );
     expect(await screen.findByText(title)).toBeTruthy();
-    if (reason !== null) expect(screen.getAllByText(reason).length).toBeGreaterThan(0);
-    if (kind === "upload_rejected" && reason === null)
-      expect(screen.queryByText(n.reason)).toBeNull();
   });
-
-  it.each(LOCALES)(
-    "an upload notice names the plugin by its display name and the version as v0.1.0, never cut (%s)",
-    async (locale) => {
-      const n = msgs[locale].inbox.orgNotice;
-      const displayName = { zh: "会议纪要", en: "Meeting minutes" };
-      const notice = {
-        id: "n1",
-        kind: "upload_confirmed",
-        createdAt: T,
-        detail: { itemId: "i1", name: "acc-minutes", displayName, version: "0.1.0" },
-      };
-      await renderInbox(
-        {
-          [LIST]: () =>
-            json(200, {
-              items: [{ type: "upload_confirmed", id: "n1", createdAt: T, notice }],
-              truncated: false,
-            }),
-        },
-        { locale },
-      );
-      const table = await screen.findByRole("list", { name: msgs[locale].inbox.listLabel });
-      const name = within(table).getByText(displayName[locale]);
-      expect(name.getAttribute("title")).toBe(displayName[locale]);
-      const version = within(name.closest("li") as HTMLElement).getByText("v0.1.0");
-      expect(version.getAttribute("data-part")).toBe("list-trailing");
-      expect(within(table).queryByText("acc-minutes", { exact: false })).toBeNull();
-      expect(
-        await screen.findByText(
-          n.uploadConfirmedTitle
-            .replace("{name}", displayName[locale])
-            .replace("{version}", "v0.1.0"),
-        ),
-      ).toBeTruthy();
-    },
-  );
 
   it.each(LOCALES)(
     "item_shared and shared_item_updated name a plugin by its display name (%s)",

@@ -339,7 +339,7 @@
       "marketplace_browse_disabled": "部署设置关闭了组织浏览市场。",
       "not_shareable": "所属组织没有把它设为可共享，不能展示或关联给其他组织。",
       "owner_required": "不能把所属组织从它自己的列表中移除。",
-      "item_pending": "这个插件正在等待超级管理员确认，暂时不能修改。",
+      "org_upload_code": "请移除扩展及其浏览器客户端代码后重新上传，或请超级管理员在平台导入该插件包。",
       "extension_enabled": "这个插件的扩展仍在部署上启用：请先在扩展页停用它，再删除插件。",
       "item_removed": "这个插件已被删除。",
       "preview_stale": "删除这个插件的影响在预览之后发生了变化，请重新预览后再确认。",
@@ -452,7 +452,6 @@
       "list_unsupported": "这台设备无法列出项目文件。",
       "projects_unavailable": "现在无法向设备确认该目录，请稍后重试。",
       "not_running": "设备在读取前已停止。请重试，系统会先启动它。",
-      "permission_reconcile_required": "该设备的沙箱限制需要重新确立，确立之前不会运行任何命令。请在设备页面重建文件后再试。",
       "network_not_allowed": {
         "default": "该网络比你的组织、平台或提供方对此设备允许的更宽，或有主机不在组织的清单里。",
         "network_closed": "无法添加这些主机：这台设备的沙箱网络现已关闭。请拒绝这个请求，或先在设备的网络设置中打开网络。",
@@ -460,10 +459,6 @@
         "host_not_addable": "无法把这些主机加入这台设备的清单：组织的主机清单已不包含它们。请拒绝这个请求，或请组织管理员（平台清单外的主机请超级管理员）允许该主机。"
       },
       "outside_sandbox_not_allowed": "平台、你的组织、设备所有者或该设备的提供方不允许此设备在沙箱外运行。",
-      "recreate_required": {
-        "default": "旧版本启动的后台任务可能仍在这台设备之前的实例上运行，且已无法确认该实例已被销毁。请删除这台设备后重新创建。",
-        "local_retirement": "尚未确认已连接机器上之前的后台任务已停止。请打开设备页面并选择「再次检查」。"
-      },
       "provider_unavailable": "这台设备的提供方在本组织未开启、未安装，或不接受机器连接。请联系组织管理员开启。",
       "provider_required": "请选择一个设备提供方；如果没有可选的，请联系组织管理员开启一个。",
       "provider_dial_in": "这种设备由那台电脑登录时创建：请按 新建设备 里的指南操作。"
@@ -613,7 +608,6 @@
       "switch_stale": "影响在你确认前变了，请重新查看后再确认。",
       "builtin": "内置插件的范围不能更改，也不能停用。",
       "scope_stale": "影响在你确认前变了，请重新预览后再确认。",
-      "extension_upload_pending": "这个插件带扩展，已提交，等待超级管理员确认后才能使用。",
       "imported_not_updated": "新版本已加入插件的版本列表，但平台更新失败，平台仍在原版本。可在插件页再次更新。"
     },
     "lock": {
@@ -1936,7 +1930,6 @@
       "suspended": "已暂停",
       "notStarted": "未启动",
       "filesLost": "文件已丢失",
-      "blocked": "需要处理",
       "unavailable": "不可用",
       "online": "在线",
       "offline": "离线"
@@ -1962,13 +1955,6 @@
     "detail": {
       "providerOffNote": "这台设备的设备类型（{provider}）在这个组织里没有启用，文件保留着。",
       "filesLostNote": "该设备的文件已在提供方丢失。重建文件后才能再次使用。",
-      "reconcileNote": "该设备的沙箱限制需要重新确立，确立之前不会运行任何命令。重建文件即可应用它们，工作区会被清空。",
-      "recreateRequiredNote": "这台设备之前的实例启动的后台任务可能仍在运行，且已无法确认它们已停止，因此这台设备上不会再运行任何操作。删除这台设备并重新添加后即可使用。",
-      "checkRetirement": "再次检查",
-      "localRetirementNote": "需要确认这台机器上之前的后台任务已停止，才能使用此设备。请连接机器并选择「再次检查」。",
-      "localRetirementBlocked": "机器无法确认之前的后台任务已停止。请连接机器后重试。如果机器没有相关记录，请使用其他设备或重新设置此设备。",
-      "localRetirementBusy": "设备正忙。请等待当前操作结束后再次检查。",
-      "retirementPendingNote": "这台设备之前的实例尚未确认已停止，在此之前设备上不会运行任何操作。系统会自动重试。",
       "rename": "重命名",
       "renameTitle": "重命名设备",
       "renameSubmit": "保存",
@@ -2543,12 +2529,6 @@
       "sharedItemUpdatedLabel": "共享项更新",
       "sharedItemUpdatedTitle": "{owner} 更新了 {name}：{from} → {to}",
       "sharedItemUpdatedHint": "所有者更新了本组织正在使用的项目。",
-      "uploadConfirmedLabel": "上传已确认",
-      "uploadConfirmedTitle": "超级管理员已确认 {name} {version}",
-      "uploadConfirmedHint": "超级管理员已确认该版本。",
-      "uploadRejectedLabel": "上传被拒绝",
-      "uploadRejectedTitle": "超级管理员未通过 {name} {version}",
-      "uploadRejectedHint": "超级管理员拒绝了该版本。",
       "unknownLabel": "通知",
       "unknownTitle": "来自平台的通知",
       "item": "项目",
@@ -4471,7 +4451,6 @@
           "scope_sync_failed": "范围同步失败",
           "extension_disabled": "扩展已停用",
           "ownership_transferred": "所有权转移",
-          "org_upload_pending": "组织上传待确认",
           "push_auth_failed": "推送凭据无效"
         },
         "reasons": {
@@ -4670,21 +4649,17 @@
         "since": "停用时间",
         "hint": "这个插件的范围要求它启用，但它的扩展在平台上已停用，所以范围同步不会在还没有它的组织中安装它。在插件页启用扩展（如果另一个已启用的扩展提供同一个单一提供者扩展点，先停用那一个）；启用后会重新同步插件的范围。"
       },
-      "orgUpload": {
-        "label": "上传待确认",
-        "title": "{org} 上传了 {name}，等待确认",
-        "hint": "这次上传包含扩展。在插件页的待确认中审阅权限后确认或拒绝，确认前它什么都不能用。",
-        "newPlugin": "新插件"
-      },
       "transferred": {
         "label": "已转为平台所有",
         "title": "{name} 已转为平台所有（{why}）",
         "reason": {
           "owner_deleted": "{org} 已删除它",
-          "org_deleted": "{org} 已被删除"
+          "org_deleted": "{org} 已被删除",
+          "extension_upload_retired": "它包含由 {org} 上传的扩展"
         },
         "usedBy": "仍有 {count} 个组织在使用。",
         "hint": "它的范围和在用的组织都保留，可以像其他平台条目一样管理。",
+        "extensionHint": "该插件的启用范围仅限 {org}。超级管理员可在平台调整范围。",
         "dismiss": "知道了",
         "view": "查看",
         "dismissed": "已处理。"
@@ -4735,9 +4710,6 @@
         "catalogRemoved": "移除了插件",
         "catalogScopeChanged": "修改了插件范围",
         "catalogShownChanged": "修改了插件对组织的显示",
-        "catalogUploadConfirmed": "确认了组织上传的插件",
-        "catalogUploadRejected": "拒绝了组织上传的插件",
-        "catalogUploadWithdrawn": "撤回了组织上传的插件",
         "catalogOwnershipTransferred": "将共享项转为平台所有",
         "pluginPlatformUpdated": "更新了平台插件",
         "pluginPlatformUpdateFailed": "平台插件更新失败",
@@ -5596,8 +5568,6 @@
         "disabledToast": "已停用「{name}」。",
         "disabledNote": "已在整个平台停用，范围保留；启用后按原范围恢复。",
         "notShareableNote": "该组织未开放共享：可以缩小范围或停用，不能向其他组织显示或关联给其他组织。",
-        "awaitingNote": "它的第一个版本在待确认中等待超级管理员确认，确认前什么都不能用。",
-        "pendingVersionNote": "该组织上传的版本 {version} 在待确认中等待超级管理员确认。",
         "ownerValue": "{org}（新版本由该组织上传）",
         "uiComponents": "提供界面组件：{ids}。",
         "dependencyVersions": "平台上有 {versions}。",
@@ -6001,17 +5971,6 @@
         "rejectTitle": "拒绝 {org} 的申请",
         "reason": "原因",
         "reasonHelp": "可选；申请人会看到。",
-        "upload": {
-          "by": "{org} 上传",
-          "newPlugin": "新插件",
-          "update": "更新 {from} → {to}",
-          "extension": "包含扩展：确认后它的代码会在内核进程里运行，作用于整个平台。",
-          "confirm": "确认",
-          "confirmHint": "这个版本由 {org} 上传。扩展的代码在内核进程里运行，作用于整个平台，与范围无关。",
-          "rejectTitle": "拒绝 {org} 上传的 {name}",
-          "reasonHelp": "可选；上传的组织会看到。",
-          "rejected": "已拒绝「{name}」。"
-        },
         "grantsTitle": "将授予的权限"
       }
     },
@@ -6315,6 +6274,7 @@
     "inBackground": "后台运行",
     "openTask": "查看「{name}」的输出",
     "notice": "后台任务「{description}」{status} · 退出码 {code}",
+    "noticeEndUnknown": "后台任务「{description}」结束状态未知",
     "noticeNoCode": "后台任务「{description}」{status}",
     "open": "打开",
     "panelTitle": "后台任务",
@@ -6473,8 +6433,7 @@
       "not_offered": "未开放，可申请",
       "requested": "已申请，等待处理",
       "unavailable": "平台已停用",
-      "notDeployed": "扩展未安装到平台",
-      "awaiting": "等待超级管理员确认"
+      "notDeployed": "扩展未安装到平台"
     },
     "action": {
       "enable": "启用",
@@ -6482,12 +6441,10 @@
       "request": "申请",
       "requestEnable": "申请启用",
       "requestImport": "申请安装",
-      "withdraw": "撤回",
       "delete": "删除"
     },
     "chips": {
       "upgrade": "可更新 {version}",
-      "pendingVersion": "新版本 {version} 等待超级管理员确认",
       "ownUpload": "本组织上传"
     },
     "meta": {
@@ -6504,7 +6461,6 @@
       "undo": "撤销",
       "disabled": "已停用「{name}」。",
       "requested": "申请已提交。",
-      "withdrawn": "已撤回「{name}」的上传。",
       "shareOn": "「{name}」已设为可共享。",
       "shareOff": "「{name}」已关闭可共享。"
     },
@@ -6548,12 +6504,10 @@
       "scope": "范围",
       "shareable": "可共享",
       "newVersion": "这是本组织插件「{name}」的新版本，可共享沿用插件现在的设置。",
-      "extensionNotice": "此插件包含扩展，扩展代码在平台内核进程中运行。超级管理员确认后才会启用。",
       "updateTitle": "更新预览",
       "confirm": "确认上传",
       "cancel": "取消",
       "back": "重新选择",
-      "pending": "已提交，等待超级管理员确认",
       "installed": "已上传「{name}」。",
       "updated": "已将「{name}」更新到 {version}。",
       "skillUploaded": "已上传技能「{name}」。",

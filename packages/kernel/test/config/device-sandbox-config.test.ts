@@ -107,39 +107,6 @@ describe("devices.outsideSandbox and devices.network (approval-only profiles)", 
     expect(strict.get().devices.network.default).toBe("allowlist");
   });
 
-  it("refuses the old file / Nacos keys with the conversion message, never the value", () => {
-    for (const key of ["autoMode", "fullAccess"])
-      for (const value of ["off", "allowed", "maybe"]) {
-        const e = thrown(() => devices({ devices: { [key]: value } }));
-        expect(e).toBeInstanceOf(ConfigError);
-        expect(e?.message).toContain(`devices.${key}`);
-        expect(e?.message).toContain("devices.outsideSandbox");
-        expect(e?.message).toContain("devices.network.ceiling: allowlist");
-        expect(e?.message).toContain("capybara config migrate-permissions");
-        expect(e?.message).not.toContain("maybe");
-      }
-    // even together with an equal new key
-    expect(() => devices({ devices: { fullAccess: "off", outsideSandbox: "off" } })).toThrow(
-      /devices\.fullAccess.*devices\.outsideSandbox/s,
-    );
-  });
-
-  it("refuses the old environment variables with the conversion message", () => {
-    for (const env of ["CAPYBARA_DEVICES__AUTO_MODE", "CAPYBARA_DEVICES__FULL_ACCESS"]) {
-      const e = thrown(() => devices({}, { [env]: "off" }));
-      expect(e).toBeInstanceOf(ConfigError);
-      expect(e?.message).toContain(env);
-      expect(e?.message).toContain("CAPYBARA_DEVICES__OUTSIDE_SANDBOX");
-      expect(e?.message).toContain("CAPYBARA_DEVICES__NETWORK__CEILING=allowlist");
-    }
-    expect(() =>
-      devices(
-        { devices: { outsideSandbox: "off" } },
-        { CAPYBARA_DEVICES__FULL_ACCESS: "off", CAPYBARA_DEVICES__OUTSIDE_SANDBOX: "off" },
-      ),
-    ).toThrow(ConfigError);
-  });
-
   it("labels the winning source of each key", () => {
     const of = (raw: Record<string, unknown>, env: NodeJS.ProcessEnv, path: string) =>
       new KernelConfigService(

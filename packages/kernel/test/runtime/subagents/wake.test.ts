@@ -10,7 +10,7 @@ import type { Queue } from "bullmq";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BackgroundTaskFinisher } from "../../../src/background/finish.js";
-import { newTaskId, taskOutputPath } from "../../../src/background/launch.js";
+import { newTaskId } from "../../../src/background/launch.js";
 import { BackgroundTaskStore } from "../../../src/background/store.js";
 import { BG_WAKE_JOB } from "../../../src/background/wake-rules.js";
 import type { ConversationEvent, EventPayload } from "../../../src/conversations/events.js";
@@ -18,6 +18,7 @@ import type { KernelSchemaDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
 import { reconstructRequest } from "../../../src/evals/reconstruct.js";
 import { takeSnapshot, toEvents } from "../../../src/evals/snapshot.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../../src/runtime/maintenance-queue.js";
 import { ProviderRegistry } from "../../../src/runtime/providers.js";
 import { RunQueue } from "../../../src/runtime/run-queue.js";
@@ -26,6 +27,7 @@ import { renderSubagentDelivery } from "../../../src/runtime/subagents/render.js
 import { processDeliverToParent } from "../../../src/runtime/subagents/tree-jobs.js";
 import { Waits } from "../../../src/runtime/waits.js";
 import type { ScriptRule } from "../../fixtures/plugins/model-script/index.js";
+import { seedAcknowledgedTask } from "../../helpers/background-reservation.js";
 import { legacyDbFor } from "../../helpers/conversations.js";
 import { onlyBuiltins } from "../../helpers/disabled-tools.js";
 import { accountsFor } from "../../helpers/identity.js";
@@ -562,36 +564,29 @@ describe("waking on sub-agent deliveries", () => {
     const store = k.app.get(BackgroundTaskStore);
     const id = newTaskId();
     const startedAt = new Date(Date.now() - 5_000);
-    await store.insert({
+    await seedAcknowledgedTask(raw, {
       id,
       orgId,
       conversationId: child.conversationId,
       sandboxConversationId: conv,
-      // a row without a process: no instance to address
-      deviceId: null,
       runId: child.runId,
-      callId: "call-x",
       triggerAccountId: ownerId,
-      description: `Task ${id}`,
-      command: "true",
-      sid: "4242",
-      outputPath: taskOutputPath(id),
       startedAt,
-      deadlineAt: new Date(startedAt.getTime() + 3_600_000),
-      sandboxCreatedAt: new Date(),
     });
     release("child");
     await waitForTerminal(db, child.conversationId, 1, 30_000);
     // the parent's wake from the child's finish ends too
     await waitForTerminal(db, conv, 2, 30_000);
     // the finished child's task was not stopped: it can still wake the child
-    const task = await store.get(id);
+    const task = await withOrgScope(orgId, () => store.get(id));
     if (!task) throw new Error("task row missing");
     expect(task.status).toBe("running");
     expect(
-      await k.app
-        .get(BackgroundTaskFinisher)
-        .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+      await withOrgScope(orgId, () =>
+        k.app
+          .get(BackgroundTaskFinisher)
+          .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+      ),
     ).toBe(true);
     const finished = (await eventsOf(db, child.conversationId)).find(
       (e) => e.type === "background_task_finished",
@@ -1010,31 +1005,24 @@ async function finishChildTask(
   const store = k.app.get(BackgroundTaskStore);
   const id = newTaskId();
   const startedAt = new Date(Date.now() - 5_000);
-  await store.insert({
+  await seedAcknowledgedTask(raw, {
     id,
     orgId,
     conversationId: child.conversationId,
     sandboxConversationId: conv,
-    // a row without a process: no instance to address
-    deviceId: null,
     runId: child.runId,
-    callId: "call-x",
     triggerAccountId: ownerId,
-    description: `Task ${id}`,
-    command: "true",
-    sid: "4242",
-    outputPath: taskOutputPath(id),
     startedAt,
-    deadlineAt: new Date(startedAt.getTime() + 3_600_000),
-    sandboxCreatedAt: new Date(),
   });
   if (opts.finish === false) return { taskId: id };
-  const task = await store.get(id);
+  const task = await withOrgScope(orgId, () => store.get(id));
   if (!task) throw new Error("task row missing");
   expect(
-    await k.app
-      .get(BackgroundTaskFinisher)
-      .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+    await withOrgScope(orgId, () =>
+      k.app
+        .get(BackgroundTaskFinisher)
+        .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+    ),
   ).toBe(true);
   const finished = (await eventsOf(db, child.conversationId)).find(
     (e) => e.type === "background_task_finished" && e.payload.taskId === id,

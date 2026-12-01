@@ -11,8 +11,8 @@ import {
 /**
  * Device modes (auto mode spec §4.1–§4.3): who may choose auto mode, and the network each mode
  * gets. One pure function, {@link effectiveDevicePolicy}, combines the platform's switch
- * (`devices.outsideSandbox`), the org's (`outsideSandbox`, `deviceNetwork`) and the device's owner
- * ceiling (its B1 snapshot; null follows the platform and the org).
+ * (`devices.outsideSandbox`), the org's (`outsideSandbox`, `deviceNetwork`) and the device's
+ * mode. A device with no chosen mode follows the platform and the org.
  * It is a ceiling only: no device-chosen default mode selects how an operation runs (permission
  * runtime cutover 8.6); the conversation's permission profile does, within this ceiling.
  */
@@ -159,27 +159,18 @@ export function deviceNetwork(
   return { kind: "allowlist", hosts: orgAllowedDomains(deployment, org) };
 }
 
-/**
- * The effective device policy. `deviceMode` is the device's owner ceiling (its B1 snapshot or
- * narrowing switch; null = follow the platform and the org). A stored mode the platform or org forbids is cut, never honoured; the network follows the
- * resulting mode.
- */
+/** Resolve the device's chosen mode under the platform and org ceilings, then its network. */
 export function effectiveDevicePolicy(
   deployment: DeploymentDevicePolicy,
   org: OrgDeviceSettings,
   deviceMode: SandboxMode | null,
-  /** A cloud device's B1 outer network snapshot: the network never goes beyond it. */
-  outer: DeviceNetwork | null = null,
 ): EffectiveDevicePolicy {
   const allowedMode = allowedDeviceMode(deployment.fullAccess, org.outsideSandbox);
   const mode: SandboxMode = allowedMode === "sandbox" ? "sandbox" : (deviceMode ?? "auto");
   return {
     mode,
     allowedMode,
-    network:
-      outer === null
-        ? deviceNetwork(deployment, org, mode)
-        : intersectNetworks(deviceNetwork(deployment, org, mode), outer),
+    network: deviceNetwork(deployment, org, mode),
   };
 }
 
@@ -188,75 +179,6 @@ export const normalizeNetwork = (n: DeviceNetwork): DeviceNetwork =>
   n.kind === "open-public"
     ? { kind: "open-public", hosts: [] }
     : { kind: "allowlist", hosts: [...new Set(n.hosts.map((h) => h.toLowerCase()))].sort() };
-
-/**
- * The narrower of two networks (B1): the open public network is no limit; two allowlists keep the
- * hosts (or wildcards) of each that the other covers. Never wider than either.
- */
-export function intersectNetworks(a: DeviceNetwork, b: DeviceNetwork): DeviceNetwork {
-  if (a.kind === "open-public") return normalizeNetwork(b);
-  if (b.kind === "open-public") return normalizeNetwork(a);
-  const x = normalizeNetwork(a).hosts;
-  const y = normalizeNetwork(b).hosts;
-  return normalizeNetwork({
-    kind: "allowlist",
-    hosts: [
-      ...x.filter((h) => y.some((p) => coversHost(p, h))),
-      ...y.filter((h) => x.some((p) => coversHost(p, h))),
-    ],
-  });
-}
-
-/**
- * Whether `a` and `b` are the same mode, network kind and host set (null is never the same): the
- * one-time B1 reconciliation's exactness (`CloudPermissionSnapshots`), which still binds a migrated
- * instance to the exact limits it recorded. A running instance's change ignores the mode
- * ({@link AppliedLimits}).
- */
-export const sameAppliedExactly = (
-  a: AppliedLimits | null | undefined,
-  b: AppliedLimits,
-): boolean =>
-  a != null &&
-  a.mode === b.mode &&
-  JSON.stringify(normalizeNetwork(a.network)) === JSON.stringify(normalizeNetwork(b.network));
-
-/** A cloud device's B1 per-device authority: its owner Full ceiling and its outer network. */
-export interface CloudOwnerSnapshot {
-  fullAccess: boolean;
-  outerNetwork: DeviceNetwork;
-}
-
-/**
- * The B1 snapshot of a cloud device from its old effective policy (computed by the old algorithm,
- * `egress: none` included): Full where the old mode was auto, the old effective network as the
- * outer boundary. Known applied limits narrow it by intersection, never widen it: an instance that
- * really ran stricter keeps that boundary (`applied` null: unknown, nothing to intersect).
- */
-export function cloudSnapshotOf(
-  old: Pick<EffectiveDevicePolicy, "mode" | "network">,
-  applied: AppliedLimits | null = null,
-): CloudOwnerSnapshot {
-  const fullAccess = old.mode === "auto" && (applied === null || applied.mode === "auto");
-  return {
-    fullAccess,
-    outerNetwork:
-      applied === null
-        ? normalizeNetwork(old.network)
-        : intersectNetworks(old.network, applied.network),
-  };
-}
-
-/**
- * The mode a cloud device chose: the narrower of its old narrowing switch and its B1 owner
- * ceiling (false narrows to sandbox, true or not snapshotted follows the platform and the org). An
- * explicit sandbox switch (an old replica's write included) is never overridden.
- */
-export const cloudChosenMode = (row: {
-  mode: "sandbox" | null;
-  owner_full_access: boolean | null;
-}): SandboxMode | null =>
-  row.mode === "sandbox" || row.owner_full_access === false ? "sandbox" : null;
 
 /**
  * The limits the kernel wants for a device: what lifecycle create and update carry
@@ -281,8 +203,7 @@ export function providerLimits(limits: DeviceLimits): SandboxLimits {
  * a desired host the instance's list does not cover ({@link appliedLacksHost}, a host added to the
  * device's or the org's list, applied per the provider's `limitsApplyAt`: at the next use, or
  * after a file reset). Resources reach instances created afterwards. `mode` is recorded but never
- * decides a change ({@link sameApplied}, {@link appliedWider}; only the one-time B1 reconciliation
- * compares it, {@link sameAppliedExactly}):
+ * decides a change ({@link sameApplied}, {@link appliedWider}):
  * a cloud device has no outside of its sandbox and the mode never reaches a provider
  * ({@link providerLimits}), so a mode that follows the platform's or org's outside-sandbox setting
  * must not update every cloud instance when that setting is toggled (Docker would recreate it

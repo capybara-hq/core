@@ -6,6 +6,7 @@ import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
@@ -292,7 +293,7 @@ export class PluginScopeSync {
         waitMs: ORG_LOCK_WAIT_MS,
         ...(signal !== undefined && { signal }),
       },
-      () => this.syncRecorded(itemId, orgId, opts.finalTry === true),
+      () => withOrgScope(orgId, () => this.syncRecorded(itemId, orgId, opts.finalTry === true)),
     );
   }
 
@@ -332,7 +333,7 @@ export class PluginScopeSync {
         "builtin",
         "disabled",
         "deleted_at",
-        "awaiting_confirmation",
+
         "latest_version",
         "platform_synced_version",
       ])
@@ -388,8 +389,6 @@ export class PluginScopeSync {
         }
         return "unchanged";
       }
-      // Never installed while not usable: an org upload still waiting for the super admin
-      // (ruling P3-9) has nothing confirmed to install
       if (!isUsable(item)) return "unchanged";
       // The platform's version (one per deployment, Task 7); the latest import before the first sync
       const version = item.platform_synced_version ?? item.latest_version;

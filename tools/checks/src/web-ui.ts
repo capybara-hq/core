@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { BOX_PENDING, type BoxPending, boxFindings } from "./box-in-box.js";
+import { boxFindings } from "./box-in-box.js";
 import { breakpointFindings } from "./design-breakpoint.js";
 import {
   DUAL_RENDER_PENDING,
@@ -21,8 +21,6 @@ import {
 import { shellAccessFindings } from "./web-shell-access.js";
 import {
   dialogFooterTreeFindings,
-  FOOTER_PENDING,
-  type FooterPending,
   filtersScopeTreeFindings,
   loadMoreTreeFindings,
   resolveWebModule,
@@ -32,11 +30,8 @@ import {
   templateOnlyPropsTreeFindings,
 } from "./web-ui-responsive.js";
 
-export { BOX_PENDING, type BoxPending } from "./box-in-box.js";
 export { DUAL_RENDER_PENDING, type DualRenderPending } from "./design-dual-render.js";
 export {
-  FOOTER_PENDING,
-  type FooterPending,
   SIZE_BRANCH_ALLOWED,
   type SizeBranchAllowed,
 } from "./web-ui-responsive.js";
@@ -44,7 +39,6 @@ export {
 /** The allowlists and ratchets of the responsive rules (`web-ui-size-branch` & co.). */
 export interface ResponsiveLists {
   sizeAllowed: readonly SizeBranchAllowed[];
-  footerPending?: readonly FooterPending[];
   dualPending: readonly DualRenderPending[];
 }
 export type { Finding };
@@ -586,27 +580,11 @@ function viewUsesTemplate(file: string, p: ParsedFile): boolean {
   return false;
 }
 
-/**
- * Server-rendered pages (spec docs/superpowers/specs/2026-11-01-web-ssr-design.md §9).
- * `SSR_PENDING` lists the page files not migrated yet. It is a ratchet: a listed file is exempt from
- * the `web-ssr-*` rules (not from other web-ui rules), an entry whose file no longer violates one
- * (or no longer exists) fails as `web-ssr-stale-pending`, and nothing may be added: a new page
- * is written server-first. Each migration batch removes its entries.
- */
-export interface SsrPending {
-  /** Relative to apps/web/src, with `/` separators. */
-  path: string;
-  reason: string;
-}
-/** Empty since the web SSR plan's last batch (Task 11): every page is server-first. */
-export const SSR_PENDING: readonly SsrPending[] = [];
-
 const SSR_RULES = {
   loading: "web-ssr-loading-file",
   client: "web-ssr-client-page",
   location: "web-ssr-location",
   viewValue: "web-ssr-view-value-import",
-  stale: "web-ssr-stale-pending",
 } as const;
 const SSR_EXEMPT = /\/\/\s*ssr-exempt:(.*)$/;
 /** Hooks whose function argument runs during render (so a location read there is a render read). */
@@ -792,54 +770,12 @@ function ssrFindings(file: string, p: ParsedFile, segs: string[]): Finding[] {
   return out;
 }
 
-/** Drops the web-ssr findings of the pending files; reports stale and missing entries. */
-function applySsrPending(
-  findings: Finding[],
-  webSrcDir: string,
-  pending: readonly SsrPending[],
-): Finding[] {
-  const isSsr = (f: Finding) => f.rule.startsWith("web-ssr-");
-  const abs = (path: string) => join(webSrcDir, ...path.split("/"));
-  const listed = new Set(pending.map((e) => abs(e.path)));
-  const out = findings.filter((f) => !(isSsr(f) && listed.has(f.file)));
-  for (const e of pending) {
-    const file = abs(e.path);
-    const hit = findings.some((f) => isSsr(f) && f.file === file);
-    if (!existsSync(file))
-      out.push({
-        file,
-        line: 1,
-        rule: SSR_RULES.stale,
-        message: `SSR_PENDING entry ${e.path} does not exist; remove it from SSR_PENDING in tools/checks/src/web-ui.ts`,
-      });
-    else if (!hit)
-      out.push({
-        file,
-        line: 1,
-        rule: SSR_RULES.stale,
-        message: `${e.path} no longer violates a web-ssr rule; remove its SSR_PENDING entry in tools/checks/src/web-ui.ts (the list only shrinks)`,
-      });
-  }
-  return out;
-}
-
 /**
  * Query-cache conventions (spec docs/superpowers/specs/2026-11-03-web-query-cache-design.md §8):
  * every network read of the web app is a `defineQuery` (`lib/query/define.ts`, hook-free: server
  * layouts import it), every write a `useAppMutation` (`lib/query/mutation.ts`), keys come
  * from `lib/query/keys.ts`, and a route's first-paint reads are listed in `lib/query/routes.ts`.
- * `QUERY_PENDING` lists the files not converted yet. It is a ratchet like `SSR_PENDING`: a listed
- * file is exempt from the `web-query-*` rules (not from other web-ui rules), an entry whose file no
- * longer violates one (or no longer exists) fails as `web-query-stale-pending`, and nothing may be
- * added. Each migration task removes its entries; the last one leaves the list empty.
  */
-export interface QueryPending {
-  /** Relative to apps/web/src, with `/` separators. */
-  path: string;
-  reason: string;
-}
-export const QUERY_PENDING: readonly QueryPending[] = [];
-
 const QUERY_RULES = {
   noDirectRead: "web-query-no-direct-read",
   keys: "web-query-keys",
@@ -847,7 +783,6 @@ const QUERY_RULES = {
   pageRead: "web-query-page-read",
   routeTable: "web-query-route-table",
   routeClientImport: "web-query-route-client-import",
-  stale: "web-query-stale-pending",
 } as const;
 const QUERY_SPEC = "docs/superpowers/specs/2026-11-03-web-query-cache-design.md §8";
 const QUERY_EXEMPT = /\/\/\s*query-exempt:(.*)$/;
@@ -1232,37 +1167,6 @@ function routeTableFindings(webSrcDir: string): Finding[] {
   return out;
 }
 
-/** Drops the web-query findings of the pending files; reports stale and missing entries. */
-function applyQueryPending(
-  findings: Finding[],
-  webSrcDir: string,
-  pending: readonly QueryPending[],
-): Finding[] {
-  const isQuery = (f: Finding) => f.rule.startsWith("web-query-");
-  const abs = (path: string) => join(webSrcDir, ...path.split("/"));
-  const listed = new Set(pending.map((e) => abs(e.path)));
-  const out = findings.filter((f) => !(isQuery(f) && listed.has(f.file)));
-  for (const e of pending) {
-    const file = abs(e.path);
-    const hit = findings.some((f) => isQuery(f) && f.file === file);
-    if (!existsSync(file))
-      out.push({
-        file,
-        line: 1,
-        rule: QUERY_RULES.stale,
-        message: `QUERY_PENDING entry ${e.path} does not exist; remove it from QUERY_PENDING in tools/checks/src/web-ui.ts`,
-      });
-    else if (!hit)
-      out.push({
-        file,
-        line: 1,
-        rule: QUERY_RULES.stale,
-        message: `${e.path} no longer violates a web-query rule; remove its QUERY_PENDING entry in tools/checks/src/web-ui.ts (the list only shrinks)`,
-      });
-  }
-  return out;
-}
-
 /**
  * Characters that were used as icons. They render inconsistently across fonts and carry no
  * accessible name; icons come from `<Icon>` (packages/design/src/icons). Box-drawing, `⌘`, `↵`,
@@ -1413,24 +1317,10 @@ const OLDER_KERNEL_RULE = "web-ui-older-kernel";
 const OLDER_KERNEL_RE = /older kernel|older logs|旧内核/i;
 
 /**
- * Files whose older-kernel lines wait for another branch, with the reason (a path relative to
- * `apps/web/src`).
- */
-export const OLDER_KERNEL_PENDING: readonly { file: string; reason: string }[] = [
-  {
-    file: "lib/org-settings.ts",
-    reason:
-      "the sandbox settings fields are being reworked on the devices branch (design review 2026-11-16)",
-  },
-];
-
-/**
  * The web is released with the kernel (no compatibility before 0.1.0): a branch, type or comment that
  * handles "an older kernel" (or its "older logs") is dead code. A text scan, comments included.
  */
-function olderKernelFindings(file: string, webSrcDir: string): Finding[] {
-  const rel = relative(webSrcDir, file).split(sep).join("/");
-  if (OLDER_KERNEL_PENDING.some((p) => p.file === rel)) return [];
+function olderKernelFindings(file: string): Finding[] {
   const out: Finding[] = [];
   readFileSync(file, "utf8")
     .split("\n")
@@ -1484,18 +1374,13 @@ function checkDesign(designSrcDir: string): Finding[] {
 }
 
 /**
- * 界面规范：apps/web/src 只能用 @capybara-hq/design 搭界面（导入边界、样式归属、页面模板、颜色字面量），
- * packages/design/src 的颜色字面量只能在 styles/tokens.css。
+ * Enforces the design import, style, template and color rules for the web and design packages.
  */
 export function checkWebUi(
   webSrcDir: string,
   designSrcDir: string,
-  pending: readonly SsrPending[] = SSR_PENDING,
-  queryPending: readonly QueryPending[] = QUERY_PENDING,
-  boxPending: readonly BoxPending[] = BOX_PENDING,
   responsive: ResponsiveLists = {
     sizeAllowed: SIZE_BRANCH_ALLOWED,
-    footerPending: FOOTER_PENDING,
     dualPending: DUAL_RENDER_PENDING,
   },
 ): Finding[] {
@@ -1503,7 +1388,7 @@ export function checkWebUi(
   const readers = kernelReaders(webSrcDir);
   for (const { file, isTest } of listSourceFiles(webSrcDir)) {
     findings.push(...checkWebFile(file, isTest, webSrcDir, readers));
-    findings.push(...olderKernelFindings(file, webSrcDir));
+    findings.push(...olderKernelFindings(file));
   }
   findings.push(...routeTableFindings(webSrcDir));
   for (const css of listCssFiles(webSrcDir)) {
@@ -1521,8 +1406,8 @@ export function checkWebUi(
   findings.push(...sizeBranchTreeFindings(webSrcDir, responsive.sizeAllowed));
   findings.push(...filtersScopeTreeFindings(webSrcDir));
   findings.push(...templateOnlyPropsTreeFindings(webSrcDir));
-  findings.push(...dialogFooterTreeFindings(webSrcDir, responsive.footerPending ?? FOOTER_PENDING));
+  findings.push(...dialogFooterTreeFindings(webSrcDir));
   findings.push(...loadMoreTreeFindings(webSrcDir));
-  findings.push(...boxFindings(webSrcDir, boxPending));
-  return applyQueryPending(applySsrPending(findings, webSrcDir, pending), webSrcDir, queryPending);
+  findings.push(...boxFindings(webSrcDir));
+  return findings;
 }
