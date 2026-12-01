@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { ModelRequest, ObjectStore } from "@capybara-hq/plugin-sdk";
 import {
@@ -735,25 +734,18 @@ describe("清理", () => {
         contentType: "image/png",
         bytes: new Uint8Array(PNG),
       });
-    // a chat attachment row left by the 0190 copy (its object is now a blob's)
-    const chat = randomUUID();
-    await k.app
-      .get(StorageService)
-      .kernel(orgId)
-      .put(`attachments/${chat}`, PNG, { contentType: "image/png", size: PNG.length });
-    await db
-      .insertInto("attachments")
-      .values({
-        id: chat,
-        org_id: orgId,
-        account_id: ownerId,
-        name: "draft.png",
-        content_type: "image/png",
-        size: PNG.length,
-        object_key: `attachments/${chat}`,
-        status: "ready",
-      })
-      .execute();
+    // The pre-contract database can still hold a chat row naming a library blob.
+    const chat = await seedLibraryFile(k.app, orgId, ownerId, {
+      name: "draft.png",
+      contentType: "image/png",
+      bytes: PNG,
+    });
+    const key = await blobKeyOf(db, chat);
+    await sql`INSERT INTO capybara.attachments
+      (id, org_id, account_id, name, content_type, size, object_key, status, purpose)
+      VALUES (${chat}, ${orgId}, ${ownerId}, 'draft.png', 'image/png', ${PNG.length}, ${key}, 'ready', 'chat')`.execute(
+      db,
+    );
     const fresh = await k.app
       .get(AttachmentsService)
       .createFromBytes(orgId, ownerId, "agent-avatar", {
@@ -772,7 +764,7 @@ describe("清理", () => {
     expect(left.map((r) => r.id).sort()).toEqual([chat, fresh.id].sort());
     const store = k.app.get(StorageService).kernel(orgId);
     expect(await store.head(`agent-avatars/${stale.id}`)).toBeNull();
-    expect(await store.head(`attachments/${chat}`)).not.toBeNull();
+    expect(await store.head(key)).not.toBeNull();
   });
 
   it("删对象失败：行保持 deleting、对象还在；下次运行重试成功", async () => {
