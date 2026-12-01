@@ -2646,6 +2646,7 @@
   },
   "connectors": {
     "title": "Connectors",
+    "description": "The connectors this organization can use. Org admins add and configure them; members connect the ones that sign in per person.",
     "new": "Add connector",
     "myConnections": "My connections",
     "empty": "No connectors yet.",

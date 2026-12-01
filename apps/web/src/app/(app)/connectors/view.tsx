@@ -123,6 +123,7 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
   const header = {
     path: [...scope, pw("connectors")],
     title: t("title"),
+    description: t("description"),
     actions: [
       ...(manage
         ? [{ label: t("new"), variant: "primary" as const, href: "/connectors/install" }]

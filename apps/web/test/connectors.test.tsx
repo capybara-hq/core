@@ -107,36 +107,45 @@ const enableOf = (tool: string, locale: "zh" | "en" = "en") =>
   DESIGN[locale].enableOf.replace("{tool}", tool);
 
 describe("连接器列表（ListPage，卡片）", () => {
-  it.each(LOCALES)("列出连接器；管理员有「添加连接器」，点击卡片进入详情（%s）", async (locale) => {
-    const m = msgs[locale];
-    stubApi({
-      "GET /api/v1/orgs/o1/connectors": () => json(200, { connectors: [summary()] }),
-      [COMPONENTS]: () => json(200, { components: [] }),
-    });
-    const { container } = await renderList({ locale });
-    expect(container.querySelector('[data-template="ListPage"]')).not.toBeNull();
-    const list = await screen.findByRole("list", { name: m.connectors.title });
-    const card = within(list).getByRole("listitem");
-    expect(card.textContent).toContain(m.connectors.auth.none);
-    expect(within(card).getByText(m.connectors.status.active)).toBeTruthy();
-    expect(screen.getByRole("link", { name: m.connectors.new }).getAttribute("href")).toBe(
-      "/connectors/install",
-    );
-    expect(within(card).getByRole("link", { name: "Fixture" }).getAttribute("href")).toBe(
-      "/connectors/app1",
-    );
-  });
+  it.each(LOCALES)(
+    "shows the description, connector cards and add link for admins (%s)",
+    async (locale) => {
+      const m = msgs[locale];
+      stubApi({
+        "GET /api/v1/orgs/o1/connectors": () => json(200, { connectors: [summary()] }),
+        [COMPONENTS]: () => json(200, { components: [] }),
+      });
+      const { container } = await renderList({ locale });
+      expect(container.querySelector('[data-template="ListPage"]')).not.toBeNull();
+      expect(screen.getByText(m.connectors.description)).toBeTruthy();
+      const list = await screen.findByRole("list", { name: m.connectors.title });
+      const card = within(list).getByRole("listitem");
+      expect(card.textContent).toContain(m.connectors.auth.none);
+      expect(within(card).getByText(m.connectors.status.active)).toBeTruthy();
+      expect(screen.getByRole("link", { name: m.connectors.new }).getAttribute("href")).toBe(
+        "/connectors/install",
+      );
+      expect(within(card).getByRole("link", { name: "Fixture" }).getAttribute("href")).toBe(
+        "/connectors/app1",
+      );
+    },
+  );
 
-  it("普通成员看不到「添加连接器」；空状态", async () => {
-    stubApi({
-      "GET /api/v1/orgs/o1/connectors": () => json(200, { connectors: [] }),
-      [COMPONENTS]: () => json(200, { components: [] }),
-    });
-    await renderList({ me: MEMBER });
-    expect(await screen.findByText(en.connectors.empty)).toBeTruthy();
-    expect(screen.queryByRole("link", { name: en.connectors.new })).toBeNull();
-    expect(screen.queryByRole("button", { name: en.connectors.new })).toBeNull();
-  });
+  it.each(LOCALES)(
+    "shows the same description and empty state for members (%s)",
+    async (locale) => {
+      const m = msgs[locale].connectors;
+      stubApi({
+        "GET /api/v1/orgs/o1/connectors": () => json(200, { connectors: [] }),
+        [COMPONENTS]: () => json(200, { components: [] }),
+      });
+      await renderList({ me: MEMBER, locale });
+      expect(screen.getByText(m.description)).toBeTruthy();
+      expect(await screen.findByText(m.empty)).toBeTruthy();
+      expect(screen.queryByRole("link", { name: m.new })).toBeNull();
+      expect(screen.queryByRole("button", { name: m.new })).toBeNull();
+    },
+  );
 });
 
 describe("/connectors: a card per connector and per template of a plugin on in the org", () => {
@@ -1674,6 +1683,7 @@ describe("the connectors pages render on the server (web-SSR spec §6)", () => {
       if (document.querySelector('[data-template="ListPage"]') === null) throw new Error("no page");
     });
     expect(document.querySelector("[aria-busy='true']")).not.toBeNull();
+    expect(screen.getByText(en.connectors.description)).toBeTruthy();
     expect(screen.queryByText("Fixture")).toBeNull();
     await act(async () => release());
     expect(await screen.findByText("Fixture")).toBeTruthy();
