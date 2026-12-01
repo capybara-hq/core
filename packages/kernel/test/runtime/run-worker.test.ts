@@ -8,7 +8,7 @@ import { conversationTopic, EventLog } from "../../src/conversations/event-log.j
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { currentScope } from "../../src/infra/database/org-scope.js";
+import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
 import { LangGraphLoop } from "../../src/runtime/langgraph-loop.js";
 import type { AgentLoop, LoopContext, LoopOutcome } from "../../src/runtime/loop.js";
@@ -1086,19 +1086,21 @@ describe("RunWorker（默认 loop、R29 失败与孤儿运行）", () => {
   });
 
   it("agent 已软删除的会话：ensureRun 不起运行", async () => {
-    const { agentId, convId } = await setup();
-    await api.app.get(EventLog).append(convId, [
-      {
-        type: "user_message",
-        payload: { content: [{ type: "text", text: "echo:x" }], authorAccountId: ownerId },
-      },
-    ]);
+    const { orgId, agentId, convId } = await setup();
+    await withOrgScope(orgId, () =>
+      api.app.get(EventLog).append(convId, [
+        {
+          type: "user_message",
+          payload: { content: [{ type: "text", text: "echo:x" }], authorAccountId: ownerId },
+        },
+      ]),
+    );
     await db
       .updateTable("agents")
       .set({ deleted_at: sql`now()` })
       .where("id", "=", agentId)
       .execute();
-    expect(await api.app.get(RunQueue).ensureRun(convId)).toBeNull();
+    expect(await withOrgScope(orgId, () => api.app.get(RunQueue).ensureRun(convId))).toBeNull();
     expect(await runsOf(db, convId)).toEqual([]);
   });
 

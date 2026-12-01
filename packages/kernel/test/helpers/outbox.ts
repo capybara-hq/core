@@ -1,5 +1,6 @@
 import type { INestApplicationContext } from "@nestjs/common";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { OutboxDispatcher } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { waitFor } from "./runs.js";
 
@@ -28,13 +29,14 @@ export async function drainOutbox(
   await app.get(OutboxDispatcher).dispatchDue(500);
   const db = app.get(KernelDb);
   await waitFor(
-    async () => {
-      let q = db.selectFrom("outbox").select("id").where("dead_at", "is", null);
-      if (filter.queue !== undefined) q = q.where("queue", "=", filter.queue);
-      if (filter.jobName !== undefined) q = q.where("job_name", "=", filter.jobName);
-      if (filter.jobId !== undefined) q = q.where("job_id", "=", filter.jobId);
-      return (await q.limit(1).execute()).length === 0;
-    },
+    () =>
+      asPlatform("inspect the test relay’s undelivered jobs across organizations", async () => {
+        let q = db.selectFrom("outbox").select("id").where("dead_at", "is", null);
+        if (filter.queue !== undefined) q = q.where("queue", "=", filter.queue);
+        if (filter.jobName !== undefined) q = q.where("job_name", "=", filter.jobName);
+        if (filter.jobId !== undefined) q = q.where("job_id", "=", filter.jobId);
+        return (await q.limit(1).execute()).length === 0;
+      }),
     timeoutMs,
     `the owed outbox rows ${JSON.stringify(filter)} delivered`,
   );

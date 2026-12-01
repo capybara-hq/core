@@ -8,6 +8,7 @@ import { getQueueToken } from "@nestjs/bullmq";
 import { Inject, Injectable, Module } from "@nestjs/common";
 import { DelayedError, Job, type Queue, UnrecoverableError, type Worker } from "bullmq";
 import { sql } from "kysely";
+import { resolveConversationOrg } from "../conversations/job-org.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import {
@@ -21,6 +22,7 @@ import { STALE_RECONCILE_PERIODS } from "../extensions/lifecycle-topics.js";
 import { queryUsageSubscribers } from "../extensions/usage-subscribers.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
@@ -259,7 +261,18 @@ export class UsageReporter {
     await w?.close().catch(() => {});
   }
 
-  /** The payload of a job: a `usage` event's or a `model_usage` row's; null when it is gone. */
+  private async modelUsageOrg(usageId: string): Promise<string | undefined> {
+    // org-filter: deployment-wide lookup of the owner of a queued model usage id
+    const row = await asPlatform("resolve the org of a queued model usage report", () =>
+      this.db
+        .selectFrom("model_usage")
+        .select("org_id")
+        .where("id", "=", usageId)
+        .executeTakeFirst(),
+    );
+    return row?.org_id;
+  }
+
   private payloadOfJob(data: UsageReportJob): Promise<UsageReportPayload | null> {
     return data.usageId !== undefined
       ? this.payloadOfUsage(data.usageId)
@@ -331,12 +344,17 @@ export class UsageReporter {
   private async markFailed(data: UsageReportJob): Promise<void> {
     if (data.usageId === undefined) return;
     try {
-      await this.db
-        .updateTable("model_usage")
-        .set({ report_failed_at: sql<Date>`now()` as unknown as Date })
-        .where("id", "=", data.usageId)
-        .where("reported_at", "is", null)
-        .execute();
+      const usageId = data.usageId;
+      const orgId = await this.modelUsageOrg(usageId);
+      if (orgId === undefined) return;
+      await withOrgScope(orgId, () =>
+        this.db
+          .updateTable("model_usage")
+          .set({ report_failed_at: sql<Date>`now()` as unknown as Date })
+          .where("id", "=", usageId)
+          .where("reported_at", "is", null)
+          .execute(),
+      );
     } catch (err) {
       this.log.warn("cannot mark a model usage report as given up", { usageId: data.usageId, err });
     }
@@ -439,6 +457,15 @@ export class UsageReporter {
 
   /** One delivery job (the `@Processor` of {@link USAGE_REPORT_QUEUE} calls it). */
   async process(j: Job<UsageReportJob>, token: string | undefined): Promise<void> {
+    const orgId =
+      j.data.usageId === undefined
+        ? await resolveConversationOrg(this.db, j.data.conversationId)
+        : await this.modelUsageOrg(j.data.usageId);
+    if (orgId === undefined) return;
+    return withOrgScope(orgId, () => this.deliver(j, token));
+  }
+
+  private async deliver(j: Job<UsageReportJob>, token: string | undefined): Promise<void> {
     const payload = await this.payloadOfJob(j.data);
     // conversation deleted meanwhile: nothing to report
     if (payload === null) return;

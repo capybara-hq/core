@@ -2109,11 +2109,7 @@
     "platform/ops-conversations.test.ts"
   ],
   "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.admit|attachments|df1a73cb2bc22a68": [
-    "attachments/attachments.http.test.ts",
     "platform/ops-uploads.test.ts"
-  ],
-  "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.bindRead|attachments|024187a492930c96": [
-    "attachments/attachments.http.test.ts"
   ],
   "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.discardUpload|attachments|e1e26e8a0b94af8a": [
     "platform/ops-uploads.test.ts"
@@ -2128,18 +2124,10 @@
   "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.finalize|attachments|fd5127002668f387": [
     "skills/skills.http.test.ts"
   ],
-  "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.insertReadIntent|attachments|9f191a844fb0af7e": [
-    "attachments/attachments.http.test.ts"
-  ],
-  "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.insertReadIntent|conversations|9f191a844fb0af7e": [
-    "attachments/attachments.http.test.ts"
-  ],
   "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.insertUploadIntent|attachments|aa3f9caf4d80769d": [
-    "attachments/attachments.http.test.ts",
     "platform/ops-uploads.test.ts"
   ],
   "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.markStored|attachments|06e3ab21b8123ace": [
-    "attachments/attachments.http.test.ts",
     "platform/ops-uploads.test.ts"
   ],
   "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.mediaInfo|attachments|12cfd0551d232936": [
@@ -2147,22 +2135,11 @@
     "files/library.http.test.ts",
     "tools/sandbox/read-images.test.ts"
   ],
-  "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.prepareAgentAvatar|attachments|4d9ba944697de9f6": [
-    "attachments/attachments.http.test.ts"
-  ],
-  "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.prepareAgentAvatar|attachments|dc2714b12a2e7661": [
-    "attachments/attachments.http.test.ts"
-  ],
   "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.readSkillPackage|attachments|7cd849daaba2fcba": [
-    "attachments/attachments.http.test.ts",
     "platform/ops-uploads.test.ts"
   ],
   "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.readSkillPackage|attachments|f6b3b88e068b9902": [
-    "attachments/attachments.http.test.ts",
     "platform/ops-uploads.test.ts"
-  ],
-  "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.storeRead|attachments|8ab92d11141a15fa": [
-    "attachments/attachments.http.test.ts"
   ],
   "packages/kernel/src/conversations/conversations.service.ts|ConversationsService.createIn|conversations|d64406dc6c70e5f7": [
     "automations/fire-outbox.test.ts",
@@ -2188,14 +2165,12 @@
   "packages/kernel/src/conversations/conversations.service.ts|ConversationsService.deletionSubject|conversations|25c9414df734a2be": [
     "background/managed-launch.test.ts",
     "platform/ops-conversations.test.ts",
-    "platform/permission-lock-order.test.ts",
-    "runtime/subagents/outbox-tree.test.ts"
+    "platform/permission-lock-order.test.ts"
   ],
   "packages/kernel/src/conversations/conversations.service.ts|ConversationsService.deletionSubject|conversations|74d870674e83ea63": [
     "background/managed-launch.test.ts",
     "platform/ops-conversations.test.ts",
-    "platform/permission-lock-order.test.ts",
-    "runtime/subagents/outbox-tree.test.ts"
+    "platform/permission-lock-order.test.ts"
   ],
   "packages/kernel/src/conversations/conversations.service.ts|ConversationsService.findCreated|conversations|5b729d036dd0c080": [
     "automations/fire-outbox.test.ts",
@@ -2245,13 +2220,11 @@
   ],
   "packages/kernel/src/conversations/conversations.service.ts|ConversationsService.markDeleted|conversations|766008c37bc30794": [
     "background/managed-launch.test.ts",
-    "platform/ops-conversations.test.ts",
-    "runtime/subagents/outbox-tree.test.ts"
+    "platform/ops-conversations.test.ts"
   ],
   "packages/kernel/src/conversations/conversations.service.ts|ConversationsService.markDeleted|conversations|7b27bf821519dfa9": [
     "background/managed-launch.test.ts",
-    "platform/ops-conversations.test.ts",
-    "runtime/subagents/outbox-tree.test.ts"
+    "platform/ops-conversations.test.ts"
   ],
   "packages/kernel/src/conversations/conversations.service.ts|ConversationsService.postIn|conversations|7b27bf821519dfa9": [
     "devices/binding.test.ts",
@@ -2356,7 +2329,6 @@
     "channels/outbound.test.ts",
     "channels/outbox-delivery.test.ts",
     "conversations/agent-tree.http.test.ts",
-    "conversations/compact.http.test.ts",
     "conversations/prompt-suggestions.test.ts",
     "conversations/queue-skill.http.test.ts",
     "conversations/subagents.http.test.ts",
@@ -2382,11 +2354,7 @@
     "runtime/subagents/cancel.test.ts",
     "runtime/subagents/dispatch.test.ts",
     "runtime/subagents/limits.test.ts",
-    "runtime/subagents/outbox-tree.test.ts",
-    "runtime/subagents/permissions.test.ts",
     "runtime/subagents/wake.test.ts",
-    "runtime/usage-report.test.ts",
-    "runtime/waits.test.ts",
     "sandbox/permission-call-grants.test.ts",
     "sandbox/review-classifier.test.ts",
     "sandbox/review-pipeline.test.ts",
@@ -2441,9 +2409,7 @@
     "channels/outbox-delivery.test.ts",
     "conversations/agent-tree.http.test.ts",
     "conversations/archive.http.test.ts",
-    "conversations/compact.http.test.ts",
     "conversations/conversation-search.http.test.ts",
-    "conversations/conversations.http.test.ts",
     "conversations/files.http.test.ts",
     "conversations/project-files-send.test.ts",
     "conversations/prompt-suggestion-job.test.ts",
@@ -2506,21 +2472,13 @@
     "runtime/project-knowledge.test.ts",
     "runtime/queued-abort.test.ts",
     "runtime/run-context.http.test.ts",
-    "runtime/run-orphan-check.test.ts",
-    "runtime/run-queue-outbox.test.ts",
-    "runtime/run-worker.test.ts",
     "runtime/stream.http.test.ts",
     "runtime/subagents/background-recovery.test.ts",
     "runtime/subagents/cancel.test.ts",
     "runtime/subagents/dispatch.test.ts",
     "runtime/subagents/limits.test.ts",
-    "runtime/subagents/outbox-tree.test.ts",
-    "runtime/subagents/permissions.test.ts",
     "runtime/subagents/wake.test.ts",
     "runtime/tools-loop.test.ts",
-    "runtime/usage-report-outbox.test.ts",
-    "runtime/usage-report.test.ts",
-    "runtime/waits.test.ts",
     "sandbox/cloud-permission-snapshot-driver.test.ts",
     "sandbox/cloud-permission-snapshot.test.ts",
     "sandbox/device-code-pipeline.test.ts",
@@ -2610,9 +2568,7 @@
     "channels/outbox-delivery.test.ts",
     "conversations/agent-tree.http.test.ts",
     "conversations/archive.http.test.ts",
-    "conversations/compact.http.test.ts",
     "conversations/conversation-search.http.test.ts",
-    "conversations/conversations.http.test.ts",
     "conversations/files.http.test.ts",
     "conversations/project-files-send.test.ts",
     "conversations/prompt-suggestion-job.test.ts",
@@ -2670,21 +2626,15 @@
     "runtime/project-knowledge.test.ts",
     "runtime/queued-abort.test.ts",
     "runtime/run-context.http.test.ts",
-    "runtime/run-orphan-check.test.ts",
-    "runtime/run-queue-outbox.test.ts",
-    "runtime/run-worker.test.ts",
     "runtime/stream.http.test.ts",
     "runtime/subagents/background-recovery.test.ts",
     "runtime/subagents/cancel.test.ts",
     "runtime/subagents/dispatch.test.ts",
     "runtime/subagents/limits.test.ts",
-    "runtime/subagents/outbox-tree.test.ts",
     "runtime/subagents/permissions.test.ts",
     "runtime/subagents/wake.test.ts",
     "runtime/tools-loop.test.ts",
-    "runtime/usage-report-outbox.test.ts",
     "runtime/usage-report.test.ts",
-    "runtime/waits.test.ts",
     "sandbox/cloud-permission-snapshot-driver.test.ts",
     "sandbox/cloud-permission-snapshot.test.ts",
     "sandbox/device-code-pipeline.test.ts",
@@ -2999,8 +2949,7 @@
     "automations/marker.test.ts"
   ],
   "packages/kernel/src/conversations/queue.service.ts|ConversationQueue.resumeIn|conversations|342f7c6346e79c81": [
-    "automations/marker.test.ts",
-    "runtime/subagents/outbox-tree.test.ts"
+    "automations/marker.test.ts"
   ],
   "packages/kernel/src/conversations/queue.ts|appendQueuedIn|conversations|4f2e0ce3418c398b": [
     "automations/subject-mode.test.ts"
@@ -3042,8 +2991,6 @@
     "runtime/run-orphan-check.test.ts",
     "runtime/subagents/background-recovery.test.ts",
     "runtime/subagents/cancel.test.ts",
-    "runtime/subagents/outbox-tree.test.ts",
-    "runtime/waits.test.ts",
     "subagents/forked-skill.e2e.test.ts",
     "tools/network-approvals.test.ts"
   ],
@@ -3341,7 +3288,6 @@
     "runtime/stream.http.test.ts",
     "runtime/subagents/background-recovery.test.ts",
     "runtime/subagents/cancel.test.ts",
-    "runtime/subagents/outbox-tree.test.ts",
     "runtime/subagents/wake.test.ts",
     "tools/questions-skip.test.ts",
     "tools/send-message.test.ts"
@@ -6115,7 +6061,6 @@
     "runtime/subagents/cancel.test.ts"
   ],
   "packages/kernel/src/runtime/run-execution.ts|RunExecution.claim|conversations|b4cb057d105289ad": [
-    "agents/agents-tools.test.ts",
     "attachments/attachments.http.test.ts",
     "automations/acceptance.test.ts",
     "automations/automations.http.test.ts",
@@ -6128,8 +6073,6 @@
     "automations/marker.test.ts",
     "automations/network-grants.test.ts",
     "automations/subject-mode.test.ts",
-    "background/background.http.test.ts",
-    "background/poll.test.ts",
     "background/wake.test.ts",
     "catalog/agent-templates.test.ts",
     "channels/approval-person-fields.test.ts",
@@ -6154,8 +6097,6 @@
     "conversations/titles.test.ts",
     "device-access/device-access.test.ts",
     "devices/binding.test.ts",
-    "devices/devices.http.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/judge-abort.test.ts",
     "evals/judge.test.ts",
     "evals/label.test.ts",
@@ -6172,17 +6113,14 @@
     "lifecycle/graceful-shutdown.test.ts",
     "models/embedding-hooks.test.ts",
     "models/enablement.http.test.ts",
-    "orgs/offboarding-outbox.test.ts",
     "platform/accounts-create-e2e.test.ts",
     "platform/file-ref.test.ts",
     "platform/handoff-view.test.ts",
-    "platform/ops-agent-register-skill.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-extension-config.test.ts",
     "platform/ops-members.test.ts",
     "platform/ops-uploads.test.ts",
-    "platform/permission-lock-order.test.ts",
     "platform/platform-e2e-phase2.test.ts",
     "platform/platform-e2e.test.ts",
     "platform/secure-input-e2e.test.ts",
@@ -6196,10 +6134,8 @@
     "runtime/mention-tools.test.ts",
     "runtime/model-switch.test.ts",
     "runtime/permission-activation.test.ts",
-    "runtime/permission-context-recorder.test.ts",
     "runtime/permission-context-requests.test.ts",
     "runtime/plugin-context.test.ts",
-    "runtime/project-knowledge.test.ts",
     "runtime/queued-abort.test.ts",
     "runtime/run-context.http.test.ts",
     "runtime/run-orphan-check.test.ts",
@@ -6224,7 +6160,6 @@
     "sandbox/review-acceptance.test.ts",
     "sandbox/review-classifier.test.ts",
     "sandbox/review-pipeline.test.ts",
-    "sandbox/sandbox-file-reader.test.ts",
     "skills/invoke.http.test.ts",
     "skills/manual-invocation.e2e.test.ts",
     "skills/platform-skills.test.ts",
@@ -6246,15 +6181,12 @@
     "tools/oauth/oauth.http.test.ts",
     "tools/profile-step.test.ts",
     "tools/questions-skip.test.ts",
-    "tools/sandbox/file-tools.test.ts",
-    "tools/sandbox/managed-builtins.test.ts",
     "tools/sandbox/read-before-write.test.ts",
     "tools/sandbox/read-images.test.ts",
     "tools/sandbox/run-budget.test.ts",
     "tools/sandbox/run-unlimited.test.ts",
     "tools/sandbox/sandbox-tools.test.ts",
     "tools/send-message.test.ts",
-    "tools/task-tools.test.ts",
     "tools/tool-review.test.ts",
     "tools/tool-sources.test.ts",
     "tools/tool-watch.test.ts",
@@ -6266,7 +6198,6 @@
     "ui/views.http.test.ts"
   ],
   "packages/kernel/src/runtime/run-execution.ts|RunExecution.lockLiveConversation|conversations|88ed3fc6445a7820": [
-    "agents/agents-tools.test.ts",
     "attachments/attachments.http.test.ts",
     "automations/acceptance.test.ts",
     "automations/channel-delivery.test.ts",
@@ -6278,8 +6209,6 @@
     "automations/marker.test.ts",
     "automations/network-grants.test.ts",
     "automations/subject-mode.test.ts",
-    "background/background.http.test.ts",
-    "background/poll.test.ts",
     "background/wake.test.ts",
     "catalog/agent-templates.test.ts",
     "channels/approval-person-fields.test.ts",
@@ -6304,8 +6233,6 @@
     "conversations/titles.test.ts",
     "device-access/device-access.test.ts",
     "devices/binding.test.ts",
-    "devices/devices.http.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/judge-abort.test.ts",
     "evals/judge.test.ts",
     "evals/label.test.ts",
@@ -6322,17 +6249,14 @@
     "lifecycle/graceful-shutdown.test.ts",
     "models/embedding-hooks.test.ts",
     "models/enablement.http.test.ts",
-    "orgs/offboarding-outbox.test.ts",
     "platform/accounts-create-e2e.test.ts",
     "platform/file-ref.test.ts",
     "platform/handoff-view.test.ts",
-    "platform/ops-agent-register-skill.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-extension-config.test.ts",
     "platform/ops-members.test.ts",
     "platform/ops-uploads.test.ts",
-    "platform/permission-lock-order.test.ts",
     "platform/platform-e2e-phase2.test.ts",
     "platform/platform-e2e.test.ts",
     "platform/secure-input-e2e.test.ts",
@@ -6346,10 +6270,8 @@
     "runtime/mention-tools.test.ts",
     "runtime/model-switch.test.ts",
     "runtime/permission-activation.test.ts",
-    "runtime/permission-context-recorder.test.ts",
     "runtime/permission-context-requests.test.ts",
     "runtime/plugin-context.test.ts",
-    "runtime/project-knowledge.test.ts",
     "runtime/queued-abort.test.ts",
     "runtime/run-context.http.test.ts",
     "runtime/run-orphan-check.test.ts",
@@ -6374,7 +6296,6 @@
     "sandbox/review-acceptance.test.ts",
     "sandbox/review-classifier.test.ts",
     "sandbox/review-pipeline.test.ts",
-    "sandbox/sandbox-file-reader.test.ts",
     "skills/invoke.http.test.ts",
     "skills/manual-invocation.e2e.test.ts",
     "skills/platform-skills.test.ts",
@@ -6396,15 +6317,12 @@
     "tools/oauth/oauth.http.test.ts",
     "tools/profile-step.test.ts",
     "tools/questions-skip.test.ts",
-    "tools/sandbox/file-tools.test.ts",
-    "tools/sandbox/managed-builtins.test.ts",
     "tools/sandbox/read-before-write.test.ts",
     "tools/sandbox/read-images.test.ts",
     "tools/sandbox/run-budget.test.ts",
     "tools/sandbox/run-unlimited.test.ts",
     "tools/sandbox/sandbox-tools.test.ts",
     "tools/send-message.test.ts",
-    "tools/task-tools.test.ts",
     "tools/tool-review.test.ts",
     "tools/tool-sources.test.ts",
     "tools/tool-watch.test.ts",
@@ -6423,14 +6341,11 @@
     "runtime/run-orphan-check.test.ts",
     "runtime/subagents/background-recovery.test.ts",
     "runtime/subagents/cancel.test.ts",
-    "runtime/subagents/outbox-tree.test.ts",
-    "runtime/waits.test.ts",
     "subagents/forked-skill.e2e.test.ts",
     "tools/network-approvals.test.ts"
   ],
   "packages/kernel/src/runtime/run-finish.ts|RunFinish.finishIn|conversations|410e881af2c116f0": [
     "background/managed-launch.test.ts",
-    "runtime/waits.test.ts",
     "tools/network-approvals.test.ts"
   ],
   "packages/kernel/src/runtime/run-finish.ts|RunFinish.finishIn|conversations|4c0bfe128b30c8a9": [
@@ -6440,7 +6355,6 @@
     "runtime/run-orphan-check.test.ts",
     "runtime/subagents/background-recovery.test.ts",
     "runtime/subagents/cancel.test.ts",
-    "runtime/subagents/outbox-tree.test.ts",
     "runtime/waits.test.ts",
     "subagents/forked-skill.e2e.test.ts"
   ],
@@ -6448,7 +6362,6 @@
     "background/managed-launch.test.ts",
     "runtime/subagents/background-recovery.test.ts",
     "runtime/subagents/cancel.test.ts",
-    "runtime/waits.test.ts",
     "tools/network-approvals.test.ts"
   ],
   "packages/kernel/src/runtime/run-jobs.ts|RunResume.resumeIn|approvals|30cd7eb61cb5bb58": [
@@ -6461,7 +6374,6 @@
     "orgs/offboarding-outbox.test.ts",
     "platform/secure-input-e2e.test.ts",
     "runtime/decision-resume.test.ts",
-    "runtime/waits.test.ts",
     "sandbox/review-pipeline.test.ts",
     "skills/manual-invocation.e2e.test.ts",
     "subagents/forked-skill.e2e.test.ts",
@@ -6480,7 +6392,6 @@
     "evals/subagents-replay.test.ts",
     "platform/secure-input-e2e.test.ts",
     "runtime/decision-resume.test.ts",
-    "runtime/waits.test.ts",
     "sandbox/review-pipeline.test.ts",
     "skills/manual-invocation.e2e.test.ts",
     "subagents/forked-skill.e2e.test.ts",
@@ -6500,7 +6411,6 @@
     "orgs/offboarding-outbox.test.ts",
     "platform/secure-input-e2e.test.ts",
     "runtime/decision-resume.test.ts",
-    "runtime/waits.test.ts",
     "sandbox/review-pipeline.test.ts",
     "skills/manual-invocation.e2e.test.ts",
     "subagents/forked-skill.e2e.test.ts",
@@ -6522,7 +6432,6 @@
     "orgs/offboarding-outbox.test.ts",
     "platform/secure-input-e2e.test.ts",
     "runtime/decision-resume.test.ts",
-    "runtime/waits.test.ts",
     "sandbox/review-pipeline.test.ts",
     "skills/manual-invocation.e2e.test.ts",
     "subagents/forked-skill.e2e.test.ts",
@@ -6541,8 +6450,6 @@
     "runtime/run-orphan-check.test.ts",
     "runtime/subagents/background-recovery.test.ts",
     "runtime/subagents/cancel.test.ts",
-    "runtime/subagents/outbox-tree.test.ts",
-    "runtime/waits.test.ts",
     "subagents/forked-skill.e2e.test.ts",
     "tools/network-approvals.test.ts"
   ],
@@ -6554,8 +6461,6 @@
     "runtime/run-orphan-check.test.ts",
     "runtime/subagents/background-recovery.test.ts",
     "runtime/subagents/cancel.test.ts",
-    "runtime/subagents/outbox-tree.test.ts",
-    "runtime/waits.test.ts",
     "subagents/forked-skill.e2e.test.ts",
     "tools/network-approvals.test.ts"
   ],
@@ -6565,7 +6470,6 @@
   "packages/kernel/src/runtime/run-orphan-check.job.ts|RunOrphanCheck.stillIn|conversations|003c5d64af988e4a": [
     "background/wake.test.ts",
     "runtime/run-orphan-check.test.ts",
-    "runtime/subagents/background-recovery.test.ts",
     "runtime/subagents/cancel.test.ts",
     "subagents/forked-skill.e2e.test.ts"
   ],
@@ -6580,7 +6484,6 @@
     "runtime/run-orphan-check.test.ts"
   ],
   "packages/kernel/src/runtime/run-queue.ts|RunQueue.abortOrphanIn|conversations|3cc66f10714e4ccf": [
-    "runtime/run-queue-outbox.test.ts",
     "runtime/subagents/cancel.test.ts",
     "runtime/waits.test.ts",
     "subagents/forked-skill.e2e.test.ts"
@@ -6590,7 +6493,6 @@
   ],
   "packages/kernel/src/runtime/run-queue.ts|RunQueue.childWakeIn|agents|e3a98464d8ee3f9a": [
     "background/wake.test.ts",
-    "runtime/run-queue-outbox.test.ts",
     "runtime/subagents/cancel.test.ts",
     "runtime/subagents/wake.test.ts",
     "tools/send-message.test.ts"
@@ -6651,8 +6553,6 @@
     "platform/ops-conversations.test.ts",
     "runtime/idle-preemption.test.ts",
     "runtime/run-orphan-check.test.ts",
-    "runtime/run-queue-outbox.test.ts",
-    "runtime/run-worker.test.ts",
     "runtime/subagents/cancel.test.ts",
     "runtime/subagents/wake.test.ts",
     "runtime/waits.test.ts",
@@ -6692,8 +6592,6 @@
     "platform/ops-conversations.test.ts",
     "runtime/idle-preemption.test.ts",
     "runtime/run-orphan-check.test.ts",
-    "runtime/run-queue-outbox.test.ts",
-    "runtime/run-worker.test.ts",
     "runtime/subagents/background-recovery.test.ts",
     "runtime/subagents/cancel.test.ts",
     "runtime/subagents/dispatch.test.ts",
@@ -6721,16 +6619,11 @@
     "runtime/subagents/cancel.test.ts",
     "runtime/subagents/wake.test.ts"
   ],
-  "packages/kernel/src/runtime/run-queue.ts|RunQueue.heldTree|conversations|4df49eab8f576e27": [
-    "runtime/subagents/outbox-tree.test.ts"
-  ],
   "packages/kernel/src/runtime/run-queue.ts|RunQueue.oweHeldTreeIn|conversations|5ed9539a16db96c6": [
     "automations/fire.test.ts",
-    "automations/marker.test.ts",
-    "runtime/subagents/outbox-tree.test.ts"
+    "automations/marker.test.ts"
   ],
   "packages/kernel/src/runtime/run-queue.ts|RunQueue.pendingMessageIn|conversations|eb9453faaa75ed3e": [
-    "runtime/run-queue-outbox.test.ts",
     "tools/send-message.test.ts"
   ],
   "packages/kernel/src/runtime/run-queue.ts|RunQueue.preemptIdleIn|conversations|00afbb3b49eac65d": [
@@ -6756,7 +6649,6 @@
     "evals/reconstruct.test.ts",
     "runtime/idle-preemption.test.ts",
     "runtime/run-orphan-check.test.ts",
-    "runtime/run-queue-outbox.test.ts",
     "runtime/subagents/cancel.test.ts",
     "runtime/subagents/wake.test.ts",
     "runtime/waits.test.ts",
@@ -6786,7 +6678,6 @@
     "evals/reconstruct.test.ts",
     "runtime/idle-preemption.test.ts",
     "runtime/run-orphan-check.test.ts",
-    "runtime/run-queue-outbox.test.ts",
     "runtime/subagents/cancel.test.ts",
     "runtime/subagents/wake.test.ts",
     "runtime/waits.test.ts",
@@ -6816,7 +6707,6 @@
     "evals/reconstruct.test.ts",
     "runtime/idle-preemption.test.ts",
     "runtime/run-orphan-check.test.ts",
-    "runtime/run-queue-outbox.test.ts",
     "runtime/subagents/cancel.test.ts",
     "runtime/subagents/wake.test.ts",
     "runtime/waits.test.ts",
@@ -6831,7 +6721,6 @@
     "background/wake.test.ts",
     "conversations/agent-tree.http.test.ts",
     "runtime/run-orphan-check.test.ts",
-    "runtime/run-queue-outbox.test.ts",
     "runtime/subagents/cancel.test.ts",
     "runtime/subagents/permissions.test.ts",
     "runtime/subagents/wake.test.ts",
@@ -6981,7 +6870,6 @@
     "tools/vision-read.test.ts"
   ],
   "packages/kernel/src/runtime/subagents/child.ts|ancestryOf|conversations|8729325857124773": [
-    "agents/agents-tools.test.ts",
     "attachments/attachments.http.test.ts",
     "automations/acceptance.test.ts",
     "automations/channel-delivery.test.ts",
@@ -6993,8 +6881,6 @@
     "automations/marker.test.ts",
     "automations/network-grants.test.ts",
     "automations/subject-mode.test.ts",
-    "background/background.http.test.ts",
-    "background/poll.test.ts",
     "background/wake.test.ts",
     "catalog/agent-templates.test.ts",
     "channels/approval-person-fields.test.ts",
@@ -7021,8 +6907,6 @@
     "device-access/device-access.test.ts",
     "device-access/viewer.test.ts",
     "devices/binding.test.ts",
-    "devices/devices.http.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/judge-abort.test.ts",
     "evals/judge.test.ts",
     "evals/label.test.ts",
@@ -7039,7 +6923,6 @@
     "lifecycle/graceful-shutdown.test.ts",
     "models/embedding-hooks.test.ts",
     "models/enablement.http.test.ts",
-    "orgs/offboarding-outbox.test.ts",
     "platform/accounts-create-e2e.test.ts",
     "platform/file-ref.test.ts",
     "platform/handoff-view.test.ts",
@@ -7052,7 +6935,6 @@
     "platform/ops-members.test.ts",
     "platform/ops-uploads.test.ts",
     "platform/ops-workspace.test.ts",
-    "platform/permission-lock-order.test.ts",
     "platform/platform-e2e-phase2.test.ts",
     "platform/platform-e2e.test.ts",
     "platform/secure-input-e2e.test.ts",
@@ -7066,14 +6948,11 @@
     "runtime/mention-tools.test.ts",
     "runtime/model-switch.test.ts",
     "runtime/permission-activation.test.ts",
-    "runtime/permission-context-recorder.test.ts",
     "runtime/permission-context-requests.test.ts",
     "runtime/plugin-context.test.ts",
-    "runtime/project-knowledge.test.ts",
     "runtime/queued-abort.test.ts",
     "runtime/run-context.http.test.ts",
     "runtime/run-orphan-check.test.ts",
-    "runtime/run-queue-outbox.test.ts",
     "runtime/run-worker.test.ts",
     "runtime/stream.http.test.ts",
     "runtime/subagents/background-recovery.test.ts",
@@ -7086,7 +6965,6 @@
     "runtime/tools-loop.test.ts",
     "runtime/usage-report-outbox.test.ts",
     "runtime/usage-report.test.ts",
-    "runtime/waits.test.ts",
     "sandbox/device-code-pipeline.test.ts",
     "sandbox/kernel-reads.test.ts",
     "sandbox/managed-device-context.test.ts",
@@ -7094,7 +6972,6 @@
     "sandbox/review-acceptance.test.ts",
     "sandbox/review-classifier.test.ts",
     "sandbox/review-pipeline.test.ts",
-    "sandbox/sandbox-file-reader.test.ts",
     "skills/agent-skill-sharing.test.ts",
     "skills/invoke.http.test.ts",
     "skills/manual-invocation.e2e.test.ts",
@@ -7119,15 +6996,12 @@
     "tools/permission-policy.test.ts",
     "tools/profile-step.test.ts",
     "tools/questions-skip.test.ts",
-    "tools/sandbox/file-tools.test.ts",
-    "tools/sandbox/managed-builtins.test.ts",
     "tools/sandbox/read-before-write.test.ts",
     "tools/sandbox/read-images.test.ts",
     "tools/sandbox/run-budget.test.ts",
     "tools/sandbox/run-unlimited.test.ts",
     "tools/sandbox/sandbox-tools.test.ts",
     "tools/send-message.test.ts",
-    "tools/task-tools.test.ts",
     "tools/tool-review.test.ts",
     "tools/tool-sources.test.ts",
     "tools/tool-watch.test.ts",
@@ -7160,7 +7034,6 @@
     "runtime/subagents/outbox-tree.test.ts",
     "runtime/subagents/permissions.test.ts",
     "runtime/subagents/wake.test.ts",
-    "runtime/waits.test.ts",
     "skills/promote-on-share.test.ts",
     "subagents/org-agents.test.ts",
     "subagents/platform-templates.test.ts",
@@ -7172,8 +7045,7 @@
     "tools/web-fetch-extract.test.ts"
   ],
   "packages/kernel/src/runtime/subagents/deliveries.ts|SubagentDeliveries.descriptionOf|conversations|a3e1c45bd6fa0f96": [
-    "runtime/subagents/wake.test.ts",
-    "runtime/waits.test.ts"
+    "runtime/subagents/wake.test.ts"
   ],
   "packages/kernel/src/runtime/subagents/deliveries.ts|SubagentDeliveries.finishSilentlyIn|conversations|025000bf706130ad": [
     "runtime/subagents/wake.test.ts",
@@ -7184,7 +7056,6 @@
     "runtime/subagents/background-recovery.test.ts",
     "runtime/subagents/dispatch.test.ts",
     "runtime/subagents/limits.test.ts",
-    "runtime/subagents/outbox-tree.test.ts",
     "tools/send-message.test.ts"
   ],
   "packages/kernel/src/runtime/subagents/dispatch.ts|limitRefusal|conversations|2bf6a025fb32dcfd": [
@@ -7192,17 +7063,14 @@
     "runtime/subagents/background-recovery.test.ts",
     "runtime/subagents/dispatch.test.ts",
     "runtime/subagents/limits.test.ts",
-    "runtime/subagents/outbox-tree.test.ts",
     "tools/send-message.test.ts"
   ],
   "packages/kernel/src/runtime/subagents/dispatch.ts||conversations|cd3a880088ad569e": [
     "runtime/subagents/background-recovery.test.ts",
-    "runtime/subagents/outbox-tree.test.ts",
     "tools/send-message.test.ts"
   ],
   "packages/kernel/src/runtime/subagents/dispatch.ts||conversations|da068b5a3fcac6a4": [
     "runtime/subagents/background-recovery.test.ts",
-    "runtime/subagents/outbox-tree.test.ts",
     "tools/send-message.test.ts"
   ],
   "packages/kernel/src/runtime/subagents/messages.ts|SubagentMessages.appendToRunning|conversations|003c5d64af988e4a": [
@@ -7234,8 +7102,6 @@
     "runtime/run-orphan-check.test.ts",
     "runtime/subagents/background-recovery.test.ts",
     "runtime/subagents/cancel.test.ts",
-    "runtime/subagents/outbox-tree.test.ts",
-    "runtime/waits.test.ts",
     "subagents/forked-skill.e2e.test.ts",
     "tools/network-approvals.test.ts"
   ],
@@ -7250,45 +7116,6 @@
     "runtime/idle-preemption.test.ts",
     "runtime/subagents/cancel.test.ts",
     "runtime/subagents/dispatch.test.ts",
-    "runtime/subagents/permissions.test.ts",
-    "runtime/usage-report-outbox.test.ts",
-    "runtime/usage-report.test.ts",
-    "sandbox/review-classifier.test.ts",
-    "sandbox/review-pipeline.test.ts",
-    "tools/generate-image.test.ts",
-    "tools/sandbox/read-images.test.ts",
-    "tools/tool-review.test.ts",
-    "tools/vision-read.test.ts",
-    "tools/web-fetch-extract.test.ts"
-  ],
-  "packages/kernel/src/runtime/usage-report.ts|UsageReporter.markReported|model_usage|62ffdfbd384b4c72": [
-    "models/embedding-hooks.test.ts",
-    "models/embeddings.test.ts",
-    "models/image-extension.test.ts",
-    "runtime/usage-report-outbox.test.ts",
-    "runtime/usage-report.test.ts"
-  ],
-  "packages/kernel/src/runtime/usage-report.ts|UsageReporter.payloadOfUsage|model_usage|98105d1010c46607": [
-    "models/embedding-hooks.test.ts",
-    "models/embeddings.test.ts",
-    "models/image-extension.test.ts",
-    "runtime/usage-report-outbox.test.ts",
-    "runtime/usage-report.test.ts"
-  ],
-  "packages/kernel/src/runtime/usage-report.ts|UsageReporter.payloadOf|conversations|8440ab0b2ef697f5": [
-    "conversations/compact.http.test.ts",
-    "evals/reconstruct.test.ts",
-    "extensions/org-bound-calls.http.test.ts",
-    "lifecycle/roles.test.ts",
-    "models/embedding-hooks.test.ts",
-    "runtime/compaction-model.test.ts",
-    "runtime/hooks-runtime.test.ts",
-    "runtime/idle-compaction.test.ts",
-    "runtime/idle-preemption.test.ts",
-    "runtime/subagents/cancel.test.ts",
-    "runtime/subagents/dispatch.test.ts",
-    "runtime/subagents/permissions.test.ts",
-    "runtime/usage-report-outbox.test.ts",
     "runtime/usage-report.test.ts",
     "sandbox/review-classifier.test.ts",
     "sandbox/review-pipeline.test.ts",
@@ -7301,27 +7128,20 @@
   "packages/kernel/src/runtime/waits.ts|Waits.abortWaitingIn|approvals|e2bba76c7b361f35": [
     "orgs/offboarding.test.ts",
     "runtime/subagents/cancel.test.ts",
-    "runtime/waits.test.ts",
     "tools/network-approvals.test.ts"
   ],
   "packages/kernel/src/runtime/waits.ts|Waits.abortWaitingIn|conversations|025000bf706130ad": [
     "orgs/offboarding.test.ts",
     "runtime/subagents/cancel.test.ts",
-    "runtime/waits.test.ts",
     "tools/network-approvals.test.ts"
   ],
   "packages/kernel/src/runtime/waits.ts|Waits.abortWaitingIn|questions|865e9ccaee386029": [
     "orgs/offboarding.test.ts",
     "runtime/subagents/cancel.test.ts",
-    "runtime/waits.test.ts",
     "tools/network-approvals.test.ts"
   ],
   "packages/kernel/src/runtime/waits.ts|Waits.isSettled|approvals|31003587bd051468": [
-    "runtime/decision-resume.test.ts",
-    "runtime/waits.test.ts"
-  ],
-  "packages/kernel/src/runtime/waits.ts|Waits.isSettled|questions|b10c19fdb1646d34": [
-    "runtime/waits.test.ts"
+    "runtime/decision-resume.test.ts"
   ],
   "packages/kernel/src/runtime/waits.ts|Waits.stopDescendantsOfStopped|conversations|1cd55fabb73e2f69": [
     "attachments/attachments.http.test.ts",
@@ -7417,7 +7237,6 @@
     "runtime/tools-loop.test.ts",
     "runtime/usage-report-outbox.test.ts",
     "runtime/usage-report.test.ts",
-    "runtime/waits.test.ts",
     "sandbox/device-code-pipeline.test.ts",
     "sandbox/review-acceptance.test.ts",
     "sandbox/review-classifier.test.ts",
@@ -7461,8 +7280,7 @@
     "ui/views.http.test.ts"
   ],
   "packages/kernel/src/runtime/waits.ts|Waits.suspendIn|conversations|b9753f538499e6ff": [
-    "runtime/decision-resume.test.ts",
-    "runtime/waits.test.ts"
+    "runtime/decision-resume.test.ts"
   ],
   "packages/kernel/src/sandbox/cloud-permission-snapshot.ts|CloudPermissionSnapshots.lockedDevice|devices|24f0eb43fda0e954": [
     "platform/permission-lock-order.test.ts",
@@ -10390,40 +10208,6 @@
     "shares/shares.http.test.ts",
     "skills/invoke.http.test.ts",
     "tools/sandbox/sandbox-tools.test.ts"
-  ],
-  "packages/kernel/test/helpers/outbox.ts||outbox|631a8ce32282d5a3": [
-    "automations/emit.test.ts",
-    "automations/fire-outbox.test.ts",
-    "devices/devices.http.test.ts",
-    "files/upload.http.test.ts",
-    "models/image-extension.test.ts",
-    "runtime/decision-resume.test.ts",
-    "runtime/run-orphan-check.test.ts",
-    "sandbox/platform-revocation-e2e.test.ts",
-    "themes/platform-icon.test.ts"
-  ],
-  "packages/kernel/test/helpers/outbox.ts||outbox|95addc4f38d70301": [
-    "catalog/platform-components.test.ts",
-    "catalog/platform-update.test.ts",
-    "catalog/template-connectors-ensure.test.ts",
-    "channels/outbox-delivery.test.ts",
-    "evals/runs.test.ts",
-    "runtime/queued-abort.test.ts",
-    "tools/connector-tools-deferred.test.ts"
-  ],
-  "packages/kernel/test/helpers/outbox.ts||outbox|af6b08c33dd0eb16": [
-    "automations/dispatch.test.ts",
-    "automations/fire-outbox.test.ts",
-    "runtime/idle-compaction.test.ts",
-    "runtime/queued-abort.test.ts",
-    "runtime/run-queue-outbox.test.ts",
-    "runtime/subagents/outbox-tree.test.ts",
-    "runtime/usage-report-outbox.test.ts",
-    "sandbox/loopback-grants.test.ts",
-    "sandbox/permission-wiring.test.ts"
-  ],
-  "packages/kernel/test/helpers/outbox.ts||outbox|e64e008389f73022": [
-    "catalog/platform-components.test.ts"
   ],
   "packages/kernel/test/infra/outbox.dispatcher.test.ts|row|outbox|5bdca94af9219103": [
     "infra/outbox.dispatcher.test.ts"

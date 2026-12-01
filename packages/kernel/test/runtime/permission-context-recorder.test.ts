@@ -415,7 +415,9 @@ describe("recorded permission context recorder", () => {
     // the claim identity without its fence (left through runOutsideTransaction) after the claim was
     // replaced: refused before any lock (the fence is required), nothing written
     const replaced = await seedContext(k, raw);
-    await k.app.get(RunExecution).claim(replaced.rootId, replaced.runId, randomUUID());
+    await withOrgScope(replaced.orgId, () =>
+      k.app.get(RunExecution).claim(replaced.rootId, replaced.runId, randomUUID()),
+    );
     expect(
       await runErrorCode(
         k.app.get(RunExecution).withClaim(
@@ -491,7 +493,9 @@ describe("recorded permission context recorder", () => {
 
   it("a replaced claim, an ended or deleted run and an abort append nothing and keep their identity", async () => {
     const f = await seedContext(k, raw);
-    const replaced = await k.app.get(RunExecution).claim(f.rootId, f.runId, randomUUID());
+    const replaced = await withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).claim(f.rootId, f.runId, randomUUID()),
+    );
     expect(replaced).not.toBeNull();
     await expect(record(f)).rejects.toBeInstanceOf(ExecutionRevoked);
     // the claim fence passes (same execution id) but the run ended: the recorder's own comparison

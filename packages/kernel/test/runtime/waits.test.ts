@@ -406,11 +406,13 @@ describe("审批等待", () => {
     // 决定的续跑落空：运行仍是 running，没有续跑
     expect(await runStatus(runId)).toBe("running");
     expect(memState().echoCalls).toBe(0);
-    await k.app.get(Waits).suspend(runId, convId, {
-      kind: "approval",
-      id,
-      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-    });
+    await withOrgScope(orgId, () =>
+      k.app.get(Waits).suspend(runId, convId, {
+        kind: "approval",
+        id,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
     await waitForTerminal(db, convId, 1);
     const evs = await eventsOf(db, convId);
     expect(memState().echoCalls).toBe(1);
@@ -427,15 +429,19 @@ describe("审批等待", () => {
     );
     const qid = questionIdOf(event);
     await backToRunning(runId);
-    await k.app.get(QuestionsService).answer(qid, ownerId, { color: "blue" });
+    await withOrgScope(orgId, () =>
+      k.app.get(QuestionsService).answer(qid, ownerId, { color: "blue" }),
+    );
     await sleep(200);
     expect(await runStatus(runId)).toBe("running");
     expect(memState().askCalls).toHaveLength(1);
-    await k.app.get(Waits).suspend(runId, convId, {
-      kind: "input",
-      id: qid,
-      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-    });
+    await withOrgScope(orgId, () =>
+      k.app.get(Waits).suspend(runId, convId, {
+        kind: "input",
+        id: qid,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
     await waitForTerminal(db, convId, 1);
     expect(memState().askCalls).toHaveLength(2);
     expect(resultsOf(await eventsOf(db, convId))).toMatchObject([
@@ -466,11 +472,13 @@ describe("审批等待", () => {
     // 构造「worker 刚暂停、尚未置 waiting」的时刻：运行退回 running，此时的中止没有订阅者
     await sql`UPDATE capybara.runs SET status = 'running' WHERE id = ${runId}`.execute(raw);
     await k.app.get(RunAbort).request(runId, ownerId);
-    await k.app.get(Waits).suspend(runId, convId, {
-      kind: "approval",
-      id: approvalIdOf(event),
-      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-    });
+    await withOrgScope(orgId, () =>
+      k.app.get(Waits).suspend(runId, convId, {
+        kind: "approval",
+        id: approvalIdOf(event),
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
     expect(await runStatus(runId)).toBe("aborted");
     const evs = await eventsOf(db, convId);
     expect(ofType(evs, "approval_decided").map((e) => e.payload.decision)).toEqual(["cancelled"]);
@@ -482,11 +490,13 @@ describe("审批等待", () => {
     const { runId, event } = await startAndWait(convId, ECHO, "approval_requested");
     const id = approvalIdOf(event);
     // 审批仍 pending：续跑不生效
-    expect(await k.app.get(Waits).resume(runId, id)).toBe(false);
+    expect(await withOrgScope(orgId, () => k.app.get(Waits).resume(runId, id))).toBe(false);
     expect((await decide(id, "approve")).statusCode).toBe(200);
     await waitForTerminal(db, convId, 1);
     // 运行已结束：再续跑也不生效
-    const again = await Promise.all([1, 2, 3].map(() => k.app.get(Waits).resume(runId, id)));
+    const again = await Promise.all(
+      [1, 2, 3].map(() => withOrgScope(orgId, () => k.app.get(Waits).resume(runId, id))),
+    );
     expect(again).toEqual([false, false, false]);
     expect(memState().echoCalls).toBe(1);
     expect(ofType(await eventsOf(db, convId), "run_finished")).toHaveLength(1);
@@ -518,7 +528,9 @@ describe("输入请求等待", () => {
 
     // 校验：不合规的答案 → validation_failed；非发起人 → forbidden
     await expect(
-      k.app.get(QuestionsService).answer(qid, ownerId, { color: "green" }),
+      withOrgScope(orgId, () =>
+        k.app.get(QuestionsService).answer(qid, ownerId, { color: "green" }),
+      ),
     ).rejects.toMatchObject({
       code: "validation_failed",
     });
@@ -529,17 +541,20 @@ describe("输入请求等待", () => {
     });
     await testMembers(db).add(orgId, other.id, "member", ownerId);
     await expect(
-      k.app.get(QuestionsService).answer(qid, other.id, { color: "red" }),
+      withOrgScope(orgId, () =>
+        k.app.get(QuestionsService).answer(qid, other.id, { color: "red" }),
+      ),
     ).rejects.toMatchObject({
       code: "forbidden",
     });
 
-    await k.app.get(QuestionsService).answer(qid, ownerId, { color: "red" });
+    await withOrgScope(orgId, () =>
+      k.app.get(QuestionsService).answer(qid, ownerId, { color: "red" }),
+    );
     // 第二次回答 → 409
-    const dup = await k.app
-      .get(QuestionsService)
-      .answer(qid, ownerId, { color: "blue" })
-      .catch((e) => e);
+    const dup = await withOrgScope(orgId, () =>
+      k.app.get(QuestionsService).answer(qid, ownerId, { color: "blue" }),
+    ).catch((e) => e);
     expect(dup).toBeInstanceOf(ApiError);
     expect((dup as ApiError).code).toBe("question.already_answered");
 
@@ -612,9 +627,9 @@ describe("输入请求等待", () => {
         10_000,
         "waiting",
       );
-      await k.app
-        .get(QuestionsService)
-        .answer(asked.payload.questionId, ownerId, { color: "blue" });
+      await withOrgScope(orgId, () =>
+        k.app.get(QuestionsService).answer(asked.payload.questionId, ownerId, { color: "blue" }),
+      );
     }
     await waitForTerminal(db, convId, 1);
     const evs = await eventsOf(db, convId);
@@ -664,7 +679,9 @@ describe("输入请求等待", () => {
     expect(resultsOf(evs)).toMatchObject([{ content: INPUT_CANCELLED_TEXT, isError: true }]);
     expect(await runStatus(runId)).toBe("aborted");
     await expect(
-      k.app.get(QuestionsService).answer(questionIdOf(event), ownerId, { color: "red" }),
+      withOrgScope(orgId, () =>
+        k.app.get(QuestionsService).answer(questionIdOf(event), ownerId, { color: "red" }),
+      ),
     ).rejects.toMatchObject({ code: "question.already_answered" });
   });
 });
@@ -745,31 +762,39 @@ async function dispatched(
 describe("the sub-agent jobs a run's end owes (agent map spec §5.4)", () => {
   it("a finished parent run's stop-tree job leaves its active background child alone", async () => {
     const d = await dispatched("completed", false);
-    await processStopTree(k.app.get(Waits), { runId: d.runId }, k.app.get(RunDeletion));
+    await withOrgScope(orgId, () =>
+      processStopTree(k.app.get(Waits), { runId: d.runId }, k.app.get(RunDeletion)),
+    );
     expect(await runStatus(d.childRun)).toBe("running");
     expect(ofType(await eventsOf(db, d.childConv), "run_aborted")).toEqual([]);
   });
 
   it("deliver-to-parent delivers a background child's finish its finisher never wrote, once", async () => {
     const d = await dispatched("completed", false);
-    await k.app.get(EventLog).append(d.childConv, [
-      {
-        type: "run_finished",
-        runId: d.childRun,
-        payload: { reason: "completed", consumedUpToSeq: 0 },
-      },
-    ]);
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(d.childConv, [
+        {
+          type: "run_finished",
+          runId: d.childRun,
+          payload: { reason: "completed", consumedUpToSeq: 0 },
+        },
+      ]),
+    );
     await db
       .updateTable("runs")
       .set({ status: "completed", finished_at: sql<Date>`now() - interval '5 minutes'` })
       .where("id", "=", d.childRun)
       .execute();
     // the finisher died after the child's terminal commit: the job that commit owed delivers it
-    await processDeliverToParent(k.app.get(Waits), { childRunId: d.childRun });
+    await withOrgScope(orgId, () =>
+      processDeliverToParent(k.app.get(Waits), { childRunId: d.childRun }),
+    );
     expect(ofType(await eventsOf(db, d.convId), "subagent_delivery")).toHaveLength(1);
     expect(ofType(await eventsOf(db, d.convId), "subagent_finished")).toHaveLength(1);
     // a second run of the job (a redelivery) writes nothing more
-    await processDeliverToParent(k.app.get(Waits), { childRunId: d.childRun });
+    await withOrgScope(orgId, () =>
+      processDeliverToParent(k.app.get(Waits), { childRunId: d.childRun }),
+    );
     expect(ofType(await eventsOf(db, d.convId), "subagent_delivery")).toHaveLength(1);
   });
 
