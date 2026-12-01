@@ -559,11 +559,13 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     // the models and purposes are cached (as after a visit to /settings/models)
     client.setQueryData(["org", "o1", "models"], { providers: [] });
     client.setQueryData(["org", "o1", "orgPurposes"], { purposes: [] });
-    await userEvent
-      .setup()
-      .click(
-        screen.getByRole("switch", { name: en.extensions.enableLabel.replace("{plugin}", "Todo") }),
-      );
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("switch", { name: en.extensions.enableLabel.replace("{plugin}", "Todo") }),
+    );
+    // switching off asks first (extension switch spec 2026-12-02 §3.4)
+    const ask = await screen.findByRole("dialog");
+    await user.click(within(ask).getByRole("button", { name: en.extensions.switchOff.confirm }));
     await vi.waitFor(() => expect(screen.getByText(en.extensions.disabled)).toBeTruthy());
     // the list is not read again (the answer is the extension); the shown readiness,
     // previewers and default providers are, and the cached models and purposes are stale

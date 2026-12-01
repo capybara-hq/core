@@ -525,12 +525,21 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
     await renderRouteWithCache("/extensions", lastStubRoutes(), { locale: "zh" });
     const user = userEvent.setup();
     await user.click(await screen.findByRole("switch", { name: "启用 core-dir" }));
+    const ask = (name = zh.extensions.switchOff.title.replace("{name}", "core-dir")) =>
+      screen.findByRole("dialog", { name });
+    await user.click(
+      within(await ask()).getByRole("button", { name: zh.extensions.switchOff.confirm }),
+    );
     const sheet = await screen.findByRole("dialog", { name: "core-dir" });
     const alert = await within(sheet).findByRole("alert");
     expect(alert.textContent).toContain(zh.extensions.hasDependents);
     expect(alert.textContent).toContain("fake-im");
     expect(alert.textContent).toContain("lark");
     await user.click(within(sheet).getByRole("button", { name: zh.extensions.forceDisable }));
+    // the forced disable asks first too
+    await user.click(
+      within(await ask()).getByRole("button", { name: zh.extensions.switchOff.confirm }),
+    );
     await vi.waitFor(() =>
       expect(bodyOf(calls.filter((c) => c.method === "PUT")[1])).toEqual({
         enabled: false,

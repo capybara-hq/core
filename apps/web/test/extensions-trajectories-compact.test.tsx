@@ -90,12 +90,18 @@ describe("/extensions at 390", () => {
     // an admin's row has one trailing cell (the switch): the state label is in the meta part
     const meta = table.querySelector('[data-part="compact-meta"]') as HTMLElement;
     expect(meta.textContent).toContain(en.extensions.enabled);
-    // tapping the switch toggles the extension and does not open the detail (the row tap)
-    await userEvent.setup().click(toggle);
+    // tapping the switch toggles the extension (after the switch-off confirmation) and does not
+    // open the detail (the row tap)
+    const user = userEvent.setup();
+    await user.click(toggle);
+    const ask = await screen.findByRole("dialog", {
+      name: en.extensions.switchOff.title.replace("{name}", "Fancy AI"),
+    });
+    await user.click(within(ask).getByRole("button", { name: en.extensions.switchOff.confirm }));
     await vi.waitFor(() =>
       expect(bodyOf(browser.find((c) => c.method === "PUT"))).toEqual({ enabled: false }),
     );
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 });
 
