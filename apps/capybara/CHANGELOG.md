@@ -1,5 +1,25 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.150
+
+### Patch Changes
+
+- daad799: Use current device sandbox settings in configuration, stored policy, and the org settings API.
+  Reject unknown startup keys through ordinary config validation and retain the validated permission
+  publication barrier and transactional revocation.
+  
+  The database migration preserves restrictions from stored permission settings and inherited
+  device allowlists before the current readers start.
+- be24e4e: Remove the release-candidate permission cutover commands and their kernel entry points.
+- Updated dependencies [84628a3]
+- Updated dependencies [1d72888]
+- Updated dependencies [6e3f0ce]
+- Updated dependencies [b2abd56]
+- Updated dependencies [d4253c8]
+- Updated dependencies [daad799]
+- Updated dependencies [be24e4e]
+  - @capybara-hq/kernel@0.1.0-rc.122
+
 ## 0.1.0-rc.149
 
 ### Patch Changes

@@ -1,5 +1,29 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.52
+
+### Patch Changes
+
+- 6e3f0ce: Check scope on org-owned queries in kernel integration tests. Scope session membership reads, personal tokens, org creation and selection, invitation acceptance and deployment config loading explicitly.
+  
+  Limit deferred queries to their observed test files, prevent additions to the temporary baseline, and report unused entries after the full main run.
+  
+  Carry the org scope through run, title, prompt suggestion and channel delivery jobs, background wake events, and catalog scope sync.
+- d4253c8: Sweep eligible file blobs without a backfill marker, keep current share references fenced, and
+  remove pre-release file, share, attachment, and org extension config compatibility.
+  
+  Remove the integration scope exception for the retired share cleanup handler.
+- Updated dependencies [84628a3]
+- Updated dependencies [1d72888]
+- Updated dependencies [6e3f0ce]
+- Updated dependencies [b2abd56]
+- Updated dependencies [d4253c8]
+- Updated dependencies [daad799]
+- Updated dependencies [be24e4e]
+  - @capybara-hq/kernel@0.1.0-rc.122
+  - @capybara-hq/plugin-sdk@0.1.0-rc.96
+  - @capybara-hq/plugin-tools@0.1.0-rc.28
+
 ## 0.1.0-rc.51
 
 ### Patch Changes
