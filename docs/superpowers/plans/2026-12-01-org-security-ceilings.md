@@ -33,7 +33,8 @@
 ## PR and release order
 
 1. Wait for [cleanup slice 4](2026-11-30-pre-release-cleanup.md#4-connector-trigger-and-grant-cleanup)
-   to merge before landing the policy PR. The slice also edits `automations/grant-rules.ts`.
+   ([#1200](https://github.com/capybara-hq/core/pull/1200)) to merge before starting
+   implementation. The slice also edits `automations/grant-rules.ts`.
 2. Land and release the additive core SDK/device negotiation and enforcement (Task 4). This can
    land separately while the default platform reach is `machine` and the ceiling control is
    unpublished. Old and new peers remain interoperable.
@@ -45,7 +46,7 @@
    wiring and the relevant `AGENTS.md` changes. There is no intermediate main revision lacking
    unattended denials.
 5. In the next release, land the contract migration after the old readers and writers have drained.
-   Drop the obsolete JSON keys, switch table and connector override data.
+   Drop the old-write triggers and functions, obsolete JSON keys, switch table and connector override data.
 
 ## Task 1. Expand and copy the org security settings
 
@@ -57,6 +58,8 @@
       `org_git_push_denials`, the sequence-backed tool row revisions, org ownership and dark RLS.
       Copy source rules transactionally and preserve legacy keys/table for the old cohort. Retain
       old connector admin defaults for old readers and derive the declaration baseline for new code.
+      Install the old-representation triggers in that same transaction after taking write-conflicting
+      locks and copying the source policy.
 - [ ] Add a scoped query and writer in `packages/kernel/src/tools` for the parent/per-call ranking,
       row revisions, catalog, bounded audited edits and separate Git target lookups. Test tenant
       isolation and an unrelated/no-op versus changed/recreated approval row.
@@ -76,9 +79,11 @@
       mirrors when switching readers. Update registry and ToolSearch, preserve independent
       availability and audit/affected-agent review, and test stale tool maps against live denial.
 - [ ] Test builtin, connector, extension and sub-agent calls, attended trials and unattended fail/wait.
-      Cover a mixed-version rollout with the migrated-controls write fence, then test edits after
-      old readers and writers drain. Verify concurrent narrowing before durable admission and the
-      next release's contract migration against the populated tables.
+      After expansion, execute old-shape writes that change `forbiddenTools`, `sandboxToolPolicy`
+      or another migrated automation policy field, write `org_tool_switches`, or set or clear a
+      connector admin policy. Assert each fails with `security policy moved; retry after the upgrade`
+      and leaves the copied rules intact. Assert an unrelated update still succeeds. Test concurrent
+      narrowing before durable admission and contract against the populated new tables.
 
 ## Task 3. Enforce profile choice and resolve existing roots
 
@@ -100,8 +105,10 @@
 - [ ] Add `apps/web/src/app/(app)/settings/security/{page,view}.tsx`, query definitions and cache invalidations. Use the form page and design components. Add separate Git repository-target controls, filter profile selectors with the authorized subset, distinguish fixed ask from deny in both languages, and remove the superseded editors while preserving other connector/extension/automation settings. Test localized controls, paging and dormant rules, stale revision and organization changes, inaccessible routes and profile pickers. Run `check:web-ui`, `check:i18n`, Platform parity and changed web tests.
 - [ ] Amend the existing specs and the actual Sandboxes, Extensions and Platform tool rules in `AGENTS.md` listed in the spec when their behavior lands. Add changesets for the kernel, SDK, device and any other published package changed. For a new static check establish the failing fixture first, register it in `tools/checks/README.md` and shrink exception lists only.
 - [ ] Rehearse replicated expand/contract with active queues and gateway connections. Verify both
-      cohorts enforce copied denials, migrated controls remain fenced until old readers drain, and
-      capability absence alone leaves devices available at the default. Run the contract migration
-      only in the next release and prove that the new tables are unaffected.
+      cohorts start with copied denials. An old-representation write must fail, and the new security
+      page must save immediately to the new tables. Exercise widening and narrowing during overlap
+      and verify old replicas retain the copied policy until they drain. Verify capability absence
+      alone leaves devices available at the default. In the next release, run contract and assert
+      the triggers and retired data are gone and the new tables are unaffected.
 
 - [ ] From each implementation worktree run `pnpm verify --fast` followed by `pnpm exec vitest run <changed test files>` (including scoped race, replay and migration tests as applicable). Record the exact failing command and output, fix root causes, and retain the existing CI gate for container suites. Open draft issue-linked PRs with the verified behavior and any verification limits. Conventional Commits, no main pushes and no merge.

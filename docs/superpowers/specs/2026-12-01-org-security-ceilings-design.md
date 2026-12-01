@@ -112,20 +112,26 @@ Run one kernel SQL migration for the old settings. Take the next free number at 
 | No old profile or project ceiling fields | All three profiles available; platform maximum `machine` subject to the current owner reach. Keep current person-consented profiles, owner state and device network/outside settings. |
 
 Ship the expansion SQL, all new policy reads, and the removal of old settings routes and their
-Platform mirrors in the same core PR. Old binaries keep enforcing the retained representation
-while the new code reads only the new tables. During overlap, fence edits to the migrated controls
-on both cohorts before taking the transactional snapshot, including direct API and Platform tool
-mutations. Prove the fence covers both revisions before applying the expansion, so neither
-representation can diverge after the snapshot. Leave tool admission, unaffected routes, queue processing, and
-gateway connections running. Enable edits to the new controls once old policy readers and writers
-have drained. A normal rolling deployment can still process old BullMQ and outbox rows using their
-existing persisted identifiers.
+Platform mirrors in the same core PR. The expansion transaction locks the source rows and tables
+against concurrent policy writes, copies their values and installs PostgreSQL triggers on the old
+representation before commit. The triggers reject changes to retired org JSON settings, including
+`sandboxToolPolicy`, `forbiddenTools` and the migrated automation policy fields. Compare those
+paths so replacing the automation group cannot bypass the fence. Reject writes to
+`org_tool_switches` and connector admin policy writes, including changing or clearing an existing
+admin override. Leave unrelated settings, declaration and template updates, and connector
+lifecycle writes available. The error is `security policy moved; retry after the upgrade`.
 
-In the following release, ship an immutable contract migration that drops retired JSON keys and
-the switch table, clears retired connector overrides after preserving the derived baseline, and
-removes the temporary write fence. Confirm no old policy reader or writer remains before contract.
-The new code has no live reader of retired security settings. Verify both cohorts enforce the old
-unattended restrictions throughout expansion and that contract preserves the new tables.
+Old replicas keep reading and enforcing the copied old rules. The new code reads and writes the
+new policy tables, and the security page is editable as soon as it is served by a new replica.
+During overlap a widening leaves the old replicas stricter. A narrowing reaches them as the old
+cohort drains, as with other rolling setting changes. Keep tool admission, unaffected routes,
+queue processing and gateway connections running, and preserve existing BullMQ and outbox inputs.
+
+In the following release, after the old policy readers and writers have drained, the contract
+migration drops the triggers, their functions, the retired JSON keys and the switch table. Clear
+retired connector overrides after preserving the derived baseline. Verify that an old-shape
+write fails after expansion, new-policy writes work throughout overlap and the contract
+migration preserves the new tables.
 
 ## Verification and spec amendments
 
