@@ -223,7 +223,8 @@ production and 24 in local dev, before including descendants.
   including that an ordinary run's null origin and an idle run's origin are untouched.
   Rebase only a recorded sandbox digest that proves it hashed the old location-bearing
   object at the call's actual context locator. Verify the canonical digest and preserve
-  unmatched digests, request bytes and other metadata.
+  unmatched digests, request bytes and other metadata. Apply these conversions to compatible
+  saved eval snapshots using their own event bounds, and retain incompatible snapshots unchanged.
   Apply the migration before running the kernel with the strict readers.
 - [ ] At the start of 0209, derive the target conversation IDs using the inventory's exact
   classification predicates and expand to descendants recursively. Use that same set for

@@ -309,6 +309,26 @@ BEGIN
 END
 $$;
 
+CREATE OR REPLACE FUNCTION pg_temp.history_event_incompatible(
+  event_type text, original jsonb, normalized jsonb, shape jsonb
+) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE
+    WHEN event_type = 'device_paths' AND NOT (
+      jsonb_typeof(original) = 'object' AND original ? 'permissionContextVersion'
+    ) THEN true
+    WHEN NOT coalesce(pg_temp.history_shape(normalized, shape), false) THEN true
+    WHEN event_type = 'permission_context' THEN NOT pg_temp.history_permission_context(normalized)
+    ELSE false END;
+$$;
+
+CREATE OR REPLACE FUNCTION pg_temp.history_old_sandbox_matches(
+  call jsonb, context_seq double precision, old_digest text
+) RETURNS boolean LANGUAGE sql IMMUTABLE STRICT AS $$
+  SELECT pg_temp.history_number(call#>'{request,permissionContext,version}') = 1
+    AND pg_temp.history_number(call#>'{request,permissionContext,contextSeq}') = context_seq
+    AND call#>'{request,permissionContext,sandbox}' = to_jsonb(old_digest);
+$$;
+
 CREATE TEMP TABLE IF NOT EXISTS history_event_shapes (type text PRIMARY KEY, shape jsonb NOT NULL) ON COMMIT DROP;
 
 INSERT INTO history_event_shapes (type, shape) VALUES
@@ -809,13 +829,7 @@ CREATE TEMP TABLE IF NOT EXISTS history_delete_conversations (id text PRIMARY KE
 INSERT INTO history_delete_conversations
 WITH RECURSIVE direct AS (
   SELECT conversation_id AS id FROM history_checked_events
-  WHERE CASE
-    WHEN type = 'device_paths' AND NOT (
-      jsonb_typeof(original) = 'object' AND original ? 'permissionContextVersion'
-    ) THEN true
-    WHEN NOT pg_temp.history_shape(normalized, shape) THEN true
-    WHEN type = 'permission_context' THEN NOT pg_temp.history_permission_context(normalized)
-    ELSE false END
+  WHERE pg_temp.history_event_incompatible(type, original, normalized, shape)
   UNION
   SELECT id FROM history_missing_depths WHERE NOT convertible
 ), tree AS (
@@ -890,9 +904,7 @@ WHERE e.conversation_id = d.conversation_id AND e.type = 'model_call'
   AND d.original IS NOT NULL AND d.normalized IS NOT NULL AND d.original <> d.normalized
   AND e.seq > d.seq
   AND pg_temp.history_number(e.payload#>'{request,toSeq}') >= d.seq
-  AND pg_temp.history_number(e.payload#>'{request,permissionContext,version}') = 1
-  AND pg_temp.history_number(e.payload#>'{request,permissionContext,contextSeq}') = d.seq
-  AND e.payload#>'{request,permissionContext,sandbox}' = to_jsonb(d.original)
+  AND pg_temp.history_old_sandbox_matches(e.payload, d.seq::double precision, d.original)
   AND NOT EXISTS (
     SELECT FROM conversation_events later
     WHERE later.conversation_id = e.conversation_id AND later.type = 'permission_context'
@@ -904,6 +916,50 @@ UPDATE conversation_events e SET payload = h.normalized
 FROM history_checked_events h
 WHERE e.conversation_id = h.conversation_id AND e.seq = h.seq
   AND h.original IS DISTINCT FROM h.normalized;
+
+-- Saved cases keep their own history, even when their source has disappeared. Materialize the
+-- same known conversions there. Cases containing incompatible events keep the original snapshot.
+CREATE OR REPLACE FUNCTION pg_temp.history_normalized_case_events(events jsonb)
+RETURNS jsonb LANGUAGE sql STABLE STRICT AS $$
+  WITH items AS MATERIALIZED (
+    SELECT e, ordinal, e->>'type' AS type, e->'payload' AS payload,
+      pg_temp.history_number(e->'seq') AS seq,
+      pg_temp.history_normalized(e->>'type', e->'payload') AS normalized
+    FROM jsonb_array_elements(events) WITH ORDINALITY AS entries(e, ordinal)
+  ), digests AS MATERIALIZED (
+    SELECT seq, ordinal, (payload->'sandbox') ? 'location' AS changed,
+      CASE WHEN (payload->'sandbox') ? 'location'
+        THEN pg_temp.history_sandbox_digest(payload->'sandbox') END AS original,
+      CASE WHEN (payload->'sandbox') ? 'location'
+        THEN pg_temp.history_sandbox_digest(normalized->'sandbox') END AS replacement
+    FROM items WHERE type = 'permission_context'
+  )
+  SELECT CASE WHEN EXISTS (
+    SELECT FROM items i JOIN pg_temp.history_event_shapes s ON s.type = i.type
+    WHERE pg_temp.history_event_incompatible(i.type, i.payload, i.normalized, s.shape)
+  ) THEN events ELSE coalesce((
+    SELECT jsonb_agg(CASE
+      WHEN i.type = 'model_call' AND d.changed AND d.replacement IS NOT NULL
+        AND pg_temp.history_old_sandbox_matches(i.payload, d.seq, d.original)
+      THEN jsonb_set(i.e, '{payload,request,permissionContext,sandbox}', to_jsonb(d.replacement), false)
+      WHEN i.normalized IS DISTINCT FROM i.payload THEN jsonb_set(i.e, '{payload}', i.normalized, false)
+      ELSE i.e END ORDER BY i.ordinal)
+    FROM items i
+    LEFT JOIN LATERAL (
+      SELECT * FROM digests d
+      WHERE i.type = 'model_call' AND d.seq < i.seq
+        AND d.seq <= pg_temp.history_number(i.payload#>'{request,toSeq}')
+      ORDER BY d.seq DESC, d.ordinal LIMIT 1
+    ) d ON true
+  ), '[]'::jsonb) END;
+$$;
+
+WITH cases AS MATERIALIZED (
+  SELECT id, pg_temp.history_normalized_case_events(snapshot->'events') AS events
+  FROM eval_cases WHERE jsonb_typeof(snapshot->'events') = 'array'
+)
+UPDATE eval_cases c SET snapshot = jsonb_set(c.snapshot, '{events}', cases.events, false)
+FROM cases WHERE c.id = cases.id AND c.snapshot->'events' IS DISTINCT FROM cases.events;
 
 UPDATE runs SET compact_origin = 'manual' WHERE compact AND compact_origin IS NULL;
 

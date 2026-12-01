@@ -50,6 +50,11 @@ migration changes stored history once. Subsequent writes and reads use the curre
 | Unmarked `device_paths` | Select conversations with any unmarked shape, including roots-only, tier/isolation, auto/sandbox mode and the old string `network: "none"`. Even roots-only payloads render a different system line than managed paths. The current structured `{ kind: "none" }` network in permission context remains valid. |
 | Incompatible payloads or inconsistent ancestry | Select a conversation containing a `permission_context`, `permission_reviewed`, `approval_requested` or marked `device_paths` that fails the current schema after the applicable rewrite. Select a child when its recorded parent chain cannot establish a depth that preserves the old reader's request. |
 
+Saved eval cases store independent event copies. Convert compatible copies with the same rules
+using each case's own request range, even when the source conversation is gone. Keep incompatible
+copies unchanged for inspection. The strict reader reports `eval.snapshot_invalid` when
+replaying an incompatible copy.
+
 The maintainer selected deletion of the incompatible conversations identified by the read-only
 inventory in [PR #1180](https://github.com/capybara-hq/core/pull/1180). The inventory found
 36 direct matches in production and 24 in local dev, before expanding to descendants. In 0209,

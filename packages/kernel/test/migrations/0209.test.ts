@@ -15,7 +15,7 @@ import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { reconstructRequest } from "../../src/evals/reconstruct.js";
-import type { CaseSnapshot, SnapshotEvent } from "../../src/evals/snapshot.js";
+import { type CaseSnapshot, readSnapshot, type SnapshotEvent } from "../../src/evals/snapshot.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { permissionSandboxHash } from "../../src/runtime/context/permission-profile.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -86,6 +86,14 @@ const calls = [
     toSeq: 15,
   },
 ];
+
+const savedCase = { ...snapshot, conversationId: "already-removed" };
+const incompatibleCase: CaseSnapshot = {
+  ...savedCase,
+  events: savedCase.events.map((e) =>
+    e.type === "device_paths" ? { ...e, payload: { roots: managed.roots } } : e,
+  ),
+};
 
 const addConversation = (id: string, parent: string | null = null, depth = 0, lastSeq = 0) =>
   sql`INSERT INTO capybara.conversations
@@ -294,6 +302,20 @@ beforeAll(async () => {
   await sql`INSERT INTO capybara.agent_versions (agent_id, version, definition, created_by)
     VALUES (${agentId}, 1, ${JSON.stringify(definition)}::jsonb, ${accountId})`.execute(db);
 
+  const set = await sql<{ id: string }>`INSERT INTO capybara.eval_sets
+    (org_id, agent_id, name, created_by) VALUES (${orgId}, ${agentId}, 'Saved history', ${accountId})
+    RETURNING id`.execute(db);
+  for (const [title, copy] of [
+    ["compatible", savedCase],
+    ["incompatible", incompatibleCase],
+  ] as const) {
+    await sql`INSERT INTO capybara.eval_cases (set_id, org_id, source_conversation_id, source_run_id,
+        agent_version, title, snapshot, snapshot_bytes, plan_step, plan_run, added_by)
+      VALUES (${set.rows[0]?.id}, ${orgId}, ${copy.conversationId}, ${title},
+        1, ${title}, ${JSON.stringify(copy)}::jsonb, ${Buffer.byteLength(JSON.stringify(copy))},
+        '{}', '{}', ${accountId})`.execute(db);
+  }
+
   copyFileSync(join(KERNEL_MIGRATIONS_DIR, migration), join(dir, migration));
   await migrate(pg.url, { schema: "capybara", dir });
 });
@@ -425,5 +447,27 @@ it("leaves unmatched digests, current digests and stale locators intact", async 
       events.find((event) => event.seq === seq),
       title,
     ).toEqual(before.find((event) => event.seq === seq));
+  }
+});
+
+it("rewrites compatible saved eval cases independently of their source and retains incompatible copies", async () => {
+  const result = await sql<{ title: string; snapshot: CaseSnapshot }>`SELECT title, snapshot
+    FROM capybara.eval_cases ORDER BY title`.execute(db);
+  expect(result.rows.map((row) => row.title)).toEqual(["compatible", "incompatible"]);
+  expect(result.rows[1]?.snapshot).toEqual(incompatibleCase);
+
+  const retained = result.rows[0]?.snapshot;
+  ok(retained);
+  expect({ ...retained, events: [] }).toEqual({ ...savedCase, events: [] });
+  expect(retained.events.map(({ payload: _payload, ...identity }) => identity)).toEqual(
+    savedCase.events.map(({ payload: _payload, ...identity }) => identity),
+  );
+  for (const baseline of fixture.baseline) {
+    const { request, drift } = reconstructRequest(readSnapshot(retained), baseline.seq, {
+      model: fixture.model as ModelInfo,
+    });
+    const { system, messages, tools } = request;
+    expect(JSON.stringify({ system, messages, tools })).toBe(baseline.bytes);
+    expect(drift).toEqual([]);
   }
 });
