@@ -221,6 +221,9 @@ production and 24 in local dev, before including descendants.
   origins on compact runs to `manual`, and backfill provable child depths. Preserve
   `(conversation_id, seq)`, idempotency keys, run links and timestamps. Verify bytes against the pre-change baseline,
   including that an ordinary run's null origin and an idle run's origin are untouched.
+  Rebase only a recorded sandbox digest that proves it hashed the old location-bearing
+  object at the call's actual context locator. Verify the canonical digest and preserve
+  unmatched digests, request bytes and other metadata.
   Apply the migration before running the kernel with the strict readers.
 - [ ] At the start of 0209, derive the target conversation IDs using the inventory's exact
   classification predicates and expand to descendants recursively. Use that same set for

@@ -1,3 +1,4 @@
+import { ok } from "node:assert/strict";
 import { copyFileSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,13 +7,17 @@ import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { AgentDefinitionSchema } from "../../src/agents/definition.js";
-import { ConversationEventSchema } from "../../src/conversations/events.js";
+import {
+  ConversationEventSchema,
+  type PermissionContextSandbox,
+} from "../../src/conversations/events.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { reconstructRequest } from "../../src/evals/reconstruct.js";
 import type { CaseSnapshot, SnapshotEvent } from "../../src/evals/snapshot.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { permissionSandboxHash } from "../../src/runtime/context/permission-profile.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -51,6 +56,36 @@ const approval = snapshot.events.find((e) => e.type === "approval_requested")?.p
   string,
   unknown
 >;
+
+const laterBaseline = fixture.baseline.at(-1);
+ok(laterBaseline);
+const located = snapshot.events.find((e) => e.seq === laterBaseline.context.contextSeq);
+ok(located);
+const { location: _location, ...normalizedSandbox } = (
+  located.payload as { sandbox: PermissionContextSandbox & { location: string } }
+).sandbox;
+const canonicalDigest = permissionSandboxHash(normalizedSandbox);
+const oldCall = snapshot.events.find((e) => e.seq === laterBaseline.seq);
+ok(oldCall);
+const oldCallPayload = oldCall.payload as {
+  request: { toSeq: number; permissionContext: typeof laterBaseline.context };
+};
+const calls = [
+  { title: "already canonical", seq: 12, sandbox: canonicalDigest, toSeq: 11 },
+  { title: "different digest", seq: 13, sandbox: "f".repeat(64), toSeq: 12 },
+  {
+    title: "located context outside the request",
+    seq: 14,
+    sandbox: laterBaseline.context.sandbox,
+    toSeq: 8,
+  },
+  {
+    title: "newer context within the request",
+    seq: 16,
+    sandbox: laterBaseline.context.sandbox,
+    toSeq: 15,
+  },
+];
 
 const addConversation = (id: string, parent: string | null = null, depth = 0, lastSeq = 0) =>
   sql`INSERT INTO capybara.conversations
@@ -154,6 +189,35 @@ beforeAll(async () => {
     createdAt: at,
   });
   for (const event of snapshot.events) await addEvent(conversationId, event);
+  for (const { seq, sandbox, toSeq } of calls)
+    await addEvent(conversationId, {
+      ...oldCall,
+      seq,
+      payload: {
+        ...oldCallPayload,
+        request: {
+          ...oldCallPayload.request,
+          toSeq,
+          permissionContext: { ...oldCallPayload.request.permissionContext, sandbox },
+        },
+      },
+    });
+  await addEvent(conversationId, {
+    ...located,
+    seq: 15,
+    payload: {
+      ...(located.payload as object),
+      sandbox: normalizedSandbox,
+      scope: {
+        boundary: "operation",
+        workingRoot: "/workspace",
+        filesystem: { kind: "scoped", writeDirectories: ["/workspace"] },
+        network: { kind: "none" },
+        outerNetwork: { kind: "host-environment" },
+      },
+    },
+  });
+
   before = await rowsOf(conversationId);
   await addRun(runId, conversationId, false, null);
   await addRun(compactRun, conversationId, true, null);
@@ -340,7 +404,26 @@ it("rebuilds the old reader request bytes and metadata on both sides of the summ
     });
     const { system, messages, tools } = request;
     expect(JSON.stringify({ system, messages, tools })).toBe(baseline.bytes);
-    expect(meta.permissionContext).toEqual(baseline.context);
+    const expectedContext =
+      baseline.context.sandbox === undefined
+        ? baseline.context
+        : { ...baseline.context, sandbox: canonicalDigest };
+    expect(meta.permissionContext).toEqual(expectedContext);
+    const old = before.find((e) => e.seq === baseline.seq)?.payload as typeof oldCallPayload;
+    expect(events.find((e) => e.seq === baseline.seq)?.payload).toEqual({
+      ...old,
+      request: { ...old.request, permissionContext: expectedContext },
+    });
     expect(drift).toEqual([]);
+  }
+});
+
+it("leaves unmatched digests, current digests and stale locators intact", async () => {
+  const events = await rowsOf(conversationId);
+  for (const { title, seq } of calls) {
+    expect(
+      events.find((event) => event.seq === seq),
+      title,
+    ).toEqual(before.find((event) => event.seq === seq));
   }
 });

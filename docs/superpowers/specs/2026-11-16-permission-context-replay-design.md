@@ -9,7 +9,9 @@ Current-format cutover (0209): PostgreSQL materializes the former reader's permi
 normalization and strips read roots at the two approval event paths. The request builder,
 recorder and evals validate current v2 permission contexts and managed v1 device paths directly.
 An invalid event makes an imported case snapshot unreplayable (`eval.snapshot_invalid`).
-Surviving logs preserve the exact request bytes, permission hashes and summary restoration.
+Surviving logs preserve the exact request bytes, permission context contribution hashes and summary
+restoration. A stored sandbox digest that exactly matches its location-bearing object at the call's
+recorded boundary is updated to the current object's digest by the migration.
 The pre-release cleanup spec governs conversion, export and removal of incompatible histories.
 ## Scope and source anchors
 

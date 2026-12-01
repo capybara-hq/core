@@ -93,7 +93,9 @@ see `.agents/skills/writing-web-ui`). Design basis: overall design §6 principle
   `outsideSandbox`, interactive). A supported context without a block (the producer before it records one) keeps the
   profile-level policy line. `sandbox` in the metadata is the canonical hash of the located context's block, absent
   when it has none. Migration 0209 materializes the former reader's rewrites in PostgreSQL.
-  The recorder, request builder and replay validate the current schemas directly.
+  The migration updates a stored sandbox digest only when it matches the old location-bearing
+  object at the call's actual context locator. The recorder, request builder and replay validate
+  the current schemas directly.
   `permissionContextHistory` rejects an invalid permission context or device-path event
   (`RecordedPermissionContextError`), including one covered by a summary. In a case snapshot that is
   `eval.snapshot_invalid` (422), never a provider error. `permission_profile_changed` (after

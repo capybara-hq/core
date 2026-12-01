@@ -13,6 +13,50 @@ EXCEPTION WHEN numeric_value_out_of_range THEN
 END
 $$;
 
+-- Match canonicalPermissionJson for the sandbox shape. Its only numeric field is a small
+-- integer. An unrecognized value inside the removed location can be hashed only if its
+-- number spelling is also provable. Returning NULL preserves the original digest otherwise.
+CREATE OR REPLACE FUNCTION pg_temp.history_canonical_sandbox_json(value jsonb)
+RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $$
+DECLARE
+  n double precision;
+  joined text;
+BEGIN
+  CASE jsonb_typeof(value)
+    WHEN 'object' THEN
+      SELECT CASE WHEN count(*) = count(part) THEN '{' || coalesce(
+        string_agg(to_jsonb(key)::text || ':' || part, ',' ORDER BY key COLLATE "C"), ''
+      ) || '}' END INTO joined
+      FROM (
+        SELECT key, pg_temp.history_canonical_sandbox_json(item) AS part
+        FROM jsonb_each(value) AS entry(key, item)
+      ) AS fields;
+      RETURN joined;
+    WHEN 'array' THEN
+      SELECT CASE WHEN count(*) = count(part) THEN '[' || coalesce(
+        string_agg(part, ',' ORDER BY position), ''
+      ) || ']' END INTO joined
+      FROM (
+        SELECT position, pg_temp.history_canonical_sandbox_json(item) AS part
+        FROM jsonb_array_elements(value) WITH ORDINALITY AS entry(item, position)
+      ) AS items;
+      RETURN joined;
+    WHEN 'number' THEN
+      n := pg_temp.history_number(value);
+      IF n = trunc(n) AND abs(n) <= 9007199254740991 THEN RETURN (n::bigint)::text; END IF;
+      RETURN NULL;
+    ELSE RETURN value::text;
+  END CASE;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION pg_temp.history_sandbox_digest(sandbox jsonb)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $$
+  SELECT encode(sha256(convert_to(
+    '["permission_sandbox",2,' || pg_temp.history_canonical_sandbox_json(sandbox) || ']', 'UTF8'
+  )), 'hex');
+$$;
+
 CREATE OR REPLACE FUNCTION pg_temp.history_normalized(event_type text, payload jsonb)
 RETURNS jsonb LANGUAGE plpgsql IMMUTABLE STRICT AS $$
 DECLARE
@@ -827,6 +871,34 @@ WHERE eval_conversation_id IN (SELECT id FROM history_delete_conversations);
 
 -- capybara:allow-destructive Remove only the approved incompatible conversations and their descendants with FK-owned metadata.
 DELETE FROM conversations WHERE id IN (SELECT id FROM history_delete_conversations);
+
+-- Rebase only a digest that exactly authenticates the old sandbox object at the call's
+-- effective context locator. This preserves genuine mismatches and all other request metadata.
+WITH digests AS MATERIALIZED (
+  SELECT h.conversation_id, h.seq,
+    pg_temp.history_sandbox_digest(h.original->'sandbox') AS original,
+    pg_temp.history_sandbox_digest(h.normalized->'sandbox') AS normalized
+  FROM history_checked_events h
+  WHERE h.type = 'permission_context' AND (h.original->'sandbox') ? 'location'
+    AND NOT EXISTS (SELECT FROM history_delete_conversations d WHERE d.id = h.conversation_id)
+)
+UPDATE conversation_events e SET payload = jsonb_set(
+  e.payload, '{request,permissionContext,sandbox}', to_jsonb(d.normalized), false
+)
+FROM digests d
+WHERE e.conversation_id = d.conversation_id AND e.type = 'model_call'
+  AND d.original IS NOT NULL AND d.normalized IS NOT NULL AND d.original <> d.normalized
+  AND e.seq > d.seq
+  AND pg_temp.history_number(e.payload#>'{request,toSeq}') >= d.seq
+  AND pg_temp.history_number(e.payload#>'{request,permissionContext,version}') = 1
+  AND pg_temp.history_number(e.payload#>'{request,permissionContext,contextSeq}') = d.seq
+  AND e.payload#>'{request,permissionContext,sandbox}' = to_jsonb(d.original)
+  AND NOT EXISTS (
+    SELECT FROM conversation_events later
+    WHERE later.conversation_id = e.conversation_id AND later.type = 'permission_context'
+      AND later.seq > d.seq AND later.seq < e.seq
+      AND later.seq <= pg_temp.history_number(e.payload#>'{request,toSeq}')
+  );
 
 UPDATE conversation_events e SET payload = h.normalized
 FROM history_checked_events h
