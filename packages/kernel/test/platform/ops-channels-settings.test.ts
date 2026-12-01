@@ -12,6 +12,7 @@ import { DEFAULT_SANDBOX_ALLOW_HOSTS } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { readOrgSettings } from "../../src/orgs/settings.service.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
 import { availability } from "../../src/platform/availability.js";
@@ -351,11 +352,13 @@ describe("org settings", () => {
     );
     expect(await run("org-settings.get", {}, memberId)).not.toHaveProperty("fileLibraryBytes");
 
-    const { token } = await k.app.get(ApiTokenService).createService(orgId, {
-      name: "admin-service",
-      role: "admin",
-      createdBy: ownerId,
-    });
+    const { token } = await withOrgScope(orgId, () =>
+      k.app.get(ApiTokenService).createService(orgId, {
+        name: "admin-service",
+        role: "admin",
+        createdBy: ownerId,
+      }),
+    );
     const [memberResponse, serviceResponse, nonMemberResponse] = await Promise.all([
       member({ method: "GET", url }),
       k.http.inject({ method: "GET", url, headers: { authorization: `Bearer ${token}` } }),

@@ -4,6 +4,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { AccountsService } from "../../src/identity/accounts.js";
+import { ApiTokenService } from "../../src/identity/api-tokens.js";
+import { audit } from "../../src/identity/audit.js";
+import { IdentityBinding } from "../../src/identity/binding.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import {
   asPlatform,
@@ -80,7 +84,7 @@ beforeAll(async () => {
       redis: { url: rd.url },
       masterKey: Buffer.alloc(32, 7).toString("base64"),
       marketplaces: { official: { enabled: false } },
-      http: { port: 0 },
+      http: { port: 0, publicUrl: "https://cap.example" },
     }),
     { env: {}, logger: createLogger("error", { write: () => {} }) },
   );
@@ -363,5 +367,132 @@ describe("a kernel with db.rls enforce", () => {
       expect(res.statusCode).toBe(200);
       expect(JSON.stringify(res.json())).toContain(action);
     }
+  });
+});
+
+describe("identity operations under enforced RLS", () => {
+  it("records account-wide audits from an org without allowing an audit for another org", async () => {
+    const db = k.app.get(KernelDb).db;
+    await withOrgScope(ORG_A, async () => {
+      await audit(db, { action: "rls.account", actorAccountId: alice });
+      await expect(audit(db, { action: "rls.wrong-org", orgId: ORG_B })).rejects.toThrow(
+        /row-level security/,
+      );
+    });
+    const row = await kernelDb(raw)
+      .selectFrom("audit_events")
+      .select("org_id")
+      .where("action", "=", "rls.account")
+      .executeTakeFirstOrThrow();
+    expect(row.org_id).toBeNull();
+  });
+
+  it("shows an avatar only to a reader sharing a live org with its account", async () => {
+    await sql`insert into capybara.identities (account_id, source, external_id, profile, linked_via)
+      values (${bob}, 'test:avatar', 'bob', '{"avatarUrl":"https://img.example.com/bob"}', 'sso')`.execute(
+      raw,
+    );
+    const url = `/api/v1/accounts/${bob}/avatar`;
+    expect((await aliceReq({ method: "GET", url })).statusCode).toBe(404);
+    await sql`insert into capybara.memberships (org_id, account_id, role)
+      values (${ORG_A}, ${bob}, 'member')`.execute(raw);
+    try {
+      const res = await aliceReq({ method: "GET", url });
+      expect(res.statusCode).toBe(302);
+      expect(res.headers.location).toBe("https://img.example.com/bob");
+    } finally {
+      await sql`delete from capybara.memberships where org_id = ${ORG_A} and account_id = ${bob}`.execute(
+        raw,
+      );
+    }
+  });
+
+  it("checks a binding link against its stored connection's org", async () => {
+    await sql`insert into capybara.agents (id, org_id, owner_account_id, visibility, current_version)
+      values ('bind-agent', ${ORG_A}, ${alice}, 'org', 1)`.execute(raw);
+    await sql`insert into capybara.channel_connections (id, org_id, plugin, name, agent_id, created_by)
+      values ('bind-conn', ${ORG_A}, 'bind-test', 'Bind', 'bind-agent', ${alice})`.execute(raw);
+    await sql`insert into capybara.extension_org_configs (org_id, plugin, enabled)
+      values (${ORG_A}, 'bind-test', true), (${ORG_B}, 'bind-test', true)`.execute(raw);
+    const binding = k.app.get(IdentityBinding);
+    const url = await binding.createBindToken({
+      connectionId: "bind-conn",
+      identity: {
+        source: "bind-test:t1",
+        externalId: "person",
+        tenantId: "t1",
+        emailVerified: false,
+        displayName: "Person",
+      },
+    });
+    const token = new URL(url).pathname.slice("/bind/".length);
+    await expect(withOrgScope(ORG_B, () => binding.peek(token))).resolves.toMatchObject({
+      connectionId: "bind-conn",
+    });
+    await sql`update capybara.extension_org_configs set enabled = false where org_id = ${ORG_A} and plugin = 'bind-test'`.execute(
+      raw,
+    );
+    await expect(withOrgScope(ORG_B, () => binding.peek(token))).rejects.toMatchObject({
+      code: "bind.invalid",
+    });
+  });
+
+  it("a password change revokes only that account's personal tokens", async () => {
+    const accounts = k.app.get(AccountsService);
+    const subject = await accounts.createLocal({
+      login: "password-test",
+      password: PW,
+      displayName: "Password",
+    });
+    const tokens = k.app.get(ApiTokenService);
+    const own = await tokens.createPersonal(subject.id, { name: "own" });
+    const other = await tokens.createPersonal(bob, { name: "other" });
+    const req = await session(k, "password-test");
+    const changed = await req({
+      method: "PUT",
+      url: "/api/v1/me/password",
+      payload: { currentPassword: PW, newPassword: "replacement password" },
+    });
+    expect(changed.statusCode, changed.body).toBe(204);
+    expect(await tokens.authenticate(own.token)).toBeNull();
+    expect((await tokens.authenticate(other.token))?.id).toBe(other.record.id);
+  });
+
+  it("disabling an account resets consent across its orgs and revokes its personal tokens", async () => {
+    const accounts = k.app.get(AccountsService);
+    const subject = await accounts.createLocal({
+      login: "disabled-test",
+      password: PW,
+      displayName: "Disabled",
+    });
+    const admin = await accounts.createLocal({
+      login: "status-admin",
+      password: PW,
+      displayName: "Status admin",
+      superAdmin: true,
+    });
+    for (const orgId of [ORG_A, ORG_B]) {
+      const agentId = `access-agent-${orgId}`;
+      await sql`insert into capybara.memberships (org_id, account_id, role)
+        values (${orgId}, ${subject.id}, 'member')`.execute(raw);
+      await sql`insert into capybara.agents (id, org_id, owner_account_id, visibility, current_version)
+        values (${agentId}, ${orgId}, ${subject.id}, 'org', 1)`.execute(raw);
+      await sql`insert into capybara.conversations (id, org_id, account_id, agent_id, permission_profile)
+        values (${`access-${orgId}`}, ${orgId}, ${subject.id}, ${agentId}, 'full-access')`.execute(
+        raw,
+      );
+    }
+    const tokens = k.app.get(ApiTokenService);
+    const { token } = await tokens.createPersonal(subject.id, { name: "own" });
+    await withOrgScope(ORG_A, () =>
+      accounts.updateAccount(subject.id, { status: "disabled" }, admin.id),
+    );
+    const rows = await kernelDb(raw)
+      .selectFrom("conversations")
+      .select("permission_profile")
+      .where("account_id", "=", subject.id)
+      .execute();
+    expect(rows.map((r) => r.permission_profile)).toEqual(["approve-for-me", "approve-for-me"]);
+    expect(await tokens.authenticate(token)).toBeNull();
   });
 });
