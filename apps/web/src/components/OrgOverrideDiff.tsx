@@ -1,71 +1,109 @@
 "use client";
 
 import { Button, ItemList, ItemListItem, Subsection, Text } from "@capybara-hq/design";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import type { OrgOverrideView } from "../lib/extensions";
+import { type ConfigNode, itemText, type ObjectNode } from "./config-form/model";
 
-const show = (v: unknown): string =>
-  v === undefined ? "—" : typeof v === "string" ? v : JSON.stringify(v);
+type DiffText = ReturnType<typeof useTranslations<"extensions.overrides">>;
 
-/**
- * An org copy next to the platform (spec A §5.5): each overridable non-secret field that differs,
- * with both values and 采用平台值 (take the platform's current value into the copy); each secret
- * with only whether each side is configured, never compared, never a value. Built from
- * `Subsection` and `ItemList` rows, so it sits in the Sheet's box.
- */
+function fieldAt(tree: ObjectNode, path: string) {
+  let field: ConfigNode | undefined = tree;
+  const labels = path.split(".").map((key) => {
+    field =
+      field?.kind === "object" ? field.children.find((child) => child.key === key) : undefined;
+    return field?.label ?? key;
+  });
+  return { title: labels.join(" · "), field };
+}
+
+function optionLabel(field: ConfigNode | undefined, value: unknown) {
+  return field?.kind === "scalar"
+    ? field.options?.find((option) => option.value === value)?.label
+    : undefined;
+}
+
+/** Summarize config values using the same localized field and option labels as the form. */
+function formatValue(
+  value: unknown,
+  field: ConfigNode | undefined,
+  t: DiffText,
+  separator: string,
+) {
+  if (value === undefined || value === null) return t("notSet");
+  const option = optionLabel(field, value);
+  if (option !== undefined) return option;
+  if (typeof value === "boolean") return t(value ? "yes" : "no");
+  if (Array.isArray(value)) {
+    if (value.length > 0 && value.every((item) => typeof item === "string")) {
+      const itemField = field?.kind === "array" ? field.item : undefined;
+      return value.map((item) => optionLabel(itemField, item) ?? item).join(separator);
+    }
+    const names = value
+      .map(
+        (item) => itemText("{id}", item) || itemText("{name}", item) || itemText("{label}", item),
+      )
+      .filter(Boolean);
+    const count = t("items", { count: value.length });
+    return names.length > 0 ? t("itemsWithNames", { count, names: names.join(separator) }) : count;
+  }
+  if (typeof value === "object") return t("fields", { count: Object.keys(value).length });
+  return String(value);
+}
+
+/** The org and platform values from the config view, with only a set/unset status for secrets. */
 export function OrgOverrideDiff({
   view,
+  tree,
   busy,
   onTake,
 }: {
   view: OrgOverrideView;
+  tree: ObjectNode;
   busy: boolean;
   onTake(path: string): void;
 }) {
   const t = useTranslations("extensions.overrides");
-  const differing = view.fields.filter((f) => !f.secret && f.differs);
-  const secrets = view.fields.filter((f) => f.secret);
+  const separator = useLocale() === "zh" ? "、" : ", ";
+  const fields = view.fields.filter((field) => field.secret || field.differs);
   return (
     <Subsection title={t("compare")} description={t("compareHint")}>
-      {differing.length === 0 && secrets.length === 0 ? (
+      {fields.length === 0 ? (
         <Text variant="prose" tone="muted">
           {t("same")}
         </Text>
       ) : (
         <ItemList label={t("compare")}>
-          {differing.map((f) => (
-            <ItemListItem
-              key={f.path}
-              title={f.path}
-              actions={
-                <Button density="dense" disabled={busy} onClick={() => onTake(f.path)}>
-                  {t("take")}
-                </Button>
-              }
-              meta={[
-                <Text key="org" variant="small">
-                  {t("orgValue", { value: show(f.org?.value) })}
-                </Text>,
-                <Text key="platform" variant="small" tone="muted">
-                  {t("platformValue", { value: show(f.platform.value) })}
-                </Text>,
-              ]}
-            />
-          ))}
-          {secrets.map((f) => (
-            <ItemListItem
-              key={f.path}
-              title={f.path}
-              meta={[
-                <Text key="platform" variant="small" tone="muted">
-                  {f.platform.set === true ? t("platformConfigured") : t("unconfigured")}
-                </Text>,
-                <Text key="org" variant="small">
-                  {f.org?.set === true ? t("orgConfigured") : t("unconfigured")}
-                </Text>,
-              ]}
-            />
-          ))}
+          {fields.map((entry) => {
+            const { title, field } = fieldAt(tree, entry.path);
+            const show = (side: typeof entry.org) =>
+              entry.secret
+                ? t(side?.set === true ? "configured" : "unconfigured")
+                : formatValue(side?.value, field, t, separator);
+            return (
+              <ItemListItem
+                key={entry.path}
+                title={title}
+                {...(!entry.secret && entry.platform.value != null
+                  ? {
+                      actions: (
+                        <Button density="dense" disabled={busy} onClick={() => onTake(entry.path)}>
+                          {t("take")}
+                        </Button>
+                      ),
+                    }
+                  : {})}
+                meta={[
+                  <Text key="org" variant="small">
+                    {t("orgValue", { value: show(entry.org) })}
+                  </Text>,
+                  <Text key="platform" variant="small" tone="muted">
+                    {t("platformValue", { value: show(entry.platform) })}
+                  </Text>,
+                ]}
+              />
+            );
+          })}
         </ItemList>
       )}
     </Subsection>

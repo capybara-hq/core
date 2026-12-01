@@ -156,7 +156,7 @@ describe("the org form of a two-level extension config (Sheet)", () => {
         within(sheet).queryByRole("button", { name: m.extensions.overrides.compare }),
       ).toBeNull();
       expect(
-        within(sheet).queryByRole("button", { name: m.extensions.overrides.usePlatform }),
+        within(sheet).queryByRole("button", { name: m.extensions.overrides.clear }),
       ).toBeNull();
       expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     },
@@ -182,8 +182,9 @@ describe("the org form of a two-level extension config (Sheet)", () => {
     expect(o.ownConfig).toBe("本组织使用自己的配置");
     expect(o.compare).toBe("与平台对比");
     expect(o.take).toBe("采用平台值");
-    expect(o.usePlatform).toBe("使用平台配置");
-    expect(o.resetBody).toBe("将删除本组织自己的配置（包括密钥），之后跟随平台的配置。");
+    expect(o.clear).toBe("清空");
+    expect(o.clearTitle).toBe("清空本组织的配置？");
+    expect(o.clearBody).toBe("将删除本组织自己的配置（包括密钥），之后使用平台的配置。");
     expect(o.firstEdit).toBe("修改后本组织将使用自己的配置，需要填写自己的密钥。");
     expect(zh.configForm.secretState).toEqual({
       platform: "平台已配置",
@@ -228,51 +229,148 @@ describe("the org form of a two-level extension config (Sheet)", () => {
     expect(await within(sheet).findByText(p.ownConfig)).toBeTruthy();
   });
 
-  it("a copy: the banner offers compare; the diff lists differing fields and secrets by state only", async () => {
-    const p = en.extensions.overrides;
-    const calls = routes(COPY, {
-      [`POST ${OVERRIDES}/take`]: () => json(200, COPY),
-    });
-    const { user, sheet } = await openSheet();
-    expect(await within(sheet).findByText(p.ownConfig)).toBeTruthy();
-    expect(within(sheet).queryByText(p.following)).toBeNull();
-    expect(within(sheet).getByText(en.configForm.secretState.own)).toBeTruthy();
-    await user.click(within(sheet).getByRole("button", { name: p.compare }));
-    const diff = within(sheet).getByRole("region", { name: p.compare });
-    expect(within(diff).getByText("baseUrl")).toBeTruthy();
-    expect(within(diff).getByText("This org: https://own.example")).toBeTruthy();
-    expect(within(diff).getByText("Platform: https://platform.example")).toBeTruthy();
-    // the secret row has states only
-    expect(within(diff).getByText(p.platformConfigured)).toBeTruthy();
-    expect(within(diff).getByText(p.orgConfigured)).toBeTruthy();
-    expect(diff.textContent).not.toContain("sk-");
-    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
-    await user.click(within(diff).getByRole("button", { name: p.take }));
-    await vi.waitFor(() => expect(calls.some((c) => c.url.endsWith("/overrides/take"))).toBe(true));
-    expect(bodyOf(calls.find((c) => c.url.endsWith("/overrides/take")))).toEqual({
-      paths: ["baseUrl"],
-    });
-  });
+  it.each(["zh", "en"] as const)(
+    "compares localized fields and summaries and offers only set platform values (%s)",
+    async (locale) => {
+      const p = msgs[locale].extensions.overrides;
+      const field = (path: string, org: unknown, platform?: unknown) => ({
+        path,
+        secret: false,
+        org: { value: org },
+        platform: platform === undefined ? {} : { value: platform },
+        differs: true,
+      });
+      const view = {
+        ...COPY,
+        schema: {
+          ...SCHEMA,
+          properties: {
+            ...SCHEMA.properties,
+            apiKey: {
+              ...SCHEMA.properties.apiKey,
+              "x-ui": { label: { zh: "密钥", en: "API key" } },
+            },
+            models: {
+              type: "array",
+              "x-ui": { label: { zh: "模型列表", en: "Model list" } },
+              items: {
+                type: "object",
+                properties: { id: { type: "string" }, name: { type: "string" } },
+              },
+            },
+            routing: {
+              type: "object",
+              "x-ui": { label: { zh: "路由", en: "Routing" } },
+              properties: {
+                mode: {
+                  type: "string",
+                  enum: ["fast", "safe"],
+                  "x-ui": {
+                    label: { zh: "模式", en: "Mode" },
+                    options: [
+                      { value: "fast", label: { zh: "快速", en: "Fast" } },
+                      { value: "safe", label: { zh: "稳妥", en: "Safe" } },
+                    ],
+                  },
+                },
+              },
+            },
+            enabled: { type: "boolean" },
+            tags: { type: "array", items: { type: "string" } },
+            options: { type: "object", additionalProperties: { type: "string" } },
+            rules: { type: "array", items: { type: "object" } },
+          },
+        },
+        fields: [
+          field("baseUrl", "https://own.example", "https://platform.example"),
+          field("models", [{ id: "gpt-4.1", name: "Alias" }, { label: "gpt-5" }]),
+          field("routing.mode", "fast", "safe"),
+          field("enabled", true, false),
+          field("tags", ["alpha", "beta"], []),
+          field("options", { first: "one", second: "two" }),
+          field("rules", [{ limit: 1 }]),
+          { path: "apiKey", secret: true, platform: { set: false }, org: { set: true } },
+        ],
+      };
+      const calls = routes(view, { [`POST ${OVERRIDES}/take`]: () => json(200, view) });
+      const { user, sheet } = await openSheet(locale);
+      expect(await within(sheet).findByText(p.ownConfig)).toBeTruthy();
+      await user.click(within(sheet).getByRole("button", { name: p.compare }));
+      const diff = within(sheet).getByRole("region", { name: p.compare });
+      const row = (title: string) => within(diff).getByText(title).closest("li") as HTMLElement;
+      const org = (value: string) => p.orgValue.replace("{value}", value);
+      const platform = (value: string) => p.platformValue.replace("{value}", value);
+      const endpoint = within(row(locale === "zh" ? "接口地址" : "Endpoint URL"));
+      expect(endpoint.getByText(org("https://own.example"))).toBeTruthy();
+      expect(endpoint.getByText(platform("https://platform.example"))).toBeTruthy();
+      const models = within(row(locale === "zh" ? "模型列表" : "Model list"));
+      expect(
+        models.getByText(org(locale === "zh" ? "2 项：gpt-4.1、gpt-5" : "2 items: gpt-4.1, gpt-5")),
+      ).toBeTruthy();
+      expect(models.getByText(platform(p.notSet))).toBeTruthy();
+      expect(models.queryByRole("button", { name: p.take })).toBeNull();
+      const mode = within(row(locale === "zh" ? "路由 · 模式" : "Routing · Mode"));
+      expect(mode.getByText(org(locale === "zh" ? "快速" : "Fast"))).toBeTruthy();
+      expect(mode.getByText(platform(locale === "zh" ? "稳妥" : "Safe"))).toBeTruthy();
+      expect(within(row("enabled")).getByText(platform(p.no))).toBeTruthy();
+      expect(within(row("enabled")).getByRole("button", { name: p.take })).toBeTruthy();
+      expect(
+        within(row("tags")).getByText(org(locale === "zh" ? "alpha、beta" : "alpha, beta")),
+      ).toBeTruthy();
+      expect(
+        within(row("options")).getByText(org(locale === "zh" ? "2 个字段" : "2 fields")),
+      ).toBeTruthy();
+      expect(within(row("rules")).getByText(org(locale === "zh" ? "1 项" : "1 item"))).toBeTruthy();
+      const secret = row(locale === "zh" ? "密钥" : "API key");
+      expect(
+        [...(secret.querySelector('[data-part="item-list-meta"]')?.children ?? [])].map(
+          (line) => line.textContent,
+        ),
+      ).toEqual([org(p.configured), platform(p.unconfigured)]);
+      expect(within(secret).queryByRole("button", { name: p.take })).toBeNull();
+      expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
+      await user.click(endpoint.getByRole("button", { name: p.take }));
+      await vi.waitFor(() =>
+        expect(calls.some((c) => c.url.endsWith("/overrides/take"))).toBe(true),
+      );
+      expect(bodyOf(calls.find((c) => c.url.endsWith("/overrides/take")))).toEqual({
+        paths: ["baseUrl"],
+      });
+    },
+  );
 
-  it("使用平台配置 asks first, says keys go too, then DELETEs the copy", async () => {
-    const p = en.extensions.overrides;
-    let view: unknown = COPY;
-    const calls = routes(COPY, {
-      [`GET ${OVERRIDES}`]: () => json(200, view),
-      [`DELETE ${OVERRIDES}`]: () => {
-        view = FOLLOWING;
-        return json(200, FOLLOWING);
-      },
-    });
-    const { user, sheet } = await openSheet();
-    await user.click(await within(sheet).findByRole("button", { name: p.usePlatform }));
-    const dialog = await screen.findByRole("dialog", { name: p.usePlatform });
-    expect(within(dialog).getByText(p.resetBody)).toBeTruthy();
-    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
-    await user.click(within(dialog).getByRole("button", { name: p.usePlatform }));
-    await vi.waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
-    expect(await within(sheet).findByText(p.following)).toBeTruthy();
-  });
+  it.each([
+    ["configured", COPY.fields, "clearBody"],
+    [
+      "unconfigured",
+      COPY.fields.map((f) => ({ ...f, platform: f.secret ? { set: false } : {} })),
+      "clearBodyUnconfigured",
+    ],
+    ["unknown", [], "clearBody"],
+  ] as const)(
+    "confirms clearing the copy when the platform config is %s",
+    async (_state, fields, body) => {
+      const p = en.extensions.overrides;
+      const copy = { ...COPY, fields };
+      let view: unknown = copy;
+      const calls = routes(copy, {
+        [`GET ${OVERRIDES}`]: () => json(200, view),
+        [`DELETE ${OVERRIDES}`]: () => {
+          view = FOLLOWING;
+          return json(200, FOLLOWING);
+        },
+      });
+      const { user, sheet } = await openSheet();
+      await user.click(await within(sheet).findByRole("button", { name: p.clear }));
+      const dialog = await screen.findByRole("dialog", { name: p.clearTitle });
+      expect(within(dialog).getByText(p[body])).toBeTruthy();
+      expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+      await user.click(within(dialog).getByRole("button", { name: p.clear }));
+      await vi.waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
+      expect(await within(sheet).findByText(p.following)).toBeTruthy();
+      expect(await screen.findByText(p.resetDone)).toBeTruthy();
+    },
+  );
 
   it("a member's list: no overrides read, the state only", async () => {
     const members = { ...BAILIAN, overrideState: undefined, needsConfig: false };

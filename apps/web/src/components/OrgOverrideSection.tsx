@@ -28,8 +28,8 @@ import { OrgOverrideDiff } from "./OrgOverrideDiff";
  * The org's deployment config of an extension inside its Sheet (spec A §5.3 to §5.6): the
  * overridable fields in one form. While the org follows the platform
  * the fields show the platform's values and the first edit says the org will use its own
- * configuration, with its own keys in the same save; with a copy a banner offers 与平台对比 and
- * 使用平台配置 (after a confirmation). The kernel decides what an org may see and write.
+ * configuration, with its own keys in the same save. An existing copy can be compared or cleared.
+ * The kernel decides what an org may see and write.
  */
 export function OrgOverrideSection({
   orgId,
@@ -100,6 +100,9 @@ function Loaded({
     [view.issues, form.value],
   );
   const following = view.state === "following";
+  const platformUnset =
+    view.fields.length > 0 &&
+    view.fields.every((f) => (f.secret ? f.platform.set === false : f.platform.value == null));
   const values = overrideValues(view, opened.value, current.value);
   const changed = Object.keys(values).length > 0;
 
@@ -193,13 +196,20 @@ function Loaded({
             <Button density="dense" disabled={busy} onClick={() => setComparing((c) => !c)}>
               {t("compare")}
             </Button>
-            <Button density="dense" disabled={busy} onClick={() => setConfirming(true)}>
-              {t("usePlatform")}
+            <Button
+              variant="danger"
+              density="dense"
+              disabled={busy}
+              onClick={() => setConfirming(true)}
+            >
+              {t("clear")}
             </Button>
           </Stack>
         </Stack>
       )}
-      {!following && comparing && <OrgOverrideDiff view={view} busy={busy} onTake={onTake} />}
+      {!following && comparing && (
+        <OrgOverrideDiff view={view} tree={tree} busy={busy} onTake={onTake} />
+      )}
       {following && changed && (
         <Text variant="prose" tone="muted">
           {t("firstEdit")}
@@ -234,7 +244,7 @@ function Loaded({
           onOpenChange={(o) => {
             if (!o) setConfirming(false);
           }}
-          title={t("usePlatform")}
+          title={t("clearTitle")}
           danger
           initialFocus="cancel"
           footer={
@@ -243,12 +253,12 @@ function Loaded({
                 {t("cancel")}
               </Button>
               <Button variant="danger-solid" loading={reset.isPending} onClick={onReset}>
-                {t("usePlatform")}
+                {t("clear")}
               </Button>
             </>
           }
         >
-          <Text variant="prose">{t("resetBody")}</Text>
+          <Text variant="prose">{t(platformUnset ? "clearBodyUnconfigured" : "clearBody")}</Text>
         </Dialog>
       )}
     </Stack>
