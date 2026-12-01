@@ -18,7 +18,7 @@ import { CHANNEL_QUEUE_NAME, ChannelJobs, deliverJobId } from "../../src/channel
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { currentScope, type OrgScope } from "../../src/infra/database/org-scope.js";
+import { currentScope, type OrgScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { COLOR_FORM } from "../fixtures/plugins/mem-connector/index.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
@@ -439,9 +439,9 @@ describe("IM delivery is owed (transactional outbox §8.1)", () => {
     await titleSettled(conv);
     const last = await lastSeq(conv);
     expect(await owedOf(conv)).toEqual([]);
-    await k.app
-      .get(ChannelJobs)
-      .bind(orgId, conv, connId, { chatId: "dm-bind", chatType: "dm" }, 1);
+    await withOrgScope(orgId, () =>
+      k.app.get(ChannelJobs).bind(orgId, conv, connId, { chatId: "dm-bind", chatType: "dm" }, 1),
+    );
     expect(await lastSeq(conv)).toBe(last);
     expect((await owedOf(conv)).map((r) => r.job_id)).toEqual([deliverJobId(conv, last)]);
     const d = await db

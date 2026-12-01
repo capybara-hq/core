@@ -21,6 +21,7 @@ import {
 import { skillPlugin } from "../catalog/packages.js";
 import { createOrgWithProviders, enableExtensions, waitFor } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
+import { inTestOperationScope } from "./operation-scope.js";
 
 /**
  * Task 8 of Platform phase 2: the admin catalog, platform extensions, marketplaces, the org's
@@ -73,19 +74,24 @@ const ctxOf = (accountId: string, over: Partial<OperationContext> = {}): Operati
 
 const run = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
-    throw toToolError(e, (code) => nextStepFor(o.errors, code, "superAdmin"));
-  });
+  return inTestOperationScope(o, ctx, () => o.run(o.input.parse(input), ctx)).catch(
+    (e: unknown) => {
+      throw toToolError(e, (code) => nextStepFor(o.errors, code, "superAdmin"));
+    },
+  );
 };
 
 const precheck = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  if (o.precheck === undefined) throw new Error(`${id} has no precheck`);
-  return o.precheck(o.input.parse(input), ctx);
+  const check = o.precheck;
+  if (check === undefined) throw new Error(`${id} has no precheck`);
+  return inTestOperationScope(o, ctx, () => check(o.input.parse(input), ctx));
 };
 
-const summarize = async (id: string, input: unknown, ctx: OperationContext) =>
-  op(id).summary?.(op(id).input.parse(input), ctx);
+const summarize = async (id: string, input: unknown, ctx: OperationContext) => {
+  const o = op(id);
+  return inTestOperationScope(o, ctx, () => o.summary?.(o.input.parse(input), ctx));
+};
 
 const failure = async (p: Promise<unknown>): Promise<ToolError> => {
   const e = await p.then(

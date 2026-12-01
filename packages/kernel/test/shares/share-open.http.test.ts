@@ -11,6 +11,7 @@ import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { currentScope, type OrgScope } from "../../src/infra/database/org-scope.js";
 import { REDIS } from "../../src/infra/tokens.js";
 import { createLogger } from "../../src/log.js";
 import { ShareOpenService } from "../../src/shares/share-open.service.js";
@@ -274,9 +275,18 @@ describe("metadata", () => {
       payload: { orgId: other },
     });
     expect(put.statusCode, put.body).toBe(204);
+    const service = k.app.get(ShareOpenService);
+    const meta = service.meta.bind(service);
+    let metadataScope: OrgScope | undefined;
+    const capture = vi.spyOn(service, "meta").mockImplementation((opened, ip) => {
+      metadataScope = currentScope();
+      return meta(opened, ip);
+    });
     const r = await owner({ method: "GET", url: base(s.code) });
     expect(r.statusCode, r.body).toBe(200);
     expect(r.json()).toMatchObject({ audience: "internal", sharedBy: "Alice" });
+    expect(capture).toHaveBeenCalledOnce();
+    expect(metadataScope).toEqual({ kind: "org", orgId });
   });
 
   it("an internal share refuses a personal API token (a web session is required)", async () => {

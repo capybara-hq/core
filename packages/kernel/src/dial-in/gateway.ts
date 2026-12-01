@@ -335,11 +335,11 @@ class DeviceConnection {
     this.schedulePing();
     socket.on("pong", () => {
       this.missedPongs = 0;
-      this.traffic();
+      this.inOrg(() => this.traffic());
     });
     socket.on("message", (data, isBinary) => {
       if (this.state === "closed") return;
-      this.traffic();
+      this.inOrg(() => this.traffic());
       if (isBinary) {
         void this.inOrg(() => this.onBinary(data));
         return;
@@ -937,7 +937,9 @@ class DeviceConnection {
     if (accepted === undefined) return;
     this.accepted = undefined;
     try {
-      const r = accepted.handler.onClose?.(this.deviceId, this.closeReason, this.info()) as unknown;
+      const r = this.inOrg(() =>
+        accepted.handler.onClose?.(this.deviceId, this.closeReason, this.info()),
+      ) as unknown;
       if (r instanceof Promise)
         r.catch((e: unknown) =>
           this.gw.log.warn("device provider failed onClose", {
@@ -1078,14 +1080,14 @@ export class DialInGateway {
    * before the upgrade): null for an unknown or revoked credential.
    */
   async admit(credential: string): Promise<DialInAdmission> {
-    // the credential names the device and its org: looked up before any org is known
-    return asPlatform("dial-in credential lookup", () => this.admitted(credential));
-  }
-
-  private async admitted(credential: string): Promise<DialInAdmission> {
-    const identity = await this.machines.authenticate(credential);
+    // org-filter: deployment-wide lookup of a machine credential before its org is known
+    const identity = await asPlatform("dial-in credential lookup", () =>
+      this.machines.authenticate(credential),
+    );
     if (identity === null) return null;
-    const serving = await this.handlers.forDevice(identity.deviceId);
+    const serving = await withOrgScope(identity.orgId, () =>
+      this.handlers.forDevice(identity.deviceId),
+    );
     return "unavailable" in serving
       ? { identity, unavailable: serving.unavailable }
       : { identity, serving };

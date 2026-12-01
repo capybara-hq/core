@@ -142,25 +142,29 @@ async function device(provider = "fake-dial-in", stored?: string) {
   const deviceId =
     stored === undefined
       ? (
-          await k.app
-            .get(TransactionHost)
-            .run(() =>
-              k.app
-                .get(DevicesService)
-                .createDialIn(orgId, ownerId, provider, `Box ${randomUUID().slice(0, 8)}`),
-            )
+          await withOrgScope(orgId, () =>
+            k.app
+              .get(TransactionHost)
+              .run(() =>
+                k.app
+                  .get(DevicesService)
+                  .createDialIn(orgId, ownerId, provider, `Box ${randomUUID().slice(0, 8)}`),
+              ),
+          )
         ).id
       : await insertDevice(stored);
-  const issued = await k.app.get(TransactionHost).run(() =>
-    k.app.get(DialInMachines).issue({
-      orgId,
-      deviceId,
-      accountId: ownerId,
-      name: "fake",
-      os: "linux",
-      arch: "x64",
-      programVersion: "0.0.0",
-    }),
+  const issued = await withOrgScope(orgId, () =>
+    k.app.get(TransactionHost).run(() =>
+      k.app.get(DialInMachines).issue({
+        orgId,
+        deviceId,
+        accountId: ownerId,
+        name: "fake",
+        os: "linux",
+        arch: "x64",
+        programVersion: "0.0.0",
+      }),
+    ),
   );
   return { deviceId, ...issued };
 }
@@ -284,9 +288,11 @@ describe("GET /device/connect routes by the device's provider", () => {
     expect((await first.closed).code).toBe(DEVICE_CLOSE.replaced);
     await waitFor(async () => ((await kv(`closed:${d.deviceId}`)) === "replaced" ? true : null));
     // the machine revoked as its device is deleted: the provider learns why
-    await k.app
-      .get(TransactionHost)
-      .run(() => k.app.get(DialInMachines).revokeActive(d.deviceId, "deleted"));
+    await withOrgScope(orgId, () =>
+      k.app
+        .get(TransactionHost)
+        .run(() => k.app.get(DialInMachines).revokeActive(d.deviceId, "deleted")),
+    );
     const deleted = await second.closed;
     expect(deleted.code).toBe(DEVICE_CLOSE.revoked);
     expect(deleted.reason).toBe("the device was deleted");
@@ -301,16 +307,18 @@ describe("GET /device/connect routes by the device's provider", () => {
       hello: { revision: "r1" },
     });
     // a second sign-in into the same device: a new machine credential, the first one revoked
-    const second = await k.app.get(TransactionHost).run(() =>
-      k.app.get(DialInMachines).issue({
-        orgId,
-        deviceId: d.deviceId,
-        accountId: ownerId,
-        name: "other",
-        os: "linux",
-        arch: "x64",
-        programVersion: "0.0.0",
-      }),
+    const second = await withOrgScope(orgId, () =>
+      k.app.get(TransactionHost).run(() =>
+        k.app.get(DialInMachines).issue({
+          orgId,
+          deviceId: d.deviceId,
+          accountId: ownerId,
+          name: "other",
+          os: "linux",
+          arch: "x64",
+          programVersion: "0.0.0",
+        }),
+      ),
     );
     expect((await first.closed).code).toBe(DEVICE_CLOSE.replaced);
     // no stop reaches the replaced machine (it could reach the replacement instead)
@@ -362,16 +370,18 @@ describe("DialInHandler callbacks name the machine and the connection", () => {
     expect(await connectionOf(`frame-connection:${d.deviceId}`)).toEqual(firstConn);
 
     // the device signs in from another machine: the old credential is replaced
-    const second = await k.app.get(TransactionHost).run(() =>
-      k.app.get(DialInMachines).issue({
-        orgId,
-        deviceId: d.deviceId,
-        accountId: ownerId,
-        name: "fake-2",
-        os: "linux",
-        arch: "x64",
-        programVersion: "0.0.0",
-      }),
+    const second = await withOrgScope(orgId, () =>
+      k.app.get(TransactionHost).run(() =>
+        k.app.get(DialInMachines).issue({
+          orgId,
+          deviceId: d.deviceId,
+          accountId: ownerId,
+          name: "fake-2",
+          os: "linux",
+          arch: "x64",
+          programVersion: "0.0.0",
+        }),
+      ),
     );
     expect(second.machineId).not.toBe(d.machineId);
     expect((await first.closed).code).toBe(DEVICE_CLOSE.replaced);
@@ -515,13 +525,15 @@ describe("ctx.devices.reportChanged and the device authority epoch", () => {
    * compare it again.
    */
   const askedUnder = (deviceId: string): Promise<string> =>
-    k.app.get(TransactionHost).run(async () => {
-      const subject = { orgId, deviceId };
-      await k.app.get(PermissionAuthorityLock).acquire(subject, { kind: "admit" });
-      return permissionScopeHash(
-        await k.app.get(PermissionAuthorityEpochStore).readLocked(subject),
-      );
-    });
+    withOrgScope(orgId, () =>
+      k.app.get(TransactionHost).run(async () => {
+        const subject = { orgId, deviceId };
+        await k.app.get(PermissionAuthorityLock).acquire(subject, { kind: "admit" });
+        return permissionScopeHash(
+          await k.app.get(PermissionAuthorityEpochStore).readLocked(subject),
+        );
+      }),
+    );
 
   const fullRevision = async (deviceId: string): Promise<number> =>
     (

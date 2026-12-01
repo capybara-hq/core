@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { audit } from "../../src/identity/audit.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { memState } from "../fixtures/plugins/mem-connector/index.js";
@@ -427,7 +428,8 @@ describe("Platform operations", () => {
   const run = (id: string, input: unknown) => {
     const o = k.app.get(PlatformOperations).get(id);
     if (o === null) throw new Error(`no operation ${id}`);
-    return o.run(o.input.parse(input), ctx());
+    const c = ctx();
+    return withOrgScope(c.orgId, () => o.run(o.input.parse(input), c));
   };
 
   it("the Platform operations return the same views", async () => {
@@ -452,7 +454,7 @@ describe("Platform operations", () => {
     const runIn = (id: string, input: unknown) => {
       const o = k.app.get(PlatformOperations).get(id);
       if (o === null) throw new Error(`no operation ${id}`);
-      return o.run(o.input.parse(input), c);
+      return withOrgScope(c.orgId, () => o.run(o.input.parse(input), c));
     };
     const toolAudit = (operation: string) => ({
       actor_account_id: rootId,

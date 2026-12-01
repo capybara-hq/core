@@ -1,5 +1,7 @@
+import { resolveConversationOrg } from "../conversations/job-org.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { ORG_ROLES, type OrgRole, roleAtLeast } from "../orgs/roles.js";
 import { rootConversationOf } from "../runtime/subagents/child.js";
 import { pluginDisplayNames } from "../tools/display-names.js";
@@ -9,6 +11,23 @@ import { pushTriggerOf } from "./triggers.js";
 
 /** An event's push before the event id is attached: who receives it and what it says. */
 export type ResolvedRecipients = Omit<ResolvedPush, "eventId">;
+
+/** Resolves the tenant of a queued event from its persisted source identifier. */
+export async function resolvePushOrg(
+  db: KernelSchemaDb,
+  source: PushFanoutData["source"],
+): Promise<string | undefined> {
+  if (source.kind === "conversation") return resolveConversationOrg(db, source.conversationId);
+  // org-filter: deployment-wide lookup of the owning org for a queued inbox item or automation run
+  const row = await asPlatform("resolve the org of a queued push event", () =>
+    db
+      .selectFrom(source.kind === "inbox" ? "inbox_items" : "automation_runs")
+      .select("org_id")
+      .where("id", "=", source.kind === "inbox" ? source.itemId : source.taskRunId)
+      .executeTakeFirst(),
+  );
+  return row?.org_id;
+}
 
 /**
  * Who an event's push reaches, read when the fanout runs (mobile app spec §9.4, the plan's
@@ -37,31 +56,31 @@ export type ResolvedRecipients = Omit<ResolvedPush, "eventId">;
  */
 export async function resolveRecipients(
   db: KernelSchemaDb,
+  orgId: string,
   source: PushFanoutData["source"],
 ): Promise<ResolvedRecipients | null> {
   switch (source.kind) {
     case "automation":
-      return resolveAutomation(db, source.taskRunId);
+      return resolveAutomation(db, orgId, source.taskRunId);
     case "inbox":
-      return resolveInboxItem(db, source.itemId);
+      return resolveInboxItem(db, orgId, source.itemId);
     default:
-      return resolveConversation(db, source.conversationId, source.seq);
+      return resolveConversation(db, orgId, source.conversationId, source.seq);
   }
 }
 
 async function resolveInboxItem(
   db: KernelSchemaDb,
+  orgId: string,
   itemId: string,
 ): Promise<ResolvedRecipients | null> {
-  // org-filter: itemId comes from the kernel-written push fan-out job; this read learns the item's
-  // org, which every later read filters by
   const item = await db
     .selectFrom("inbox_items")
-    .select(["org_id", "account_id", "plugin", "title", "title_localized", "state", "expires_at"])
+    .select(["account_id", "plugin", "title", "title_localized", "state", "expires_at"])
     .where("id", "=", itemId)
+    .where("org_id", "=", orgId)
     .executeTakeFirst();
-  if (!item || item.state !== "open" || item.expires_at.getTime() <= Date.now()) return null;
-  const orgId = item.org_id;
+  if (item?.state !== "open" || item.expires_at.getTime() <= Date.now()) return null;
   if (!(await orgLive(db, orgId))) return null;
   if (item.plugin !== null && !(await isExtensionEnabled(db, orgId, item.plugin))) return null;
   const accountIds = await activeMembers(db, orgId, [item.account_id]);
@@ -84,6 +103,7 @@ async function resolveInboxItem(
 
 async function resolveConversation(
   db: KernelSchemaDb,
+  orgId: string,
   conversationId: string,
   seq: number,
 ): Promise<ResolvedRecipients | null> {
@@ -96,16 +116,14 @@ async function resolveConversation(
   if (!event) return null;
   const trigger = pushTriggerOf({ type: event.type, payload: event.payload } as never);
   if (trigger === null) return null;
-  // org-filter: conversationId comes from the kernel-written push fan-out job; this read learns
-  // the conversation's org, which every later read filters by
   const conv = await db
     .selectFrom("conversations")
-    .select(["org_id", "kind", "account_id", "deleted_at"])
+    .select(["kind", "account_id", "deleted_at"])
     .where("id", "=", conversationId)
+    .where("org_id", "=", orgId)
     .executeTakeFirst();
   if (!conv || conv.kind === "eval" || conv.deleted_at !== null) return null;
   if (trigger.category === "replies" && conv.kind !== "chat") return null;
-  const orgId = conv.org_id;
   if (!(await orgLive(db, orgId))) return null;
   const rootId =
     conv.kind === "subagent" ? await rootConversationOf(db, conversationId) : conversationId;
@@ -223,29 +241,27 @@ async function resolveConversation(
 
 async function resolveAutomation(
   db: KernelSchemaDb,
+  orgId: string,
   taskRunId: string,
 ): Promise<ResolvedRecipients | null> {
-  // org-filter: taskRunId comes from the kernel-written push fan-out job; this read learns the
-  // run's org (checked against its task's below), which every later read filters by
   const row = await db
     .selectFrom("automation_runs")
     .innerJoin("automations", "automations.id", "automation_runs.automation_id")
     .select([
-      "automation_runs.org_id",
       "automation_runs.status",
       "automation_runs.conversation_id",
       "automations.id as automation_id",
-      "automations.org_id as task_org_id",
       "automations.account_id",
       "automations.name",
     ])
     .where("automation_runs.id", "=", taskRunId)
+    .where("automation_runs.org_id", "=", orgId)
+    .where("automations.org_id", "=", orgId)
     // a deleted task pushes nothing
     .where("automations.deleted_at", "is", null)
     .executeTakeFirst();
-  if (!row || row.org_id !== row.task_org_id) return null;
+  if (!row) return null;
   if (row.status !== "completed" && row.status !== "failed") return null;
-  const orgId = row.org_id;
   if (!(await orgLive(db, orgId))) return null;
   const accountIds = await activeMembers(db, orgId, [row.account_id]);
   if (accountIds.length === 0) return null;

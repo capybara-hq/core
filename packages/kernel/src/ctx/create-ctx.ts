@@ -979,7 +979,8 @@ export function createExtensionContext(
     // the contribution's slot as loaded now: never `platform.page` through an org token, and the
     // current role still meets the slot's minRole (a demoted caller's token stops working)
     if (slot === undefined || slot.id === "platform.page") return null;
-    const role = await currentOrgRole(deps.db, name, claims.orgId, claims.accountId);
+    const { orgId, accountId } = claims;
+    const role = await withOrgScope(orgId, () => currentOrgRole(deps.db, name, orgId, accountId));
     if (role === undefined || !canUseSlot(slot, role)) return null;
     // a skill file's token: the current role must still read skills (the issuing route's check)
     if (claims.skillFile !== undefined && !can(role, "skills.read")) return null;

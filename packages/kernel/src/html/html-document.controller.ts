@@ -2,6 +2,7 @@ import { Controller, Get, HttpCode, Inject, Param, Post, Res } from "@nestjs/com
 import type { FastifyReply } from "fastify";
 import { z } from "zod";
 import { CurrentPrincipal, type Principal, Public, requireUser } from "../identity/principal.js";
+import { bindRequestScope } from "../infra/database/org-scope.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZParam } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
@@ -78,6 +79,7 @@ export class HtmlDocumentController {
   async document(@Param("*") token: string, @Res() reply: FastifyReply): Promise<void> {
     const claims = this.tokens.verify(token);
     if (claims === null) throw htmlNotFound();
+    if (claims.kind !== "share") bindRequestScope({ kind: "org", orgId: claims.orgId });
     await this.documents.serve(claims, reply);
   }
 }

@@ -9,6 +9,7 @@ import { Inject, Injectable, Optional } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { ApiError, type ErrorCode, errorBody } from "../errors.js";
 import { ExtensionUnloadedError, type InflightEntry } from "../extensions/inflight.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import { ChannelConnections } from "./connections.service.js";
@@ -143,7 +144,10 @@ type Runtime = Awaited<ReturnType<ChannelConnections["runtime"]>>;
  */
 @Injectable()
 export class ChannelWebhooks {
-  private readonly runtimes = new Map<string, { value: Runtime; expiresAt: number }>();
+  private readonly runtimes = new Map<
+    string,
+    { orgId: string; value: Runtime; expiresAt: number }
+  >();
   /** Bumped by {@link invalidateAll}: a fetch started before the bump is not stored. */
   private generation = 0;
   /** The deadline of one request. */
@@ -204,11 +208,15 @@ export class ChannelWebhooks {
     }
   }
 
-  private async runtime(connectionId: string, deadline: AbortSignal): Promise<Runtime> {
+  private async runtime(
+    connectionId: string,
+    orgId: string,
+    deadline: AbortSignal,
+  ): Promise<Runtime> {
     const ttl = this.runtimeCacheMs;
     const now = Date.now();
     const hit = this.runtimes.get(connectionId);
-    if (hit && hit.expiresAt > now) return hit.value;
+    if (hit?.orgId === orgId && hit.expiresAt > now) return hit.value;
     const generation = this.generation;
     const value = await raceAbort(this.connections.runtime(connectionId), deadline);
     // A plugin instance changed while fetching: use the value once, keep no stale instance
@@ -219,7 +227,7 @@ export class ChannelWebhooks {
         if (oldest === undefined) break;
         this.runtimes.delete(oldest);
       }
-      this.runtimes.set(connectionId, { value, expiresAt: now + ttl });
+      this.runtimes.set(connectionId, { orgId, value, expiresAt: now + ttl });
     }
     return value;
   }
@@ -247,7 +255,10 @@ export class ChannelWebhooks {
     request: ChannelWebhookRequest,
     deadline: AbortSignal,
   ): Promise<ChannelWebhookResponse> {
-    const row = await raceAbort(this.connections.row(connectionId), deadline);
+    // org-filter: deployment-wide lookup of the connection addressed by an incoming webhook
+    const row = await asPlatform("identify the connection receiving a channel webhook", () =>
+      raceAbort(this.connections.row(connectionId), deadline),
+    );
     if (
       row === undefined ||
       row.inboundMode !== "webhook" ||
@@ -257,9 +268,20 @@ export class ChannelWebhooks {
       this.invalidate(connectionId);
       return notFound();
     }
+    return withOrgScope(row.orgId, () =>
+      this.handleInOrg(connectionId, row.orgId, request, deadline),
+    );
+  }
+
+  private async handleInOrg(
+    connectionId: string,
+    orgId: string,
+    request: ChannelWebhookRequest,
+    deadline: AbortSignal,
+  ): Promise<ChannelWebhookResponse> {
     let runtime: Runtime;
     try {
-      runtime = await this.runtime(connectionId, deadline);
+      runtime = await this.runtime(connectionId, orgId, deadline);
     } catch (err) {
       if (err instanceof WebhookDeadline) throw err;
       if (

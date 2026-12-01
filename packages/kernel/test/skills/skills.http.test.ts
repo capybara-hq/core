@@ -15,6 +15,7 @@ import {
 } from "../../src/conversations/attachments.service.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { SkillsService } from "../../src/skills/skills.service.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { truncateTables } from "../helpers/db.js";
@@ -239,7 +240,9 @@ describe("上传技能包", () => {
     expect(other.json().error.code).toBe("attachment.not_found");
 
     const pending = await uploadZip(admin, zipOf("other"));
-    await k.app.get(AttachmentsService).finalize(orgId, adminId, pending);
+    await withOrgScope(orgId, () =>
+      k.app.get(AttachmentsService).finalize(orgId, adminId, pending),
+    );
     const agentId = await createAgent(admin, orgId);
     const convId = await createConv(admin, orgId, agentId);
     const msg = await admin({
@@ -558,9 +561,11 @@ describe("删除与 agent 引用", () => {
         created_by: adminId,
       })
       .execute();
-    expect(await k.app.get(SkillsService).list(orgId)).toEqual([]);
+    expect(await withOrgScope(orgId, () => k.app.get(SkillsService).list(orgId))).toEqual([]);
     expect(
-      (await k.app.get(SkillsService).listForAgent(orgId, agentId)).map((s) => s.name),
+      (await withOrgScope(orgId, () => k.app.get(SkillsService).listForAgent(orgId, agentId))).map(
+        (s) => s.name,
+      ),
     ).toEqual(["mine"]);
 
     // GET /agents/:agentId/skills：能看到该 agent 的人都能读；看不到的 agent → 404 agent.not_found
@@ -668,7 +673,7 @@ describe("清理", () => {
     expect((await createSkill(admin, used)).statusCode).toBe(201);
     // 处理到一半就失败的：文件已写、没有版本
     const orphan = await uploadZip(admin, zipOf("orphan"));
-    await k.app.get(AttachmentsService).finalize(orgId, adminId, orphan);
+    await withOrgScope(orgId, () => k.app.get(AttachmentsService).finalize(orgId, adminId, orphan));
     await store.put(`skills/${orphan}/SKILL.md`, new Uint8Array([1]), {
       contentType: "application/octet-stream",
     });

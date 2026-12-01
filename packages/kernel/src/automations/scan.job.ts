@@ -3,6 +3,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
@@ -31,6 +32,7 @@ const EXPIRED: AutomationPatch = { status: "ended", pauseReason: "expired", next
 class TaskScanFailed extends Error {
   constructor(
     readonly taskId: string,
+    readonly orgId: string,
     cause: unknown,
   ) {
     super(`automation ${taskId} cannot be advanced`, { cause });
@@ -88,7 +90,7 @@ export class AutomationScanJob {
           taskId: err.taskId,
           err: err.cause,
         });
-        await this.quarantine(err.taskId);
+        await withOrgScope(err.orgId, () => this.quarantine(err.taskId));
       }
     }
     await this.endExpiredEvents(now);
@@ -100,7 +102,9 @@ export class AutomationScanJob {
   async endExpiredEvents(now: Date): Promise<number> {
     const t = this.db;
     const expired = await this.store.lockExpiredEvent(t, now, MAX_TASKS);
-    for (const task of expired) await this.store.updateTask(t, task.id, EXPIRED);
+    for (const task of expired) {
+      await withOrgScope(task.orgId, () => this.store.updateTask(t, task.id, EXPIRED));
+    }
     return expired.length;
   }
 
@@ -117,23 +121,25 @@ export class AutomationScanJob {
     const t = this.db;
     const [task] = await this.store.lockDue(t, now, 1);
     if (!task) return false;
-    let s = settings.get(task.orgId);
-    if (s === undefined) {
-      s = await readAutomationSettings(t, this.config, task.orgId);
-      settings.set(task.orgId, s);
-    }
-    const fired = await this.advance(t, task, now, s.catchUpWindowMinutes);
-    if (fired !== null) {
-      await oweAutomationFire(this.outbox, fired.id, task.orgId);
-      await oweAutomationSettleUnfired(
-        this.outbox,
-        fired.id,
-        task.orgId,
-        fired.scheduledFor,
-        s.catchUpWindowMinutes,
-      );
-    }
-    return true;
+    return withOrgScope(task.orgId, async () => {
+      let s = settings.get(task.orgId);
+      if (s === undefined) {
+        s = await readAutomationSettings(t, this.config, task.orgId);
+        settings.set(task.orgId, s);
+      }
+      const fired = await this.advance(t, task, now, s.catchUpWindowMinutes);
+      if (fired !== null) {
+        await oweAutomationFire(this.outbox, fired.id, task.orgId);
+        await oweAutomationSettleUnfired(
+          this.outbox,
+          fired.id,
+          task.orgId,
+          fired.scheduledFor,
+          s.catchUpWindowMinutes,
+        );
+      }
+      return true;
+    });
   }
 
   /** A task the scan cannot advance stops being due: paused with `invalid_schedule`. */
@@ -163,7 +169,7 @@ export class AutomationScanJob {
         catchUpWindowMinutes,
       );
     } catch (err) {
-      throw new TaskScanFailed(task.id, err);
+      throw new TaskScanFailed(task.id, task.orgId, err);
     }
     if (step.missed !== null) {
       await this.store.insertRun(t, {

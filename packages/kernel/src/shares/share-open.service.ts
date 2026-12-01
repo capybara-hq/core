@@ -20,6 +20,7 @@ import { HTML_TOKEN_TTL_SECONDS, HtmlTokens } from "../html/html-token.js";
 import { isHtmlType } from "../html/html-type.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { bindRequestScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
@@ -132,6 +133,7 @@ export class ShareOpenService {
     await this.throttler.reserve(THROTTLER, req, reply);
     const share = await this.liveness.byCode(code);
     if (share === null) throw shareNotFound();
+    bindRequestScope({ kind: "org", orgId: share.orgId });
     const p = req.principal;
     const sessionAccount =
       p?.kind === "user" && p.via === "session" && !p.account.mustChangePassword

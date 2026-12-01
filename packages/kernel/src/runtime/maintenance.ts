@@ -186,11 +186,16 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
   }
 
   private async inOwnerScope(
+    job: Pick<Job, "id" | "name">,
     lookup: Promise<string | undefined>,
     handle: () => Promise<unknown>,
   ): Promise<void> {
     const orgId = await lookup;
-    if (orgId !== undefined) await withOrgScope(orgId, handle);
+    if (orgId === undefined) {
+      this.log.warn("maintenance job owner not found; skipped", { name: job.name, jobId: job.id });
+      return;
+    }
+    await withOrgScope(orgId, handle);
   }
 
   private async waitOwner({ kind, id, runId }: WaitTimeoutData): Promise<string | undefined> {
@@ -238,7 +243,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         await this.deletion.stopOrg(job.data as StopDeletedOrgData);
         return;
       case WAIT_TIMEOUT_JOB:
-        await this.inOwnerScope(this.waitOwner(job.data as WaitTimeoutData), () =>
+        await this.inOwnerScope(job, this.waitOwner(job.data as WaitTimeoutData), () =>
           this.waits.processTimeout(job as Job<WaitTimeoutData>, token),
         );
         return;
@@ -264,6 +269,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
           if (data.deleted) await this.offboarding.stopRun(data);
           else
             await this.inOwnerScope(
+              job,
               resolveRunOrg(this.db.db, data.runId, data.conversationId),
               () => this.offboarding.stopRun(data),
             );
@@ -283,7 +289,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       case BG_WAKE_JOB: {
         // fired before the window ended (clock skew): it reschedules under its next retry id
         const { conversationId, retry } = job.data as BgWakeJobData;
-        await this.inOwnerScope(resolveConversationOrg(this.db.db, conversationId), () =>
+        await this.inOwnerScope(job, resolveConversationOrg(this.db.db, conversationId), () =>
           this.runs.ensureRun(conversationId, { wakeRetry: (retry ?? 0) + 1 }),
         );
         return;
@@ -291,7 +297,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       // the ensure-run backstop of a message, wake or run end (transactional outbox spec §6)
       case ENSURE_RUN_JOB: {
         const { conversationId } = job.data as EnsureRunJobData;
-        await this.inOwnerScope(resolveConversationOrg(this.db.db, conversationId), () =>
+        await this.inOwnerScope(job, resolveConversationOrg(this.db.db, conversationId), () =>
           this.runs.ensureRun(conversationId),
         );
         return;
@@ -303,13 +309,13 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
           "runId" in data
             ? resolveRunOrg(this.db.db, data.runId)
             : resolveConversationOrg(this.db.db, data.conversationId);
-        await this.inOwnerScope(owner, () => processStopTree(this.waits, data, this.deletion));
+        await this.inOwnerScope(job, owner, () => processStopTree(this.waits, data, this.deletion));
         return;
       }
       // a finished sub-agent run's delivery to its parent (transactional outbox spec §6)
       case DELIVER_TO_PARENT_JOB: {
         const data = job.data as DeliverToParentJobData;
-        await this.inOwnerScope(resolveRunOrg(this.db.db, data.childRunId), () =>
+        await this.inOwnerScope(job, resolveRunOrg(this.db.db, data.childRunId), () =>
           processDeliverToParent(this.waits, data),
         );
         return;

@@ -8,6 +8,7 @@ import { createDb } from "../../src/db/pool.js";
 import { BlobObjects } from "../../src/files/blob-objects.js";
 import { BlobSweepJob } from "../../src/files/blob-sweep.job.js";
 import { BlobsService } from "../../src/files/blobs.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { accountsFor } from "../helpers/identity.js";
 import { blobKeyOf, markFileDeleted, seedLibraryFile } from "../helpers/library-files.js";
@@ -289,7 +290,9 @@ describe("blob sweep", () => {
       .execute();
     await db.updateTable("blobs").set({ status: "deleting" }).where("id", "=", blobId).execute();
     // the deletion claims it (its object is about to go) ...
-    const key = await k.app.get(BlobObjects).claimUnreferenced({ orgId, blobId });
+    const key = await withOrgScope(orgId, () =>
+      k.app.get(BlobObjects).claimUnreferenced({ orgId, blobId }),
+    );
     expect(key).not.toBeNull();
     expect(await blobRow(blobId)).toEqual({ status: "gone" });
     // ... and a reference appears without the ready gate (as file_library_copy can do)

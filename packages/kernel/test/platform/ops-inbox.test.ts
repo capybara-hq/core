@@ -20,6 +20,7 @@ import { ApprovalsService } from "../../src/tools/approvals.service.js";
 import { importDeployedPlugin, type OrgEnv, startOrgEnv } from "../catalog/org-env.js";
 import { accountsFor } from "../helpers/identity.js";
 import { createOrg, PW } from "../helpers/runs.js";
+import { inTestOperationScope } from "./operation-scope.js";
 
 /**
  * Task 9 of Platform phase 2: the inbox and the reads of pending sensitive state (approvals
@@ -86,31 +87,35 @@ beforeAll(async () => {
   };
   // the initiator's own approval: its input carries credential-like fields
   mine = (
-    await approvals.request({
-      ...base,
-      callId: "c-mine",
-      toolKey: "mcp__docs__create_doc",
-      input: {
-        title: "Q3 plan",
-        apiKey: "sk-live-SECRET123",
-        password: "hunter2",
-        auth: { token: "tok-XYZ-987", header: "Bearer abc" },
-      },
-      requestedFor: iniId,
-      approverRole: null,
-      summary: { zh: "新建文档「Q3 plan」", en: 'Create document "Q3 plan"' },
-    })
+    await withOrgScope(orgId, () =>
+      approvals.request({
+        ...base,
+        callId: "c-mine",
+        toolKey: "mcp__docs__create_doc",
+        input: {
+          title: "Q3 plan",
+          apiKey: "sk-live-SECRET123",
+          password: "hunter2",
+          auth: { token: "tok-XYZ-987", header: "Bearer abc" },
+        },
+        requestedFor: iniId,
+        approverRole: null,
+        summary: { zh: "新建文档「Q3 plan」", en: 'Create document "Q3 plan"' },
+      }),
+    )
   ).id;
   // a role escalation: the org admins decide another person's call
   escalated = (
-    await approvals.request({
-      ...base,
-      callId: "c-escalated",
-      toolKey: "mcp__vault__write_secret",
-      input: { credentials: { secret: "S3CR3T-CRED" } },
-      requestedFor: null,
-      approverRole: "admin",
-    })
+    await withOrgScope(orgId, () =>
+      approvals.request({
+        ...base,
+        callId: "c-escalated",
+        toolKey: "mcp__vault__write_secret",
+        input: { credentials: { secret: "S3CR3T-CRED" } },
+        requestedFor: null,
+        approverRole: "admin",
+      }),
+    )
   ).id;
 
   requestId = randomUUID();
@@ -168,15 +173,26 @@ const ctxOf = (accountId: string): OperationContext => ({
 
 const run = (id: string, input: unknown, accountId: string, role: ErrorRole = "member") => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctxOf(accountId)).catch((e: unknown) => {
-    throw toToolError(e, (code) => nextStepFor(o.errors, code, role));
-  });
+  const ctx = ctxOf(accountId);
+  return inTestOperationScope(o, ctx, () => o.run(o.input.parse(input), ctx)).catch(
+    (e: unknown) => {
+      throw toToolError(e, (code) => nextStepFor(o.errors, code, role));
+    },
+  );
 };
 
 const precheck = (id: string, input: unknown, accountId: string) => {
   const o = op(id);
-  if (o.precheck === undefined) throw new Error(`${id} has no precheck`);
-  return o.precheck(o.input.parse(input), ctxOf(accountId));
+  const check = o.precheck;
+  if (check === undefined) throw new Error(`${id} has no precheck`);
+  const ctx = ctxOf(accountId);
+  return inTestOperationScope(o, ctx, () => check(o.input.parse(input), ctx));
+};
+
+const summarize = (id: string, input: unknown, accountId: string) => {
+  const o = op(id);
+  const ctx = ctxOf(accountId);
+  return inTestOperationScope(o, ctx, () => o.summary?.(o.input.parse(input), ctx));
 };
 
 /** Review Focus 5: no seeded secret, no tool input and no token field in a result. */
@@ -353,7 +369,7 @@ describe("the org inbox", () => {
     expect(await precheck("inbox.dismiss-notice", { id: orgNotice }, adminId)).toEqual({
       ok: true,
     });
-    const summary = await op("inbox.dismiss-notice").summary?.({ id: orgNotice }, ctxOf(adminId));
+    const summary = await summarize("inbox.dismiss-notice", { id: orgNotice }, adminId);
     expect(summary?.en).toContain("acme-tools");
     expect(summary?.zh).toContain("acme-tools");
     await run("inbox.dismiss-notice", { id: orgNotice }, adminId, "orgAdmin");
@@ -388,7 +404,7 @@ describe("personal inbox items", () => {
     });
     await expect(run("inbox.item-dismiss", { id: itemId }, adminId, "orgAdmin")).rejects.toThrow();
     expect(await precheck("inbox.item-dismiss", { id: itemId }, memberId)).toEqual({ ok: true });
-    const summary = await op("inbox.item-dismiss").summary?.({ id: itemId }, ctxOf(memberId));
+    const summary = await summarize("inbox.item-dismiss", { id: itemId }, memberId);
     expect(summary?.en).toContain("Read me");
     expect(await run("inbox.item-dismiss", { id: itemId }, memberId)).toEqual({
       dismissed: itemId,
@@ -415,7 +431,7 @@ describe("personal inbox items", () => {
     expect(listed.items).toContainEqual(
       expect.objectContaining({ id: itemId, type: "item", summary: "Read me: Short body" }),
     );
-    const summary = await op("inbox.item-dismiss").summary?.({ id: itemId }, ctxOf(memberId));
+    const summary = await summarize("inbox.item-dismiss", { id: itemId }, memberId);
     expect(summary?.en).toContain("Read me");
     expect(summary?.zh).toContain("请阅读");
   });
@@ -536,9 +552,10 @@ describe("the platform inbox and pending permissions (super admin)", () => {
     expect(
       await precheck("inbox.platform-dismiss-notice", { id: randomUUID() }, rootId),
     ).toMatchObject({ ok: false, code: "inbox.notice_not_found" });
-    const summary = await op("inbox.platform-dismiss-notice").summary?.(
+    const summary = await summarize(
+      "inbox.platform-dismiss-notice",
       { id: platformNotice },
-      ctxOf(rootId),
+      rootId,
     );
     expect(summary?.en).toContain("weekly-report");
     await run("inbox.platform-dismiss-notice", { id: platformNotice }, rootId, "superAdmin");

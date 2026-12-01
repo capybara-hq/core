@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { PLUGIN_PUBLIC_WRITE_LIMIT } from "../../src/http/plugin-route-access.js";
+import { setUnscopedQueryCheck, unscopedQueryCheck } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { routeAccessCalls } from "../fixtures/plugins/route-access/index.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
@@ -187,7 +188,20 @@ describe("public routes", () => {
 
 describe("member and admin routes", () => {
   it("an owner's personal token: 200 with the org, account, role and effective config", async () => {
-    const r = await call({ url: items(orgA), token: ownerPat });
+    const unscopedTables = new Set<string>();
+    const previousCheck = unscopedQueryCheck();
+    const r = await (async () => {
+      setUnscopedQueryCheck((table, query, origin) => {
+        unscopedTables.add(table);
+        previousCheck?.(table, query, origin);
+      });
+      try {
+        return await call({ url: items(orgA), token: ownerPat });
+      } finally {
+        setUnscopedQueryCheck(previousCheck);
+      }
+    })();
+    expect([...unscopedTables]).toEqual([]);
     expect(r.statusCode, r.body).toBe(200);
     const body = r.json() as Body;
     expect(body.caller).toEqual({

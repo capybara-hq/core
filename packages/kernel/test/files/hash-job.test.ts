@@ -151,7 +151,8 @@ async function hashFiles(...fileIds: string[]) {
     .orderBy("blobs.id")
     .execute();
   const outcomes = [];
-  for (const row of rows) outcomes.push(await hashing().hashOne(orgId, row));
+  for (const row of rows)
+    outcomes.push(await withOrgScope(orgId, () => hashing().hashOne(orgId, row)));
   return outcomes;
 }
 
@@ -187,7 +188,9 @@ describe("hashing job", () => {
     expect(await dueAt(`blob-delete-${duplicate}`)).toBeGreaterThan(Date.now() + 30 * 60_000);
 
     // the owed deletion, delivered: the duplicate's object and row go, the holder's stay
-    await k.app.get(BlobObjects).deleteBlob({ orgId, blobId: duplicate });
+    await withOrgScope(orgId, () =>
+      k.app.get(BlobObjects).deleteBlob({ orgId, blobId: duplicate }),
+    );
     expect(await blobRow(duplicate)).toBeUndefined();
     expect(await store().head(dupKey)).toBeNull();
     const kept = await store().get((await blobRow(holder))?.object_key as string);
@@ -196,9 +199,11 @@ describe("hashing job", () => {
 
   it("merges a migrated blob into a kernel-written ready blob of the same bytes", async () => {
     const text = "delivered earlier, migrated later\n";
-    const written = await k.app
-      .get(BlobsService)
-      .ensureFromBytes(orgId, sha(text), enc(text), { contentType: "text/plain" });
+    const written = await withOrgScope(orgId, () =>
+      k.app
+        .get(BlobsService)
+        .ensureFromBytes(orgId, sha(text), enc(text), { contentType: "text/plain" }),
+    );
     const file = await migrated(text);
     const before = (await fileRow(file)).blob_id as string;
     expect(await hashFiles(file)).toEqual(["merged"]);

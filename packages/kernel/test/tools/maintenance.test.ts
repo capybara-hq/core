@@ -346,6 +346,26 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       ["periodic", "sandbox-suspend-idle"],
     ]);
     expect(warned).toEqual([]);
+
+    const missingOwners = [
+      job("wait-timeout", { kind: "subagents", id: "missing-wait" }),
+      job("wait-timeout", { kind: "input", id: "missing-question" }),
+      job("ensure-run", { conversationId: "missing-conversation" }),
+    ];
+    const handled = calls.length;
+    for (const missing of missingOwners) await processor.process(missing);
+    expect(calls).toHaveLength(handled);
+    expect(warned).toEqual([
+      [
+        "maintenance job owner not found; skipped",
+        { name: "wait-timeout", jobId: "wait-timeout-1" },
+      ],
+      [
+        "maintenance job owner not found; skipped",
+        { name: "wait-timeout", jobId: "wait-timeout-1" },
+      ],
+      ["maintenance job owner not found; skipped", { name: "ensure-run", jobId: "ensure-run-1" }],
+    ]);
   });
 });
 

@@ -8,12 +8,14 @@ import {
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { ChannelConnections } from "../../src/channels/connections.service.js";
 import { channelLeaseKey } from "../../src/channels/supervisor.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { currentScope } from "../../src/infra/database/org-scope.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -111,6 +113,24 @@ async function newConnection(appId: string, extra: Record<string, unknown> = {})
 const streamsOf = (id: string) => im.streams.filter((s) => s.connectionId === id);
 
 describe("渠道长连接选主（单进程）", () => {
+  it("loads a long connection's runtime in its owning org", async () => {
+    const connections = a.app.get(ChannelConnections);
+    const runtime = connections.runtime.bind(connections);
+    const scopes = new Map<string, ReturnType<typeof currentScope>>();
+    const spy = vi.spyOn(connections, "runtime").mockImplementation((id) => {
+      scopes.set(id, currentScope());
+      return runtime(id);
+    });
+    let id: string | undefined;
+    try {
+      id = await newConnection("scope-check");
+      expect(scopes.get(id)).toEqual({ kind: "org", orgId });
+    } finally {
+      spy.mockRestore();
+      if (id) await owner({ method: "DELETE", url: `/api/v1/orgs/${orgId}/channels/${id}` });
+    }
+  });
+
   it("续租失败（租约被改写）→ 中止 connect、长连接断开；租约空出后重新连上", async () => {
     const id = await newConnection("renew-fail");
     await redis.set(channelLeaseKey(id), "someone-else", "PX", 60_000);

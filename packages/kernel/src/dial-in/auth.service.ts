@@ -11,6 +11,7 @@ import { sha256Hex } from "../identity/hash.js";
 import type { UserPrincipal } from "../identity/principal.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
@@ -266,22 +267,24 @@ export class DialInAuthService {
       case "approved": {
         const grant = JSON.parse(r[1] as string) as Grant;
         const dialIn = this.config.get().devices.dialIn;
-        const [deployment, settings, device, org] = await Promise.all([
-          readDeploymentDevicePolicy(this.db.db, this.config),
-          readOrgSettings(this.db.db, grant.orgId),
-          this.db.db
-            .selectFrom("devices")
-            .select("name")
-            .where("org_id", "=", grant.orgId)
-            .where("id", "=", grant.deviceId)
-            .executeTakeFirst(),
-          this.db.db
-            .selectFrom("orgs")
-            .select("name")
-            .where("id", "=", grant.orgId)
-            // the grant's org exists: the device row it names references it
-            .executeTakeFirstOrThrow(),
-        ]);
+        const [deployment, settings, device, org] = await withOrgScope(grant.orgId, () =>
+          Promise.all([
+            readDeploymentDevicePolicy(this.db.db, this.config),
+            readOrgSettings(this.db.db, grant.orgId),
+            this.db.db
+              .selectFrom("devices")
+              .select("name")
+              .where("org_id", "=", grant.orgId)
+              .where("id", "=", grant.deviceId)
+              .executeTakeFirst(),
+            this.db.db
+              .selectFrom("orgs")
+              .select("name")
+              .where("id", "=", grant.orgId)
+              // the grant's org exists: the device row it names references it
+              .executeTakeFirstOrThrow(),
+          ]),
+        );
         return {
           ...grant,
           connectUrl,
