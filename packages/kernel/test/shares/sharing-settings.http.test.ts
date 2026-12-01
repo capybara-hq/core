@@ -361,11 +361,9 @@ describe("the file_shares table", () => {
     );
     const insert = (audience: string, revokeReason: string | null = null) =>
       sql`INSERT INTO capybara.file_shares
-            (id, org_id, code, conversation_id, file_id, created_by, audience, name, content_type, size, object_key, revoke_reason)
+            (id, org_id, code, conversation_id, file_id, created_by, audience, name, content_type, size, revoke_reason)
           VALUES (${randomUUID()}, ${orgId}, ${randomUUID().slice(0, 10)}, ${conv}, ${randomUUID()}, ${adminId},
-                  ${audience}, 'a.html', 'text/html', 10, 'shares/x/1', ${revokeReason})`.execute(
-        raw,
-      );
+                  ${audience}, 'a.html', 'text/html', 10, ${revokeReason})`.execute(raw);
     await insert("internal");
     await insert("external", "creator_lost_access");
     await expect(insert("public")).rejects.toThrow(/check/i);

@@ -48,7 +48,6 @@ import { UsageReportModule } from "../runtime/usage-report.js";
 import { SandboxSweepJobs } from "../sandbox/jobs.js";
 import { LoopbackExpiryJob } from "../sandbox/loopback-expiry.job.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
-import { ShareObjectsModule } from "../shares/share-objects.js";
 import { ShareSweepJob } from "../shares/sweep.job.js";
 import { StoragePurgeJob } from "../storage/purge.js";
 import { StorageModule } from "../storage/storage.module.js";
@@ -119,8 +118,6 @@ export class WorkerModule {
         ChannelsModule,
         // the automation scanner (`@LockedCron`) and the fire job's body
         AutomationFireModule,
-        // the legacy share snapshot deletions the maintenance processor still runs
-        ShareObjectsModule,
         // the owed conversation notices the sweep delivers
         ConversationNoticesModule,
       ],

@@ -42,7 +42,6 @@ import {
   FileLibraryHashJob,
   type HashOrgData,
 } from "../files/hash-job.js";
-import { FILE_LIBRARY_BACKFILL_JOB, FileLibraryBackfill } from "../files/library-backfill.js";
 import { FileLibraryJobsModule } from "../files/library-jobs.module.js";
 import { configuredProcessor } from "../infra/queue/configured-processor.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
@@ -76,12 +75,6 @@ import type { ResumeStopProof } from "../sandbox/operation-revoke.js";
 import { PERMISSION_APPROVAL_RECHECK } from "../sandbox/permission-transitions.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
-import {
-  SHARE_OBJECT_DELETE_JOB,
-  type ShareObjectDeleteData,
-  ShareObjects,
-  ShareObjectsModule,
-} from "../shares/share-objects.js";
 import {
   PLATFORM_ICON_DELETE_JOB,
   type PlatformIconDeleteData,
@@ -122,9 +115,9 @@ export const MAINTENANCE_CONCURRENCY = 5;
  * `sandbox-reset-files` → {@link SandboxService}, `drift-connector` → {@link ToolDrift}, `directory-sync` →
  * {@link DirectorySync}, `run-stop` → {@link Offboarding.stopRun}, `bg-wake` and `ensure-run` → {@link RunQueue.ensureRun}, `stop-tree` →
  * {@link processStopTree} and `deliver-to-parent` → {@link processDeliverToParent} (both in
- * runtime/subagents/tree-jobs.ts, over {@link Waits}), `automation-fire` and `automation-settle` → {@link AutomationFirer}, `automation-coalesce` → {@link EventCoalescer}, `share-object-delete` → {@link ShareObjects}, `blob-delete`, `file-staging-delete` and `file-release` →
+ * runtime/subagents/tree-jobs.ts, over {@link Waits}), `automation-fire` and `automation-settle` → {@link AutomationFirer}, `automation-coalesce` → {@link EventCoalescer}, `blob-delete`, `file-staging-delete` and `file-release` →
  * {@link BlobObjects}, `file-library-hash`, `file-library-hash-org` → {@link FileLibraryHashJob},
- * `file-library-backfill` → {@link FileLibraryBackfill}, `platform-icon-delete` →
+ * `platform-icon-delete` →
  * {@link PlatformIconObjects}, `device-conversation-notice` → {@link ConversationNoticeDelivery},
  * `idle-compaction` → {@link IdleCompactionJob}, `device-loopback-refresh` → {@link LoopbackGrants}). The name of a periodic job (a `@LockedCron` / `@LockedInterval` job,
  * such as `sandbox-suspend-idle`) runs that job's body once ({@link ScheduledRuns.runNow}), as the
@@ -161,12 +154,10 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       SandboxOperationReconcileJob,
       "reconcile" | "revoke" | "settleResumeProof"
     >,
-    @Inject(ShareObjects) private readonly shareObjects: Pick<ShareObjects, "deleteObject">,
     @Inject(BlobObjects)
     private readonly blobObjects: Pick<BlobObjects, "deleteBlob" | "deleteStaging" | "releaseFile">,
     @Inject(FileLibraryHashJob)
     private readonly hashing: Pick<FileLibraryHashJob, "dispatch" | "runOrgBatch">,
-    @Inject(FileLibraryBackfill) private readonly backfill: Pick<FileLibraryBackfill, "run">,
     @Inject(PlatformIconObjects)
     private readonly platformIcons: Pick<PlatformIconObjects, "deleteObject">,
     @Inject(ConversationNoticeDelivery)
@@ -291,10 +282,6 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       case AUTOMATION_COALESCE_JOB:
         await this.coalescer.flush(job.data as AutomationCoalesceJobData);
         return;
-      // a share snapshot a refresh or revoke stopped using (file sharing spec §2)
-      case SHARE_OBJECT_DELETE_JOB:
-        await this.shareObjects.deleteObject(job.data as ShareObjectDeleteData);
-        return;
       // a blob nothing points at any more, or an upload's unused staging object (file library §3)
       case BLOB_DELETE_JOB:
         await this.blobObjects.deleteBlob(job.data as BlobDeleteData);
@@ -311,10 +298,6 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         return;
       case FILE_LIBRARY_HASH_ORG_JOB:
         await this.hashing.runOrgBatch(job.data as HashOrgData);
-        return;
-      // the one-off catch-up of the file library's data copy after a deploy
-      case FILE_LIBRARY_BACKFILL_JOB:
-        await this.backfill.run();
         return;
       // a platform icon object no row names any more, or an upload's orphan check (§10.2.1)
       case PLATFORM_ICON_DELETE_JOB:
@@ -380,11 +363,9 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     AutomationFireModule,
     // the trigger event dispatch job (worker-only through this module)
     TriggerDispatchModule,
-    // the share snapshot deletion
-    ShareObjectsModule,
     // the file library's blob and staging object deletions
     BlobObjectsModule,
-    // the file library's hashing and catch-up copy
+    // the file library's hashing
     FileLibraryJobsModule,
     // the platform icon object deletion
     PlatformIconObjectsModule,

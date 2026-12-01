@@ -9098,9 +9098,6 @@
   "packages/kernel/src/shares/revoke.ts|revokeSharesIn|memberships|6fca620a31b61112": [
     "shares/shares.http.test.ts"
   ],
-  "packages/kernel/src/shares/share-objects.ts|ShareObjects.deleteObject|blobs|6bd519fd36d0aa0a": [
-    "shares/shares.http.test.ts"
-  ],
   "packages/kernel/src/shares/share-open.service.ts|ShareOpenService.isMember|memberships|94376e1d89c5e446": [
     "shares/share-embed.http.test.ts",
     "shares/share-open.http.test.ts",

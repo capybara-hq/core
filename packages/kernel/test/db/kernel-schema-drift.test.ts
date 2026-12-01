@@ -8,8 +8,8 @@ import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 
 /**
  * The hand-written Kysely types (`src/db/kernel-schema.ts`) against a freshly migrated database:
- * every table and column of schema `capybara` is declared, and nothing is declared that the
- * database lacks; nullability is compared where the declared type shows it.
+ * Every table and active column of schema `capybara` is declared with matching nullability.
+ * Two retired columns remain in PostgreSQL until the pre-release contract migration.
  *
  * Kysely types are compile-time only and TypeScript 7 ships no JS compiler API, so the test reads
  * the source text: `KernelDatabase` maps table -> interface, each interface member is `name: type`.
@@ -215,14 +215,15 @@ describe("kernel-schema.ts matches the migrated database", () => {
     expect([...declared.keys()].sort()).toEqual([...actual.keys()].sort());
   });
 
-  it("declares exactly the columns of every table, with matching nullability", () => {
+  it("declares every active column with matching nullability", () => {
+    const databaseOnly: string[] = [];
     const problems: string[] = [];
     for (const [table, declared] of declaredTables()) {
       const real = actual.get(table);
       if (!real) continue;
       for (const [name, isNullable] of real) {
         const d = declared.get(name);
-        if (!d) problems.push(`${table}.${name}: in the database, not in kernel-schema.ts`);
+        if (!d) databaseOnly.push(`${table}.${name}`);
         else if (d.nullable !== "unknown" && d.nullable !== isNullable)
           problems.push(
             `${table}.${name}: database ${isNullable ? "nullable" : "not null"}, declared ${d.nullable ? "nullable" : "not null"}`,
@@ -231,8 +232,10 @@ describe("kernel-schema.ts matches the migrated database", () => {
       for (const name of declared.keys())
         if (!real.has(name)) problems.push(`${table}.${name}: declared, not in the database`);
     }
+    // Slice 6 drops these columns and removes the expected database-only entries.
+    expect(databaseOnly.sort()).toEqual(["extension_org_configs.config", "file_shares.object_key"]);
     expect(problems).toEqual([]);
-    // No column escapes the nullability comparison (no allowlist needed today).
+    // Every declared column participates in the nullability comparison.
     expect(unclassified).toEqual([]);
   });
 });

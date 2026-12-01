@@ -8,10 +8,6 @@ import { createDb } from "../../src/db/pool.js";
 import { BlobObjects } from "../../src/files/blob-objects.js";
 import { BlobSweepJob } from "../../src/files/blob-sweep.job.js";
 import { BlobsService } from "../../src/files/blobs.service.js";
-import {
-  FILE_LIBRARY_COPY_SETTLED,
-  FileLibraryBackfill,
-} from "../../src/files/library-backfill.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { accountsFor } from "../helpers/identity.js";
 import { blobKeyOf, markFileDeleted, seedLibraryFile } from "../helpers/library-files.js";
@@ -57,8 +53,6 @@ beforeAll(async () => {
   ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
     .id;
   orgId = await createOrgWithProviders(k, await session(k, "owner"));
-  // the catch-up copy settled (the seeded blobs below are unhashed, as migrated ones are)
-  expect(await k.app.get(FileLibraryBackfill).run()).toBe("copied");
 });
 
 afterAll(async () => {
@@ -137,7 +131,14 @@ async function deleted(blobId: string, key: string): Promise<void> {
 }
 
 describe("blob sweep", () => {
-  it("releases a blob older than a day that nothing refers to, and the worker deletes its object", async () => {
+  it("deletes an eligible unreferenced blob on a fresh deployment", async () => {
+    expect(
+      await db
+        .selectFrom("deployment_settings")
+        .select("key")
+        .where("key", "=", "fileLibraryCopySettled")
+        .execute(),
+    ).toEqual([]);
     const { blobId, key } = await orphanBlob("orphan", "25 hours");
     const r = await sweep();
     expect(r.blobsReleased).toBeGreaterThanOrEqual(1);
@@ -190,6 +191,7 @@ describe("blob sweep", () => {
     await ageBlob(blobId, "3 days");
     await sweep();
     expect(await blobRow(blobId)).toEqual({ status: "ready" });
+    expect(await store().head(key)).not.toBeNull();
 
     // the share sweep freed it (expired over a week ago)
     await db.updateTable("file_shares").set({ blob_id: null }).where("id", "=", shareId).execute();
@@ -234,29 +236,6 @@ describe("blob sweep", () => {
       await sweep();
     });
     expect(await blobRow(blobId)).toEqual({ status: "ready" });
-  });
-
-  it("leaves unhashed blobs alone until the catch-up copy settled", async () => {
-    const { blobId } = await orphanBlob("migrated, copy pending", "3 days");
-    const hashed = await orphanBlob("hashed, copy pending", "3 days");
-    await db
-      .updateTable("blobs")
-      .set({ sha256: "a".repeat(64) })
-      .where("id", "=", hashed.blobId)
-      .execute();
-    await db
-      .deleteFrom("deployment_settings")
-      .where("key", "=", FILE_LIBRARY_COPY_SETTLED)
-      .execute();
-    try {
-      await sweep();
-      expect(await blobRow(blobId)).toEqual({ status: "ready" });
-      await deleted(hashed.blobId, hashed.key);
-    } finally {
-      expect(await k.app.get(FileLibraryBackfill).run()).toBe("copied");
-    }
-    await sweep();
-    expect((await blobRow(blobId))?.status).not.toBe("ready");
   });
 
   it("restores a stale deleting blob a file still points at, readable again", async () => {

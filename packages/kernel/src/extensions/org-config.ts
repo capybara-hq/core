@@ -155,10 +155,9 @@ function scopeFields(
 
 /**
  * Org-level extension enablement (`capybara.extension_org_configs.enabled`) and the org's view of
- * each extension. An org's config of an extension is its copy of the overridable deployment fields
- * (`OrgOverrides`, `EffectiveConfigs`); the retired `config` column and the `plugin-config:` org
- * secrets are neither read nor written (spec §5.4; dropped by a later contract migration).
- * No in-process state: every call reads PG, safe with multiple replicas.
+ * each extension. OrgOverrides manages the org's copy of overridable deployment fields.
+ * EffectiveConfigs validates the config used for org-bound calls. Each replica reads enablement
+ * from PostgreSQL.
  */
 @Injectable()
 export class OrgExtensionConfigs {
