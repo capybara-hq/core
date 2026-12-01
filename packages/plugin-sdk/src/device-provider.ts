@@ -11,6 +11,7 @@
 
 import { createHash } from "node:crypto";
 import type {
+  ProjectReachAuthority,
   SandboxBackground,
   SandboxBrowse,
   SandboxBrowseScope,
@@ -952,12 +953,18 @@ export interface DeviceProvider {
    * ceilings allow running outside the sandbox; on a known refusal the key is absent. A provider forwards it only to a machine that
    * announced the feature. A changed set applies like changed network limits (the running service
    * is restarted on it), and an absent or empty set closes every loopback port again.
+   * `opts.projectReach` carries the current maximum reach for a generation that negotiated it.
+   * A ceiling narrower than machine closes loopback access, including during a running refresh.
    */
   ensureService?(
     h: SandboxHandle,
     spec: DeviceServiceSpec,
     signal: AbortSignal,
-    opts?: { ifRunning?: boolean; loopbackPorts?: readonly number[] },
+    opts?: {
+      ifRunning?: boolean;
+      loopbackPorts?: readonly number[];
+      projectReach?: ProjectReachAuthority;
+    },
   ): Promise<DeviceServiceStatus>;
   /** Stops the named service; succeeds when it is not running. */
   stopService?(h: SandboxHandle, name: string, signal: AbortSignal): Promise<void>;

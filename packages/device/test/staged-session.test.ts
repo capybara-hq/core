@@ -36,6 +36,7 @@ async function fixture(
     binder?: (b: { backend: unknown; handle: { id: string } }) => InstanceBinder;
     /** The effective frame capacity the kernel's `ready` names (default the credential's). */
     readyCap?: number;
+    generation?: string;
     /** The machine lifecycle (`create` / `stop`); absent: unsupported. */
     machine?: StagedMachineControl;
   } = {},
@@ -57,7 +58,7 @@ async function fixture(
   const backend = await createMacOperationBackend(
     {
       deviceId: "d",
-      instanceGeneration: "g",
+      instanceGeneration: opts.generation ?? "g",
       stateDir: root,
       roots,
       pythonPath: "/usr/bin/python3",
@@ -83,6 +84,7 @@ async function fixture(
     },
     {
       platform: "darwin",
+      restrictedSupported: opts.generation !== undefined,
       now: () => now,
       watch: () => () => {},
       startWorker: async (r) => {
@@ -191,7 +193,8 @@ async function fixture(
       network: "allowlist",
       allowedDomains: [],
     },
-    instanceGeneration: "g",
+    instanceGeneration: opts.generation ?? "g",
+    ...(opts.generation !== undefined && { features: ["projectReach"] }),
     ...(!bound && {
       instanceGeneration: null,
       permissionSupport: {
@@ -596,6 +599,29 @@ const writeScope = (operationId: string) => ({
   tag: operationId,
   filesystem: { kind: "device" as const },
   network: { kind: "environment" as const },
+});
+
+it("a dial-in operation acknowledges only the reach grant for its bound generation", async () => {
+  const f = await fixture(true, true, { generation: "7" });
+  const scope = {
+    ...writeScope("reach-ack"),
+    filesystem: { kind: "scoped", projectRoot: null, writeRoots: [f.roots.workspace] },
+    network: { kind: "none" },
+  };
+  const path = join(f.roots.workspace, "marker.txt");
+  const valid = { ceiling: "workspace", instanceGeneration: "7" };
+  const response = await f.request("stat", { scope: { ...scope, projectReach: valid }, path })
+    .response;
+  expect(response, JSON.stringify(response)).toMatchObject({ ok: true, projectReach: valid });
+
+  const launches = f.launched.mock.calls.length;
+  const stale = await f.request("stat", {
+    scope: { ...scope, projectReach: { ...valid, instanceGeneration: "6" } },
+    path,
+  }).response;
+  expect(stale).toMatchObject({ ok: false, error: { kind: "denied" } });
+  expect(stale).not.toHaveProperty("projectReach");
+  expect(f.launched.mock.calls.length).toBe(launches);
 });
 
 it("a journaled native write whose answer was lost is recovered by its retry during drain (review I1)", async () => {

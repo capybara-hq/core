@@ -220,7 +220,7 @@ export async function hostBackend(
   await server.call({
     op: "create",
     deviceId,
-    generation: "generation",
+    generation: "1",
     stateDir: options.stateDir,
     ceiling,
     runtimeHash: RUNTIME_HASH,

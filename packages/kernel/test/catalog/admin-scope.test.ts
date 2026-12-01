@@ -398,8 +398,19 @@ describe("disable", () => {
     // input), reusing the kept connector and switching it back on with its credentials
     const back = await putDisabled(itemId, { disabled: false });
     expect(back.statusCode, back.body).toBe(200);
-    await idle();
-    await waitFor(async () => (await liveOrgs(itemId)).length === 1, 30_000, "reinstalled");
+    // The live install row first appears as installing, before it reactivates the connector.
+    await waitFor(
+      () =>
+        env.db
+          .selectFrom("plugin_installs")
+          .select("id")
+          .where("org_id", "=", env.orgId)
+          .where("item_id", "=", itemId)
+          .where("status", "=", "installed")
+          .executeTakeFirst(),
+      30_000,
+      "connector's plugin reinstall committed",
+    );
     expect(await connectors()).toEqual([
       { id: connector.id, status: "active", disabled_by_plugin_id: null },
     ]);

@@ -85,6 +85,29 @@ describe("dormant v3 dispatch", () => {
       signal,
     });
   });
+  it("acknowledges reach authority after the requested operation succeeds", async () => {
+    const stat = vi.fn(async () => ({ size: 0, isDir: true }));
+    const operation = vi.fn(async () => ({ stat }));
+    const backend = { operation } as unknown as MacOperationBackend;
+    const projectReach = { ceiling: "paths", instanceGeneration: "4" };
+    const negotiatedScope = { ...scope, projectReach };
+    const scoped = request("stat", { scope: negotiatedScope, path: "/work" });
+    const legacy = request("stat", { scope, path: "/work" });
+
+    expect(await serveOperationV3(backend, handle, scoped, signal)).toMatchObject({
+      ok: true,
+      projectReach,
+    });
+    expect(operation).toHaveBeenCalledWith(handle, negotiatedScope, signal);
+    expect(await serveOperationV3(backend, handle, legacy, signal)).not.toHaveProperty(
+      "projectReach",
+    );
+    stat.mockRejectedValueOnce(new SandboxScopeDeniedError("stale generation"));
+    expect(await serveOperationV3(backend, handle, scoped, signal)).not.toHaveProperty(
+      "projectReach",
+    );
+  });
+
   it("preserves denial, unsupported and unknown outcomes without native fallback", async () => {
     for (const [error, kind] of [
       [new SandboxScopeDeniedError("denied"), "denied"],

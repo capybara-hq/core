@@ -82,8 +82,11 @@ does not affect availability. Cloud providers can attest their existing managed-
 For a negotiated device, `device-local` forwards the authority for execution, background start,
 native reads and writes, prep, scan/browse, and services. The device validates the authenticated
 generation and intersects the cap with its live local owner ceiling. Require proof of application
-before admitting work that needs additional confinement. Recompute eligibility after reconnects
-and owner policy changes. On narrowing, publish through the existing authority locks, epochs and
+before admitting further work that needs additional confinement. The provider uses
+`matchesProjectReachAck` to check the echoed cap and generation. A missing or mismatched
+acknowledgment fails the operation and fences that generation before its next admission. Reconnects
+or owner policy changes trigger eligibility checks and do not clear a proof failure for the same
+generation. On narrowing, publish through the existing authority locks, epochs and
 outbox, reject stale admissions, and wait for acknowledged revocation or proven generation
 replacement before granting further work if existing work exceeds the new cap. Widening affects
 new admissions and resets Full access consent if approved authority would grow. Capture effective

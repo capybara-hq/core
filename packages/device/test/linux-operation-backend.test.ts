@@ -534,6 +534,24 @@ describe.skipIf(unavailable !== null)("Linux host operation backend", () => {
         signal,
       });
     };
+    const reachScope = {
+      ...scope(),
+      projectReach: { ceiling: "workspace" as const, instanceGeneration: "1" },
+    };
+    device.run("printf marker > /home/sandbox/reach-marker");
+    const capped = await machine.operation(reachScope, authorityFor(reachScope.operationId)).exec({
+      command: "cat /home/sandbox/reach-marker",
+      cwd: U,
+      timeoutMs: 20_000,
+      maxOutputBytes: 4096,
+      signal,
+    });
+    expect(capped.exitCode).not.toBe(0);
+    expect(capped.stdout).toBe("");
+    expect(await exec("cat /home/sandbox/reach-marker")).toMatchObject({
+      exitCode: 0,
+      stdout: "marker",
+    });
     expect(await exec(`cat ${U}/sub/file`)).toMatchObject({ exitCode: 0, stdout: "readable" });
     expect(await exec(`cat ${B}/near/file`)).toMatchObject({ exitCode: 0, stdout: "near" });
     expect(await exec(`cat "$(printf '${B}/raw\\377name/file')"`)).toMatchObject({

@@ -16,6 +16,7 @@ export * from "./ctx.js";
 export * from "./define-extension.js";
 export { DEVICE_DEFAULT_STATE_PATH, DEVICE_DENIED_SECRET_PATHS } from "./device-denied-paths.js";
 export * from "./device-operation.js";
+export type { DeviceProjectReach } from "./device-protocol.js";
 export * from "./device-provider.js";
 export * from "./device-service.js";
 export * from "./device-site-access.js";
