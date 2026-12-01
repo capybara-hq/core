@@ -122,10 +122,11 @@ ctx.setup.check("bot-token", {
 - The `run.lifecycle` hook (`permissions.hooks`) tells the extension each phase of a run of a
   conversation about its subject: `started`, `waiting` (on a person), `resumed` (that wait
   cleared), `finished`, `failed` or `aborted`; and that directed work was not run
-  (`offer_declined`, `reason` `off`, `declined`, `paused`, `expired` or `undelivered`, with the
-  event's `eventId` and your `dedupeKey`, so you can tell a stale decline from one for your latest
-  event). It is delivered at least once: make the handler idempotent and treat it as a hint. For events about
-  your subjects see `trigger-source`.
+  (`offer_declined`). The reason is `off`, `declined`, `paused`, `expired` or `undelivered`.
+  Routing is refused as `undelivered` when automations are off in the org, the audience is
+  unavailable, or the type is not directed. The event's `eventId` and your `dedupeKey` identify
+  stale declines. The hook is delivered at least once, so make the handler idempotent. For events
+  about your subjects see `trigger-source`.
 
 ## Extension points
 

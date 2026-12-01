@@ -216,28 +216,6 @@ export function gitGrantRefusal(
   return null;
 }
 
-/** The prefix of a former sandbox tier grant's key (`tier:<tier>`); no such grant exists now. */
-export const TIER_GRANT_PREFIX = "tier:";
-
-/** Whether a grant key is a former sandbox tier grant (`tier:<tier>`), refused as not grantable. */
-export const isTierGrantKey = (key: string): boolean => key.startsWith(TIER_GRANT_PREFIX);
-
-/** Whether a grant key names no tool: a network grant or a former tier grant. */
-export const isPolicyGrantKey = (key: string): boolean =>
-  isNetworkGrantKey(key) || isTierGrantKey(key);
-
-/**
- * Why `key` cannot be a task's grant: a `tier:` key is a stale sandbox-level grant from before auto
- * mode, and no tier can be granted now (`not_grantable`). Null for other keys.
- */
-export function tierGrantRefusal(key: string): { code: GrantRefusalCode; message: string } | null {
-  if (!isTierGrantKey(key)) return null;
-  return {
-    code: "not_grantable",
-    message: `${key} cannot be approved for an automation: sandbox levels are no longer task grants`,
-  };
-}
-
 /**
  * Whether the org's `forbiddenTools` forbid the git push grant `key` (normalized): it lists
  * `git:push` or the key, each entry compared normalized (`git:push:Acme/App` forbids

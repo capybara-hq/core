@@ -1,6 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import { oweOfferDeclinedIn } from "../../extensions/run-lifecycle-owe.js";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
@@ -16,10 +15,7 @@ import { readAutomationSettings } from "../effective-settings.js";
 import {
   AUTOMATION_COALESCE_JOB,
   type AutomationCoalesceJobData,
-  TRIGGER_DISPATCH_JOB,
   TRIGGER_EVENT_SWEEP_JOB,
-  type TriggerDispatchJobData,
-  triggerDispatchJobId,
 } from "../job-ids.js";
 import { AcceptanceService, OFFER_TTL_SECONDS } from "./acceptance.js";
 import { COALESCE_STALE_MS, coalesceJobIdOfKey } from "./guards.js";
@@ -39,14 +35,6 @@ const DELETE_BATCH = 500;
 const MAX_BATCHES = 40;
 /** Waiting windows looked at per sweep. */
 const MAX_WINDOWS = 1000;
-/**
- * A directed event still `pending` this long after it was stored was passed over by a dispatch
- * job (a worker from before acceptance routing, during a rolling deploy): the sweep owes it a
- * dispatch job again.
- */
-export const PENDING_DIRECTED_STALE_MS = 10 * 60_000;
-/** Stale pending directed events looked at per sweep. */
-const MAX_PENDING_DIRECTED = 1000;
 /** Stale open work offers expired per sweep; what is left waits for the next one. */
 const MAX_STALE_OFFERS = 1000;
 
@@ -92,9 +80,8 @@ export function reoweDecision(
  *   `automations.eventRetentionDays` ago, none of whose deliveries still waits for a run and with
  *   no open work offer, is deleted with its deliveries (the foreign key cascades), in batches of
  *   {@link DELETE_BATCH}, one transaction each. A `pending` event (its dispatch has not settled
- *   it) stays, until the pending-directed rule below ends it. A run keeps its `trigger_key` and a
- *   kernel run its `trigger_event_id` (neither has a foreign key); a chain whose event is gone
- *   restarts at depth 0.
+ *   it) stays. A run keeps its `trigger_key` and a kernel run its `trigger_event_id` (neither
+ *   has a foreign key). A chain whose event is gone restarts at depth 0.
  * - **Lost windows.** The dispatcher owes one coalesce job per window, from the delivery that opens
  *   it (`<coalesceJobIdOfKey>-<eventId>`, due `coalesceSeconds` on). A pair whose newest waiting
  *   delivery has waited longer than the org's `coalesceSeconds` plus {@link COALESCE_STALE_MS}
@@ -107,13 +94,6 @@ export function reoweDecision(
  *   The age is the newest window's, never the oldest's: an old window given up on does not stop a
  *   newer window of the pair that lost its job from being owed one (its flush takes both). The
  *   flush is idempotent, so a duplicate finds nothing waiting.
- * - **Pending directed events.** A directed event still `pending` more than
- *   {@link PENDING_DIRECTED_STALE_MS} after it was stored (a dispatch job of a worker from before
- *   acceptance routing passed it over) is owed its dispatch job again
- *   (`trigger-dispatch-<eventId>-sweep-<minute>`) unless one is pending in the outbox, backing off
- *   by its age as a lost window does and giving up after {@link WINDOW_GIVE_UP_MS}: past it the
- *   event is marked `undelivered` with a warning, so retention can delete it, and its source is
- *   told `run.lifecycle` `offer_declined` with reason `undelivered` in the same transaction.
  * - **Cause handles.** Expired `trigger_cause_handles` (`ctx.triggers.causeOf`) are deleted.
  * - **Inbox items.** An inbox item resolved, or past its expiry, more than `inbox.retentionDays`
  *   ago is deleted (an open item past its expiry already left the inbox).
@@ -140,8 +120,7 @@ export class TriggerEventSweepJob {
 
   /**
    * One sweep as of `now` (tests pass their own): how many offers it expired, events it deleted,
-   * windows it owed, cause handles and inbox items it deleted, and stale pending directed events
-   * it owed a dispatch again.
+   * windows it owed, and cause handles and inbox items it deleted.
    */
   async sweepAt(now: Date): Promise<{
     expiredOffers: number;
@@ -149,7 +128,6 @@ export class TriggerEventSweepJob {
     owed: number;
     handles: number;
     inboxItems: number;
-    redispatched: number;
   }> {
     const cfg = this.config.get();
     const cutoff = new Date(now.getTime() - OFFER_TTL_SECONDS * 1000);
@@ -189,23 +167,7 @@ export class TriggerEventSweepJob {
     );
     if (inboxItems > 0)
       this.log.info("old inbox items deleted", { deleted: inboxItems, retentionDays: inboxDays });
-    let redispatched = 0;
-    for (const e of await this.stalePendingDirected(now)) {
-      const decision = reoweDecision(now.getTime() - e.createdAt.getTime(), now.getTime());
-      if (typeof decision === "object") {
-        // a day of re-owed dispatches never settled it: end it, so retention can delete it
-        if (await withOrgScope(e.orgId, () => this.giveUpPending(e.orgId, e.id)))
-          this.log.warn("directed trigger event stayed pending for a day; marked undelivered", {
-            orgId: e.orgId,
-            eventId: e.id,
-            pendingSince: e.createdAt.toISOString(),
-          });
-        continue;
-      }
-      if (decision !== "owe") continue;
-      if (await withOrgScope(e.orgId, () => this.oweDispatch(e.orgId, e.id, now))) redispatched++;
-    }
-    return { expiredOffers, deleted, owed, handles, inboxItems, redispatched };
+    return { expiredOffers, deleted, owed, handles, inboxItems };
   }
 
   /** Runs `batch` (one transaction each) until it deletes fewer than a full batch; the total. */
@@ -355,93 +317,6 @@ export class TriggerEventSweepJob {
       });
     }
     return out;
-  }
-
-  /**
-   * Directed events still `pending` more than {@link PENDING_DIRECTED_STALE_MS} after they were
-   * stored, oldest first, at most {@link MAX_PENDING_DIRECTED}; no upper bound on age: one past
-   * {@link WINDOW_GIVE_UP_MS} is marked `undelivered` by the sweep and so leaves this list.
-   */
-  private async stalePendingDirected(
-    now: Date,
-  ): Promise<{ orgId: string; id: string; createdAt: Date }[]> {
-    const older = new Date(now.getTime() - PENDING_DIRECTED_STALE_MS);
-    const rows = await asPlatform("deployment-wide stale directed trigger event sweep", () =>
-      sql<{ org_id: string; id: string; created_at: Date }>`
-        SELECT org_id, id, created_at FROM capybara.trigger_events
-        WHERE state = 'pending' AND audience IS NOT NULL
-          AND created_at < ${older}
-        ORDER BY created_at
-        LIMIT ${MAX_PENDING_DIRECTED}`.execute(this.kdb.db),
-    );
-    return rows.rows.map((r) => ({
-      orgId: r.org_id,
-      id: r.id,
-      createdAt: new Date(r.created_at),
-    }));
-  }
-
-  /**
-   * Marks a directed event that is still pending `undelivered` and tells its source
-   * (`run.lifecycle` `offer_declined`, reason `undelivered`) in the same transaction; true when it
-   * was pending.
-   */
-  @Transactional()
-  private async giveUpPending(orgId: string, eventId: string): Promise<boolean> {
-    const db = this.kdb.db;
-    const r = await db
-      .updateTable("trigger_events")
-      .set({ state: "undelivered" })
-      .where("org_id", "=", orgId)
-      .where("id", "=", eventId)
-      .where("state", "=", "pending")
-      .returning(["plugin", "dedupe_key", "audience", "subject"])
-      .executeTakeFirst();
-    if (r === undefined) return false;
-    if (r.audience !== null) {
-      await oweOfferDeclinedIn(db, this.outbox, {
-        orgId,
-        plugin: r.plugin,
-        eventId,
-        dedupeKey: r.dedupe_key,
-        accountId: r.audience.accountId,
-        agentId: r.audience.agentId,
-        subject: r.subject,
-        reason: "undelivered",
-      });
-    }
-    return true;
-  }
-
-  /**
-   * Owes the event's dispatch job again unless a dispatch row of it is still pending in the
-   * outbox; true when it owed one.
-   */
-  @Transactional()
-  private async oweDispatch(orgId: string, eventId: string, now: Date): Promise<boolean> {
-    const prefix = triggerDispatchJobId(eventId);
-    const pending = await this.kdb.db
-      .selectFrom("outbox")
-      .select("id")
-      .where("org_id", "=", orgId)
-      .where("queue", "=", MAINTENANCE_QUEUE_NAME)
-      .where("job_name", "=", TRIGGER_DISPATCH_JOB)
-      .where(sql<boolean>`starts_with(job_id, ${prefix})`)
-      .where("dead_at", "is", null)
-      .limit(1)
-      .executeTakeFirst();
-    if (pending !== undefined) return false;
-    this.log.warn("directed trigger event still pending; the sweep owes its dispatch again", {
-      orgId,
-      eventId,
-    });
-    return this.outbox.add<TriggerDispatchJobData>({
-      queue: MAINTENANCE_QUEUE_NAME,
-      name: TRIGGER_DISPATCH_JOB,
-      jobId: `${prefix}-sweep-${Math.floor(now.getTime() / 60_000)}`,
-      data: { orgId, eventId },
-      orgId,
-    });
   }
 
   /**

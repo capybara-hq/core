@@ -523,7 +523,7 @@ they win. Cited in code and docs as "ruling <id>".
   Amended by 2026-11-24-plugin-pages-redesign-design.md §5.2.3: an update creates a connector for every added template in each org where the plugin is on (deferred until the connector plugin is on in that org, then created by the ensure job and the template-connector sweep).
 - **P2-10** An installed plugin with an on template lacking a connector is `needs_config` in the org,
   and `POST /orgs/:orgId/catalog/:itemId/connectors` creates the missing connectors (补充配置).
-  Amended by 2026-11-24-plugin-pages-redesign-design.md §5.2.3: plugin `needs_config` comes only from an invalid effective extension config; a missing template connector is created by install, upgrade, the ensure job, the sweep or the startup reconciler, so no plugin waits for one.
+  Amended by 2026-11-24-plugin-pages-redesign-design.md §5.2.3: plugin `needs_config` comes only from an invalid effective extension config; a missing template connector is created by install, upgrade, the ensure job or the cursor-based sweep, so no plugin waits for one.
 - **P2-11** (§9, goal 5) `GET admin/components` also lists org-owned skills and agent templates
   (owner = the org, read-only in the admin console), with the tabs 全部 / 平台 / 组织创建.
 - **P2-12** Scope sync failures are kept in `plugin_scope_sync_failures` (migration 0083), one row per

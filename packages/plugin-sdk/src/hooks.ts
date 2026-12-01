@@ -371,10 +371,11 @@ export interface OrgDeletedPayload {
  *   it.
  * - `offer_declined`: directed work was not run (`reason`): the person's rule is `off`, the person
  *   `declined` the offer, their acceptance automation is `paused`, the offer `expired` unanswered
- *   (seven days), or the event stayed `undelivered` (the kernel gave up routing it). No run and no
- *   conversation: `accountId` and `agentId` are the event's audience; `eventId` and `dedupeKey`
- *   name the event the decline is for, so a plugin can tell a stale decline (an older event of
- *   the subject) from one for its latest.
+ *   (seven days), or routing was refused as `undelivered` because automations are off in the
+ *   org, the audience is unavailable, or the type is not directed. The notice carries the
+ *   event audience (`accountId` and `agentId`), without a run or conversation.
+ *   The `eventId` and `dedupeKey` let a plugin tell a stale decline
+ *   from one for its latest event.
  */
 export interface RunLifecyclePayload {
   orgId: string;
