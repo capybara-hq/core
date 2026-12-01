@@ -10,7 +10,7 @@ import { ExtensionHost } from "../../src/extensions/host.js";
 import { PLUGIN_DEPLOYMENT_CONFIG_TOPIC } from "../../src/extensions/lifecycle-topics.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import type { OrgOverrideView } from "../../src/extensions/org-overrides.js";
-import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_BUS } from "../../src/infra/tokens.js";
 import { createLogger } from "../../src/log.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
@@ -24,6 +24,7 @@ import { builtinsOff } from "../helpers/disabled-tools.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { createConv, eventsOf, postMessage, waitFor, waitForTerminal } from "../helpers/runs.js";
 import { consentAndSubmit } from "../helpers/secure-input.js";
+import { inTestOperationScope } from "./operation-scope.js";
 
 /**
  * Extension config through the `Platform` tool (platform web parity spec §4, §7.2, Task 9): the
@@ -109,25 +110,21 @@ const withInputs = (accountId: string, values: Record<string, string>): Operatio
     personInputs: { paths: Object.keys(values), apply: (fn) => fn(values) },
   });
 
-/** These direct operation calls bypass the tool's actor dispatch. */
-const inOperationScope = <T>(id: string, ctx: OperationContext, run: () => T): T =>
-  "superAdmin" in op(id).authz
-    ? asPlatform("Test a super admin Platform operation", run)
-    : withOrgScope(ctx.orgId, run);
-
 /** Parses like the tool does, then runs; a service refusal becomes the tool's error. */
 const run = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return inOperationScope(id, ctx, () => o.run(o.input.parse(input), ctx)).catch((e: unknown) => {
-    throw toToolError(e, (code) => nextStepFor(o.errors, code, "superAdmin"));
-  });
+  return inTestOperationScope(o, ctx, () => o.run(o.input.parse(input), ctx)).catch(
+    (e: unknown) => {
+      throw toToolError(e, (code) => nextStepFor(o.errors, code, "superAdmin"));
+    },
+  );
 };
 
 const personFieldsOf = async (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
   const personFields = o.personFields;
   if (personFields === undefined) throw new Error(`${id} has no person fields`);
-  return inOperationScope(id, ctx, () => personFields(o.input.parse(input), ctx));
+  return inTestOperationScope(o, ctx, () => personFields(o.input.parse(input), ctx));
 };
 
 const audits = (action: string) =>
@@ -153,9 +150,9 @@ describe("plugins.set-enabled before the org config exists", () => {
     const o = op("plugins.set-enabled");
     const input = o.input.parse({ itemId, enabled: true });
     const ctx = ctxOf(env.rootId);
-    expect(
-      await inOperationScope("plugins.set-enabled", ctx, () => o.precheck?.(input, ctx)),
-    ).toEqual({ ok: true });
+    expect(await inTestOperationScope(o, ctx, () => o.precheck?.(input, ctx))).toEqual({
+      ok: true,
+    });
     const out = (await run("plugins.set-enabled", input, ctxOf(env.rootId))) as {
       item: { state: string };
       configNeeded?: string;
