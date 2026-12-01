@@ -11,7 +11,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { NoAccess } from "../../../../components/NoAccess";
-import { modelProvidersOf, OrgModelProviders } from "../../../../components/OrgModelProviders";
+import {
+  modelProvidersOf,
+  moreModelPluginsIn,
+  OrgModelProviders,
+} from "../../../../components/OrgModelProviders";
 import { usePurposeDrafts } from "../../../../components/PurposeEditor";
 import { useOrgSettingsNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
@@ -191,6 +195,18 @@ function ModelsBody({
   }
 
   const services = modelProvidersOf(extensions);
+  const morePlugins = moreModelPluginsIn(extensions);
+  if (services.length === 0 && morePlugins) {
+    // Offered but not installed here: the Plugins page enables them
+    return (
+      <SettingsPage header={header} nav={nav} activeNav="models">
+        <EmptyState
+          text={t("org.noInstalledProviders")}
+          action={<LinkButton href="/plugins">{t("org.toPlugins")}</LinkButton>}
+        />
+      </SettingsPage>
+    );
+  }
   if (services.length === 0) {
     // Nothing to turn on here: a super admin deploys a model service first (only they get the link)
     return (
@@ -217,6 +233,7 @@ function ModelsBody({
         superAdmin={superAdmin}
         providers={services}
         catalog={catalog}
+        morePlugins={morePlugins}
       />
     </SettingsPage>
   );

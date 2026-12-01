@@ -284,6 +284,7 @@
     "extension": {
       "not_found": "扩展未安装。",
       "not_enabled": "该扩展未在本组织启用，请到「设置 → 扩展」中启用。",
+      "plugin_not_installed": "它所属的插件还没有在本组织安装：请先在插件页启用这个插件。",
       "config_invalid": "配置不正确：",
       "dependency_missing": "请先启用它依赖的扩展。",
       "has_dependents": "还有其他已启用的扩展依赖它。",
@@ -3448,6 +3449,12 @@
     "dependencyMissing": "请先启用提供以下扩展点的扩展：",
     "hasDependents": "以下已启用的扩展依赖它，停用后将无法工作：",
     "forceDisable": "仍然停用",
+    "switchOff": {
+      "title": "停用 {name}？",
+      "body": "本组织将不能使用它的能力（模型、工具、渠道等）。插件仍然安装，配置保留，随时可以重新启用。",
+      "confirm": "停用",
+      "cancel": "取消"
+    },
     "permissions": "权限",
     "permissionsLabel": "{plugin} 的权限",
     "sensitive": "敏感",
@@ -3533,7 +3540,7 @@
         "webFetch": "网页读取"
       }
     },
-    "description": "本组织能用的扩展。组织级配置（例如本组织自己的 API Key）在这里填。",
+    "description": "本组织已安装的插件带来的扩展。组织级配置（例如本组织自己的 API Key）在这里填；更多扩展在插件页启用。",
     "platformHint": "平台为所有组织启用 · 组织不能停用",
     "openPlugins": "去插件页查看或申请",
     "needsConfig": "待配置",
@@ -4355,14 +4362,17 @@
       "pageTitle": "模型",
       "pageDescription": "本组织可用的模型，以及各用途使用的模型。用途默认跟随平台，你可以为本组织覆盖或恢复默认。",
       "noProviders": "平台还没有部署模型服务。模型服务由超级管理员在「管理 → 模型」里部署。",
+      "noInstalledProviders": "本组织还没有安装模型服务。在插件页启用一个模型服务插件后，它会出现在这里。",
+      "toPlugins": "去插件页",
       "toAdminModels": "去部署模型服务",
       "providers": {
         "title": "模型服务",
         "description": "本组织的模型来自这里启用的模型服务。平台部署的服务要在本组织启用后才能使用。",
-        "orgFixable": "本组织还没有可用的模型服务。启用下面的一个服务或补全它的配置，智能体才能回答。",
+        "orgFixable": "本组织还没有可用的模型服务。启用一个服务或补全它的配置，智能体才能回答。",
         "enableLabel": "在本组织启用 {plugin}",
         "configure": "配置",
-        "configureLabel": "配置 {plugin}"
+        "configureLabel": "配置 {plugin}",
+        "morePlugins": "在插件页启用更多模型服务"
       }
     },
     "capability": {
@@ -6475,7 +6485,7 @@
     },
     "switchOff": {
       "title": "停用 {name}",
-      "plain": "本组织不会有任何东西被移除。",
+      "intro": "插件的组件（扩展、技能、模板）将在本组织下线，配置保留；重新启用插件即可恢复。",
       "skills": "它的 {n} 个技能将从所有智能体中移除。",
       "agents": "受影响的智能体",
       "removed": "将移除",

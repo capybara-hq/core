@@ -284,6 +284,7 @@
     "extension": {
       "not_found": "The extension is not installed.",
       "not_enabled": "The extension is not enabled for this organization. Enable it under Settings → Extensions.",
+      "plugin_not_installed": "Its plugin is not installed in this organization: enable the plugin on the Plugins page first.",
       "config_invalid": "The config is invalid:",
       "dependency_missing": "Enable the extensions it depends on first.",
       "has_dependents": "Other enabled extensions depend on this extension.",
@@ -3460,6 +3461,12 @@
     "dependencyMissing": "Enable an extension that provides these extension points first:",
     "hasDependents": "These enabled extensions depend on it and will stop working:",
     "forceDisable": "Disable anyway",
+    "switchOff": {
+      "title": "Turn off {name}?",
+      "body": "This organization can no longer use what it provides (models, tools, channels…). The plugin stays installed and its config is kept; turn it on again at any time.",
+      "confirm": "Turn off",
+      "cancel": "Cancel"
+    },
     "permissions": "Permissions",
     "permissionsLabel": "Permissions of {plugin}",
     "sensitive": "Sensitive",
@@ -3545,7 +3552,7 @@
         "webFetch": "Web fetch"
       }
     },
-    "description": "The extensions this organization can use. Fill in organization-level config (such as this organization's own API key) here.",
+    "description": "The extensions of the plugins installed in this organization. Fill in organization-level config (such as this organization's own API key) here; enable more on the Plugins page.",
     "platformHint": "Enabled for every organization by the platform · cannot be turned off here",
     "openPlugins": "Open Plugins to view or request it",
     "needsConfig": "Needs config",
@@ -4367,14 +4374,17 @@
       "pageTitle": "Models",
       "pageDescription": "Models available to this organization and the model used for each purpose. Purpose defaults come from the platform. You can override or restore them for this organization.",
       "noProviders": "The platform has no model services yet. Super admins deploy them under Admin → Models.",
+      "noInstalledProviders": "No model service is installed in this organization yet. Enable a model service plugin on the Plugins page and it shows here.",
+      "toPlugins": "Open Plugins",
       "toAdminModels": "Set up model services",
       "providers": {
         "title": "Model services",
         "description": "This organization's models come from the model services turned on here. A service the platform deploys works here once this organization turns it on.",
-        "orgFixable": "No model service is ready in this organization yet. Turn one on or finish its configuration below so agents can answer.",
+        "orgFixable": "No model service is ready in this organization yet. Turn one on or finish its configuration so agents can answer.",
         "enableLabel": "Turn on {plugin} for this organization",
         "configure": "Configure",
-        "configureLabel": "Configure {plugin}"
+        "configureLabel": "Configure {plugin}",
+        "morePlugins": "Enable more model services on the Plugins page"
       }
     },
     "capability": {
@@ -6487,7 +6497,7 @@
     },
     "switchOff": {
       "title": "Turn off {name}",
-      "plain": "Nothing in this organization is removed.",
+      "intro": "The plugin's components (its extension, skills and templates) go offline in this organization; their config is kept, and enabling the plugin again brings them back.",
       "skills": "{n, plural, one {Its skill goes} other {Its # skills go}} away from every agent.",
       "agents": "Agents affected",
       "removed": "Removed",

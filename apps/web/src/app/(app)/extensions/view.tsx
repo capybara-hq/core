@@ -39,7 +39,7 @@ import {
   sortExtensions,
   tabCounts,
 } from "../../../lib/extension-capabilities";
-import { capabilityGroups, type OrgExtension } from "../../../lib/extensions";
+import { capabilityGroups, listedInOrg, type OrgExtension } from "../../../lib/extensions";
 import { useHashItem } from "../../../lib/hash-item";
 import { roleAtLeast } from "../../../lib/members";
 import { orgExtensionsQuery } from "../../../lib/query/channels";
@@ -117,7 +117,8 @@ function Extensions({
   const read = usePageQuery(orgExtensionsQuery(orgId));
   const [tab, setTab] = useExtensionTab(initialTab);
   const [search, setSearch] = useState("");
-  const extensions = read.kind === "ready" ? read.data.extensions : null;
+  // An extension whose plugin is not installed here is enabled on the Plugins page, not listed
+  const extensions = read.kind === "ready" ? read.data.extensions.filter(listedInOrg) : null;
   const counts = extensions === null ? null : tabCounts(extensions, (e) => capabilityGroups(e));
   const tabItems = useExtensionTabItems(counts, setTab);
   const header = {

@@ -629,8 +629,14 @@ describe("直接启用来自目录的插件（C22，按全部来源条目判定�
       15_000,
       "loaded",
     );
+    // Its one item left is the bundle, not installed in the org: the extension switch does not
+    // install it (extension switch spec 2026-12-02 §3.1)
     const res = await enable(true);
-    expect(res.statusCode, res.body).toBe(200);
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json().error).toMatchObject({
+      code: "extension.plugin_not_installed",
+      details: [{ itemId: appId, plugin: "dirplug-bundle" }],
+    });
   });
 
   it("插件从部署卸载时一并删除来源条目：之后不经目录重装不受旧条目约束（disabled 仍是总开关）", async () => {
@@ -1669,31 +1675,187 @@ describe("the org switch (plugin scope)", () => {
     expect((await put(env.boss, itemId, { enabled: true })).statusCode).toBe(200);
   });
 
-  it("an extension's PUT enabled follows its plugin's switch: off previews, the hash uninstalls", async () => {
-    const { itemId } = await importDeployedPlugin(env, "scoped-ext");
-    const url = `/api/v1/orgs/${env.orgId}/extensions/scoped-ext`;
+  it("an extension's switch stops and starts the extension only: the plugin stays installed", async () => {
+    // fake-tools-ui ships in this one plugin, with a skill and a connector template
+    const itemId = await seedPlugin(env, { name: "fake-tools-ui", extension: true });
+    await env.db
+      .insertInto("extension_catalog_sources")
+      .values({ plugin: "fake-tools-ui", item_id: itemId })
+      .execute();
+    expect((await put(env.boss, itemId, { enabled: true })).statusCode).toBe(200);
+    const url = `/api/v1/orgs/${env.orgId}/extensions/fake-tools-ui`;
+    const installs = () =>
+      env.db.selectFrom("plugin_installs").select(["id", "status", "version"]).execute();
+    const components = () =>
+      env.db
+        .selectFrom("plugin_install_components")
+        .select(["kind", "ref", "created"])
+        .orderBy("kind")
+        .orderBy("ref")
+        .execute();
+    const connectors = () =>
+      env.db
+        .selectFrom("connectors")
+        .select(["id", "status"])
+        .where("org_id", "=", env.orgId)
+        .execute();
+    const skills = async () =>
+      (await usableSkills(env.db, env.orgId)).map((x) => [x.origin, x.name]);
+    const toolOffers = async () => {
+      const r = await env.boss({
+        method: "GET",
+        url: `/api/v1/orgs/${env.orgId}/tools/extensions`,
+      });
+      expect(r.statusCode, r.body).toBe(200);
+      return (r.json() as { extensions: { plugin: string }[] }).extensions.map((e) => e.plugin);
+    };
+    const before = {
+      installs: await installs(),
+      components: await components(),
+      connectors: await connectors(),
+      skills: await skills(),
+    };
+    expect(before.installs).toHaveLength(1);
+    expect(before.connectors).toHaveLength(1);
+    expect(before.skills).toEqual([["platform", "pdf-tools"]]);
+    expect(await toolOffers()).toContain("fake-tools-ui");
+    const listed = async () =>
+      (
+        (await env.boss({ method: "GET", url: `/api/v1/orgs/${env.orgId}/extensions` })).json() as {
+          extensions: { plugin: string; enabled: boolean; pluginInstall: string | null }[];
+        }
+      ).extensions.find((e) => e.plugin === "fake-tools-ui");
+    expect(await listed()).toMatchObject({ enabled: true, pluginInstall: "installed" });
+
+    // Off: no preview, no uninstall; the extension alone stops
+    const off = await env.boss({ method: "PUT", url, payload: { enabled: false } });
+    expect(off.statusCode, off.body).toBe(200);
+    expect(off.json().extension).toMatchObject({
+      plugin: "fake-tools-ui",
+      enabled: false,
+      pluginInstall: "installed",
+    });
+    expect(await installs()).toEqual(before.installs);
+    expect(await components()).toEqual(before.components);
+    expect(await connectors()).toEqual(before.connectors);
+    expect(await skills()).toEqual(before.skills);
+    expect(await switchRow(itemId)).toEqual({ enabled: true });
+    expect((await orgList(env.boss)).find((i) => i.id === itemId)).toMatchObject({ state: "on" });
+    expect(await toolOffers()).not.toContain("fake-tools-ui");
+    expect(
+      (await enabledExtensionsQuery(env.db, env.orgId).execute()).map((r) => r.plugin),
+    ).not.toContain("fake-tools-ui");
+    expect(await listed()).toMatchObject({ enabled: false, pluginInstall: "installed" });
+    const audits = await env.db
+      .selectFrom("audit_events")
+      .select(["action", "detail"])
+      .where("target", "=", "fake-tools-ui")
+      .orderBy("id")
+      .execute();
+    expect(audits.map((a) => a.action)).not.toContain("plugin.org_uninstalled");
+    expect(audits.at(-1)).toMatchObject({
+      action: "org.plugin_config.updated",
+      detail: { enabled: false, reason: "org_switch" },
+    });
+
+    // On again: no install, the same install row
     const on = await env.boss({ method: "PUT", url, payload: { enabled: true } });
     expect(on.statusCode, on.body).toBe(200);
-    expect(on.json().extension).toMatchObject({
-      plugin: "scoped-ext",
-      enabled: true,
-      catalogItem: { itemId, scope: "optional" },
-      switchable: true,
+    expect(on.json().extension).toMatchObject({ plugin: "fake-tools-ui", enabled: true });
+    expect(await installs()).toEqual(before.installs);
+    expect(await toolOffers()).toContain("fake-tools-ui");
+
+    // The plugin's switch on while installed leaves a stopped extension stopped
+    expect((await env.boss({ method: "PUT", url, payload: { enabled: false } })).statusCode).toBe(
+      200,
+    );
+    expect((await put(env.boss, itemId, { enabled: true })).statusCode).toBe(200);
+    expect(await listed()).toMatchObject({ enabled: false });
+    expect(await installs()).toEqual(before.installs);
+  });
+
+  it("switching on an extension whose plugin is not installed is extension.plugin_not_installed; off writes nothing", async () => {
+    const { itemId } = await importDeployedPlugin(env, "scoped-ext");
+    const url = `/api/v1/orgs/${env.orgId}/extensions/scoped-ext`;
+    const listed = async () =>
+      (
+        (await env.boss({ method: "GET", url: `/api/v1/orgs/${env.orgId}/extensions` })).json() as {
+          extensions: { plugin: string; enabled: boolean; pluginInstall: string | null }[];
+        }
+      ).extensions.find((e) => e.plugin === "scoped-ext");
+    // still in the list (the plugin detail page and readiness read it), marked not installed
+    expect(await listed()).toMatchObject({ enabled: false, pluginInstall: "not_installed" });
+    const on = await env.boss({ method: "PUT", url, payload: { enabled: true } });
+    expect(on.statusCode, on.body).toBe(409);
+    expect(on.json().error).toMatchObject({
+      code: "extension.plugin_not_installed",
+      details: [{ itemId, plugin: "scoped-ext" }],
     });
-    expect(await env.db.selectFrom("plugin_installs").select("id").execute()).toHaveLength(1);
-    const preview = await env.boss({ method: "PUT", url, payload: { enabled: false } });
-    expect(preview.statusCode, preview.body).toBe(200);
-    expect(preview.json().confirm).toEqual(expect.any(String));
-    expect(await env.db.selectFrom("plugin_installs").select("id").execute()).toHaveLength(1);
-    const off = await env.boss({
-      method: "PUT",
-      url,
-      payload: { enabled: false, confirm: preview.json().confirm },
-    });
+    expect(on.json().error.message).toContain("Plugins page");
+    const off = await env.boss({ method: "PUT", url, payload: { enabled: false } });
     expect(off.statusCode, off.body).toBe(200);
     expect(off.json().extension).toMatchObject({ plugin: "scoped-ext", enabled: false });
-    expect(await switchRow(itemId)).toEqual({ enabled: false });
     expect(await env.db.selectFrom("plugin_installs").select("id").execute()).toHaveLength(0);
+    expect(await switchRow(itemId)).toBeUndefined();
+    expect(
+      await env.db
+        .selectFrom("extension_org_configs")
+        .select("enabled")
+        .where("plugin", "=", "scoped-ext")
+        .execute(),
+    ).toEqual([]);
+    // the plugin's switch installs it and starts the extension
+    expect((await put(env.boss, itemId, { enabled: true })).statusCode).toBe(200);
+    expect(await listed()).toMatchObject({ enabled: true, pluginInstall: "installed" });
+  });
+
+  it("uninstalling the plugin still disables its extension (plugin_uninstall) and keeps the org copy", async () => {
+    const name = "uninstall-ext";
+    const real = defineExtension({
+      name,
+      version: "1.0.0",
+      sdk: "^0.1.0-rc.0",
+      provides: [],
+      permissions: {},
+      config: { deployment: z.object({ region: z.string().optional() }) },
+      setup() {},
+    });
+    const entry = [
+      'import { defineExtension } from "@capybara-hq/plugin-sdk";',
+      'import { z } from "zod";',
+      `export default defineExtension({ name: "${name}", version: "1.0.0", sdk: "^0.1.0-rc.0", provides: [], permissions: {}, config: { deployment: z.object({ region: z.string().optional() }) }, setup() {} });`,
+    ].join("\n");
+    const { itemId } = await importDeployedPlugin(env, name, {
+      manifest: { ...staticManifestOf(real) },
+      entry,
+    });
+    expect((await put(env.boss, itemId, { enabled: true })).statusCode).toBe(200);
+    const saved = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/extensions/${name}/overrides`,
+      payload: { values: { region: "eu" } },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const preview = await put(env.boss, itemId, { enabled: false });
+    const off = await put(env.boss, itemId, { enabled: false, confirm: preview.json().confirm });
+    expect(off.statusCode, off.body).toBe(200);
+    expect(await env.db.selectFrom("plugin_installs").select("id").execute()).toHaveLength(0);
+    const audit = await env.db
+      .selectFrom("audit_events")
+      .select("detail")
+      .where("action", "=", "org.plugin_config.updated")
+      .where("target", "=", name)
+      .orderBy("id", "desc")
+      .executeTakeFirstOrThrow();
+    expect(audit.detail).toMatchObject({ enabled: false, reason: "plugin_uninstall" });
+    expect(
+      await env.db
+        .selectFrom("extension_org_overrides")
+        .select("plugin")
+        .where("org_id", "=", env.orgId)
+        .where("plugin", "=", name)
+        .execute(),
+    ).toHaveLength(1);
   });
 
   it("an extension's PUT with an invalid config fails before the plugin switches", async () => {
@@ -1740,9 +1902,10 @@ describe("the org switch (plugin scope)", () => {
       return { itemId, url: `/api/v1/orgs/${env.orgId}/extensions/${name}` };
     };
 
-    it("switching on installs it and reports needsConfig until the org saves its copy", async () => {
+    it("switching its plugin on installs it and reports needsConfig until the org saves its copy", async () => {
       const name = "needs-key1";
-      const { url } = await deploy(name);
+      const { itemId, url } = await deploy(name);
+      expect((await put(env.boss, itemId, { enabled: true })).statusCode).toBe(200);
       const r = await env.boss({ method: "PUT", url, payload: { enabled: true } });
       expect(r.statusCode, r.body).toBe(200);
       expect(r.json().extension).toMatchObject({
@@ -1838,9 +2001,13 @@ describe("the org switch (plugin scope)", () => {
         (i) => i.id === itemId,
       )?.offCount,
     ).toBe(1);
-    const on = await env.boss({ method: "PUT", url, payload: { enabled: true } });
+    // The extension's switch does not install its plugin; the plugin's switch does
+    const refused = await env.boss({ method: "PUT", url, payload: { enabled: true } });
+    expect(refused.statusCode, refused.body).toBe(409);
+    expect(refused.json().error.code).toBe("extension.plugin_not_installed");
+    const on = await put(env.boss, itemId, { enabled: true });
     expect(on.statusCode, on.body).toBe(200);
-    expect(on.json().extension).toMatchObject({ plugin: "all-ext", enabled: true });
+    expect(on.json().item).toMatchObject({ id: itemId, state: "on" });
     expect(await switchRow(itemId)).toEqual({ enabled: true });
     expect(await enabled()).toContain("all-ext");
     const after = await env.root({ method: "GET", url: "/api/v1/admin/catalog/items" });
@@ -1921,7 +2088,7 @@ describe("the org switch (plugin scope)", () => {
     expect(await env.db.selectFrom("plugin_installs").select("id").execute()).toHaveLength(0);
   });
 
-  it("an org outside a named item's list cannot enable its extension directly (catalog.approval_required)", async () => {
+  it("an org outside a named item's list cannot enable its extension: no install through the extension, the plugin's is catalog.approval_required", async () => {
     const itemId = await seedPlugin(env, {
       name: "fake-tools-ui",
       extension: true,
@@ -1939,9 +2106,23 @@ describe("the org switch (plugin scope)", () => {
         payload: { enabled: true },
       });
     const r = await enable();
-    expect(r.statusCode, r.body).toBe(403);
-    expect(r.json().error.code).toBe("catalog.approval_required");
+    expect(r.statusCode, r.body).toBe(409);
+    expect(r.json().error.code).toBe("extension.plugin_not_installed");
+    const viaPlugin = await put(env.boss, itemId, { enabled: true });
+    expect(viaPlugin.statusCode, viaPlugin.body).toBe(403);
+    expect(viaPlugin.json().error.code).toBe("catalog.approval_required");
     await setScope(env, itemId, "named", [env.orgId]);
+    expect((await put(env.boss, itemId, { enabled: true })).statusCode).toBe(200);
+    // installed: the extension's own switch works now
+    expect(
+      (
+        await env.boss({
+          method: "PUT",
+          url: `/api/v1/orgs/${env.orgId}/extensions/fake-tools-ui`,
+          payload: { enabled: false },
+        })
+      ).statusCode,
+    ).toBe(200);
     expect((await enable()).statusCode).toBe(200);
   });
 });

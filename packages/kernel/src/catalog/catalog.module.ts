@@ -12,7 +12,6 @@ import { CatalogImportModule } from "./catalog-import.module.js";
 import { CatalogScopeService } from "./catalog-scope.service.js";
 import { ComponentScopeService } from "./component-scope.service.js";
 import { OrgCatalogService } from "./org-catalog.service.js";
-import { OrgExtensionSwitch } from "./org-extension-switch.js";
 import { OrgPluginUploads } from "./org-plugin-uploads.js";
 import { OwnedItems } from "./owned-items.js";
 import { PlatformImportUpdate } from "./platform-import-update.js";
@@ -64,7 +63,6 @@ const MAINTENANCE_QUEUE_MODULE = QueueModule.registerQueue(MAINTENANCE_QUEUE_NAM
     PluginInstaller,
     PlatformPluginUpdater,
     OrgCatalogService,
-    OrgExtensionSwitch,
     PluginScopeSync,
     CatalogScopeService,
     ComponentScopeService,
@@ -82,7 +80,6 @@ const MAINTENANCE_QUEUE_MODULE = QueueModule.registerQueue(MAINTENANCE_QUEUE_NAM
     PluginInstaller,
     PlatformPluginUpdater,
     OrgCatalogService,
-    OrgExtensionSwitch,
     PluginScopeSync,
     CatalogScopeService,
     ComponentScopeService,

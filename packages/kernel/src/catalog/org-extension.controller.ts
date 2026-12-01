@@ -35,8 +35,9 @@ import {
   OrgExtensionToolParams as ToolParams,
   OrgToolSwitchPut as ToolSwitchPut,
 } from "./org-extension.schemas.js";
-import { OrgExtensionSwitch } from "./org-extension-switch.js";
-import type { UninstallPreview } from "./plugin-install.js";
+
+/** The audit detail of a switch made on the org's Extensions or Models page. */
+const ORG_SWITCH = { reason: "org_switch" } as const;
 
 class OrgExtensionPutBody extends createZodDto(PutBody, "OrgExtensionPutBody") {}
 
@@ -86,7 +87,6 @@ export class OrgExtensionConfigsController {
   constructor(
     @Inject(OrgExtensionConfigs) private readonly configs: OrgExtensionConfigs,
     @Inject(ExtensionDisplayNames) private readonly displayNames: ExtensionDisplayNames,
-    @Inject(OrgExtensionSwitch) private readonly extSwitch: OrgExtensionSwitch,
     @Inject(PluginIcons) private readonly icons: PluginIcons,
     @Inject(AppearanceService) private readonly appearance: AppearanceService,
     @Inject(ClientBuilds) private readonly clientBuilds: ClientBuilds,
@@ -127,8 +127,10 @@ export class OrgExtensionConfigsController {
   }
 
   /**
-   * Writes enablement; see {@link OrgExtensionSwitch.put} for how `enabled` follows
-   * the extension's plugin (off answers `{ preview, confirm }` until `confirm` carries the hash).
+   * Writes enablement ({@link OrgExtensionConfigs.put}): the extension only, never its plugin
+   * (extension switch spec 2026-12-02 §3.1). Its plugin stays installed when it goes off; switching
+   * on an extension whose plugin is not installed in the org -> 409
+   * `extension.plugin_not_installed`. Audited with `reason: "org_switch"`.
    */
   @Put(":extension")
   @OrgAction("org.extensions.manage")
@@ -137,24 +139,25 @@ export class OrgExtensionConfigsController {
     @CurrentOrg() org: OrgContext,
     @Param("extension") extension: string,
     @ZBody(OrgExtensionPutBody) body: z.infer<typeof PutBody>,
-  ): Promise<{ extension: OrgExtensionItem } | { preview: UninstallPreview; confirm: string }> {
+  ): Promise<{ extension: OrgExtensionItem }> {
     const p = requireUser(principal);
-    const r = await this.extSwitch.put(org.orgId, p.account.id, extension, body, patTokenId(p));
-    if (r.kind === "preview") return { preview: r.preview, confirm: r.confirm };
+    const view = await this.configs.put(org.orgId, extension, body, p.account.id, patTokenId(p), {
+      auditDetail: ORG_SWITCH,
+    });
     const [displayName, icons, suggestions, clients] = await Promise.all([
-      this.displayNames.get(r.view.plugin),
-      this.icons.many([r.view.plugin], orgIconScope(org)),
-      this.appearance.suggestions([r.view.plugin]),
-      this.clientBuilds.installedSummaries([r.view.plugin]),
+      this.displayNames.get(view.plugin),
+      this.icons.many([view.plugin], orgIconScope(org)),
+      this.appearance.suggestions([view.plugin]),
+      this.clientBuilds.installedSummaries([view.plugin]),
     ]);
     return {
       extension: {
-        ...r.view,
+        ...view,
         displayName,
-        icon: icons.get(r.view.plugin) ?? null,
-        provides: providesOf(r.view),
-        suggestedAppearance: suggestions.get(r.view.plugin) ?? null,
-        client: clients.get(r.view.plugin) ?? null,
+        icon: icons.get(view.plugin) ?? null,
+        provides: providesOf(view),
+        suggestedAppearance: suggestions.get(view.plugin) ?? null,
+        client: clients.get(view.plugin) ?? null,
       },
     };
   }

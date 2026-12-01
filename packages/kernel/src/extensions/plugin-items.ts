@@ -1,3 +1,4 @@
+import { LIVE_INSTALL_STATUSES } from "../catalog/install-status.js";
 import { type PluginScope, visibleTo } from "../catalog/scope.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 
@@ -51,6 +52,48 @@ export async function pluginItemsOf(
  * one, layering spec §4): its switch cannot go off.
  */
 export const itemLocked = (i: ExtensionPluginItem): boolean => i.builtin;
+
+/**
+ * The catalog item whose org install brings the extension into an org, or null when the
+ * extension has no such plugin path: a required bootstrap plugin, a config-declared extension (no
+ * live item), one several live items bring, and one whose item is builtin (on in every org without
+ * an install). With a plugin path the extension's org switch needs that plugin installed in the
+ * org (extension switch spec 2026-12-02 §3.1).
+ */
+export function pluginPathItem(
+  items: readonly ExtensionPluginItem[] | undefined,
+  required: boolean,
+): string | null {
+  if (required || items === undefined || items.length !== 1) return null;
+  const [only] = items;
+  return only === undefined || itemLocked(only) ? null : only.id;
+}
+
+/**
+ * Whether the extension's plugin is installed in the org, as the org's lists read it:
+ * `installed` / `not_installed` for an extension with a plugin path ({@link pluginPathItem}), null
+ * without one. `liveItems`: the items with a live install in the org ({@link liveInstalledItems}).
+ */
+export function pluginInstallOf(
+  items: readonly ExtensionPluginItem[] | undefined,
+  required: boolean,
+  liveItems: ReadonlySet<string>,
+): "installed" | "not_installed" | null {
+  const item = pluginPathItem(items, required);
+  if (item === null) return null;
+  return liveItems.has(item) ? "installed" : "not_installed";
+}
+
+/** The ids of the catalog items with a live install (installing or installed) in the org. */
+export async function liveInstalledItems(db: KernelSchemaDb, orgId: string): Promise<Set<string>> {
+  const rows = await db
+    .selectFrom("plugin_installs")
+    .select("item_id")
+    .where("org_id", "=", orgId)
+    .where("status", "in", [...LIVE_INSTALL_STATUSES])
+    .execute();
+  return new Set(rows.map((r) => r.item_id));
+}
 
 /**
  * Whether an org may see an extension with these live catalog items (`listed`: the items whose
