@@ -366,11 +366,6 @@ Three new observe-only hook mount points, added to `HOOKS_AVAILABLE` **(designer
 
 ### 6.4 pgvector
 
-The [database roles and tenant isolation follow-up](2026-12-01-db-roles-tenancy-design.md)
-proposes moving pgvector into `plugin_memory` before memory uses a restricted role.
-The proposal preserves existing vector data and the array storage used without pgvector.
-The follow-up is pending maintainer approval.
-
 **(decided: switch the image; designer's call: how)**
 
 - `docker/compose.yaml`, `docker/compose.dev.yaml` and the testcontainers image

@@ -3,8 +3,8 @@
 Status: Draft for maintainer review. Follow-up to [#1175](https://github.com/capybara-hq/core/issues/1175)
 and [#1185](https://github.com/capybara-hq/core/pull/1185). Core baseline `d1562ebd0`, plugins baseline
 `f92dbb755`. This design extends [PostgreSQL RLS](2026-11-23-postgres-rls-design.md) through phases
-4–6. Implementation requires approval of this design and its
-[plan](../plans/2026-12-01-db-roles-tenancy.md).
+4–6. Phase 4a is startable now under #1175. Further implementation requires approval of this
+design and its [plan](../plans/2026-12-01-db-roles-tenancy.md).
 
 ## Evidence
 
@@ -48,116 +48,77 @@ and [#1185](https://github.com/capybara-hq/core/pull/1185). Core baseline `d1562
 
 ## Database identities
 
-Use PostgreSQL grants for schema access and the existing scoped dialect for row isolation.
-A separate login per extension makes the migration and runtime credentials the same restricted
-identity for that extension. Putting the schema on `search_path` supports raw SQL and normal
-query-builder calls. PostgreSQL authenticates each connection directly and no shared connection
-switches its role.
+Use PostgreSQL grants for access between kernel and extension schemas and the scoped dialect
+for tenant rows. The one-shot migrator uses the kernel owner URL for core DDL. Serving processes
+receive the runtime URL and the extensions URL, both secret, non-hot configuration. Use
+`db.url` for the runtime, `db.migrationUrl` for the owner, and `db.extensionsUrl` for the shared
+extension role. Only the one-shot migration environment receives the owner URL. PostgreSQL
+authenticates each connection directly. No shared connection changes role.
 
 | Identity | Access |
 | --- | --- |
-| Bootstrap administrator | Creates and verifies cluster roles and database ACLs. The operator or PostgreSQL initialization owns this credential. It is absent from serving processes. |
-| Kernel owner/migrator | Owns the `capybara` schema and core objects. Only the one-shot migrator logs in with this credential. The init service uses the runtime credential for bootstrap and admin creation. |
-| Kernel runtime | A separate login for API, worker, gateway, and runtime CLI commands. No ownership, elevated role attributes, or membership in owner or plugin roles. Grant database connect, `capybara` usage, the required core table DML, sequence usage and routine execution. Default privileges from the owning role cover future core objects. Startup checks applied core migrations and refuses readiness if the schema is behind. |
-| Extension login | Owns its canonical `plugin_<name>` schema, its application objects and migration journal. It gets database connect and privileges confined to its schema plus PostgreSQL built-ins. No access to `capybara`, another plugin schema or `public`, and no role membership, role/database creation, replication or RLS bypass. |
+| Bootstrap administrator | Creates roles and verifies database ACLs before app startup. Its credential stays with PostgreSQL initialization or the external database operator. |
+| Kernel owner/migrator | Owns the `capybara` schema and core objects. Only the one-shot migrator uses this login. Bootstrap and admin initialization use the runtime identity. |
+| Kernel runtime | A non-superuser, non-owner, non-BYPASSRLS login for API, worker, gateway and runtime CLI. Grant required core DML, routine execution and sequence usage, including defaults for future core objects. No plugin schema access or elevated role membership. Startup checks the core migration head read-only. |
+| `capybara_extensions` | Shared login for extension migrations and `ctx.db`. Owns all `plugin_*` schemas, application objects and migration journals. Grant database CONNECT and CREATE so the host can create new plugin schemas. Grant USAGE on `public` for installed PostgreSQL extensions. No privilege on `capybara`, superuser, BYPASSRLS, role creation or owner/runtime role membership. |
 
-Remove inherited `PUBLIC` grants that would reopen these schemas or allow database-level object
-creation, including grants common to databases created on older PostgreSQL versions. Confirm
-effective privileges with real sessions. Owners of the extension schemas can still perform their
-own DDL, so their policy protects against application mistakes. The in-process extension trust
-model remains full trust. Out-of-process hosting and other child tables without `org_id` are
-outside this design. [PostgreSQL schema privileges](https://www.postgresql.org/docs/15/ddl-schemas.html)
+### D3. Shared in-process extension login (maintainer decision pending)
 
-### Hot extension activation
+Use one `capybara_extensions` login and set `search_path` to each extension's own schema followed by
+`public` on its pool and migration sessions. Catalog install and config-declared startup use the
+same configured login with the existing package approval and name ownership rules. The shared login
+owns all plugin schemas, so a schema-qualified query can access another plugin schema. Pool
+separation selects name resolution and carries scope, and the login separates extension SQL from
+kernel SQL. In-process extensions remain fully trusted. The batch has no per-extension account
+provisioner or credential store. Design individual credentials with the
+[batch 4 out-of-process tier](https://github.com/capybara-hq/core/issues/1196).
 
-Use a narrow, owner-installed PostgreSQL provisioner for new extension credentials. The only
-privileged entry accepts the validated, approved extension identity. A catalog install uses
-its committed package owner and approved snapshot. A config-declared extension uses the
-configured source's validated package identity and approved snapshot. It must acquire the
-same durable name binding before provisioning. The provisioner derives the canonical schema
-and a deployment-specific database role identity and creates them idempotently. Detect database-cluster
-role name collisions and schema truncation before touching objects. The provisioner SQL runs
-under a narrowly authorized, non-login definer. It has a fixed trusted search path, quotes
-identifiers, uses schema-qualified references, grants execute only to the kernel runtime,
-accepts no SQL, grant target or schema names from callers, and cannot transfer existing objects
-or modify established credentials. PostgreSQL versions 15 and 17 must both pass the privilege
-tests before adoption. A deployment that cannot install the provisioner needs an explicit
-operator setup problem, surfaced before extension activation. Managed databases have to
-provide an equivalent bootstrap operation. The kernel runtime receives neither the bootstrap
-nor the owner login.
+For existing deployments the one-shot owner/bootstrap workflow validates ownership and transfers
+known plugin objects and journals to the shared login. Check the expected schema inventory and
+refuse unexpected ownership. Avoid cluster-wide reassignment. Reuse the existing extension
+migration lock and install digest. Use the extension URL for migration and downgrade journals.
+A failed migration leaves the extension inactive and does not publish the digest. Close bounded
+per-extension pools on reload, disable, failed startup and shutdown after calls settle.
 
-Store the generated credential sealed at rest in kernel-owned data keyed by the bound extension.
-On first activation, commit the role, schema and sealed record in one transaction, serialized
-by extension identity. The kernel generates the secret and persists only ciphertext, while
-the provisioner accepts its PostgreSQL verifier without logging it. After commit, a connection
-logged in as that extension creates the host-supplied policy helper and migration journal under
-the existing per-schema lock. The readiness fence stays closed until that initialization and
-the reviewed migrations succeed. A crash after the role transaction reuses the committed
-identity and retries initialization idempotently. Reuse the role across compatible upgrades
-and reloads. Keep bindings and retained data across disable
-and uninstall under current name-ownership rules. Credentials stay internal to the host and
-out of logs, audits, package reviews and extension context values. Drain and close pools after
-extension calls settle, including failed setup, reload and shutdown. Use a small per-extension
-pool budget and a deployment-wide connection budget that includes all replicas and migration
-sessions.
+### pgvector and the public schema
 
-Bootstrap/layout migrations claim existing known plugin schemas and their own objects with the
-one-shot owner or administrator. Transfer by schema inventory and expected ownership, including
-tables, sequences, routines and migration journals. Reject unexpected objects, role bindings or
-cross-schema dependencies for operator review. Avoid cluster-wide reassignment. The migrator
-retains owner-only access for core migrations and runs extension files on standalone sessions
-authenticated as that extension. The installed-path advisory lock still coordinates migration
-and `migrated_sha` with a separate kernel runtime connection. Read the extension's journal for
-downgrade checks with the same extension identity. A failed migration publishes no successful
-digest and leaves the extension inactive.
-
-The existing loader reads core migrations at start and the CLI migrator also visits
-config-declared extensions. Change these entry points together. In the new serving process,
-migration readiness is a read-only core schema check. The catalog loader and the
-config-declared host both use the provisioned role for extensions. Keep standalone installs
-and mixed-replica startup in the verification matrix.
-
-### Existing pgvector data
-
-Core migration 0123 installs pgvector in `public` when available. The memory plugin's initial
-migration resolves `vector` through its search path and can create either a `vector` or
-`real[]` embedding column. The vector read path uses its type, operator and functions.
-Make the memory schema the only plugin schema with pgvector capability. The owner migration
-moves an existing relocatable pgvector installation into the provisioned `plugin_memory`
-schema, keeping type OIDs and stored values. A populated deployment pauses memory activation
-and drains old memory calls across serving replicas during this cutover. The older pooled
-runtime resolves raw vector operations through `public`. Continue serving other capabilities,
-then move the extension once the old memory sessions are gone and before restricted memory
-activation. A failed preflight or failed relocation transaction leaves the original vector
-layout intact. After a successful move, verify a recall and a write under the restricted
-role before resuming memory. Restoring the former layout would require draining memory again
-and moving the extension back with the owner. On a fresh layout where the operator enables
-pgvector for memory, bind the approved memory package owner and relocate it before the first
-memory migration chooses the embedding type. Fresh activations without this database capability
-use the existing array path. Keep PostgreSQL extension objects
-under the administrator that manages pgvector. Keep `real[]` installs on their existing
-storage. Preflight checks the actual extension and foreign dependencies. If relocating
-would affect another database client or an approved extension cannot load its dependency under
-the strict grants, block the affected rollout for an operator decision. Test both storage
-shapes, absent pgvector and relocation on fresh and populated schemas.
+Keep pgvector in `public` and leave existing `vector` and `real[]` storage intact. Revoke `CREATE`
+on `public` from `PUBLIC`. Grant `USAGE` to the extension role, with no direct `CREATE` grant or
+elevated membership. Treat `public` as an operator-managed PostgreSQL extension namespace.
+A database inventory test must show that every object in `public` belongs to an installed
+PostgreSQL extension. Check membership through `pg_depend` and include relevant schemas' objects
+through the catalog, including functions, operators and types. A non-member object fails the
+inventory. Verify memory read and write behavior for existing vector and array storage and for
+a fresh database with and without pgvector.
 [Core installation](../../../packages/kernel/src/migrations/0123_pgvector.sql)
-[Memory migration](https://github.com/capybara-hq/plugins/blob/f92dbb755b4a9bcdade8ad3cf5a6cfbd3c448c8c/plugins/memory/migrations/0001_init.sql#L31-L46)
-[Memory queries](https://github.com/capybara-hq/plugins/blob/f92dbb755b4a9bcdade8ad3cf5a6cfbd3c448c8c/plugins/memory/src/embed.ts#L128-L190)
+
+### Extension migration lint
+
+Make `capybara-plugin check` emit an error for foreign-schema references in plugin migration SQL.
+The rule applies to reads as well as writes and recognizes quoted identifiers and common DDL/DML
+forms. Permit unqualified names and the plugin's own schema. Preserve the narrow use of built-in
+PostgreSQL objects and resolve approved extension members via the controlled `public` search path.
+Use fixtures that fail before the rule lands and record the rule and CI scope in
+`tools/checks/README.md`. Keep package review for other sensitive SQL. The static check complements
+the PostgreSQL privilege boundary and cannot establish isolation between schemas owned by the
+shared login.
 
 ## Row ownership
 
 ### Conversation events
 
-Expand with a nullable text `org_id`, a dark `org_scope` policy using
-`capybara.rls_admits(org_id)`, and a permanent insert/update invariant. The database derives the
-org from the persisted conversation when absent and rejects a supplied mismatch. Its trigger
-uses the kernel caller's scope and grants when reading the parent. It also protects inserts
-from an older replica and direct replay inserts. Backfill from `conversations`, addressing
-rows by the existing conversation/sequence identity. Verify that every event has a parent and
-that the orgs match before validation, then set `NOT NULL`. Keep event identifiers, sequence,
-payload, idempotency and wire fields intact. The parent org is immutable for this relation.
-Choose final migration numbers against main. Measure the backfill on a realistic history and
-split expand, backfill and validation if needed for lock and replication budgets.
+In the expansion migration add `UNIQUE (id, org_id)` on `conversations`, nullable `org_id` on
+`conversation_events`, a composite foreign key `(conversation_id, org_id)` referencing
+`conversations(id, org_id)`, and the dark `org_scope` policy. The app passes the org from
+the persisted conversation in its append and replay insert paths. The foreign key rejects
+mismatched non-null owners. Old writers can omit the nullable column during overlap. Preserve
+the existing conversation reference and deletion behavior.
+
+Backfill from `conversations` using the existing event identity. Check for missing or mismatched
+parents and validate the foreign key. After old writers have drained, run a final backfill for
+rows written during overlap and prove no nulls remain. Apply `NOT NULL` in the next release,
+before enabling event RLS. Keep identifiers, sequence, payload, idempotency and wire fields intact.
+Measure locks, WAL and replication against a realistic history and allocate numbers at merge.
 
 Audit every event append, read, stream, replay and platform maintenance path with the new org
 inventory. Where async consumers start with only a conversation or run ID, resolve its owner
@@ -187,14 +148,15 @@ and todo. Inspect approved third-party and declared extension inventories agains
 contract. Activation at enforce proves each org table carries the expected effective policy,
 including partitioned tables, and enables and forces RLS before a replica starts using it.
 Keep the helper and policy dark until all callbacks and packages pass enforcement tests.
-Cross-org discovery stays a deliberate scoped host operation. Test separate login roles,
+Cross-org discovery stays a deliberate scoped host operation. Test separate kernel and extension logins,
 pooled scope reuse, nullable binding, legitimate platform flows, own-schema DML and refusal
-on foreign-schema objects. These policies are a tenant backstop beneath the existing
+on kernel objects. Test the foreign-schema lint separately from the login grants. These policies are a tenant backstop beneath the existing
 application checks.
 
 ## Phases and exit criteria
 
-1. **Phase 4a, scope audit.** Keep the integration assertion with RLS dark. Take the complete
+1. **Phase 4a, scope audit. Startable now.** This work is independent of D3 and can land under
+   [#1175](https://github.com/capybara-hq/core/issues/1175). Keep the integration assertion with RLS dark. Take the complete
    main report, group observed exceptions by owning entry point, and fix product boundaries
    before fixture callers. Work in waves through identity/config/catalog, runs/conversations/
    outbox, automations/background/devices/gateway, then remaining surfaces. Scope request and
@@ -204,10 +166,10 @@ application checks.
    the temporary allowlist, ratchet and reporting artifacts once the whole suite passes with
    an empty list. Keep the unscoped query failure.
 2. **Phase 4b, schema and identity prerequisites.** Add the event expansion, the tenant-schema
-   inventory test and test role bootstrap. A container test compares current
-   `information_schema.columns` against the actual table interfaces in
-   `db/kernel-schema.ts`, with both directions checked and the nullable org column types
-   checked. Query `pg_catalog` separately for policy coverage and flags. Prove the comparison
+   inventory test and test role bootstrap. [#1193](https://github.com/capybara-hq/core/pull/1193) has
+   landed the [schema drift container test](../../../packages/kernel/test/db/kernel-schema-drift.test.ts)
+   on main. Reuse its bidirectional comparison of `information_schema.columns` against the
+   table interfaces in `db/kernel-schema.ts` and extend coverage of org-column types and nullability. Query `pg_catalog` separately for policy coverage and flags. Prove the comparison
    fails on an omitted table, a spurious org column and a nullability mismatch before enabling
    its CI gate. Stage deployment roles and plugin prerequisites with policies dark. Verify both
    fresh compose and rolling layout with the previous replica version operational.
@@ -215,7 +177,7 @@ application checks.
    container projects set `db.rls: enforce`, enable and force actual policies in the disposable
    databases, and use real production-equivalent non-owner runtime logins. Exercise core and
    extension policies, existing queue payloads, tenant boundary writes, platform reads,
-   independent pool lifetimes and two-replica activation/rolling traffic. Establish the
+   per-extension pool lifetimes and two-replica activation/rolling traffic. Establish the
    original RLS spec's measured p95/CPU bars before production activation.
 4. **Phases 5 and 6, production activation.** The non-superuser, non-owner runtime role is a
    prerequisite for enforce. Roll credential and scope-ready application processes with all
@@ -236,14 +198,16 @@ The runtime fails closed when required role or policy health is absent in enforc
 ## AGENTS.md rules touched
 
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
-- Multi-replica discipline governs org entry points, persisted ownership and the reuse of
-  existing queue/outbox payloads. Activation keeps the existing migration lock and package digest.
-- Write new numbered migrations, leave applied migrations immutable, and add an org policy in
-  the same migration as any new `org_id` column.
-- Extension code remains in-process and trusted. The database role and RLS limits apply to its
-  SQL connections and migration files. This design updates the extension schema decision in
-  the earlier RLS spec.
-- Add container coverage to the checked-in test list and keep every exception ratchet shrinking.
-- Config fields stay in `KernelConfigSchema` with deployment metadata and regenerated docs.
-  Use English for code, tests and documentation. Published packages changed by implementation
-  receive changesets.
+- **Migrations**, the line that sets the tenant policy in the same migration and says “RLS stays
+  disabled until phase 5” changes to require the event ownership contract and enforcing CI before
+  enabling RLS in production. Specify plugin org policies and the extension schema owner for
+  migrations.
+- **Extensions**, document that `ctx.db` and extension migration sessions use
+  `capybara_extensions` under D3 and that the shared role owns `plugin_*`. Each pool has a
+  schema-specific search path.
+- **Config**, document the new secret, non-hot DB URLs and which processes receive each credential.
+- **Multi-replica discipline**, extend the line about scoping every connection to extension pools.
+  Keep existing job and outbox payloads and derive tenant scope at persisted entry points.
+- Make the corresponding `AGENTS.md` and area-skill edits in the implementing PRs as each rule
+  takes effect. Keep applied SQL immutable, register new container coverage and lint checks, and
+  shrink the existing exception list.

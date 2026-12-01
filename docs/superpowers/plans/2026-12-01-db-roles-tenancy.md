@@ -4,8 +4,9 @@
 > (recommended) or superpowers:executing-plans to implement this plan task-by-task.
 > Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status.** Draft for maintainer approval. Start implementation only after the
-[design](../specs/2026-12-01-db-roles-tenancy-design.md) and this plan are approved.
+**Status.** Draft for maintainer approval. Phase 4a is startable now under #1175.
+Start the remaining tasks after approval of the [design](../specs/2026-12-01-db-roles-tenancy-design.md)
+and this plan. D3 additionally needs a maintainer decision before the credential PRs.
 [#1190](https://github.com/capybara-hq/core/pull/1190) merged at `d1562ebd0`.
 Track exit criteria in [#1175](https://github.com/capybara-hq/core/issues/1175).
 Use separate worktrees and mergeable PRs for the slices below. Allocate migration numbers
@@ -14,7 +15,7 @@ against current `origin/main` immediately before merge.
 **Goal:** Enforce database identity and tenant row boundaries for kernel and extension access.
 
 **Architecture:** Keep the owner login in the one-shot migrator, give the kernel a non-owner
-runtime login, and provision a separate login and pool for each extension. Finish the scope audit
+runtime login, and use a shared extension login with one scoped pool per extension under pending D3. Finish the scope audit
 and event ownership migration before enabling RLS in tests and production.
 
 **Tech Stack:** PostgreSQL 15/17, Kysely, NestJS, Docker Compose, Vitest and Testcontainers.
@@ -30,7 +31,7 @@ and event ownership migration before enabling RLS in tests and production.
 - Keep the migration owner credential out of serving processes. Use production-equivalent logins
   to verify enforcement.
 
-## 1. Finish the integration scope audit
+## 1. Finish the integration scope audit (phase 4a, startable now)
 
 **Files.** `packages/testing/test/integration-setup.ts`,
 `packages/testing/test/integration-scope-exceptions.json`,
@@ -56,139 +57,130 @@ and event ownership migration before enabling RLS in tests and production.
 
 **Files.** `packages/kernel/src/migrations`, `packages/kernel/src/db/kernel-schema.ts`,
 `packages/kernel/src/conversations/event-log.ts`, `packages/kernel/src/evals/run-replay.ts`,
-`packages/kernel/test/infra`, `packages/kernel/test/container-tests.json`,
+`packages/kernel/test/db/kernel-schema-drift.test.ts`, `packages/kernel/test/infra`,
+`packages/kernel/test/container-tests.json`,
 `tools/checks/src/org-filter.ts`, and `tools/checks/README.md`.
 
-- [ ] Add a container test against a freshly fully migrated database. Extract the full
-      `KernelDatabase` table mapping and the org-column shape from source with the TypeScript
-      compiler, and diff base table and org-column sets in both directions against
-      `information_schema`. Compare org-column type and nullability. Account explicitly for
-      migration bookkeeping and non-table relations. Report stable, sorted missing, extra and
-      mismatched entries. Exercise deliberate omitted/extra table and org-column/nullability
-      differences before relying on it. Inspect policies and enforcement flags via `pg_catalog`.
-      Keep `check:org-filter` as the cheap full-tree check.
-- [ ] Add a migration test against the previous applied schema. Seed multiple orgs with old
-      events and data used by replay. Apply the expand migration for nullable `org_id`, the
-      parent-derived invariant, and the dark `org_scope` policy in one transaction. Exercise a
-      mixed-version insert that omits `org_id` before running the backfill.
-- [ ] Backfill from the persisted conversation, verify missing and mismatched org count is zero,
-      then validate and require `NOT NULL` in the consecutive migration(s). Benchmark realistic
-      histories and record lock, WAL and replication costs before picking batch size. Add an
-      inventory failure and foreign-org write assertion for an incorrect event owner.
-- [ ] Update the event table type and static filter sites. Keep the one transactional event
-      append path, sequence ordering, hashes and public contract. Audit raw/event stream/replay
-      entry points before changing defaults. Run changed event and replay tests and the
-      replay-evals zero-drift checks before and after any model-visible change.
+- [ ] Extend the migrated-database inventory test from #1193 in
+      `packages/kernel/test/db/kernel-schema-drift.test.ts`. Keep the source scanner and
+      bidirectional table/column comparison against `information_schema`. Compare org-column
+      type and nullability. Keep the existing accounting for migration bookkeeping and
+      temporarily retained columns. Prove omitted/extra tables and org-column/nullability
+      mismatches are detected. Inspect policy presence and enforcement flags through
+      `pg_catalog`. Keep the static `check:org-filter` in CI.
+- [ ] Add a migration test against the previous applied schema with old events from multiple orgs.
+      Expand with nullable `conversation_events.org_id`, the dark policy,
+      `conversations UNIQUE (id, org_id)` and the composite foreign key. Assert a valid org
+      is accepted, a wrong non-null org is rejected, and an old insert can omit the column.
+- [ ] Have the app pass the persisted conversation org in the append and replay insert paths.
+      Backfill from conversations and validate the FK. Test an old write after the first backfill.
+      Before the next release's `NOT NULL` migration, drain old writers, backfill remaining nulls,
+      and assert no orphan, mismatch or null. Benchmark realistic lock, WAL and replication costs.
+- [ ] Update the event table type and audit raw, stream and replay call sites. Keep the
+      transactional append path, event order and public contract. Run event and replay tests
+      and the replay-evals zero-drift checks around any model-visible change.
 
-## 3. Split PostgreSQL credentials and provision extension identities
+## 3. Ordered database role and plugin PRs (after D3 approval)
 
-**Files.** `docker/compose.yaml`, `docker/compose.dev.yaml`, `docker/.env.example`,
-`docker/test/compose-smoke.sh`, `docs/deploy/README.md`, Docker/CLI deployment entry points,
-`packages/kernel/src/{config,db,lifecycle,extensions,ctx}`, and
-`apps/capybara/src/commands/migrate.ts`.
+### PR 3a. Prepare database identities and core migration readiness
 
-- [ ] Add role bootstrap tests for PostgreSQL 15 and 17. Start from the compose superuser layout
-      and from a fresh database. Assert the runtime role can do needed core DML and advisory locks
-      but cannot issue DDL, create roles/database, bypass row policies or access plugin contents.
-      Assert default privileges on a core object created by the owner after initial setup.
-- [ ] Separate one-shot owner login from runtime URL and process environment. Change serving
-      startup to verify the core migration head read-only. Point CLI migrations at owner
-      credentials for kernel DDL and bootstrap/admin commands at runtime credentials.
-      Wire the Docker init, development and smoke paths. Keep bootstrap administrator secrets
-      outside ordinary migration and serving environments. If adding validated db config fields,
-      set secret/non-hot metadata and run `pnpm gen:config-docs`.
-- [ ] Add the fixed, owner-installed role provisioner and the sealed committed identity record.
-      Validate package/snapshot binding for both catalog and config-declared inputs. Commit role,
-      schema and sealed record together, then create the helper and journal with the extension
-      login under the existing lock. Race provisioning across two replicas and stop one process
-      between the transactions. Test idempotent retry, rollback of role creation, name collisions,
-      rejected binding changes, absent privilege and denied cross-schema access.
-- [ ] Move existing plugin schema and application objects by a validated inventory in the
-      one-shot setup. Document the privileges needed for the broker on external PostgreSQL.
-      Run a populated-layout test with an already applied migration journal and a subsequent
-      unapplied file. Verify checksums and old data survive. Assign credentials per plugin,
-      pass the new role directly to the isolated migrator/client and `ctx.db`, and set its safe
-      default search path. Use the proper extension session for downgrade journal checks.
-- [ ] Wire installed, configured and CLI paths to the same identity service. Keep the existing
-      per-plugin migration lock and publish `migrated_sha` only after all files succeed.
-      Confirm two replicas can retry after failure, and rolling traffic continues across
-      ownership changes. Add a positive same-schema raw SQL probe and negative qualified
-      attempts in both the actual context and migration session against disposable test
-      schemas. Positive syntax lint and warning behavior remain documented.
-- [ ] Manage one bounded runtime pool per loaded extension, plus a short-lived standalone
-      migration client. Test drain during reload, failed load, disable and process stop.
-      Verify no credential in logs/audits or returned context and no shared-pool role switch.
+**Files.** Docker Compose, init/CLI migrate paths, kernel config and DB startup, deploy README.
 
-## 4. Calibrate plugin tenant scope and pgvector
+- [ ] Test fresh and populated layouts on PostgreSQL 15 and 17. Bootstrap the owner, runtime
+      and `capybara_extensions` roles. Give the runtime required DML, sequence and routine
+      privileges, including future core objects. Assert it cannot issue DDL, bypass RLS or
+      reach plugin tables.
+- [ ] Add secret, non-hot `db.migrationUrl` and `db.extensionsUrl` config. Give only the
+      one-shot migration step its owner URL. Route bootstrap/admin through the runtime URL.
+      Verify migration readiness read-only in serving processes and test compose and CLI startup.
+      Prepare the role config before flipping production traffic in PR 3b.
+- [ ] Grant the shared extension role database CONNECT and CREATE for its schemas. Revoke CREATE
+      on `public` from `PUBLIC` and grant USAGE on `public` to the extension role. Add the
+      catalog inventory test and prove it fails on a non-extension member. Verify memory works
+      with and without pgvector, including existing vector and array columns.
+- [ ] Update the Config line in `AGENTS.md` when the URLs land. Regenerate config docs.
 
-**Files.** Core scoped dialect, extension host and fixture migrations. In
-`capybara-hq/plugins`, policy migrations and callback tests for collab, device-local,
-example-board, memory and todo. Re-run the schema inventory before finalizing the list.
-Keep the official plugin releases and core bootstrap pins ordered with the core rollout.
+### PR 3b. Move extension migration and runtime connections to the shared login
 
-- [ ] Install the same local policy predicate at provisioning. Connect `ctx.db` with the scoped
-      driver. Add host-boundary tests for extension tool, route, queue, gateway/event,
-      extension-point and startup callbacks. Check scoped transaction/savepoint behavior and
-      connection reuse. Bind the actor org at the entry point and re-enter the owner org after
-      platform discovery. Derive it from persisted records for queued work.
-- [ ] Add dark policies in new migrations for existing official plugin org tables. Keep
-      deployed SQL immutable. For each existing callback test its normal role under enforce.
-      The device-local test must cover an authenticated pre-bind null row, binding, same-org
-      access and a sibling-org miss. Examine collab sweeps and memory/todo hooks that iterate
-      orgs. Prevent readiness with any missing or ineffective policy for an activated plugin.
-- [ ] Test the planned pgvector relocation into `plugin_memory`. Pause memory activation
-      and drain old memory callers, move under the owner, then verify recall and write with
-      the restricted role before resuming memory. Keep other capabilities serving. Validate fresh install,
-      absent pgvector, existing populated `vector` and `real[]`, and an installation with a
-      foreign dependency that preflight must block. Confirm the existing vector operator and
-      encoding yield the same recall results and that the memory role cannot use `public`.
-      Reuse current embeddings data and keep installed SQL files intact.
-- [ ] Run each changed plugin's official verification and integration paths. Amend its
-      database guidance and release changed published packages with changesets. Cover
-      unsupported external database features through an actionable activation error.
+**Files.** Core DB migrator, extension host, `ctx.db`, scoped dialect, test fixtures,
+extension guidance and `AGENTS.md`.
+
+- [ ] In one-shot setup transfer known plugin schemas, objects and journals to
+      `capybara_extensions`. Assert checksums and existing data survive. Route catalog and
+      config-declared migration sessions and downgrade journal reads to the extension URL.
+      Keep the lock and publish the digest only after successful migrations.
+- [ ] Use a bounded scoped pool per extension with its own schema followed by `public`
+      as search path. Exercise concurrent activation, failure/retry, reload and shutdown.
+      Test shared-role schema creation and valid plugin SQL. Assert that both `ctx.db` and
+      migrations are denied access to kernel objects. Document the trust boundary and the
+      [batch 4 tier](https://github.com/capybara-hq/core/issues/1196) for individual credentials.
+- [ ] Coordinate the runtime credential flip with the new extension host. Rehearse old and new
+      releases with policies dark. Retire the old serving credential after its replicas drain.
+      Provide the local policy helper before official plugin migrations need it.
+- [ ] Update the Extensions, Migrations and Multi-replica discipline lines in `AGENTS.md`
+      as the shared role and scope take effect. Include changesets for published packages.
+
+### PR 3c. Enforce foreign-schema migration lint and release the toolchain
+
+**Files.** `packages/plugin-tools/src/check/migrations.ts` and related tests,
+`tools/checks/README.md`, plugin migration guidance.
+
+- [ ] Prove the new rule red with own-schema positive fixtures and foreign read/write/DDL
+      cases, including quoted names. Verify aliases and comments do not produce false hits.
+      Report violations as errors and keep package-review classification for other sensitive
+      SQL. Document CI scope and publish the plugin-tools changeset.
+- [ ] Use that toolchain for the official plugin PRs in §4. Publish those migrations before
+      changing version and integrity pins in core. Validate all updated pins before enforced CI.
+
+## 4. Land official plugin policies and update bootstrap pins
+
+**Files.** Core extension host and fixtures. In `capybara-hq/plugins`, review policy migrations
+and callbacks for collab, device-local, example-board, memory and todo. Re-run the inventory
+before finalizing the list.
+
+- [ ] Test host entry scope for tool, route, queue, gateway/event, extension-point and startup
+      calls. Bind org scope from verified persisted identities, with reasoned platform scope
+      for deployment callbacks. Check scope on checkout and across transaction savepoints.
+- [ ] Add dark plugin org policies in new migrations. Verify device-local's null-to-org bind
+      and sibling-org refusal, and cover multi-org sweeps and memory/todo callbacks. Verify
+      policy presence and scope before activation under enforce.
+- [ ] Run the released foreign-schema lint and each affected plugin's verification. Merge and
+      publish the plugin policy PRs, then pin the released versions and integrities in core
+      `packages/kernel/bootstrap.json`. Test the pinned set before enabling production RLS.
 
 ## 5. Enforce in CI, then production
 
-**Files.** `vitest.config.ts`, `packages/testing/src`,
-`packages/kernel/test/helpers/rls.ts`, `packages/kernel/src/infra/database/rls-role.ts`,
-`packages/kernel/src/config/schema.ts`, `packages/kernel/src/migrations`,
-`tools/dev/rls-measure.ts`, and `docs/deploy/README.md`.
+**Files.** `vitest.config.ts`, test harness and roles, kernel RLS readiness, config and migrations,
+`tools/dev/rls-measure.ts`, and deploy README.
 
-- [ ] With DEFERRED empty, enable/force policies in disposable databases before running the
-      whole integration and container projects under enforce. Ensure the app connects as
-      the real runtime login while only fixture setup uses the owner. Use two orgs for API,
-      worker and gateway boundary tests and two actual extension roles. Keep both scope and
-      PostgreSQL checks. Fix root causes without adding new exceptions or retries.
-- [ ] Run `pnpm exec vitest run --project kernel-integration --project kernel-container`
-      with the enforce harness. Run focused files independently for each implementation PR.
-      Verify the inventory and active policy count against real databases. Record p95 and CPU
-      comparisons from the original RLS design's measurement plan and verify the documented
-      backup/restore procedure with a data-bearing database.
-- [ ] Stage an expand release with scope-ready serving roles and inactive policies. Verify
-      old and new jobs, mixed replicas, and the old event writer while data expands. Move
-      all serving roles and drain old sessions before enabling policy or updating plugins
-      that require the new owner. Run the numbered owner migration to enable/force RLS and
-      move the config default to enforce only when the prior exit checks pass.
-- [ ] Fail enforce readiness on superuser/BYPASSRLS login, unexpected schema ownership or
-      missing policy flags. Exercise production-shaped compose start, smoke jobs and backup.
-      Confirm scope/settings on API, worker and gateway. After one incident-free release,
-      retire the rollback setting and make the predicate enforce unconditionally.
+- [ ] With DEFERRED empty, run `pnpm exec vitest run --project kernel-integration --project kernel-container`
+      with real non-owner kernel and shared extension logins and enabled/forced policies in
+      disposable databases. Test multiple schema-specific pools, two orgs and mixed-replica
+      payloads. Record p95 and CPU comparisons and verify backup/restore against actual data.
+- [ ] Stage the credential and scope-ready expansion with dark policies and the nullable event
+      column. Drain old event writers, complete the final backfill and apply `NOT NULL` in the
+      next release. Check the official plugin migrations and PUBLIC/schema privilege inventory.
+- [ ] Enable and force RLS with the owner migration and roll the production enforce config
+      only after CI and credential gates pass. Fail readiness on bypass roles, unexpected
+      ownership, null event orgs or missing policies. Preserve the existing rollback mode
+      through the initial observation period. After one clean release, retire it as specified.
+      Update the Migrations RLS phase line in `AGENTS.md` when production sequencing changes.
 
-## Review focus
+## Review Focus
 
-- Cross-schema access must fail through actual grants in both migration and runtime sessions,
-  even when the reviewer has acknowledged advisory warnings.
-- The privilege bootstrap must cope with simultaneous activations and an existing database,
-  with no enclosing admin session on serving processes.
-- A mixed-version conversation event writer must produce correct org ownership and event
-  history without extending job data, and the migration must refuse a mismatched owner.
-- A plugin with nullable pre-bind device data must operate on the trusted platform path
-  and deny the sibling org after binding. Test connection reuse through savepoints.
-- Preserve existing memory embeddings and prevent a silent capability loss when removing
-  permissions from `public`.
+- Kernel access fails for both extension migration and runtime sessions. Lint reports
+  foreign-schema references, including other plugin schemas, as errors.
+- The shared role and scoped pools work on fresh and existing databases. Serving processes
+  never receive the owner URL.
+- Old event writers can omit the org through expansion. The FK rejects new mismatches and
+  the next release backfills stragglers before enforcing `NOT NULL`.
+- A plugin's nullable pre-bind row is platform-scoped. A sibling org cannot read the bound
+  row, including after pool and transaction reuse.
+- pgvector stays in `public`. PUBLIC cannot create objects there and the inventory rejects
+  any object outside an installed PostgreSQL extension.
 
 Before each implementation PR, run `pnpm verify --fast` and
 `pnpm exec vitest run <changed test files>`. Record full integration/container commands and
 results for the enforcement and rollout gates. Where a published package changes, add its
-changeset. Any new checked-in rule needs a red fixture, registry/README entry and a stated CI
-scope. Open each implementation PR as a draft linked to the issue for its approved slice.
+changeset. New checks need red fixtures, a README entry and stated CI scope. Open issue-linked
+drafts for the approved slices.
