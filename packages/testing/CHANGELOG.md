@@ -1,5 +1,35 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.53
+
+### Patch Changes
+
+- 279c500: Scope identity and catalog queries at verified tenant boundaries and explicitly mark
+  deployment-wide operations. Remove the integration scope exceptions covered by the fixes and
+  make direct configuration test calls use their expected tenant or platform scope.
+- f03ceab: Scope automation, directory, channel and device work to its owning organization. Warn when an
+  old maintenance job has no remaining owner, and remove the verified integration scope exceptions.
+- 0768c21: Use verified organization scopes for public shares, OAuth callbacks, extension routes and push
+  fanout. Read deployment health in platform scope and tighten the integration scope ratchet.
+- 3179f31: Resolve the org for queued usage and maintenance work from persisted records. Scope orphan repair
+  and direct runtime test fixtures to their verified orgs, and remove the integration scope
+  exceptions covered by these changes.
+- Updated dependencies [5770323]
+- Updated dependencies [5770323]
+- Updated dependencies [d9d7935]
+- Updated dependencies [cacb766]
+- Updated dependencies [88a420d]
+- Updated dependencies [816eb71]
+- Updated dependencies [279c500]
+- Updated dependencies [a486928]
+- Updated dependencies [f03ceab]
+- Updated dependencies [0768c21]
+- Updated dependencies [3179f31]
+- Updated dependencies [e01f219]
+  - @capybara-hq/kernel@0.1.0-rc.124
+  - @capybara-hq/plugin-sdk@0.1.0-rc.97
+  - @capybara-hq/plugin-tools@0.1.0-rc.28
+
 ## 0.1.0-rc.52
 
 ### Patch Changes

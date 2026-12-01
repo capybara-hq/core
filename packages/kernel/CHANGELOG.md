@@ -1,5 +1,35 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.124
+
+### Patch Changes
+
+- 5770323: Remove the release-candidate startup template connector reconciliation, directed event sweep replay, and sandbox tier grant handling. Keep queued connector convergence, transactional directed dispatch, and current automation grant rules.
+  
+  Report refused directed routing to the source plugin through the transactional `offer_declined` notice with reason `undelivered`.
+- d9d7935: Allow plugins to declare localized model purpose descriptions. Serve those descriptions and
+  the kernel's built-in descriptions to model settings, with a fixed introduction on both tabs.
+- 88a420d: Distinguish organization model services that need configuration from failed connections and
+  give each enabled service a detail page with its configuration and model catalog.
+- 816eb71: Pin the preinstalled plugins to the releases with admin-facing localized descriptions
+  (plugins#378), and move the marketplace and device-docker build refs to that plugins commit.
+- 279c500: Scope identity and catalog queries at verified tenant boundaries and explicitly mark
+  deployment-wide operations. Remove the integration scope exceptions covered by the fixes and
+  make direct configuration test calls use their expected tenant or platform scope.
+- a486928: Configure conversation sandboxes by default in Docker Compose and log unconfigured optional preinstalled extensions at info level.
+- f03ceab: Scope automation, directory, channel and device work to its owning organization. Warn when an
+  old maintenance job has no remaining owner, and remove the verified integration scope exceptions.
+- 0768c21: Use verified organization scopes for public shares, OAuth callbacks, extension routes and push
+  fanout. Read deployment health in platform scope and tighten the integration scope ratchet.
+- 3179f31: Resolve the org for queued usage and maintenance work from persisted records. Scope orphan repair
+  and direct runtime test fixtures to their verified orgs, and remove the integration scope
+  exceptions covered by these changes.
+- e01f219: Track optional setup progress and keep a dismissible onboarding checklist in ready workspaces.
+- Updated dependencies [5770323]
+- Updated dependencies [d9d7935]
+- Updated dependencies [cacb766]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.97
+
 ## 0.1.0-rc.123
 
 ### Patch Changes

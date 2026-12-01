@@ -1,5 +1,17 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.60
+
+### Patch Changes
+
+- aa7b304: Combine installed and available model services into one admin list, with a detail page for
+  each installed service's connection and model catalog.
+- 167ae4a: Remove extra space below the heading in authentication cards without body content.
+- ef0c3cd: Show role-specific optional setup steps and allow their destination pages during guided setup.
+- 88a420d: Distinguish organization model services that need configuration from failed connections and
+  give each enabled service a detail page with its configuration and model catalog.
+- e01f219: Track optional setup progress and keep a dismissible onboarding checklist in ready workspaces.
+
 ## 0.2.0-rc.59
 
 ### Patch Changes
