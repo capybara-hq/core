@@ -640,8 +640,8 @@ export class ServiceSupervisor {
     signal.throwIfAborted();
     const names = new Set([...this.running.keys(), ...this.starting.keys()]);
     await Promise.all(
-      [...names].map((name) =>
-        this.serialize(name, async () => {
+      [...names].map((name) => {
+        const queued = this.serialize(name, async () => {
           signal.throwIfAborted();
           const r = this.running.get(name);
           if (!r) return;
@@ -663,8 +663,9 @@ export class ServiceSupervisor {
           r.stopping = true;
           await r.proc.stop(SERVICE_STOP_GRACE_MS);
           await r.gone;
-        }),
-      ),
+        });
+        return withSignal(queued, signal);
+      }),
     );
   }
 

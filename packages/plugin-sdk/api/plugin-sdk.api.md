@@ -1169,6 +1169,9 @@ export class DeviceOfflineError extends Error {
 }
 
 // @public
+export type DeviceProjectReach = "machine" | "paths" | "workspace";
+
+// @public
 export interface DeviceProvider {
     appliedNetwork?(h: SandboxHandle, signal: AbortSignal): Promise<SandboxLimits["network"] | null>;
     background?: SandboxBackground;
@@ -2898,6 +2901,9 @@ export type MarketplaceSource = {
 export function matchesFilter(filter: EventFilter, facts: Record<string, TriggerFactValue>): boolean;
 
 // @public
+export function matchesProjectReachAck(expected: ProjectReachAuthority, echoed: ProjectReachAuthority | undefined): boolean;
+
+// @public
 export const MAX_DEVICE_LIST_ENTRIES = 1000;
 
 // @public
@@ -3193,8 +3199,6 @@ export interface ModelUsage {
     outputTokens: number;
 }
 
-// Warning: (ae-forgotten-export) The symbol "DeviceProjectReach" needs to be exported by the entry point index.d.ts
-//
 // @public
 export function narrowerProjectReach(left: DeviceProjectReach, right: DeviceProjectReach): DeviceProjectReach;
 

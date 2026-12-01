@@ -1,3 +1,4 @@
+import { INSTANCE_GENERATION_RE } from "./device-generation.js";
 import type { DeviceProjectReach } from "./device-protocol.js";
 import {
   type DeviceProvider,
@@ -173,6 +174,17 @@ export type SandboxNetworkScope =
 export interface ProjectReachAuthority {
   readonly ceiling: DeviceProjectReach;
   readonly instanceGeneration: string;
+}
+
+/** Whether a parsed success reply proves application of the exact negotiated authority. */
+export function matchesProjectReachAck(
+  expected: ProjectReachAuthority,
+  echoed: ProjectReachAuthority | undefined,
+): boolean {
+  return (
+    echoed?.instanceGeneration === expected.instanceGeneration &&
+    echoed.ceiling === expected.ceiling
+  );
 }
 
 const projectReachOrder = { workspace: 0, paths: 1, machine: 2 } as const;
@@ -556,7 +568,7 @@ export function parseProjectReachAuthority(value: unknown): ProjectReachAuthorit
   const { ceiling, instanceGeneration } = v;
   if (ceiling !== "workspace" && ceiling !== "paths" && ceiling !== "machine")
     return invalid("projectReach.ceiling", "expected workspace, paths or machine");
-  if (typeof instanceGeneration !== "string" || !/^[0-9]{1,16}$/.test(instanceGeneration))
+  if (typeof instanceGeneration !== "string" || !INSTANCE_GENERATION_RE.test(instanceGeneration))
     return invalid("projectReach.instanceGeneration", "expected an instance generation");
   return Object.freeze({ ceiling, instanceGeneration });
 }

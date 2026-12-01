@@ -1604,8 +1604,18 @@ it("reconciles a service after an in-flight dial observes a narrower owner ceili
   );
   await checking;
   revision = "r2";
+  const abandoned = new AbortController();
+  const observed = vi.fn();
+  const pending = f.supervisor.reconcile(abandoned.signal).catch(observed);
+  const reason = new Error("Owner reconciliation budget expired");
+  abandoned.abort(reason);
   const publication = f.supervisor.reconcile(signal()).then(() => f.supervisor.status(name).state);
-  resume();
+  try {
+    await vi.waitFor(() => expect(observed).toHaveBeenCalledWith(reason));
+  } finally {
+    resume();
+    await pending;
+  }
   expect(await dial).toMatchObject({ ok: false, error: { kind: "denied" } });
   expect(await publication).toBe("stopped");
 });

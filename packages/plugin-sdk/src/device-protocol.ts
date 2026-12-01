@@ -6,6 +6,7 @@
  * the per-operation argument and result guards of the first half are its value guards.
  */
 
+import { INSTANCE_GENERATION_RE } from "./device-generation.js";
 import {
   narrowerProjectReach,
   type ProjectReachAuthority,
@@ -1031,10 +1032,9 @@ export function parseOwnerCeilingReport(value: unknown): DeviceOwnerCeiling {
   });
 }
 
-const GENERATION = /^[0-9]{1,16}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 function generation(value: unknown): string {
-  if (typeof value !== "string" || !GENERATION.test(value))
+  if (typeof value !== "string" || !INSTANCE_GENERATION_RE.test(value))
     throw new DeviceProtocolError("Expected an instance generation");
   return value;
 }

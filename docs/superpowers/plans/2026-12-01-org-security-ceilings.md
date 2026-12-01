@@ -40,7 +40,10 @@
    unpublished. Old and new peers remain interoperable.
 3. Update and release `plugins/device-local` against that SDK, then update the affected entries
    in core `packages/kernel/bootstrap.json` to the published versions and integrities. Verify the
-   pinned provider with both old and new device programs.
+   pinned provider with both old and new device programs. Check each negotiated response with
+   `matchesProjectReachAck`. If proof is missing or mismatched, fence new work for that device
+   generation before another admission. Test refusal across worker replicas and after a reconnect
+   of the same generation.
 4. Land Tasks 1–3 and 5 as one core PR. Its expansion migration, switch to the new policy reader
    and old route/Platform operation removals ship together. Include the reach and profile control
    wiring and the relevant `AGENTS.md` changes. There is no intermediate main revision lacking

@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
+  type DeviceProjectReach,
   FileSystemGoneError,
   instanceSupported,
   isPermissionProfile,
@@ -9,6 +10,7 @@ import {
   isSandboxScopeDeniedError,
   isSandboxScopeValidationError,
   isSandboxWorkUnsettledError,
+  matchesProjectReachAck,
   parseSandboxBrowseScope,
   parseSandboxExecutionRef,
   parseSandboxOperationRef,
@@ -23,6 +25,18 @@ import {
   SandboxScopeValidationError,
   SandboxWorkUnsettledError,
 } from "../src/index.js";
+
+describe("matchesProjectReachAck", () => {
+  it("requires both the negotiated reach and the instance generation in a success reply", () => {
+    const ceiling: DeviceProjectReach = "paths";
+    const expected = { ceiling, instanceGeneration: "17" };
+    expect(matchesProjectReachAck(expected, { ...expected })).toBe(true);
+    expect(matchesProjectReachAck(expected, undefined)).toBe(false);
+    expect(matchesProjectReachAck(expected, { ...expected, ceiling: "machine" })).toBe(false);
+    expect(matchesProjectReachAck(expected, { ...expected, ceiling: "workspace" })).toBe(false);
+    expect(matchesProjectReachAck(expected, { ...expected, instanceGeneration: "18" })).toBe(false);
+  });
+});
 
 describe("instanceSupported", () => {
   const instance = {
