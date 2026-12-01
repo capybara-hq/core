@@ -498,7 +498,7 @@ describe("org extension HTTP", () => {
       await seedItem("orgcfg", "optional");
       await db
         .insertInto("extension_org_configs")
-        .values({ plugin: "orgcfg", org_id: orgId, enabled: true, config: null })
+        .values({ plugin: "orgcfg", org_id: orgId, enabled: true })
         .execute();
       await accounts.createLocal({
         login: "root",

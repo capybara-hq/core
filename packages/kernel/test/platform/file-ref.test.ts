@@ -25,7 +25,7 @@ import { BuiltinTools } from "../../src/tools/builtins/builtin-tools.js";
 import type { BuiltinCallContext } from "../../src/tools/registry.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
-import { migrateLegacyFiles } from "../helpers/library-files.js";
+import { blobKeyOf, seedAttachedFile } from "../helpers/library-files.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
   createConv,
@@ -148,34 +148,9 @@ const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 const callText = (params: Record<string, unknown>) =>
   `tool:Platform:${JSON.stringify({ action: "call", operation: OP, params })}`;
 
-/** A ready `chat` attachment of `conv`; returns its id. */
-async function attachment(conv: string, bytes: Uint8Array, name: string, contentType: string) {
-  const id = randomUUID();
-  const objectKey = `attachments/${id}`;
-  await k.app.get(StorageService).kernel(orgId).put(objectKey, bytes, {
-    contentType,
-    size: bytes.byteLength,
-  });
-  await db
-    .insertInto("attachments")
-    .values({
-      id,
-      org_id: orgId,
-      conversation_id: conv,
-      account_id: ownerId,
-      name,
-      content_type: contentType,
-      size: bytes.byteLength,
-      object_key: objectKey,
-      status: "ready",
-      etag: null,
-      purpose: "chat",
-    })
-    .execute();
-  // written as before the file library, then migrated by 0190
-  await migrateLegacyFiles(db);
-  return id;
-}
+/** A ready library file attached to the conversation. */
+const attachment = (conv: string, bytes: Uint8Array, name: string, contentType: string) =>
+  seedAttachedFile(k.app, orgId, conv, ownerId, { name, contentType, bytes });
 
 const approvalRequested = (conv: string) =>
   waitFor(
@@ -377,10 +352,13 @@ describe("Platform file references", () => {
     // the object behind the id is replaced while the card waits (same size: it still opens)
     const other = new TextEncoder().encode("other bytes, same length\n");
     expect(other.byteLength).toBe(shown.byteLength);
-    await k.app.get(StorageService).kernel(orgId).put(`attachments/${fileId}`, other, {
-      contentType: "application/gzip",
-      size: other.byteLength,
-    });
+    await k.app
+      .get(StorageService)
+      .kernel(orgId)
+      .put(await blobKeyOf(db, fileId), other, {
+        contentType: "application/gzip",
+        size: other.byteLength,
+      });
     const before = seen.length;
     const ok = await approve(asked.payload.approvalId);
     expect(ok.statusCode, ok.body).toBe(200);

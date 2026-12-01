@@ -588,7 +588,7 @@ describe("M6 第三段双副本验收（平台目录）", () => {
     // `PUT extensions/:name {enabled}` is the plugin's switch and would install it
     await db
       .insertInto("extension_org_configs")
-      .values({ plugin: "fake-dep-provider", org_id: orgId, enabled: true, config: null })
+      .values({ plugin: "fake-dep-provider", org_id: orgId, enabled: true })
       .execute();
     // The app's connector template is for the connector extension, which the org has on
     await enableExtensions(raw, orgId, "fake-connector");
