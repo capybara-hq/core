@@ -4,7 +4,7 @@ import { SchedulerRegistry } from "@nestjs/schedule";
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AutomationsService } from "../../src/automations/automations.service.js";
 import { AutomationFirer } from "../../src/automations/fire.js";
 import {
@@ -20,6 +20,7 @@ import { type AutomationInsert, AutomationStore } from "../../src/automations/st
 import type { Automation, TaskRun } from "../../src/automations/types.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { currentScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -183,7 +184,18 @@ async function expectOwedOnly(run: TaskRun): Promise<void> {
 describe("scheduled fires through the outbox", () => {
   it("a scanned tick fires with the fast path disabled", async () => {
     const t = await dueTask();
-    await scanner().scanAt(new Date());
+    const taskStore = k.app.get(AutomationStore);
+    const update = taskStore.updateTask.bind(taskStore);
+    const scopedUpdate = vi.spyOn(taskStore, "updateTask").mockImplementation((...args) => {
+      expect(currentScope()).toEqual({ kind: "org", orgId });
+      return update(...args);
+    });
+    try {
+      await scanner().scanAt(new Date());
+      expect(scopedUpdate).toHaveBeenCalled();
+    } finally {
+      scopedUpdate.mockRestore();
+    }
     const [run] = await store.listRuns(db, t.id, 10);
     if (!run) throw new Error("the scan wrote no task run");
     await expectOwedOnly(run);
@@ -201,8 +213,21 @@ describe("scheduled fires through the outbox", () => {
     });
     await expectOwedOnly(run);
 
-    await relay();
-    expect((await settled(run.id)).status).toBe("completed");
+    const taskStore = k.app.get(AutomationStore);
+    const getTask = taskStore.getTask.bind(taskStore);
+    const scopes: unknown[] = [];
+    const read = vi.spyOn(taskStore, "getTask").mockImplementation((...args) => {
+      scopes.push(currentScope());
+      return getTask(...args);
+    });
+    try {
+      await relay();
+      expect((await settled(run.id)).status).toBe("completed");
+      expect(scopes.length).toBeGreaterThan(0);
+      for (const scope of scopes) expect(scope).toEqual({ kind: "org", orgId });
+    } finally {
+      read.mockRestore();
+    }
     expect(await conversationsOf(t.id)).toHaveLength(1);
   });
 

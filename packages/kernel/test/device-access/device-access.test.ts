@@ -170,6 +170,15 @@ const grantLoopbackPortInOrg = (...args: Parameters<DeviceAccessService["grantLo
 const revokeLoopbackPortInOrg = (...args: Parameters<DeviceAccessService["revokeLoopbackPort"]>) =>
   withOrgScope(args[1].orgId, () => access.revokeLoopbackPort(...args));
 
+const loopbackPortsInOrg = (...args: Parameters<DeviceAccessService["loopbackPorts"]>) =>
+  withOrgScope(args[1].orgId, () => access.loopbackPorts(...args));
+const answerHandoffInOrg = (...args: Parameters<DeviceAccessService["answerHandoff"]>) =>
+  withOrgScope(args[1].orgId, () => access.answerHandoff(...args));
+const mintTicketInOrg = (...args: Parameters<DeviceAccessService["mintTicket"]>) =>
+  withOrgScope(args[0].orgId, () => access.mintTicket(...args));
+const streamTicketInOrg = (...args: Parameters<DeviceAccessService["streamTicket"]>) =>
+  withOrgScope(args[1].orgId, () => access.streamTicket(...args));
+
 /** Another member of the org (no device of theirs on the conversation). */
 let other: { accountId: string; login: string };
 
@@ -219,12 +228,15 @@ const use = (): SandboxUseContext => ({
   actor: { accountId: s.accountId, conversationId: s.conversationId },
 });
 
+const stopService = (id: string) =>
+  withOrgScope(orgId, () => k.app.get(DeviceServices).stop(use(), id, AbortSignal.timeout(30_000)));
+
 // no service process outlives its test
 afterEach(async () => {
   vi.restoreAllMocks();
   await setFakeServiceMode(sandboxRoot, {});
-  await k.app.get(DeviceServices).stop(use(), ID, AbortSignal.timeout(30_000));
-  await k.app.get(DeviceServices).stop(use(), OTHER_ID, AbortSignal.timeout(30_000));
+  await stopService(ID);
+  await stopService(OTHER_ID);
 });
 
 /** A tool call context as the pipeline makes it (with the call scope and its run facts). */
@@ -256,7 +268,10 @@ const allowReview = () =>
     .spyOn(k.app.get(CommandReviewService), "review")
     .mockResolvedValue({ decision: "allow", by: "rule", reason: "test", rule: null });
 
-const status = () => k.app.get(DeviceServices).status(use(), ID, AbortSignal.timeout(30_000));
+const status = () =>
+  withOrgScope(orgId, () =>
+    k.app.get(DeviceServices).status(use(), ID, AbortSignal.timeout(30_000)),
+  );
 
 /** The refusal `p` rejects with, as `{ code, message }`. */
 const refusal = async (p: Promise<unknown> | (() => unknown)) => {
@@ -326,7 +341,7 @@ describe("ctx.deviceAccess", () => {
     expect(second).toEqual(first);
     expect(review).toHaveBeenCalledTimes(1);
     // the service died since: the ifRunning ensure finds it stopped, so it is reviewed again
-    await k.app.get(DeviceServices).stop(use(), ID, AbortSignal.timeout(30_000));
+    await stopService(ID);
     const third = await ensureServiceInOrg(CALLER, callOf(), spec);
     expect(third.state).toBe("running");
     expect(review).toHaveBeenCalledTimes(2);
@@ -532,7 +547,7 @@ describe("ctx.deviceAccess", () => {
       .map((l) => l[2]);
     expect(startLines.slice(-2)).toEqual([ID, OTHER_ID]);
     // stopping one leaves the other running and reachable
-    await services.stop(use(), OTHER_ID, AbortSignal.timeout(30_000));
+    await stopService(OTHER_ID);
     expect((await status())?.state).toBe("running");
     const answer = await requestInOrg(CALLER, callOf(), {
       service: "echo",
@@ -568,7 +583,7 @@ describe("ctx.deviceAccess", () => {
       });
     } finally {
       spy.mockRestore();
-      await services.stop(use(), ID, AbortSignal.timeout(30_000));
+      await stopService(ID);
     }
   });
 
@@ -651,7 +666,9 @@ describe("ctx.deviceAccess", () => {
     const services = k.app.get(DeviceServices);
     // while this call is being reviewed, another call starts the service
     vi.spyOn(k.app.get(CommandReviewService), "review").mockImplementation(async () => {
-      await services.ensure(use(), { ...echoServiceSpec(), name: ID }, AbortSignal.timeout(30_000));
+      await withOrgScope(orgId, () =>
+        services.ensure(use(), { ...echoServiceSpec(), name: ID }, AbortSignal.timeout(30_000)),
+      );
       return { decision: "allow", by: "rule", reason: "test", rule: null };
     });
     const status = await ensureServiceInOrg(CALLER, callOf(), echoServiceSpec());
@@ -721,7 +738,7 @@ describe("ctx.deviceAccess", () => {
     expect(
       (
         await refusal(
-          access.streamTicket(CALLER, {
+          streamTicketInOrg(CALLER, {
             orgId: randomUUID(),
             conversationId: s.conversationId,
             accountId: s.accountId,
@@ -752,7 +769,7 @@ describe("ctx.deviceAccess", () => {
     expect(
       (
         await refusal(
-          access.streamTicket(CALLER, {
+          streamTicketInOrg(CALLER, {
             orgId,
             conversationId: s.conversationId,
             accountId: s.accountId,
@@ -882,10 +899,10 @@ describe("ctx.deviceAccess", () => {
   it("streamTicket refuses a non-owner and mints a single-use 60 s ticket", async () => {
     const scope = { orgId, conversationId: s.conversationId, service: "echo" };
     expect(
-      await refusal(access.streamTicket(CALLER, { ...scope, accountId: other.accountId })),
+      await refusal(streamTicketInOrg(CALLER, { ...scope, accountId: other.accountId })),
     ).toEqual({ code: "not_owner", message: DEVICE_ACCESS_NOT_OWNER_TEXT });
     const before = Date.now();
-    const minted = await access.mintTicket(
+    const minted = await mintTicketInOrg(
       { orgId, conversationId: s.conversationId, accountId: s.accountId },
       "echo",
       CALLER,
@@ -913,7 +930,7 @@ describe("ctx.deviceAccess", () => {
     expect((await access.takeTicket(minted.id))?.deviceId).toBe(s.deviceId);
     expect(await access.takeTicket(minted.id)).toBeNull();
     // the ctx form answers the URL and the expiry only
-    const viaCtx = await access.streamTicket(CALLER, { ...scope, accountId: s.accountId });
+    const viaCtx = await streamTicketInOrg(CALLER, { ...scope, accountId: s.accountId });
     expect(Object.keys(viaCtx).sort()).toEqual(["expiresAt", "url"]);
   });
 
@@ -1005,7 +1022,7 @@ describe("ctx.deviceAccess", () => {
     expect(applied?.op).toBe("update");
     expect(applied?.limits.network.hosts).toContain("example.org");
     // stopped (the instance runs): the ifRunning ensure finds it stopped and starts nothing
-    await k.app.get(DeviceServices).stop(use(), ID, AbortSignal.timeout(30_000));
+    await stopService(ID);
     await addNetworkHostsInOrg(CALLER, { ...scope, hosts: ["cdn.example.org"] });
     const last = await ifRunning();
     expect(last.length).toBe(before + 3);
@@ -1034,7 +1051,7 @@ describe("ctx.deviceAccess", () => {
       "a pending question",
     );
     expect(await fakeServiceStarts(sandboxRoot)).toBeGreaterThan(0);
-    await access.answerHandoff(CALLER, {
+    await answerHandoffInOrg(CALLER, {
       orgId,
       conversationId: s.conversationId,
       accountId: s.accountId,
@@ -1090,7 +1107,7 @@ describe("ctx.deviceAccess", () => {
       done: true,
     };
     expect(
-      await refusal(access.answerHandoff(CALLER, { ...scope, accountId: other.accountId })),
+      await refusal(answerHandoffInOrg(CALLER, { ...scope, accountId: other.accountId })),
     ).toEqual({ code: "not_owner", message: DEVICE_ACCESS_NOT_OWNER_TEXT });
     // a question another extension's tool raised is not this extension's to answer
     const raw = await db
@@ -1107,10 +1124,10 @@ describe("ctx.deviceAccess", () => {
         .execute();
     await setKey("plugin__other-ext__handoff");
     await expect(
-      access.answerHandoff(CALLER, { ...scope, accountId: s.accountId }),
+      answerHandoffInOrg(CALLER, { ...scope, accountId: s.accountId }),
     ).rejects.toMatchObject({ code: "question.not_found" });
     await setKey(spec.toolKey);
-    await access.answerHandoff(CALLER, { ...scope, accountId: s.accountId });
+    await answerHandoffInOrg(CALLER, { ...scope, accountId: s.accountId });
     const after = await db
       .selectFrom("questions")
       .select(["status", "answer"])
@@ -1191,7 +1208,7 @@ describe("ctx.deviceAccess in a watcher's scope and ifRunning (browser long wait
   it("a stopped service on a running instance rejects not_running and starts nothing", async () => {
     allowReview();
     await ensureServiceInOrg(CALLER, callOf(), echoServiceSpec());
-    await k.app.get(DeviceServices).stop(use(), ID, AbortSignal.timeout(30_000));
+    await stopService(ID);
     expect((await refusal(ask(watchCallOf()))).code).toBe("not_running");
     expect((await status())?.state).not.toBe("running");
   });
@@ -1367,7 +1384,7 @@ describe("ctx.deviceAccess.answerHandoff across a conversation tree", () => {
     // a sub-agent's scope answers only its own descendants: not its sibling, not its parent
     for (const handoffConversationId of [b.conversationId, s.conversationId]) {
       await expect(
-        access.answerHandoff(CALLER, {
+        answerHandoffInOrg(CALLER, {
           orgId,
           conversationId: a.conversationId,
           accountId: s.accountId,
@@ -1392,7 +1409,7 @@ describe("ctx.deviceAccess.answerHandoff across a conversation tree", () => {
         .execute();
     await setKey("plugin__other-ext__handoff");
     await expect(
-      access.answerHandoff(CALLER, {
+      answerHandoffInOrg(CALLER, {
         ...root(),
         callId: b.callId,
         handoffConversationId: b.conversationId,
@@ -1401,7 +1418,7 @@ describe("ctx.deviceAccess.answerHandoff across a conversation tree", () => {
     ).rejects.toMatchObject({ code: "question.not_found" });
     await setKey((spec as Record<string, unknown>).toolKey);
     expect(await statusOf(b.id)).toBe("pending");
-    await access.answerHandoff(CALLER, {
+    await answerHandoffInOrg(CALLER, {
       ...root(),
       callId: b.callId,
       handoffConversationId: b.conversationId,
@@ -1410,7 +1427,7 @@ describe("ctx.deviceAccess.answerHandoff across a conversation tree", () => {
     expect(await statusOf(b.id)).toBe("answered");
     expect(await statusOf(a.id)).toBe("pending");
     // a sub-agent's own scope answers its own question
-    await access.answerHandoff(CALLER, {
+    await answerHandoffInOrg(CALLER, {
       orgId,
       conversationId: a.conversationId,
       accountId: s.accountId,
@@ -1427,7 +1444,7 @@ describe("ctx.deviceAccess.answerHandoff across a conversation tree", () => {
     await postMessage(s.req, orgId, otherRoot, HANDOFF_PROMPT);
     const q = await pendingIn(otherRoot);
     await expect(
-      access.answerHandoff(CALLER, {
+      answerHandoffInOrg(CALLER, {
         ...root(),
         callId: q.callId,
         handoffConversationId: otherRoot,
@@ -1454,7 +1471,7 @@ describe("ctx.deviceAccess.answerHandoff across a conversation tree", () => {
       VALUES (${below}, ${orgId}, ${s.agentId}, ${s.accountId}, 'subagent', ${conv2})`.execute(db);
     const belowQ = await plantQuestion(below, q, await runOf(otherRoot), 2);
     await expect(
-      access.answerHandoff(CALLER, {
+      answerHandoffInOrg(CALLER, {
         ...root(),
         callId: q.callId,
         handoffConversationId: below,
@@ -1470,7 +1487,7 @@ describe("ctx.deviceAccess.answerHandoff across a conversation tree", () => {
       .where("id", "=", child.conversationId)
       .execute();
     await expect(
-      access.answerHandoff(CALLER, {
+      answerHandoffInOrg(CALLER, {
         ...root(),
         callId: child.callId,
         handoffConversationId: child.conversationId,
@@ -1555,7 +1572,7 @@ describe("ctx.deviceAccess loopback port grants", () => {
     for (const attempt of [
       () => grantLoopbackPortInOrg(CALLER, { ...scopeOf(), port: 3999 }),
       () => revokeLoopbackPortInOrg(CALLER, { ...scopeOf(), port: 3999 }),
-      () => access.loopbackPorts(CALLER, scopeOf()),
+      () => loopbackPortsInOrg(CALLER, scopeOf()),
     ])
       expect(await refusal(attempt)).toEqual({
         code: "loopback_not_declared",
@@ -1605,13 +1622,13 @@ describe("ctx.deviceAccess loopback port grants", () => {
     for (const attempt of [
       () => grantLoopbackPortInOrg(LOOPBACK, { ...theirs, port: 4000 }),
       () => revokeLoopbackPortInOrg(LOOPBACK, { ...theirs, port: 3999 }),
-      () => access.loopbackPorts(LOOPBACK, theirs),
+      () => loopbackPortsInOrg(LOOPBACK, theirs),
     ])
       expect(await refusal(attempt)).toEqual({
         code: "not_owner",
         message: DEVICE_ACCESS_NOT_OWNER_TEXT,
       });
-    expect((await access.loopbackPorts(LOOPBACK, scopeOf())).map((g) => g.port)).toEqual([3999]);
+    expect((await loopbackPortsInOrg(LOOPBACK, scopeOf())).map((g) => g.port)).toEqual([3999]);
   });
 
   it("refuses when outside-sandbox is off, naming the layer", async () => {
@@ -1620,7 +1637,9 @@ describe("ctx.deviceAccess loopback port grants", () => {
       .select("settings")
       .where("id", "=", orgId)
       .executeTakeFirstOrThrow();
-    await k.app.get(OrgSettingsService).update(orgId, { outsideSandbox: "off" }, ownerId);
+    await withOrgScope(orgId, () =>
+      k.app.get(OrgSettingsService).update(orgId, { outsideSandbox: "off" }, ownerId),
+    );
     try {
       const r = await refusal(grantLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 }));
       expect(r.code).toBe("loopback_unavailable");
@@ -1650,9 +1669,9 @@ describe("ctx.deviceAccess loopback port grants", () => {
       port: 4000,
     });
     await grantLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 });
-    const fromChild = await access.loopbackPorts(LOOPBACK, scopeOf({ conversationId: child }));
+    const fromChild = await loopbackPortsInOrg(LOOPBACK, scopeOf({ conversationId: child }));
     expect(fromChild.map((g) => g.port)).toEqual([3999, 4000]);
-    expect(await access.loopbackPorts(LOOPBACK, scopeOf())).toEqual(fromChild);
+    expect(await loopbackPortsInOrg(LOOPBACK, scopeOf())).toEqual(fromChild);
     const rows = await db
       .selectFrom("device_loopback_grants")
       .select("conversation_id")
@@ -1690,7 +1709,7 @@ describe("ctx.deviceAccess loopback port grants", () => {
         .execute();
     await setAutomation(task.id);
     try {
-      expect(await access.loopbackPorts(LOOPBACK, scopeOf())).toEqual([]);
+      expect(await loopbackPortsInOrg(LOOPBACK, scopeOf())).toEqual([]);
       // the grant itself is not revoked
       expect(
         await db
@@ -1702,7 +1721,7 @@ describe("ctx.deviceAccess loopback port grants", () => {
     } finally {
       await setAutomation(null);
     }
-    expect((await access.loopbackPorts(LOOPBACK, scopeOf())).map((g) => g.port)).toEqual([3999]);
+    expect((await loopbackPortsInOrg(LOOPBACK, scopeOf())).map((g) => g.port)).toEqual([3999]);
   });
 
   it("revokes and narrows", async () => {
@@ -1717,7 +1736,7 @@ describe("ctx.deviceAccess loopback port grants", () => {
     );
     await revokeLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 });
     expect(direct.mock.calls.map((c) => c[1])).toEqual([ID]);
-    expect(await access.loopbackPorts(LOOPBACK, scopeOf())).toEqual([]);
+    expect(await loopbackPortsInOrg(LOOPBACK, scopeOf())).toEqual([]);
     // the revoke's own send went last (a send of the older set in flight, the grant's owed
     // refresh, lands before it: the per-service lock orders them)
     const sent = await sentSince(from);

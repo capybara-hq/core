@@ -21,6 +21,7 @@ import { DevicesService } from "../../src/devices/devices.service.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay } from "../../src/dial-in/relay.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { RunExecution } from "../../src/runtime/run-execution.js";
 import { ManagedDeviceContextRecorder } from "../../src/sandbox/managed-device-context.js";
@@ -113,19 +114,23 @@ async function member() {
     .id;
   await testMembers(db).add(orgId, accountId, "member", ownerId);
   const txHost = k.app.get(TransactionHost);
-  const { id: deviceId } = await txHost.run(() =>
-    k.app.get(DevicesService).createDialIn(orgId, accountId, "fake-dial-in", "Box"),
+  const { id: deviceId } = await withOrgScope(orgId, () =>
+    txHost.run(() =>
+      k.app.get(DevicesService).createDialIn(orgId, accountId, "fake-dial-in", "Box"),
+    ),
   );
-  const issued = await txHost.run(() =>
-    k.app.get(DialInMachines).issue({
-      orgId,
-      deviceId,
-      accountId,
-      name: "box",
-      os: "linux",
-      arch: "x64",
-      programVersion: "0.0.0",
-    }),
+  const issued = await withOrgScope(orgId, () =>
+    txHost.run(() =>
+      k.app.get(DialInMachines).issue({
+        orgId,
+        deviceId,
+        accountId,
+        name: "box",
+        os: "linux",
+        arch: "x64",
+        programVersion: "0.0.0",
+      }),
+    ),
   );
   return { accountId, deviceId, req: await session(k, login), ...issued };
 }
@@ -324,7 +329,7 @@ describe("a dial-in device through the sandbox tools", () => {
     });
     const run = await conversation(m);
     await run("Bash", { command: "true" });
-    await k.app.get(DialInMachines).revokeActive(m.deviceId, "revoked");
+    await withOrgScope(orgId, () => k.app.get(DialInMachines).revokeActive(m.deviceId, "revoked"));
     await machine.closed;
     const sent = ops.length;
     const text = await toolError(run("Bash", { command: "true" }));

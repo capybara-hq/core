@@ -183,9 +183,12 @@ beforeEach(async () => {
   s = await memberWithDevice();
 });
 
+const mintTicketInOrg = (...args: Parameters<DeviceAccessService["mintTicket"]>) =>
+  withOrgScope(args[0].orgId, () => access.mintTicket(...args));
+
 const mint = async (who: Setup = s): Promise<string> =>
   (
-    await access.mintTicket(
+    await mintTicketInOrg(
       { orgId, accountId: who.accountId, conversationId: who.conversationId },
       "echo",
       CALLER,
@@ -306,7 +309,7 @@ describe("device stream viewer", () => {
       VALUES (${childId}, ${orgId}, ${root.agent_id}, ${s.accountId}, 'subagent',
         ${s.conversationId})`.execute(raw);
     const ticket = (
-      await access.mintTicket(
+      await mintTicketInOrg(
         { orgId, accountId: s.accountId, conversationId: childId },
         "echo",
         CALLER,

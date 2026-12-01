@@ -17,6 +17,7 @@ import { DialInGateway } from "../../src/dial-in/gateway.js";
 import { deviceHolderAddrKey, deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DEVICE_STREAM_MESSAGE_TOO_BIG } from "../../src/dial-in/streams.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { legacyDbFor } from "../helpers/conversations.js";
@@ -107,19 +108,21 @@ async function signedIn() {
   const accountId = (await accountsFor(db).createLocal({ login, password: PW, displayName: login }))
     .id;
   await testMembers(db).add(orgId, accountId, "member", ownerId);
-  return txHost.run(async () => {
-    const { id: deviceId } = await devices.createDialIn(orgId, accountId, "fake-dial-in", "Box");
-    const issued = await machines.issue({
-      orgId,
-      deviceId,
-      accountId,
-      name: "box",
-      os: "linux",
-      arch: "x64",
-      programVersion: "0.1.0",
-    });
-    return { deviceId, ...issued };
-  });
+  return withOrgScope(orgId, () =>
+    txHost.run(async () => {
+      const { id: deviceId } = await devices.createDialIn(orgId, accountId, "fake-dial-in", "Box");
+      const issued = await machines.issue({
+        orgId,
+        deviceId,
+        accountId,
+        name: "box",
+        os: "linux",
+        arch: "x64",
+        programVersion: "0.1.0",
+      });
+      return { deviceId, ...issued };
+    }),
+  );
 }
 
 /** A connected machine whose streams go to `onStream`; resolves once this replica holds it. */

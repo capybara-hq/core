@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -33,6 +34,9 @@ let machines: DialInMachines;
 let txHost: TransactionHost;
 let ownerId: string;
 let orgId: string;
+
+const authenticate = (credential: string) =>
+  asPlatform("look up the fixture machine credential", () => machines.authenticate(credential));
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -64,30 +68,32 @@ async function member(org = orgId): Promise<string> {
  * Its provider is not loaded here: the machine rows and credentials never ask it.
  */
 async function connected(accountId: string, org = orgId) {
-  return txHost.run(async () => {
-    const deviceId = randomUUID();
-    await db
-      .insertInto("devices")
-      .values({
-        id: deviceId,
-        org_id: org,
-        owner_kind: "personal",
-        owner_account_id: accountId,
-        name: `Box ${deviceId.slice(0, 6)}`,
-        provider: "fake-dial-in",
-      })
-      .execute();
-    const issued = await machines.issue({
-      orgId: org,
-      deviceId,
-      accountId,
-      name: "box",
-      os: "linux",
-      arch: "x64",
-      programVersion: "0.1.0",
-    });
-    return { deviceId, ...issued };
-  });
+  return withOrgScope(org, () =>
+    txHost.run(async () => {
+      const deviceId = randomUUID();
+      await db
+        .insertInto("devices")
+        .values({
+          id: deviceId,
+          org_id: org,
+          owner_kind: "personal",
+          owner_account_id: accountId,
+          name: `Box ${deviceId.slice(0, 6)}`,
+          provider: "fake-dial-in",
+        })
+        .execute();
+      const issued = await machines.issue({
+        orgId: org,
+        deviceId,
+        accountId,
+        name: "box",
+        os: "linux",
+        arch: "x64",
+        programVersion: "0.1.0",
+      });
+      return { deviceId, ...issued };
+    }),
+  );
 }
 
 describe("DialInMachines", () => {
@@ -95,34 +101,38 @@ describe("DialInMachines", () => {
     const a = await member();
     const m = await connected(a);
     expect(m.credential).toMatch(/^cap_dev_[A-Za-z0-9_-]{43}$/);
-    expect(await machines.authenticate(m.credential)).toEqual({
+    expect(await authenticate(m.credential)).toEqual({
       machineId: m.machineId,
       orgId,
       deviceId: m.deviceId,
       accountId: a,
     });
-    expect(await machines.authenticate("cap_pat_whatever")).toBeNull();
-    expect(await machines.authenticate(`${m.credential}x`)).toBeNull();
-    expect(await machines.authenticate("")).toBeNull();
+    expect(await authenticate("cap_pat_whatever")).toBeNull();
+    expect(await authenticate(`${m.credential}x`)).toBeNull();
+    expect(await authenticate("")).toBeNull();
   });
 
   it("issuing again revokes the device's active machine", async () => {
     const a = await member();
     const m = await connected(a);
-    const again = await txHost.run(() =>
-      machines.issue({
-        orgId,
-        deviceId: m.deviceId,
-        accountId: a,
-        name: "box-2",
-        os: "darwin",
-        arch: "arm64",
-        programVersion: "0.1.1",
-      }),
+    const again = await withOrgScope(orgId, () =>
+      txHost.run(() =>
+        machines.issue({
+          orgId,
+          deviceId: m.deviceId,
+          accountId: a,
+          name: "box-2",
+          os: "darwin",
+          arch: "arm64",
+          programVersion: "0.1.1",
+        }),
+      ),
     );
-    expect(await machines.authenticate(m.credential)).toBeNull();
-    expect((await machines.authenticate(again.credential))?.machineId).toBe(again.machineId);
-    expect((await machines.activeFor(m.deviceId))?.id).toBe(again.machineId);
+    expect(await authenticate(m.credential)).toBeNull();
+    expect((await authenticate(again.credential))?.machineId).toBe(again.machineId);
+    expect((await withOrgScope(orgId, () => machines.activeFor(m.deviceId)))?.id).toBe(
+      again.machineId,
+    );
   });
 
   it("stops authenticating when the device is deleted", async () => {
@@ -133,19 +143,19 @@ describe("DialInMachines", () => {
       .set({ deleted_at: new Date() })
       .where("id", "=", m.deviceId)
       .execute();
-    expect(await machines.authenticate(m.credential)).toBeNull();
+    expect(await authenticate(m.credential)).toBeNull();
   });
 
   it("stops authenticating when the person leaves the org or is disabled", async () => {
     const a = await member();
     const m = await connected(a);
     await db.deleteFrom("memberships").where("account_id", "=", a).execute();
-    expect(await machines.authenticate(m.credential)).toBeNull();
+    expect(await authenticate(m.credential)).toBeNull();
 
     const b = await member();
     const n = await connected(b);
     await db.updateTable("accounts").set({ status: "disabled" }).where("id", "=", b).execute();
-    expect(await machines.authenticate(n.credential)).toBeNull();
+    expect(await authenticate(n.credential)).toBeNull();
   });
 
   it("stops authenticating when the org is deleted", async () => {
@@ -157,29 +167,35 @@ describe("DialInMachines", () => {
     const org = (res.json() as { org: { id: string } }).org.id;
     const a = await member(org);
     const m = await connected(a, org);
-    expect(await machines.authenticate(m.credential)).not.toBeNull();
+    expect(await authenticate(m.credential)).not.toBeNull();
     await db.updateTable("orgs").set({ deleted_at: new Date() }).where("id", "=", org).execute();
-    expect(await machines.authenticate(m.credential)).toBeNull();
+    expect(await authenticate(m.credential)).toBeNull();
   });
 
   it("revokeActive ends the credential; a second call is a no-op", async () => {
     const a = await member();
     const m = await connected(a);
-    expect(await machines.revokeActive(m.deviceId, "revoked")).toBe(m.machineId);
-    expect(await machines.authenticate(m.credential)).toBeNull();
-    expect(await machines.activeFor(m.deviceId)).toBeNull();
-    expect(await machines.revokeActive(m.deviceId, "revoked")).toBeNull();
+    expect(await withOrgScope(orgId, () => machines.revokeActive(m.deviceId, "revoked"))).toBe(
+      m.machineId,
+    );
+    expect(await authenticate(m.credential)).toBeNull();
+    expect(await withOrgScope(orgId, () => machines.activeFor(m.deviceId))).toBeNull();
+    expect(
+      await withOrgScope(orgId, () => machines.revokeActive(m.deviceId, "revoked")),
+    ).toBeNull();
   });
 
   it("recordConnect stores what the program reported; touch writes at most every 60 s", async () => {
     const a = await member();
     const m = await connected(a);
-    await machines.recordConnect(m.machineId, {
-      version: "0.2.0",
-      os: "linux",
-      arch: "arm64",
-      bootId: "boot-1",
-    });
+    await withOrgScope(orgId, () =>
+      machines.recordConnect(m.machineId, {
+        version: "0.2.0",
+        os: "linux",
+        arch: "arm64",
+        bootId: "boot-1",
+      }),
+    );
     const row = await db
       .selectFrom("device_machines")
       .selectAll()
@@ -194,7 +210,7 @@ describe("DialInMachines", () => {
     expect(row.last_seen_at).not.toBeNull();
 
     const seen = row.last_seen_at as Date;
-    await machines.touch(m.machineId);
+    await withOrgScope(orgId, () => machines.touch(m.machineId));
     const same = await db
       .selectFrom("device_machines")
       .select("last_seen_at")
@@ -207,7 +223,7 @@ describe("DialInMachines", () => {
       .set({ last_seen_at: sql<Date>`now() - interval '2 minutes'` })
       .where("id", "=", m.machineId)
       .execute();
-    await machines.touch(m.machineId);
+    await withOrgScope(orgId, () => machines.touch(m.machineId));
     const later = await db
       .selectFrom("device_machines")
       .select("last_seen_at")

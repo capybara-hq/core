@@ -62,11 +62,8 @@
   "packages/kernel/src/agents/agent-lookup.ts|AgentLookup.get|agents|c032b8d0b7671af8": [
     "agents/agents.test.ts",
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/network-grants.test.ts",
     "automations/service.test.ts",
     "automations/subject-mode.test.ts",
     "background/managed-launch.test.ts",
@@ -76,7 +73,6 @@
     "conversations/queue.http.test.ts",
     "conversations/source.test.ts",
     "devices/binding.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/reconstruct.test.ts",
     "inbox/automation-attention.test.ts",
     "platform/ops-agent-register-skill.test.ts",
@@ -99,11 +95,8 @@
   "packages/kernel/src/agents/agent-lookup.ts|AgentLookup.get|memberships|c032b8d0b7671af8": [
     "agents/agents.test.ts",
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/network-grants.test.ts",
     "automations/service.test.ts",
     "automations/subject-mode.test.ts",
     "background/managed-launch.test.ts",
@@ -113,7 +106,6 @@
     "conversations/queue.http.test.ts",
     "conversations/source.test.ts",
     "devices/binding.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/reconstruct.test.ts",
     "inbox/automation-attention.test.ts",
     "platform/ops-agent-register-skill.test.ts",
@@ -152,11 +144,8 @@
     "agents/agents.test.ts",
     "agents/subagents-definition.test.ts",
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/network-grants.test.ts",
     "automations/service.test.ts",
     "automations/subject-mode.test.ts",
     "background/managed-launch.test.ts",
@@ -166,7 +155,6 @@
     "conversations/queue.http.test.ts",
     "conversations/source.test.ts",
     "devices/binding.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/reconstruct.test.ts",
     "inbox/automation-attention.test.ts",
     "platform/ops-agent-register-skill.test.ts",
@@ -322,7 +310,6 @@
   ],
   "packages/kernel/src/agents/pending-connector-requests.ts|retargetSetupRequests|catalog_requests|dfb51ea6b67b593b": [
     "agents/admin-agents.test.ts",
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding.test.ts",
     "skills/agent-skill-sharing.test.ts"
   ],
@@ -403,7 +390,6 @@
   ],
   "packages/kernel/src/automations/automations.service.ts|AutomationsService.attentionFor|automation_runs|d51c928413c7deae": [
     "automations/fire.test.ts",
-    "automations/network-grants.test.ts",
     "inbox/automation-attention.test.ts"
   ],
   "packages/kernel/src/automations/automations.service.ts|AutomationsService.chatTargets|channel_connections|e76eaa1a6f42c532": [
@@ -411,9 +397,6 @@
   ],
   "packages/kernel/src/automations/automations.service.ts|AutomationsService.chatTargets|extension_org_configs|e76eaa1a6f42c532": [
     "tools/automation-tools.test.ts"
-  ],
-  "packages/kernel/src/automations/automations.service.ts|AutomationsService.checkDevice|devices|d772ed18bda0b8dc": [
-    "automations/network-grants.test.ts"
   ],
   "packages/kernel/src/automations/automations.service.ts|AutomationsService.checkTarget|channel_connections|9ba48c53cb727377": [
     "automations/fire.test.ts",
@@ -454,155 +437,85 @@
     "platform/ops-inbox.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.bindChat|automation_runs|363aaf2df6099443": [
-    "automations/channel-delivery.test.ts",
-    "automations/fire.test.ts",
     "conversations/source.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.bindSubject|automation_conversations|0102db9a0b3ae197": [
     "automations/acceptance.test.ts",
-    "automations/subject-mode.test.ts",
     "evals/reconstruct.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.bindSubject|automation_runs|b57bae3df40df5a4": [
     "automations/acceptance.test.ts",
-    "automations/subject-mode.test.ts",
     "evals/reconstruct.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.bindSubject|conversations|862e3723350ba40a": [
     "automations/acceptance.test.ts",
-    "automations/subject-mode.test.ts",
     "evals/reconstruct.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.claim|automation_runs|549a3cfc689e409c": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/reconstruct.test.ts",
     "sandbox/review-pipeline.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.claim|automation_runs|e444ccb1168cae05": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/reconstruct.test.ts",
     "sandbox/review-pipeline.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.creatorActive|memberships|b9624c3a59f06074": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/reconstruct.test.ts",
     "sandbox/review-pipeline.test.ts"
   ],
-  "packages/kernel/src/automations/fire.ts|AutomationFirer.deviceOffline|devices|8b3175691f246f63": [
-    "dial-in/device-tools.test.ts"
-  ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.eventMarkerOf|automation_event_deliveries|630540ebe45b1709": [
     "automations/acceptance.test.ts",
-    "automations/subject-mode.test.ts",
     "evals/reconstruct.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.eventMarkerOf|trigger_events|630540ebe45b1709": [
     "automations/acceptance.test.ts",
-    "automations/subject-mode.test.ts",
     "evals/reconstruct.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.fire|automation_runs|e3bfb22422fbbab1": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/reconstruct.test.ts",
     "sandbox/review-pipeline.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.fire|automations|e3bfb22422fbbab1": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/reconstruct.test.ts",
     "sandbox/review-pipeline.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.noMessageYet|conversations|538eb2d6e6ad8f81": [
-    "automations/subject-mode.test.ts",
     "evals/reconstruct.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.openGroup|automation_runs|b57bae3df40df5a4": [
-    "automations/channel-delivery.test.ts",
     "conversations/source.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.openGroup|conversations|862e3723350ba40a": [
-    "automations/channel-delivery.test.ts",
     "conversations/source.test.ts"
   ],
-  "packages/kernel/src/automations/fire.ts|AutomationFirer.queuePaused|conversations|cd373f7c1964621f": [
-    "automations/fire.test.ts"
-  ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.setConversation|automation_runs|cf55aa81b92cdee9": [
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
     "evals/reconstruct.test.ts",
     "sandbox/review-pipeline.test.ts"
   ],
-  "packages/kernel/src/automations/fire.ts|AutomationFirer.skipIn|automation_runs|203be8669f787c29": [
-    "automations/channel-delivery.test.ts",
-    "automations/fire.test.ts",
-    "dial-in/device-tools.test.ts"
-  ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.subjectConversation|automation_conversations|a7ed7d859ddc6336": [
     "automations/acceptance.test.ts",
-    "automations/subject-mode.test.ts",
     "evals/reconstruct.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.subjectConversation|conversations|a7ed7d859ddc6336": [
     "automations/acceptance.test.ts",
-    "automations/subject-mode.test.ts",
     "evals/reconstruct.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.targetConversation|conversations|591d62a6f4a585a1": [
-    "automations/fire.test.ts",
     "evals/reconstruct.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts||conversations|862e3723350ba40a": [
-    "automations/channel-delivery.test.ts",
-    "automations/fire.test.ts",
     "conversations/source.test.ts"
-  ],
-  "packages/kernel/src/automations/pause.ts|pauseTaskIn|automations|e0ecc7e08b18656e": [
-    "automations/channel-delivery.test.ts",
-    "automations/fire.test.ts"
-  ],
-  "packages/kernel/src/automations/run-tracker.ts|AutomationRunTracker.failStartIn|automation_runs|2a4c71cce3ade066": [
-    "automations/fire.test.ts"
-  ],
-  "packages/kernel/src/automations/run-tracker.ts|AutomationRunTracker.inFlightIn|automation_runs|0d9d1f90a1cd654b": [
-    "automations/fire.test.ts"
-  ],
-  "packages/kernel/src/automations/run-tracker.ts|AutomationRunTracker.inFlightIn|automation_runs|d659b0aae6fe65e8": [
-    "automations/fire.test.ts"
-  ],
-  "packages/kernel/src/automations/run-tracker.ts|AutomationRunTracker.inFlightIn|conversations|e2325a9d9b54aac3": [
-    "automations/fire.test.ts"
   ],
   "packages/kernel/src/automations/run-tracker.ts|AutomationRunTracker.onRunFinished|automation_runs|2596eabe70a047fb": [
     "push/fanout.test.ts"
@@ -611,40 +524,27 @@
     "push/fanout.test.ts"
   ],
   "packages/kernel/src/automations/run-tracker.ts|AutomationRunTracker.settle|automation_runs|10a51504c3309556": [
-    "automations/fire.test.ts",
     "push/fanout.test.ts"
   ],
   "packages/kernel/src/automations/run-tracker.ts|AutomationRunTracker.settle|automation_runs|1633819e48fad857": [
-    "automations/fire.test.ts",
     "push/fanout.test.ts"
   ],
   "packages/kernel/src/automations/run-tracker.ts|AutomationRunTracker.settle|automations|0260b3dda605de6d": [
-    "automations/fire.test.ts",
     "push/fanout.test.ts"
   ],
   "packages/kernel/src/automations/run-tracker.ts|AutomationRunTracker.settle|automations|e52713dbc91c4b81": [
-    "automations/fire.test.ts",
     "push/fanout.test.ts"
   ],
   "packages/kernel/src/automations/run-tracker.ts|linkStartedRunIn|automation_runs|34871143981bccce": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
     "evals/reconstruct.test.ts",
     "sandbox/review-pipeline.test.ts"
   ],
   "packages/kernel/src/automations/run-tracker.ts|lockTaskRow|automations|ae7ce4e3a98de006": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/reconstruct.test.ts",
     "push/fanout.test.ts",
     "sandbox/review-pipeline.test.ts"
@@ -655,7 +555,6 @@
   ],
   "packages/kernel/src/automations/store.ts|AutomationStore.countActive|automations|8451db56020ba400": [
     "automations/fire.test.ts",
-    "automations/network-grants.test.ts",
     "automations/service.test.ts",
     "inbox/automation-attention.test.ts",
     "platform/ops-automations.test.ts",
@@ -663,7 +562,6 @@
   ],
   "packages/kernel/src/automations/store.ts|AutomationStore.countActive|automations|b291692caec97d76": [
     "automations/fire.test.ts",
-    "automations/network-grants.test.ts",
     "automations/service.test.ts",
     "inbox/automation-attention.test.ts",
     "platform/ops-automations.test.ts",
@@ -671,35 +569,20 @@
   ],
   "packages/kernel/src/automations/store.ts|AutomationStore.countFiredSince|automation_runs|e30b04c8bc8e87ff": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/reconstruct.test.ts",
     "sandbox/review-pipeline.test.ts"
   ],
   "packages/kernel/src/automations/store.ts|AutomationStore.countFiredSince|automations|e30b04c8bc8e87ff": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/reconstruct.test.ts",
     "sandbox/review-pipeline.test.ts"
   ],
   "packages/kernel/src/automations/store.ts|AutomationStore.getTask|automations|f90a9403f1aebd5d": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
     "automations/service.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/reconstruct.test.ts",
     "inbox/automation-attention.test.ts",
     "platform/ops-automations.test.ts",
@@ -720,17 +603,12 @@
     "tools/automation-tools.test.ts"
   ],
   "packages/kernel/src/automations/store.ts|AutomationStore.latestNonTerminalRun|automation_runs|6cbc67695a0fdaac": [
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
     "conversations/source.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/reconstruct.test.ts",
     "sandbox/review-pipeline.test.ts"
   ],
   "packages/kernel/src/automations/store.ts|AutomationStore.listForAccount|automations|78038e41dd7c9cbd": [
     "automations/fire.test.ts",
-    "automations/network-grants.test.ts",
     "automations/service.test.ts",
     "inbox/automation-attention.test.ts",
     "platform/ops-automations.test.ts",
@@ -749,7 +627,6 @@
   "packages/kernel/src/automations/store.ts|AutomationStore.lockTask|automations|2e7ee677971fda67": [
     "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
-    "automations/network-grants.test.ts",
     "automations/service.test.ts",
     "inbox/automation-attention.test.ts",
     "platform/ops-automations.test.ts",
@@ -762,39 +639,23 @@
   ],
   "packages/kernel/src/automations/store.ts|AutomationStore.updateRun|automation_runs|22e4ef88905ab56d": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
     "evals/reconstruct.test.ts",
     "sandbox/review-pipeline.test.ts"
   ],
   "packages/kernel/src/automations/store.ts|AutomationStore.updateRun|automation_runs|a49e0ed4a01e40e5": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
     "evals/reconstruct.test.ts"
   ],
   "packages/kernel/src/automations/store.ts|AutomationStore.updateRun|automation_runs|b02cae3bde703af6": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
-    "dial-in/device-tools.test.ts",
     "evals/reconstruct.test.ts",
     "sandbox/review-pipeline.test.ts"
   ],
   "packages/kernel/src/automations/store.ts|AutomationStore.updateRun|automation_runs|bb8814de04eb7147": [
-    "automations/fire.test.ts",
     "evals/reconstruct.test.ts"
-  ],
-  "packages/kernel/src/automations/store.ts|AutomationStore.updateRun|automation_runs|cf96c7acef47edfa": [
-    "automations/fire.test.ts"
   ],
   "packages/kernel/src/automations/store.ts|AutomationStore.updateTask|automations|204734bfba1f3806": [
     "automations/service.test.ts"
@@ -824,13 +685,7 @@
     "tools/automation-tools.test.ts"
   ],
   "packages/kernel/src/automations/store.ts|AutomationStore.updateTask|automations|7c27af8ae35095f1": [
-    "automations/e2e.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts"
-  ],
-  "packages/kernel/src/automations/store.ts|AutomationStore.updateTask|automations|7c2accb4818cd92a": [
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts"
+    "automations/e2e.test.ts"
   ],
   "packages/kernel/src/automations/store.ts|AutomationStore.updateTask|automations|8617ecd315d2b301": [
     "automations/service.test.ts"
@@ -856,24 +711,20 @@
     "runtime/subagents/wake.test.ts"
   ],
   "packages/kernel/src/automations/unattended.ts|personJoined|automation_runs|2a5b33b114b43b03": [
-    "automations/network-grants.test.ts",
     "device-access/device-access.test.ts",
     "runtime/permission-context-recorder.test.ts"
   ],
   "packages/kernel/src/automations/unattended.ts|personJoined|automations|2a5b33b114b43b03": [
-    "automations/network-grants.test.ts",
     "device-access/device-access.test.ts",
     "runtime/permission-context-recorder.test.ts"
   ],
   "packages/kernel/src/automations/unattended.ts|taskGrantsRunOf|automations|2b16ea2393e08aa1": [
-    "automations/network-grants.test.ts",
     "runtime/permission-context-recorder.test.ts"
   ],
   "packages/kernel/src/automations/unattended.ts|unattendedRunOf|automations|30ed3d897e881c54": [
     "device-access/device-access.test.ts"
   ],
   "packages/kernel/src/automations/unattended.ts|unattendedTaskRunOf|automation_runs|77b10a263e4b3672": [
-    "automations/network-grants.test.ts",
     "background/managed-consumers.test.ts",
     "background/managed-launch.test.ts",
     "background/poll.test.ts",
@@ -1635,18 +1486,14 @@
     "platform/ops-channels-settings.test.ts"
   ],
   "packages/kernel/src/channels/connections.service.ts|ChannelConnections.row|channel_connections|a765e943833171a3": [
-    "automations/channel-delivery.test.ts",
     "automations/e2e.test.ts",
-    "automations/fire.test.ts",
     "channels/approval-person-fields.test.ts",
-    "channels/connections.http.test.ts",
     "channels/inbound-skills.test.ts",
     "channels/inbound.test.ts",
     "channels/outbound-files.test.ts",
     "channels/outbound-progress.test.ts",
     "channels/outbound.test.ts",
     "channels/outbox-delivery.test.ts",
-    "channels/webhook.test.ts",
     "conversations/source.test.ts",
     "identity/public-routes.test.ts",
     "runtime/permission-activation.test.ts",
@@ -1655,18 +1502,14 @@
     "tools/automation-tools.test.ts"
   ],
   "packages/kernel/src/channels/connections.service.ts|ChannelConnections.row|extension_org_configs|a765e943833171a3": [
-    "automations/channel-delivery.test.ts",
     "automations/e2e.test.ts",
-    "automations/fire.test.ts",
     "channels/approval-person-fields.test.ts",
-    "channels/connections.http.test.ts",
     "channels/inbound-skills.test.ts",
     "channels/inbound.test.ts",
     "channels/outbound-files.test.ts",
     "channels/outbound-progress.test.ts",
     "channels/outbound.test.ts",
     "channels/outbox-delivery.test.ts",
-    "channels/webhook.test.ts",
     "conversations/source.test.ts",
     "identity/public-routes.test.ts",
     "runtime/permission-activation.test.ts",
@@ -1679,27 +1522,21 @@
     "automations/e2e.test.ts",
     "automations/fire.test.ts",
     "channels/approval-person-fields.test.ts",
-    "channels/connections.http.test.ts",
     "channels/inbound-skills.test.ts",
     "channels/inbound.test.ts",
     "channels/outbound-files.test.ts",
     "channels/outbound-progress.test.ts",
     "channels/outbound.test.ts",
     "channels/outbox-delivery.test.ts",
-    "channels/webhook.test.ts",
     "conversations/source.test.ts",
     "runtime/permission-activation.test.ts",
     "sandbox/review-pipeline.test.ts",
     "setup/setup-checks.http.test.ts"
   ],
-  "packages/kernel/src/channels/connections.service.ts|ChannelConnections.updateIn|channel_connections|2ffe84a5fd3a77e7": [
-    "channels/webhook.test.ts"
-  ],
   "packages/kernel/src/channels/connections.service.ts|ChannelConnections.updateIn|channel_connections|6cb18be068d5e936": [
     "platform/ops-channels-settings.test.ts"
   ],
   "packages/kernel/src/channels/connections.service.ts|ChannelConnections.update|channel_connections|79d0949833d01aa4": [
-    "channels/webhook.test.ts",
     "platform/ops-channels-settings.test.ts"
   ],
   "packages/kernel/src/channels/file-delivery.ts|referencedBlob|blobs|abb6edcdbf4836bb": [
@@ -1713,9 +1550,6 @@
   "packages/kernel/src/channels/file-delivery.ts|referencedBlob|files|abb6edcdbf4836bb": [
     "automations/channel-delivery.test.ts",
     "channels/outbound-files.test.ts"
-  ],
-  "packages/kernel/src/channels/jobs.ts|ChannelJobs.bind|conversations|e40839d060f5a4d6": [
-    "channels/outbox-delivery.test.ts"
   ],
   "packages/kernel/src/channels/jobs.ts|ChannelJobs.enqueue|conversations|000a02d88a1ed9cf": [
     "automations/channel-delivery.test.ts",
@@ -1815,9 +1649,7 @@
     "client/delivery.http.test.ts"
   ],
   "packages/kernel/src/conversations/access.ts|ConversationAccess.isAccessible|agents|c7c0a69bc1489e48": [
-    "automations/fire.test.ts",
     "automations/service.test.ts",
-    "automations/subject-mode.test.ts",
     "background/managed-consumers.test.ts",
     "background/managed-launch.test.ts",
     "background/poll.test.ts",
@@ -1845,9 +1677,7 @@
     "tools/sandbox/file-tools.test.ts"
   ],
   "packages/kernel/src/conversations/access.ts|ConversationAccess.isAccessible|conversations|c7c0a69bc1489e48": [
-    "automations/fire.test.ts",
     "automations/service.test.ts",
-    "automations/subject-mode.test.ts",
     "background/managed-consumers.test.ts",
     "background/managed-launch.test.ts",
     "background/poll.test.ts",
@@ -1875,9 +1705,7 @@
     "tools/sandbox/file-tools.test.ts"
   ],
   "packages/kernel/src/conversations/access.ts|ConversationAccess.isAccessible|memberships|c7c0a69bc1489e48": [
-    "automations/fire.test.ts",
     "automations/service.test.ts",
-    "automations/subject-mode.test.ts",
     "background/managed-consumers.test.ts",
     "background/managed-launch.test.ts",
     "background/poll.test.ts",
@@ -1941,10 +1769,7 @@
     "platform/ops-uploads.test.ts"
   ],
   "packages/kernel/src/conversations/conversations.service.ts|ConversationsService.createIn|conversations|d64406dc6c70e5f7": [
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
     "devices/binding.test.ts",
     "evals/reconstruct.test.ts",
@@ -1952,8 +1777,6 @@
   ],
   "packages/kernel/src/conversations/conversations.service.ts|ConversationsService.create|conversations|2f20ed0b6a2e7bd7": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire.test.ts",
     "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
     "devices/binding.test.ts",
@@ -1972,10 +1795,7 @@
     "platform/permission-lock-order.test.ts"
   ],
   "packages/kernel/src/conversations/conversations.service.ts|ConversationsService.findCreated|conversations|5b729d036dd0c080": [
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
     "devices/binding.test.ts",
     "evals/reconstruct.test.ts",
@@ -2031,10 +1851,8 @@
   ],
   "packages/kernel/src/conversations/conversations.service.ts|ConversationsService.readable|agents|8ef79a36dc46bb7c": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "background/managed-launch.test.ts",
     "conversations/archive.http.test.ts",
     "conversations/compact.http.test.ts",
@@ -2051,10 +1869,8 @@
   ],
   "packages/kernel/src/conversations/conversations.service.ts|ConversationsService.readable|conversations|8ef79a36dc46bb7c": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "background/managed-launch.test.ts",
     "conversations/archive.http.test.ts",
     "conversations/compact.http.test.ts",
@@ -2071,10 +1887,8 @@
   ],
   "packages/kernel/src/conversations/conversations.service.ts|ConversationsService.readable|memberships|8ef79a36dc46bb7c": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "background/managed-launch.test.ts",
     "conversations/archive.http.test.ts",
     "conversations/compact.http.test.ts",
@@ -2093,10 +1907,7 @@
     "platform/ops-conversations.test.ts"
   ],
   "packages/kernel/src/conversations/conversations.service.ts|ConversationsService.rowView|conversations|88dbbd8c9687573a": [
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
     "devices/binding.test.ts",
     "evals/reconstruct.test.ts",
@@ -2119,7 +1930,6 @@
   ],
   "packages/kernel/src/conversations/event-log.ts|EventLog.write|conversations|21c382bcfaaabaef": [
     "automations/marker.test.ts",
-    "automations/network-grants.test.ts",
     "background/managed-launch.test.ts",
     "background/poll.test.ts",
     "catalog/agent-templates.test.ts",
@@ -2131,7 +1941,6 @@
     "conversations/prompt-suggestions.test.ts",
     "conversations/queue-skill.http.test.ts",
     "conversations/subagents.http.test.ts",
-    "device-access/device-access.test.ts",
     "devices/binding.test.ts",
     "dial-in/device-tools.test.ts",
     "evals/reconstruct.test.ts",
@@ -2188,11 +1997,8 @@
     "automations/dispatch.test.ts",
     "automations/e2e.test.ts",
     "automations/emit.test.ts",
-    "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/network-grants.test.ts",
-    "automations/subject-mode.test.ts",
     "background/background.http.test.ts",
     "background/managed-consumers.test.ts",
     "background/managed-launch.test.ts",
@@ -2218,7 +2024,6 @@
     "conversations/source.test.ts",
     "conversations/subagents.http.test.ts",
     "conversations/titles.test.ts",
-    "device-access/device-access.test.ts",
     "devices/binding.test.ts",
     "dial-in/device-tools.test.ts",
     "evals/judge-abort.test.ts",
@@ -2348,10 +2153,8 @@
     "automations/dispatch.test.ts",
     "automations/e2e.test.ts",
     "automations/emit.test.ts",
-    "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "background/background.http.test.ts",
     "background/managed-consumers.test.ts",
     "background/managed-launch.test.ts",
@@ -2495,13 +2298,9 @@
   ],
   "packages/kernel/src/conversations/message-context.ts|latestWebLocale|conversations|f8f08ab5c1783214": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/network-grants.test.ts",
     "automations/service.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/queue-skill.http.test.ts",
     "conversations/queue.http.test.ts",
     "conversations/source.test.ts",
@@ -2514,13 +2313,9 @@
   ],
   "packages/kernel/src/conversations/message-context.ts|readMessageContext|memberships|16a34b3270d29c6d": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/network-grants.test.ts",
     "automations/service.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/queue-skill.http.test.ts",
     "conversations/queue.http.test.ts",
     "conversations/source.test.ts",
@@ -2533,13 +2328,9 @@
   ],
   "packages/kernel/src/conversations/message-context.ts|readMessageContext|org_anonymous_accounts|16a34b3270d29c6d": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/network-grants.test.ts",
     "automations/service.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/queue-skill.http.test.ts",
     "conversations/queue.http.test.ts",
     "conversations/source.test.ts",
@@ -2728,10 +2519,7 @@
   ],
   "packages/kernel/src/conversations/queue.service.ts|ConversationQueue.addIn|conversations|3570f144f62f8471": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/archive.http.test.ts",
     "conversations/compact.http.test.ts",
     "conversations/queue-skill.http.test.ts",
@@ -2750,15 +2538,10 @@
   "packages/kernel/src/conversations/queue.service.ts|ConversationQueue.resumeIn|conversations|342f7c6346e79c81": [
     "automations/marker.test.ts"
   ],
-  "packages/kernel/src/conversations/queue.ts|appendQueuedIn|conversations|4f2e0ce3418c398b": [
-    "automations/subject-mode.test.ts"
-  ],
   "packages/kernel/src/conversations/queue.ts|appendQueuedIn|conversations|b4cb057d105289ad": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/queue-skill.http.test.ts",
     "conversations/queue.http.test.ts",
     "conversations/source.test.ts",
@@ -2766,21 +2549,17 @@
   ],
   "packages/kernel/src/conversations/queue.ts|appendQueuedIn|conversations|ea299bd2a51fa9e2": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/queue-skill.http.test.ts",
     "conversations/queue.http.test.ts",
     "conversations/source.test.ts",
     "evals/reconstruct.test.ts"
   ],
   "packages/kernel/src/conversations/queue.ts|currentAgent|agents|d1f14e899312e8f2": [
-    "automations/subject-mode.test.ts",
     "conversations/queue-skill.http.test.ts"
   ],
   "packages/kernel/src/conversations/queue.ts|currentAgent|conversations|d1f14e899312e8f2": [
-    "automations/subject-mode.test.ts",
     "conversations/queue-skill.http.test.ts"
   ],
   "packages/kernel/src/conversations/queue.ts|pauseQueueIn|conversations|077defbb6df10bac": [
@@ -3091,7 +2870,6 @@
     "tools/send-message.test.ts"
   ],
   "packages/kernel/src/conversations/tree.ts|lockConversationTrees|conversations|14bd371ff8cce572": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts"
   ],
@@ -3122,14 +2900,12 @@
     "catalog/platform-update.test.ts",
     "catalog/template-connectors-ensure.test.ts",
     "channels/approval-person-fields.test.ts",
-    "channels/connections.http.test.ts",
     "channels/inbound-skills.test.ts",
     "channels/inbound.test.ts",
     "channels/outbound-files.test.ts",
     "channels/outbound-progress.test.ts",
     "channels/outbound.test.ts",
     "channels/outbox-delivery.test.ts",
-    "channels/webhook.test.ts",
     "conversations/compact.http.test.ts",
     "conversations/inline-tokens-send.test.ts",
     "conversations/source.test.ts",
@@ -3193,14 +2969,12 @@
     "catalog/marketplaces.test.ts",
     "catalog/plugin-install.test.ts",
     "channels/approval-person-fields.test.ts",
-    "channels/connections.http.test.ts",
     "channels/inbound-skills.test.ts",
     "channels/inbound.test.ts",
     "channels/outbound-files.test.ts",
     "channels/outbound-progress.test.ts",
     "channels/outbound.test.ts",
     "channels/outbox-delivery.test.ts",
-    "channels/webhook.test.ts",
     "conversations/inline-tokens-send.test.ts",
     "conversations/source.test.ts",
     "evals/reconstruct.test.ts",
@@ -3262,14 +3036,12 @@
     "automations/fire.test.ts",
     "catalog/plugin-install.test.ts",
     "channels/approval-person-fields.test.ts",
-    "channels/connections.http.test.ts",
     "channels/inbound-skills.test.ts",
     "channels/inbound.test.ts",
     "channels/outbound-files.test.ts",
     "channels/outbound-progress.test.ts",
     "channels/outbound.test.ts",
     "channels/outbox-delivery.test.ts",
-    "channels/webhook.test.ts",
     "conversations/inline-tokens-send.test.ts",
     "conversations/source.test.ts",
     "evals/reconstruct.test.ts",
@@ -3298,34 +3070,22 @@
   "packages/kernel/src/device-access/conversation-notices.ts|oweConversationDeletedNotice|device_conversation_notices|6f71b3f01efabdc6": [
     "background/managed-launch.test.ts"
   ],
-  "packages/kernel/src/device-access/device-access.service.ts|DeviceAccessService.answerHandoff|questions|64ae419f02ce5f16": [
-    "device-access/device-access.test.ts"
-  ],
   "packages/kernel/src/device-access/device-access.service.ts|DeviceAccessService.callUse|conversations|a157f5f08ded564e": [
     "device-access/device-access.test.ts"
   ],
   "packages/kernel/src/device-access/device-access.service.ts|DeviceAccessService.ensureServiceNow|audit_events|9dbd275ef013dce2": [
     "device-access/device-access.test.ts"
   ],
-  "packages/kernel/src/device-access/device-access.service.ts|DeviceAccessService.isSelfOrDescendant|conversations|18e321aaf1ef4ffe": [
-    "device-access/device-access.test.ts"
-  ],
   "packages/kernel/src/device-access/device-access.service.ts|DeviceAccessService.scopedDevice|conversations|537f80cda1e1ec19": [
-    "device-access/device-access.test.ts",
-    "device-access/viewer.test.ts",
     "tools/loopback-asks-service.test.ts"
   ],
   "packages/kernel/src/device-access/device-access.service.ts|DeviceAccessService.scopedDevice|conversations|b39ce10d828fea52": [
-    "device-access/device-access.test.ts",
-    "device-access/viewer.test.ts",
     "tools/loopback-asks-service.test.ts"
   ],
   "packages/kernel/src/device-access/device-access.service.ts|DeviceAccessService.unattendedTree|conversations|061068aa607da727": [
-    "device-access/device-access.test.ts",
     "tools/loopback-asks-service.test.ts"
   ],
   "packages/kernel/src/device-access/device-access.service.ts|DeviceAccessService.unattendedTree|conversations|82600282caa70657": [
-    "device-access/device-access.test.ts",
     "tools/loopback-asks-service.test.ts"
   ],
   "packages/kernel/src/device-access/site-grants.ts|DeviceSiteGrants.liveForRoot|device_site_grants|dd700823d620c19c": [
@@ -3348,8 +3108,6 @@
     "config/permission-config-activation.test.ts",
     "conversations/permission-profiles.http.test.ts",
     "conversations/project-files-send.test.ts",
-    "device-access/device-access.test.ts",
-    "device-access/viewer.test.ts",
     "devices/access.test.ts",
     "devices/binding.test.ts",
     "devices/im-default-and-legacy-cleanup.test.ts",
@@ -3383,8 +3141,6 @@
     "config/permission-config-activation.test.ts",
     "conversations/permission-profiles.http.test.ts",
     "conversations/project-files-send.test.ts",
-    "device-access/device-access.test.ts",
-    "device-access/viewer.test.ts",
     "devices/access.test.ts",
     "devices/binding.test.ts",
     "devices/im-default-and-legacy-cleanup.test.ts",
@@ -3418,8 +3174,6 @@
     "devices/binding.test.ts"
   ],
   "packages/kernel/src/devices/conversation-devices.ts|ConversationDevices.defaultFor|device_defaults|a28cc112aee0dd34": [
-    "automations/channel-delivery.test.ts",
-    "automations/fire.test.ts",
     "conversations/source.test.ts",
     "devices/access.test.ts",
     "devices/binding.test.ts"
@@ -3444,9 +3198,6 @@
   ],
   "packages/kernel/src/devices/conversation-devices.ts|ConversationDevices.isAnonymous|org_anonymous_accounts|1b3b685b6c0648a2": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
     "automations/marker.test.ts",
     "automations/subject-mode.test.ts",
     "background/managed-consumers.test.ts",
@@ -3522,16 +3273,10 @@
     "tools/network-approvals.test.ts"
   ],
   "packages/kernel/src/devices/devices.service.ts|DevicesService.assertNameFree|devices|4a5a6f69c60f1c0d": [
-    "automations/network-grants.test.ts",
     "conversations/project-files-send.test.ts",
     "devices/access.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "platform/ops-devices-skills.test.ts",
     "runtime/permission-activation.test.ts",
     "sandbox/review-acceptance.test.ts",
@@ -3549,9 +3294,6 @@
   ],
   "packages/kernel/src/devices/devices.service.ts|DevicesService.defaultOf|devices|92fe3f2a159d03a5": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
     "automations/marker.test.ts",
     "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
@@ -3578,32 +3320,20 @@
     "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/devices/devices.service.ts|DevicesService.insertNamed|devices|4027340747a167b7": [
-    "automations/network-grants.test.ts",
     "conversations/project-files-send.test.ts",
     "devices/access.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "platform/ops-devices-skills.test.ts",
     "runtime/permission-activation.test.ts",
     "sandbox/review-acceptance.test.ts",
     "tools/network-ask.test.ts"
   ],
   "packages/kernel/src/devices/devices.service.ts|DevicesService.insertNamed|devices|74d08c8b13e257cb": [
-    "automations/network-grants.test.ts",
     "conversations/project-files-send.test.ts",
     "devices/access.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "platform/ops-devices-skills.test.ts",
     "runtime/permission-activation.test.ts",
     "sandbox/review-acceptance.test.ts",
@@ -3622,18 +3352,12 @@
     "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/devices/devices.service.ts|DevicesService.lockMember|memberships|b185b48c44077780": [
-    "automations/network-grants.test.ts",
     "conversations/project-files-send.test.ts",
     "device-access/device-access.test.ts",
     "devices/access.test.ts",
     "devices/devices.http.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/permission-lock-order.test.ts",
     "runtime/permission-activation.test.ts",
@@ -3729,100 +3453,40 @@
     "dial-in/provider-routing.test.ts",
     "dial-in/streams.test.ts"
   ],
-  "packages/kernel/src/dial-in/auth.service.ts|DialInAuthService.confirmIn|devices|1427efb9fe389ec2": [
-    "dial-in/auth.test.ts"
-  ],
   "packages/kernel/src/dial-in/auth.service.ts|DialInAuthService.freeName|devices|812441d02cf2f3db": [
-    "dial-in/auth.test.ts",
     "sandbox/review-acceptance.test.ts"
-  ],
-  "packages/kernel/src/dial-in/auth.service.ts|DialInAuthService.providers|devices|c006bf0efcee3f7e": [
-    "dial-in/auth.test.ts"
   ],
   "packages/kernel/src/dial-in/auth.service.ts|DialInAuthService.token|devices|5569f601eee5ed5b": [
-    "dial-in/auth.test.ts",
     "sandbox/review-acceptance.test.ts"
   ],
-  "packages/kernel/src/dial-in/machines.ts|DialInMachines.activeFor|device_machines|88b8aab3c6c7f5aa": [
-    "dial-in/auth.test.ts",
-    "dial-in/machines.test.ts"
-  ],
-  "packages/kernel/src/dial-in/machines.ts|DialInMachines.authenticate|device_machines|f03c45158c2fb9ea": [
-    "dial-in/auth.test.ts",
-    "dial-in/machines.test.ts"
-  ],
-  "packages/kernel/src/dial-in/machines.ts|DialInMachines.authenticate|devices|f03c45158c2fb9ea": [
-    "dial-in/auth.test.ts",
-    "dial-in/machines.test.ts"
-  ],
-  "packages/kernel/src/dial-in/machines.ts|DialInMachines.authenticate|memberships|f03c45158c2fb9ea": [
-    "dial-in/auth.test.ts",
-    "dial-in/machines.test.ts"
-  ],
   "packages/kernel/src/dial-in/machines.ts|DialInMachines.issue|device_machines|7c6c13eec3162171": [
-    "automations/network-grants.test.ts",
     "conversations/project-files-send.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/machines.test.ts",
-    "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "runtime/permission-activation.test.ts",
     "sandbox/review-acceptance.test.ts",
     "tools/network-ask.test.ts"
   ],
   "packages/kernel/src/dial-in/machines.ts|DialInMachines.issue|device_machines|c5cbb8620e155fae": [
-    "automations/network-grants.test.ts",
     "conversations/project-files-send.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/machines.test.ts",
-    "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "runtime/permission-activation.test.ts",
     "sandbox/review-acceptance.test.ts",
     "tools/network-ask.test.ts"
   ],
-  "packages/kernel/src/dial-in/machines.ts|DialInMachines.recordConnect|device_machines|48afdb5f2e6c5bfd": [
-    "dial-in/machines.test.ts"
-  ],
-  "packages/kernel/src/dial-in/machines.ts|DialInMachines.resetInstance|device_instances|4cf6ecc0f9faae4a": [
-    "dial-in/auth.test.ts",
-    "dial-in/machines.test.ts",
-    "dial-in/provider-routing.test.ts"
-  ],
   "packages/kernel/src/dial-in/machines.ts|DialInMachines.resetInstance|device_instances|ae3257ad290888fb": [
-    "automations/network-grants.test.ts",
     "conversations/project-files-send.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/machines.test.ts",
-    "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "runtime/permission-activation.test.ts",
     "sandbox/review-acceptance.test.ts",
     "tools/network-ask.test.ts"
   ],
   "packages/kernel/src/dial-in/machines.ts|DialInMachines.revokeActive|device_machines|43d4a1cc355c9398": [
-    "automations/network-grants.test.ts",
     "conversations/project-files-send.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/machines.test.ts",
-    "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/permission-lock-order.test.ts",
     "runtime/permission-activation.test.ts",
@@ -3831,16 +3495,9 @@
     "tools/network-ask.test.ts"
   ],
   "packages/kernel/src/dial-in/machines.ts|DialInMachines.revokeActive|devices|60f839cac809b2d3": [
-    "automations/network-grants.test.ts",
     "conversations/project-files-send.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/machines.test.ts",
-    "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/permission-lock-order.test.ts",
     "runtime/permission-activation.test.ts",
@@ -3848,23 +3505,10 @@
     "sandbox/review-acceptance.test.ts",
     "tools/network-ask.test.ts"
   ],
-  "packages/kernel/src/dial-in/machines.ts|DialInMachines.revokeMachine|device_machines|087618249d1c165f": [
-    "dial-in/auth.test.ts"
-  ],
-  "packages/kernel/src/dial-in/machines.ts|DialInMachines.revokeMachine|device_machines|968169437f6185a5": [
-    "dial-in/auth.test.ts"
-  ],
   "packages/kernel/src/dial-in/machines.ts|DialInMachines.touch|device_machines|195a24c980c577e7": [
-    "automations/network-grants.test.ts",
     "conversations/project-files-send.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/machines.test.ts",
-    "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "runtime/permission-activation.test.ts",
     "sandbox/review-acceptance.test.ts",
     "tools/network-ask.test.ts"
@@ -4171,7 +3815,6 @@
     "agents/providers-org.test.ts",
     "agents/subagents-definition.test.ts",
     "automations/service.test.ts",
-    "automations/subject-mode.test.ts",
     "catalog/scope-sync.test.ts",
     "conversations/queue-skill.http.test.ts",
     "conversations/titles.test.ts",
@@ -4183,7 +3826,6 @@
     "models/embedding-hooks.test.ts",
     "models/enablement.http.test.ts",
     "models/purposes.test.ts",
-    "orgs/directory-sync.test.ts",
     "platform/ops-agent-register-skill.test.ts",
     "platform/ops-automations.test.ts",
     "platform/ops-catalog-admin.test.ts",
@@ -4206,7 +3848,6 @@
     "models/embedding-hooks.test.ts",
     "models/enablement.http.test.ts",
     "models/purposes.test.ts",
-    "orgs/directory-sync.test.ts",
     "tools/registry.test.ts",
     "tools/web-fetch-extract.test.ts",
     "tools/web-fetch.test.ts",
@@ -4223,8 +3864,6 @@
     "catalog/scope-sync.test.ts",
     "catalog/template-connectors-ensure.test.ts",
     "conversations/project-files-send.test.ts",
-    "device-access/device-access.test.ts",
-    "device-access/viewer.test.ts",
     "devices/access.test.ts",
     "devices/binding.test.ts",
     "devices/devices.http.test.ts",
@@ -4268,23 +3907,15 @@
     "automations/dispatch.test.ts",
     "automations/event-api.http.test.ts",
     "automations/marker.test.ts",
-    "automations/network-grants.test.ts",
     "background/background.http.test.ts",
     "background/poll.test.ts",
     "conversations/project-files-send.test.ts",
-    "device-access/device-access.test.ts",
-    "device-access/viewer.test.ts",
     "devices/access.test.ts",
     "devices/binding.test.ts",
     "devices/devices.http.test.ts",
     "devices/im-default-and-legacy-cleanup.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "extensions/inflight.test.ts",
     "extensions/org-bound-calls.http.test.ts",
     "orgs/directory-sync.test.ts",
@@ -4356,18 +3987,12 @@
     "automations/dispatch.test.ts",
     "automations/event-api.http.test.ts",
     "automations/marker.test.ts",
-    "automations/network-grants.test.ts",
     "conversations/project-files-send.test.ts",
     "devices/access.test.ts",
     "devices/binding.test.ts",
     "devices/devices.http.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "extensions/org-bound-calls.http.test.ts",
     "inbox/automation-attention.test.ts",
     "models/purposes.test.ts",
@@ -4738,11 +4363,9 @@
     "agents/mentionable-connectors.test.ts",
     "agents/pending-connectors.test.ts",
     "agents/subagents-definition.test.ts",
-    "automations/channel-delivery.test.ts",
     "automations/event-api.http.test.ts",
     "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
-    "automations/network-grants.test.ts",
     "automations/service.test.ts",
     "background/managed-launch.test.ts",
     "background/poll.test.ts",
@@ -4755,23 +4378,16 @@
     "catalog/plugin-install.test.ts",
     "catalog/template-connectors-ensure.test.ts",
     "channels/outbound.test.ts",
-    "channels/webhook.test.ts",
     "config/permission-config-migration.test.ts",
     "conversations/compact.http.test.ts",
     "conversations/inline-tokens-send.test.ts",
     "conversations/project-files-send.test.ts",
     "conversations/prompt-suggestion-job.test.ts",
-    "device-access/device-access.test.ts",
     "devices/access.test.ts",
     "devices/binding.test.ts",
     "devices/devices.http.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "evals/reconstruct.test.ts",
     "evals/subagents-replay.test.ts",
     "extensions/org-bound-calls.http.test.ts",
@@ -4780,7 +4396,6 @@
     "inbox/automation-attention.test.ts",
     "models/embedding-hooks.test.ts",
     "models/image-extension.test.ts",
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "orgs/org-delete-owned.test.ts",
@@ -4931,10 +4546,8 @@
     "automations/e2e.test.ts",
     "automations/emit.test.ts",
     "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
     "automations/marker.test.ts",
     "automations/service.test.ts",
-    "automations/subject-mode.test.ts",
     "background/background.http.test.ts",
     "background/poll.test.ts",
     "background/wake.test.ts",
@@ -5285,23 +4898,8 @@
     "platform/ops-admin.test.ts",
     "runtime/subagents/definition.test.ts"
   ],
-  "packages/kernel/src/orgs/directory-sync.ts|DirectorySync.addMemberIn|directory_exclusions|21e2b5d2a925b066": [
-    "orgs/directory-sync.test.ts"
-  ],
-  "packages/kernel/src/orgs/directory-sync.ts|DirectorySync.addMemberIn|memberships|dcb7b5f0275e7aa4": [
-    "orgs/directory-sync.test.ts"
-  ],
-  "packages/kernel/src/orgs/directory-sync.ts|DirectorySync.offboardIn|memberships|f8c30af2c644b342": [
-    "orgs/directory-sync.test.ts"
-  ],
   "packages/kernel/src/orgs/directory-sync.ts|DirectorySync.run|memberships|0c215d16715373db": [
-    "extensions/org-bound-calls.http.test.ts",
-    "orgs/directory-sync.test.ts"
-  ],
-  "packages/kernel/src/orgs/directory-sync.ts|DirectorySync.scan|extension_org_configs|22a57b36694892cb": [
-    "extensions/inflight.test.ts",
-    "extensions/org-bound-calls.http.test.ts",
-    "orgs/directory-sync.test.ts"
+    "extensions/org-bound-calls.http.test.ts"
   ],
   "packages/kernel/src/orgs/invitations.service.ts|InvitationsService.acceptIn|invitations|14ea221f1c58728e": [
     "orgs/directory-sync.test.ts"
@@ -5371,17 +4969,14 @@
     "tools/connector-tools-deferred.test.ts"
   ],
   "packages/kernel/src/orgs/network-allowances.service.ts|OrgNetworkAllowances.add|org_network_allowances|478e177cc5c2a918": [
-    "orgs/directory-sync.test.ts",
     "platform/permission-lock-order.test.ts",
     "tools/connectors.http.test.ts"
   ],
   "packages/kernel/src/orgs/network-allowances.service.ts|OrgNetworkAllowances.add|org_network_allowances|692310ccb87a31ca": [
-    "orgs/directory-sync.test.ts",
     "platform/permission-lock-order.test.ts",
     "tools/connectors.http.test.ts"
   ],
   "packages/kernel/src/orgs/network-allowances.service.ts|OrgNetworkAllowances.add|org_network_allowances|7cfe22ea990a640d": [
-    "orgs/directory-sync.test.ts",
     "platform/permission-lock-order.test.ts",
     "tools/connectors.http.test.ts"
   ],
@@ -5394,7 +4989,6 @@
     "conversations/inline-tokens-send.test.ts",
     "evals/reconstruct.test.ts",
     "handoff/handoff-redeem.test.ts",
-    "orgs/directory-sync.test.ts",
     "runtime/mention-tools.test.ts",
     "tools/connector-tools-deferred.test.ts",
     "tools/oauth/oauth.http.test.ts"
@@ -5403,63 +4997,54 @@
     "admin/org-network.http.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|agents|0b0bb9e0153668b8": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|agents|e54066cc0c76e0d1": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|api_tokens|7ec424f9817dcb7d": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|channel_connections|ba504145550859f9": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|conversations|c80f3d692cf6c6bf": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|conversations|cc121ccce138ea9d": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|conversations|d991983fd1ecce78": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|device_defaults|45e583636eb70dc6": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|devices|f566efa7c6a28b71": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-members.test.ts",
@@ -5469,21 +5054,18 @@
     "orgs/offboarding.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|memberships|47468dd393259cfe": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|memberships|717a136f364c1699": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|tool_grants|a5c0ac4a3259cd01": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-members.test.ts",
@@ -5497,7 +5079,6 @@
     "automations/event-api.http.test.ts",
     "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
-    "automations/network-grants.test.ts",
     "automations/service.test.ts",
     "automations/subject-mode.test.ts",
     "background/poll.test.ts",
@@ -5508,16 +5089,13 @@
     "catalog/platform-update.test.ts",
     "catalog/plugin-install.test.ts",
     "catalog/scope-sync.test.ts",
-    "channels/webhook.test.ts",
     "config/permission-config-migration.test.ts",
     "conversations/inline-tokens-send.test.ts",
-    "device-access/device-access.test.ts",
     "evals/reconstruct.test.ts",
     "extensions/org-bound-calls.http.test.ts",
     "git/connector-git.test.ts",
     "handoff/handoff-redeem.test.ts",
     "inbox/automation-attention.test.ts",
-    "orgs/directory-sync.test.ts",
     "orgs/org-delete-owned.test.ts",
     "platform/appearance-ops.test.ts",
     "platform/ops-admin.test.ts",
@@ -5574,7 +5152,6 @@
     "client/delivery.http.test.ts",
     "client/review-builds.http.test.ts",
     "client/shell.http.test.ts",
-    "dial-in/auth.test.ts",
     "orgs/org-delete-owned.test.ts",
     "sandbox/review-acceptance.test.ts"
   ],
@@ -5717,7 +5294,6 @@
     "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/network-grants.test.ts",
     "automations/subject-mode.test.ts",
     "background/wake.test.ts",
     "catalog/agent-templates.test.ts",
@@ -5853,7 +5429,6 @@
     "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/network-grants.test.ts",
     "automations/subject-mode.test.ts",
     "background/wake.test.ts",
     "catalog/agent-templates.test.ts",
@@ -6014,7 +5589,6 @@
     "channels/inbound-skills.test.ts",
     "channels/outbound.test.ts",
     "conversations/queue-skill.http.test.ts",
-    "device-access/device-access.test.ts",
     "evals/reconstruct.test.ts",
     "evals/subagents-replay.test.ts",
     "orgs/offboarding-outbox.test.ts",
@@ -6033,7 +5607,6 @@
   "packages/kernel/src/runtime/run-jobs.ts|RunResume.resumeIn|conversations|43cf045d72e06285": [
     "channels/inbound-skills.test.ts",
     "conversations/queue-skill.http.test.ts",
-    "device-access/device-access.test.ts",
     "evals/reconstruct.test.ts",
     "evals/subagents-replay.test.ts",
     "platform/secure-input-e2e.test.ts",
@@ -6051,7 +5624,6 @@
     "channels/inbound-skills.test.ts",
     "channels/outbound.test.ts",
     "conversations/queue-skill.http.test.ts",
-    "device-access/device-access.test.ts",
     "evals/reconstruct.test.ts",
     "evals/subagents-replay.test.ts",
     "orgs/offboarding-outbox.test.ts",
@@ -6072,7 +5644,6 @@
     "channels/inbound-skills.test.ts",
     "channels/outbound.test.ts",
     "conversations/queue-skill.http.test.ts",
-    "device-access/device-access.test.ts",
     "evals/reconstruct.test.ts",
     "evals/subagents-replay.test.ts",
     "orgs/offboarding-outbox.test.ts",
@@ -6145,10 +5716,7 @@
   ],
   "packages/kernel/src/runtime/run-queue.ts|RunQueue.ensureRunIn|agents|6d1c6b7a508c18de": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "background/poll.test.ts",
     "background/wake.test.ts",
     "catalog/agent-templates.test.ts",
@@ -6182,11 +5750,7 @@
   ],
   "packages/kernel/src/runtime/run-queue.ts|RunQueue.ensureRunIn|agents|e3a98464d8ee3f9a": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "background/poll.test.ts",
     "background/wake.test.ts",
     "conversations/queue-skill.http.test.ts",
@@ -6212,11 +5776,7 @@
   ],
   "packages/kernel/src/runtime/run-queue.ts|RunQueue.ensureRunIn|conversations|7bdfebf6a8592504": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire-outbox.test.ts",
-    "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "background/background.http.test.ts",
     "background/managed-consumers.test.ts",
     "background/managed-launch.test.ts",
@@ -6278,10 +5838,7 @@
   ],
   "packages/kernel/src/runtime/run-queue.ts|authorCanSend|agents|0459f9e79e6808e5": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "background/poll.test.ts",
     "background/wake.test.ts",
     "catalog/agent-templates.test.ts",
@@ -6307,10 +5864,7 @@
   ],
   "packages/kernel/src/runtime/run-queue.ts|authorCanSend|conversations|0459f9e79e6808e5": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "background/poll.test.ts",
     "background/wake.test.ts",
     "catalog/agent-templates.test.ts",
@@ -6336,10 +5890,7 @@
   ],
   "packages/kernel/src/runtime/run-queue.ts|authorCanSend|memberships|0459f9e79e6808e5": [
     "automations/acceptance.test.ts",
-    "automations/channel-delivery.test.ts",
-    "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "background/poll.test.ts",
     "background/wake.test.ts",
     "catalog/agent-templates.test.ts",
@@ -6525,7 +6076,6 @@
     "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/network-grants.test.ts",
     "automations/subject-mode.test.ts",
     "background/wake.test.ts",
     "catalog/agent-templates.test.ts",
@@ -6550,8 +6100,6 @@
     "conversations/source.test.ts",
     "conversations/subagents.http.test.ts",
     "conversations/titles.test.ts",
-    "device-access/device-access.test.ts",
-    "device-access/viewer.test.ts",
     "devices/binding.test.ts",
     "evals/judge-abort.test.ts",
     "evals/judge.test.ts",
@@ -7016,19 +6564,13 @@
     "sandbox/permission-wiring.test.ts"
   ],
   "packages/kernel/src/sandbox/loopback-grant-records.ts|oweLoopbackRefreshes|device_loopback_grants|1f594500ed9d8070": [
-    "automations/network-grants.test.ts",
     "background/managed-consumers.test.ts",
     "conversations/project-files-send.test.ts",
     "device-access/device-access.test.ts",
     "devices/devices.http.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/machines.test.ts",
     "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/permission-lock-order.test.ts",
     "runtime/permission-activation.test.ts",
@@ -7051,8 +6593,6 @@
   "packages/kernel/src/sandbox/loopback-grant-records.ts|oweLoopbackRefreshes|device_loopback_grants|b22eb3b47b70b615": [
     "background/poll.test.ts",
     "config/permission-config-migration.test.ts",
-    "device-access/device-access.test.ts",
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-channels-settings.test.ts",
@@ -7102,7 +6642,6 @@
     "tools/loopback-asks-service.test.ts"
   ],
   "packages/kernel/src/sandbox/loopback-grants.ts|LoopbackGrants.liveForRoot|device_loopback_grants|a18f4ee690014843": [
-    "device-access/device-access.test.ts",
     "sandbox/loopback-grants.test.ts",
     "tools/loopback-asks-service.test.ts"
   ],
@@ -7124,7 +6663,6 @@
     "tools/loopback-asks-service.test.ts"
   ],
   "packages/kernel/src/sandbox/network-grants.ts|NetworkGrants.runGrants|approvals|e1b04a6f82e5468e": [
-    "automations/network-grants.test.ts",
     "background/managed-consumers.test.ts",
     "background/managed-launch.test.ts",
     "background/poll.test.ts",
@@ -7137,11 +6675,9 @@
     "tools/network-approvals.test.ts"
   ],
   "packages/kernel/src/sandbox/network-grants.ts|NetworkGrants.runState|approvals|6ab21592c0aef083": [
-    "automations/network-grants.test.ts",
     "tools/network-approvals.test.ts"
   ],
   "packages/kernel/src/sandbox/network-grants.ts|NetworkGrants.taskGrants|devices|5bb4d74438634dc8": [
-    "automations/network-grants.test.ts",
     "runtime/permission-context-recorder.test.ts"
   ],
   "packages/kernel/src/sandbox/operation-authority.ts|SandboxOperationAuthority.isActiveMember|memberships|986eb070a6a6dcb5": [
@@ -7410,7 +6946,6 @@
     "tools/sandbox/file-tools.test.ts"
   ],
   "packages/kernel/src/sandbox/permission-authority-lock.ts|PermissionAuthorityLock.acquire|devices|301cebf3dc60f522": [
-    "automations/network-grants.test.ts",
     "background/managed-consumers.test.ts",
     "background/managed-launch.test.ts",
     "background/poll.test.ts",
@@ -7423,12 +6958,7 @@
     "devices/devices.http.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/machines.test.ts",
     "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/permission-lock-order.test.ts",
     "runtime/permission-activation.test.ts",
@@ -7499,19 +7029,12 @@
     "sandbox/permission-wiring.test.ts"
   ],
   "packages/kernel/src/sandbox/permission-ceiling-writes.ts|PermissionCeilingWrites.publishLocked|conversations|c9a3a5108ba7674f": [
-    "automations/network-grants.test.ts",
     "conversations/permission-profiles.http.test.ts",
     "conversations/project-files-send.test.ts",
     "device-access/device-access.test.ts",
     "devices/devices.http.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/machines.test.ts",
-    "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/permission-lock-order.test.ts",
     "runtime/permission-activation.test.ts",
@@ -7540,8 +7063,6 @@
   "packages/kernel/src/sandbox/permission-ceiling-writes.ts|PermissionCeilingWrites.publishLocked|sandbox_operation_intents|a253941b55c8d960": [
     "background/poll.test.ts",
     "config/permission-config-migration.test.ts",
-    "device-access/device-access.test.ts",
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-channels-settings.test.ts",
@@ -7562,19 +7083,13 @@
     "tools/permission-escalation.test.ts"
   ],
   "packages/kernel/src/sandbox/permission-ceiling-writes.ts|PermissionCeilingWrites.publishLocked|sandbox_operation_intents|df30e71c177db815": [
-    "automations/network-grants.test.ts",
     "background/managed-consumers.test.ts",
     "conversations/project-files-send.test.ts",
     "device-access/device-access.test.ts",
     "devices/devices.http.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
-    "dial-in/auth.test.ts",
-    "dial-in/device-tools.test.ts",
-    "dial-in/gateway.test.ts",
-    "dial-in/machines.test.ts",
     "dial-in/provider-routing.test.ts",
-    "dial-in/streams.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/permission-lock-order.test.ts",
     "runtime/permission-activation.test.ts",
@@ -8146,7 +7661,6 @@
     "background/managed-consumers.test.ts",
     "background/managed-launch.test.ts",
     "background/poll.test.ts",
-    "device-access/device-access.test.ts",
     "devices/binding.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
@@ -8160,7 +7674,6 @@
     "tools/task-tools.test.ts"
   ],
   "packages/kernel/src/sandbox/sandbox.service.ts|SandboxService.currentInstance|device_instances|a5a6148150509e9a": [
-    "device-access/device-access.test.ts",
     "sandbox/loopback-grants.test.ts",
     "sandbox/platform-revocation-e2e.test.ts",
     "tools/loopback-asks-service.test.ts",
@@ -8215,7 +7728,6 @@
     "background/managed-consumers.test.ts",
     "background/managed-launch.test.ts",
     "background/poll.test.ts",
-    "device-access/device-access.test.ts",
     "devices/binding.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
@@ -8284,7 +7796,6 @@
     "background/managed-consumers.test.ts",
     "background/managed-launch.test.ts",
     "background/poll.test.ts",
-    "device-access/device-access.test.ts",
     "devices/binding.test.ts",
     "devices/project-files.http.test.ts",
     "devices/projects.http.test.ts",
@@ -8299,7 +7810,6 @@
     "background/managed-launch.test.ts",
     "background/poll.test.ts",
     "conversations/project-files-send.test.ts",
-    "device-access/device-access.test.ts",
     "device-access/viewer.test.ts",
     "devices/binding.test.ts",
     "devices/devices.http.test.ts",
@@ -8334,7 +7844,6 @@
     "background/managed-launch.test.ts",
     "background/poll.test.ts",
     "conversations/project-files-send.test.ts",
-    "device-access/device-access.test.ts",
     "device-access/viewer.test.ts",
     "devices/binding.test.ts",
     "devices/devices.http.test.ts",
@@ -8542,7 +8051,6 @@
     "shares/shares.http.test.ts"
   ],
   "packages/kernel/src/shares/revoke.ts|revokeSharesIn|file_shares|1fcc7cce711b4283": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-members.test.ts",
@@ -9206,10 +8714,8 @@
     "tools/permission-policy.test.ts"
   ],
   "packages/kernel/src/tools/approvals.service.ts|ApprovalsService.lockConversations|approvals|5ee4fb78b8d497f8": [
-    "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
     "devices/binding.test.ts",
     "evals/reconstruct.test.ts",
@@ -9226,7 +8732,6 @@
     "tools/network-approvals.test.ts"
   ],
   "packages/kernel/src/tools/approvals.service.ts|ApprovalsService.pendingConversationsFor|approvals|f0a552f023922eaa": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-members.test.ts",
@@ -9315,10 +8820,8 @@
     "orgs/offboarding-outbox.test.ts"
   ],
   "packages/kernel/src/tools/approvals.service.ts|ApprovalsService.subtreeOf|conversations|e87e43678ef74ecd": [
-    "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
     "devices/binding.test.ts",
     "evals/reconstruct.test.ts",
@@ -9489,7 +8992,6 @@
     "tools/drift.test.ts"
   ],
   "packages/kernel/src/tools/credentials.ts|clearAccountCredentials|secrets|1d7be05749adfce8": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-members.test.ts",
@@ -9571,11 +9073,7 @@
   "packages/kernel/src/tools/permission-approval-jobs.ts|PermissionApprovalJobs.recheck|conversations|74d870674e83ea63": [
     "tools/permission-policy.test.ts"
   ],
-  "packages/kernel/src/tools/questions.service.ts|QuestionsService.answerIn|questions|4fe65513086f0dd2": [
-    "device-access/device-access.test.ts"
-  ],
   "packages/kernel/src/tools/questions.service.ts|QuestionsService.answerIn|questions|8722be39d4e438d5": [
-    "device-access/device-access.test.ts",
     "runtime/waits.test.ts"
   ],
   "packages/kernel/src/tools/questions.service.ts|QuestionsService.answerIn|questions|d29fb26838bb4f0a": [
@@ -9613,7 +9111,6 @@
     "channels/outbox-delivery.test.ts"
   ],
   "packages/kernel/src/tools/questions.service.ts|QuestionsService.lockConversationOf|conversations|025000bf706130ad": [
-    "device-access/device-access.test.ts",
     "runtime/waits.test.ts",
     "tools/questions-skip.test.ts",
     "tools/tool-watch.test.ts"
@@ -9623,11 +9120,7 @@
     "tools/questions-skip.test.ts",
     "tools/tool-watch.test.ts"
   ],
-  "packages/kernel/src/tools/questions.service.ts|QuestionsService.lockConversationOf|questions|dfc9dbdb9c6cd70f": [
-    "device-access/device-access.test.ts"
-  ],
   "packages/kernel/src/tools/questions.service.ts|QuestionsService.pendingConversationsFor|questions|61affd05e36e3251": [
-    "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-members.test.ts",
@@ -9637,10 +9130,8 @@
     "orgs/offboarding-outbox.test.ts"
   ],
   "packages/kernel/src/tools/questions.service.ts|QuestionsService.skipPendingIn|questions|c8dfe2803338b706": [
-    "automations/fire-outbox.test.ts",
     "automations/fire.test.ts",
     "automations/marker.test.ts",
-    "automations/subject-mode.test.ts",
     "conversations/source.test.ts",
     "devices/binding.test.ts",
     "evals/reconstruct.test.ts",

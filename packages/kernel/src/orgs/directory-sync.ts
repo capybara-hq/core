@@ -18,6 +18,7 @@ import { audit } from "../identity/audit.js";
 import { ExternalIdentities } from "../identity/external.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
@@ -221,7 +222,7 @@ export class DirectorySync {
 
   /** A `directory-sync` job (dispatched by `MaintenanceProcessor`). */
   async runSyncJob(data: SyncJobData): Promise<void> {
-    const r = await this.sync(data.orgId, data.plugin, data);
+    const r = await withOrgScope(data.orgId, () => this.sync(data.orgId, data.plugin, data));
     // 通讯录未配置（Ruling A28）and an org needing configuration (spec A §6) are skipped silently
     if (r.status === "skipped" && !silentSkip(r.reason)) {
       this.log.info("directory sync skipped", {
@@ -401,18 +402,21 @@ export class DirectorySync {
       .filter((e) => e.capability === DIRECTORY_EXTENSION_POINT)
       .map((e) => e.plugin);
     if (plugins.length === 0) return [];
-    const rows = await this.db
-      .selectFrom(enabledExtensionsByOrg(this.db.db).as("en"))
-      .innerJoin("orgs", "orgs.id", "en.org_id")
-      .select(["en.org_id", "en.plugin"])
-      .where("orgs.deleted_at", "is", null)
-      .where("en.plugin", "in", plugins)
-      .orderBy("en.org_id")
-      .orderBy("en.plugin")
-      .execute();
+    // org-filter: deployment-wide discovery of enabled directories, with each target checked in its org
+    const rows = await asPlatform("find the orgs with an enabled directory", () =>
+      this.db
+        .selectFrom(enabledExtensionsByOrg(this.db.db).as("en"))
+        .innerJoin("orgs", "orgs.id", "en.org_id")
+        .select(["en.org_id", "en.plugin"])
+        .where("orgs.deleted_at", "is", null)
+        .where("en.plugin", "in", plugins)
+        .orderBy("en.org_id")
+        .orderBy("en.plugin")
+        .execute(),
+    );
     const out: DirectorySyncTarget[] = [];
     for (const r of rows) {
-      const e = await this.eligible(r.org_id, r.plugin);
+      const e = await withOrgScope(r.org_id, () => this.eligible(r.org_id, r.plugin));
       if (!e.ok) continue;
       try {
         const jobId = await this.addJob(
