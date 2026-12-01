@@ -218,6 +218,13 @@ async function localDevice(orgId: string, name = "Laptop") {
   return id;
 }
 
+const managedPaths = (deviceId: string, workspace: string) => ({
+  permissionContextVersion: 1,
+  deviceId,
+  roots: { ...DEFAULT_SANDBOX_ROOTS, workspace },
+  workingRoot: workspace,
+});
+
 describe("permission reader behavior", () => {
   it("resolves one registry, grant store and authority from an acyclic lower module graph", () => {
     const modules = k.app.get(ModulesContainer);
@@ -271,13 +278,13 @@ describe("permission reader behavior", () => {
           conversation_id: root.id,
           seq: 1,
           type: "device_paths",
-          payload: JSON.stringify({ roots: { workspace: "/root-recorded" } }),
+          payload: JSON.stringify(managedPaths(deviceId, "/root-recorded")),
         },
         {
           conversation_id: child.id,
           seq: 1,
           type: "device_paths",
-          payload: JSON.stringify({ roots: { workspace: "/child-recorded" } }),
+          payload: JSON.stringify(managedPaths(deviceId, "/child-recorded")),
         },
       ])
       .execute();
@@ -367,11 +374,11 @@ describe("permission reader behavior", () => {
   });
   it("prefers the holder's latest device paths, then the root's, and ignores working directories", async () => {
     const f = await workingFixture();
-    await f.event(f.root.id, 2, "device_paths", { roots: { workspace: "/home/root/work" } });
-    await f.event(f.root.id, 1, "device_paths", { roots: { workspace: "/wrong-old-root" } });
+    await f.event(f.root.id, 2, "device_paths", managedPaths(f.deviceId, "/home/root/work"));
+    await f.event(f.root.id, 1, "device_paths", managedPaths(f.deviceId, "/wrong-old-root"));
     expect((await f.read()).workspace).toBe("/home/root/work");
-    await f.event(f.child.id, 4, "device_paths", { roots: { workspace: "/Users/child/work" } });
-    await f.event(f.child.id, 3, "device_paths", { roots: { workspace: "/wrong-old-child" } });
+    await f.event(f.child.id, 4, "device_paths", managedPaths(f.deviceId, "/Users/child/work"));
+    await f.event(f.child.id, 3, "device_paths", managedPaths(f.deviceId, "/wrong-old-child"));
     await f.event(f.child.id, 5, "working_directory", { path: "/not-a-device-workspace" });
     expect((await f.read()).workspace).toBe("/Users/child/work");
     expect(
@@ -406,7 +413,7 @@ describe("permission reader behavior", () => {
     });
     await report("/home/owner");
     expect((await f.read()).home).toBe("/home/owner");
-    await f.event(f.root.id, 1, "device_paths", { roots: { workspace: "/home/root/work" } });
+    await f.event(f.root.id, 1, "device_paths", managedPaths(f.deviceId, "/home/root/work"));
     expect((await f.read()).workspace).toBe("/home/root/work");
     // never the project's: a bound project names no home
     await sql`UPDATE capybara.conversations SET project_name = 'project',

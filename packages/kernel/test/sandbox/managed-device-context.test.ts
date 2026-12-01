@@ -383,19 +383,30 @@ describe("managed device context writer in the real common.ts route", () => {
     expect(text).not.toMatch(/writ|read/i);
   });
 
-  it("identical paths after an old-mode event still append the old-to-marked transition", async () => {
+  it("the same device roots with a different working directory append the current paths", async () => {
     const f = await seed();
     await k.app.get(EventLog).append(f.conversationId, [
       {
         type: "device_paths",
-        payload: { roots: ROOTS, mode: "auto", allowedMode: "auto", local: true } as never,
+        payload: {
+          permissionContextVersion: 1,
+          deviceId: f.deviceId,
+          roots: ROOTS,
+          workingRoot: "/previous",
+        },
       },
     ]);
     await call(f);
     const paths = await managedPaths(f);
     expect(paths).toHaveLength(2);
-    expect(paths[0]?.payload).not.toHaveProperty("permissionContextVersion");
-    expect(paths[1]?.payload.permissionContextVersion).toBe(1);
+    expect(paths.map((path) => path.payload)).toEqual(
+      ["/previous", "/work"].map((workingRoot) => ({
+        permissionContextVersion: 1,
+        deviceId: f.deviceId,
+        roots: ROOTS,
+        workingRoot,
+      })),
+    );
   });
 
   it("a report revision or generation replaced between discovery and append fails before any callback, identical paths notwithstanding", async () => {
