@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 import {
   type DeviceProvider,
   type ExecResult,
+  narrowerProjectReach,
+  type ProjectReachAuthority,
   parseSandboxBrowseScope,
   parseSandboxOperationScope,
   parseSandboxPreparationScope,
@@ -315,9 +317,16 @@ export async function createLocalOperationBackend(
       }
     },
   });
-  const validateScopeDevice = (scope: { deviceId: string }) => {
+  const validateScopeDevice = (scope: {
+    deviceId: string;
+    projectReach?: ProjectReachAuthority;
+  }) => {
     if (scope.deviceId !== options.deviceId)
       throw new SandboxScopeDeniedError("Scope belongs to another device");
+    if (scope.projectReach && scope.projectReach.instanceGeneration !== options.instanceGeneration)
+      throw new SandboxScopeDeniedError(
+        "Project reach authority belongs to another instance generation",
+      );
   };
   const boundedPath = (path: string, grant: LocalOperationGrant, write = false) => {
     if (validateSandboxPathShape(path).length || path !== resolve(path))
@@ -381,6 +390,32 @@ export async function createLocalOperationBackend(
             ...new Set([...grant.deniedReadRoots, ...serviceDenies]),
           ]),
         });
+  const grantFor = (
+    scope: SandboxOperationScope | SandboxBrowseScope | SandboxPreparationScope,
+    owner: DeviceOwnerCeiling,
+    authority: LocalExecAuthority | undefined,
+    native: boolean,
+  ): LocalOperationGrant => {
+    validateScopeDevice(scope);
+    const reach = scope.projectReach;
+    if (
+      reach &&
+      reach.ceiling !== "machine" &&
+      "filesystem" in scope &&
+      scope.filesystem.kind === "device"
+    )
+      throw new SandboxScopeDeniedError(
+        "Running outside the sandbox exceeds the project reach ceiling",
+      );
+    const ceiling = reach
+      ? { ...owner, projectReach: narrowerProjectReach(owner.projectReach, reach.ceiling) }
+      : owner;
+    return withServiceDenies(
+      "profile" in scope
+        ? intersectOperation(scope, ceiling, authority, native)
+        : auxiliaryGrant(scope, ceiling),
+    );
+  };
   const invoke = async (
     scope: SandboxOperationScope | SandboxBrowseScope | SandboxPreparationScope,
     native: NativeHelperRequest | undefined,
@@ -390,13 +425,8 @@ export async function createLocalOperationBackend(
     background?: { retainUntilMs: number; taskId: string; outputPath: string },
   ) => {
     signal.throwIfAborted();
-    validateScopeDevice(scope);
     const ceiling = await read();
-    const grant = withServiceDenies(
-      "profile" in scope
-        ? intersectOperation(scope, ceiling, authority, native !== undefined)
-        : auxiliaryGrant(scope, ceiling),
-    );
+    const grant = grantFor(scope, ceiling, authority, native !== undefined);
     if (!grant.full && !restrictedNow()) throw new SandboxPermissionUnsupportedError(refusal());
     if (!grant.full) host.checkRestrictedGrant?.(grant, native ? "native" : "exec");
     if (native) boundedPath(native.path, grant, native.method === "writeFile");
@@ -677,16 +707,7 @@ export async function createLocalOperationBackend(
       await supervisor.reconcile((record) => {
         if (!ceiling) return false;
         try {
-          const next = withServiceDenies(
-            "profile" in record.scope
-              ? intersectOperation(
-                  record.scope,
-                  ceiling,
-                  record.authority,
-                  record.kind === "native",
-                )
-              : auxiliaryGrant(record.scope, ceiling),
-          );
+          const next = grantFor(record.scope, ceiling, record.authority, record.kind === "native");
           return grantStillHolds(record.grant, next);
         } catch {
           return false;

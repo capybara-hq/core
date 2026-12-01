@@ -70,7 +70,7 @@ async function fixture(o: { serviceRoots?: (dir: string) => string[] } = {}) {
   const backend = await createMacOperationBackend(
     {
       deviceId: DEVICE_ID,
-      instanceGeneration: "g",
+      instanceGeneration: "1",
       stateDir: dir,
       roots,
       pythonPath: "/usr/bin/python3",
@@ -247,12 +247,13 @@ it("browsing another connection's directory is refused with its code", async () 
   await symlink(other, join(base, "into-b"));
   f.setCeiling({ otherConnectionDenies: [other] });
   let id = 0;
-  const browse = (root: string) =>
+  const browse = (root: string, ceiling?: "workspace" | "paths") =>
     f.backend
       .browse(
         { id: DEVICE_ID },
         {
           operationId: `browse-${++id}`,
+          ...(ceiling && { projectReach: { ceiling, instanceGeneration: "1" } }),
           admitBeforeMs: Date.now() + 60000,
           deviceId: DEVICE_ID,
           accountId: "a",
@@ -280,6 +281,8 @@ it("browsing another connection's directory is refused with its code", async () 
   expect(await refusal(unlisted)).toBe("outside-reach");
   expect(f.launched).toHaveLength(0);
   f.setCeiling({ revision: "machine", projectReach: "machine", projectPaths: [] });
+  await expect(browse(unlisted, "workspace")).rejects.toMatchObject({ refusal: "outside-reach" });
+  await expect(browse(other, "paths")).rejects.toMatchObject({ refusal: "other-connection" });
   await expect(browse("/opt/x")).resolves.toEqual({ size: 3, isDir: false });
   // an unreadable other connection stays a plain denial with its actionable message
   f.setCeiling({
@@ -875,7 +878,7 @@ it.runIf(process.platform === "darwin")(
     const backend = await createMacOperationBackend(
       {
         deviceId: DEVICE_ID,
-        instanceGeneration: "first",
+        instanceGeneration: "1",
         stateDir,
         roots,
         pythonPath: "/usr/bin/python3",
@@ -890,6 +893,7 @@ it.runIf(process.platform === "darwin")(
         { id: DEVICE_ID },
         {
           operationId: `first-${++id}`,
+          projectReach: { ceiling: "workspace", instanceGeneration: "1" },
           deviceId: DEVICE_ID,
           purpose: "attachments",
           writeRoots: [conversation],
@@ -1201,9 +1205,7 @@ it.runIf(process.platform === "darwin")(
       outsideSandbox: false,
       network: "allowlist",
       roots,
-      // listed paths: under machine reach the whole machine minus the denies is readable, so a
-      // link to an undenied file is no escape there
-      projectReach: "paths",
+      projectReach: "machine",
       allowedDomains: [],
       projectPaths: [project, linked],
       secretAndStateDenies: [stateDir],
@@ -1217,7 +1219,7 @@ it.runIf(process.platform === "darwin")(
     const backend = await createMacOperationBackend(
       {
         deviceId: DEVICE_ID,
-        instanceGeneration: "kernel-read",
+        instanceGeneration: "1",
         stateDir,
         roots,
         pythonPath: "/usr/bin/python3",
@@ -1233,6 +1235,7 @@ it.runIf(process.platform === "darwin")(
           { id: DEVICE_ID },
           {
             operationId: `kernel-read-${++id}`,
+            projectReach: { ceiling: "paths", instanceGeneration: "1" },
             deviceId: DEVICE_ID,
             rootConversationId: "r",
             profileRevision: 0,
@@ -1307,4 +1310,93 @@ it("an agent operation can neither read nor write the device services' profile, 
   expect(request.grant.deniedReadRoots).toEqual(
     expect.arrayContaining([svc, code, install, cache]),
   );
+});
+
+it("intersects the generation-bound reach with owner paths before native or escalated work", async () => {
+  const f = await fixture();
+  const handle = { id: DEVICE_ID };
+  const projectReach = { ceiling: "paths" as const, instanceGeneration: "1" };
+  const scope = { ...f.scope, projectReach };
+  const op = await f.backend.operation(handle, scope, signal);
+  await expect(op.stat(scope.filesystem.projectRoot, signal)).rejects.toThrow(/reach/);
+  f.setCeiling({ projectPaths: [scope.filesystem.projectRoot] });
+  await op.stat(scope.filesystem.projectRoot, signal);
+  expect(f.launched[0]).toMatchObject({ grant: { full: false } });
+  const outside = await f.backend.operation(
+    handle,
+    {
+      ...scope,
+      operationId: "outside",
+      filesystem: { kind: "device" },
+      network: { kind: "environment" },
+    },
+    signal,
+  );
+  await expect(outside.stat(f.roots.tmp, signal)).rejects.toThrow(/reach/);
+  await expect(
+    f.backend.operation(
+      handle,
+      {
+        ...scope,
+        projectReach: { ...projectReach, instanceGeneration: "2" },
+      },
+      signal,
+    ),
+  ).rejects.toThrow(/generation/);
+  expect(f.launched).toHaveLength(1);
+});
+
+it("keeps narrowed background work inside runtime roots and refuses external writes", async () => {
+  const f = await fixture();
+  const h = { id: DEVICE_ID };
+  const scope = {
+    ...f.scope,
+    projectReach: { ceiling: "workspace" as const, instanceGeneration: "1" },
+    filesystem: { ...f.scope.filesystem, projectRoot: f.roots.workspace },
+  };
+  const op = await f.backend.operation(
+    h,
+    {
+      ...scope,
+      filesystem: { ...scope.filesystem, writeRoots: [f.scope.filesystem.projectRoot] },
+    },
+    signal,
+  );
+  await expect(
+    op.writeFile(f.scope.filesystem.projectRoot, Buffer.from("marker"), signal),
+  ).rejects.toThrow(/reach/);
+  expect(f.launched).toHaveLength(0);
+  const background = f.backend.forExecution({
+    operationId: scope.operationId,
+    orgNetwork: { kind: "open-public", hosts: [] },
+  }).background;
+  f.hold();
+  const ref = await background.start(h, scope, {
+    command: "true",
+    timeoutMs: 1000,
+    maxOutputBytes: 1000,
+    taskId: "task",
+    outputPath: join(f.roots.tmp, "log"),
+    retainUntilMs: Date.now() + 60000,
+    signal,
+  });
+  try {
+    expect(f.launched[0]).toMatchObject({
+      grant: {
+        full: false,
+        readRoots: expect.arrayContaining([f.roots.workspace, f.roots.tmp, f.roots.skills]),
+      },
+    });
+    const [request] = f.launched as import("../src/exec/operation-worker.js").MacWorkerRequest[];
+    expect(request?.grant.readRoots).not.toContain("/");
+    f.setCeiling({
+      revision: "two",
+      projectReach: "paths",
+      projectPaths: [f.scope.filesystem.projectRoot],
+    });
+    await f.backend.reconcileOwnerCeiling(signal);
+    expect(f.cancellations).toEqual([]);
+  } finally {
+    await background.stop(h, ref, { graceMs: 0, signal });
+  }
 });
