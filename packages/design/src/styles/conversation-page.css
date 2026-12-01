@@ -371,24 +371,23 @@ span.cb-title-btn {
   flex: 1;
   min-width: 0;
 }
-/* A described item (a permission profile, §6.16.3): label and tag over a muted sentence, every
-   such row the same neutral colors; the icon sits on the label's line. */
+/* Described items have a larger leading icon and room for a second line. */
 .cb-cmenu-item[data-described="true"] {
-  align-items: flex-start;
+  gap: var(--cb-space-3);
   height: auto;
   min-height: var(--cb-row-default);
-  padding-top: var(--cb-space-2);
-  padding-bottom: var(--cb-space-2);
+  padding: 10px var(--cb-pad-default-x);
+  border-radius: var(--cb-radius-md);
   white-space: normal;
 }
-.cb-cmenu-item[data-described="true"] > .cb-icon {
-  margin-top: calc((var(--cb-type-body-line) - 14px) / 2);
+.cb-cmenu-item[data-described="true"] > .cb-icon[data-icon]:not([data-icon="check"]) {
+  align-self: flex-start;
 }
 .cb-cmenu-body {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: var(--cb-space-1);
+  gap: 2px;
   min-width: 0;
 }
 .cb-cmenu-head {
@@ -397,12 +396,13 @@ span.cb-title-btn {
   gap: var(--cb-space-2);
   min-width: 0;
   white-space: nowrap;
+  font-weight: 500;
 }
 .cb-cmenu-desc {
   color: var(--cb-muted);
   font-family: var(--cb-font-prose);
-  font-size: var(--cb-type-small-size);
-  line-height: var(--cb-type-small-line);
+  font-size: var(--cb-type-prose-small-size);
+  line-height: var(--cb-type-prose-small-line);
 }
 .cb-cmenu-item[data-disabled] .cb-cmenu-desc {
   color: var(--cb-disabled);
@@ -435,18 +435,26 @@ span.cb-title-btn {
   margin: var(--cb-space-1) 0;
   background: var(--cb-line-soft);
 }
-/* A label's key hint (the mode menu's head, §6.16.3a): at the end of the line, `faint`. */
-.cb-cmenu-label:has(> .cb-cmenu-hint) {
+/* The shortcut follows the heading without changing its reading order. */
+.cb-cmenu-label:has(> .cb-cmenu-hint),
+.cb-cmenu-hint,
+.cb-cmenu-keys {
   display: flex;
   align-items: center;
-  gap: var(--cb-space-2);
+  gap: var(--cb-space-1);
 }
 .cb-cmenu-hint {
   flex: none;
-  color: var(--cb-faint);
+  color: var(--cb-muted);
 }
-/* The mode menu (§6.16.3a): wider rows, so a profile's sentence takes one or two lines, and the
- * whole height the room allows; the effort stays under the list, its own hairline above it. */
+.cb-cmenu-keys .cb-kbd {
+  box-sizing: border-box;
+  min-width: 20px;
+  height: 20px;
+  font-family: var(--cb-font-code);
+  line-height: 17px;
+  text-align: center;
+}
 .cb-cmenu[data-anchored="true"][data-size="wide"] {
   max-width: min(400px, calc(100vw - 16px));
   max-height: var(--radix-dropdown-menu-content-available-height, 520px);
@@ -454,25 +462,44 @@ span.cb-title-btn {
 .cb-cmenu[data-anchored="true"][data-size="wide"][data-inline="true"] {
   max-height: none;
 }
+.cb-cmenu[data-anchored="true"][data-compact-sheet="true"] {
+  min-width: min(360px, calc(100vw - 16px));
+  max-width: min(440px, calc(100vw - 16px));
+}
 .cb-cmenu-segments {
+  display: flex;
   flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--cb-space-2);
   margin-top: var(--cb-space-1);
+  padding: var(--cb-space-2) var(--cb-pad-default-x) var(--cb-space-1);
   border-top: 1px solid var(--cb-line-soft);
 }
-/* Segments (the mode menu's effort, §6.16.3a): the label, then one row of equal segments on the
- * `bg` ground inside a 1px `line` frame; the checked one on `selected` with `ink`. */
+.cb-cmenu-effort-label {
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-3);
+  color: var(--cb-muted);
+  font-size: var(--cb-type-body-size);
+  line-height: var(--cb-type-body-line);
+}
+.cb-cmenu-effort-label > .cb-icon {
+  flex: none;
+}
 .cb-cmenu-segment-row {
   display: flex;
+  min-width: 0;
+  overflow-x: auto;
   gap: 2px;
-  margin: 0 var(--cb-pad-default-x) var(--cb-space-1);
   padding: 2px;
   border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-sm);
-  background: var(--cb-bg);
+  background: var(--cb-selected);
 }
 .cb-cmenu-segment {
   display: flex;
-  flex: 1 1 0;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   min-width: 0;
@@ -480,8 +507,8 @@ span.cb-title-btn {
   padding: 0 var(--cb-space-2);
   border-radius: var(--cb-radius-sm);
   color: var(--cb-muted);
-  font-size: var(--cb-type-small-size);
-  line-height: var(--cb-type-small-line);
+  font-size: var(--cb-type-body-size);
+  line-height: var(--cb-type-body-line);
   white-space: nowrap;
   outline: none;
   cursor: pointer;
@@ -491,7 +518,8 @@ span.cb-title-btn {
   color: var(--cb-ink);
 }
 .cb-cmenu-segment[aria-checked="true"] {
-  background: var(--cb-selected);
+  background: var(--cb-raised);
+  box-shadow: var(--cb-shadow-1);
   color: var(--cb-ink);
 }
 .cb-cmenu-segment:focus-visible {
@@ -2288,6 +2316,46 @@ button.cb-property-row {
  * the pill.
  */
 @media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  /* Dock the same Radix menu at the viewport edge so focus and dismissal stay menu-native. */
+  [data-radix-popper-content-wrapper]:has(> .cb-cmenu[data-compact-sheet="true"]) {
+    /* biome-ignore lint/complexity/noImportantStyles: Override Radix's inline anchor position. */
+    inset: auto var(--cb-inset-right, 0px) var(--cb-keyboard-inset, 0px) var(--cb-inset-left, 0px) !important;
+    /* biome-ignore lint/complexity/noImportantStyles: Override Radix's inline intrinsic width. */
+    min-width: 0 !important;
+    /* biome-ignore lint/complexity/noImportantStyles: Override Radix's inline anchor offset. */
+    transform: none !important;
+  }
+  [data-radix-popper-content-wrapper]:has(> .cb-cmenu[data-compact-sheet="true"])::before {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    background: var(--cb-scrim);
+    content: "";
+    pointer-events: none;
+  }
+  .cb-cmenu[data-anchored="true"][data-compact-sheet="true"]:not([data-inline]) {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    max-height: calc(85dvh - var(--cb-keyboard-inset, 0px));
+    padding: var(--cb-space-2) var(--cb-space-2) max(var(--cb-space-2), var(--cb-inset-bottom, 0px));
+    border-radius: var(--cb-radius-md) var(--cb-radius-md) 0 0;
+  }
+  .cb-cmenu-item[data-described="true"],
+  .cb-cmenu[data-compact-sheet="true"] .cb-cmenu-item,
+  .cb-cmenu[data-compact-sheet="true"] .cb-cmenu-segment {
+    min-height: var(--cb-touch-hit);
+  }
+  .cb-cmenu[data-compact-sheet="true"]
+    .cb-cmenu-item
+    > .cb-icon[data-icon]:not([data-icon="check"]) {
+    width: 20px;
+    height: 20px;
+  }
+  .cb-cmenu[data-compact-sheet="true"] .cb-cmenu-segment {
+    padding-inline: var(--cb-space-1);
+  }
+
   .cb-composer {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;

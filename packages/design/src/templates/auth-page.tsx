@@ -1,18 +1,37 @@
 import type { ReactNode } from "react";
 import { Dither, Logo } from "../display/index";
 import { SkeletonBox, SkeletonGroup, SkeletonText } from "../display/skeleton";
+import { Icon, type IconName } from "../icons/index";
 import { Card, Stack, Text } from "../layout/index";
 import { useBrand, useDesignT } from "../provider";
 import { PreferenceBar, type PreferenceBarProps } from "../shell/preference-bar";
 import { type FieldShape, LoadingFields } from "./frame";
 
+export type AuthResultTone = "success" | "neutral" | "danger";
+
+export interface AuthPageResult {
+  tone: AuthResultTone;
+}
+
+const RESULT_ICON: Record<AuthResultTone, IconName> = {
+  success: "circle-check",
+  neutral: "circle-x",
+  danger: "circle-alert",
+};
+
 /**
  * T10 auth: no shell, a centered 400-wide card between two dither columns (Dither is used only
  * here), the optional `footer` under the card. `preferences` (language and theme) sit in the
- * bottom-right corner, just inside the right dither column. `loading` keeps the frame, the dither
- * columns, the logo and the card, with what the page knows (the title, the subtitle) real, and
- * draws `fields` field placeholders and the prominent submit button's box in the card in place of
- * `children` (one busy announcement).
+ * bottom-right corner, just inside the right dither column.
+ *
+ * `result` switches the card to its centered outcome form: a status icon (`success` ->
+ * `circle-check` in `ok`, `neutral` -> `circle-x` in `muted`, `danger` -> `circle-alert` in
+ * `fail`) above the centered title and subtitle, with `children` placed in a full-width action
+ * stack (gap 8, buttons spanning the card width).
+ *
+ * `loading` keeps the frame, the dither columns, the logo and the card, with what the page knows
+ * (the title, the subtitle) real, and draws `fields` field placeholders and the prominent submit
+ * button's box in the card in place of `children` (one busy announcement).
  * A title the page does not know yet (an empty string) is a bar. The loaded card's other parts:
  * `subtitle: true` is a subtitle slot (a muted `body` line, 70%) for a subtitle that comes with the
  * data; `note` is static content the page shows for real after the fields (a warning card);
@@ -24,6 +43,7 @@ export function AuthPage({
   subtitle,
   footer,
   preferences,
+  result,
   loading,
   children,
 }: {
@@ -31,6 +51,7 @@ export function AuthPage({
   subtitle?: string;
   footer?: ReactNode;
   preferences?: PreferenceBarProps;
+  result?: AuthPageResult;
   loading?: {
     fields: number | FieldShape[];
     /** The subtitle comes with the data: a slot where it will be. */
@@ -48,6 +69,7 @@ export function AuthPage({
   // A theme may turn the dither columns off (theme brand coverage §3): the columns stay as empty
   // spacers, so the card keeps its place and width and the preferences keep their corner.
   const dither = useBrand()?.decoration !== "none";
+  const resultTone = loading ? undefined : result?.tone;
   const page = (
     <>
       <div className="cb-auth-side" data-side="left">
@@ -57,9 +79,18 @@ export function AuthPage({
         <div className="cb-auth-logo">
           <Logo scale={6} wordmark />
         </div>
-        <div className="cb-auth-card" data-part="auth-card">
+        <div className="cb-auth-card" data-part="auth-card" data-result={resultTone}>
           <Card>
             <div className="cb-auth-head">
+              {resultTone ? (
+                <div
+                  className="cb-auth-result-icon"
+                  data-part="auth-result-icon"
+                  data-tone={resultTone}
+                >
+                  <Icon name={RESULT_ICON[resultTone]} size={16} />
+                </div>
+              ) : null}
               {loading && title === "" ? (
                 <SkeletonText width="45%" size="title" />
               ) : (
@@ -89,6 +120,12 @@ export function AuthPage({
                   ))}
                 </Stack>
               </Stack>
+            ) : resultTone ? (
+              children ? (
+                <div className="cb-auth-actions" data-part="auth-actions">
+                  {children}
+                </div>
+              ) : null
             ) : (
               children
             )}

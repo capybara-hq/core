@@ -1848,7 +1848,10 @@ export function ComposerBar({
       // one mode button before send holds the profile and the effort (from 640 up)
       {...(pickers.permission !== undefined
         ? {
-            mode: modeMenuFromPickers(pickers.permission, pickers.effort, t("permission.modeHint")),
+            mode: modeMenuFromPickers(pickers.permission, pickers.effort, {
+              keys: ["⇧", "Tab"],
+              text: t("permission.modeSwitch"),
+            }),
           }
         : {})}
       {...(quickActions !== undefined ? { quickActions } : {})}

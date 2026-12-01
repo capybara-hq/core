@@ -80,7 +80,7 @@ export function SetupForm({
           <Input name="orgName" maxLength={100} />
         </Field>
         <Field label={t("setupTokenLabel")} optional help={t("setupTokenHint")}>
-          <Input name="setupToken" type="password" autoComplete="off" />
+          <Input name="setupToken" type="password" autoComplete="new-password" />
         </Field>
         {error !== undefined && <FormError message={error} />}
         <Button type="submit" variant="primary" density="prominent" loading={pending}>

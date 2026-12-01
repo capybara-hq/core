@@ -19,7 +19,7 @@ import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import { useErrorMessage } from "../lib/use-error-message";
 import { ConfigForm } from "./config-form/ConfigForm";
-import { buildTree, fromDraft, toDraft } from "./config-form/model";
+import { buildTree, fromDraft, nonMissingIssues, toDraft } from "./config-form/model";
 import { overrideForm, overrideValues } from "./config-form/org";
 import { FormError } from "./form-error";
 import { OrgOverrideDiff } from "./OrgOverrideDiff";
@@ -28,8 +28,8 @@ import { OrgOverrideDiff } from "./OrgOverrideDiff";
  * The org's deployment config of an extension inside its Sheet (spec A §5.3 to §5.6): the
  * overridable fields in one form. While the org follows the platform
  * the fields show the platform's values and the first edit says the org will use its own
- * configuration, with its own keys in the same save; with a copy a banner offers 与平台对比 and
- * 使用平台配置 (after a confirmation). The kernel decides what an org may see and write.
+ * configuration, with its own keys in the same save. An existing copy can be compared or cleared.
+ * The kernel decides what an org may see and write.
  */
 export function OrgOverrideSection({
   orgId,
@@ -95,7 +95,14 @@ function Loaded({
   const [comparing, setComparing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<{ message: string; issues: ConfigIssue[] }>();
+  const viewIssues = useMemo(
+    () => nonMissingIssues(view.issues, form.value),
+    [view.issues, form.value],
+  );
   const following = view.state === "following";
+  const platformUnset =
+    view.fields.length > 0 &&
+    view.fields.every((f) => (f.secret ? f.platform.set === false : f.platform.value == null));
   const values = overrideValues(view, opened.value, current.value);
   const changed = Object.keys(values).length > 0;
 
@@ -189,13 +196,20 @@ function Loaded({
             <Button density="dense" disabled={busy} onClick={() => setComparing((c) => !c)}>
               {t("compare")}
             </Button>
-            <Button density="dense" disabled={busy} onClick={() => setConfirming(true)}>
-              {t("usePlatform")}
+            <Button
+              variant="danger"
+              density="dense"
+              disabled={busy}
+              onClick={() => setConfirming(true)}
+            >
+              {t("clear")}
             </Button>
           </Stack>
         </Stack>
       )}
-      {!following && comparing && <OrgOverrideDiff view={view} busy={busy} onTake={onTake} />}
+      {!following && comparing && (
+        <OrgOverrideDiff view={view} tree={tree} busy={busy} onTake={onTake} />
+      )}
       {following && changed && (
         <Text variant="prose" tone="muted">
           {t("firstEdit")}
@@ -206,7 +220,7 @@ function Loaded({
         schema={form.schema}
         value={form.value}
         meta={form.meta}
-        issues={error?.issues ?? view.issues}
+        issues={error?.issues ?? viewIssues}
         disabled={busy}
         onChange={(value, _entries, s) =>
           setCurrent({ value, ok: s.problems.length === 0, dirty: s.dirty })
@@ -230,7 +244,7 @@ function Loaded({
           onOpenChange={(o) => {
             if (!o) setConfirming(false);
           }}
-          title={t("usePlatform")}
+          title={t("clearTitle")}
           danger
           initialFocus="cancel"
           footer={
@@ -239,12 +253,12 @@ function Loaded({
                 {t("cancel")}
               </Button>
               <Button variant="danger-solid" loading={reset.isPending} onClick={onReset}>
-                {t("usePlatform")}
+                {t("clear")}
               </Button>
             </>
           }
         >
-          <Text variant="prose">{t("resetBody")}</Text>
+          <Text variant="prose">{t(platformUnset ? "clearBodyUnconfigured" : "clearBody")}</Text>
         </Dialog>
       )}
     </Stack>

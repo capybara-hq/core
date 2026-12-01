@@ -46,11 +46,12 @@ export default function AppAuthorizeView({ query }: { query: Query }) {
   if (request === null) {
     const client = appClientOf(query);
     return (
-      <AuthPage title={t("invalidTitle")} preferences={preferences}>
-        <FormError
-          message={client === null ? t("invalidHint") : t(`clients.${client}.invalidHint`)}
-        />
-      </AuthPage>
+      <AuthPage
+        title={t("invalidTitle")}
+        subtitle={client === null ? t("invalidHint") : t(`clients.${client}.invalidHint`)}
+        result={{ tone: "danger" }}
+        preferences={preferences}
+      />
     );
   }
   return <Consent request={request} />;
@@ -92,13 +93,15 @@ function Consent({ request }: { request: AuthorizeAppBody }) {
   if (me.data === undefined || me.data === null) {
     if (me.error) {
       return (
-        <AuthPage title={t("invalidTitle")} preferences={preferences}>
-          <Stack gap={16}>
-            <FormError message={errorMessage(me.error)} />
-            <Button variant="primary" density="prominent" onClick={() => void me.refetch()}>
-              {tc("retry")}
-            </Button>
-          </Stack>
+        <AuthPage
+          title={t("invalidTitle")}
+          subtitle={errorMessage(me.error)}
+          result={{ tone: "danger" }}
+          preferences={preferences}
+        >
+          <Button variant="primary" density="prominent" onClick={() => void me.refetch()}>
+            {tc("retry")}
+          </Button>
         </AuthPage>
       );
     }
@@ -113,7 +116,14 @@ function Consent({ request }: { request: AuthorizeAppBody }) {
   const account = me.data.account;
 
   if (returned) {
-    return <AuthPage title={t("doneTitle")} subtitle={t("doneHint")} preferences={preferences} />;
+    return (
+      <AuthPage
+        title={t("doneTitle")}
+        subtitle={t("doneHint")}
+        result={{ tone: "success" }}
+        preferences={preferences}
+      />
+    );
   }
 
   const answer = async (deny: boolean) => {

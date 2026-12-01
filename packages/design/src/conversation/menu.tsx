@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Badge } from "../display/basic";
+import { Badge, Kbd } from "../display/basic";
 import { Icon } from "../icons/icon";
 import type { IconName } from "../icons/paths";
 import { NATIVE_MENU_ID, useNative, useNativeMenuTrigger } from "../native";
@@ -47,6 +47,8 @@ export type ConvMenuEntry =
       checked?: boolean;
       /** Draw the `check` at the end of the checked item (default true; the panel switcher omits it). */
       checkMark?: boolean;
+      /** Draw a trailing chevron for an action that opens another screen. */
+      chevron?: boolean;
       tone?: "fail";
       disabled?: boolean;
       onSelect(): void;
@@ -54,8 +56,8 @@ export type ConvMenuEntry =
   | {
       kind: "label";
       label: string;
-      /** A key hint at the end of the label's line ("⇧Tab to switch"), `faint` (the mode menu's head). */
-      hint?: string;
+      /** Keycaps and accompanying text for a shortcut at the end of the label. */
+      hint?: { keys: readonly string[]; text: string };
     }
   | {
       /**
@@ -64,6 +66,7 @@ export type ConvMenuEntry =
        */
       kind: "segments";
       label: string;
+      icon?: IconName;
       items: { id: string; label: string; checked?: boolean; disabled?: boolean }[];
       onSelect(id: string): void;
     }
@@ -86,13 +89,16 @@ export type ConvMenuProps = {
   /** `touch`: 40 high items, the compact floating row's overflow menu (design spec §6.16.1). */
   size?: "narrow" | "default" | "wide" | "touch";
   /**
-   * A composer toolbar menu (§6.16.3): anchored to its trigger, below it unless the space below
-   * is short (then above), its start edge on the trigger's, at least the trigger's width; its
-   * height capped at `layout.menu-max-height` and the room on that side, the list scrolling
+   * A menu anchored to its trigger (§6.16.3), at least the trigger's width, with its height
+   * capped at `layout.menu-max-height` and the room on its chosen side. The list scrolls
    * inside under the filter field (more than {@link MENU_FILTER_THRESHOLD} items) and over the
    * notes; the checked item scrolled into view on open.
    */
   anchored?: boolean;
+  /** The first side to try for an anchored menu. Defaults to bottom. */
+  prefer?: MenuPlacementInput["prefer"];
+  /** A composer mode menu docks at the bottom of the viewport on compact and touch layouts. */
+  compactSheet?: boolean;
   open?: boolean;
   onOpenChange?(open: boolean): void;
   /**
@@ -136,6 +142,8 @@ export type MenuPlacementInput = {
   viewportHeight: number;
   /** The menu's natural height: everything shown, nothing capped (px). */
   contentHeight: number;
+  /** The first side to try, also preferred when neither fits and the room is equal. */
+  prefer?: "top" | "bottom";
   /** The design cap (default `layout.menu-max-height`). */
   maxHeight?: number;
   /** Between the trigger and the menu (default 4). */
@@ -147,8 +155,8 @@ export type MenuPlacementInput = {
 /**
  * Where an anchored menu opens and how tall it may be (spec §6.16.3): its height is the smaller of
  * the design cap and the room from the trigger to the viewport edge on its side, minus the gap and
- * the collision padding. It opens below when the menu (up to the cap) fits there, else above when
- * it fits there; when neither side fits it, on the side with more room, capped to it. The menu
+ * the collision padding. It tries the preferred side first (top for the composer toolbar, bottom
+ * by default), then the other side. If neither fits, it opens on the side with more room. The menu
  * takes `side` from it when it opens; its height is then CSS's (the same min, with Radix's live
  * room on that side), so `maxHeight` is what that CSS comes to at the moment of opening.
  */
@@ -160,10 +168,15 @@ export function menuPlacement(i: MenuPlacementInput): {
   const gap = i.gap ?? 4;
   const pad = i.padding ?? MENU_COLLISION_PADDING;
   const want = Math.min(i.contentHeight, cap);
-  const below = i.viewportHeight - i.triggerBottom - gap - pad;
-  const above = i.triggerTop - gap - pad;
-  const side = want <= below ? "bottom" : want <= above ? "top" : below >= above ? "bottom" : "top";
-  return { side, maxHeight: Math.max(0, Math.min(cap, side === "bottom" ? below : above)) };
+  const room = {
+    top: i.triggerTop - gap - pad,
+    bottom: i.viewportHeight - i.triggerBottom - gap - pad,
+  };
+  const prefer = i.prefer ?? "bottom";
+  const other = prefer === "top" ? "bottom" : "top";
+  const side =
+    room[prefer] >= want || (room[other] < want && room[prefer] >= room[other]) ? prefer : other;
+  return { side, maxHeight: Math.max(0, Math.min(cap, room[side])) };
 }
 
 /**
@@ -224,7 +237,16 @@ function Entry({
               <span className="cb-cmenu-text">{e.label}</span>
               <span className="cb-cmenu-grow" />
               <span className="cb-cmenu-hint" data-part="menu-hint">
-                {e.hint}
+                <span className="cb-sr-only">
+                  {e.hint.keys.map((key) => (key === "⇧" ? "Shift" : key)).join("+")}{" "}
+                </span>
+                <span className="cb-cmenu-keys" aria-hidden="true">
+                  {e.hint.keys.map((key, i) => (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: a chord is an ordered sequence
+                    <Kbd key={i}>{key}</Kbd>
+                  ))}
+                </span>
+                <span>{e.hint.text}</span>
               </span>
             </>
           )}
@@ -274,6 +296,12 @@ function Entry({
               {e.checked && e.checkMark !== false ? <Icon name="check" size={14} /> : null}
             </>
           ) : null}
+          {e.chevron ? (
+            <>
+              <span className="cb-cmenu-grow" />
+              <Icon name="chevron-right" size={16} />
+            </>
+          ) : null}
         </RM.Item>
       );
   }
@@ -307,7 +335,7 @@ function DescribedItem({
           ? { role: "menuitemradio", "aria-checked": e.checked }
           : {})}
     >
-      {e.icon === undefined ? null : isIconName(e.icon) ? <Icon name={e.icon} size={14} /> : e.icon}
+      {e.icon === undefined ? null : isIconName(e.icon) ? <Icon name={e.icon} size={20} /> : e.icon}
       <span className="cb-cmenu-body">
         <span className="cb-cmenu-head">
           <span className="cb-cmenu-text" id={`${id}-label`}>
@@ -324,13 +352,13 @@ function DescribedItem({
           {e.description}
         </span>
       </span>
-      {e.checked && e.checkMark !== false ? <Icon name="check" size={14} /> : null}
+      {e.checked && e.checkMark !== false ? <Icon name="check" size={16} /> : null}
     </RM.Item>
   );
 }
 
 /**
- * A row of segment items under its label: a `group` named by the label, each segment a
+ * A row of segment items beside its label: a `group` named by the label, each segment a
  * `menuitemradio` the menu's roving focus reaches with ↑/↓ like any item, and ←/→ between them.
  * Picking one does not close the menu (the person may still change the mode above it).
  */
@@ -351,7 +379,8 @@ function Segments({ e }: { e: Extract<ConvMenuEntry, { kind: "segments" }> }): J
   };
   return (
     <div className="cb-cmenu-segments" data-part="menu-segments">
-      <div className="cb-cmenu-label" data-part="menu-label" id={`${id}-label`}>
+      <div className="cb-cmenu-effort-label" data-part="menu-effort-label" id={`${id}-label`}>
+        {e.icon ? <Icon name={e.icon} size={20} /> : null}
         {e.label}
       </div>
       {/* biome-ignore lint/a11y/useSemanticElements: a labelled group of menu items, not a fieldset */}
@@ -406,6 +435,8 @@ export function ConvMenu({
   align = "start",
   size = "default",
   anchored,
+  prefer = "bottom",
+  compactSheet,
   open,
   onOpenChange,
   onCloseAutoFocus,
@@ -470,6 +501,7 @@ export function ConvMenu({
   };
   const shared = {
     "data-part": "menu",
+    "data-compact-sheet": compactSheet ? "true" : undefined,
     "aria-label": label,
     // a menu is named by its trigger (Radix's aria-labelledby); a listbox by its field's label
     ...(listbox || labelledBy ? { "aria-labelledby": labelledBy } : {}),
@@ -485,6 +517,7 @@ export function ConvMenu({
       noteId={noteId}
       inline={inline === true}
       inlineSide={side}
+      prefer={prefer}
       size={size}
       sideOffset={sideOffset}
       triggerRef={triggerRef}
@@ -564,6 +597,7 @@ function AnchoredContent({
   noteId,
   inline,
   inlineSide,
+  prefer,
   sideOffset,
   triggerRef,
   listbox,
@@ -579,6 +613,7 @@ function AnchoredContent({
   noteId: string;
   inline: boolean;
   inlineSide: "top" | "bottom";
+  prefer: "top" | "bottom";
   sideOffset: number;
   triggerRef: RefObject<HTMLButtonElement | null>;
   listbox: boolean;
@@ -595,7 +630,7 @@ function AnchoredContent({
   const [query, setQuery] = useState("");
   // The side it opens on (menuPlacement, once); the height is CSS's, from Radix's live room on
   // that side, so it stays right after a resize, a zoom or a phone keyboard.
-  const [side, setSide] = useState<"top" | "bottom">(inline ? inlineSide : "bottom");
+  const [side, setSide] = useState<"top" | "bottom">(inline ? inlineSide : prefer);
   const filterable = itemCount(entries) > (filter?.threshold ?? MENU_FILTER_THRESHOLD);
   const filterLabel = filter?.label ?? t("menu.filter");
   const noMatch = filter?.empty ?? t("menu.noMatch");
@@ -629,12 +664,13 @@ function AnchoredContent({
           // the list's whole height in place of its capped one
           contentHeight: el.offsetHeight - list.clientHeight + list.scrollHeight,
           gap: sideOffset,
+          prefer,
         }).side,
       );
     const item = list.querySelector<HTMLElement>(CHECKED_SELECTOR);
     if (item && item.offsetTop + item.offsetHeight > list.clientHeight)
       list.scrollTop = item.offsetTop + item.offsetHeight - list.clientHeight;
-  }, [inline, sideOffset, triggerRef]);
+  }, [inline, prefer, sideOffset, triggerRef]);
   // After Radix has focused the menu: a listbox without a filter starts on its selected option
   // (else its first), as a native select does.
   useEffect(() => {

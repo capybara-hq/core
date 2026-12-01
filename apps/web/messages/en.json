@@ -1806,9 +1806,9 @@
         "fullAccess": "Auto"
       },
       "description": {
-        "requestApproval": "Asks you before every approval.",
-        "approveForMe": "A review model decides for you and asks you when unsure.",
-        "fullAccess": "Doesn't ask; the agent acts freely. Approvals that need someone else, and secrets only you can enter, still come to you."
+        "requestApproval": "Asks you before every step",
+        "approveForMe": "A review model decides for you and asks when unsure",
+        "fullAccess": "No more asking, except for keys or others' approval"
       },
       "reason": {
         "checking": "Checking this device…",
@@ -1839,7 +1839,7 @@
       "changed": "Permissions changed. Changes apply to new operations. Work already started keeps its starting permissions.",
       "conflict": "The permissions or their scope changed meanwhile. Check the current choice and choose again.",
       "unknownOutcome": "No answer arrived, so the change may or may not have been saved. The value shown is the last confirmed one.",
-      "modeHint": "⇧Tab to switch"
+      "modeSwitch": "to switch"
     },
     "onboardingDraft": "From the getting-started checklist · review, then send",
     "firstSend": {
@@ -2042,7 +2042,8 @@
     },
     "overview": {
       "about": "About",
-      "noReport": "The device's provider did not answer."
+      "noReport": "The device's provider did not answer.",
+      "notStarted": "This device hasn't started yet. Its provider's description appears after first use."
     },
     "files": {
       "title": "Files"
@@ -2645,6 +2646,7 @@
   },
   "connectors": {
     "title": "Connectors",
+    "description": "The connectors this organization can use. Org admins add and configure them; members connect the ones that sign in per person.",
     "new": "Add connector",
     "myConnections": "My connections",
     "empty": "No connectors yet.",
@@ -3612,13 +3614,20 @@
       "followingHint": "A change here applies to this org only and does not affect other orgs.",
       "ownConfig": "This org uses its own configuration",
       "compare": "Compare with the platform",
-      "usePlatform": "Use the platform configuration",
-      "resetBody": "This org's own configuration, keys included, will be deleted, and the org will follow the platform again.",
+      "clear": "Clear org config",
+      "clearTitle": "Clear the org config?",
+      "clearBody": "This organization's own config, keys included, is deleted; the platform's config applies after that.",
+      "clearBodyUnconfigured": "This organization's own config, keys included, is deleted. The platform has no config yet, so the extension stays unconfigured in this organization and cannot be used.",
       "firstEdit": "After this change the org uses its own configuration and needs its own keys.",
       "take": "Use the platform value",
-      "platformConfigured": "Configured by the platform",
-      "orgConfigured": "Configured by this org",
+      "configured": "Configured",
       "unconfigured": "Not configured",
+      "notSet": "Not set",
+      "yes": "Yes",
+      "no": "No",
+      "items": "{count, plural, one {# item} other {# items}}",
+      "itemsWithNames": "{count}: {names}",
+      "fields": "{count, plural, one {# field} other {# fields}}",
       "compareHint": "Each value that differs from the platform. Secrets show only whether they are configured and are never compared.",
       "same": "No value differs from the platform.",
       "orgValue": "This org: {value}",
@@ -3629,7 +3638,7 @@
       "cancel": "Cancel",
       "saved": "Saved",
       "taken": "Platform value taken",
-      "resetDone": "Now following the platform",
+      "resetDone": "Cleared the org config",
       "saveInvalid": "The config is invalid. Check the marked fields.",
       "loadFailed": "The configuration cannot be loaded.",
       "retry": "Retry"
@@ -3787,7 +3796,7 @@
     "confirm": "Connect",
     "deny": "Deny",
     "doneTitle": "Connected",
-    "doneHint": "Go back to the terminal; the machine is ready to use.",
+    "doneHint": "This machine is connected. You can go back to the terminal.",
     "openDevice": "Open device",
     "deniedTitle": "Denied",
     "deniedHint": "This machine will not be connected.",

@@ -363,7 +363,71 @@ describe("groupProcess", () => {
     expect(block(resumed, 1).state).toBe("running");
   });
 
-  it("a reply splits the process while a tool's files and output card stay after it", () => {
+  it("splits a run at each file delivery and keeps block keys as generated images arrive", () => {
+    const image = (seq: number, callId: string, id: string) =>
+      ev(seq, "artifact_created", {
+        callId,
+        artifactId: id,
+        name: `${id}.png`,
+        contentType: "image/png",
+        size: 10,
+        sourcePath: `/work/${id}.png`,
+      });
+    const generating = [
+      runStarted(1),
+      step(2, [{ type: "tool_call", id: "gen", name: "GenerateImage", input: { prompt: "cat" } }]),
+      ev(3, "tool_call_started", { step: 0, callId: "gen", toolKey: "GenerateImage" }),
+    ];
+    const firstDelivery = [...generating, image(4, "gen", "first")];
+    const live = [
+      ...firstDelivery,
+      result(5, "gen", "GenerateImage"),
+      step(6, [{ type: "tool_call", ...bash("b") }], 1),
+      image(7, "b", "second"),
+      result(8, "b", "Bash", { step: 1 }),
+      answer(9, "Here are both images."),
+    ];
+    const before = build(generating);
+    const after = build(firstDelivery);
+    expect(before.map((e) => [e.kind, e.key])).toEqual(after.map((e) => [e.kind, e.key]));
+    expect(before[1]).toMatchObject({ kind: "files", images: [{ kind: "generating" }] });
+    expect(after[1]).toMatchObject({
+      kind: "files",
+      images: [{ kind: "image", file: { id: "first" } }],
+    });
+    expect(after[1]?.key).toBe(`${block(after).steps[0]?.key}:files`);
+
+    const running = groupProcess(buildTimeline(live, [], INFO, "en"), runStats(live));
+    expect(kinds(running)).toEqual(["process", "files", "process", "files", "prose"]);
+    expect(blocks(running).map((b) => [b.key, b.state, b.durationMs])).toEqual([
+      ["pr1:0", "running", null],
+      ["pr1:1", "running", null],
+    ]);
+    expect(blocks(running).map((b) => b.steps)).toMatchObject([
+      [{ kind: "tools", rows: [{ callId: "gen" }] }],
+      [{ kind: "tools", rows: [{ callId: "b" }] }],
+    ]);
+    expect(block(running).clock).toBeNull();
+    expect(block(running, 1).clock).not.toBeNull();
+
+    const done = build([...live, runFinished(10)]);
+    expect(kinds(done)).toEqual(["process", "files", "process", "files", "prose", "run"]);
+    expect(blocks(done).map((b) => b.key)).toEqual(blocks(running).map((b) => b.key));
+    expect(blocks(done).map((b) => b.state)).toEqual(["finished", "finished"]);
+    expect(block(done).durationMs).toBeNull();
+    expect(block(done, 1).durationMs).toBeGreaterThan(0);
+
+    const waitingForNextStep = live.slice(0, 5);
+    const planning = groupProcess(
+      buildTimeline(waitingForNextStep, [], INFO, "en"),
+      runStats(waitingForNextStep),
+      true,
+    );
+    expect(kinds(planning)).toEqual(["process", "files", "process"]);
+    expect(block(planning, 1)).toMatchObject({ key: "pr1:1", planning: true });
+  });
+
+  it("a reply and a file delivery split the process while an output card stays outside", () => {
     const out = build([
       user(1, "go"),
       runStarted(2),
@@ -382,13 +446,10 @@ describe("groupProcess", () => {
       answer(8, "Report ready."),
       step(9, [{ type: "tool_call", ...bash("c") }], 3),
     ]);
-    expect(kinds(out)).toEqual(["user", "process", "files", "card", "prose", "process"]);
-    expect(kinds(railItems(block(out, 0), () => undefined).items)).toEqual([
-      "narration",
-      "tool",
-      "tool",
-    ]);
+    expect(kinds(out)).toEqual(["user", "process", "files", "card", "process", "prose", "process"]);
+    expect(kinds(railItems(block(out, 0), () => undefined).items)).toEqual(["narration", "tool"]);
     expect(kinds(block(out, 1).steps)).toEqual(["tools"]);
+    expect(kinds(block(out, 2).steps)).toEqual(["tools"]);
   });
 
   it("parallel sub-agents end the block, a single sync one is a step", () => {

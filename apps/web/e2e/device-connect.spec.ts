@@ -71,7 +71,7 @@ test("connect a machine: authorize → confirm on /devices/link → token → th
     await expect(page.getByText(zh.deviceLink.disclosure)).toBeVisible();
     await expect(page.getByRole("textbox", { name: zh.deviceLink.name })).toHaveValue(machine);
     await page.getByRole("button", { name: zh.deviceLink.confirm }).click();
-    await expect(page.getByText(zh.deviceLink.doneTitle)).toBeVisible();
+    await expect(page.getByRole("heading", { name: zh.deviceLink.doneTitle })).toBeVisible();
 
     // the program's next poll, one interval after the last, gets the credential
     let interval = 5;

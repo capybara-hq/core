@@ -1,4 +1,4 @@
-export { AuthPage } from "./auth-page";
+export { AuthPage, type AuthPageResult, type AuthResultTone } from "./auth-page";
 export {
   CHAT_MIN,
   ConversationPage,

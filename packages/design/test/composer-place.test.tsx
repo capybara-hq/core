@@ -231,7 +231,7 @@ describe("the control row with the top strip", () => {
     );
   });
 
-  it("hands the settings chip the model and effort only, reading the model's name", async () => {
+  it("hands the settings chip only the model when the mode menu has the effort", async () => {
     const user = userEvent.setup();
     wrap(<ComposerBox {...props()} />);
     const chip = document.querySelector('[data-part="composer-options"]') as HTMLElement;
@@ -243,8 +243,7 @@ describe("the control row with the top strip", () => {
     const groups = [...sheet.querySelectorAll('[data-part="options-group"]')].map((g) =>
       g.getAttribute("data-group"),
     );
-    // the effort moves into the model's sheet; no device, no permission (the mode button holds it)
-    expect(groups).toEqual(["model", "effort"]);
+    expect(groups).toEqual(["model"]);
   });
 });
 
@@ -356,15 +355,16 @@ describe("review fixes", () => {
     );
   });
 
-  it("moves the effort out of the mode menu below 600, into the model's sheet", async () => {
+  it("keeps the effort in the compact mode menu", async () => {
     vi.stubGlobal("matchMedia", matchMediaFor(390).matchMedia);
     const user = userEvent.setup();
     wrap(<ComposerBox {...props()} />);
     const button = screen.getByRole("button", { name: /^权限/ });
-    expect(button.getAttribute("aria-label")).toBe("权限: 帮我批准");
+    expect(button.getAttribute("aria-label")).toBe("权限: 帮我批准: 思考档位 高");
     await user.click(button);
     const menu = screen.getByRole("menu");
-    expect(within(menu).queryByRole("group", { name: "思考档位" })).toBeNull();
+    expect(menu.getAttribute("data-compact-sheet")).toBe("true");
+    expect(within(menu).getByRole("group", { name: "思考档位" })).toBeTruthy();
   });
 
   it("keeps the effort in the mode menu from 600 up", async () => {
@@ -432,7 +432,7 @@ describe("review fixes", () => {
     expect(hint.textContent).toBe("不能换设备; 不能换项目");
   });
 
-  it("moves the effort out of the mode menu on a touch device at 800", async () => {
+  it("keeps the effort in the mode menu on a touch device at 800", async () => {
     const sized = matchMediaFor(800).matchMedia;
     vi.stubGlobal("matchMedia", (q: string) =>
       q === "(pointer: coarse)" || q === "(any-pointer: coarse)"
@@ -442,7 +442,7 @@ describe("review fixes", () => {
     const user = userEvent.setup();
     wrap(<ComposerBox {...props()} />);
     await user.click(screen.getByRole("button", { name: /^权限/ }));
-    expect(within(screen.getByRole("menu")).queryByRole("group", { name: "思考档位" })).toBeNull();
+    expect(within(screen.getByRole("menu")).getByRole("group", { name: "思考档位" })).toBeTruthy();
   });
 
   it("keeps the project heading and its notice while the projects load", async () => {

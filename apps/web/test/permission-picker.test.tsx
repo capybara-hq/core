@@ -83,7 +83,7 @@ function Harness({ deviceId, project, deviceLabel = "Laptop", initial }: Where) 
           model: { label: "Model", value: "gpt-6", groups: [], onPick: () => {} },
           effort,
         }}
-        mode={modeMenuFromPickers(choice.picker, effort, "⇧Tab to switch")}
+        mode={modeMenuFromPickers(choice.picker, effort, { keys: ["⇧", "Tab"], text: "to switch" })}
         send={{ mode: "send", onClick: () => {} }}
       />
       <output data-testid="selection">{JSON.stringify(choice.selection ?? null)}</output>
@@ -192,12 +192,13 @@ describe("the permission choice in the composer", () => {
         (i) => document.getElementById(i.getAttribute("aria-describedby") ?? "")?.textContent,
       ),
     ).toEqual([
-      "Asks you before every approval.",
-      "A review model decides for you and asks you when unsure.",
-      "Doesn't ask; the agent acts freely. Approvals that need someone else, and secrets only you can enter, still come to you.",
+      "Asks you before every step",
+      "A review model decides for you and asks when unsure",
+      "No more asking, except for keys or others' approval",
     ]);
     // the head hints the shortcut; no explanation closes the menu, not even for an unprobed device
-    expect(menu.textContent).toContain("⇧Tab to switch");
+    expect(within(menu).getByText("to switch")).toBeTruthy();
+    expect([...menu.querySelectorAll("kbd")].map((key) => key.textContent)).toEqual(["⇧", "Tab"]);
     expect(menu.querySelectorAll('[data-part="menu-note"]')).toHaveLength(0);
     // the effort sits under the profiles
     expect(within(menu).getByRole("group", { name: "Effort" })).toBeTruthy();
@@ -232,9 +233,9 @@ describe("the permission choice in the composer", () => {
         i.querySelector('[data-part="menu-desc"]')?.textContent,
       ]),
     ).toEqual([
-      ["请求批准", "每个审批都先问你。"],
-      ["帮我批准", "审查模型替你判断，拿不准时问你。"],
-      ["自动模式", "不再询问，智能体可以自由操作；需要别人批准的、需要你输入密钥的仍会出现。"],
+      ["请求批准", "每一步都先问你"],
+      ["帮我批准", "审查模型替你判断，拿不准再问你"],
+      ["自动模式", "不再询问，需要密钥或他人批准时除外"],
     ]);
     expect(menu.textContent).not.toMatch(/agent/i);
   });

@@ -55,7 +55,7 @@ export function CredentialFields({
       <Field label={t("tokenLabel")}>
         <Input
           type="password"
-          autoComplete="off"
+          autoComplete="new-password"
           value={values.token}
           onChange={(e) => onChange({ ...values, token: e.target.value })}
         />
@@ -75,7 +75,7 @@ export function CredentialFields({
         <Field label={t("passwordLabel")}>
           <Input
             type="password"
-            autoComplete="off"
+            autoComplete="new-password"
             value={values.password}
             onChange={(e) => onChange({ ...values, password: e.target.value })}
           />
@@ -88,7 +88,7 @@ export function CredentialFields({
       <Field key={n} label={t("headerValueLabel", { name: n })}>
         <Input
           type="password"
-          autoComplete="off"
+          autoComplete="new-password"
           value={values.headers[n] ?? ""}
           onChange={(e) =>
             onChange({ ...values, headers: { ...values.headers, [n]: e.target.value } })
@@ -147,7 +147,7 @@ export function OAuthClientFields({
       >
         <Input
           type="password"
-          autoComplete="off"
+          autoComplete="new-password"
           value={values.clientSecret}
           onChange={(e) => onChange({ ...values, clientSecret: e.target.value })}
         />

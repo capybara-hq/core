@@ -230,9 +230,26 @@ describe("one device page for every provider", () => {
     expect(screen.getByText(E.network.limited.owner)).toBeTruthy();
   });
 
-  it("a device without a report says its provider did not answer", async () => {
-    await renderDevice(dev({ report: null }));
+  it.each([
+    ["en", E],
+    ["zh", Z],
+  ] as const)(
+    "explains the missing report before a cloud device first starts (%s)",
+    async (locale, messages) => {
+      await renderDevice(dev({ report: null }), { locale });
+      expect(await screen.findByText(messages.overview.notStarted)).toBeTruthy();
+      expect(screen.queryByText(messages.overview.noReport)).toBeNull();
+    },
+  );
+
+  it.each([
+    ["a suspended cloud device", { instance: { status: "suspended", lastUsedAt: T } }],
+    ["a cloud device with lost files", { filesLost: true }],
+    ["a dial-in device", { provider: "device-local" }],
+  ] as const)("%s without a report says its provider did not answer", async (_name, device) => {
+    await renderDevice(dev({ ...device, report: null }));
     expect(await screen.findByText(E.overview.noReport)).toBeTruthy();
+    expect(screen.queryByText(E.overview.notStarted)).toBeNull();
   });
 
   it("the nameplate names the provider; a dial-in device shows its machine's version", async () => {

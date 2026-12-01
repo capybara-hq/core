@@ -1794,9 +1794,9 @@
         "fullAccess": "自动模式"
       },
       "description": {
-        "requestApproval": "每个审批都先问你。",
-        "approveForMe": "审查模型替你判断，拿不准时问你。",
-        "fullAccess": "不再询问，智能体可以自由操作；需要别人批准的、需要你输入密钥的仍会出现。"
+        "requestApproval": "每一步都先问你",
+        "approveForMe": "审查模型替你判断，拿不准再问你",
+        "fullAccess": "不再询问，需要密钥或他人批准时除外"
       },
       "reason": {
         "checking": "正在检查此设备…",
@@ -1827,7 +1827,7 @@
       "changed": "权限已更改。更改只对新的操作生效，已开始的工作保留开始时的权限。",
       "conflict": "权限或其范围已在此期间变化，请查看当前选择后重新选择。",
       "unknownOutcome": "未收到回应，更改可能已保存，也可能未保存。显示的是上次确认的值。",
-      "modeHint": "⇧Tab 切换"
+      "modeSwitch": "切换"
     },
     "onboardingDraft": "来自上手清单 · 确认后按发送",
     "firstSend": {
@@ -2030,7 +2030,8 @@
     },
     "overview": {
       "about": "说明",
-      "noReport": "设备的提供方没有回应。"
+      "noReport": "设备的提供方没有回应。",
+      "notStarted": "设备还没有启动过，第一次使用时会显示提供方的说明。"
     },
     "files": {
       "title": "文件"
@@ -2633,6 +2634,7 @@
   },
   "connectors": {
     "title": "连接器",
+    "description": "本组织能用的连接器。组织管理员添加和配置；需要每人登录的连接器，由成员各自连接。",
     "new": "添加连接器",
     "myConnections": "我的连接",
     "empty": "还没有连接器。",
@@ -3600,13 +3602,20 @@
       "followingHint": "在这里的修改只对本组织生效，不影响其他组织。",
       "ownConfig": "本组织使用自己的配置",
       "compare": "与平台对比",
-      "usePlatform": "使用平台配置",
-      "resetBody": "将删除本组织自己的配置（包括密钥），之后跟随平台的配置。",
+      "clear": "清空组织配置",
+      "clearTitle": "清空组织配置？",
+      "clearBody": "将删除本组织自己的配置（包括密钥），之后使用平台的配置。",
+      "clearBodyUnconfigured": "将删除本组织自己的配置（包括密钥）。平台还没有配置，清空后这个扩展在本组织会变成待配置，无法使用。",
       "firstEdit": "修改后本组织将使用自己的配置，需要填写自己的密钥。",
       "take": "采用平台值",
-      "platformConfigured": "平台已配置",
-      "orgConfigured": "本组织已配置",
+      "configured": "已配置",
       "unconfigured": "未配置",
+      "notSet": "未设置",
+      "yes": "是",
+      "no": "否",
+      "items": "{count} 项",
+      "itemsWithNames": "{count}：{names}",
+      "fields": "{count} 个字段",
       "compareHint": "逐项列出与平台不同的取值；密钥只显示是否已配置，不做比较。",
       "same": "与平台的取值没有差别。",
       "orgValue": "本组织：{value}",
@@ -3617,7 +3626,7 @@
       "cancel": "取消",
       "saved": "已保存",
       "taken": "已采用平台值",
-      "resetDone": "已改为跟随平台",
+      "resetDone": "已清空组织配置",
       "saveInvalid": "配置不正确，请检查标出的字段。",
       "loadFailed": "无法读取配置。",
       "retry": "重试"
@@ -3775,7 +3784,7 @@
     "confirm": "确认连接",
     "deny": "拒绝",
     "doneTitle": "已连接",
-    "doneHint": "回到终端，这台机器已经可以使用了。",
+    "doneHint": "这台机器已连接，可以回到终端继续了。",
     "openDevice": "查看设备",
     "deniedTitle": "已拒绝",
     "deniedHint": "这台机器不会连接。",

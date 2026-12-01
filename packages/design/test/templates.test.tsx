@@ -208,6 +208,78 @@ describe("页面模板根节点与页头", () => {
     });
   });
 
+  describe("AuthPage result", () => {
+    it.each([
+      { tone: "success" as const, icon: "circle-check" },
+      { tone: "neutral" as const, icon: "circle-x" },
+      { tone: "danger" as const, icon: "circle-alert" },
+    ])(
+      "renders the centered status icon, heading and full-width actions for $tone",
+      ({ tone, icon }) => {
+        const style = document.createElement("style");
+        style.textContent = readFileSync(
+          resolve(import.meta.dirname, "../src/styles/templates.css"),
+          "utf8",
+        );
+        document.head.append(style);
+        try {
+          const { container } = zh(
+            <AuthPage title="Connected" subtitle="Ready to continue." result={{ tone }}>
+              <button type="button" className="cb-btn">
+                Open device
+              </button>
+              <button type="button" className="cb-btn">
+                Go home
+              </button>
+            </AuthPage>,
+          );
+          const card = container.querySelector('[data-part="auth-card"]');
+          expect(card?.getAttribute("data-result")).toBe(tone);
+          const badge = container.querySelector('[data-part="auth-result-icon"]');
+          expect(badge?.getAttribute("data-tone")).toBe(tone);
+          expect(badge?.querySelector(`[data-icon="${icon}"]`)).not.toBeNull();
+          const head = container.querySelector(".cb-auth-head");
+          if (head === null) throw new Error("Missing AuthPage heading");
+          expect(getComputedStyle(head).textAlign).toBe("center");
+          expect(getComputedStyle(head).alignItems).toBe("center");
+          const actions = container.querySelector('[data-part="auth-actions"]');
+          if (actions === null) throw new Error("Missing AuthPage actions");
+          expect(actions.querySelectorAll("button")).toHaveLength(2);
+          expect(getComputedStyle(actions).flexDirection).toBe("column");
+          for (const btn of actions.querySelectorAll("button")) {
+            expect(getComputedStyle(btn).width).toBe("100%");
+          }
+        } finally {
+          style.remove();
+        }
+      },
+    );
+
+    it("omits the action container when a result card has no children", () => {
+      const style = document.createElement("style");
+      style.textContent = readFileSync(
+        resolve(import.meta.dirname, "../src/styles/templates.css"),
+        "utf8",
+      );
+      document.head.append(style);
+      try {
+        const { container } = zh(
+          <AuthPage
+            title="Done"
+            subtitle="You can close this page."
+            result={{ tone: "success" }}
+          />,
+        );
+        expect(container.querySelector('[data-part="auth-actions"]')).toBeNull();
+        const head = container.querySelector(".cb-auth-head");
+        if (head === null) throw new Error("Missing AuthPage heading");
+        expect(getComputedStyle(head).marginBottom).toBe("0px");
+      } finally {
+        style.remove();
+      }
+    });
+  });
+
   it("其他模板不含 Dither", () => {
     zh(<OverviewPage header={header}>x</OverviewPage>);
     expect(document.querySelector(".cb-dither")).toBeNull();

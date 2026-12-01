@@ -689,7 +689,7 @@
     const size = Number(el.dataset.size || 16);
     const paths = ICONS[name];
     if (!paths) throw new Error(`unknown icon ${name}`);
-    const svg = `<svg class="cb-icon" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths.join("")}</svg>`;
+    const svg = `<svg class="cb-icon" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${size === 20 ? 1.2 : 1.5}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths.join("")}</svg>`;
     el.insertAdjacentHTML("afterend", svg);
     el.remove();
   }
