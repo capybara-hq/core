@@ -12,6 +12,7 @@ import { TITLE_QUEUE } from "../../src/conversations/titles.js";
 import { createDb } from "../../src/db/pool.js";
 import { DialInGateway } from "../../src/dial-in/gateway.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { PRESENCE_INTERVAL_MS } from "../../src/infra/presence/replica-presence.js";
 import { bullConnectionOptions } from "../../src/infra/queue/redis-connection.js";
 import { RUN_QUEUE_NAME } from "../../src/runtime/run-jobs.js";
@@ -240,11 +241,16 @@ describe("AdminHealthService.read", () => {
 
   it("the database failing: its numbers are null, the Redis numbers stay", async () => {
     const svc = k.app.get(AdminHealthService);
+    const readScope = vi.fn(currentScope);
     const spy = vi.spyOn(k.app.get(KernelDb), "db", "get").mockImplementation(() => {
+      readScope();
       throw new Error("database down");
     });
     try {
-      const h = await svc.read();
+      const h = await withOrgScope("calling-org", () => svc.read());
+      expect(readScope.mock.results.map((result) => result.value)).toContainEqual(
+        expect.objectContaining({ kind: "platform" }),
+      );
       expect(h.unavailable).toEqual(["database"]);
       expect(h.channels).toEqual({
         online: 2,

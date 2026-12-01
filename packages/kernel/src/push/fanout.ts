@@ -1,6 +1,7 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { type OutboxJob, OutboxService } from "../infra/outbox/outbox.service.js";
@@ -14,7 +15,7 @@ import {
   pushDeliverJobId,
 } from "./jobs.js";
 import { PushPreferencesService } from "./preferences.service.js";
-import { resolveRecipients } from "./recipients.js";
+import { resolvePushOrg, resolveRecipients } from "./recipients.js";
 import { PushRegistrationsService } from "./registrations.service.js";
 import { renderPushMessage } from "./texts.js";
 
@@ -42,7 +43,6 @@ export class PushFanout {
   ) {}
 
   /** Owes the deliveries of one event; returns how many outbox rows it wrote. */
-  @Transactional()
   async run(data: PushFanoutData): Promise<number> {
     const cfg = this.config.get();
     const publicUrl = cfg.http.publicUrl;
@@ -50,8 +50,20 @@ export class PushFanout {
       this.log.warn("push fanout skipped: http.publicUrl is not set", { eventId: data.eventId });
       return 0;
     }
+    const orgId = await resolvePushOrg(this.kdb.db, data.source);
+    if (orgId === undefined) return 0;
+    return withOrgScope(orgId, () => this.oweDeliveries(data, orgId, publicUrl, cfg.push.previews));
+  }
+
+  @Transactional()
+  private async oweDeliveries(
+    data: PushFanoutData,
+    orgId: string,
+    publicUrl: string,
+    previews: "off" | "titles",
+  ): Promise<number> {
     const origin = new URL(publicUrl).origin;
-    const resolved = await resolveRecipients(this.kdb.db, data.source);
+    const resolved = await resolveRecipients(this.kdb.db, orgId, data.source);
     if (resolved === null) return 0;
     const enabled = await this.preferences.enabledFor(resolved.accountIds, resolved.category);
     if (enabled.size === 0) return 0;
@@ -65,7 +77,7 @@ export class PushFanout {
         eventId: data.eventId,
         registrationId: reg.id,
         accountId: reg.account_id,
-        message: renderPushMessage(push, reg.locale, cfg.push.previews, origin),
+        message: renderPushMessage(push, reg.locale, previews, origin),
       },
       orgId: resolved.orgId,
     }));
