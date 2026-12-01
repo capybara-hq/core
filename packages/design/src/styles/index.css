@@ -30,3 +30,4 @@
 @import "./agent-map.css" layer(design);
 @import "./pull-refresh.css" layer(design);
 @import "./touch.css" layer(design);
+@import "./onboarding-checklist.css" layer(design);

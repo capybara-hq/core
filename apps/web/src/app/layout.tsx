@@ -1,7 +1,6 @@
 import "@capybara-hq/design/styles.css";
 // A server component imports only the stateless subpaths (the main entry holds createContext, a
 // client module).
-import { ShellEnvironmentScript } from "@capybara-hq/design/shell-environment";
 import { parseTheme, THEME_COOKIE } from "@capybara-hq/design/theme";
 import type { Metadata, Viewport } from "next";
 import { cookies, headers } from "next/headers";
@@ -10,6 +9,7 @@ import { getLocale, getTranslations } from "next-intl/server";
 import type { ReactNode } from "react";
 import { DesignRoot } from "../components/design-root";
 import { QueryProvider } from "../components/QueryProvider";
+import { ShellEnvironmentHead } from "../components/ShellEnvironmentHead";
 import { isAppLocale, routing } from "../i18n/routing";
 import type { PlatformMeta } from "../lib/app-auth";
 import { NONCE_HEADER } from "../lib/headers";
@@ -105,7 +105,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   return (
     <html lang={locale} data-theme={theme} suppressHydrationWarning>
       <head>
-        <ShellEnvironmentScript nonce={nonce} />
+        <ShellEnvironmentHead nonce={nonce} />
         <link
           rel="preload"
           href={REGULAR_FONT}

@@ -522,6 +522,18 @@ export type UnusableProvider = {
   orgCanFix: boolean;
 } & ({ reason: "list_failed"; errorKind: ModelListErrorKind } | { reason: "no_chat_models" });
 
+export const OPTIONAL_STEP_IDS = [
+  "members",
+  "sandbox",
+  "connectors",
+  "channels",
+  "skills",
+  "connections",
+  "device",
+] as const;
+
+export type OptionalStepId = (typeof OPTIONAL_STEP_IDS)[number];
+
 /**
  * Whether the org can run (`GET /orgs/:id/readiness`): `ready` when the org has a chat model an
  * agent can pick (the agent form's list), and the number of agents the caller can see.
@@ -540,6 +552,8 @@ export interface OrgReadiness {
   /** With `no_models`: the providers that are on but give no model. */
   unusableProviders: UnusableProvider[];
   agents: number;
+  optional: Record<OptionalStepId, boolean>;
+  checklistDismissed: boolean;
 }
 
 /** Whether a conversation can start: a loaded model provider and an agent the viewer can see. */
@@ -548,6 +562,9 @@ export function setupReady(r: OrgReadiness): boolean {
 }
 
 export const getReadiness = (orgId: string) => apiFetch<OrgReadiness>(`${base(orgId)}/readiness`);
+
+export const dismissOnboardingChecklist = (orgId: string) =>
+  apiFetch<void>(`${base(orgId)}/readiness/dismiss`, { method: "POST" });
 
 export const listAgents = (orgId: string) => apiFetch<{ agents: Agent[] }>(`${base(orgId)}/agents`);
 

@@ -119,7 +119,12 @@ export default defineExtension({
   config: { deployment: Deployment },
   permissions: {
     models: [
-      { purpose: "model-eval.summarize", kind: "chat", label: { zh: "摘要", en: "Summarize" } },
+      {
+        purpose: "model-eval.summarize",
+        kind: "chat",
+        label: { zh: "摘要", en: "Summarize" },
+        description: { zh: "概括评测结果。", en: "Summarize evaluation results." },
+      },
     ],
   },
   setup(ctx) {

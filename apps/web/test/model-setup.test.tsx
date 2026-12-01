@@ -10,7 +10,7 @@ import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api"
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
-import { renderFrame, shellOf } from "./support/shell";
+import { NOT_READY, renderFrame, shellOf } from "./support/shell";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -21,12 +21,14 @@ vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 // this org has not switched on (or that waits for the org's config).
 
 const NOT_ENABLED: OrgReadiness = {
+  ...NOT_READY,
   modelProvider: "org_fixable",
   orgFixableProviders: [{ provider: "anthropic", reason: "not_enabled" }],
   unusableProviders: [],
   agents: 0,
 };
 const MODEL_READY: OrgReadiness = {
+  ...NOT_READY,
   modelProvider: "ready",
   orgFixableProviders: [],
   unusableProviders: [],
@@ -157,7 +159,7 @@ afterEach(() => {
 });
 
 describe("the opt-in provider case, end to end in the web app", () => {
-  it("fresh org, a platform provider not on here: the org admin's setup step leads to /settings/models, 启用 there makes the model ready", async () => {
+  it("the setup step opens the service list and enabling a provider makes the model ready", async () => {
     const { calls } = orgKernel([anthropic(), SEARCH]);
     // the setup home: the model step is the org admin's to do, with the not-enabled copy
     resetNavigation("/");
@@ -197,8 +199,7 @@ describe("the opt-in provider case, end to end in the web app", () => {
     await vi.waitFor(() =>
       expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({ enabled: true }),
     );
-    // readiness is read again: the frame's model step is done, the warn line gone, the row on and
-    // the catalog below lists the provider's models
+    // The refreshed catalog contributes the model count and the provider detail link.
     await vi.waitFor(() => expect(sidebarModel()?.getAttribute("data-state")).toBe("done"));
     expect(gets(calls, "/api/v1/orgs/o1/readiness")).toBeGreaterThan(0);
     await vi.waitFor(() =>
@@ -209,15 +210,17 @@ describe("the opt-in provider case, end to end in the web app", () => {
         .getByText("Anthropic 模型")
         .closest("li") as HTMLElement,
     );
-    await vi.waitFor(() => expect(onRow.getByText(zh.extensions.enabled)).toBeTruthy());
+    await vi.waitFor(() => expect(onRow.getByText("1 个模型")).toBeTruthy());
     const on = onRow.getByRole("switch", {
       name: zh.models.org.providers.enableLabel.replace("{plugin}", "Anthropic 模型"),
     });
     expect(on.getAttribute("aria-checked")).toBe("true");
-    expect(await screen.findByRole("switch", { name: "Claude X" })).toBeTruthy();
+    expect(onRow.getByRole("link", { name: "Anthropic 模型" }).getAttribute("href")).toBe(
+      "/settings/models/anthropic",
+    );
   });
 
-  it("启用 invalidates the org's readiness, models, catalog and purposes", async () => {
+  it("enabling a service invalidates readiness, models, catalog and purposes", async () => {
     const { calls } = orgKernel([anthropic()]);
     await renderRouteWithCache("/settings/models", lastStubRoutes(), {
       me: orgAdmin,
@@ -285,6 +288,7 @@ describe("setup steps for the model by role", () => {
     renderFrame(
       shellOf(ME, {
         readiness: {
+          ...NOT_READY,
           modelProvider: "none",
           orgFixableProviders: [],
           unusableProviders: [],
@@ -299,6 +303,7 @@ describe("setup steps for the model by role", () => {
     renderFrame(
       shellOf(orgAdmin, {
         readiness: {
+          ...NOT_READY,
           modelProvider: "none",
           orgFixableProviders: [],
           unusableProviders: [],
@@ -314,6 +319,7 @@ describe("setup steps for the model by role", () => {
 
 /** A provider on in the org whose platform key the vendor rejects (the Test1 case). */
 const AUTH_FAILED = (orgCanFix: boolean): OrgReadiness => ({
+  ...NOT_READY,
   modelProvider: "no_models",
   orgFixableProviders: [],
   unusableProviders: [
@@ -329,6 +335,7 @@ const AUTH_FAILED = (orgCanFix: boolean): OrgReadiness => ({
 });
 /** A provider that lists, but no chat model is on in the org (the org switched them off). */
 const NO_CHAT: OrgReadiness = {
+  ...NOT_READY,
   modelProvider: "no_models",
   orgFixableProviders: [],
   unusableProviders: [
@@ -413,8 +420,153 @@ describe("setup steps while providers are on but give no model (no_models)", () 
   });
 });
 
-describe("/settings/models: 模型服务", () => {
-  it("a service that needs config: 配置 opens its Sheet with the overridable fields; its own save sends the values", async () => {
+describe("/settings/models: model services", () => {
+  it("joins service status by plugin and links only enabled services to their own details", async () => {
+    const service = (plugin: string, enabled: boolean) =>
+      anthropic({ plugin, enabled, displayName: null });
+    orgKernel([
+      service("alpha", true),
+      service("missing-config", true),
+      service("broken", true),
+      service("off", false),
+    ]);
+    stubApi({
+      ...lastStubRoutes(),
+      "GET /api/v1/orgs/o1/models/catalog": () =>
+        json(200, {
+          providers: [
+            {
+              plugin: "alpha",
+              provider: "wire-alpha",
+              status: "ok",
+              models: [CHAT],
+              icon: "/model-icon.svg",
+            },
+            {
+              plugin: "missing-config",
+              provider: "missing-config",
+              status: "needs_config",
+              models: [],
+            },
+            { plugin: "broken", provider: "broken", status: "error", models: [] },
+          ],
+        }),
+    });
+    const { navigate } = await renderRouteWithCache("/settings/models", lastStubRoutes());
+    const list = await screen.findByRole("list", { name: en.models.org.providers.title });
+    const row = (name: string) => within(within(list).getByText(name).closest("li") as HTMLElement);
+    const alpha = row("alpha");
+    expect(alpha.getByText("1 model")).toBeTruthy();
+    expect(alpha.getByText("alpha · v0.1.0")).toBeTruthy();
+    expect(alpha.getByText("alpha").closest("li")?.querySelector("img")?.getAttribute("src")).toBe(
+      "/model-icon.svg",
+    );
+    expect(
+      row("missing-config").getByText(en.extensions.needsConfig).getAttribute("data-tone"),
+    ).toBe("accent");
+    expect(
+      row("broken").getByText(en.models.serviceStatus.connectionFailed).getAttribute("data-tone"),
+    ).toBe("fail");
+    expect(row("off").getByText(en.extensions.disabled).getAttribute("data-tone")).toBe("default");
+    expect(row("off").queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+    const href = alpha.getByRole("link", { name: "alpha" }).getAttribute("href");
+    expect(href).toBe("/settings/models/alpha");
+    resetNavigation("/settings/models/alpha");
+    await navigate("/settings/models/alpha");
+    expect(screen.getByRole("table", { name: "alpha" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Claude X" })).toBeTruthy();
+    expect(
+      within(screen.getByRole("banner"))
+        .getByRole("link", { name: en.path.org.models })
+        .getAttribute("href"),
+    ).toBe("/settings/models");
+    expect(screen.queryByRole("columnheader", { name: en.models.admin.columns.input })).toBeNull();
+  });
+
+  it.each(["needs_config", "error"] as const)(
+    "opens configuration from the %s detail state",
+    async (status) => {
+      orgKernel([anthropic({ enabled: true, configurable: true, overrideState: "following" })]);
+      stubApi({
+        ...lastStubRoutes(),
+        "GET /api/v1/orgs/o1/models/catalog": () =>
+          json(200, {
+            providers: [
+              {
+                plugin: "anthropic",
+                provider: "anthropic",
+                status,
+                models: [],
+                ...(status === "error" && { error: "Upstream listing failed" }),
+              },
+            ],
+          }),
+      });
+      await renderRouteWithCache("/settings/models/anthropic", lastStubRoutes(), {
+        me: orgAdmin,
+        readiness: NOT_ENABLED,
+      });
+      const d = en.models.org.detail;
+      const user = userEvent.setup();
+      if (status === "needs_config") {
+        expect(
+          screen.getByText(d.needsConfig.replace("{provider}", "Anthropic models")),
+        ).toBeTruthy();
+        expect(
+          screen.queryByText(
+            en.models.admin.providerError.replace("{provider}", "Anthropic models"),
+          ),
+        ).toBeNull();
+        const card = screen
+          .getByText(d.needsConfig.replace("{provider}", "Anthropic models"))
+          .closest('[data-part="card"]') as HTMLElement;
+        await user.click(
+          within(card).getByRole("button", { name: en.models.org.providers.configure }),
+        );
+      } else {
+        expect(
+          screen.getByText(en.models.admin.providerError.replace("{provider}", "Anthropic models")),
+        ).toBeTruthy();
+        await user.click(screen.getByRole("button", { expanded: false }));
+        expect(screen.getByText("Upstream listing failed")).toBeTruthy();
+        await user.click(screen.getByRole("button", { name: d.checkConfig }));
+      }
+      expect(
+        await within(
+          await screen.findByRole("dialog", { name: "Anthropic models" }),
+        ).findByLabelText(/^apiKey/),
+      ).toBeTruthy();
+    },
+  );
+
+  it("enables a previously disabled provider from its detail page", async () => {
+    const { calls } = orgKernel([anthropic()]);
+    await renderRouteWithCache("/settings/models/anthropic", lastStubRoutes(), {
+      me: orgAdmin,
+      readiness: NOT_ENABLED,
+    });
+    expect(
+      screen.getByText(en.models.org.detail.disabled.replace("{provider}", "Anthropic models")),
+    ).toBeTruthy();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: en.models.org.detail.enable }));
+    expect(await screen.findByRole("table", { name: "Anthropic models" })).toBeTruthy();
+    expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({ enabled: true });
+  });
+
+  it.each(["unknown", "hidden", "web-search-x"] as const)(
+    "returns not-found for %s",
+    async (plugin) => {
+      orgKernel([anthropic({ plugin: "hidden", available: false }), SEARCH]);
+      await expect(
+        renderRouteWithCache(`/settings/models/${plugin}`, lastStubRoutes()),
+      ).rejects.toThrow("NEXT_HTTP_ERROR_FALLBACK;404");
+    },
+  );
+
+  it("the list opens the existing configuration sheet and saves overridable fields", async () => {
     const { calls } = orgKernel([
       anthropic({ configurable: true, overrideState: "following", needsConfig: true }),
     ]);
@@ -424,7 +576,7 @@ describe("/settings/models: 模型服务", () => {
     });
     const services = await screen.findByRole("list", { name: en.models.org.providers.title });
     const row = within(services).getByText("Anthropic models").closest("li") as HTMLElement;
-    expect(within(row).getByText(en.extensions.needsConfig)).toBeTruthy();
+    expect(within(row).getByText(en.extensions.disabled)).toBeTruthy();
     // the switch shows it off and is on offer: switch on, then configure (as on the Plugins page)
     const toggle = within(row).getByRole("switch", {
       name: en.models.org.providers.enableLabel.replace("{plugin}", "Anthropic models"),
@@ -451,6 +603,7 @@ describe("/settings/models: 模型服务", () => {
 
   it("a service the platform cannot run: its state, a disabled switch and no other action for an org admin", async () => {
     orgKernel([anthropic({ available: false, reason: "needs_deployment_config" })], {
+      ...NOT_READY,
       modelProvider: "none",
       orgFixableProviders: [],
       unusableProviders: [],
@@ -459,6 +612,7 @@ describe("/settings/models: 模型服务", () => {
     await renderRouteWithCache("/settings/models", lastStubRoutes(), {
       me: orgAdmin,
       readiness: {
+        ...NOT_READY,
         modelProvider: "none",
         orgFixableProviders: [],
         unusableProviders: [],
@@ -483,7 +637,17 @@ describe("/settings/models: 模型服务", () => {
     expect(screen.queryByText(en.models.org.providers.orgFixable)).toBeNull();
   });
 
-  it("a platform default (scope all) service the org may opt out of: the state and a switch that turns it off", async () => {
+  it("links a super admin to platform settings for an unavailable service", async () => {
+    orgKernel([anthropic({ available: false, reason: "needs_deployment_config" })]);
+    await renderRouteWithCache("/settings/models", lastStubRoutes());
+    const services = await screen.findByRole("list", { name: en.models.org.providers.title });
+    expect(
+      within(services).getByRole("link", { name: en.extensions.openAdmin }).getAttribute("href"),
+    ).toBe("/admin/extensions/anthropic");
+    expect(within(services).queryByRole("link", { name: "Anthropic models" })).toBeNull();
+  });
+
+  it("a platform-default service asks for confirmation before switching off", async () => {
     const on = anthropic({ enabled: true, catalogItem: { itemId: "i1", scope: "all" } });
     const calls = stubApi({
       "GET /api/v1/orgs/o1/readiness": () => json(200, MODEL_READY),
@@ -492,8 +656,10 @@ describe("/settings/models: 模型服务", () => {
       "GET /api/v1/orgs/o1/models/catalog": () => json(200, { providers: [] }),
       "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [on] }),
       "GET /api/v1/orgs/o1/ui/contributions": () => json(200, { items: [] }),
-      "PUT /api/v1/orgs/o1/extensions/anthropic": () =>
-        json(200, { extension: { ...on, enabled: false } }),
+      "PUT /api/v1/orgs/o1/extensions/anthropic": (call) =>
+        (bodyOf(call) as { confirm?: string }).confirm === "off-hash"
+          ? json(200, { extension: { ...on, enabled: false } })
+          : json(200, { preview: { components: [], kept: [], agents: [] }, confirm: "off-hash" }),
     });
     await renderRouteWithCache("/settings/models", lastStubRoutes(), {
       me: orgAdmin,
@@ -506,7 +672,18 @@ describe("/settings/models: 模型服务", () => {
       name: en.models.org.providers.enableLabel.replace("{plugin}", "Anthropic models"),
     });
     expect(toggle.getAttribute("aria-checked")).toBe("true");
-    await userEvent.setup().click(toggle);
+    const user = userEvent.setup();
+    await user.click(toggle);
+    const dialog = await screen.findByRole("dialog");
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(calls.filter((c) => c.method === "PUT").map(bodyOf)).toEqual([{ enabled: false }]);
+    await user.click(within(dialog).getByRole("button", { name: en.plugins.switchOff.confirm }));
+    await vi.waitFor(() =>
+      expect(calls.filter((c) => c.method === "PUT").map(bodyOf)).toEqual([
+        { enabled: false },
+        { enabled: false, confirm: "off-hash" },
+      ]),
+    );
     await vi.waitFor(() =>
       expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({ enabled: false }),
     );
@@ -535,6 +712,7 @@ describe("/settings/models: 模型服务", () => {
     "no model service on the platform: %s gets the deploy link: %s",
     async (_who, me, link) => {
       orgKernel([SEARCH], {
+        ...NOT_READY,
         modelProvider: "none",
         orgFixableProviders: [],
         unusableProviders: [],
@@ -543,6 +721,7 @@ describe("/settings/models: 模型服务", () => {
       await renderRouteWithCache("/settings/models", lastStubRoutes(), {
         me,
         readiness: {
+          ...NOT_READY,
           modelProvider: "none",
           orgFixableProviders: [],
           unusableProviders: [],
@@ -631,7 +810,7 @@ describe("/admin/models: 模型服务", () => {
 
   beforeEach(() => resetNavigation("/admin/models"));
 
-  it("lists the deployed services with 配置 (their deployment config in a Sheet) and the marketplace's model services not installed yet with 安装", async () => {
+  it("links installed services to details and keeps their configure and marketplace install actions", async () => {
     const calls = adminKernel(
       [deployed(), { ...deployed(), name: "search", displayName: null, permissions: [] }],
       [
@@ -651,7 +830,7 @@ describe("/admin/models: 模型服务", () => {
     const anthropicRow = within(list).getByText("Anthropic models").closest("li") as HTMLElement;
     expect(
       within(anthropicRow).getByRole("link", { name: "Anthropic models" }).getAttribute("href"),
-    ).toBe("/admin/extensions/anthropic");
+    ).toBe("/admin/models/anthropic");
     expect(within(anthropicRow).getByText(en.admin.extensions.status.pending_config)).toBeTruthy();
     const user = userEvent.setup();
     await user.click(

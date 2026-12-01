@@ -2005,6 +2005,10 @@ export interface ExtensionPermissions {
             zh: string;
             en: string;
         };
+        description?: {
+            zh: string;
+            en: string;
+        };
     }[];
     network?: string[];
     people?: {

@@ -623,13 +623,13 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     },
   );
 
-  it("/admin/models: the loading providers grid announces once", async () => {
+  it("/admin/models: the loading service list announces once", async () => {
     const { release } = await renderHeld("/admin/models", "GET /api/v1/admin/models");
     await vi.waitFor(() => {
       if (document.querySelector("[aria-busy='true']") === null) throw new Error("not loading");
     });
-    const grid = document.querySelector('[data-columns="list-detail"]') as HTMLElement;
-    expect(grid.querySelectorAll('[data-part="table"]')).toHaveLength(2);
+    expect(document.querySelectorAll('[data-part="form-section"]')).toHaveLength(1);
+    expect(document.querySelector('[data-part="table"]')).toBeNull();
     expect(document.querySelectorAll("[role='status'][aria-busy='true']")).toHaveLength(1);
     expect(screen.getAllByText("Loading")).toHaveLength(1);
     await release();

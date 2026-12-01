@@ -7,15 +7,16 @@
 # leaves the running containers serving (a plain `up -d` replaces them before init has run):
 #   docker compose pull && docker compose run --rm init && docker compose up -d
 #
-# This file and .env are all you need on the host (images come from ghcr.io); the optional sandbox
-# profile builds two more images from the capybara-hq/plugins repository (see below).
+# This file and .env are all you need on the host. Conversation sandboxes use the host Docker
+# socket through sandbox-proxy and pull their images from ghcr.io on first use.
 # Local build from a checkout instead of pulling:
 #   docker compose -f compose.yaml -f compose.build.yaml build
 # Needs Docker Compose v2.23 or newer (inline `configs: content:`).
 #
 # Services: postgres (17; 15 or newer is required), valkey, seaweedfs + seaweedfs-s3 (S3 for the
-# object-store-s3 plugin, proxied by web on its own origin) and createbuckets; init (one-shot: migrate, bootstrap the plugins bootstrap.json pins, downloaded from npm on the first start, then create the super admin if none exists); api,
-# worker and gateway (the three kernel roles, one image each); web (the only published port).
+# object-store-s3 plugin, proxied by web on its own origin) and createbuckets; init (one-shot:
+# migrate, bootstrap the plugins pinned in bootstrap.json, then create the super admin if needed);
+# api, worker and gateway (the three kernel roles); sandbox-proxy; web (the only published port).
 # Scale workers with `docker compose up -d --scale worker=N`.
 #
 # Ports: only web is published. Networks: "frontend" holds only web and api, "objectstore" only web
@@ -63,6 +64,9 @@ x-kernel-env: &kernel-env
   # Browsers upload and download attachments with presigned URLs signed for this address: the web
   # origin, where web proxies /capybara/** to seaweedfs-s3 (path-style URLs; see the web service).
   CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__PUBLIC_ENDPOINT: ${CAPYBARA_PUBLIC_URL:-http://localhost:${CAPYBARA_WEB_PORT:-3000}}
+
+  # An unset value selects the bundled proxy. An explicitly empty value leaves the plugin unconfigured.
+  CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__ENDPOINT: "${CAPYBARA_DEVICE_DOCKER_ENDPOINT-tcp://sandbox-proxy:2375}"
 
 x-kernel: &kernel
   # An init process forwards signals to node and reaps zombies; the grace period outlasts the
@@ -245,7 +249,7 @@ services:
       # route. api reads it (it validates the inbound-mode switch and shows each connection's
       # webhook URL); see the gateway service below.
       # CAPYBARA_CHANNELS__WEBHOOK_BASE_URL: https://im.capybara.example.com
-    # "sandbox": plugin UI routes call the sandbox provider (sandbox profile, see sandbox-proxy).
+    # "sandbox": plugin UI routes call the sandbox provider.
     networks:
       - default
       - frontend
@@ -256,8 +260,7 @@ services:
     image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-worker:${CAPYBARA_VERSION:-0.1.0-rc.151}
     environment:
       <<: *kernel-env
-    # "sandbox": the internal network of the optional sandbox-proxy (sandbox profile); every
-    # kernel role calls the sandbox provider (worker: tool calls).
+    # "sandbox": only kernel roles can reach sandbox-proxy (worker: tool calls).
     networks:
       - default
       - sandbox
@@ -289,7 +292,7 @@ services:
     #   - "127.0.0.1:${CAPYBARA_GATEWAY_PORT:-8081}:8080"
     # "devices": web forwards connected machines' WebSocket (/device/connect) here; the service
     # name resolves to every gateway replica. "sandbox": live views (/device/stream) open a relay
-    # into the device through the sandbox provider (sandbox profile, see sandbox-proxy).
+    # into the device through the sandbox provider.
     networks:
       - default
       - devices
@@ -332,17 +335,12 @@ services:
     ports:
       - "${CAPYBARA_WEB_BIND:-0.0.0.0}:${CAPYBARA_WEB_PORT:-3000}:3000"
 
-  # ---- Conversation sandboxes (optional): docker compose --profile sandbox up -d
-  # The plugin pulls the published images ghcr.io/capybara-hq/capybara-sandbox and
-  # capybara-sandbox-egress itself; the profile only starts sandbox-proxy. Offline route: build the
-  # images locally (profile sandbox-build, below), set CAPYBARA_SANDBOX__IMAGE and the plugin's
-  # egressProxyImage. The build services use plugins/device-docker of https://github.com/capybara-hq/plugins at the commit
-  # packages/kernel/bootstrap.json pins as marketplace.commit (pnpm check: bootstrap-compose-ref), so
-  # building needs git and network access to GitHub. First install the plugin
-  # @capybara-hq/plugin-device-docker
-  #   docker compose run --rm api extensions install npm:@capybara-hq/plugin-device-docker --yes
-  #   docker compose run --rm api extensions enable device-docker
-  # and set its endpoint to tcp://sandbox-proxy:2375 (only the kernel roles can reach it).
+  # ---- Conversation sandboxes (enabled by default)
+  # device-docker is preinstalled and its endpoint is set in x-kernel-env. An org admin switches
+  # it on from Plugins. On first use it pulls ghcr.io/capybara-hq/capybara-sandbox and
+  # ghcr.io/capybara-hq/capybara-sandbox-egress. For offline use, build both with the sandbox-build
+  # profile below and set CAPYBARA_SANDBOX__IMAGE and the plugin's egressProxyImage. These git
+  # build contexts use the marketplace.commit pinned in packages/kernel/bootstrap.json.
   #
   # sandbox-proxy is the only container that mounts the Docker socket, and it allows only the
   # Engine API calls the plugin uses (the same rules as docker/sandbox-proxy/haproxy.cfg, inlined
@@ -350,7 +348,8 @@ services:
   # network, which only the kernel roles join (api, worker and gateway: each calls the sandbox
   # provider), never web, and it never publishes a port, not even on 127.0.0.1.
   sandbox-proxy:
-    profiles: ["sandbox"]
+    deploy:
+      replicas: ${CAPYBARA_SANDBOX_PROXY_SCALE:-1}
     image: haproxy:3.2-alpine@sha256:254e6370f01cd654e0744edf607c67f33777c1b6a9dc0d4b28bcba7171460122
     restart: unless-stopped
     # Reading the Docker socket needs root.
@@ -367,7 +366,7 @@ services:
   # CAPYBARA_SANDBOX__IMAGE and the plugin's egressProxyImage.
   sandbox-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#d23ddcbe514752e21742b12b007a085bee8e1056:plugins/device-docker/image
+    build: https://github.com/capybara-hq/plugins.git#e5cc914a56d4c1dbb1383ba1729fcac8233dfd16:plugins/device-docker/image
     image: capybara-sandbox:latest
     command: ["true"]
     restart: "no"
@@ -375,7 +374,7 @@ services:
 
   sandbox-egress-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#d23ddcbe514752e21742b12b007a085bee8e1056:plugins/device-docker/egress-proxy
+    build: https://github.com/capybara-hq/plugins.git#e5cc914a56d4c1dbb1383ba1729fcac8233dfd16:plugins/device-docker/egress-proxy
     image: capybara-sandbox-egress:latest
     command: ["node", "-e", "0"]
     restart: "no"

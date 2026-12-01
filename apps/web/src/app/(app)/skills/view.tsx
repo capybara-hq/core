@@ -12,7 +12,7 @@ import {
   useTimeZone,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { useOwnerLabel } from "../../../components/CatalogParts";
 import { useComponentState, useComponentSwitch } from "../../../components/ComponentSwitch";
@@ -24,7 +24,9 @@ import { usePagePath, usePathWord } from "../../../components/shell/path";
 import { useSession } from "../../../components/shell/session";
 import { type OwnerSide, ownerSide } from "../../../lib/catalog";
 import { usableRows } from "../../../lib/components";
+import { extensionLabel, labelLocale } from "../../../lib/extension-label";
 import { canUpdateOrg } from "../../../lib/org-settings";
+import { orgCatalogQuery } from "../../../lib/query/catalog";
 import { retryOnMountOf } from "../../../lib/query/client";
 import { orgComponentsQuery } from "../../../lib/query/components";
 import { usePageQuery } from "../../../lib/query/page-query";
@@ -45,7 +47,7 @@ import { type SkillUpload, useSkillUpload } from "./use-skill-upload";
  * invalidates them.
  */
 export default function SkillsView() {
-  const ws = useWorkspace({ min: "member" });
+  const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <Skills orgId={ws.orgId} />;
@@ -59,6 +61,7 @@ function Skills({ orgId }: { orgId: string }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("skills");
+  const locale = labelLocale(useLocale());
   const tnav = useTranslations();
   const tc = useTranslations("orgComponents");
   const { me } = useSession();
@@ -69,6 +72,11 @@ function Skills({ orgId }: { orgId: string }) {
   const list = usePageQuery(skillsQuery(orgId));
   const cq = orgComponentsQuery(orgId, { kind: "skill" });
   const offered = useQuery({ ...cq, retryOnMount: retryOnMountOf(cq.queryKey) });
+  const catalogQuery = orgCatalogQuery(orgId);
+  const catalog = useQuery({
+    ...catalogQuery,
+    retryOnMount: retryOnMountOf(catalogQuery.queryKey),
+  });
   const stateOf = useComponentState();
   const { actionsOf, dialog, error } = useComponentSwitch({ orgId, admin });
   const ownerLabel = useOwnerLabel(orgId);
@@ -77,16 +85,16 @@ function Skills({ orgId }: { orgId: string }) {
   const all = list.kind === "ready" ? usableRows(list.data.skills, offered.data?.components) : [];
   const pluginOf = (r: (typeof all)[number]): string | null =>
     (r.kind === "own" ? r.item.plugin : (r.item?.plugin ?? r.component?.plugin)) ?? null;
-  const plugins = [...new Set(all.flatMap((r) => pluginOf(r) ?? []))].sort((a, b) =>
-    a.localeCompare(b),
+  const own = plugin === NO_PLUGIN;
+  const plugins = new Set(all.flatMap((r) => pluginOf(r) ?? []));
+  // Keep a selected plugin available if a refresh removes its last skill.
+  if (plugin !== "" && !own) plugins.add(plugin);
+  const labels = new Map(
+    catalog.data?.items.map((item) => [item.name, extensionLabel(item, locale)]),
   );
-  // the filter: every skill, one plugin's, or the org's own without a plugin (NO_PLUGIN)
-  const rows =
-    plugin === ""
-      ? all
-      : all.filter((r) => (plugin === NO_PLUGIN ? pluginOf(r) === null : pluginOf(r) === plugin));
+  const rows = plugin === "" ? all : all.filter((r) => pluginOf(r) === (own ? null : plugin));
   const scopeFilter =
-    plugins.length === 0
+    plugins.size === 0 && !own
       ? undefined
       : {
           label: t("filters.plugin"),
@@ -94,35 +102,31 @@ function Skills({ orgId }: { orgId: string }) {
           onChange: (v: string) => setPlugin(v === "all" ? "" : v),
           options: [
             { value: "all", label: t("filters.allPlugins") },
-            ...plugins.map((p) => ({ value: p, label: p })),
+            ...[...plugins]
+              .sort((a, b) => a.localeCompare(b))
+              .map((p) => ({
+                value: p,
+                label: labels.get(p) ?? p,
+              })),
             { value: NO_PLUGIN, label: t("filters.noPlugin") },
           ],
         };
   const upload = {
     label: t("upload.open"),
     icon: "upload" as const,
+    variant: "primary" as const,
     onSelect: () => {
       up.reset();
       setUploading(true);
     },
   };
   const empty =
-    rows.length === 0 && all.length > 0
-      ? { text: t("filters.noMatch") }
-      : rows.length === 0
-        ? {
-            text: t("empty"),
-            ...(admin
-              ? {
-                  action: {
-                    label: upload.label,
-                    variant: "primary" as const,
-                    onSelect: upload.onSelect,
-                  },
-                }
-              : {}),
-          }
-        : undefined;
+    rows.length === 0
+      ? {
+          text: t(plugin === "" ? "empty" : own ? "filters.noOrgSkills" : "filters.noMatch"),
+          ...(admin && (plugin === "" || own) ? { action: upload } : {}),
+        }
+      : undefined;
   // Where it came from: its plugin, else whose upload it is (the same owner as the chip)
   const fromOf = (plugin: string | null | undefined, owner: OwnerSide) =>
     plugin
@@ -142,7 +146,7 @@ function Skills({ orgId }: { orgId: string }) {
           // one sidebar entry, two routed tabs (option B)
           tabs: skillsConnectorsTabs(tnav),
           activeTab: "skills",
-          ...(admin ? { actions: [{ ...upload, variant: "primary" as const }] } : {}),
+          ...(admin ? { actions: [upload] } : {}),
         }}
         variant="cards"
         listLabel={t("listLabel")}

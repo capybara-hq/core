@@ -40,7 +40,7 @@ export default function InstallConnectorView({
   /** Prefilled for an agent's pending connector (`?kind=&endpoint=&name=`, ruling P4-7). */
   prefill?: WizardPrefill | null;
 }) {
-  const ws = useWorkspace({ min: "admin" });
+  const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return template !== null ? (

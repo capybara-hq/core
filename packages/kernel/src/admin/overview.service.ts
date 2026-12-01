@@ -17,7 +17,11 @@ import { AccountsService } from "../identity/accounts.js";
 import { PlatformInboxService } from "../inbox/platform-inbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { OrgsService } from "../orgs/orgs.service.js";
-import { ProviderRegistry, type ProviderStatus } from "../runtime/providers.js";
+import {
+  type PlatformProviderState,
+  ProviderRegistry,
+  type ProviderStatus,
+} from "../runtime/providers.js";
 import { QueueLostJobs } from "../runtime/queue-lost-jobs.js";
 import { OutboxDeadService } from "./outbox-dead.service.js";
 
@@ -154,7 +158,9 @@ export function extensionReason(
 }
 
 /** The problem of a provider in the platform view, or null (`org_configured` is not one). */
-export function providerProblem(p: ProviderStatus): AttentionProviderProblem | null {
+export function providerProblem(
+  p: ProviderStatus<PlatformProviderState>,
+): AttentionProviderProblem | null {
   if (p.status === "error") return "list_failed";
   if (p.status !== "ok") return null;
   return p.models.some((m) => m.kind === "chat" && m.disabled !== true) ? null : "no_chat_model";

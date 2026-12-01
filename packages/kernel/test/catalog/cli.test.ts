@@ -56,6 +56,7 @@ async function installedStore(
       sha256: pkg.sha256,
       version: "1.0.0",
       source: "bootstrap",
+      required: false,
       migratedSha: null,
       blobStore: "pg",
       section: pkg.section,

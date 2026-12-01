@@ -28,7 +28,7 @@ import { resetNavigation, router } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { currentPageClient, ME, pageElement } from "./support/render";
 import { expectNoFirstPaintFetch, onServer } from "./support/server";
-import { renderFrame, shellOf } from "./support/shell";
+import { NOT_READY, renderFrame, shellOf } from "./support/shell";
 
 const params = { conversationId: "c1" };
 const search = new URLSearchParams();
@@ -1786,6 +1786,7 @@ describe("the new conversation once the org can run", () => {
     expectNoFirstPaintFetch();
     const { container, calls } = await renderRouteWithCache("/", NEW_CHAT, {
       readiness: {
+        ...NOT_READY,
         modelProvider: "none",
         orgFixableProviders: [],
         unusableProviders: [],

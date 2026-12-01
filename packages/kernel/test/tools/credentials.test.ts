@@ -1,18 +1,23 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { ConnectorAuthSchema } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres } from "@capybara-hq/testing";
-import type { Kysely } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type Kysely, sql } from "kysely";
+import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from "vitest";
 import { createKeyring } from "../../src/ctx/secrets.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import { createLogger } from "../../src/log.js";
+import { connectorReady, connectorSetup } from "../../src/tools/connector-setup.js";
 import {
+  type ConnectorAuth,
   CredentialMissing,
   type Credentials,
+  type Ownership,
   type StaticAuth,
+  type StaticSecret,
 } from "../../src/tools/credentials.js";
 import { credentialsFor } from "../helpers/tools.js";
 
@@ -256,4 +261,153 @@ describe("Credentials 静态认证注入", () => {
       creds.status(ORG, "app", { type: "bearer", ownership: "personal" }, "u:1"),
     ).rejects.toThrow(/invalid accountId/);
   });
+});
+
+describe("connector setup readiness parity", () => {
+  const orgId = "org_connector_setup_parity";
+  const memberId = "setup-member";
+  const tokenUrl = "https://example.com/token";
+  type StaticWithSecret = Exclude<StaticAuth, { type: "none" }>;
+  type OAuthCode = Extract<ConnectorAuth, { type: "oauth_code" }>;
+
+  const ownerships = { org: "org", personal: "personal" } as const satisfies {
+    [Owner in Ownership]: Owner;
+  };
+  const staticShapes = {
+    bearer: [{ type: "bearer" }],
+    basic: [{ type: "basic" }],
+    headers: [{ type: "headers", names: ["X-Test"] }],
+    api_key: [
+      { type: "api_key", in: "header", name: "X-Test" },
+      { type: "api_key", in: "query", name: "key" },
+    ],
+  } satisfies {
+    [Kind in StaticWithSecret["type"]]: Omit<
+      Extract<StaticWithSecret, { type: Kind }>,
+      "ownership"
+    >[];
+  };
+
+  const oauthCode = {
+    dcr: [{ type: "oauth_code", ownership: "personal", discovery: "mcp", client: "dcr" }],
+    manual: [
+      { type: "oauth_code", ownership: "personal", discovery: "mcp", client: "manual" },
+      {
+        type: "oauth_code",
+        ownership: "personal",
+        discovery: "manual",
+        client: "manual",
+        authorizationUrl: "https://example.com/authorize",
+        tokenUrl,
+      },
+    ],
+  } satisfies { [Mode in OAuthCode["client"]]: (OAuthCode & { client: Mode })[] };
+
+  const auths = [
+    { type: "none" },
+    { type: "oauth_client", ownership: "org", tokenUrl },
+    ...Object.values(oauthCode).flat(),
+    ...Object.values(staticShapes)
+      .flat()
+      .flatMap((shape) => Object.values(ownerships).map((ownership) => ({ ...shape, ownership }))),
+  ] satisfies ConnectorAuth[];
+  const staticSecrets = {
+    bearer: { token: TOKEN },
+    api_key: { token: TOKEN },
+    basic: { username: "test", password: "test-password" },
+    headers: { headers: { "X-Test": "test-header" } },
+  } satisfies Record<StaticWithSecret["type"], StaticSecret>;
+
+  beforeAll(async () => {
+    await kernelDb(raw)
+      .insertInto("orgs")
+      .values({
+        id: orgId,
+        slug: "connector-setup-parity",
+        name: "Connector Setup",
+        created_by: null,
+      })
+      .execute();
+  });
+
+  it("covers every connector auth type", () => {
+    expectTypeOf<(typeof auths)[number]["type"]>().toEqualTypeOf<ConnectorAuth["type"]>();
+    expect(new Set(auths.map((auth) => ConnectorAuthSchema.parse(auth).type))).toEqual(
+      new Set(ConnectorAuthSchema.options.map((option) => option.shape.type.value)),
+    );
+  });
+
+  const cases = auths.flatMap((auth) => {
+    const label = [
+      auth.type,
+      "ownership" in auth && auth.ownership,
+      "client" in auth && auth.client,
+      "discovery" in auth && auth.discovery,
+      "in" in auth && auth.in,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    return [false, true].map((hasCredential) => ({
+      auth,
+      label,
+      hasCredential,
+      credentialState: hasCredential ? "with a credential" : "without a credential",
+    }));
+  });
+
+  async function putCredential(id: string, auth: ConnectorAuth) {
+    if (auth.type === "oauth_client" || auth.type === "oauth_code") {
+      await creds.setOAuthClient(orgId, id, {
+        clientId: "test",
+        authMethod: "none",
+        tokenEndpoint: tokenUrl,
+      });
+      if (auth.type === "oauth_code") {
+        await creds.setOAuthTokens(orgId, id, user(memberId), {
+          access_token: TOKEN,
+          expires_at: null,
+          token_type: "Bearer",
+        });
+      }
+      return;
+    }
+
+    // A connector with no auth can still have a stale credential from an earlier configuration.
+    const credentialAuth =
+      auth.type === "none" ? ({ type: "bearer", ownership: "org" } as const) : auth;
+    const owner = credentialAuth.ownership === "org" ? org : user(memberId);
+    await creds.setStatic(orgId, id, credentialAuth, owner, staticSecrets[credentialAuth.type]);
+  }
+
+  it.each(cases)(
+    "$label $credentialState agrees with setupNeed",
+    async ({ auth, hasCredential }) => {
+      const db = kernelDb(raw);
+      const id = randomUUID();
+      await db
+        .insertInto("connectors")
+        .values({
+          id,
+          org_id: orgId,
+          slug: id,
+          name: "Setup readiness",
+          connector: "mcp",
+          auth: JSON.stringify(auth),
+          created_by: null,
+        })
+        .execute();
+      if (hasCredential) await putCredential(id, auth);
+
+      const { ready } = await db
+        .selectFrom("connectors")
+        .select(({ ref }) =>
+          sql<boolean>`${connectorReady(db, orgId, ref("id"), ref("auth"))}`.as("ready"),
+        )
+        .where("org_id", "=", orgId)
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+      const setup = await connectorSetup(creds, orgId, id, auth);
+      expect(ready).toBe(setup === "ready");
+    },
+  );
 });

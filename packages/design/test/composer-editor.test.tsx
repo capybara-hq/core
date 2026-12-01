@@ -11,6 +11,8 @@ import {
   UNDO_COMMAND,
 } from "lexical";
 import { createRef, useState } from "react";
+import { hydrateRoot, type Root } from "react-dom/client";
+import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { $isTokenNode, TokenNode } from "../src/conversation/composer-editor/token-node";
 import {
@@ -60,6 +62,34 @@ function Harness({
     />
   );
 }
+
+it("hydrates a prefilled editor without a placeholder mismatch", async () => {
+  const draft = "Help me invite a colleague.";
+  const handle = createRef<ComposerEditorHandle>();
+  const tree = (
+    <DesignProvider locale="en">
+      <Harness initial={[draft]} handle={handle} />
+    </DesignProvider>
+  );
+  const container = document.createElement("div");
+  container.innerHTML = renderToString(tree);
+  expect(container.querySelector(".cb-composer-editor-placeholder")).toBeNull();
+  document.body.append(container);
+  const onRecoverableError = vi.fn();
+  let root: Root | undefined;
+  try {
+    await act(async () => {
+      root = hydrateRoot(container, tree, { onRecoverableError });
+    });
+    expect(onRecoverableError).not.toHaveBeenCalled();
+    expect(container.querySelector("[contenteditable]")?.textContent).toBe(draft);
+    act(() => handle.current?.clear());
+    expect(container.querySelector(".cb-composer-editor-placeholder")?.textContent).toBe("Message");
+  } finally {
+    act(() => root?.unmount());
+    container.remove();
+  }
+});
 
 function mount(props: Parameters<typeof Harness>[0] = {}, locale: "zh" | "en" = "zh") {
   const handle = createRef<ComposerEditorHandle>();

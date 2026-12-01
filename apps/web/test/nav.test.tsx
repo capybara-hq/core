@@ -371,6 +371,7 @@ describe("org settings nav", () => {
 
 describe("activeNavOf", () => {
   it.each([
+    ["/onboarding/members", "new"],
     ["/settings/members", "settings"],
     ["/settings/organization", "settings"],
     ["/chat/abc", ""],

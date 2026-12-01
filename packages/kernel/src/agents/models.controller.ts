@@ -9,6 +9,7 @@ import { ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
 import {
   type KernelModelInfo,
+  type OrgProviderState,
   ProviderRegistry,
   type ProviderStatus,
 } from "../runtime/providers.js";
@@ -87,7 +88,10 @@ export class ModelsController {
     @CurrentPrincipal() principal: Principal,
     @CurrentOrg() org: OrgContext,
   ): Promise<{
-    providers: (ProviderStatus & { displayName: LocalizedName | null; icon: string | null })[];
+    providers: (ProviderStatus<OrgProviderState> & {
+      displayName: LocalizedName | null;
+      icon: string | null;
+    })[];
   }> {
     requireUser(principal);
     const providers = await this.registry.catalog(org.orgId);

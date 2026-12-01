@@ -471,6 +471,9 @@
   gap: 4px;
   margin-bottom: 16px;
 }
+.cb-auth-head:last-child {
+  margin-bottom: 0;
+}
 /* The auth title is a sentence, often mixed Chinese and Latin: the prose font, not the mono skeleton. */
 .cb-auth-head > .cb-text[data-variant="h1"] {
   font-family: var(--cb-font-prose);
@@ -646,6 +649,9 @@
 }
 .cb-item-list-status[data-tone="accent"] {
   color: var(--cb-accent);
+}
+.cb-item-list-status[data-tone="fail"] {
+  color: var(--cb-fail);
 }
 .cb-item-list-text {
   display: flex;
@@ -885,6 +891,10 @@ a.cb-item-list-title:hover {
 .cb-object-mark[data-tone="warn"] {
   background: color-mix(in srgb, var(--cb-warn) 15%, transparent);
   color: var(--cb-warn);
+}
+.cb-object-mark[data-tone="ok"] {
+  background: color-mix(in srgb, var(--cb-ok) 15%, transparent);
+  color: var(--cb-ok);
 }
 .cb-object-text {
   display: flex;

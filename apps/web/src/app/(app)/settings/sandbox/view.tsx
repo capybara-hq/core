@@ -63,7 +63,7 @@ const sameList = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((v, i) => v === b[i]);
 
 export default function SandboxSettingsView({ allowHosts = [] }: { allowHosts?: string[] }) {
-  const ws = useWorkspace({ min: "member" });
+  const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <SandboxSettings orgId={ws.orgId} allowHosts={allowHosts} />;

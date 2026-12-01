@@ -27,6 +27,7 @@ import type { HookDenial } from "../runtime/hook-calls.js";
 import { consumeModelStream, deltaChars } from "../runtime/model-call.js";
 import {
   type ChatRequestSite,
+  type ListedModelInfo,
   ModelRequestDenied,
   ProviderListError,
   ProviderRegistry,
@@ -59,8 +60,18 @@ interface KernelPurpose {
   purpose: string;
   kind: PurposeKind;
   requires?: PurposeRequires;
+  /** Absent when the purpose falls back or degrades safely when unset. */
+  fallback?: "none";
+  /** Warning shown when `fallback` is `"none"`, the purpose is unset, and selectable models exist. */
+  unsetWarning?: { zh: string; en: string };
   label: { zh: string; en: string };
+  description: { zh: string; en: string };
 }
+
+const SUBAGENT_DESCRIPTION = {
+  zh: "按这一档派发的子智能体使用它。未设置时，沿用派发它的智能体的模型。",
+  en: "Sub-agents dispatched on this tier use this model. If unset, they use the dispatching agent's model.",
+};
 
 /**
  * Purposes the kernel declares: the eval judge, and the three sub-agent model tiers (phase C,
@@ -68,41 +79,102 @@ interface KernelPurpose {
  * parent's model).
  */
 export const KERNEL_PURPOSES: readonly KernelPurpose[] = [
-  { purpose: "eval", kind: "chat", label: { zh: "评测评委", en: "Eval judge" } },
+  {
+    purpose: "eval",
+    kind: "chat",
+    fallback: "none",
+    unsetWarning: {
+      zh: "还没有设置评测评委：评测不能使用评委。",
+      en: "No eval judge is set: evals cannot use a judge.",
+    },
+    label: { zh: "评测评委", en: "Eval judge" },
+    description: {
+      zh: "比较基线与候选的回复，判定是否通过。未设置时，评测不能使用评委。",
+      en: "Compares the baseline and candidate replies to decide whether the evaluation passes. If unset, evaluations cannot use a judge.",
+    },
+  },
   /** Conversation titles (UI refresh B); unmapped → the conversation's current chat model. */
-  { purpose: "title", kind: "chat", label: { zh: "会话标题", en: "Conversation titles" } },
+  {
+    purpose: "title",
+    kind: "chat",
+    label: { zh: "会话标题", en: "Conversation titles" },
+    description: {
+      zh: "为新会话起标题。未设置时，使用会话当前的模型。",
+      en: "Generates titles for new conversations. If unset, the conversation's current model is used.",
+    },
+  },
   /**
    * The command-review classifier (auto mode spec §5.3); unmapped → no classifier runs and an
    * `unsure` command is asked about.
    */
-  { purpose: "review", kind: "chat", label: { zh: "命令审查", en: "Command review" } },
+  {
+    purpose: "review",
+    kind: "chat",
+    label: { zh: "命令审查", en: "Command review" },
+    description: {
+      zh: "判断规则拿不准的命令能否执行。未设置时，这类命令改为询问。",
+      en: "Decides whether to run commands when the rules are inconclusive. If unset, those commands require confirmation.",
+    },
+  },
   /**
    * The `WebFetch` extraction call (web tools spec §5); unmapped → the calling conversation's
    * current chat model (a sub-agent's call: the sub-agent's).
    */
-  { purpose: "web_fetch", kind: "chat", label: { zh: "网页提取", en: "Web page extraction" } },
+  {
+    purpose: "web_fetch",
+    kind: "chat",
+    label: { zh: "网页提取", en: "Web page extraction" },
+    description: {
+      zh: "从抓取到的网页里提取需要的内容。未设置时，使用调用它的会话（或子智能体）的模型。",
+      en: "Extracts the requested content from fetched web pages. If unset, the calling conversation's or sub-agent's model is used.",
+    },
+  },
   /**
    * The compaction summarizer (compaction model spec); unmapped → the model whose next request the
    * summary serves (the conversation's model, or the overflowed rung on the reactive path).
    */
-  { purpose: "compaction", kind: "chat", label: { zh: "摘要压缩", en: "Compaction" } },
+  {
+    purpose: "compaction",
+    kind: "chat",
+    label: { zh: "摘要压缩", en: "Compaction" },
+    description: {
+      zh: "为长对话写摘要。未设置时，使用会话自己的模型；设置后，对话记录会发给这个模型的服务商。建议选上下文窗口大、价格低的模型。",
+      en: "Summarizes long conversations. If unset, the conversation's own model is used. If set, the conversation transcript is sent to this model's provider. Choose an inexpensive model with a large context window.",
+    },
+  },
   {
     purpose: "subagent_fast",
     kind: "chat",
     label: { zh: "子智能体：快速", en: "Sub-agent: fast" },
+    description: SUBAGENT_DESCRIPTION,
   },
   {
     purpose: "subagent_standard",
     kind: "chat",
     label: { zh: "子智能体：标准", en: "Sub-agent: standard" },
+    description: SUBAGENT_DESCRIPTION,
   },
   {
     purpose: "subagent_capable",
     kind: "chat",
     label: { zh: "子智能体：最强", en: "Sub-agent: capable" },
+    description: SUBAGENT_DESCRIPTION,
   },
   /** The `GenerateImage` tool's model; no fallback: unmapped → `model.unconfigured`. */
-  { purpose: "image", kind: "image_generation", label: { zh: "图片生成", en: "Image generation" } },
+  {
+    purpose: "image",
+    kind: "image_generation",
+    fallback: "none",
+    unsetWarning: {
+      zh: "有可用的图片生成模型，但还没设置：智能体不能生成图片。",
+      en: "Image generation models are available, but no model is set: agents cannot generate images.",
+    },
+    label: { zh: "图片生成", en: "Image generation" },
+    description: {
+      zh: "智能体生成图片时使用。未设置时，智能体不能生成图片。",
+      en: "Used when agents generate images. If unset, agents cannot generate images.",
+    },
+  },
   /**
    * The model that reads an image for a model without vision; no fallback: unmapped, or a target
    * without `capabilities.vision` → `model.unconfigured`.
@@ -111,7 +183,16 @@ export const KERNEL_PURPOSES: readonly KernelPurpose[] = [
     purpose: "vision",
     kind: "chat",
     requires: { vision: true },
+    fallback: "none",
+    unsetWarning: {
+      zh: "有模型看不了图片，还没设置识图：这些模型无法读取图片。",
+      en: "Some models cannot view images, and no vision model is set: those models cannot read images.",
+    },
     label: { zh: "识图", en: "Vision" },
+    description: {
+      zh: "替看不了图片的模型读取图片，只列出能看图片的模型。未设置时，这些模型无法读取图片。",
+      en: "Reads images for models without vision. Only models with vision are listed. If unset, models without vision cannot read images.",
+    },
   },
 ];
 
@@ -125,13 +206,16 @@ export interface PurposeView {
   purpose: string;
   kind: PurposeKind;
   label: { zh: string; en: string };
+  description: { zh: string; en: string } | null;
   /** What the target model must support beyond its kind; absent = nothing. */
   requires?: PurposeRequires;
-  /** `kernel` 或声明它的插件名。 */
+  /** `kernel` or the declaring extension's name. */
   declaredBy: string;
   default: PurposeTarget | null;
   override: PurposeTarget | null;
   effective: PurposeTarget | null;
+  /** Warning when a no-fallback purpose is unset and selectable models exist; null otherwise. */
+  unsetWarning: { zh: string; en: string } | null;
 }
 
 /**
@@ -191,8 +275,28 @@ interface Declared {
   purpose: string;
   kind: PurposeKind;
   label: { zh: string; en: string };
+  description: { zh: string; en: string } | null;
   requires?: PurposeRequires;
+  fallback?: "none";
+  unsetWarning?: { zh: string; en: string };
   declaredBy: string;
+}
+
+/** Whether enabled models exist that warrant warning about an unset no-fallback purpose. */
+function hasUnsetWarningCandidates(
+  decl: Pick<Declared, "kind" | "requires">,
+  enabledModels: readonly ListedModelInfo[],
+): boolean {
+  if (decl.requires?.vision === true) {
+    const hasVision = enabledModels.some(
+      (m) => m.kind === decl.kind && m.capabilities.vision === true,
+    );
+    const hasNonVision = enabledModels.some(
+      (m) => m.kind === decl.kind && m.capabilities.vision !== true,
+    );
+    return hasVision && hasNonVision;
+  }
+  return enabledModels.some((m) => m.kind === decl.kind);
 }
 
 const unknownPurpose = (purpose: string) =>
@@ -228,7 +332,10 @@ export class ModelPurposesService {
     @Inject(ExtensionRegistry) private readonly extensions: ExtensionRegistry,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(ProviderRegistry)
-    private readonly providers: Pick<ProviderRegistry, "resolve" | "platformInfo">,
+    private readonly providers: Pick<
+      ProviderRegistry,
+      "resolve" | "platformInfo" | "listWithStatus"
+    >,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
     @Inject(OrgLock) private readonly orgLock: OrgLock,
@@ -237,13 +344,16 @@ export class ModelPurposesService {
     @Inject(KERNEL_LOGGER) private readonly log: Pick<Logger, "warn">,
   ) {}
 
-  /** 全部已声明的用途：内核的在前，其后按插件加载顺序。 */
+  /** All declared purposes: kernel purposes first, then extensions in load order. */
   private declared(): Declared[] {
     const out: Declared[] = KERNEL_PURPOSES.map((p) => ({
       purpose: p.purpose,
       kind: p.kind,
       label: { ...p.label },
+      description: { ...p.description },
       ...(p.requires !== undefined && { requires: { ...p.requires } }),
+      ...(p.fallback !== undefined && { fallback: p.fallback }),
+      ...(p.unsetWarning !== undefined && { unsetWarning: { ...p.unsetWarning } }),
       declaredBy: "kernel",
     }));
     const seen = new Set(out.map((p) => p.purpose));
@@ -255,6 +365,8 @@ export class ModelPurposesService {
           purpose: p.purpose,
           kind: p.kind,
           label: { zh: p.label.zh, en: p.label.en },
+          description:
+            p.description === undefined ? null : { zh: p.description.zh, en: p.description.en },
           declaredBy: m.name,
         });
       }
@@ -282,19 +394,51 @@ export class ModelPurposesService {
       .execute();
   }
 
+  private async enabledModels(orgId: string | undefined): Promise<ListedModelInfo[]> {
+    const statuses =
+      orgId === undefined
+        ? await this.providers.listWithStatus()
+        : await this.providers.listWithStatus(orgId);
+    return statuses.flatMap((p) =>
+      p.status === "ok" ? p.models.filter((m) => m.disabled !== true) : [],
+    );
+  }
+
   private async views(decl: Declared[], orgId: string | undefined): Promise<PurposeView[]> {
     const rows = await this.rows(
       decl.map((p) => p.purpose),
       orgId,
     );
-    return decl.map((p) => {
+    const entries = decl.map((p) => {
       const def = targetOf(rows.find((r) => r.purpose === p.purpose && r.org_id === null));
       const ovr =
         orgId === undefined
           ? null
           : targetOf(rows.find((r) => r.purpose === p.purpose && r.org_id === orgId));
-      return { ...p, default: def, override: ovr, effective: ovr ?? def };
+      const effective = ovr ?? def;
+      const unset = (orgId === undefined ? def : effective) === null;
+      return { p, def, ovr, effective, needsWarningCheck: p.fallback === "none" && unset };
     });
+    const enabledModels = entries.some((e) => e.needsWarningCheck)
+      ? await this.enabledModels(orgId)
+      : [];
+    return entries.map(({ p, def, ovr, effective, needsWarningCheck }) => ({
+      purpose: p.purpose,
+      kind: p.kind,
+      label: p.label,
+      description: p.description,
+      ...(p.requires !== undefined && { requires: p.requires }),
+      declaredBy: p.declaredBy,
+      default: def,
+      override: ovr,
+      effective,
+      unsetWarning:
+        needsWarningCheck &&
+        p.unsetWarning !== undefined &&
+        hasUnsetWarningCandidates(p, enabledModels)
+          ? { ...p.unsetWarning }
+          : null,
+    }));
   }
 
   /** 全部用途与映射；不给 `orgId` = 部署级视图（`override` 一律为 null）。 */
@@ -489,15 +633,18 @@ export class ModelPurposesService {
    */
   async resolve(orgId: string, purpose: string): Promise<PurposeTarget> {
     const decl = this.find(purpose);
-    const [view] = await this.views([decl], orgId);
-    if (!view?.effective) {
+    const rows = await this.rows([purpose], orgId);
+    const def = targetOf(rows.find((r) => r.purpose === purpose && r.org_id === null));
+    const ovr = targetOf(rows.find((r) => r.purpose === purpose && r.org_id === orgId));
+    const effective = ovr ?? def;
+    if (!effective) {
       throw new ApiError(
         "model.unconfigured",
         `No model is configured for the "${purpose}" purpose`,
       );
     }
     try {
-      const { info } = await this.providers.resolve(orgId, view.effective.model, {
+      const { info } = await this.providers.resolve(orgId, effective.model, {
         kind: decl.kind,
       });
       if (decl.requires?.vision === true && !info.capabilities.vision) {
@@ -507,7 +654,7 @@ export class ModelPurposesService {
         );
       }
     } catch (e) {
-      if (e instanceof ProviderListError) return view.effective;
+      if (e instanceof ProviderListError) return effective;
       if (e instanceof ApiError && e.code === "agent.model_unavailable") {
         throw new ApiError(
           "model.unconfigured",
@@ -516,7 +663,7 @@ export class ModelPurposesService {
       }
       throw e;
     }
-    return view.effective;
+    return effective;
   }
 
   /** The target a {@link chat} call on `purpose` uses: the mapping, else `fallback` when unmapped. */

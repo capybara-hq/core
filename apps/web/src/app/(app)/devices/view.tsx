@@ -33,7 +33,7 @@ import NotFound from "../not-found";
  * layout prefetched it on a first load).
  */
 export default function DevicesView() {
-  const ws = useWorkspace();
+  const ws = useWorkspace({ setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <Devices orgId={ws.orgId} />;

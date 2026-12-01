@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, StatusPage } from "@capybara-hq/design";
+import { Button, PageLevelContext, StatusPage } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { useRoutePath } from "../../components/shell/path";
 import { useRouter } from "../../i18n/navigation";
@@ -13,16 +13,18 @@ export default function NotFound() {
   const t = useTranslations("notFound");
   const router = useRouter();
   return (
-    <StatusPage
-      header={{ path, title: t("title") }}
-      kind="404"
-      title={t("title")}
-      description={t("description")}
-      action={
-        <Button variant="primary" onClick={() => router.push(HOME_PATH)}>
-          {t("back")}
-        </Button>
-      }
-    />
+    <PageLevelContext.Provider value="deeper">
+      <StatusPage
+        header={{ path, title: t("title"), titleHidden: true }}
+        kind="404"
+        title={t("title")}
+        description={t("description")}
+        action={
+          <Button variant="primary" onClick={() => router.push(HOME_PATH)}>
+            {t("back")}
+          </Button>
+        }
+      />
+    </PageLevelContext.Provider>
   );
 }

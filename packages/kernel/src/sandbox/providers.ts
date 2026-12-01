@@ -9,6 +9,9 @@ import { guardProviderConnection } from "./unreachable.js";
  */
 export const isInProcessName = (name: string): boolean => name.startsWith("@");
 
+/** The provider for personal computers connected to the platform. */
+export const LOCAL_DEVICE_PROVIDER = "device-local";
+
 /**
  * Whether a provider serves its devices over the dial-in channel: it implements
  * `DeviceProvider.dialIn` (an extension may only when it declares `permissions.dialIn`, checked

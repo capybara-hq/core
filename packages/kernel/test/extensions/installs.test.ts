@@ -838,6 +838,20 @@ describe("引导插件（取代内置插件）", () => {
     fx = await bootstrapFixture([
       { bytes: toolsUi },
       { bytes: await packFake("fake-bootstrap-b") },
+      {
+        required: false,
+        bytes: await pluginTgz({
+          manifest: { name: "optional-config" },
+          extension: {
+            manifest: { config: { deployment: [{ path: "endpoint", secret: false, hot: false }] } },
+            entry: [
+              'import { defineExtension, platformOnly } from "@capybara-hq/plugin-sdk";',
+              'import { z } from "zod";',
+              'export default defineExtension({ name: "optional-config", version: "1.0.0", sdk: "^0.1.0-rc.0", provides: [], permissions: {}, config: { deployment: platformOnly(z.object({ endpoint: z.string().url() })) }, setup() {} });',
+            ].join("\n"),
+          },
+        }),
+      },
     ]);
   });
   afterAll(async () => {
@@ -845,9 +859,14 @@ describe("引导插件（取代内置插件）", () => {
     await fx?.cleanup();
   });
 
-  it("安装记录来源 bootstrap：autoApprove 关闭也加载（快照来源 bootstrap）；组织不需启用，不能停用", async () => {
+  it("loads approved bootstrap plugins and reports missing optional config at info level", async () => {
+    const from = logs.length;
     const k = await boot(
-      { extensions: [MODEL_FAKE], extensionPermissions: { autoApprove: false } },
+      {
+        extensions: [MODEL_FAKE],
+        extensionPermissions: { autoApprove: false },
+        extensionConfig: { "optional-config": { endpoint: "" } },
+      },
       // fake-bootstrap-b 没有部署配置：待配置，内核照常启动
       { bootstrap: { dir: fx.dir }, bootstrapManifest: fx.manifest },
     );
@@ -873,6 +892,7 @@ describe("引导插件（取代内置插件）", () => {
     ).toEqual([
       { plugin: "fake-bootstrap-b", source: "bootstrap" },
       { plugin: "fake-tools-ui", source: "bootstrap" },
+      { plugin: "optional-config", source: "bootstrap" },
     ]);
     const s3Row = await db
       .selectFrom("extension_replica_status")
@@ -880,6 +900,23 @@ describe("引导插件（取代内置插件）", () => {
       .where("plugin", "=", "fake-bootstrap-b")
       .executeTakeFirstOrThrow();
     expect(s3Row).toEqual({ source: "install", state: "pending", reason: "config" });
+    expect(
+      await db
+        .selectFrom("extension_replica_status")
+        .select(["state", "reason"])
+        .where("plugin", "=", "optional-config")
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ state: "pending", reason: "config" });
+    const configLogs = logs.slice(from).filter((line) => line.msg.includes("deployment config"));
+    expect(configLogs).toContainEqual(
+      expect.objectContaining({ level: "warn", plugin: "fake-bootstrap-b" }),
+    );
+    expect(configLogs.filter((line) => line.plugin === "optional-config")).toEqual([
+      expect.objectContaining({
+        level: "info",
+        msg: expect.stringContaining("Admin → Extensions"),
+      }),
+    ]);
     expect(k.app.get(StorageService).available).toBe(false);
 
     await loginUsers(k);

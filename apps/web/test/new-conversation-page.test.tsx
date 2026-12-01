@@ -9,12 +9,14 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
+import zh from "../messages/zh.json";
 import { useConversationGroups } from "../src/components/shell/conversations";
 import type { AgentProfile } from "../src/lib/agents";
 import type { LibraryFileView } from "../src/lib/library-files";
 import { agentsQuery } from "../src/lib/query/agents";
 import { keys } from "../src/lib/query/keys";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
+import { onboardingConversationPath } from "../src/lib/routes";
 import { bodyOf, json, stubApi } from "./support/api";
 import { draftText, sendComposer, typeComposer } from "./support/composer";
 import {
@@ -34,7 +36,12 @@ import {
   userMsg,
 } from "./support/conversation";
 import { Link, resetNavigation, router } from "./support/navigation";
-import { renderRouteEmptyCache, renderRouteWithCache, testQueryClient } from "./support/query";
+import {
+  hydrateRouteWithCache,
+  renderRouteEmptyCache,
+  renderRouteWithCache,
+  testQueryClient,
+} from "./support/query";
 import { expectNoFirstPaintFetch } from "./support/server";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -406,6 +413,48 @@ describe("?draft= (a setup guide's 让智能体协助)", () => {
   it("a blank draft leaves the composer empty", async () => {
     await renderRouteWithCache("/?draft=%20%20", routes());
     await vi.waitFor(() => expect(draftText()).toBe(""));
+  });
+});
+
+describe("onboarding conversation drafts", () => {
+  it("opens a checklist draft from home without sending and marks its source", async () => {
+    const calls = stubApi(routes());
+    const { navigate } = await renderRouteWithCache("/", routes());
+    expect(screen.queryByText(en.chat.onboardingDraft)).toBeNull();
+    const draft = en.shell.onboarding.draft.sandbox;
+    await navigate(onboardingConversationPath("sandbox"));
+    expect(await screen.findByText(en.chat.onboardingDraft)).toBeTruthy();
+    await vi.waitFor(() => expect(draftText()).toBe(draft));
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["en", en],
+    ["zh", zh],
+  ] as const)(
+    "hydrates a direct checklist link in %s without sending",
+    async (locale, messages) => {
+      const calls = stubApi(routes());
+      const path = onboardingConversationPath("members");
+      resetNavigation(path);
+      const view = await hydrateRouteWithCache(path, routes(), { locale });
+      try {
+        expect(view.errors).toEqual([]);
+        expect(view.html).toContain(messages.chat.onboardingDraft);
+        expect(view.html).not.toContain("cb-composer-editor-placeholder");
+        expect(draftText()).toBe(messages.shell.onboarding.draft.members);
+        expect(calls.some((c) => c.method === "POST")).toBe(false);
+      } finally {
+        view.unmount();
+      }
+    },
+  );
+
+  it("returns not found for an unknown checklist step", async () => {
+    await expect(renderRouteWithCache("/onboarding/unknown", routes())).rejects.toThrow(
+      "NOT_FOUND",
+    );
   });
 });
 

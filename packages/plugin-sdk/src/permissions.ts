@@ -35,6 +35,8 @@ export interface ExtensionPermissions {
     purpose: string;
     kind: "chat" | "embedding" | "image_generation";
     label: { zh: string; en: string };
+    /** Optional localized help shown beside the model selector for this purpose. */
+    description?: { zh: string; en: string };
   }[];
   /** ctx.storage (object storage, keys confined under `plugins/<plugin name>/<orgId>/`). */
   storage?: boolean;
@@ -329,6 +331,17 @@ export function validatePermissions(
             "permissions.models entries need purpose, kind chat/embedding/image_generation, label zh/en",
           );
           continue;
+        }
+        const description = m.description;
+        if (
+          description !== undefined &&
+          (!isObj(description) ||
+            typeof description.zh !== "string" ||
+            description.zh.trim() === "" ||
+            typeof description.en !== "string" ||
+            description.en.trim() === "")
+        ) {
+          errs.push("permissions.models description needs nonempty zh/en text");
         }
         if (!m.purpose.startsWith(`${plugin}.`) || m.purpose.length === plugin.length + 1) {
           errs.push(`permissions.models purpose "${m.purpose}" must start with "${plugin}."`);

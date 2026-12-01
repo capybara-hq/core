@@ -91,6 +91,7 @@
   "log-config.test.ts",
   "log.test.ts",
   "media/image-header.unit.test.ts",
+  "models/purposes.unit.test.ts",
   "net/network-classes-parity.test.ts",
   "net/public-address.test.ts",
   "orgs/roles.test.ts",

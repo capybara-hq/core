@@ -528,6 +528,50 @@ textarea {
 
 /* ── Sidebar (full 256 / rail 48) ─────────────────────────────────────────── */
 
+/* Sidebar's optional workspace onboarding entry (§6.13). */
+.r-onboarding-entry {
+  display: grid;
+  flex: none;
+  align-content: center;
+  gap: var(--cb-space-1);
+  min-height: var(--cb-row-default);
+  padding: var(--cb-space-1) var(--cb-pad-default-x);
+  border: 0;
+  border-radius: var(--cb-radius-sm);
+  background: transparent;
+  color: var(--cb-ink);
+  font: inherit;
+  text-align: start;
+}
+.r-onboarding-label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--cb-space-2);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+  font-weight: 500;
+}
+.r-onboarding-label svg,
+.r-onboarding-count {
+  color: var(--cb-muted);
+}
+.r-onboarding-entry progress {
+  width: 100%;
+  height: var(--cb-space-1);
+  overflow: hidden;
+  appearance: none;
+  border: 0;
+  border-radius: var(--cb-radius-pill);
+}
+.r-onboarding-entry progress::-webkit-progress-bar {
+  background: var(--cb-selected);
+}
+.r-onboarding-entry progress::-webkit-progress-value {
+  border-radius: var(--cb-radius-pill);
+  background: var(--cb-ink);
+}
+
 .r-sidebar {
   width: var(--cb-layout-sidebar);
   height: 100%;
@@ -983,6 +1027,20 @@ textarea {
   color: var(--cb-ink);
 }
 .r-sb-foot > .r-ellipsis {
+  flex: 1;
+}
+/* The checklist fixture pins its entry above the workspace's current account-row geometry. */
+.r-sidebar[data-onboarding] .r-sb-foot {
+  min-height: calc(var(--cb-row-default) + var(--cb-space-2));
+  padding-left: var(--cb-space-2);
+}
+.r-sidebar[data-onboarding] .r-sb-foot > .r-avatar {
+  color: var(--cb-muted);
+}
+.r-sidebar[data-onboarding] .r-theme {
+  display: none;
+}
+.r-sidebar[data-onboarding] .r-sb-admin > .r-ellipsis {
   flex: 1;
 }
 .r-theme {

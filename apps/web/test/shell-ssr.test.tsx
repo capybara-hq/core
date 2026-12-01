@@ -251,9 +251,11 @@ describe("the setup sidebar's steps per role (web-SSR spec §4)", () => {
         optional: false,
         text: `${s.agent}${sl.agent.needsModel}`,
       },
-      { id: "channels", state: "todo", href: "/channels/new", optional: true, text: s.channels },
       { id: "members", state: "todo", href: "/settings/members", optional: true, text: s.members },
-      { id: "catalog", state: "todo", href: "/plugins", optional: true, text: s.catalog },
+      { id: "sandbox", state: "todo", href: "/settings/sandbox", optional: true, text: s.sandbox },
+      { id: "connectors", state: "todo", href: "/connectors", optional: true, text: s.connectors },
+      { id: "channels", state: "todo", href: "/channels/new", optional: true, text: s.channels },
+      { id: "skills", state: "todo", href: "/skills", optional: true, text: s.skills },
     ]);
   });
 
@@ -263,15 +265,18 @@ describe("the setup sidebar's steps per role (web-SSR spec §4)", () => {
     expect(r.map((x) => [x.id, x.state, x.href])).toEqual([
       ["model", "waiting", null],
       ["agent", "waiting", null],
-      ["channels", "todo", "/channels/new"],
       ["members", "todo", "/settings/members"],
-      ["catalog", "todo", "/plugins"],
+      ["sandbox", "todo", "/settings/sandbox"],
+      ["connectors", "todo", "/connectors"],
+      ["channels", "todo", "/channels/new"],
+      ["skills", "todo", "/skills"],
     ]);
     expect(r[0]?.text).toBe(`${s.model}${sl.model.needsDeploymentAdmin}`);
   });
 
   it("providers deployed but none on in the org: org admins turn one on, members wait for them", () => {
     const notEnabled = {
+      ...NOT_READY,
       modelProvider: "org_fixable" as const,
       orgFixableProviders: [{ provider: "anthropic", reason: "not_enabled" as const }],
       unusableProviders: [],
@@ -292,13 +297,14 @@ describe("the setup sidebar's steps per role (web-SSR spec §4)", () => {
     expect(r?.text).toBe(`${s.model}${sl.model.waitingForOrgAdmin}`);
   });
 
-  it("a member waits for the model; later, only their connections", () => {
+  it("a member waits for the model and sees only personal steps for later", () => {
     renderFrame(shellOf(as("member"), { readiness: NOT_READY }));
     const r = rows();
     expect(r.map((x) => [x.id, x.state, x.href, x.optional])).toEqual([
       ["model", "waiting", null, false],
       ["agent", "waiting", null, false],
       ["connections", "todo", "/account/connections", true],
+      ["device", "todo", "/devices", true],
     ]);
     expect(r[0]?.text).toBe(`${s.model}${sl.model.waitingForAdmin}`);
     expect(r[1]?.text).toBe(`${s.agent}${sl.agent.needsModel}`);
@@ -310,6 +316,7 @@ describe("the setup sidebar's steps per role (web-SSR spec §4)", () => {
       ["model", "done", null],
       ["agent", "todo", "/agents/new"],
       ["connections", "todo", "/account/connections"],
+      ["device", "todo", "/devices"],
     ]);
   });
 

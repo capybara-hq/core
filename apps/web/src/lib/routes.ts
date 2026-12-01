@@ -1,3 +1,5 @@
+import type { OptionalStepId } from "./agents";
+
 /**
  * Pages reachable without signing in. `/s` is a share link (file sharing design §6): the page
  * itself sends a visitor of an internal link to sign in. `/handoff` is a shell's browser handoff
@@ -68,5 +70,10 @@ export const MAX_DRAFT_PARAM = 4000;
  * person reads it and sends it themselves. A draft carries no secret (the callers build it from
  * names and ids only).
  */
-export const draftConversationPath = (draft: string): string =>
-  `${HOME_PATH}?${new URLSearchParams({ draft: draft.slice(0, MAX_DRAFT_PARAM) })}`;
+export function draftConversationPath(draft: string): string {
+  const query = new URLSearchParams({ draft: draft.slice(0, MAX_DRAFT_PARAM) });
+  return `${HOME_PATH}?${query}`;
+}
+
+/** Opens the new composer with a localized checklist prompt identified by its step. */
+export const onboardingConversationPath = (step: OptionalStepId): string => `/onboarding/${step}`;

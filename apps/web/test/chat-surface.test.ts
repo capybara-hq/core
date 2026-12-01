@@ -4,9 +4,12 @@ import { describe, expect, it } from "vitest";
 import { isChatSurface } from "../src/lib/chat-surface";
 
 describe("isChatSurface", () => {
-  it.each(["/", "/chat/c1", "/chat/9f60c1e6"])("%s is a chat surface", (path) => {
-    expect(isChatSurface(path)).toBe(true);
-  });
+  it.each(["/", "/chat/c1", "/chat/9f60c1e6", "/onboarding/members"])(
+    "%s is a chat surface",
+    (path) => {
+      expect(isChatSurface(path)).toBe(true);
+    },
+  );
 
   it.each([
     "/conversations",
@@ -15,6 +18,8 @@ describe("isChatSurface", () => {
     "/chat",
     "/chat/",
     "/chat/c1/x",
+    "/onboarding",
+    "/onboarding/unknown",
     "/automations",
     "/account/profile",
   ])("%s is not", (path) => {

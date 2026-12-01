@@ -97,6 +97,7 @@ export interface DesiredExtension {
   sha256: string;
   version: string;
   source: "npm" | "file" | "catalog" | "bootstrap";
+  required: boolean;
   migratedSha: string | null;
   /**
    * Where the package bytes are kept. At startup the host loads the packages kept in PG first: the
@@ -508,6 +509,7 @@ export class ExtensionInstalls {
         "extension_installs.sha256",
         "extension_installs.version",
         "extension_installs.source",
+        "extension_installs.required",
         "extension_installs.migrated_sha",
         "extension_packages.section",
         "extension_packages.blob_store",
@@ -522,6 +524,7 @@ export class ExtensionInstalls {
       sha256: r.sha256,
       version: r.version,
       source: r.source,
+      required: r.required,
       migratedSha: r.migrated_sha,
       blobStore: r.blob_store,
       section: r.section as PluginExtensionSection,

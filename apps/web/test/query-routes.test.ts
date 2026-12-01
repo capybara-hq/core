@@ -90,6 +90,55 @@ describe("the route table", () => {
     expect(matchRoute("/chat/c%201")?.params.conversationId).toBe("c 1");
   });
 
+  it("prefetches the provider detail’s reads only for super admins", () => {
+    const match = matchRoute("/admin/models/model-fake");
+    expect(match?.entry.pattern).toBe("/admin/models/[plugin]");
+    expect(match?.params.plugin).toBe("model-fake");
+    if (match === null) throw new Error("Missing provider detail route");
+    const ctx = {
+      params: match.params,
+      search: match.search,
+      orgId: "o1",
+      locale: "en" as const,
+      cookie: () => undefined,
+      now: 0,
+    };
+    const deployment = keys.deployment();
+    expect(match.entry.queries?.({ ...ctx, me: ME }).map((query) => query.queryKey)).toEqual([
+      deployment.adminModels(),
+      deployment.extensions(),
+      deployment.adminPurposes(),
+    ]);
+    const me = { ...ME, account: { ...ME.account, isSuperAdmin: false } };
+    expect(match.entry.queries?.({ ...ctx, me })).toEqual([]);
+  });
+
+  it("prefetches the org model detail for organization admins", () => {
+    const match = matchRoute("/settings/models/model-fake");
+    expect(match?.entry.pattern).toBe("/settings/models/[plugin]");
+    expect(match?.params.plugin).toBe("model-fake");
+    if (match === null) throw new Error("Missing organization model detail route");
+    const ctx = {
+      params: match.params,
+      search: match.search,
+      orgId: "o1",
+      locale: "en" as const,
+      cookie: () => undefined,
+      now: 0,
+    };
+    const org = keys.org("o1");
+    expect(match.entry.queries?.({ ...ctx, me: ME }).map((query) => query.queryKey)).toEqual([
+      org.modelsCatalog(),
+      org.orgExtensions(),
+      org.orgPurposes(),
+    ]);
+    const me = {
+      ...ME,
+      memberships: ME.memberships.map((membership) => ({ ...membership, role: "member" as const })),
+    };
+    expect(match.entry.queries?.({ ...ctx, me })).toEqual([]);
+  });
+
   it("an unknown path under (app) resolves to [...rest]", async () => {
     const m = matchRoute("/nope/deeper");
     expect(m?.entry.pattern).toBe("/[...rest]");

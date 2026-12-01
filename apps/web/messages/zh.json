@@ -82,7 +82,13 @@
     "submit": "完成初始化",
     "alreadyDone": "系统已完成初始化。",
     "goToLogin": "前往登录",
-    "setupTokenHint": "仅当部署配置了初始化令牌时需要。"
+    "setupTokenHint": "仅当部署配置了初始化令牌时需要。",
+    "browserHandoff": {
+      "intro": "这个平台还没完成初始化，请在浏览器中完成设置。",
+      "open": "在浏览器中打开设置",
+      "checkAgain": "我已完成，重新检查",
+      "openFailed": "无法在浏览器中打开设置，请重试。"
+    }
   },
   "home": {
     "createOrg": {
@@ -97,11 +103,18 @@
     "setup": {
       "progress": "已完成 {done} / {total}",
       "later": "可以稍后再做",
+      "laterProgress": "可以稍后再做 · 已完成 {done} / {total}",
+      "laterFollowUp": "建好智能体后，这份清单会留在侧栏的“上手清单”里。",
+      "laterDone": "已完成",
+      "laterAction": "去设置",
       "laterHint": {
-        "channels": "在 IM 里使用智能体。",
-        "members": "让同事加入这个组织。",
-        "catalog": "从平台目录添加技能和连接器。",
-        "connections": "连接你自己的账号，供智能体代你操作。"
+        "members": "让同事加入这个组织，一起使用智能体。",
+        "sandbox": "打开沙箱后，智能体可以执行命令、读写文件。",
+        "connectors": "连接 GitHub、Jira 等服务，让智能体用上真实数据。",
+        "channels": "在飞书、Slack 等 IM 里使用智能体。",
+        "skills": "打开平台提供的技能，或上传你们自己的技能。",
+        "connections": "授权你自己的 GitHub 等账号，智能体代你操作时使用。",
+        "device": "让智能体在你的电脑和浏览器里工作。"
       }
     }
   },
@@ -1512,9 +1525,10 @@
     "description": "本组织能用的技能。平台统一启用的不能停用；其他平台技能由组织管理员启用或停用。",
     "filters": {
       "plugin": "插件",
-      "allPlugins": "全部插件",
-      "noPlugin": "本组织（不来自插件）",
-      "noMatch": "没有这个插件的技能"
+      "allPlugins": "全部",
+      "noPlugin": "本组织",
+      "noMatch": "这个插件没有技能。",
+      "noOrgSkills": "本组织还没有上传技能。"
     }
   },
   "chat": {
@@ -1815,6 +1829,7 @@
       "unknownOutcome": "未收到回应，更改可能已保存，也可能未保存。显示的是上次确认的值。",
       "modeHint": "⇧Tab 切换"
     },
+    "onboardingDraft": "来自上手清单 · 确认后按发送",
     "firstSend": {
       "unconfirmed": "之前的消息没有收到回应，可能已经创建了对话。",
       "conflict": "之前的消息未按原样被接受：设备的权限可能已变化，请检查权限选择。",
@@ -2173,6 +2188,7 @@
       "import": "上传插件包"
     },
     "org": {
+      "root": "工作区",
       "agents": "智能体",
       "skills": "技能",
       "connectors": "连接器",
@@ -2236,6 +2252,24 @@
     "allConversations": "全部会话"
   },
   "shell": {
+    "onboarding": {
+      "title": "上手清单",
+      "progress": "{done} / {total}",
+      "description": "有空时完成这些设置，可以自己去设置，也可以交给智能体。",
+      "dismiss": "不再显示",
+      "close": "收起",
+      "assist": "让智能体帮我",
+      "self": "自己设置",
+      "draft": {
+        "members": "帮我邀请几位同事加入这个组织。",
+        "sandbox": "我想让你能在电脑上执行命令、处理文件，帮我把需要的设置打开。",
+        "connectors": "我想把平时用的工具接进来，让你能直接用上里面的数据。",
+        "channels": "我想在飞书或 Slack 里直接找你，帮我设置一下。",
+        "skills": "平台上有哪些技能适合我们？帮我挑几个打开。",
+        "connections": "帮我把我自己的 GitHub 等账号连接上。",
+        "device": "我想让你在我的电脑上工作，告诉我怎么连接。"
+      }
+    },
     "noOrg": "选择组织",
     "createOrg": "新建组织…",
     "accountSettings": "个人设置",
@@ -4235,23 +4269,19 @@
       "models": "模型",
       "purposes": "用途默认"
     },
-    "providers": {
-      "label": "供应商",
-      "provider": "供应商",
-      "count": "模型",
-      "failed": "失败",
-      "option": "{name} · {count} 个模型",
-      "optionFailed": "{name} · 列模型失败"
+    "serviceStatus": {
+      "modelCount": "{count, number} 个模型",
+      "orgConfigured": "组织各自配置",
+      "connectionFailed": "连接失败"
     },
     "admin": {
       "title": "模型",
+      "pageDescription": "模型服务的连接、模型与价格，以及各用途的默认模型。组织管理员可以在组织设置里覆盖用途默认。",
       "providers": {
-        "title": "供应商与模型",
         "description": "已安装的模型供应商及其模型。价格为每百万 token 的单价，币种 {currency}（在部署设置中修改）；轨迹与评测里的成本都按这里的价格估算。"
       },
       "providerError": "供应商 {provider} 列模型失败，其他供应商不受影响。",
       "noProviders": "还没有模型服务。从插件市场安装一个模型服务插件，再在这里配置它。",
-      "noModels": "这个供应商没有模型。",
       "columns": {
         "model": "模型",
         "capabilities": "能力",
@@ -4284,10 +4314,15 @@
         "saved": "已保存「{model}」的价格。",
         "cleared": "已清除「{model}」的价格。"
       },
-      "purposes": {
-        "description": "内核与扩展按用途取模型。这里设部署默认，各组织的管理员可以在组织设置里覆盖。不设模型白名单。"
-      },
       "toMarket": "浏览插件市场",
+      "detail": {
+        "extension": "扩展详情",
+        "configure": "配置连接",
+        "configurePlatform": "配置平台连接",
+        "checkConfig": "检查连接配置",
+        "orgConfigured": "平台没有为 {provider} 配置连接，各组织在本组织设置里填写自己的连接，所以平台这里没有模型可列。想让所有组织共用一套连接，就在这里配置。",
+        "unavailable": "此模型服务尚未就绪，请在扩展详情中查看状态。"
+      },
       "setup": {
         "title": "模型服务",
         "description": "平台上的模型服务插件：在这里配置它的连接，各组织在本组织启用后即可使用。市场里还没安装的模型服务也列在这里。",
@@ -4302,8 +4337,14 @@
       }
     },
     "org": {
+      "detail": {
+        "enable": "在本组织启用",
+        "disabled": "本组织尚未启用 {provider}。",
+        "needsConfig": "补全本组织的配置后才能使用 {provider}。",
+        "checkConfig": "检查配置"
+      },
       "pageTitle": "模型",
-      "description": "内核与扩展按用途取模型。每个用途默认使用超级管理员设的部署默认；你可以为本组织覆盖，或恢复默认。",
+      "pageDescription": "本组织可用的模型，以及各用途使用的模型。用途默认跟随平台，你可以为本组织覆盖或恢复默认。",
       "noProviders": "平台还没有部署模型服务。模型服务由超级管理员在「管理 → 模型」里部署。",
       "toAdminModels": "去部署模型服务",
       "providers": {
@@ -4315,8 +4356,6 @@
         "configureLabel": "配置 {plugin}"
       }
     },
-    "imageUnmapped": "有可用的图片生成模型，但尚未指定用途。指定后，智能体才能生成图片。",
-    "evalUnmapped": "还没有给评测评委配模型：评测不能开评委。",
     "capability": {
       "tools": "工具",
       "vision": "图片",
@@ -4325,7 +4364,6 @@
       "caching": "缓存"
     },
     "purpose": {
-      "declaredByPlugin": "来自 {plugin}",
       "model": "模型",
       "modelInvalid": "所选模型不可用。",
       "unset": "未设置",
@@ -4336,16 +4374,7 @@
       "paramsAllDefault": "参数 · 全部默认",
       "paramsCustomized": "参数 · {n} 项已自定义",
       "save": "保存",
-      "savedAll": "已保存 {n} 个用途。",
-      "subagentHint": "按此档位派发的子智能体使用它。未设置时，子智能体使用派发它的智能体的模型。",
-      "hint": {
-        "eval": "评测的评委用它比较基线与候选，给出通过 / 不通过。未设置时，评测不能开评委。",
-        "titles": "为新会话生成标题。未设置时，使用会话最近一次运行的模型。",
-        "webFetch": "网页读取工具用它从抓到的网页里提取需要的内容。未设置时，使用调用它的会话最近一次运行的模型（子智能体调用时用子智能体的）。",
-        "review": "命令审查的分类器用它判断命令。未设置时不运行分类器，原本不确定的命令会改为询问。",
-        "vision": "为看不了图片的模型识别图片，经由 Read 工具（粘贴的图片也按其文件 id 读取）。只列出能看图片的模型。未设置时，这些模型无法读取图片。",
-        "compaction": "未设置时由会话自己的模型写摘要。设置后，自动、手动和空闲压缩的摘要都由这个模型按对话记录写成，对话记录会发给这个模型的服务商。建议选上下文窗口大、价格低、摘要质量经过验证的模型。"
-      }
+      "savedAll": "已保存 {n} 个用途。"
     },
     "catalog": {
       "title": "模型",
@@ -4356,10 +4385,6 @@
       "turnAllOff": "全部关闭",
       "turnAllOn": "全部开启",
       "retiring": "即将下线",
-      "following": "跟随平台",
-      "orgConfigured": "本组织配置",
-      "orgsConfigure": "组织各自配置",
-      "configure": "配置",
       "enabled": "启用",
       "none": "这个供应商没有可用的模型。",
       "noMatch": "没有符合的模型。",
@@ -6305,10 +6330,13 @@
     "steps": {
       "model": "配置模型",
       "agent": "新建智能体",
-      "channels": "连接渠道",
       "members": "邀请成员",
-      "catalog": "安装插件",
-      "connections": "我的连接"
+      "sandbox": "让智能体能动手",
+      "connectors": "接入工具和数据",
+      "channels": "连接渠道",
+      "skills": "添加技能",
+      "connections": "连接个人账号",
+      "device": "连接自己的电脑"
     }
   },
   "roles": {

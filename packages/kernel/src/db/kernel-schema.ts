@@ -287,6 +287,7 @@ export interface OrgsTable {
 }
 
 export interface MembershipsTable {
+  checklist_dismissed: Generated<boolean>;
   org_id: string;
   account_id: string;
   role: "owner" | "admin" | "member" | "guest";

@@ -1,3 +1,4 @@
+import { PageLevelContext } from "@capybara-hq/design";
 import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderToString } from "react-dom/server";
@@ -5,11 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import CatchAllPage from "../src/app/(app)/[...rest]/page";
+import AppError from "../src/app/(app)/error";
 import NotFound from "../src/app/(app)/not-found";
 import LoginPage from "../src/app/(auth)/login/page";
 import SetupPage from "../src/app/(auth)/setup/page";
-import { ErrorFrame } from "../src/components/ErrorFrame";
 import { activeNavOf } from "../src/components/shell/nav";
+import { SessionContext } from "../src/components/shell/session";
 import { navigateBrowser } from "../src/lib/browser";
 import type { Me } from "../src/lib/session";
 import { resetNavigation, router } from "./support/navigation";
@@ -193,6 +195,19 @@ describe("(app) 页面模板", () => {
     expect(router.push).toHaveBeenCalledWith("/");
   });
 
+  it("shows the not-found title once while keeping an accessible page heading", () => {
+    resetNavigation("/account/shares/missing");
+    renderPage(<NotFound />, { locale: "zh" });
+
+    const headings = screen.getAllByRole("heading", { name: zh.notFound.title });
+    expect(headings.filter((heading) => !heading.classList.contains("cb-sr-only"))).toEqual([
+      screen.getByRole("heading", { name: zh.notFound.title, level: 2 }),
+    ]);
+    expect(screen.getByRole("heading", { name: zh.notFound.title, level: 1 }).classList).toContain(
+      "cb-sr-only",
+    );
+  });
+
   it("not-found keeps the page's path in the head, not ~", () => {
     resetNavigation("/trajectories/9f60c1e6-1111-4222-8333-444455556666");
     renderPage(<NotFound />, { locale: "zh" });
@@ -205,18 +220,60 @@ describe("(app) 页面模板", () => {
     ).toBe("/trajectories");
   });
 
-  it("the error page keeps the page's path in the head; under /admin it starts with 管理后台", () => {
-    // (a path of three segments: one or two draw no path row, layered shell spec §3)
-    resetNavigation("/trajectories/c1");
-    const { unmount } = renderPage(<ErrorFrame reset={() => {}} />, { locale: "zh" });
-    expect(screen.getByRole("navigation", { name: "路径" }).textContent).toBe(
-      `acme/${zh.path.org.trajectories}/c1`,
-    );
-    unmount();
-    resetNavigation("/admin/plugins/market");
-    renderPage(<ErrorFrame reset={() => {}} />, { locale: "zh" });
-    expect(screen.getByRole("navigation", { name: "路径" }).textContent).toBe(
+  it("a missing admin model provider links back to the models list", () => {
+    resetNavigation("/admin/models/missing-provider");
+    renderPage(<NotFound />, { locale: "zh" });
+    const path = screen.getByRole("navigation", { name: "路径" });
+    expect(path.textContent).toBe(`${zh.path.admin.root}/${zh.path.admin.models}/missing-provider`);
+    expect(
+      within(path).getByRole("link", { name: zh.path.admin.models }).getAttribute("href"),
+    ).toBe("/admin/models");
+  });
+
+  it("not-found keeps the personal settings scope and links to the translated parent page", () => {
+    resetNavigation("/account/shares/missing");
+    renderPage(<NotFound />, { locale: "zh" });
+    const nav = screen.getByRole("navigation", { name: "路径" });
+    expect(nav.textContent).toBe(`${zh.path.home.root}/${zh.connections.nav.myShares}/missing`);
+    expect(
+      within(nav).getByRole("link", { name: zh.connections.nav.myShares }).getAttribute("href"),
+    ).toBe("/account/shares");
+  });
+
+  it.each([
+    ["/account/notifications", `${zh.path.home.root}/${zh.connections.nav.notifications}`],
+    ["/trajectories/c1", `acme/${zh.path.org.trajectories}/c1`],
+    [
+      "/admin/plugins/market",
       `${zh.path.admin.root}/${zh.path.admin.plugins}/${zh.path.admin.market}`,
+    ],
+  ])("the app error shows the localized path for %s with one failure title", (route, crumb) => {
+    resetNavigation(route);
+    renderPage(
+      <PageLevelContext.Provider value={route === "/account/notifications" ? "first" : "deeper"}>
+        <AppError error={new Error("route failed")} reset={vi.fn()} />
+      </PageLevelContext.Provider>,
+      { locale: "zh" },
+    );
+    expect(screen.getAllByRole("heading", { name: zh.errors.page.title })).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: zh.errors.page.title, level: 2 })).toBeTruthy();
+    expect(screen.getByRole("navigation", { name: "路径" }).textContent).toBe(crumb);
+  });
+
+  it("falls back to the workspace root label on an org error page without a session", () => {
+    resetNavigation("/skills");
+    renderPage(
+      <SessionContext.Provider value={null}>
+        <PageLevelContext.Provider value="deeper">
+          <AppError error={new Error("shell failed")} reset={vi.fn()} />
+        </PageLevelContext.Provider>
+      </SessionContext.Provider>,
+      { locale: "zh" },
+    );
+    const nav = screen.getByRole("navigation", { name: "路径" });
+    expect(nav.textContent).toBe(`${zh.path.org.root}/${zh.path.org.skills}`);
+    expect(within(nav).getByRole("link", { name: zh.path.org.root }).getAttribute("href")).toBe(
+      "/",
     );
   });
 });

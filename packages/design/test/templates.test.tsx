@@ -127,6 +127,28 @@ describe("页面模板根节点与页头", () => {
     expect(document.querySelector(".cb-pageheader")).toBeNull();
   });
 
+  it.each([
+    { state: "title only", props: {}, margin: "0px" },
+    { state: "title and subtitle only", props: { subtitle: "Welcome back" }, margin: "0px" },
+    { state: "ordinary body", props: { children: <input aria-label="Email" /> }, margin: "16px" },
+    { state: "loading body", props: { loading: { fields: 2 } }, margin: "16px" },
+  ])("AuthPage spaces its heading for $state", ({ props, margin }) => {
+    const style = document.createElement("style");
+    style.textContent = readFileSync(
+      resolve(import.meta.dirname, "../src/styles/templates.css"),
+      "utf8",
+    );
+    document.head.append(style);
+    try {
+      const { container } = zh(<AuthPage title="Sign in" {...props} />);
+      const heading = container.querySelector(".cb-auth-head");
+      if (heading === null) throw new Error("Missing AuthPage heading");
+      expect(getComputedStyle(heading).marginBottom).toBe(margin);
+    } finally {
+      style.remove();
+    }
+  });
+
   describe("decoration (theme brand coverage §3)", () => {
     const brand = (decoration: "dither" | "none"): design.Brand => ({
       markUrl: null,
@@ -863,7 +885,14 @@ describe("SetupPage (the guided setup layout)", () => {
   const steps: design.SetupStep[] = [
     { id: "model", label: "配置模型", state: "done", href: "/admin/extensions" },
     { id: "agent", label: "创建 agent", state: "todo", href: "/agents/new" },
-    { id: "channels", label: "连接渠道", state: "todo", href: "/channels/new", optional: true },
+    {
+      id: "channels",
+      label: "连接渠道",
+      state: "todo",
+      href: "/channels/new",
+      optional: true,
+      icon: "channel",
+    },
   ];
   const sidebar = { org, home: { href: "/" }, steps, activeNav: "home", account };
 
@@ -921,7 +950,9 @@ describe("SetupPage (the guided setup layout)", () => {
     expect(window.location.hash).toBe("#steps");
     const steps = document.querySelector('[data-part="setup-steps"]') as HTMLElement;
     expect(within(steps).getByRole("link", { name: "开始之前" })).toBeTruthy();
-    expect(within(steps).getAllByRole("link").length).toBeGreaterThan(1);
+    expect(
+      within(steps).getByRole("link", { name: "连接渠道" }).querySelector('[data-icon="channel"]'),
+    ).not.toBeNull();
     // the setup home is hidden while the steps page is open, and the shell shows back
     expect(document.querySelector(".cb-setup-body")?.getAttribute("data-steps-open")).toBe("true");
     expect(bar.getAttribute("data-lead")).toBe("back");

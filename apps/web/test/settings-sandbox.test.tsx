@@ -10,10 +10,11 @@ import type {
 } from "../src/lib/org-settings";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
-import { resetNavigation } from "./support/navigation";
+import { resetNavigation, router } from "./support/navigation";
 import { ORG_SETTINGS, orgSettingsReply } from "./support/org-settings";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
+import { NOT_READY } from "./support/shell";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -133,6 +134,16 @@ afterEach(() => {
 });
 
 describe("沙箱设置（SettingsPage）", () => {
+  it("opens sandbox settings for an organization admin during setup", async () => {
+    stub({});
+    await renderRouteWithCache("/settings/sandbox", lastStubRoutes(), {
+      me: { ...MEMBER, memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "admin" }] },
+      readiness: NOT_READY,
+    });
+    expect(await sectionOf(en.orgSettings.sandbox.title)).toBeTruthy();
+    expect(router.replace).not.toHaveBeenCalled();
+  });
+
   it.each(LOCALES)(
     "sandbox settings save on their own page (nav current: sandbox) (%s)",
     async (locale) => {

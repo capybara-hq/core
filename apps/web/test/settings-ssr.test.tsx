@@ -458,7 +458,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     ["/settings/models", `GET ${O}/model-purposes`, en.models.org.noProviders],
     ["/settings/models", `GET ${O}/models`, en.models.org.noProviders],
     ["/settings/models", `GET ${O}/models/catalog`, en.models.org.noProviders],
-    ["/settings/models?tab=purposes", `GET ${O}/models/catalog`, en.models.org.description],
+    ["/settings/models?tab=purposes", `GET ${O}/models/catalog`, en.models.org.pageDescription],
   ])(
     "%s: an empty cache shows the template's loading state, then the data (held: %s)",
     async (path, held, text) => {
@@ -483,7 +483,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     });
     expect(document.querySelectorAll(".cb-form-section")).toHaveLength(10);
     // the tab's description is real while the purposes load
-    expect(screen.getByText(en.models.org.description)).toBeTruthy();
+    expect(screen.getByText(en.models.org.pageDescription)).toBeTruthy();
     await release();
   });
 
@@ -582,7 +582,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
 /** The pages that read through the query cache: path, the role they need, whether a setup step. */
 const ROUTE_GATES: [string, "member" | "admin", boolean][] = [
   ["/settings/organization", "member", false],
-  ["/settings/sandbox", "member", false],
+  ["/settings/sandbox", "member", true],
   ["/settings/members", "member", true],
   ["/settings/models", "admin", true],
   // a setup step since the 2026-11-07 acceptance: connecting a channel needs its extension on

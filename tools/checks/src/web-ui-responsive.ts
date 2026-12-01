@@ -25,7 +25,11 @@ export const DIALOG_FOOTER_RULE = "web-ui-dialog-footer";
 
 const SOURCE_EXTS = [".tsx", ".ts", "/index.tsx", "/index.ts"];
 
-function resolveModule(spec: string, fromFile: string, webSrcDir: string): string | undefined {
+export function resolveWebModule(
+  spec: string,
+  fromFile: string,
+  webSrcDir: string,
+): string | undefined {
   let base: string;
   if (spec.startsWith("@/")) base = join(webSrcDir, spec.slice(2));
   else if (spec.startsWith(".")) base = resolve(dirname(fromFile), spec);
@@ -434,7 +438,7 @@ class FilterScan {
     if (local) target = { info: fi, fn: local };
     else {
       const spec = fi.imports.get(name);
-      const file = spec ? resolveModule(spec, fi.p.file, this.webSrcDir) : undefined;
+      const file = spec ? resolveWebModule(spec, fi.p.file, this.webSrcDir) : undefined;
       const info = file ? this.info(file) : null;
       const fn = info?.functions.get(name);
       if (info && fn) target = { info, fn };

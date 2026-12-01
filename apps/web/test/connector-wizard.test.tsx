@@ -885,9 +885,10 @@ describe("/connectors/install reads from the query cache", () => {
     expect(screen.queryByRole("radio")).toBeNull();
   });
 
-  it("a member gets no access and nothing is read; no org renders nothing; setup goes home", async () => {
+  it("only admins with a current organization can open the wizard during setup", async () => {
     const member = await renderRouteWithCache(installPath("acme-crm"), routes, {
       me: as("member"),
+      readiness: NOT_READY,
     });
     expect(new Set(member.calls.map((c) => c.url))).toEqual(
       new Set(["/api/v1/me", "/api/v1/orgs/o1/readiness"]),
@@ -904,7 +905,8 @@ describe("/connectors/install reads from the query cache", () => {
     expect(none.calls.map((c) => c.url)).toEqual(["/api/v1/me"]);
     cleanup();
     await renderRouteWithCache(installPath(), BOTH_KINDS, { readiness: NOT_READY });
-    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/"));
+    expect(document.querySelector('[data-template="WizardPage"]')).not.toBeNull();
+    expect(router.replace).not.toHaveBeenCalled();
   });
 });
 

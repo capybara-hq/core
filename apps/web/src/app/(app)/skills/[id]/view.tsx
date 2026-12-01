@@ -72,7 +72,7 @@ export default function SkillView({
   /** The address as the server read it. */
   initial?: SkillPageAddress;
 }) {
-  const ws = useWorkspace({ min: "member" });
+  const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <Skill key={skillId} orgId={ws.orgId} skillId={skillId} initial={initial} />;

@@ -622,6 +622,7 @@ function sidebarBlocks(): ReactNode {
       />
       <SidebarBlock id="sidebar-many-groups" active="agents" groups="many" />
       <SidebarBlock id="sidebar-guest" {...base} level="guest" />
+      <SidebarBlock id="sidebar-onboarding" {...base} onboarding />
       <SidebarBlock id="sidebar-account-status" {...base} accountStatus />
       <SidebarBlock id="sidebar-account-menu" {...base} accountMenu />
       <SidebarBlock id="sidebar-admin" context="admin" active="accounts" />

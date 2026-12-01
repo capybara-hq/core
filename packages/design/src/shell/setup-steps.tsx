@@ -39,7 +39,7 @@ export function SetupSteps({
           const body = (
             <>
               <Icon
-                name={waiting ? "clock" : step.state === "done" ? "check" : "circle"}
+                name={waiting ? "clock" : step.state === "done" ? "check" : (step.icon ?? "circle")}
                 size={14}
               />
               <span className="cb-setup-step-text">

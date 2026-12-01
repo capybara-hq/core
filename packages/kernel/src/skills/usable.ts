@@ -466,6 +466,71 @@ export async function builtinSkillPlugins(db: KernelSchemaDb): Promise<Set<strin
   return new Set(rows.map((r) => r.name));
 }
 
+/** Whether the effective library has a skill besides those shipped by builtin plugins. */
+export async function hasNonBuiltinSkill(db: KernelSchemaDb, orgId: string): Promise<boolean> {
+  // A standalone skill and a pinned copy whose source was removed both serve their own version.
+  const own = await db
+    .selectFrom("skills as s")
+    .innerJoin("skill_versions as v", (j) =>
+      j.onRef("v.skill_id", "=", "s.id").onRef("v.version", "=", "s.current_version"),
+    )
+    .select("s.id")
+    .where("s.org_id", "=", orgId)
+    .where("s.scope", "=", "org")
+    .where("s.deleted_at", "is", null)
+    .where((eb) =>
+      eb.or([
+        eb("s.platform_skill_id", "is", null),
+        eb.and([
+          eb("s.pinned_version", "is not", null),
+          eb.exists(
+            eb
+              .selectFrom("platform_skills as removed")
+              .select("removed.id")
+              .whereRef("removed.id", "=", "s.platform_skill_id")
+              .where("removed.deleted_at", "is not", null),
+          ),
+        ]),
+      ]),
+    )
+    .limit(1)
+    .executeTakeFirst();
+  if (own) return true;
+
+  // Skip resolving the library when it has no candidate besides live builtin components.
+  const candidate = await db
+    .selectFrom("platform_skills as p")
+    .leftJoin("catalog_items as c", "c.id", "p.catalog_item_id")
+    .select("p.id")
+    .where("p.deleted_at", "is", null)
+    .where("p.disabled", "=", false)
+    .where((eb) =>
+      eb.or([
+        eb("p.catalog_item_id", "is", null),
+        eb.and([
+          eb("c.deleted_at", "is", null),
+          eb("c.disabled", "=", false),
+          eb.or([
+            eb("c.builtin", "=", false),
+            eb("c.owner_org_id", "is not", null),
+            eb("p.owner_org_id", "is not", null),
+          ]),
+        ]),
+      ]),
+    )
+    .limit(1)
+    .executeTakeFirst();
+  if (!candidate) return false;
+
+  // Scope, switches, name clashes, pins and promotions are resolved as in the org's library.
+  const [skills, builtin] = await Promise.all([
+    usableSkills(db, orgId),
+    builtinSkillIds(db, orgId),
+  ]);
+  const ids = new Set(builtin);
+  return skills.some((skill) => !ids.has(skill.id));
+}
+
 /**
  * The ids of the skills an agent always has, whatever its `disabledSkills` say: its own skills
  * (`scope = 'agent'`) and the org skills it shared (`origin_agent_id`: the agent keeps a shared
