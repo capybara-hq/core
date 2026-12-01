@@ -937,7 +937,9 @@ class DeviceConnection {
     if (accepted === undefined) return;
     this.accepted = undefined;
     try {
-      const r = accepted.handler.onClose?.(this.deviceId, this.closeReason, this.info()) as unknown;
+      const r = this.inOrg(() =>
+        accepted.handler.onClose?.(this.deviceId, this.closeReason, this.info()),
+      ) as unknown;
       if (r instanceof Promise)
         r.catch((e: unknown) =>
           this.gw.log.warn("device provider failed onClose", {
