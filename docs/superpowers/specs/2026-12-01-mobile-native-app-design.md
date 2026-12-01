@@ -1,7 +1,7 @@
 # Mobile app: React Native core pages, WebView for the rest
 
 - Date: 2026-12-01, written against `origin/main` at `6869bf16d`.
-- Status: draft for the maintainer's review. Decisions of §2 taken with the maintainer on
+- Status: approved by the maintainer on 2026-12-01 (issue #1214). Decisions of §2 taken with the maintainer on
   2026-12-01; a builder check ran on the draft and its findings are folded in (§5 one store and one
   refresher, §7 the shared timeline builder and `actions` fields, §8.1 the org, §8.4 agents and
   the inbox, §9.1 capabilities per mode).
