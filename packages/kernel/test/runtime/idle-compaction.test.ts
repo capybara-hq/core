@@ -23,7 +23,7 @@ import {
 import { IdleReturn } from "../../src/runtime/idle-return.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
-import { RUN_QUEUE_NAME } from "../../src/runtime/run-jobs.js";
+import { RunsProcessor } from "../../src/runtime/run-processors.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -72,7 +72,6 @@ let ownerId: string;
 
 /** While true, the maintenance queue's adds fail (the armed rows stay owed). */
 let holdMaintenance = true;
-let holdRuns = false;
 /** Org names are unique per account: one per setup. */
 let orgCount = 0;
 
@@ -112,8 +111,7 @@ beforeAll(async () => {
       overrides: [
         {
           provide: OUTBOX_DISPATCH_FAILS,
-          useValue: (q: string) =>
-            (holdMaintenance && q === MAINTENANCE_QUEUE_NAME) || (holdRuns && q === RUN_QUEUE_NAME),
+          useValue: (q: string) => holdMaintenance && q === MAINTENANCE_QUEUE_NAME,
         },
       ],
     },
@@ -128,7 +126,6 @@ afterAll(async () => {
 
 beforeEach(async () => {
   holdMaintenance = true;
-  holdRuns = false;
   await truncateTables(
     raw,
     "capybara.accounts, capybara.orgs, capybara.audit_events, capybara.outbox, capybara.deployment_settings, capybara.model_purpose_mappings",
@@ -326,34 +323,34 @@ const ofRun = (events: ConversationEvent[], runId: string) =>
 describe("the idle compaction job", () => {
   it("fails a compact run with no origin before logging its start or building a summary", async () => {
     const { orgId, conv } = await arm();
-    holdRuns = true;
-    const result = await owner({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/conversations/${conv}/compact`,
-      payload: {},
-    });
-    expect(result.statusCode, result.body).toBe(202);
-    const compact = await db
-      .selectFrom("runs")
-      .select(["id", "compact_origin"])
-      .where("conversation_id", "=", conv)
-      .where("compact", "=", true)
-      .executeTakeFirstOrThrow();
-    expect(compact.compact_origin).toBe("manual");
-    await db
-      .updateTable("runs")
-      .set({ compact_origin: null })
-      .where("id", "=", compact.id)
-      .execute();
-    holdRuns = false;
-    await db
-      .updateTable("outbox")
-      .set({ next_attempt_at: sql`now()` })
-      .where("queue", "=", RUN_QUEUE_NAME)
-      .execute();
-    await drainOutbox(k.app, { queue: RUN_QUEUE_NAME });
+    const worker = k.app.get(RunsProcessor).worker;
+    await worker.pause();
+    let compactId: string;
+    try {
+      const result = await owner({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/conversations/${conv}/compact`,
+        payload: {},
+      });
+      expect(result.statusCode, result.body).toBe(202);
+      const compact = await db
+        .selectFrom("runs")
+        .select(["id", "compact_origin"])
+        .where("conversation_id", "=", conv)
+        .where("compact", "=", true)
+        .executeTakeFirstOrThrow();
+      expect(compact.compact_origin).toBe("manual");
+      compactId = compact.id;
+      await db
+        .updateTable("runs")
+        .set({ compact_origin: null })
+        .where("id", "=", compactId)
+        .execute();
+    } finally {
+      await worker.resume();
+    }
     await waitForTerminal(db, conv, 2);
-    const events = ofRun(await eventsOf(db, conv), compact.id);
+    const events = ofRun(await eventsOf(db, conv), compactId);
     expect(events).toEqual([
       expect.objectContaining({
         type: "run_failed",
