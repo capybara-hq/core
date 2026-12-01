@@ -1,5 +1,11 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.125
+
+### Patch Changes
+
+- df1eca8: Count an agent's own skills toward the organization's getting-started checklist.
+
 ## 0.1.0-rc.124
 
 ### Patch Changes
