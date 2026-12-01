@@ -11,17 +11,15 @@ import {
 import type { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { EventLog } from "../../src/conversations/event-log.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { REDIS } from "../../src/infra/tokens.js";
 import { createLogger } from "../../src/log.js";
-import { StorageService } from "../../src/storage/storage.service.js";
 import { EmbedTokens } from "../../src/ui/embed-token.js";
 import type { PreviewProbeState } from "../fixtures/plugins/preview-fake/index.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
-import { migrateLegacyFiles } from "../helpers/library-files.js";
+import { seedDeliveredFile } from "../helpers/library-files.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -142,31 +140,12 @@ const setEnabled = async (enabled: boolean) => {
   expect(r.statusCode, r.body).toBe(200);
 };
 
-/** Stores an object and logs its `artifact_created` (as `Deliver` would). */
-async function deliver(name: string, body: Buffer | string, contentType: string): Promise<string> {
-  const bytes = typeof body === "string" ? Buffer.from(body) : body;
-  const artifactId = randomUUID();
-  const objectKey = `artifacts/${conv}/${artifactId}`;
-  await k.app
-    .get(StorageService)
-    .kernel(orgId)
-    .put(objectKey, bytes, { contentType, size: bytes.byteLength });
-  await k.app.get(EventLog).append(conv, [
-    {
-      type: "artifact_created",
-      payload: {
-        artifactId,
-        name,
-        contentType,
-        size: bytes.byteLength,
-        objectKey,
-        sourcePath: `/workspace/${name}`,
-        callId: `call-${artifactId}`,
-      },
-    },
-  ]);
-  // logged the way deliveries were before the file library, then migrated (0190)
-  await migrateLegacyFiles(db);
+async function deliver(name: string, bytes: Buffer | string, contentType: string) {
+  const { artifactId } = await seedDeliveredFile(k.app, orgId, conv, {
+    name,
+    bytes: typeof bytes === "string" ? Buffer.from(bytes) : bytes,
+    contentType,
+  });
   return artifactId;
 }
 
