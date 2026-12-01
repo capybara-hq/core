@@ -5,7 +5,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { SettingsService } from "../../src/identity/settings.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxDispatcher } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { createLogger } from "../../src/log.js";
@@ -90,10 +90,11 @@ const store = (key: string, value: unknown) =>
     .values({ key, value: JSON.stringify(value) })
     .onConflict((oc) => oc.column("key").doUpdateSet({ value: JSON.stringify(value) }))
     .execute();
-const authority = async () => ({
-  epochs: await db.selectFrom("permission_authority_epochs").selectAll().execute(),
-  outbox: await db.selectFrom("outbox").selectAll().execute(),
-});
+const authority = () =>
+  asPlatform("test: snapshot deployment-wide permission authority and outbox", async () => ({
+    epochs: await db.selectFrom("permission_authority_epochs").selectAll().execute(),
+    outbox: await db.selectFrom("outbox").selectAll().execute(),
+  }));
 async function org(settings: Record<string, unknown>) {
   const accountId = randomUUID(),
     id = randomUUID();
@@ -295,9 +296,9 @@ it("a current settings patch writes only the requested permission settings", asy
     .set({ is_super_admin: true })
     .where("id", "=", o.accountId)
     .execute();
-  await k.app
-    .get(SettingsService)
-    .update({ devicesNetwork: { ceiling: "allowlist" } }, o.accountId);
+  await asPlatform("test: use the platform scope of the super-admin settings route", () =>
+    k.app.get(SettingsService).update({ devicesNetwork: { ceiling: "allowlist" } }, o.accountId),
+  );
   expect(await setting("devicesNetwork")).toEqual({ ceiling: "allowlist" });
   expect(await setting("devicesOutsideSandbox")).toBeUndefined();
   expect(await setting("devicesFullAccess")).toEqual({ permission: "allowed" });
