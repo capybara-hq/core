@@ -19,6 +19,7 @@ import type { ConversationEvent, EventPayload } from "../../src/conversations/ev
 import { type KernelSchemaDb, kernelDb, type SkillManifest } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { buildModelRequest } from "../../src/runtime/context/build.js";
 import { CLAUDE_CODE_TOOL_MAP } from "../../src/runtime/context/claude-tools.js";
 import { StorageService } from "../../src/storage/storage.service.js";
@@ -974,12 +975,14 @@ describe("phase D: Skill for invoked and forked skills", () => {
 
     // a summary that covers the invocation: the instructions are no longer in context
     const seq = (await eventsOf(db, conv)).at(-1)?.seq as number;
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "compaction_summary",
-        payload: { coversUpToSeq: seq, text: "Earlier work.", savedTokens: 0, step: 0 },
-      },
-    ]);
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "compaction_summary",
+          payload: { coversUpToSeq: seq, text: "Earlier work.", savedTokens: 0, step: 0 },
+        },
+      ]),
+    );
     const again = await call(conv, "Skill", { skill: "scan" }, 4);
     expect(again.content).toContain(`Scan body: sh ${dir}/run.sh`);
   });

@@ -8,6 +8,7 @@ import { ApiError } from "../errors.js";
 import { type BlobRef, BlobsService } from "../files/blobs.service.js";
 import { LibraryQuery } from "../files/library-query.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { bindRequestScope } from "../infra/database/org-scope.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { ShareLiveness } from "../shares/liveness.js";
@@ -143,6 +144,7 @@ export class HtmlDocumentService {
       if (s === null || !isHtmlType(s.name, s.contentType) || s.size > FILE_PREVIEW_MAX_BYTES) {
         return null;
       }
+      bindRequestScope({ kind: "org", orgId: s.orgId });
       return { orgId: s.orgId, contentType: s.contentType, blob: s.blob };
     }
     let f: { name: string; contentType: string; size: number; blob: BlobRef };

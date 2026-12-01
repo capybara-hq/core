@@ -7,6 +7,7 @@ import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import type { BlobRef } from "../files/blobs.service.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { parseOrgSettings } from "../orgs/settings.service.js";
@@ -114,8 +115,8 @@ export const shareSourceOk = (eb: ExpressionBuilder<KernelDatabase, "file_shares
  * `ConversationAccess.isAccessible`'s predicates: active account, still a member, the conversation
  * and its tree root not deleted, the agent not deleted and still visible to the creator; for a
  * library share: active account, still a member), and for an external share the effective external
- * sharing switch allows it now. One query (plus the platform switch for an external share, read live), no
- * cache: a cause going away (the switch back on) makes a share not expired live again.
+ * sharing switch allows it now. The public code or id first resolves its org. Liveness is checked in
+ * that org on every open, so turning sharing back on can restore access to an unexpired share.
  */
 @Injectable()
 export class ShareLiveness {
@@ -129,13 +130,33 @@ export class ShareLiveness {
   /** The live share with this code, or null (unknown, revoked, expired or not live). */
   async byCode(code: string): Promise<LiveShare | null> {
     if (!SHARE_CODE_RE.test(code)) return null;
-    return this.find({ code });
+    return this.findPublic("code", code);
   }
 
   /** The live share with this id (and generation, when given), or null. */
   async byId(shareId: string, generation?: number): Promise<LiveShare | null> {
     if (!UUID_RE.test(shareId)) return null;
-    return this.find({ id: shareId, ...(generation !== undefined && { generation }) });
+    return this.findPublic("id", shareId, generation);
+  }
+
+  private async findPublic(column: "id" | "code", value: string, generation?: number) {
+    // org-filter: deployment-wide lookup of a public share by its unique code or signed id
+    const owner = await asPlatform("resolve the org of a public share link", () =>
+      this.db
+        .selectFrom("file_shares")
+        .select(["id", "org_id"])
+        .where(column, "=", value)
+        .executeTakeFirst(),
+    );
+    if (!owner) return null;
+    return withOrgScope(owner.org_id, () =>
+      this.find({
+        id: owner.id,
+        orgId: owner.org_id,
+        ...(column === "code" && { code: value }),
+        ...(generation !== undefined && { generation }),
+      }),
+    );
   }
 
   /**
@@ -146,21 +167,22 @@ export class ShareLiveness {
    */
   async embedLive(plugin: string, c: ShareEmbedClaims): Promise<boolean> {
     if (!UUID_RE.test(c.shareId) || !UUID_RE.test(c.orgId)) return false;
-    const share = await this.find({
-      id: c.shareId,
-      generation: c.generation,
-      orgId: c.orgId,
-      plugin,
-    });
+    const share = await withOrgScope(c.orgId, () =>
+      this.find({
+        id: c.shareId,
+        generation: c.generation,
+        orgId: c.orgId,
+        plugin,
+      }),
+    );
     return share !== null;
   }
 
   private async find(by: {
     code?: string;
-    id?: string;
+    id: string;
     generation?: number;
-    /** With `plugin`: the share is in this org and the extension is enabled there. */
-    orgId?: string;
+    orgId: string;
     plugin?: string;
   }): Promise<LiveShare | null> {
     let q = this.db
@@ -206,11 +228,11 @@ export class ShareLiveness {
         shareSourceOk(eb as unknown as ExpressionBuilder<KernelDatabase, "file_shares">),
       );
     if (by.code !== undefined) q = q.where("file_shares.code", "=", by.code);
-    if (by.id !== undefined) q = q.where("file_shares.id", "=", by.id);
+    q = q.where("file_shares.id", "=", by.id);
     if (by.generation !== undefined) q = q.where("file_shares.generation", "=", by.generation);
-    if (by.orgId !== undefined) q = q.where("file_shares.org_id", "=", by.orgId);
+    q = q.where("file_shares.org_id", "=", by.orgId);
     const { orgId, plugin } = by;
-    if (orgId !== undefined && plugin !== undefined) {
+    if (plugin !== undefined) {
       q = q.where((eb) =>
         eb.exists(
           eb

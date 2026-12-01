@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { ApiError } from "../../src/errors.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { AGENT_SKILLS_MAX, AgentSkillsService } from "../../src/skills/agent-skills.service.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { type OrgEnv, resetOrgCatalog, setDeployment, startOrgEnv } from "../catalog/org-env.js";
@@ -14,6 +15,10 @@ import { makeZip, SKILL_MD } from "./zip.js";
 
 let env: OrgEnv;
 let svc: AgentSkillsService;
+
+// Direct fixture calls run with the org supplied by the HTTP or run entry point in production.
+const register = (...args: Parameters<AgentSkillsService["register"]>) =>
+  withOrgScope(args[0].orgId, () => svc.register(...args));
 
 beforeAll(async () => {
   env = await startOrgEnv();
@@ -134,7 +139,7 @@ async function upload(zip: Uint8Array): Promise<string> {
 describe("AgentSkillsService.register", () => {
   it("registers a zip as the agent's own skill", async () => {
     const agentId = await createAgent("private");
-    const out = await svc.register(
+    const out = await register(
       actor(agentId),
       zipOf("notes", [{ name: "scripts/run.sh", data: RUN_SH }]),
     );
@@ -168,11 +173,11 @@ describe("AgentSkillsService.register", () => {
 
   it("same name registers a new complete version", async () => {
     const agentId = await createAgent("private");
-    const first = await svc.register(
+    const first = await register(
       actor(agentId),
       zipOf("notes", [{ name: "scripts/run.sh", data: RUN_SH }]),
     );
-    const second = await svc.register(
+    const second = await register(
       { ...actor(agentId), auditDetail: { via: "agent", operation: "test" } },
       zipOf("notes"),
     );
@@ -205,7 +210,7 @@ describe("AgentSkillsService.register", () => {
         { name: `${prefix}docs/a.md`, data: "# A\n" },
       ]),
     );
-    const mine = await svc.register(actor(agentId), zip);
+    const mine = await register(actor(agentId), zip);
     const web = await env.boss({
       method: "POST",
       url: `/api/v1/orgs/${env.orgId}/skills`,
@@ -221,14 +226,14 @@ describe("AgentSkillsService.register", () => {
     const store = env.k.app.get(StorageService).kernel(env.orgId);
     const keys = async () => (await store.list("skills/")).items.map((o) => o.key).sort();
     const before = await keys();
-    expect(await codeOf(svc.register(actor(agentId, env.memId), zipOf("notes")))).toBe("forbidden");
+    expect(await codeOf(register(actor(agentId, env.memId), zipOf("notes")))).toBe("forbidden");
     expect(await env.db.selectFrom("skills").select("id").execute()).toEqual([]);
     expect(await keys()).toEqual(before);
   });
 
   it("an agent the actor cannot see: agent.not_found", async () => {
     const agentId = await createAgent("private");
-    expect(await codeOf(svc.register(actor(agentId, env.memId), zipOf("notes")))).toBe(
+    expect(await codeOf(register(actor(agentId, env.memId), zipOf("notes")))).toBe(
       "agent.not_found",
     );
   });
@@ -236,13 +241,13 @@ describe("AgentSkillsService.register", () => {
   it("an invalid package: skill.invalid_package", async () => {
     const agentId = await createAgent("private");
     const zip = new Uint8Array(makeZip([{ name: "README.md", data: "no skill" }]));
-    expect(await codeOf(svc.register(actor(agentId), zip))).toBe("skill.invalid_package");
+    expect(await codeOf(register(actor(agentId), zip))).toBe("skill.invalid_package");
   });
 
   it("appends a catalog snapshot in the conversation", async () => {
     const agentId = await createAgent("private");
     const conv = await createConv(env.boss, agentId);
-    const out = await svc.register(actor(agentId, env.bossId, conv), zipOf("notes"));
+    const out = await register(actor(agentId, env.bossId, conv), zipOf("notes"));
     const v = await version(out.skillId, 1);
     const last = (await catalogs(conv)).at(-1);
     expect(last?.payload.skills).toEqual([
@@ -257,7 +262,7 @@ describe("AgentSkillsService.register", () => {
 
     // Without a conversation: no event anywhere
     const other = await createConv(env.boss, agentId);
-    await svc.register(actor(agentId), zipOf("other"));
+    await register(actor(agentId), zipOf("other"));
     expect(await catalogs(other)).toEqual([]);
   });
 
@@ -266,7 +271,7 @@ describe("AgentSkillsService.register", () => {
     const conv = await createConv(env.boss, agentId);
     const md =
       "---\nname: manual\ndescription: Only by hand.\ndisable-model-invocation: true\n---\n# Manual\n";
-    const out = await svc.register(actor(agentId, env.bossId, conv), zipOf("manual", [], md));
+    const out = await register(actor(agentId, env.bossId, conv), zipOf("manual", [], md));
     expect(out).toMatchObject({ kind: "version", manualOnly: true });
     const last = (await catalogs(conv)).at(-1);
     expect(last?.payload.skills ?? []).toEqual([]);
@@ -289,18 +294,24 @@ describe("AgentSkillsService.register", () => {
         })),
       )
       .execute();
-    expect(await codeOf(svc.register(actor(agentId), zipOf("one-more")))).toBe("skill.agent_cap");
+    expect(await codeOf(register(actor(agentId), zipOf("one-more")))).toBe("skill.agent_cap");
   });
 });
 
 describe("AgentSkillsService.deleteAgentSkill", () => {
   it("the owner soft-deletes; a non-owner is refused", async () => {
     const agentId = await createAgent("org");
-    const out = await svc.register(actor(agentId), zipOf("notes"));
-    expect(await codeOf(svc.deleteAgentSkill(env.orgId, agentId, out.skillId, env.memId))).toBe(
-      "forbidden",
+    const out = await register(actor(agentId), zipOf("notes"));
+    expect(
+      await codeOf(
+        withOrgScope(env.orgId, () =>
+          svc.deleteAgentSkill(env.orgId, agentId, out.skillId, env.memId),
+        ),
+      ),
+    ).toBe("forbidden");
+    await withOrgScope(env.orgId, () =>
+      svc.deleteAgentSkill(env.orgId, agentId, out.skillId, env.bossId),
     );
-    await svc.deleteAgentSkill(env.orgId, agentId, out.skillId, env.bossId);
     const row = await env.db
       .selectFrom("skills")
       .select("deleted_at")

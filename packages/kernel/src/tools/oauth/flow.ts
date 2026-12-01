@@ -7,6 +7,7 @@ import { type HandoffRecord, handoffDonePath } from "../../handoff/handoff-paths
 import { audit } from "../../identity/audit.js";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
+import { withOrgScope } from "../../infra/database/org-scope.js";
 import { TransactionHost } from "../../infra/database/transaction-host.js";
 import { Transactional } from "../../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, REDIS } from "../../infra/tokens.js";
@@ -242,9 +243,13 @@ export class OAuthFlow {
     if (query.error !== undefined) {
       return this.fail(query.error === "access_denied" ? "access_denied" : "provider_error", back);
     }
-    if (!query.code) return this.fail("provider_error", back);
+    const code = query.code;
+    if (!code) return this.fail("provider_error", back);
+    return withOrgScope(rec.orgId, () => this.completeCallback(rec, code));
+  }
 
-    const { orgId, connectorId, accountId } = rec;
+  private async completeCallback(rec: StateRecord, code: string): Promise<string> {
+    const { orgId, connectorId, accountId, returnTo: back } = rec;
     const app = await this.app(orgId, connectorId);
     const client = app ? await this.credentials.oauthClient(orgId, connectorId) : null;
     if (!app || !client || (app.auth as unknown as ConnectorAuth).type !== "oauth_code") {
@@ -256,7 +261,7 @@ export class OAuthFlow {
         client,
         {
           grant_type: "authorization_code",
-          code: query.code,
+          code,
           redirect_uri: rec.redirectUri,
           code_verifier: rec.verifier,
           resource: client.resource,

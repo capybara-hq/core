@@ -12,7 +12,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { BlobSweepJob } from "../../src/files/blob-sweep.job.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
 import type { OperationContext } from "../../src/platform/operation.js";
@@ -669,7 +669,7 @@ describe("Platform operations (spec §10)", () => {
   };
   const run = (id: string, input: unknown, ctx: OperationContext) => {
     const o = op(id);
-    return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
+    return withOrgScope(ctx.orgId, () => o.run(o.input.parse(input), ctx)).catch((e: unknown) => {
       throw toToolError(e, (code) => nextStepFor(o.errors, code, "member"));
     });
   };
@@ -704,7 +704,9 @@ describe("Platform operations (spec §10)", () => {
     const s = await share((await deliver("r.html", "one")).artifactId);
     const o = op("conversations.revoke-share");
     expect(o.confirm).toBe("org");
-    const card = await o.summary?.(o.input.parse({ shareId: s.id }), ctxOf(ownerId));
+    const card = await withOrgScope(orgId, () =>
+      o.summary?.(o.input.parse({ shareId: s.id }), ctxOf(ownerId)),
+    );
     expect(card?.en).toBe('Revoke the shared link to "r.html"');
     expect(await run("conversations.revoke-share", { shareId: s.id }, ctxOf(ownerId))).toEqual({
       revoked: true,
@@ -836,12 +838,18 @@ describe("causes the live check covers", () => {
     await orgSharing("off");
     expect(await opens(s.code)).toBe(false);
     // the switch is no lost access: the sweep leaves it alone
-    await k.app.get(ShareSweepJob).runOnce();
+    await runShareSweep();
     expect((await shareRow(s.id)).revoked_at).toBeNull();
     await orgSharing("on");
     expect(await opens(s.code)).toBe(true);
   });
 });
+
+function runShareSweep() {
+  return asPlatform("test the daily share sweep across orgs", () =>
+    k.app.get(ShareSweepJob).runOnce(),
+  );
+}
 
 describe("the daily sweep", () => {
   it("revokes a share whose agent was deleted (creator_lost_access); live shares stay", async () => {
@@ -861,7 +869,7 @@ describe("the daily sweep", () => {
     expect(await opens(lost.code)).toBe(false);
     expect((await shareRow(lost.id)).revoked_at).toBeNull();
 
-    const swept = await k.app.get(ShareSweepJob).runOnce();
+    const swept = await runShareSweep();
     expect(swept.revoked).toBe(1);
     expect(await shareRow(lost.id)).toMatchObject({
       revoke_reason: "creator_lost_access",
@@ -870,7 +878,7 @@ describe("the daily sweep", () => {
     expect(await opens(live.code)).toBe(true);
     expect((await shareRow(live.id)).revoked_at).toBeNull();
     // a second run finds nothing to do
-    expect((await k.app.get(ShareSweepJob).runOnce()).revoked).toBe(0);
+    expect((await runShareSweep()).revoked).toBe(0);
   });
 });
 
@@ -1126,9 +1134,11 @@ describe("shares of library files", () => {
       expect(errCode(r)).toBe("member.anonymous_guest");
     }
     await expect(
-      k.app
-        .get(SharesService)
-        .createForFile(orgId, guestId, id, { audience: "internal", expiresInDays: null }),
+      withOrgScope(orgId, () =>
+        k.app
+          .get(SharesService)
+          .createForFile(orgId, guestId, id, { audience: "internal", expiresInDays: null }),
+      ),
     ).rejects.toMatchObject({ code: "member.anonymous_guest" });
     expect(await db.selectFrom("file_shares").select("id").execute()).toEqual([]);
   });
@@ -1186,7 +1196,7 @@ describe("the daily sweep frees old shares' blobs", () => {
     await sql`UPDATE capybara.file_shares SET revoked_at = now() - interval '1 day',
       revoke_reason = 'creator' WHERE id = ${recent.id}`.execute(raw);
 
-    const swept = await k.app.get(ShareSweepJob).runOnce();
+    const swept = await runShareSweep();
     expect(swept).toEqual({ revoked: 0, freed: 2 });
     expect((await shareRow(oldRevoked.id)).blob_id).toBeNull();
     expect((await shareRow(oldExpired.id)).blob_id).toBeNull();
@@ -1195,6 +1205,6 @@ describe("the daily sweep frees old shares' blobs", () => {
     expect(await opens(live.code)).toBe(true);
     // the bytes are the files': the share sweep deletes nothing
     expect(await readObject(await blobKeyOf(db, oldRevoked.fileId))).toBe("a");
-    expect((await k.app.get(ShareSweepJob).runOnce()).freed).toBe(0);
+    expect((await runShareSweep()).freed).toBe(0);
   });
 });

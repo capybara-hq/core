@@ -18,6 +18,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { skillsChangeText } from "../../src/runtime/context/skills.js";
 import { catalogLineChars } from "../../src/skills/catalog.js";
 import { SkillInvoker } from "../../src/skills/invoke.js";
@@ -381,15 +382,17 @@ describe("skills from platform components", () => {
         .where("agent_id", "=", agentId)
         .executeTakeFirstOrThrow()
     ).definition;
-    const inv = await k.app.get(SkillInvoker).prepare({
-      orgId,
-      agentId,
-      accountId: ownerId,
-      conversationId: conv,
-      agent: agent as never,
-      name: "kit:alpha",
-      args: "",
-    });
+    const inv = await withOrgScope(orgId, () =>
+      k.app.get(SkillInvoker).prepare({
+        orgId,
+        agentId,
+        accountId: ownerId,
+        conversationId: conv,
+        agent: agent as never,
+        name: "kit:alpha",
+        args: "",
+      }),
+    );
     expect(inv.text).toContain("Do alpha from the platform.");
     expect(inv.skill).toMatchObject({ id: alpha.id, source: `platform:${alpha.prefix}` });
   });

@@ -3,6 +3,7 @@ import { AgentsService } from "../../src/agents/agents.service.js";
 import type { DisabledSkillRef } from "../../src/agents/definition.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { ApiError } from "../../src/errors.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { AGENT_SKILLS_MAX, AgentSkillsService } from "../../src/skills/agent-skills.service.js";
@@ -24,6 +25,12 @@ import { makeZip, SKILL_MD } from "./zip.js";
 let env: OrgEnv;
 let svc: AgentSkillsService;
 let changes: SkillChangesService;
+
+// Direct fixture calls run with the org supplied by the HTTP or run entry point in production.
+const register = (...args: Parameters<AgentSkillsService["register"]>) =>
+  withOrgScope(args[0].orgId, () => svc.register(...args));
+const share = (...args: Parameters<AgentSkillsService["share"]>) =>
+  withOrgScope(args[0].orgId, () => svc.share(...args));
 
 beforeAll(async () => {
   env = await startOrgEnv();
@@ -152,8 +159,8 @@ const decideHttp = (who: Req, id: string, decision: "approve" | "reject") =>
 /** A member's agent with its own skill "notes", shared through an admin's approval. */
 async function sharedByMember() {
   const agentId = await createAgent(env.mem);
-  const own = await svc.register(actor(agentId, env.memId), zipOf("notes"));
-  const out = await svc.share(actor(agentId, env.memId), own.skillId);
+  const own = await register(actor(agentId, env.memId), zipOf("notes"));
+  const out = await share(actor(agentId, env.memId), own.skillId);
   if (out.kind !== "requested") throw new Error("expected a request");
   const res = await decideHttp(env.boss, out.requestId, "approve");
   expect(res.statusCode, res.body).toBe(200);
@@ -163,9 +170,9 @@ async function sharedByMember() {
 describe("sharing an agent skill", () => {
   it("a member owner asks; an org admin approves; the skill becomes the org's", async () => {
     const agentId = await createAgent(env.mem);
-    const own = await svc.register(actor(agentId, env.memId), zipOf("notes"));
+    const own = await register(actor(agentId, env.memId), zipOf("notes"));
     const v1 = await versionOf(own.skillId, 1);
-    const out = await svc.share(actor(agentId, env.memId), own.skillId);
+    const out = await share(actor(agentId, env.memId), own.skillId);
     expect(out.kind).toBe("requested");
     if (out.kind !== "requested") throw new Error("unreachable");
     const req = await requestRow(out.requestId);
@@ -178,18 +185,20 @@ describe("sharing an agent skill", () => {
       requested_in_conversation: null,
     });
     // a second ask while it waits
-    expect(await codeOf(svc.share(actor(agentId, env.memId), own.skillId))).toBe(
-      "skill.share_pending",
-    );
+    expect(await codeOf(share(actor(agentId, env.memId), own.skillId))).toBe("skill.share_pending");
     // org admins see it in the inbox; the member does not
-    const pending = await changes.listPending(env.orgId, env.bossId);
+    const pending = await withOrgScope(env.orgId, () => changes.listPending(env.orgId, env.bossId));
     expect(pending.map((c) => [c.id, c.kind])).toEqual([[out.requestId, "share"]]);
-    expect(await changes.listPending(env.orgId, env.memId)).toEqual([]);
+    expect(await withOrgScope(env.orgId, () => changes.listPending(env.orgId, env.memId))).toEqual(
+      [],
+    );
     // the requester's avatar URL: null without an upload, the upload's URL with one
     expect(pending[0]?.requestedByAvatarUrl).toBeNull();
     await giveUploadAvatar(env.db, env.memId);
     try {
-      const [withAvatar] = await changes.listPending(env.orgId, env.bossId);
+      const [withAvatar] = await withOrgScope(env.orgId, () =>
+        changes.listPending(env.orgId, env.bossId),
+      );
       expect(withAvatar?.requestedByAvatarUrl).toEqual(
         expect.stringContaining(UPLOAD_AVATAR_URL(env.memId)),
       );
@@ -245,19 +254,19 @@ describe("sharing an agent skill", () => {
       expect(res.statusCode, res.body).toBe(200);
       return (res.json() as { skills: { name: string; sharePending: boolean }[] }).skills;
     };
-    const own = await svc.register(actor(agentId, env.memId), zipOf("notes"));
+    const own = await register(actor(agentId, env.memId), zipOf("notes"));
     expect(await list()).toMatchObject([{ name: "notes", sharePending: false }]);
-    const out = await svc.share(actor(agentId, env.memId), own.skillId);
+    const out = await share(actor(agentId, env.memId), own.skillId);
     if (out.kind !== "requested") throw new Error("expected a request");
     expect(await list()).toMatchObject([{ name: "notes", sharePending: true }]);
     // a rejected share is no longer pending
     expect((await decideHttp(env.boss, out.requestId, "reject")).statusCode).toBe(200);
     expect(await list()).toMatchObject([{ name: "notes", sharePending: false }]);
     // a new request, cancelled by a new version of the skill
-    const again = await svc.share(actor(agentId, env.memId), own.skillId);
+    const again = await share(actor(agentId, env.memId), own.skillId);
     if (again.kind !== "requested") throw new Error("expected a request");
     expect(await list()).toMatchObject([{ sharePending: true }]);
-    await svc.register(actor(agentId, env.memId), zipOf("notes", "V2."));
+    await register(actor(agentId, env.memId), zipOf("notes", "V2."));
     expect(await list()).toMatchObject([{ name: "notes", sharePending: false }]);
   });
 
@@ -272,10 +281,12 @@ describe("sharing an agent skill", () => {
         },
       ]),
     );
-    const own = await svc.register(actor(agentId, env.memId), zip);
-    const out = await svc.share(actor(agentId, env.memId), own.skillId);
+    const own = await register(actor(agentId, env.memId), zip);
+    const out = await share(actor(agentId, env.memId), own.skillId);
     if (out.kind !== "requested") throw new Error("expected a request");
-    const detail = await changes.get(env.orgId, out.requestId, env.bossId);
+    const detail = await withOrgScope(env.orgId, () =>
+      changes.get(env.orgId, out.requestId, env.bossId),
+    );
     const byPath = Object.fromEntries(detail.files.map((f) => [f.path, f.content]));
     expect(byPath["SKILL.md"]).toContain("Steps.");
     expect(byPath["logo.png"]).toBeNull();
@@ -283,8 +294,8 @@ describe("sharing an agent skill", () => {
 
   it("an org admin owner shares at once", async () => {
     const agentId = await createAgent(env.boss);
-    const own = await svc.register(actor(agentId, env.bossId), zipOf("notes"));
-    const out = await svc.share(actor(agentId, env.bossId), own.skillId);
+    const own = await register(actor(agentId, env.bossId), zipOf("notes"));
+    const out = await share(actor(agentId, env.bossId), own.skillId);
     expect(out).toEqual({ kind: "shared", skillId: own.skillId });
     expect(await skillRow(own.skillId)).toMatchObject({
       scope: "org",
@@ -297,9 +308,9 @@ describe("sharing an agent skill", () => {
 
   it("the agent's skill list keeps a skill it shared, marked shared", async () => {
     const agentId = await createAgent(env.boss);
-    const kept = await svc.register(actor(agentId, env.bossId), zipOf("alpha"));
-    const own = await svc.register(actor(agentId, env.bossId), zipOf("notes"));
-    await svc.share(actor(agentId, env.bossId), own.skillId);
+    const kept = await register(actor(agentId, env.bossId), zipOf("alpha"));
+    const own = await register(actor(agentId, env.bossId), zipOf("notes"));
+    await share(actor(agentId, env.bossId), own.skillId);
     const res = await env.boss({
       method: "GET",
       url: `/api/v1/orgs/${env.orgId}/agents/${agentId}/skills`,
@@ -320,7 +331,7 @@ describe("sharing an agent skill", () => {
 
   it("over HTTP: POST .../skills/:skillId/share", async () => {
     const agentId = await createAgent(env.mem);
-    const own = await svc.register(actor(agentId, env.memId), zipOf("notes"));
+    const own = await register(actor(agentId, env.memId), zipOf("notes"));
     const res = await env.mem({
       method: "POST",
       url: `/api/v1/orgs/${env.orgId}/agents/${agentId}/skills/${own.skillId}/share`,
@@ -336,18 +347,20 @@ describe("sharing an agent skill", () => {
   });
 
   it("a name taken by an org skill: skill.name_exists, the own skill unchanged", async () => {
-    await env.k.app.get(SkillsService).createVersionFromFiles(env.orgId, env.bossId, {
-      name: "notes",
-      description: "Org notes.",
-      files: [
-        {
-          path: "SKILL.md",
-          data: new TextEncoder().encode(SKILL_MD("notes")),
-          size: SKILL_MD("notes").length,
-          sha256: "x",
-        },
-      ],
-    });
+    await withOrgScope(env.orgId, () =>
+      env.k.app.get(SkillsService).createVersionFromFiles(env.orgId, env.bossId, {
+        name: "notes",
+        description: "Org notes.",
+        files: [
+          {
+            path: "SKILL.md",
+            data: new TextEncoder().encode(SKILL_MD("notes")),
+            size: SKILL_MD("notes").length,
+            sha256: "x",
+          },
+        ],
+      }),
+    );
     const orgNotes = await env.db
       .selectFrom("skills")
       .select("id")
@@ -356,60 +369,58 @@ describe("sharing an agent skill", () => {
       .executeTakeFirstOrThrow();
     // an agent that has the org skill on uses it: its own skill cannot take the name
     const user = await createAgent(env.mem);
-    expect(await codeOf(svc.register(actor(user, env.memId), zipOf("notes")))).toBe(
+    expect(await codeOf(register(actor(user, env.memId), zipOf("notes")))).toBe(
       "skill.name_exists",
     );
     // one that turned it off registers its own; sharing it then clashes with the org skill
     const off = [{ kind: "skill", skillId: orgNotes.id }];
     const agentId = await createAgent(env.mem, off);
-    const own = await svc.register(actor(agentId, env.memId), zipOf("notes"));
-    expect(await codeOf(svc.share(actor(agentId, env.memId), own.skillId))).toBe(
-      "skill.name_exists",
-    );
+    const own = await register(actor(agentId, env.memId), zipOf("notes"));
+    expect(await codeOf(share(actor(agentId, env.memId), own.skillId))).toBe("skill.name_exists");
     const boss = await createAgent(env.boss, off);
-    const mine = await svc.register(actor(boss, env.bossId), zipOf("notes"));
-    expect(await codeOf(svc.share(actor(boss, env.bossId), mine.skillId))).toBe(
-      "skill.name_exists",
-    );
+    const mine = await register(actor(boss, env.bossId), zipOf("notes"));
+    expect(await codeOf(share(actor(boss, env.bossId), mine.skillId))).toBe("skill.name_exists");
     expect(await skillRow(own.skillId)).toMatchObject({ scope: "agent", agent_id: agentId });
   });
 
   it("customSkills deny refuses sharing, not registration", async () => {
     await setDeployment(env, { customSkills: "deny" });
     const agentId = await createAgent(env.mem);
-    const own = await svc.register(actor(agentId, env.memId), zipOf("notes"));
-    expect(await codeOf(svc.share(actor(agentId, env.memId), own.skillId))).toBe(
+    const own = await register(actor(agentId, env.memId), zipOf("notes"));
+    expect(await codeOf(share(actor(agentId, env.memId), own.skillId))).toBe(
       "catalog.custom_disabled",
     );
   });
 
   it("only the owner shares", async () => {
     const agentId = await createAgent(env.mem);
-    const own = await svc.register(actor(agentId, env.memId), zipOf("notes"));
-    expect(await codeOf(svc.share(actor(agentId, env.bossId), own.skillId))).toBe(
-      "agent.not_found",
-    );
-    expect(await codeOf(svc.share(actor(agentId, env.memId), "nope"))).toBe("skill.not_found");
+    const own = await register(actor(agentId, env.memId), zipOf("notes"));
+    expect(await codeOf(share(actor(agentId, env.bossId), own.skillId))).toBe("agent.not_found");
+    expect(await codeOf(share(actor(agentId, env.memId), "nope"))).toBe("skill.not_found");
   });
 
   it("a non-admin cannot decide: 403", async () => {
     const agentId = await createAgent(env.mem);
-    const own = await svc.register(actor(agentId, env.memId), zipOf("notes"));
-    const out = await svc.share(actor(agentId, env.memId), own.skillId);
+    const own = await register(actor(agentId, env.memId), zipOf("notes"));
+    const out = await share(actor(agentId, env.memId), own.skillId);
     if (out.kind !== "requested") throw new Error("expected a request");
     const res = await decideHttp(env.mem, out.requestId, "approve");
     expect(res.statusCode).toBe(403);
     expect(
-      await codeOf(changes.decide(env.orgId, out.requestId, env.memId, { decision: "approve" })),
+      await codeOf(
+        withOrgScope(env.orgId, () =>
+          changes.decide(env.orgId, out.requestId, env.memId, { decision: "approve" }),
+        ),
+      ),
     ).toBe("forbidden");
     expect((await requestRow(out.requestId)).status).toBe("pending");
   });
 
   it("reject leaves the skill the agent's own and its files", async () => {
     const agentId = await createAgent(env.mem);
-    const own = await svc.register(actor(agentId, env.memId), zipOf("notes"));
+    const own = await register(actor(agentId, env.memId), zipOf("notes"));
     const v1 = await versionOf(own.skillId, 1);
-    const out = await svc.share(actor(agentId, env.memId), own.skillId);
+    const out = await share(actor(agentId, env.memId), own.skillId);
     if (out.kind !== "requested") throw new Error("expected a request");
     const res = await decideHttp(env.boss, out.requestId, "reject");
     expect(res.statusCode, res.body).toBe(200);
@@ -419,11 +430,11 @@ describe("sharing an agent skill", () => {
 
   it("a new version of the skill cancels its pending share", async () => {
     const agentId = await createAgent(env.mem);
-    const own = await svc.register(actor(agentId, env.memId), zipOf("notes"));
+    const own = await register(actor(agentId, env.memId), zipOf("notes"));
     const v1 = await versionOf(own.skillId, 1);
-    const out = await svc.share(actor(agentId, env.memId), own.skillId);
+    const out = await share(actor(agentId, env.memId), own.skillId);
     if (out.kind !== "requested") throw new Error("expected a request");
-    const v2 = await svc.register(actor(agentId, env.memId), zipOf("notes", "V2."));
+    const v2 = await register(actor(agentId, env.memId), zipOf("notes", "V2."));
     expect(v2).toMatchObject({ kind: "version", skillId: own.skillId, version: 2 });
     expect((await requestRow(out.requestId)).status).toBe("cancelled");
     expect(await keysUnder(v1.object_prefix)).toHaveLength(1);
@@ -431,9 +442,9 @@ describe("sharing an agent skill", () => {
 
   it("approve never shares a version the admin did not review", async () => {
     const agentId = await createAgent(env.mem);
-    const own = await svc.register(actor(agentId, env.memId), zipOf("notes"));
+    const own = await register(actor(agentId, env.memId), zipOf("notes"));
     const v1 = await versionOf(own.skillId, 1);
-    const out = await svc.share(actor(agentId, env.memId), own.skillId);
+    const out = await share(actor(agentId, env.memId), own.skillId);
     if (out.kind !== "requested") throw new Error("expected a request");
     // the versions diverge behind the request's back
     await env.db
@@ -461,27 +472,31 @@ describe("sharing an agent skill", () => {
 
   it("agent deleted while a share is pending: cancelled, files kept", async () => {
     const agentId = await createAgent(env.mem);
-    const own = await svc.register(actor(agentId, env.memId), zipOf("notes"));
+    const own = await register(actor(agentId, env.memId), zipOf("notes"));
     const v1 = await versionOf(own.skillId, 1);
-    const out = await svc.share(actor(agentId, env.memId), own.skillId);
+    const out = await share(actor(agentId, env.memId), own.skillId);
     if (out.kind !== "requested") throw new Error("expected a request");
-    await env.k.app.get(AgentsService).softDelete(env.orgId, agentId, env.memId);
+    await withOrgScope(env.orgId, () =>
+      env.k.app.get(AgentsService).softDelete(env.orgId, agentId, env.memId),
+    );
     expect((await requestRow(out.requestId)).status).toBe("cancelled");
     expect(await keysUnder(v1.object_prefix)).toHaveLength(1);
   });
 
   it("ownership transfer cancels a pending share", async () => {
     const agentId = await createAgent(env.mem);
-    const own = await svc.register(actor(agentId, env.memId), zipOf("notes"));
-    const out = await svc.share(actor(agentId, env.memId), own.skillId);
+    const own = await register(actor(agentId, env.memId), zipOf("notes"));
+    const out = await share(actor(agentId, env.memId), own.skillId);
     if (out.kind !== "requested") throw new Error("expected a request");
-    await env.k.app.get(AgentsService).reassignOwner(env.orgId, agentId, env.bossId, env.bossId);
+    await withOrgScope(env.orgId, () =>
+      env.k.app.get(AgentsService).reassignOwner(env.orgId, agentId, env.bossId, env.bossId),
+    );
     expect((await requestRow(out.requestId)).status).toBe("cancelled");
   });
 
   it("a pending share does not count twice toward the agent skill cap", async () => {
     const agentId = await createAgent(env.mem);
-    const own = await svc.register(actor(agentId, env.memId), zipOf("notes"));
+    const own = await register(actor(agentId, env.memId), zipOf("notes"));
     await env.db
       .insertInto("skills")
       .values(
@@ -497,11 +512,11 @@ describe("sharing an agent skill", () => {
         })),
       )
       .execute();
-    await svc.share(actor(agentId, env.memId), own.skillId);
+    await share(actor(agentId, env.memId), own.skillId);
     // 49 own skills (one with a pending share): one more fits
-    const last = await svc.register(actor(agentId, env.memId), zipOf("last"));
+    const last = await register(actor(agentId, env.memId), zipOf("last"));
     expect(last.kind).toBe("version");
-    expect(await codeOf(svc.register(actor(agentId, env.memId), zipOf("over")))).toBe(
+    expect(await codeOf(register(actor(agentId, env.memId), zipOf("over")))).toBe(
       "skill.agent_cap",
     );
   });
@@ -512,7 +527,7 @@ describe("version proposals on a shared skill", () => {
     const { agentId, skillId } = await sharedByMember();
     const conv = await createConv(env.mem, agentId);
     const other = await createConv(env.mem, agentId);
-    const out = await svc.register(actor(agentId, env.memId, conv), zipOf("notes", "Version 2."));
+    const out = await register(actor(agentId, env.memId, conv), zipOf("notes", "Version 2."));
     expect(out).toMatchObject({ kind: "proposed", skillId, name: "notes", version: 2 });
     if (out.kind !== "proposed") throw new Error("unreachable");
     const req = await requestRow(out.requestId);
@@ -529,9 +544,11 @@ describe("version proposals on a shared skill", () => {
     expect((await effective(agentId, conv)).notes?.source).toBe(req.object_prefix);
     expect((await effective(agentId, other)).notes?.version).toBe(1);
     // admins see it as a version proposal
-    expect((await changes.listPending(env.orgId, env.bossId)).map((c) => c.kind)).toEqual([
-      "version",
-    ]);
+    expect(
+      (await withOrgScope(env.orgId, () => changes.listPending(env.orgId, env.bossId))).map(
+        (c) => c.kind,
+      ),
+    ).toEqual(["version"]);
 
     const res = await decideHttp(env.boss, out.requestId, "approve");
     expect(res.statusCode, res.body).toBe(200);
@@ -550,7 +567,7 @@ describe("version proposals on a shared skill", () => {
     const { agentId, skillId } = await sharedByMember();
     const v1 = await versionOf(skillId, 1);
     const conv = await createConv(env.mem, agentId);
-    const out = await svc.register(actor(agentId, env.memId, conv), zipOf("notes", "Version 2."));
+    const out = await register(actor(agentId, env.memId, conv), zipOf("notes", "Version 2."));
     if (out.kind !== "proposed") throw new Error("expected a proposal");
     const req = await requestRow(out.requestId);
     expect(await keysUnder(req.object_prefix)).toHaveLength(1);
@@ -567,19 +584,19 @@ describe("version proposals on a shared skill", () => {
     const { agentId } = await sharedByMember();
     const a = await createConv(env.mem, agentId);
     const b = await createConv(env.mem, agentId);
-    const first = await svc.register(actor(agentId, env.memId, a), zipOf("notes", "V2."));
+    const first = await register(actor(agentId, env.memId, a), zipOf("notes", "V2."));
     if (first.kind !== "proposed") throw new Error("expected a proposal");
     const firstPrefix = (await requestRow(first.requestId)).object_prefix;
-    expect(await codeOf(svc.register(actor(agentId, env.memId, b), zipOf("notes", "V2b.")))).toBe(
+    expect(await codeOf(register(actor(agentId, env.memId, b), zipOf("notes", "V2b.")))).toBe(
       "skill.proposal_pending_elsewhere",
     );
     // another agent of the maintainer is refused too
     const second = await createAgent(env.mem);
     const c = await createConv(env.mem, second);
-    expect(await codeOf(svc.register(actor(second, env.memId, c), zipOf("notes", "V2c.")))).toBe(
+    expect(await codeOf(register(actor(second, env.memId, c), zipOf("notes", "V2c.")))).toBe(
       "skill.proposal_pending_elsewhere",
     );
-    const again = await svc.register(actor(agentId, env.memId, a), zipOf("notes", "V2 again."));
+    const again = await register(actor(agentId, env.memId, a), zipOf("notes", "V2 again."));
     if (again.kind !== "proposed") throw new Error("expected a proposal");
     expect((await requestRow(first.requestId)).status).toBe("cancelled");
     expect((await requestRow(again.requestId)).status).toBe("pending");
@@ -588,10 +605,10 @@ describe("version proposals on a shared skill", () => {
 
   it("an org admin maintainer applies the version at once", async () => {
     const agentId = await createAgent(env.boss);
-    const own = await svc.register(actor(agentId, env.bossId), zipOf("notes"));
-    await svc.share(actor(agentId, env.bossId), own.skillId);
+    const own = await register(actor(agentId, env.bossId), zipOf("notes"));
+    await share(actor(agentId, env.bossId), own.skillId);
     const conv = await createConv(env.boss, agentId);
-    const out = await svc.register(actor(agentId, env.bossId, conv), zipOf("notes", "V2."));
+    const out = await register(actor(agentId, env.bossId, conv), zipOf("notes", "V2."));
     expect(out).toMatchObject({
       kind: "version",
       skillId: own.skillId,
@@ -606,7 +623,7 @@ describe("version proposals on a shared skill", () => {
     ]);
     // from the web (no conversation): the upload is consumed before the version is written
     let consumed = 0;
-    const web = await svc.register(actor(agentId, env.bossId), zipOf("notes", "V3."), {
+    const web = await register(actor(agentId, env.bossId), zipOf("notes", "V3."), {
       inTransaction: async () => {
         consumed++;
       },
@@ -619,17 +636,19 @@ describe("version proposals on a shared skill", () => {
     const { agentId: origin, skillId } = await sharedByMember();
     // another agent has it on by default: it uses it
     const user = await createAgent(env.boss);
-    expect(await codeOf(svc.register(actor(user, env.bossId), zipOf("notes", "Mine.")))).toBe(
+    expect(await codeOf(register(actor(user, env.bossId), zipOf("notes", "Mine.")))).toBe(
       "skill.name_exists",
     );
     // the origin agent after a transfer: it still uses the skill, the new owner does not maintain it
-    await env.k.app.get(AgentsService).reassignOwner(env.orgId, origin, env.bossId, env.bossId);
-    expect(await codeOf(svc.register(actor(origin, env.bossId), zipOf("notes", "Mine.")))).toBe(
+    await withOrgScope(env.orgId, () =>
+      env.k.app.get(AgentsService).reassignOwner(env.orgId, origin, env.bossId, env.bossId),
+    );
+    expect(await codeOf(register(actor(origin, env.bossId), zipOf("notes", "Mine.")))).toBe(
       "skill.name_exists",
     );
     // an agent that turned the org skill off gets an own skill of the name
     const agentId = await createAgent(env.boss, [{ kind: "skill", skillId }]);
-    const out = await svc.register(actor(agentId, env.bossId), zipOf("notes", "Mine."));
+    const out = await register(actor(agentId, env.bossId), zipOf("notes", "Mine."));
     expect(out.kind).toBe("version");
     expect(out.skillId).not.toBe(skillId);
     expect((await skillRow(out.skillId)).scope).toBe("agent");
@@ -638,31 +657,35 @@ describe("version proposals on a shared skill", () => {
   it("customSkills deny refuses proposals, their approval and an admin's direct version", async () => {
     const { agentId } = await sharedByMember();
     const conv = await createConv(env.mem, agentId);
-    const out = await svc.register(actor(agentId, env.memId, conv), zipOf("notes", "V2."));
+    const out = await register(actor(agentId, env.memId, conv), zipOf("notes", "V2."));
     if (out.kind !== "proposed") throw new Error("expected a proposal");
     await setDeployment(env, { customSkills: "deny" });
+    expect(await codeOf(register(actor(agentId, env.memId, conv), zipOf("notes", "V2b.")))).toBe(
+      "catalog.custom_disabled",
+    );
     expect(
-      await codeOf(svc.register(actor(agentId, env.memId, conv), zipOf("notes", "V2b."))),
-    ).toBe("catalog.custom_disabled");
-    expect(
-      await codeOf(changes.decide(env.orgId, out.requestId, env.bossId, { decision: "approve" })),
+      await codeOf(
+        withOrgScope(env.orgId, () =>
+          changes.decide(env.orgId, out.requestId, env.bossId, { decision: "approve" }),
+        ),
+      ),
     ).toBe("catalog.custom_disabled");
     expect((await requestRow(out.requestId)).status).toBe("pending");
 
     await setDeployment(env, { customSkills: "allow" });
     const bossAgent = await createAgent(env.boss);
-    const own = await svc.register(actor(bossAgent, env.bossId), zipOf("mine"));
-    await svc.share(actor(bossAgent, env.bossId), own.skillId);
+    const own = await register(actor(bossAgent, env.bossId), zipOf("mine"));
+    await share(actor(bossAgent, env.bossId), own.skillId);
     await setDeployment(env, { customSkills: "deny" });
-    expect(await codeOf(svc.register(actor(bossAgent, env.bossId), zipOf("mine", "V2.")))).toBe(
+    expect(await codeOf(register(actor(bossAgent, env.bossId), zipOf("mine", "V2.")))).toBe(
       "catalog.custom_disabled",
     );
   });
 
   it("an admin's direct version supersedes a pending proposal of the skill", async () => {
     const agentId = await createAgent(env.boss);
-    const own = await svc.register(actor(agentId, env.bossId), zipOf("notes"));
-    await svc.share(actor(agentId, env.bossId), own.skillId);
+    const own = await register(actor(agentId, env.bossId), zipOf("notes"));
+    await share(actor(agentId, env.bossId), own.skillId);
     const conv = await createConv(env.boss, agentId);
     const role = (r: "admin" | "member") =>
       env.db
@@ -674,13 +697,13 @@ describe("version proposals on a shared skill", () => {
     await role("member");
     let proposed: Awaited<ReturnType<typeof svc.register>>;
     try {
-      proposed = await svc.register(actor(agentId, env.bossId, conv), zipOf("notes", "Old."));
+      proposed = await register(actor(agentId, env.bossId, conv), zipOf("notes", "Old."));
     } finally {
       await role("admin");
     }
     if (proposed.kind !== "proposed") throw new Error("expected a proposal");
     const draft = (await requestRow(proposed.requestId)).object_prefix;
-    const out = await svc.register(actor(agentId, env.bossId), zipOf("notes", "New."));
+    const out = await register(actor(agentId, env.bossId), zipOf("notes", "New."));
     expect(out).toMatchObject({ kind: "version", version: 2 });
     expect((await requestRow(proposed.requestId)).status).toBe("cancelled");
     expect(await keysUnder(draft)).toEqual([]);
@@ -691,10 +714,12 @@ describe("version proposals on a shared skill", () => {
   it("agent deleted while a proposal is pending: cancelled, draft deleted", async () => {
     const { agentId } = await sharedByMember();
     const conv = await createConv(env.mem, agentId);
-    const out = await svc.register(actor(agentId, env.memId, conv), zipOf("notes", "V2."));
+    const out = await register(actor(agentId, env.memId, conv), zipOf("notes", "V2."));
     if (out.kind !== "proposed") throw new Error("expected a proposal");
     const prefix = (await requestRow(out.requestId)).object_prefix;
-    await env.k.app.get(AgentsService).softDelete(env.orgId, agentId, env.memId);
+    await withOrgScope(env.orgId, () =>
+      env.k.app.get(AgentsService).softDelete(env.orgId, agentId, env.memId),
+    );
     expect((await requestRow(out.requestId)).status).toBe("cancelled");
     expect(await keysUnder(prefix)).toEqual([]);
   });
@@ -703,7 +728,7 @@ describe("version proposals on a shared skill", () => {
     const { agentId, skillId } = await sharedByMember();
     const v1 = await versionOf(skillId, 1);
     const conv = await createConv(env.mem, agentId);
-    const out = await svc.register(actor(agentId, env.memId, conv), zipOf("notes", "V2."));
+    const out = await register(actor(agentId, env.memId, conv), zipOf("notes", "V2."));
     if (out.kind !== "proposed") throw new Error("expected a proposal");
     const prefix = (await requestRow(out.requestId)).object_prefix;
     expect(await keysUnder(prefix)).toHaveLength(1);
@@ -762,7 +787,7 @@ describe("version proposals on a promoted shared skill", () => {
     const { agentId, skillId, platformId } = await promotedShared();
     const before = await platformVersion(platformId);
     const conv = await createConv(env.mem, agentId);
-    const out = await svc.register(actor(agentId, env.memId, conv), zipOf("notes", "V2."));
+    const out = await register(actor(agentId, env.memId, conv), zipOf("notes", "V2."));
     if (out.kind !== "proposed") throw new Error("expected a proposal");
     const draft = (await requestRow(out.requestId)).object_prefix;
     const res = await decideHttp(env.boss, out.requestId, "approve");
@@ -784,7 +809,7 @@ describe("version proposals on a promoted shared skill", () => {
     const before = await platformVersion(platformId);
     const prefixes = await platformPrefixes(platformId);
     const conv = await createConv(env.mem, agentId);
-    const out = await svc.register(actor(agentId, env.memId, conv), zipOf("notes", "V2."));
+    const out = await register(actor(agentId, env.memId, conv), zipOf("notes", "V2."));
     if (out.kind !== "proposed") throw new Error("expected a proposal");
     // the agent is gone behind the request's back (no eager cancel): stale in the transaction
     await env.db
@@ -829,24 +854,32 @@ describe("Platform operations", () => {
       confirm: "personal",
     });
     const mine = await createAgent(env.mem);
-    const own = await svc.register(actor(mine, env.memId), zipOf("notes"));
+    const own = await register(actor(mine, env.memId), zipOf("notes"));
     const memConv = await createConv(env.mem, mine);
     const input = op.input.parse({ agentId: mine, skillId: own.skillId });
-    expect(await op.confirmFor?.(input, ctxOf(env.memId, mine, memConv))).toBe("personal");
+    expect(
+      await withOrgScope(env.orgId, () => op.confirmFor?.(input, ctxOf(env.memId, mine, memConv))),
+    ).toBe("personal");
     const boss = await createAgent(env.boss);
-    const bossOwn = await svc.register(actor(boss, env.bossId), zipOf("notes2"));
+    const bossOwn = await register(actor(boss, env.bossId), zipOf("notes2"));
     const bossConv = await createConv(env.boss, boss);
     expect(
-      await op.confirmFor?.(
-        op.input.parse({ agentId: boss, skillId: bossOwn.skillId }),
-        ctxOf(env.bossId, boss, bossConv),
+      await withOrgScope(env.orgId, () =>
+        op.confirmFor?.(
+          op.input.parse({ agentId: boss, skillId: bossOwn.skillId }),
+          ctxOf(env.bossId, boss, bossConv),
+        ),
       ),
     ).toBe("org");
     // not the owner: refused before the card
-    expect(await op.precheck?.(input, ctxOf(env.bossId, boss, bossConv))).toMatchObject({
+    expect(
+      await withOrgScope(env.orgId, () => op.precheck?.(input, ctxOf(env.bossId, boss, bossConv))),
+    ).toMatchObject({
       ok: false,
     });
-    const r = (await op.run(input, ctxOf(env.memId, mine, memConv))) as {
+    const r = (await withOrgScope(env.orgId, () =>
+      op.run(input, ctxOf(env.memId, mine, memConv)),
+    )) as {
       share: { kind: string };
     };
     expect(r.share.kind).toBe("requested");
@@ -855,11 +888,15 @@ describe("Platform operations", () => {
   it("agents.register-skill is org for an admin maintainer applying a version at once", async () => {
     const op = opOf("agents.register-skill");
     const agentId = await createAgent(env.boss);
-    const own = await svc.register(actor(agentId, env.bossId), zipOf("notes"));
+    const own = await register(actor(agentId, env.bossId), zipOf("notes"));
     const conv = await createConv(env.boss, agentId);
     const input = op.input.parse({ filePath: "/workspace/notes.zip" });
-    expect(await op.confirmFor?.(input, ctxOf(env.bossId, agentId, conv))).toBe("personal");
-    await svc.share(actor(agentId, env.bossId), own.skillId);
-    expect(await op.confirmFor?.(input, ctxOf(env.bossId, agentId, conv))).toBe("org");
+    expect(
+      await withOrgScope(env.orgId, () => op.confirmFor?.(input, ctxOf(env.bossId, agentId, conv))),
+    ).toBe("personal");
+    await share(actor(agentId, env.bossId), own.skillId);
+    expect(
+      await withOrgScope(env.orgId, () => op.confirmFor?.(input, ctxOf(env.bossId, agentId, conv))),
+    ).toBe("org");
   });
 });

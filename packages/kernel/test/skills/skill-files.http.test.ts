@@ -11,6 +11,7 @@ import {
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withUnscopedQueryCheck } from "../../src/infra/database/org-scope.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import type { PreviewProbeState } from "../fixtures/plugins/preview-fake/index.js";
 import { truncateTables } from "../helpers/db.js";
@@ -847,7 +848,10 @@ describe("file-preview@1 for skill files", () => {
         url: "/plugins/preview-fake/ui/claims",
         headers: { authorization: `Bearer ${token}` },
       });
-    expect(await verify()).toMatchObject({ role: "member", skillFile });
+    const unscopedTables = new Set<string>();
+    const verified = await withUnscopedQueryCheck((table) => unscopedTables.add(table), verify);
+    expect(verified).toMatchObject({ role: "member", skillFile });
+    expect([...unscopedTables]).toEqual([]);
     const caller = await claimsRoute();
     expect(caller.statusCode, caller.body).toBe(200);
     expect(caller.json()).toMatchObject({
