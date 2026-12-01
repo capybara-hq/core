@@ -11,18 +11,6 @@
   "packages/kernel/src/admin/audit-log.service.ts|AuditLogService.list|audit_events|ea517f8e29b42bca": [
     "platform/ops-admin.test.ts"
   ],
-  "packages/kernel/src/admin/health.service.ts|AdminHealthService.readDb|channel_connections|eb6dcd70fd9170fb": [
-    "admin/health.test.ts",
-    "platform/ops-admin.test.ts"
-  ],
-  "packages/kernel/src/admin/health.service.ts|AdminHealthService.readDb|device_instances|ff4dc878d0855542": [
-    "admin/health.test.ts",
-    "platform/ops-admin.test.ts"
-  ],
-  "packages/kernel/src/admin/health.service.ts|AdminHealthService.readDb|devices|1202ed4346843db6": [
-    "admin/health.test.ts",
-    "platform/ops-admin.test.ts"
-  ],
   "packages/kernel/src/admin/usage.service.ts|AdminUsageService.aggregate|conversations|2756ddc4489560b8": [
     "platform/ops-admin.test.ts"
   ],
@@ -33,18 +21,15 @@
     "platform/ops-admin.test.ts"
   ],
   "packages/kernel/src/agents/admin-agents.ts|AdminAgents.connectorsOf|connectors|770c6f7a91ceb6ab": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts"
   ],
   "packages/kernel/src/agents/admin-agents.ts|AdminAgents.get|agents|1ff8d475779e60ca": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts"
   ],
   "packages/kernel/src/agents/admin-agents.ts|AdminAgents.list|agents|244c46d9a49080af": [
     "agents/admin-agents.test.ts"
   ],
   "packages/kernel/src/agents/admin-agents.ts|AdminAgents.list|agents|a62715f501368e29": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts"
   ],
   "packages/kernel/src/agents/admin-agents.ts|AdminAgents.list|agents|bd0209a15670db0f": [
@@ -85,13 +70,10 @@
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
     "platform/ops-uploads.test.ts",
-    "platform/ops-workspace.test.ts",
     "runtime/idle-preemption.test.ts",
     "runtime/model-switch.test.ts",
     "runtime/run-queue-outbox.test.ts",
     "sandbox/review-pipeline.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/invoke.http.test.ts",
     "tools/automation-tools.test.ts",
     "tools/questions-skip.test.ts",
     "tools/tool-sources.test.ts"
@@ -122,32 +104,26 @@
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
     "platform/ops-uploads.test.ts",
-    "platform/ops-workspace.test.ts",
     "runtime/idle-preemption.test.ts",
     "runtime/model-switch.test.ts",
     "runtime/run-queue-outbox.test.ts",
     "sandbox/review-pipeline.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/invoke.http.test.ts",
     "tools/automation-tools.test.ts",
     "tools/questions-skip.test.ts",
     "tools/tool-sources.test.ts"
   ],
   "packages/kernel/src/agents/agent-lookup.ts|AgentLookup.listVisible|agents|02064e7a380e00a9": [
     "agents/agents.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/agent-lookup.ts|AgentLookup.listVisible|agents|704b949a9137ad98": [
     "agents/agents.test.ts"
   ],
   "packages/kernel/src/agents/agent-lookup.ts|AgentLookup.listVisible|memberships|02064e7a380e00a9": [
     "agents/agents.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/agent-lookup.ts|AgentLookup.views|agents|7f7d7d0cb454d208": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts",
     "agents/agents.test.ts",
     "agents/subagents-definition.test.ts",
@@ -175,13 +151,10 @@
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
     "platform/ops-uploads.test.ts",
-    "platform/ops-workspace.test.ts",
     "runtime/idle-preemption.test.ts",
     "runtime/model-switch.test.ts",
     "runtime/run-queue-outbox.test.ts",
     "sandbox/review-pipeline.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/invoke.http.test.ts",
     "tools/automation-tools.test.ts",
     "tools/questions-skip.test.ts",
     "tools/tool-sources.test.ts"
@@ -192,26 +165,8 @@
   "packages/kernel/src/agents/agent-lookup.ts|isAgentVisibleTo|memberships|942d1e462c4bb761": [
     "agents/subagents-definition.test.ts"
   ],
-  "packages/kernel/src/agents/agent-profile.service.ts|AgentProfileService.updateIn|agents|0d7f6f594cb62738": [
-    "platform/ops-workspace.test.ts"
-  ],
-  "packages/kernel/src/agents/agent-profile.service.ts|AgentProfileService.updateIn|agents|61d7f34c72daa7ed": [
-    "platform/ops-workspace.test.ts"
-  ],
-  "packages/kernel/src/agents/agent-profile.service.ts|AgentProfileService.updateIn|agents|b1cc6cc7261180f3": [
-    "platform/ops-workspace.test.ts"
-  ],
-  "packages/kernel/src/agents/agent-profile.service.ts|AgentProfileService.updateIn|agents|f675070bc0194c00": [
-    "platform/ops-workspace.test.ts"
-  ],
-  "packages/kernel/src/agents/agent-profile.service.ts|AgentProfileService.updateIn|attachments|3ecbb19f3c929fe1": [
-    "platform/ops-workspace.test.ts"
-  ],
   "packages/kernel/src/agents/agents.service.ts|AgentsService.checkMembers|memberships|b70d158d31ac66d1": [
     "agents/agents.test.ts"
-  ],
-  "packages/kernel/src/agents/agents.service.ts|AgentsService.createIn|agents|963fc5f88267d91c": [
-    "platform/ops-workspace.test.ts"
   ],
   "packages/kernel/src/agents/agents.service.ts|AgentsService.createIn|agents|e861e4aa82b9b37c": [
     "agents/admin-agents.test.ts",
@@ -221,87 +176,65 @@
     "platform/ops-automations.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/agents.service.ts|AgentsService.keptDisabled|agents|6946a780955ed5be": [
     "agents/agents.test.ts",
-    "agents/subagents-definition.test.ts",
-    "platform/ops-workspace.test.ts"
+    "agents/subagents-definition.test.ts"
   ],
   "packages/kernel/src/agents/agents.service.ts|AgentsService.lockAgentRow|agents|8fb42526b849dfaa": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts",
     "agents/agents.test.ts",
     "agents/subagents-definition.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts",
-    "skills/agent-skill-sharing.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/agents.service.ts|AgentsService.lockForPlatform|agents|2367f9c61d7930d2": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts"
   ],
   "packages/kernel/src/agents/agents.service.ts|AgentsService.lockForWrite|agents|7b9ce3f25389adbf": [
     "agents/agents.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/agents.service.ts|AgentsService.lockForWrite|memberships|7b9ce3f25389adbf": [
     "agents/agents.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/agents.service.ts|AgentsService.reassignOwnerLocked|agents|0fcac6836445f21a": [
-    "agents/admin-agents.test.ts",
-    "skills/agent-skill-sharing.test.ts"
+    "agents/admin-agents.test.ts"
   ],
   "packages/kernel/src/agents/agents.service.ts|AgentsService.reassignOwnerLocked|memberships|370c975621725ad0": [
-    "agents/admin-agents.test.ts",
-    "skills/agent-skill-sharing.test.ts"
+    "agents/admin-agents.test.ts"
   ],
   "packages/kernel/src/agents/agents.service.ts|AgentsService.softDeleteLocked|agents|57f9f0482255d512": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts",
     "agents/agents.test.ts",
     "agents/subagents-definition.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "skills/agent-skill-sharing.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/agents.service.ts|AgentsService.softDeleteLocked|attachments|3ecbb19f3c929fe1": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts",
     "agents/agents.test.ts",
     "agents/subagents-definition.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "skills/agent-skill-sharing.test.ts"
-  ],
-  "packages/kernel/src/agents/agents.service.ts|AgentsService.updateIn|agents|06247c203f4f0ff4": [
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/agents.service.ts|AgentsService.updateIn|agents|d51886277ec5949d": [
     "agents/agents.test.ts",
-    "agents/subagents-definition.test.ts",
-    "platform/ops-workspace.test.ts"
+    "agents/subagents-definition.test.ts"
   ],
   "packages/kernel/src/agents/agents.service.ts|assertSubagents|agents|3d94fe9048a8914e": [
     "agents/subagents-definition.test.ts"
   ],
   "packages/kernel/src/agents/org-templates.ts|OrgAgentTemplates.assertNameFree|agent_templates|3303de6dce55e10a": [
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/org-templates.ts|OrgAgentTemplates.saveAs|agents|55210ab5355bfe59": [
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/org-templates.ts|templateFromAgent|connectors|00ef3505b28505d2": [
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/org-templates.ts|templateFromAgent|skills|28304a3f4c5fc40c": [
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/pending-connector-requests.ts|PendingConnectorRequests.open|agents|97e1793825a0129f": [
     "agents/pending-connectors.test.ts"
@@ -313,12 +246,10 @@
     "agents/pending-connectors.test.ts"
   ],
   "packages/kernel/src/agents/pending-connector-requests.ts|PendingConnectorRequests.settleIn|catalog_requests|d14cb4dcb5e62694": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts",
     "agents/agents.test.ts",
     "agents/subagents-definition.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "skills/agent-skill-sharing.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/pending-connector-requests.ts|retargetSetupRequests|catalog_requests|dfb51ea6b67b593b": [
     "agents/admin-agents.test.ts",
@@ -339,67 +270,55 @@
     "agents/from-template.test.ts",
     "agents/subagents-definition.test.ts",
     "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts",
     "tools/agent-tool.test.ts"
   ],
   "packages/kernel/src/agents/templates.ts|platformOn|agent_templates|7534c858be2ce9d9": [
     "agents/from-template.test.ts"
   ],
   "packages/kernel/src/agents/templates.ts|platformRowsOn|component_org_switches|620b4671defd22f1": [
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/templates.ts|platformRowsOn|component_org_switches|dc88983f5d2f561b": [
     "agents/from-template.test.ts",
-    "agents/subagents-definition.test.ts",
-    "platform/ops-workspace.test.ts"
+    "agents/subagents-definition.test.ts"
   ],
   "packages/kernel/src/agents/templates.ts|platformRowsOn|component_scope_orgs|620b4671defd22f1": [
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/templates.ts|platformRowsOn|component_scope_orgs|dc88983f5d2f561b": [
     "agents/from-template.test.ts",
-    "agents/subagents-definition.test.ts",
-    "platform/ops-workspace.test.ts"
+    "agents/subagents-definition.test.ts"
   ],
   "packages/kernel/src/agents/templates.ts|platformRowsOn|plugin_installs|620b4671defd22f1": [
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/templates.ts|platformRowsOn|plugin_installs|dc88983f5d2f561b": [
     "agents/from-template.test.ts",
-    "agents/subagents-definition.test.ts",
-    "platform/ops-workspace.test.ts"
+    "agents/subagents-definition.test.ts"
   ],
   "packages/kernel/src/agents/templates.ts|putTemplateVersionIn|agent_templates|3d2cd0a69972c04d": [
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/templates.ts|putTemplateVersionIn|agent_templates|7cbfb23727c4ba83": [
     "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/templates.ts|putTemplateVersionIn|agent_templates|c313b4fd18c9ad70": [
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/templates.ts|readOwnTemplate|agent_templates|77d2a044442186de": [
     "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/templates.ts|readOwnTemplate|agent_templates|9d253af726e4d615": [
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/templates.ts|softDeleteTemplateIn|agent_templates|89b60c25489ee8d9": [
     "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/templates.ts|usableTemplates|agent_templates|e2d1718fd8c4dd0d": [
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/agents/templates.ts|usableTemplates|agent_templates|f2588d7fca5611ae": [
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/automations/automations.service.ts|AutomationsService.attentionFor|automation_runs|d51c928413c7deae": [
     "automations/fire.test.ts",
@@ -442,16 +361,11 @@
     "platform/ops-automations.test.ts",
     "tools/automation-tools.test.ts"
   ],
-  "packages/kernel/src/automations/events/acceptance.ts|AcceptanceService.agentName|agents|3a6ba116ffa09734": [
-    "platform/ops-inbox.test.ts"
-  ],
   "packages/kernel/src/automations/events/acceptance.ts|AcceptanceService.openOffers|automation_offers|d88f422ad3228e63": [
-    "inbox/automation-attention.test.ts",
-    "platform/ops-inbox.test.ts"
+    "inbox/automation-attention.test.ts"
   ],
   "packages/kernel/src/automations/events/acceptance.ts|AcceptanceService.openOffers|trigger_events|d88f422ad3228e63": [
-    "inbox/automation-attention.test.ts",
-    "platform/ops-inbox.test.ts"
+    "inbox/automation-attention.test.ts"
   ],
   "packages/kernel/src/automations/fire.ts|AutomationFirer.bindChat|automation_runs|363aaf2df6099443": [
     "automations/channel-delivery.test.ts",
@@ -646,7 +560,6 @@
     "conversations/source.test.ts",
     "dial-in/device-tools.test.ts",
     "evals/reconstruct.test.ts",
-    "push/fanout.test.ts",
     "sandbox/review-pipeline.test.ts"
   ],
   "packages/kernel/src/automations/run-tracker.ts|releaseQueuedTaskRunIn|automation_runs|0f36386fca0709f8": [
@@ -734,7 +647,6 @@
     "automations/service.test.ts",
     "inbox/automation-attention.test.ts",
     "platform/ops-automations.test.ts",
-    "platform/ops-inbox.test.ts",
     "tools/automation-tools.test.ts"
   ],
   "packages/kernel/src/automations/store.ts|AutomationStore.listForOrg|automations|335e2767f7e86f93": [
@@ -1138,72 +1050,29 @@
     "tools/web-fetch-extract.test.ts"
   ],
   "packages/kernel/src/catalog/catalog-items.ts|countInstalls|extension_org_configs|c694dd90a7d2ff92": [
-    "platform/appearance-ops.test.ts",
-    "platform/ops-inbox.test.ts"
+    "platform/appearance-ops.test.ts"
   ],
   "packages/kernel/src/catalog/catalog-items.ts|countInstalls|plugin_installs|19a8244775f11617": [
-    "platform/appearance-ops.test.ts",
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-inbox.test.ts"
+    "platform/appearance-ops.test.ts"
   ],
   "packages/kernel/src/catalog/catalog-items.ts|itemScopeFacts|catalog_item_scope_orgs|81c0c0b7915194b9": [
-    "platform/appearance-ops.test.ts",
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-inbox.test.ts"
+    "platform/appearance-ops.test.ts"
   ],
   "packages/kernel/src/catalog/catalog-items.ts|itemScopeFacts|plugin_installs|a7658c0ab0ed67d9": [
-    "platform/appearance-ops.test.ts",
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-inbox.test.ts"
-  ],
-  "packages/kernel/src/catalog/catalog-scope.service.ts|CatalogScopeService.compute|catalog_item_org_switches|842bd0d34bdcc9aa": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
-  "packages/kernel/src/catalog/catalog-scope.service.ts|CatalogScopeService.compute|plugin_installs|8427ad69bcb6ba13": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
-  "packages/kernel/src/catalog/catalog-scope.service.ts|CatalogScopeService.listed|catalog_item_scope_orgs|d9d865765868ff2b": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
-  "packages/kernel/src/catalog/catalog-scope.service.ts|CatalogScopeService.writeScope|catalog_item_scope_orgs|318d97e12d8f1a17": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
-  "packages/kernel/src/catalog/catalog-scope.service.ts|CatalogScopeService.writeScope|catalog_item_scope_orgs|f4be63c4e6440f73": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
-  "packages/kernel/src/catalog/catalog.service.ts|CatalogService.lockConnectorOrgs|connectors|7217f7700b5f0e43": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
-  "packages/kernel/src/catalog/component-promotion.ts|ComponentPromotion.promote|agent_templates|912f73a3eb4c36af": [
-    "skills/promote-on-share.test.ts"
-  ],
-  "packages/kernel/src/catalog/component-promotion.ts|ComponentPromotion.promote|component_scope_orgs|f3a8942fce0a3454": [
-    "skills/promote-on-share.test.ts"
-  ],
-  "packages/kernel/src/catalog/component-promotion.ts|readOrgRow|agent_templates|53f5d57641287ec6": [
-    "skills/promote-on-share.test.ts"
-  ],
-  "packages/kernel/src/catalog/component-promotion.ts|readOrgRow|agent_templates|6877bf7e17eacd52": [
-    "skills/promote-on-share.test.ts"
-  ],
-  "packages/kernel/src/catalog/component-scope.service.ts|ComponentScopeService.orgOwned|skills|f1b5add99bd67dee": [
-    "platform/ops-uploads.test.ts"
+    "platform/appearance-ops.test.ts"
   ],
   "packages/kernel/src/catalog/component-state.ts|agentDefinitionRefs|agents|70af59f2ebc8776c": [
     "catalog/platform-inbox.test.ts",
     "catalog/platform-update.test.ts",
-    "platform/ops-catalog-admin.test.ts",
     "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/catalog/component-state.ts|agentDefinitionRefs|connectors|905dc0e80bac10c1": [
     "catalog/platform-inbox.test.ts",
     "catalog/platform-update.test.ts",
-    "platform/ops-catalog-admin.test.ts",
     "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/catalog/component-state.ts|clashingOrgSkills|skills|9574dee51c239ef3": [
-    "catalog/platform-update.test.ts",
-    "platform/ops-catalog-admin.test.ts"
+    "catalog/platform-update.test.ts"
   ],
   "packages/kernel/src/catalog/component-state.ts|loadScopeState|catalog_item_scope_orgs|087f6009fe19941c": [
     "agents/theme-avatars.test.ts",
@@ -1216,8 +1085,6 @@
     "platform/appearance-ops.test.ts",
     "platform/ops-catalog-admin.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-uploads.test.ts",
-    "platform/ops-workspace.test.ts",
     "themes/public-routes.test.ts",
     "themes/resolve.test.ts",
     "themes/settings.test.ts"
@@ -1233,9 +1100,6 @@
     "platform/appearance-ops.test.ts",
     "platform/ops-catalog-admin.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-uploads.test.ts",
-    "platform/ops-workspace.test.ts",
-    "skills/promote-on-share.test.ts",
     "themes/public-routes.test.ts",
     "themes/resolve.test.ts",
     "themes/settings.test.ts"
@@ -1251,9 +1115,6 @@
     "platform/appearance-ops.test.ts",
     "platform/ops-catalog-admin.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-uploads.test.ts",
-    "platform/ops-workspace.test.ts",
-    "skills/promote-on-share.test.ts",
     "themes/public-routes.test.ts",
     "themes/resolve.test.ts",
     "themes/settings.test.ts"
@@ -1269,8 +1130,6 @@
     "platform/appearance-ops.test.ts",
     "platform/ops-catalog-admin.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-uploads.test.ts",
-    "platform/ops-workspace.test.ts",
     "themes/public-routes.test.ts",
     "themes/resolve.test.ts",
     "themes/settings.test.ts"
@@ -1279,67 +1138,38 @@
     "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/catalog/component-state.ts|referenceIds|skills|a3847a1e051c2dbf": [
-    "catalog/platform-update.test.ts",
-    "platform/ops-catalog-admin.test.ts"
-  ],
-  "packages/kernel/src/catalog/marketplaces.service.ts|MarketplacesService.views|secrets|9ec65c6cc521a51c": [
-    "platform/ops-catalog-admin.test.ts"
+    "catalog/platform-update.test.ts"
   ],
   "packages/kernel/src/catalog/org-catalog.service.ts|OrgCatalogService.isOrgAdmin|memberships|370c975621725ad0": [
-    "platform/ops-catalog-admin.test.ts",
     "platform/ops-catalog.test.ts",
     "platform/ops-connectors-person-fields.test.ts"
   ],
   "packages/kernel/src/catalog/org-catalog.service.ts|OrgCatalogService.list|catalog_item_org_switches|aef8468fcd701962": [
-    "platform/ops-catalog-admin.test.ts",
     "platform/ops-catalog.test.ts",
     "platform/ops-connectors-person-fields.test.ts"
   ],
   "packages/kernel/src/catalog/org-catalog.service.ts|OrgCatalogService.list|catalog_item_scope_orgs|7ea54462f95b1a04": [
-    "platform/ops-catalog-admin.test.ts",
     "platform/ops-catalog.test.ts",
     "platform/ops-connectors-person-fields.test.ts"
   ],
   "packages/kernel/src/catalog/org-catalog.service.ts|OrgCatalogService.list|catalog_requests|1727af081720e262": [
-    "platform/ops-catalog-admin.test.ts",
     "platform/ops-catalog.test.ts",
     "platform/ops-connectors-person-fields.test.ts"
   ],
   "packages/kernel/src/catalog/org-catalog.service.ts|OrgCatalogService.list|plugin_installs|08437de81dbb8d59": [
-    "platform/ops-catalog-admin.test.ts",
     "platform/ops-catalog.test.ts",
     "platform/ops-connectors-person-fields.test.ts"
-  ],
-  "packages/kernel/src/catalog/org-catalog.service.ts|OrgCatalogService.uninstall|plugin_installs|11be8b1d747666b3": [
-    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/catalog/owned-items.ts|OwnedItems.setComponentShareable|agent_templates|19c135b9ce354c67": [
     "platform/ops-domains-rest.test.ts"
   ],
-  "packages/kernel/src/catalog/owned-items.ts|OwnedItems.uninstallInOwner|plugin_installs|f1953c9c2b9f96e1": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
   "packages/kernel/src/catalog/ownership.ts|orgsUsing|catalog_item_org_switches|842bd0d34bdcc9aa": [
     "catalog/owned-plugins.test.ts",
-    "catalog/platform-update.test.ts",
-    "platform/ops-catalog-admin.test.ts"
+    "catalog/platform-update.test.ts"
   ],
   "packages/kernel/src/catalog/ownership.ts|orgsUsing|catalog_item_scope_orgs|a7fae9ebcbd97b6d": [
     "catalog/owned-plugins.test.ts",
-    "catalog/platform-update.test.ts",
-    "platform/ops-catalog-admin.test.ts"
-  ],
-  "packages/kernel/src/catalog/plugin-connectors.ts|switchOffItemConnectors|connectors|41d79d69137871d0": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
-  "packages/kernel/src/catalog/plugin-import.ts|PluginImport.stagedTarget|plugin_import_staging|936a03269e787be7": [
-    "platform/ops-uploads.test.ts"
-  ],
-  "packages/kernel/src/catalog/plugin-import.ts|PluginImport.staged|plugin_import_staging|8083495e4fb2c6f7": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
-  "packages/kernel/src/catalog/plugin-import.ts|PluginImport.writeStaging|plugin_import_staging|b3b8600822359093": [
-    "platform/ops-uploads.test.ts"
+    "catalog/platform-update.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.addMissingDependencies|plugin_installs|4e9cc5152fe44792": [
     "catalog/org-upload-extension.test.ts",
@@ -1348,9 +1178,6 @@
     "catalog/scope-sync.test.ts",
     "catalog/template-connectors-ensure.test.ts",
     "orgs/org-delete-owned.test.ts"
-  ],
-  "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.assertKeepsPlatformDefault|plugin_installs|dcc3156d6bf74fc0": [
-    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.createInstallRow|plugin_installs|6bea372f46a64086": [
     "catalog/org-upload-update.test.ts",
@@ -1372,11 +1199,7 @@
     "catalog/template-connectors-ensure.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.heir|plugin_installs|5ca4a4f0a4f51aee": [
-    "catalog/platform-inbox.test.ts",
-    "platform/ops-catalog-admin.test.ts"
-  ],
-  "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.list|plugin_installs|62c4c5068c32e1fa": [
-    "platform/ops-catalog-admin.test.ts"
+    "catalog/platform-inbox.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.list|plugin_installs|6b2fed2aeb0fb2a9": [
     "catalog/org-upload-update.test.ts",
@@ -1388,7 +1211,6 @@
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.liveTemplateConnectors|connectors|ad02dfae42b09d94": [
     "catalog/platform-update.test.ts",
-    "platform/ops-catalog-admin.test.ts",
     "platform/ops-connectors-person-fields.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.markInstalled|plugin_installs|0ca63dbf668a849a": [
@@ -1398,34 +1220,26 @@
     "catalog/template-connectors-ensure.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.previewUninstall|plugin_installs|fdfc73f08d03a71a": [
-    "catalog/platform-update.test.ts",
-    "platform/ops-catalog-admin.test.ts"
+    "catalog/platform-update.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.recordTemplateConnectorIn|plugin_installs|f423170d35b92e64": [
     "catalog/platform-update.test.ts",
     "catalog/template-connectors-ensure.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.uninstallIn|plugin_installs|44fa29f744d4c620": [
-    "catalog/platform-inbox.test.ts",
-    "platform/ops-catalog-admin.test.ts"
+    "catalog/platform-inbox.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.uninstallIn|plugin_installs|695cc1bbafdecb75": [
-    "catalog/platform-inbox.test.ts",
-    "platform/ops-catalog-admin.test.ts"
+    "catalog/platform-inbox.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.uninstallIn|plugin_installs|ab0e96f2125b71cd": [
-    "catalog/platform-inbox.test.ts",
-    "platform/ops-catalog-admin.test.ts"
+    "catalog/platform-inbox.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.uninstallIn|plugin_installs|dcc3156d6bf74fc0": [
     "catalog/platform-inbox.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.writeUninstall|plugin_installs|b3962d64de113434": [
-    "catalog/platform-inbox.test.ts",
-    "platform/ops-catalog-admin.test.ts"
-  ],
-  "packages/kernel/src/catalog/plugin-install.ts|upsertOrgSwitch|catalog_item_org_switches|5291ee5b71cdea2b": [
-    "platform/ops-catalog-admin.test.ts"
+    "catalog/platform-inbox.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|visit|plugin_installs|b3962d64de113434": [
     "catalog/platform-update.test.ts"
@@ -1458,9 +1272,6 @@
     "catalog/platform-update.test.ts",
     "catalog/themes-scope.test.ts"
   ],
-  "packages/kernel/src/catalog/request-rules.ts|cancelPendingRequests|catalog_requests|8186d3ff5947c476": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
   "packages/kernel/src/catalog/request-rules.ts|offeredTo|catalog_item_scope_orgs|8ad614844fa02424": [
     "catalog/org-upload-update.test.ts",
     "catalog/platform-inbox.test.ts",
@@ -1473,36 +1284,22 @@
     "catalog/template-connectors-ensure.test.ts"
   ],
   "packages/kernel/src/catalog/requests.service.ts|CatalogRequestsService.countPendingDeployment|catalog_requests|fab0adde7c9a7fab": [
-    "platform/ops-admin.test.ts",
-    "platform/ops-inbox.test.ts"
+    "platform/ops-admin.test.ts"
   ],
   "packages/kernel/src/catalog/requests.service.ts|CatalogRequestsService.listDecidedForRequester|agents|2790965cd02abe20": [
-    "inbox/automation-attention.test.ts",
-    "platform/ops-inbox.test.ts"
+    "inbox/automation-attention.test.ts"
   ],
   "packages/kernel/src/catalog/requests.service.ts|CatalogRequestsService.listDecidedForRequester|catalog_requests|2790965cd02abe20": [
-    "inbox/automation-attention.test.ts",
-    "platform/ops-inbox.test.ts"
-  ],
-  "packages/kernel/src/catalog/requests.service.ts|CatalogRequestsService.listDeployment|agents|d54beceafb79ba2d": [
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-inbox.test.ts"
-  ],
-  "packages/kernel/src/catalog/requests.service.ts|CatalogRequestsService.listDeployment|catalog_requests|d54beceafb79ba2d": [
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-inbox.test.ts"
+    "inbox/automation-attention.test.ts"
   ],
   "packages/kernel/src/catalog/requests.service.ts|CatalogRequestsService.listForOrgAdmin|agents|45a5b340f017f530": [
-    "inbox/automation-attention.test.ts",
-    "platform/ops-inbox.test.ts"
+    "inbox/automation-attention.test.ts"
   ],
   "packages/kernel/src/catalog/requests.service.ts|CatalogRequestsService.listForOrgAdmin|catalog_requests|45a5b340f017f530": [
-    "inbox/automation-attention.test.ts",
-    "platform/ops-inbox.test.ts"
+    "inbox/automation-attention.test.ts"
   ],
   "packages/kernel/src/catalog/requests.service.ts|CatalogRequestsService.listForOrgAdmin|memberships|370c975621725ad0": [
-    "inbox/automation-attention.test.ts",
-    "platform/ops-inbox.test.ts"
+    "inbox/automation-attention.test.ts"
   ],
   "packages/kernel/src/catalog/scope-state.ts|wantedByScope|catalog_item_org_switches|5fdc3574bbbd0782": [
     "catalog/org-upload-update.test.ts",
@@ -1832,7 +1629,6 @@
     "conversations/permission-profiles.http.test.ts",
     "dial-in/provider-routing.test.ts",
     "evals/reconstruct.test.ts",
-    "html/html-document.http.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-domains-rest.test.ts",
     "runtime/permission-context-recorder.test.ts",
@@ -1862,7 +1658,6 @@
     "conversations/permission-profiles.http.test.ts",
     "dial-in/provider-routing.test.ts",
     "evals/reconstruct.test.ts",
-    "html/html-document.http.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-domains-rest.test.ts",
     "runtime/permission-context-recorder.test.ts",
@@ -1892,7 +1687,6 @@
     "conversations/permission-profiles.http.test.ts",
     "dial-in/provider-routing.test.ts",
     "evals/reconstruct.test.ts",
-    "html/html-document.http.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-domains-rest.test.ts",
     "runtime/permission-context-recorder.test.ts",
@@ -1913,38 +1707,14 @@
   "packages/kernel/src/conversations/agent-tree.ts|readAgentTree|conversations|2b86806cbac9549b": [
     "platform/ops-conversations.test.ts"
   ],
-  "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.admit|attachments|df1a73cb2bc22a68": [
-    "platform/ops-uploads.test.ts"
-  ],
-  "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.discardUpload|attachments|e1e26e8a0b94af8a": [
-    "platform/ops-uploads.test.ts"
-  ],
   "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.fetchMedia|attachments|30c4bbdbf1fe4dfd": [
     "evals/reconstruct.test.ts",
     "tools/sandbox/read-images.test.ts"
-  ],
-  "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.finalize|attachments|4e984e3fef20292b": [
-    "skills/skills.http.test.ts"
-  ],
-  "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.finalize|attachments|fd5127002668f387": [
-    "skills/skills.http.test.ts"
-  ],
-  "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.insertUploadIntent|attachments|aa3f9caf4d80769d": [
-    "platform/ops-uploads.test.ts"
-  ],
-  "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.markStored|attachments|06e3ab21b8123ace": [
-    "platform/ops-uploads.test.ts"
   ],
   "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.mediaInfo|attachments|12cfd0551d232936": [
     "evals/reconstruct.test.ts",
     "files/library.http.test.ts",
     "tools/sandbox/read-images.test.ts"
-  ],
-  "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.readSkillPackage|attachments|7cd849daaba2fcba": [
-    "platform/ops-uploads.test.ts"
-  ],
-  "packages/kernel/src/conversations/attachments.service.ts|AttachmentsService.readSkillPackage|attachments|f6b3b88e068b9902": [
-    "platform/ops-uploads.test.ts"
   ],
   "packages/kernel/src/conversations/conversations.service.ts|ConversationsService.createIn|conversations|d64406dc6c70e5f7": [
     "automations/fire-outbox.test.ts",
@@ -2146,10 +1916,8 @@
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-domains-rest.test.ts",
-    "platform/ops-inbox.test.ts",
     "platform/ops-uploads.test.ts",
     "platform/secure-input-e2e.test.ts",
-    "push/fanout.test.ts",
     "runtime/plugin-context.test.ts",
     "runtime/project-knowledge.test.ts",
     "runtime/queued-abort.test.ts",
@@ -2164,7 +1932,6 @@
     "sandbox/review-classifier.test.ts",
     "sandbox/review-pipeline.test.ts",
     "skills/manual-invocation.e2e.test.ts",
-    "skills/manual-skills.test.ts",
     "skills/promote-on-share.test.ts",
     "subagents/forked-skill.e2e.test.ts",
     "subagents/org-agents.test.ts",
@@ -2239,7 +2006,6 @@
     "extensions/org-bound-calls.http.test.ts",
     "extensions/run-lifecycle-hook.test.ts",
     "extensions/ui-slots-load.test.ts",
-    "files/library.http.test.ts",
     "files/previewers.http.test.ts",
     "html/html-document.http.test.ts",
     "models/embedding-hooks.test.ts",
@@ -2255,13 +2021,11 @@
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
     "platform/ops-extension-config.test.ts",
-    "platform/ops-inbox.test.ts",
     "platform/ops-members.test.ts",
     "platform/ops-uploads.test.ts",
     "platform/platform-e2e-phase2.test.ts",
     "platform/platform-e2e.test.ts",
     "platform/secure-input-e2e.test.ts",
-    "push/fanout.test.ts",
     "runtime/compaction-model.test.ts",
     "runtime/decision-resume.test.ts",
     "runtime/hooks-runtime.test.ts",
@@ -2298,14 +2062,9 @@
     "shares/share-embed.http.test.ts",
     "shares/share-open.http.test.ts",
     "shares/shares.http.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/invoke.http.test.ts",
     "skills/manual-invocation.e2e.test.ts",
-    "skills/manual-skills.test.ts",
     "skills/platform-skills.test.ts",
     "skills/promote-on-share.test.ts",
-    "skills/skills-runtime.test.ts",
     "subagents/forked-skill.e2e.test.ts",
     "subagents/org-agents.test.ts",
     "subagents/platform-templates.test.ts",
@@ -2397,7 +2156,6 @@
     "extensions/org-bound-calls.http.test.ts",
     "extensions/run-lifecycle-hook.test.ts",
     "extensions/ui-slots-load.test.ts",
-    "files/library.http.test.ts",
     "files/previewers.http.test.ts",
     "html/html-document.http.test.ts",
     "models/embedding-hooks.test.ts",
@@ -2453,13 +2211,9 @@
     "shares/share-embed.http.test.ts",
     "shares/share-open.http.test.ts",
     "shares/shares.http.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/invoke.http.test.ts",
     "skills/manual-invocation.e2e.test.ts",
     "skills/platform-skills.test.ts",
     "skills/promote-on-share.test.ts",
-    "skills/skills-runtime.test.ts",
     "subagents/forked-skill.e2e.test.ts",
     "subagents/org-agents.test.ts",
     "subagents/platform-templates.test.ts",
@@ -2804,7 +2558,6 @@
     "automations/marker.test.ts"
   ],
   "packages/kernel/src/conversations/source.ts|conversationSourceOf|conversations|ef7d05bb10697c4d": [
-    "platform/ops-workspace.test.ts",
     "tools/tool-sources.test.ts"
   ],
   "packages/kernel/src/conversations/titles.ts|TitleGenerator.writeResult|conversations|e69b6721712ad7aa": [
@@ -3101,22 +2854,6 @@
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts"
   ],
-  "packages/kernel/src/ctx/create-ctx.ts|currentOrgRole|extension_org_configs|5c64fa9251ea4739": [
-    "http/plugin-route-access.test.ts",
-    "models/embedding-hooks.test.ts",
-    "skills/skill-files.http.test.ts",
-    "ui/embed.http.test.ts",
-    "ui/platform-ui.http.test.ts",
-    "ui/slots.http.test.ts"
-  ],
-  "packages/kernel/src/ctx/create-ctx.ts|currentOrgRole|memberships|5c64fa9251ea4739": [
-    "http/plugin-route-access.test.ts",
-    "models/embedding-hooks.test.ts",
-    "skills/skill-files.http.test.ts",
-    "ui/embed.http.test.ts",
-    "ui/platform-ui.http.test.ts",
-    "ui/slots.http.test.ts"
-  ],
   "packages/kernel/src/ctx/create-ctx.ts|queryEnabledPlugins|extension_org_configs|5f007b3fcf3aa92b": [
     "agents/agents-tools.test.ts",
     "agents/from-template.test.ts",
@@ -3152,7 +2889,6 @@
     "platform/ops-automations.test.ts",
     "platform/ops-channels-create.test.ts",
     "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts",
     "runtime/compaction-model.test.ts",
     "runtime/hooks-runtime.test.ts",
     "runtime/idle-compaction.test.ts",
@@ -3166,8 +2902,6 @@
     "sandbox/review-classifier.test.ts",
     "sandbox/review-pipeline.test.ts",
     "setup/setup-checks.http.test.ts",
-    "shares/share-embed.http.test.ts",
-    "shares/share-open.http.test.ts",
     "tools/automation-tools.test.ts",
     "tools/connector-tools-deferred.test.ts",
     "tools/drift.test.ts",
@@ -3184,7 +2918,6 @@
     "catalog/marketplaces-managed.test.ts",
     "extensions/bootstrap-git.test.ts",
     "git/sources.test.ts",
-    "platform/ops-catalog-admin.test.ts",
     "platform/ops-channels-settings.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
     "tools/connectors.http.test.ts"
@@ -3223,7 +2956,6 @@
     "setup/setup-checks.http.test.ts",
     "tools/connector-tools-deferred.test.ts",
     "tools/drift.test.ts",
-    "tools/oauth/oauth.http.test.ts",
     "tools/registry.test.ts",
     "tools/web-fetch-extract.test.ts",
     "tools/web-fetch.test.ts",
@@ -3243,7 +2975,6 @@
     "setup/kernel-checks.connector.test.ts",
     "tools/connector-tools-deferred.test.ts",
     "tools/connectors.http.test.ts",
-    "tools/oauth/oauth.http.test.ts",
     "tools/web-fetch.test.ts",
     "tools/web-search.test.ts"
   ],
@@ -3295,7 +3026,6 @@
     "tools/connector-tools-deferred.test.ts",
     "tools/connectors.http.test.ts",
     "tools/drift.test.ts",
-    "tools/oauth/oauth.http.test.ts",
     "tools/registry.test.ts",
     "tools/web-fetch-extract.test.ts",
     "tools/web-fetch.test.ts",
@@ -3882,20 +3612,16 @@
     "dial-in/provider-routing.test.ts"
   ],
   "packages/kernel/src/evals/budget.ts|EvalBudget.cancelRuns|eval_runs|48ac754902a33168": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts",
     "agents/agents.test.ts",
     "agents/subagents-definition.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "skills/agent-skill-sharing.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/evals/budget.ts|EvalBudget.cancelRuns|eval_sets|48ac754902a33168": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts",
     "agents/agents.test.ts",
     "agents/subagents-definition.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "skills/agent-skill-sharing.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/evals/budget.ts|EvalBudget.recountCases|eval_results|24936d9d96466d97": [
     "platform/ops-domains-rest.test.ts"
@@ -4167,7 +3893,6 @@
     "extensions/single-provider.test.ts",
     "platform/appearance-ops.test.ts",
     "platform/ops-admin.test.ts",
-    "platform/ops-catalog-admin.test.ts",
     "platform/ops-inbox.test.ts",
     "runtime/run-orphan-check.test.ts"
   ],
@@ -4185,18 +3910,15 @@
     "extensions/inflight.test.ts",
     "extensions/org-bound-calls.http.test.ts",
     "extensions/org-levels-schemas.test.ts",
-    "http/plugin-route-access.test.ts",
     "models/embedding-hooks.test.ts",
     "models/enablement.http.test.ts",
     "models/purposes.test.ts",
     "orgs/directory-sync.test.ts",
     "platform/ops-agent-register-skill.test.ts",
     "platform/ops-automations.test.ts",
-    "platform/ops-catalog-admin.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts",
     "runtime/subagents/definition.test.ts",
     "tools/registry.test.ts",
     "tools/web-fetch-extract.test.ts",
@@ -4208,7 +3930,6 @@
     "extensions/inflight.test.ts",
     "extensions/org-bound-calls.http.test.ts",
     "extensions/org-levels-schemas.test.ts",
-    "http/plugin-route-access.test.ts",
     "models/embedding-hooks.test.ts",
     "models/enablement.http.test.ts",
     "models/purposes.test.ts",
@@ -4378,9 +4099,7 @@
     "inbox/automation-attention.test.ts",
     "models/purposes.test.ts",
     "platform/ops-automations.test.ts",
-    "platform/ops-catalog-admin.test.ts",
     "platform/ops-devices-skills.test.ts",
-    "platform/ops-workspace.test.ts",
     "runtime/permission-activation.test.ts",
     "sandbox/device-providers.test.ts",
     "sandbox/review-acceptance.test.ts",
@@ -4398,7 +4117,6 @@
     "tools/web-fetch.test.ts"
   ],
   "packages/kernel/src/extensions/point-defaults.ts|ExtensionPointDefaults.storedDefaults|org_extension_point_defaults|3ed1f8c6e3e0a564": [
-    "platform/ops-catalog-admin.test.ts",
     "tools/web-fetch.test.ts",
     "tools/web-search.test.ts"
   ],
@@ -4426,36 +4144,9 @@
     "tools/vision-read.test.ts",
     "tools/web-fetch-extract.test.ts"
   ],
-  "packages/kernel/src/files/blob-objects.ts|BlobObjects.claimUnreferenced|blobs|112a24bf5534372b": [
-    "files/blob-sweep.test.ts",
-    "files/hash-job.test.ts"
-  ],
-  "packages/kernel/src/files/blob-objects.ts|BlobObjects.claimUnreferenced|blobs|ca69e2ffb8b73ee7": [
-    "files/blob-sweep.test.ts",
-    "files/hash-job.test.ts"
-  ],
-  "packages/kernel/src/files/blob-objects.ts|BlobObjects.claimUnreferenced|file_shares|8d991c58576b24cb": [
-    "files/blob-sweep.test.ts",
-    "files/hash-job.test.ts"
-  ],
-  "packages/kernel/src/files/blob-objects.ts|BlobObjects.claimUnreferenced|files|3c26fadf089db5b7": [
-    "files/blob-sweep.test.ts",
-    "files/hash-job.test.ts"
-  ],
-  "packages/kernel/src/files/blob-objects.ts|BlobObjects.dropRow|blobs|3d5eaadd0db81bd9": [
-    "files/hash-job.test.ts"
-  ],
-  "packages/kernel/src/files/blob-objects.ts|BlobObjects.dropRow|file_shares|3d5eaadd0db81bd9": [
-    "files/hash-job.test.ts"
-  ],
-  "packages/kernel/src/files/blob-objects.ts|BlobObjects.dropRow|files|3d5eaadd0db81bd9": [
-    "files/hash-job.test.ts"
-  ],
   "packages/kernel/src/files/blobs.service.ts|BlobsService.ensureFromBytes|blobs|6a6b7f2e7e3a2a87": [
     "automations/channel-delivery.test.ts",
     "channels/outbound-files.test.ts",
-    "files/hash-job.test.ts",
-    "files/library.http.test.ts",
     "platform/ops-uploads.test.ts",
     "tools/delivery-scope.test.ts",
     "tools/generate-image.test.ts"
@@ -4463,8 +4154,6 @@
   "packages/kernel/src/files/blobs.service.ts|BlobsService.lockReady|blobs|965df64f213df6fe": [
     "automations/channel-delivery.test.ts",
     "channels/outbound-files.test.ts",
-    "files/hash-job.test.ts",
-    "files/library.http.test.ts",
     "platform/ops-uploads.test.ts",
     "tools/delivery-scope.test.ts",
     "tools/generate-image.test.ts"
@@ -4472,8 +4161,6 @@
   "packages/kernel/src/files/blobs.service.ts|BlobsService.recordStored|blobs|4877da16c0f95702": [
     "automations/channel-delivery.test.ts",
     "channels/outbound-files.test.ts",
-    "files/hash-job.test.ts",
-    "files/library.http.test.ts",
     "platform/ops-uploads.test.ts",
     "tools/delivery-scope.test.ts",
     "tools/generate-image.test.ts"
@@ -4484,8 +4171,6 @@
   "packages/kernel/src/files/blobs.service.ts|BlobsService.settle|blobs|5fefd0ac70bf713a": [
     "automations/channel-delivery.test.ts",
     "channels/outbound-files.test.ts",
-    "files/hash-job.test.ts",
-    "files/library.http.test.ts",
     "platform/ops-uploads.test.ts",
     "tools/delivery-scope.test.ts",
     "tools/generate-image.test.ts"
@@ -4493,8 +4178,6 @@
   "packages/kernel/src/files/blobs.service.ts|BlobsService.settle|blobs|8fa976bf9b61a5eb": [
     "automations/channel-delivery.test.ts",
     "channels/outbound-files.test.ts",
-    "files/hash-job.test.ts",
-    "files/library.http.test.ts",
     "platform/ops-uploads.test.ts",
     "tools/delivery-scope.test.ts",
     "tools/generate-image.test.ts"
@@ -4502,8 +4185,6 @@
   "packages/kernel/src/files/blobs.service.ts|BlobsService.settle|blobs|d6823be6b51f88a6": [
     "automations/channel-delivery.test.ts",
     "channels/outbound-files.test.ts",
-    "files/hash-job.test.ts",
-    "files/library.http.test.ts",
     "platform/ops-uploads.test.ts",
     "tools/delivery-scope.test.ts",
     "tools/generate-image.test.ts"
@@ -4511,20 +4192,16 @@
   "packages/kernel/src/files/blobs.service.ts|BlobsService.writeIntent|blobs|1f35d8dd30efe2eb": [
     "automations/channel-delivery.test.ts",
     "channels/outbound-files.test.ts",
-    "files/hash-job.test.ts",
-    "files/library.http.test.ts",
     "platform/ops-uploads.test.ts",
     "tools/delivery-scope.test.ts",
     "tools/generate-image.test.ts"
   ],
   "packages/kernel/src/files/deliveries.ts|FileDeliveries.recordDelivered|conversation_files|3df6e1a294f309e3": [
-    "channels/outbound-files.test.ts",
-    "files/library.http.test.ts"
+    "channels/outbound-files.test.ts"
   ],
   "packages/kernel/src/files/deliveries.ts|FileDeliveries.recordDelivered|conversation_files|c2ff765ad441ccc7": [
     "automations/channel-delivery.test.ts",
     "channels/outbound-files.test.ts",
-    "files/library.http.test.ts",
     "platform/ops-uploads.test.ts",
     "tools/delivery-scope.test.ts",
     "tools/generate-image.test.ts"
@@ -4532,70 +4209,28 @@
   "packages/kernel/src/files/deliveries.ts|FileDeliveries.recordDelivered|conversations|a075d83008b1ed4e": [
     "automations/channel-delivery.test.ts",
     "channels/outbound-files.test.ts",
-    "files/library.http.test.ts",
     "platform/ops-uploads.test.ts",
     "tools/delivery-scope.test.ts",
     "tools/generate-image.test.ts"
   ],
   "packages/kernel/src/files/deliveries.ts|FileDeliveries.recordDelivered|files|1d90206bb9a6907a": [
-    "channels/outbound-files.test.ts",
-    "files/library.http.test.ts"
+    "channels/outbound-files.test.ts"
   ],
   "packages/kernel/src/files/deliveries.ts|FileDeliveries.recordDelivered|files|7e7d33fe00d83ea9": [
     "automations/channel-delivery.test.ts",
     "channels/outbound-files.test.ts",
-    "files/library.http.test.ts",
     "platform/ops-uploads.test.ts",
     "tools/delivery-scope.test.ts",
     "tools/generate-image.test.ts"
   ],
-  "packages/kernel/src/files/hash-job.ts|FileLibraryHashJob.markGone|blobs|f4ab55dbdf4e4fa1": [
-    "files/hash-job.test.ts"
-  ],
-  "packages/kernel/src/files/hash-job.ts|FileLibraryHashJob.settleHash|blobs|112a24bf5534372b": [
-    "files/hash-job.test.ts"
-  ],
-  "packages/kernel/src/files/hash-job.ts|FileLibraryHashJob.settleHash|blobs|846ad8133a2380b6": [
-    "files/hash-job.test.ts"
-  ],
-  "packages/kernel/src/files/hash-job.ts|FileLibraryHashJob.settleHash|blobs|b4a4ff6afaea13d8": [
-    "files/hash-job.test.ts"
-  ],
-  "packages/kernel/src/files/hash-job.ts|FileLibraryHashJob.settleHash|blobs|eee8e80c3bd26b15": [
-    "files/hash-job.test.ts"
-  ],
-  "packages/kernel/src/files/hash-job.ts|FileLibraryHashJob.settleHash|file_shares|69ef05b0fad95606": [
-    "files/hash-job.test.ts"
-  ],
-  "packages/kernel/src/files/hash-job.ts|FileLibraryHashJob.settleHash|files|3b390d6a129ecd3b": [
-    "files/hash-job.test.ts"
-  ],
-  "packages/kernel/src/files/hash-job.ts|FileLibraryHashJob.settleHash|files|9834e8607e442a7f": [
-    "files/hash-job.test.ts"
-  ],
-  "packages/kernel/src/files/library-files.service.ts|LibraryFilesService.addFromBytes|files|d4700787457688b0": [
-    "platform/ops-uploads.test.ts"
-  ],
-  "packages/kernel/src/files/library-files.service.ts|LibraryFilesService.addFromBytes|files|de846d8bf22285b8": [
-    "platform/ops-uploads.test.ts"
-  ],
-  "packages/kernel/src/files/library-files.service.ts|LibraryFilesService.attachForMessage|conversation_files|91486e7778b260eb": [
-    "files/upload.http.test.ts"
-  ],
   "packages/kernel/src/files/library-files.service.ts|LibraryFilesService.attachForMessage|conversation_files|93f962e7951a8d92": [
-    "conversations/queue.http.test.ts",
-    "files/upload.http.test.ts"
+    "conversations/queue.http.test.ts"
   ],
   "packages/kernel/src/files/library-files.service.ts|LibraryFilesService.attachForMessage|files|37a6302b80f7d3d8": [
-    "conversations/queue.http.test.ts",
-    "files/upload.http.test.ts"
+    "conversations/queue.http.test.ts"
   ],
   "packages/kernel/src/files/library-files.service.ts|LibraryFilesService.attachForMessage|files|b13859909332bd94": [
-    "conversations/queue.http.test.ts",
-    "files/upload.http.test.ts"
-  ],
-  "packages/kernel/src/files/library-files.service.ts|LibraryFilesService.insertReady|files|e5fabebd3b01b4ed": [
-    "platform/ops-uploads.test.ts"
+    "conversations/queue.http.test.ts"
   ],
   "packages/kernel/src/files/library-files.service.ts|LibraryFilesService.ownerOf|files|97f56a39c62d9f38": [
     "platform/ops-uploads.test.ts"
@@ -4642,21 +4277,11 @@
   "packages/kernel/src/files/library-query.ts|LibraryQuery.views|files|b7041ad6dbebf3eb": [
     "platform/ops-domains-rest.test.ts"
   ],
-  "packages/kernel/src/files/previewers.ts|PreviewerRegistry.ordered|file_previewers|41e7187b3c6228c7": [
-    "shares/share-embed.http.test.ts"
-  ],
-  "packages/kernel/src/files/referenced-files.ts|ReferencedFiles.owned|blobs|b32628a612494431": [
-    "files/library.http.test.ts"
-  ],
-  "packages/kernel/src/files/referenced-files.ts|ReferencedFiles.owned|files|b32628a612494431": [
-    "files/library.http.test.ts"
-  ],
   "packages/kernel/src/files/referenced-files.ts|ReferencedFiles.references|blobs|5cc72324905dc6db": [
     "attachments/attachments.http.test.ts",
     "conversations/files.http.test.ts",
     "evals/reconstruct.test.ts",
     "files/library.http.test.ts",
-    "html/html-document.http.test.ts",
     "platform/file-ref.test.ts",
     "tools/sandbox/read-images.test.ts",
     "tools/sandbox/sandbox-tools.test.ts"
@@ -4667,7 +4292,6 @@
   ],
   "packages/kernel/src/files/referenced-files.ts|ReferencedFiles.references|blobs|b827a472ff1f2355": [
     "attachments/attachments.http.test.ts",
-    "files/upload.http.test.ts",
     "tools/sandbox/read-images.test.ts"
   ],
   "packages/kernel/src/files/referenced-files.ts|ReferencedFiles.references|blobs|c3ecfa83b6d1daac": [
@@ -4679,7 +4303,6 @@
     "conversations/files.http.test.ts",
     "evals/reconstruct.test.ts",
     "files/library.http.test.ts",
-    "html/html-document.http.test.ts",
     "platform/file-ref.test.ts",
     "tools/sandbox/read-images.test.ts",
     "tools/sandbox/sandbox-tools.test.ts"
@@ -4690,7 +4313,6 @@
   ],
   "packages/kernel/src/files/referenced-files.ts|ReferencedFiles.references|conversation_files|b827a472ff1f2355": [
     "attachments/attachments.http.test.ts",
-    "files/upload.http.test.ts",
     "tools/sandbox/read-images.test.ts"
   ],
   "packages/kernel/src/files/referenced-files.ts|ReferencedFiles.references|conversation_files|c3ecfa83b6d1daac": [
@@ -4702,7 +4324,6 @@
     "conversations/files.http.test.ts",
     "evals/reconstruct.test.ts",
     "files/library.http.test.ts",
-    "html/html-document.http.test.ts",
     "platform/file-ref.test.ts",
     "tools/sandbox/read-images.test.ts",
     "tools/sandbox/sandbox-tools.test.ts"
@@ -4713,7 +4334,6 @@
   ],
   "packages/kernel/src/files/referenced-files.ts|ReferencedFiles.references|files|b827a472ff1f2355": [
     "attachments/attachments.http.test.ts",
-    "files/upload.http.test.ts",
     "tools/sandbox/read-images.test.ts"
   ],
   "packages/kernel/src/files/referenced-files.ts|ReferencedFiles.references|files|c3ecfa83b6d1daac": [
@@ -4736,7 +4356,6 @@
     "git/tickets.test.ts"
   ],
   "packages/kernel/src/identity/audit.ts|audit|audit_events|89d088f7b5d19822": [
-    "admin/admin-items.http.test.ts",
     "admin/admin.http.test.ts",
     "admin/org-network.http.test.ts",
     "agents/admin-agents.test.ts",
@@ -4800,8 +4419,6 @@
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
-    "platform/ops-members.test.ts",
-    "platform/ops-uploads.test.ts",
     "platform/ops-workspace.test.ts",
     "platform/permission-lock-order.test.ts",
     "platform/reveal-by-call.test.ts",
@@ -4825,13 +4442,6 @@
     "sandbox/review-acceptance.test.ts",
     "sandbox/review-classifier.test.ts",
     "sandbox/review-pipeline.test.ts",
-    "shares/share-embed.http.test.ts",
-    "shares/share-open.http.test.ts",
-    "shares/shares.http.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/manual-skills.test.ts",
-    "skills/promote-on-share.test.ts",
     "tools/admin-connectors.test.ts",
     "tools/automation-tools.test.ts",
     "tools/connector-tools-deferred.test.ts",
@@ -4841,7 +4451,6 @@
     "tools/loopback-asks-service.test.ts",
     "tools/network-approvals.test.ts",
     "tools/network-ask.test.ts",
-    "tools/oauth/oauth.http.test.ts",
     "tools/permission-escalation.test.ts",
     "tools/permission-policy.test.ts",
     "tools/sandbox/file-tools.test.ts",
@@ -4854,55 +4463,34 @@
   "packages/kernel/src/identity/sessions.ts|SessionService.switchIn|memberships|c9ee2d036d77d90a": [
     "orgs/orgs.http.test.ts"
   ],
-  "packages/kernel/src/inbox/inbox-items.service.ts|InboxItemsService.close|inbox_items|dd22894feebb0cdc": [
-    "platform/ops-inbox.test.ts"
-  ],
   "packages/kernel/src/inbox/inbox-items.service.ts|InboxItemsService.listOpen|inbox_items|81406efec41bcea6": [
-    "inbox/automation-attention.test.ts",
-    "platform/ops-inbox.test.ts"
-  ],
-  "packages/kernel/src/inbox/inbox-items.service.ts|InboxItemsService.openOf|inbox_items|307a9a54d0a67f9a": [
-    "platform/ops-inbox.test.ts"
-  ],
-  "packages/kernel/src/inbox/inbox.service.ts|InboxService.dismissNotice|org_notices|0b45bdf625019b2d": [
-    "platform/ops-inbox.test.ts"
+    "inbox/automation-attention.test.ts"
   ],
   "packages/kernel/src/inbox/inbox.service.ts|InboxService.isAdmin|memberships|370c975621725ad0": [
-    "inbox/automation-attention.test.ts",
-    "platform/ops-inbox.test.ts"
+    "inbox/automation-attention.test.ts"
   ],
   "packages/kernel/src/inbox/inbox.service.ts|InboxService.notices|org_notices|1f1b2bd0f012ebd2": [
-    "inbox/automation-attention.test.ts",
-    "platform/ops-inbox.test.ts"
+    "inbox/automation-attention.test.ts"
   ],
   "packages/kernel/src/inbox/org-notices.ts|addOrgNotice|org_notices|9d102a9ab483580a": [
-    "catalog/platform-update.test.ts",
-    "skills/promote-on-share.test.ts"
+    "catalog/platform-update.test.ts"
   ],
   "packages/kernel/src/inbox/platform-inbox.service.ts|PlatformInboxService.countScopeSyncFailures|plugin_installs|58344d703b22c909": [
     "catalog/platform-inbox.test.ts",
-    "platform/ops-admin.test.ts",
-    "platform/ops-inbox.test.ts"
+    "platform/ops-admin.test.ts"
   ],
   "packages/kernel/src/inbox/platform-inbox.service.ts|PlatformInboxService.countScopeSyncFailures|plugin_scope_sync_failures|58344d703b22c909": [
     "catalog/platform-inbox.test.ts",
-    "platform/ops-admin.test.ts",
-    "platform/ops-inbox.test.ts"
+    "platform/ops-admin.test.ts"
   ],
   "packages/kernel/src/inbox/platform-inbox.service.ts|PlatformInboxService.scopeSyncFailures|plugin_installs|4041b5a020bfe096": [
-    "catalog/platform-inbox.test.ts",
-    "platform/ops-inbox.test.ts"
+    "catalog/platform-inbox.test.ts"
   ],
   "packages/kernel/src/inbox/platform-inbox.service.ts|PlatformInboxService.scopeSyncFailures|plugin_scope_sync_failures|4041b5a020bfe096": [
-    "catalog/platform-inbox.test.ts",
-    "platform/ops-inbox.test.ts"
-  ],
-  "packages/kernel/src/infra/outbox/outbox.service.ts|OutboxService.addMany|outbox|5c47b6c67372d5e0": [
-    "push/fanout.test.ts"
+    "catalog/platform-inbox.test.ts"
   ],
   "packages/kernel/src/infra/outbox/outbox.service.ts|OutboxService.addMany|outbox|ab22bc0a9fba3ca2": [
-    "catalog/platform-components.test.ts",
-    "push/fanout.test.ts"
+    "catalog/platform-components.test.ts"
   ],
   "packages/kernel/src/models/embeddings.ts|ModelEmbeddings.record|model_usage|3e3b6d014ccb8e4f": [
     "models/embedding-hooks.test.ts",
@@ -4912,18 +4500,11 @@
   "packages/kernel/src/models/enablement.ts|ModelEnablement.agentsUsing|agents|23d5199fccc56e17": [
     "platform/ops-admin.test.ts"
   ],
-  "packages/kernel/src/models/enablement.ts|ModelEnablement.agentsUsing|agents|3e0b8a219c821393": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
   "packages/kernel/src/models/enablement.ts|ModelEnablement.apply|model_disabled|5a07a4688ca411ab": [
     "platform/ops-admin.test.ts"
   ],
-  "packages/kernel/src/models/enablement.ts|ModelEnablement.apply|model_disabled|656f10025029e6cf": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
   "packages/kernel/src/models/enablement.ts|ModelEnablement.apply|model_disabled|8ce4cdaad3f0e11f": [
-    "platform/ops-admin.test.ts",
-    "platform/ops-catalog-admin.test.ts"
+    "platform/ops-admin.test.ts"
   ],
   "packages/kernel/src/models/enablement.ts|ModelEnablement.enabledIn|extension_org_configs|5f007b3fcf3aa92b": [
     "agents/admin-agents.test.ts",
@@ -4993,7 +4574,6 @@
     "platform/handoff-view.test.ts",
     "platform/ops-agent-register-skill.test.ts",
     "platform/ops-automations.test.ts",
-    "platform/ops-catalog-admin.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
@@ -5001,7 +4581,6 @@
     "platform/ops-extension-config.test.ts",
     "platform/ops-members.test.ts",
     "platform/ops-uploads.test.ts",
-    "platform/ops-workspace.test.ts",
     "platform/platform-e2e-phase2.test.ts",
     "platform/platform-e2e.test.ts",
     "platform/secure-input-e2e.test.ts",
@@ -5040,7 +4619,6 @@
     "sandbox/review-classifier.test.ts",
     "sandbox/review-pipeline.test.ts",
     "skills/invoke.http.test.ts",
-    "skills/manual-invocation.e2e.test.ts",
     "skills/platform-skills.test.ts",
     "skills/promote-on-share.test.ts",
     "skills/skills-runtime.test.ts",
@@ -5077,20 +4655,11 @@
     "ui/components.http.test.ts",
     "ui/views.http.test.ts"
   ],
-  "packages/kernel/src/models/enablement.ts|ModelEnablement.purposesUsing|model_purpose_mappings|6210cf2dfaa221a6": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
-  "packages/kernel/src/models/enablement.ts|ModelEnablement.purposesUsing|model_purpose_mappings|89388c9a6cf8018d": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
   "packages/kernel/src/models/enablement.ts|ModelEnablement.purposesUsing|model_purpose_mappings|dd245f7c56f4a236": [
     "platform/ops-admin.test.ts"
   ],
   "packages/kernel/src/models/enablement.ts|ModelEnablement.rowsOf|model_disabled|10661fc5249bd4be": [
     "platform/ops-admin.test.ts"
-  ],
-  "packages/kernel/src/models/enablement.ts|ModelEnablement.rowsOf|model_disabled|33ade0099a5d49c2": [
-    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/models/enablement.ts|ModelEnablement.rowsOf|model_disabled|bcbe24dbf6d0c217": [
     "agents/admin-agents.test.ts",
@@ -5109,7 +4678,6 @@
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts",
     "runtime/subagents/definition.test.ts",
     "tools/generate-image.test.ts"
   ],
@@ -5129,7 +4697,6 @@
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts",
     "runtime/subagents/definition.test.ts"
   ],
   "packages/kernel/src/models/images.ts|ModelImages.recordExtensionUsage|model_usage|9e28cc2de2e5eee2": [
@@ -5203,7 +4770,6 @@
     "platform/file-ref.test.ts",
     "platform/handoff-view.test.ts",
     "platform/ops-agent-register-skill.test.ts",
-    "platform/ops-catalog-admin.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
     "platform/ops-extension-config.test.ts",
     "platform/ops-members.test.ts",
@@ -5284,9 +4850,6 @@
     "ui/components.http.test.ts",
     "ui/views.http.test.ts"
   ],
-  "packages/kernel/src/models/purposes.ts|ModelPurposesService.write|model_purpose_mappings|0bb5a24053c17d5c": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
   "packages/kernel/src/models/purposes.ts|ModelPurposesService.write|model_purpose_mappings|ec215b2a8bc14960": [
     "platform/ops-admin.test.ts",
     "runtime/subagents/definition.test.ts"
@@ -5318,17 +4881,7 @@
     "platform/ops-members.test.ts"
   ],
   "packages/kernel/src/orgs/invitations.service.ts|InvitationsService.createIn|invitations|f2fb0ad128e49884": [
-    "platform/ops-members.test.ts",
     "platform/reveal-by-call.test.ts"
-  ],
-  "packages/kernel/src/orgs/invitations.service.ts|InvitationsService.list|invitations|49ca4d17cc162e37": [
-    "platform/ops-members.test.ts"
-  ],
-  "packages/kernel/src/orgs/invitations.service.ts|InvitationsService.revoke|invitations|3e3ac72a61f2ae12": [
-    "platform/ops-members.test.ts"
-  ],
-  "packages/kernel/src/orgs/invitations.service.ts|InvitationsService.revoke|invitations|f760a4e8c3660da4": [
-    "platform/ops-members.test.ts"
   ],
   "packages/kernel/src/orgs/members.service.ts|MembersService.add|directory_exclusions|e4997fdce5b3ac70": [
     "agents/mentionable-connectors.test.ts",
@@ -5342,27 +4895,18 @@
     "orgs/directory-sync.test.ts",
     "tools/connector-tools-deferred.test.ts"
   ],
-  "packages/kernel/src/orgs/members.service.ts|MembersService.assertHasOwner|memberships|1273987f56cb8160": [
-    "platform/ops-members.test.ts"
-  ],
   "packages/kernel/src/orgs/members.service.ts|MembersService.list|memberships|c0931872d1a218f8": [
-    "admin/admin-items.http.test.ts",
     "platform/ops-admin.test.ts"
   ],
   "packages/kernel/src/orgs/members.service.ts|MembersService.list|org_anonymous_accounts|c0931872d1a218f8": [
-    "admin/admin-items.http.test.ts",
     "platform/ops-admin.test.ts"
   ],
   "packages/kernel/src/orgs/members.service.ts|MembersService.roleIn|memberships|370c975621725ad0": [
     "agents/mentionable-connectors.test.ts",
     "conversations/inline-tokens-send.test.ts",
     "orgs/directory-sync.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts",
     "tools/connector-tools-deferred.test.ts"
-  ],
-  "packages/kernel/src/orgs/members.service.ts|MembersService.setRole|memberships|41f0b357c46546cc": [
-    "platform/ops-members.test.ts"
   ],
   "packages/kernel/src/orgs/members.service.ts|isAnonymousGuest|org_anonymous_accounts|09a50153e11d8afc": [
     "agents/admin-agents.test.ts",
@@ -5370,10 +4914,7 @@
     "conversations/inline-tokens-send.test.ts",
     "git/sources.test.ts",
     "orgs/directory-sync.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts",
-    "shares/shares.http.test.ts",
-    "skills/agent-skill-sharing.test.ts",
     "tools/connector-tools-deferred.test.ts"
   ],
   "packages/kernel/src/orgs/network-allowances.service.ts|OrgNetworkAllowances.add|org_network_allowances|478e177cc5c2a918": [
@@ -5402,8 +4943,7 @@
     "handoff/handoff-redeem.test.ts",
     "orgs/directory-sync.test.ts",
     "runtime/mention-tools.test.ts",
-    "tools/connector-tools-deferred.test.ts",
-    "tools/oauth/oauth.http.test.ts"
+    "tools/connector-tools-deferred.test.ts"
   ],
   "packages/kernel/src/orgs/network-allowances.service.ts|OrgNetworkAllowances.remove|org_network_allowances|5dbfb492a09fbaff": [
     "admin/org-network.http.test.ts"
@@ -5412,63 +4952,54 @@
     "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|agents|e54066cc0c76e0d1": [
     "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|api_tokens|7ec424f9817dcb7d": [
     "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|channel_connections|ba504145550859f9": [
     "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|conversations|c80f3d692cf6c6bf": [
     "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|conversations|cc121ccce138ea9d": [
     "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|conversations|d991983fd1ecce78": [
     "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|device_defaults|45e583636eb70dc6": [
     "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|devices|f566efa7c6a28b71": [
     "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|directory_exclusions|b31250e810f27cf3": [
@@ -5478,21 +5009,18 @@
     "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|memberships|717a136f364c1699": [
     "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|tool_grants|a5c0ac4a3259cd01": [
     "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/org-lock.ts|OrgLock.lockAndAuthorize|memberships|370c975621725ad0": [
@@ -5536,8 +5064,6 @@
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
-    "platform/ops-members.test.ts",
-    "platform/ops-uploads.test.ts",
     "platform/ops-workspace.test.ts",
     "platform/reveal-by-call.test.ts",
     "runtime/mention-tools.test.ts",
@@ -5547,19 +5073,14 @@
     "sandbox/loopback-grants.test.ts",
     "sandbox/managed-device-context.test.ts",
     "sandbox/permission-wiring.test.ts",
-    "shares/shares.http.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/promote-on-share.test.ts",
     "tools/automation-tools.test.ts",
     "tools/connector-tools-deferred.test.ts",
     "tools/loopback-asks-service.test.ts",
-    "tools/oauth/oauth.http.test.ts",
     "tools/permission-escalation.test.ts",
     "tools/web-fetch.test.ts",
     "tools/web-search.test.ts"
   ],
   "packages/kernel/src/orgs/org-lock.ts|OrgLock.precheck|memberships|8af93d85252cf4c4": [
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/orgs/org-owner.ts|firstOrgOwner|memberships|be90097153062ed5": [
@@ -5597,20 +5118,16 @@
     "platform/ops-channels-settings.test.ts"
   ],
   "packages/kernel/src/platform/actor.ts|PlatformActor.facts|agents|ec58c12f78e29f00": [
-    "platform/file-ref.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/file-ref.test.ts"
   ],
   "packages/kernel/src/platform/actor.ts|PlatformActor.facts|conversations|8fdb6c2b98b83c4b": [
-    "platform/file-ref.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/file-ref.test.ts"
   ],
   "packages/kernel/src/platform/actor.ts|PlatformActor.facts|memberships|6b445350b2032876": [
-    "platform/file-ref.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/file-ref.test.ts"
   ],
   "packages/kernel/src/platform/actor.ts|PlatformActor.facts|org_anonymous_accounts|1b3b685b6c0648a2": [
-    "platform/file-ref.test.ts",
-    "platform/ops-workspace.test.ts"
+    "platform/file-ref.test.ts"
   ],
   "packages/kernel/src/platform/ops/agents.ops.ts|Object.precheck|conversations|f3ba7365d8e397bf": [
     "platform/ops-domains-rest.test.ts"
@@ -5627,12 +5144,6 @@
   "packages/kernel/src/platform/ops/evals.ops.ts|Object.precheck|eval_sets|806e2707b683c152": [
     "platform/ops-domains-rest.test.ts"
   ],
-  "packages/kernel/src/platform/ops/inbox.ops.ts|InboxOperations.orgNotice|memberships|370c975621725ad0": [
-    "platform/ops-inbox.test.ts"
-  ],
-  "packages/kernel/src/platform/ops/inbox.ops.ts|InboxOperations.orgNotice|org_notices|3a1233c79230bd65": [
-    "platform/ops-inbox.test.ts"
-  ],
   "packages/kernel/src/platform/ops/outbox.ops.ts|OutboxOperations.jobOf|outbox|5a693777c275185d": [
     "admin/outbox-dead.test.ts"
   ],
@@ -5642,51 +5153,12 @@
     "platform/ops-channels-settings.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
     "platform/ops-domains-rest.test.ts",
-    "platform/ops-members.test.ts",
-    "platform/ops-workspace.test.ts",
     "platform/reveal-by-call.test.ts",
     "setup/setup-checks.connector.test.ts",
     "setup/setup-checks.http.test.ts"
   ],
-  "packages/kernel/src/platform/ops/unavailable.ts|errorRoleFor|memberships|6b445350b2032876": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
   "packages/kernel/src/platform/sealed-reveals.ts|SealedReveals.sealIn|platform_sealed_reveals|124cc9c0f994b05e": [
-    "platform/ops-members.test.ts",
     "platform/reveal-by-call.test.ts"
-  ],
-  "packages/kernel/src/push/recipients.ts|activeMembers|memberships|201f6b2f3ef32b76": [
-    "push/fanout.test.ts"
-  ],
-  "packages/kernel/src/push/recipients.ts|agentName|agents|6946a780955ed5be": [
-    "push/fanout.test.ts"
-  ],
-  "packages/kernel/src/push/recipients.ts|resolveAutomation|automation_runs|5b94ae30edb94ebc": [
-    "push/fanout.test.ts"
-  ],
-  "packages/kernel/src/push/recipients.ts|resolveAutomation|automations|5b94ae30edb94ebc": [
-    "push/fanout.test.ts"
-  ],
-  "packages/kernel/src/push/recipients.ts|resolveAutomation|conversations|5091fac4d3d2df65": [
-    "push/fanout.test.ts"
-  ],
-  "packages/kernel/src/push/recipients.ts|resolveConversation|approvals|e6ea7181afdef46e": [
-    "push/fanout.test.ts"
-  ],
-  "packages/kernel/src/push/recipients.ts|resolveConversation|conversations|0a9fd65ef381c072": [
-    "push/fanout.test.ts"
-  ],
-  "packages/kernel/src/push/recipients.ts|resolveConversation|conversations|aa7247bb6b60c875": [
-    "push/fanout.test.ts"
-  ],
-  "packages/kernel/src/push/recipients.ts|resolveConversation|conversations|b86990040ce8a145": [
-    "push/fanout.test.ts"
-  ],
-  "packages/kernel/src/push/recipients.ts|resolveConversation|memberships|62e96deb2be4cafe": [
-    "push/fanout.test.ts"
-  ],
-  "packages/kernel/src/push/recipients.ts|resolveConversation|questions|1551832cd8d19ec2": [
-    "push/fanout.test.ts"
   ],
   "packages/kernel/src/runtime/project/knowledge.service.ts|ProjectKnowledgeService.append|conversations|003c5d64af988e4a": [
     "evals/reconstruct.test.ts",
@@ -6586,11 +6058,9 @@
     "platform/ops-extension-config.test.ts",
     "platform/ops-members.test.ts",
     "platform/ops-uploads.test.ts",
-    "platform/ops-workspace.test.ts",
     "platform/platform-e2e-phase2.test.ts",
     "platform/platform-e2e.test.ts",
     "platform/secure-input-e2e.test.ts",
-    "push/fanout.test.ts",
     "runtime/compaction-model.test.ts",
     "runtime/decision-resume.test.ts",
     "runtime/hooks-runtime.test.ts",
@@ -6624,7 +6094,6 @@
     "sandbox/review-acceptance.test.ts",
     "sandbox/review-classifier.test.ts",
     "sandbox/review-pipeline.test.ts",
-    "skills/agent-skill-sharing.test.ts",
     "skills/invoke.http.test.ts",
     "skills/manual-invocation.e2e.test.ts",
     "skills/platform-skills.test.ts",
@@ -7062,7 +6531,6 @@
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-channels-settings.test.ts",
-    "platform/ops-members.test.ts",
     "platform/ops-workspace.test.ts",
     "sandbox/cloud-permission-snapshot.test.ts",
     "sandbox/loopback-grants.test.ts",
@@ -7551,7 +7019,6 @@
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-channels-settings.test.ts",
-    "platform/ops-members.test.ts",
     "platform/ops-workspace.test.ts",
     "sandbox/cloud-permission-snapshot.test.ts",
     "sandbox/loopback-grants.test.ts",
@@ -8442,116 +7909,10 @@
   "packages/kernel/src/setup/setup-guides.service.ts|SetupGuidesService.templateConnector|connectors|cae8cc99e445688a": [
     "setup/setup-checks.connector.test.ts"
   ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|agents|054b2ce149fb41b4": [
-    "shares/share-embed.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|agents|b45317abb78145f1": [
-    "html/html-document.http.test.ts",
-    "shares/share-open.http.test.ts",
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|agents|d6ed2eccbf4095c1": [
-    "shares/share-embed.http.test.ts",
-    "shares/share-open.http.test.ts",
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|agents|e0f0caaf4412fdd6": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|blobs|054b2ce149fb41b4": [
-    "shares/share-embed.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|blobs|b45317abb78145f1": [
-    "html/html-document.http.test.ts",
-    "shares/share-open.http.test.ts",
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|blobs|d6ed2eccbf4095c1": [
-    "shares/share-embed.http.test.ts",
-    "shares/share-open.http.test.ts",
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|blobs|e0f0caaf4412fdd6": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|conversations|054b2ce149fb41b4": [
-    "shares/share-embed.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|conversations|b45317abb78145f1": [
-    "html/html-document.http.test.ts",
-    "shares/share-open.http.test.ts",
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|conversations|d6ed2eccbf4095c1": [
-    "shares/share-embed.http.test.ts",
-    "shares/share-open.http.test.ts",
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|conversations|e0f0caaf4412fdd6": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|extension_org_configs|054b2ce149fb41b4": [
-    "shares/share-embed.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|file_shares|054b2ce149fb41b4": [
-    "shares/share-embed.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|file_shares|b45317abb78145f1": [
-    "html/html-document.http.test.ts",
-    "shares/share-open.http.test.ts",
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|file_shares|d6ed2eccbf4095c1": [
-    "shares/share-embed.http.test.ts",
-    "shares/share-open.http.test.ts",
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|file_shares|e0f0caaf4412fdd6": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|files|054b2ce149fb41b4": [
-    "shares/share-embed.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|files|b45317abb78145f1": [
-    "html/html-document.http.test.ts",
-    "shares/share-open.http.test.ts",
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|files|d6ed2eccbf4095c1": [
-    "shares/share-embed.http.test.ts",
-    "shares/share-open.http.test.ts",
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|files|e0f0caaf4412fdd6": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|memberships|054b2ce149fb41b4": [
-    "shares/share-embed.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|memberships|b45317abb78145f1": [
-    "html/html-document.http.test.ts",
-    "shares/share-open.http.test.ts",
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|memberships|d6ed2eccbf4095c1": [
-    "shares/share-embed.http.test.ts",
-    "shares/share-open.http.test.ts",
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/liveness.ts|ShareLiveness.find|memberships|e0f0caaf4412fdd6": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/revoke.ts|revokeSharesIn|agents|6fca620a31b61112": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/revoke.ts|revokeSharesIn|conversations|6fca620a31b61112": [
-    "shares/shares.http.test.ts"
-  ],
   "packages/kernel/src/shares/revoke.ts|revokeSharesIn|file_shares|1fcc7cce711b4283": [
     "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/shares/revoke.ts|revokeSharesIn|file_shares|5684b4e038ef32ba": [
@@ -8559,281 +7920,88 @@
     "platform/ops-conversations.test.ts",
     "runtime/subagents/outbox-tree.test.ts"
   ],
-  "packages/kernel/src/shares/revoke.ts|revokeSharesIn|file_shares|6fca620a31b61112": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/revoke.ts|revokeSharesIn|memberships|6fca620a31b61112": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/share-open.service.ts|ShareOpenService.isMember|memberships|94376e1d89c5e446": [
-    "shares/share-embed.http.test.ts",
-    "shares/share-open.http.test.ts",
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/share-open.service.ts|ShareOpenService.recordOpen|file_shares|229d0f0935f91f51": [
-    "shares/share-embed.http.test.ts",
-    "shares/share-open.http.test.ts"
-  ],
-  "packages/kernel/src/shares/shares.service.ts|SharesService.list|agents|875dcb659c9ed18d": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/shares.service.ts|SharesService.list|agents|c65dc604e826ce7c": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/shares.service.ts|SharesService.list|blobs|875dcb659c9ed18d": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/shares.service.ts|SharesService.list|blobs|c65dc604e826ce7c": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/shares.service.ts|SharesService.list|conversations|875dcb659c9ed18d": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/shares.service.ts|SharesService.list|conversations|c65dc604e826ce7c": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/shares.service.ts|SharesService.list|file_shares|875dcb659c9ed18d": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/shares.service.ts|SharesService.list|file_shares|c65dc604e826ce7c": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/shares.service.ts|SharesService.list|files|875dcb659c9ed18d": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/shares.service.ts|SharesService.list|files|c65dc604e826ce7c": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/shares.service.ts|SharesService.list|memberships|370c975621725ad0": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/shares.service.ts|SharesService.list|memberships|875dcb659c9ed18d": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/shares.service.ts|SharesService.list|memberships|c65dc604e826ce7c": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/shares.service.ts|SharesService.revoke|file_shares|84a592a584341934": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/shares.service.ts|SharesService.revoke|file_shares|ba93b65807978e39": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/shares.service.ts|SharesService.revoke|file_shares|d1bc45547b32c55f": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/sweep.job.ts|ShareSweepJob.freeOld|file_shares|b07d6dd31b020c78": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/sweep.job.ts|ShareSweepJob.revokeLostAccess|agents|234af2f670c8ef5d": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/sweep.job.ts|ShareSweepJob.revokeLostAccess|conversations|234af2f670c8ef5d": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/sweep.job.ts|ShareSweepJob.revokeLostAccess|file_shares|234af2f670c8ef5d": [
-    "shares/shares.http.test.ts"
-  ],
-  "packages/kernel/src/shares/sweep.job.ts|ShareSweepJob.revokeLostAccess|memberships|234af2f670c8ef5d": [
-    "shares/shares.http.test.ts"
-  ],
   "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.appliesToOrgSkill|skills|3bc7d8443ef509ca": [
     "platform/ops-agent-register-skill.test.ts",
-    "platform/ops-devices-skills.test.ts",
-    "platform/ops-uploads.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/manual-skills.test.ts"
+    "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.assertNoUsedOrgSkillNamed|agents|6946a780955ed5be": [
-    "platform/ops-devices-skills.test.ts",
-    "platform/ops-uploads.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/manual-skills.test.ts"
+    "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.checkOwner|agents|3e52f05db09b13e1": [
     "platform/ops-agent-register-skill.test.ts",
-    "platform/ops-devices-skills.test.ts",
-    "platform/ops-uploads.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/manual-skills.test.ts"
+    "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.checkOwner|agents|7ab8bf99613ce108": [
     "platform/ops-agent-register-skill.test.ts",
     "platform/ops-devices-skills.test.ts",
-    "platform/ops-uploads.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/manual-skills.test.ts"
+    "platform/ops-uploads.test.ts"
   ],
   "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.checkOwner|agents|7b9ce3f25389adbf": [
-    "platform/ops-agent-register-skill.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts"
+    "platform/ops-agent-register-skill.test.ts"
   ],
   "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.checkOwner|memberships|7b9ce3f25389adbf": [
-    "platform/ops-agent-register-skill.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts"
-  ],
-  "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.claimIn|conversations|222941cc36648bd5": [
-    "skills/agent-skill-sharing.test.ts"
-  ],
-  "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.claimIn|skill_change_requests|3e1b2dca855deb4d": [
-    "skills/agent-skill-sharing.test.ts"
-  ],
-  "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.claimIn|skill_change_requests|adbe56eccf08319f": [
-    "skills/agent-skill-sharing.test.ts"
-  ],
-  "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.claimIn|skills|f87714b89a82a7cd": [
-    "skills/agent-skill-sharing.test.ts"
+    "platform/ops-agent-register-skill.test.ts"
   ],
   "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.deleteAgentSkillIn|skill_change_requests|599d447ee6325d79": [
-    "platform/ops-devices-skills.test.ts",
-    "skills/agent-skills.test.ts"
+    "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.deleteAgentSkillIn|skills|6296394fe1487c7d": [
-    "platform/ops-devices-skills.test.ts",
-    "skills/agent-skills.test.ts"
+    "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.lockConversation|conversations|d00654497ee7347e": [
     "platform/ops-agent-register-skill.test.ts",
-    "platform/ops-devices-skills.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/manual-skills.test.ts"
+    "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.maintainedSkill|skills|4241951eed65c2e8": [
     "platform/ops-agent-register-skill.test.ts",
-    "platform/ops-devices-skills.test.ts",
-    "platform/ops-uploads.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/manual-skills.test.ts"
+    "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.maintainedSkill|skills|c16a2da4d604cf55": [
-    "platform/ops-devices-skills.test.ts",
-    "platform/ops-uploads.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/manual-skills.test.ts"
+    "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.mayApplyOrgVersions|skills|bc4559978397640a": [
-    "platform/ops-agent-register-skill.test.ts",
-    "skills/agent-skill-sharing.test.ts"
-  ],
-  "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.proposeIn|skill_change_requests|66a0012687530f13": [
-    "skills/agent-skill-sharing.test.ts"
-  ],
-  "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.proposeIn|skill_change_requests|6b6c78b9a258ee4d": [
-    "skills/agent-skill-sharing.test.ts"
-  ],
-  "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.registerIn|skill_change_requests|2f25f927153c8074": [
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts"
+    "platform/ops-agent-register-skill.test.ts"
   ],
   "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.registerIn|skills|7256cef19b39d111": [
-    "platform/ops-devices-skills.test.ts",
-    "platform/ops-uploads.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/manual-skills.test.ts"
-  ],
-  "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.shareIn|skill_change_requests|6b6c78b9a258ee4d": [
-    "skills/agent-skill-sharing.test.ts"
-  ],
-  "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.shareIn|skill_change_requests|8174af3859ab8b98": [
-    "skills/agent-skill-sharing.test.ts"
-  ],
-  "packages/kernel/src/skills/agent-skills.service.ts|AgentSkillsService.shareIn|skills|95282996af8d2c90": [
-    "skills/agent-skill-sharing.test.ts"
+    "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/skills/agent-skills.service.ts|assertBelowAgentSkillCap|skills|98b343e1859ca6c4": [
-    "platform/ops-devices-skills.test.ts",
-    "platform/ops-uploads.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/manual-skills.test.ts"
-  ],
-  "packages/kernel/src/skills/agent-skills.service.ts|assertShareableName|skills|ed3fd45339c43f72": [
-    "skills/agent-skill-sharing.test.ts"
-  ],
-  "packages/kernel/src/skills/agent-skills.service.ts|createAgentSkillVersion|skills|d21a288df6648886": [
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts"
+    "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/skills/agent-skills.service.ts|createAgentSkillVersion|skills|f78d16c430b9df36": [
-    "platform/ops-devices-skills.test.ts",
-    "platform/ops-uploads.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/manual-skills.test.ts"
+    "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/skills/agent-skills.service.ts|isOrgAdmin|memberships|370c975621725ad0": [
     "inbox/automation-attention.test.ts",
-    "platform/ops-devices-skills.test.ts",
-    "platform/ops-inbox.test.ts",
-    "skills/agent-skill-sharing.test.ts"
-  ],
-  "packages/kernel/src/skills/agent-skills.service.ts|shareSkillIn|skills|51835c028e32eb30": [
-    "skills/agent-skill-sharing.test.ts"
+    "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/skills/catalog.ts|lockLatestCatalog|conversations|025000bf706130ad": [
-    "platform/ops-devices-skills.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/manual-skills.test.ts"
+    "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/skills/catalog.ts|resolveSkills|skill_change_requests|43b37b34f6753e3e": [
     "conversations/queue-skill.http.test.ts",
-    "platform/ops-workspace.test.ts",
-    "skills/manual-skills.test.ts",
-    "skills/platform-skills.test.ts",
     "tools/tool-sources.test.ts"
   ],
   "packages/kernel/src/skills/changes.service.ts|SkillChangesService.cancelPendingForAgent|skill_change_requests|1bf998f3e565e93d": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts",
     "agents/agents.test.ts",
     "agents/subagents-definition.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "skills/agent-skill-sharing.test.ts"
-  ],
-  "packages/kernel/src/skills/changes.service.ts|SkillChangesService.decide|skill_change_requests|a2b5274a8c444802": [
-    "skills/agent-skill-sharing.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/skills/changes.service.ts|SkillChangesService.get|skill_change_requests|a2b5274a8c444802": [
-    "platform/ops-devices-skills.test.ts",
-    "skills/agent-skill-sharing.test.ts"
-  ],
-  "packages/kernel/src/skills/changes.service.ts|SkillChangesService.get|skills|026fa9806d965963": [
-    "skills/agent-skill-sharing.test.ts"
+    "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/skills/changes.service.ts|SkillChangesService.listPending|skill_change_requests|96cf59ea753218d5": [
-    "inbox/automation-attention.test.ts",
-    "platform/ops-inbox.test.ts",
-    "skills/agent-skill-sharing.test.ts"
+    "inbox/automation-attention.test.ts"
   ],
   "packages/kernel/src/skills/changes.service.ts|SkillChangesService.views|agents|047f7f98f740b5ef": [
-    "platform/ops-devices-skills.test.ts",
-    "skills/agent-skill-sharing.test.ts"
-  ],
-  "packages/kernel/src/skills/conversation-catalog.ts|cancelRequestIn|skill_change_requests|1cf0eee48b24f359": [
-    "skills/agent-skill-sharing.test.ts"
-  ],
-  "packages/kernel/src/skills/conversation-catalog.ts|revertTrialCatalog|skills|1071d91ee258e404": [
-    "skills/agent-skill-sharing.test.ts"
+    "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/skills/invoke.ts|knownSkillsRoot|device_instances|931ca0353fbd49b6": [
     "conversations/queue-skill.http.test.ts"
   ],
   "packages/kernel/src/skills/invoke.ts|latestKnownProjectRoot|conversations|d8170eb311765a86": [
     "devices/binding.test.ts"
-  ],
-  "packages/kernel/src/skills/skills.service.ts|SkillsService.createVersionIn|skills|00193f997430a303": [
-    "skills/agent-skill-sharing.test.ts"
   ],
   "packages/kernel/src/skills/skills.service.ts|SkillsService.createVersionIn|skills|9538efacc694c0f1": [
     "catalog/component-scope.test.ts",
@@ -8843,10 +8011,7 @@
     "catalog/plugin-install.test.ts",
     "catalog/scope-sync.test.ts",
     "orgs/org-delete-owned.test.ts",
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-workspace.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/promote-on-share.test.ts"
+    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/skills/skills.service.ts|SkillsService.createVersionIn|skills|aa2aac925a3ebe59": [
     "catalog/component-scope.test.ts",
@@ -8856,9 +8021,7 @@
     "catalog/plugin-install.test.ts",
     "catalog/scope-sync.test.ts",
     "orgs/org-delete-owned.test.ts",
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-workspace.test.ts",
-    "skills/agent-skill-sharing.test.ts"
+    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/skills/skills.service.ts|SkillsService.createVersionIn|skills|b90b8b6a7ed6e9bc": [
     "catalog/component-scope.test.ts",
@@ -8868,18 +8031,14 @@
     "catalog/plugin-install.test.ts",
     "catalog/scope-sync.test.ts",
     "orgs/org-delete-owned.test.ts",
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-workspace.test.ts",
-    "skills/agent-skill-sharing.test.ts"
+    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/skills/skills.service.ts|SkillsService.createVersionIn|skills|bccc89b0f6f3915a": [
     "catalog/component-scope.test.ts"
   ],
   "packages/kernel/src/skills/skills.service.ts|SkillsService.listForAgent|skills|aed514928620e4b2": [
     "platform/ops-devices-skills.test.ts",
-    "platform/ops-uploads.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/skills.http.test.ts"
+    "platform/ops-uploads.test.ts"
   ],
   "packages/kernel/src/skills/skills.service.ts|SkillsService.listOwnForAgent|skill_change_requests|114274a53de267ac": [
     "platform/ops-uploads.test.ts"
@@ -8887,22 +8046,8 @@
   "packages/kernel/src/skills/skills.service.ts|SkillsService.listOwnForAgent|skills|bab71c1b21c31c21": [
     "platform/ops-uploads.test.ts"
   ],
-  "packages/kernel/src/skills/skills.service.ts|SkillsService.list|skills|436f4d53b614f856": [
-    "platform/ops-workspace.test.ts"
-  ],
-  "packages/kernel/src/skills/skills.service.ts|SkillsService.promotedSummary|skills|aa2aac925a3ebe59": [
-    "skills/promote-on-share.test.ts"
-  ],
-  "packages/kernel/src/skills/skills.service.ts|SkillsService.softDeleteIn|skills|d799a4c80bf21267": [
-    "skills/promote-on-share.test.ts"
-  ],
-  "packages/kernel/src/skills/skills.service.ts|SkillsService.upload|skills|b562fb5153929bd7": [
-    "platform/ops-uploads.test.ts"
-  ],
   "packages/kernel/src/skills/skills.service.ts|promotedSkillNamed|skills|3d847d3fff1669d2": [
-    "catalog/component-scope.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/promote-on-share.test.ts"
+    "catalog/component-scope.test.ts"
   ],
   "packages/kernel/src/skills/skills.service.ts|promotedSkillNamed|skills|a697fae192d0372a": [
     "catalog/component-scope.test.ts",
@@ -8910,151 +8055,72 @@
     "catalog/platform-update.test.ts",
     "catalog/scope-sync.test.ts",
     "orgs/org-delete-owned.test.ts",
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-workspace.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/promote-on-share.test.ts"
+    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/skills/skills.service.ts|skillConflicts|skills|e9711555de9782fc": [
     "catalog/platform-inbox.test.ts",
     "catalog/scope-sync.test.ts"
   ],
   "packages/kernel/src/skills/usable.ts|agentOwnSkillIds|skills|3c4fbfd75d192177": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts",
     "agents/subagents-definition.test.ts",
     "conversations/queue-skill.http.test.ts",
     "platform/ops-devices-skills.test.ts",
-    "platform/ops-uploads.test.ts",
-    "platform/ops-workspace.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/invoke.http.test.ts",
-    "skills/manual-skills.test.ts",
-    "skills/platform-skills.test.ts",
     "tools/tool-sources.test.ts"
-  ],
-  "packages/kernel/src/skills/usable.ts|linkedCopyIds|skills|08c06d356472b750": [
-    "skills/platform-skills.test.ts"
-  ],
-  "packages/kernel/src/skills/usable.ts|platformOn|skills|c4fc5d0cc4d6b76d": [
-    "skills/platform-skills.test.ts"
-  ],
-  "packages/kernel/src/skills/usable.ts|platformRowsOn|component_org_switches|2538038422e25a1d": [
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts"
   ],
   "packages/kernel/src/skills/usable.ts|platformRowsOn|component_org_switches|299c4421fa14b927": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts",
     "agents/subagents-definition.test.ts",
     "conversations/queue-skill.http.test.ts",
     "platform/ops-devices-skills.test.ts",
-    "platform/ops-uploads.test.ts",
-    "platform/ops-workspace.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/invoke.http.test.ts",
-    "skills/manual-skills.test.ts",
-    "skills/platform-skills.test.ts",
-    "skills/skills.http.test.ts",
     "tools/tool-sources.test.ts"
-  ],
-  "packages/kernel/src/skills/usable.ts|platformRowsOn|component_scope_orgs|2538038422e25a1d": [
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts"
   ],
   "packages/kernel/src/skills/usable.ts|platformRowsOn|component_scope_orgs|299c4421fa14b927": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts",
     "agents/subagents-definition.test.ts",
     "conversations/queue-skill.http.test.ts",
     "platform/ops-devices-skills.test.ts",
-    "platform/ops-uploads.test.ts",
-    "platform/ops-workspace.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/invoke.http.test.ts",
-    "skills/manual-skills.test.ts",
-    "skills/platform-skills.test.ts",
-    "skills/skills.http.test.ts",
     "tools/tool-sources.test.ts"
   ],
-  "packages/kernel/src/skills/usable.ts|platformRowsOn|plugin_installs|2538038422e25a1d": [
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts"
-  ],
   "packages/kernel/src/skills/usable.ts|platformRowsOn|plugin_installs|299c4421fa14b927": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts",
     "agents/subagents-definition.test.ts",
     "conversations/queue-skill.http.test.ts",
     "platform/ops-devices-skills.test.ts",
-    "platform/ops-uploads.test.ts",
-    "platform/ops-workspace.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/invoke.http.test.ts",
-    "skills/manual-skills.test.ts",
-    "skills/platform-skills.test.ts",
-    "skills/skills.http.test.ts",
     "tools/tool-sources.test.ts"
   ],
   "packages/kernel/src/skills/usable.ts|skillVersionsById|skills|f1b3c334d6fe690c": [
     "agents/admin-agents.test.ts",
     "agents/subagents-definition.test.ts",
-    "platform/ops-devices-skills.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts"
+    "platform/ops-devices-skills.test.ts"
   ],
   "packages/kernel/src/skills/usable.ts|usableSkillVersions|skills|67b1c4e68c7f7705": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts",
     "agents/subagents-definition.test.ts",
     "conversations/queue-skill.http.test.ts",
     "platform/ops-devices-skills.test.ts",
-    "platform/ops-uploads.test.ts",
-    "platform/ops-workspace.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/invoke.http.test.ts",
-    "skills/manual-skills.test.ts",
-    "skills/platform-skills.test.ts",
-    "skills/skills.http.test.ts",
     "tools/tool-sources.test.ts"
   ],
   "packages/kernel/src/skills/usable.ts|usableSkillVersions|skills|9350f56ed261d004": [
-    "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts",
     "agents/subagents-definition.test.ts",
     "conversations/queue-skill.http.test.ts",
     "platform/ops-devices-skills.test.ts",
-    "platform/ops-uploads.test.ts",
-    "platform/ops-workspace.test.ts",
-    "skills/agent-skill-sharing.test.ts",
-    "skills/agent-skills.test.ts",
-    "skills/invoke.http.test.ts",
-    "skills/manual-skills.test.ts",
-    "skills/platform-skills.test.ts",
-    "skills/skills.http.test.ts",
     "tools/tool-sources.test.ts"
   ],
   "packages/kernel/src/themes/theme-state.ts|themeOnForAccount|memberships|9de7ff2622af6e17": [
-    "platform/ops-workspace.test.ts",
     "themes/settings.test.ts"
   ],
   "packages/kernel/src/themes/theme-usage.ts|pickedByIn|memberships|12a5f2673a2bcf7b": [
     "catalog/themes-scope.test.ts"
   ],
   "packages/kernel/src/tools/admin-connectors.ts|AdminConnectors.get|connectors|8a941f138702fdfe": [
-    "admin/admin-items.http.test.ts",
     "tools/admin-connectors.test.ts"
   ],
   "packages/kernel/src/tools/admin-connectors.ts|AdminConnectors.list|connectors|57ad6fc88f79c753": [
     "tools/admin-connectors.test.ts"
   ],
   "packages/kernel/src/tools/admin-connectors.ts|AdminConnectors.list|connectors|de0f76ce468d98a4": [
-    "admin/admin-items.http.test.ts",
     "tools/admin-connectors.test.ts"
   ],
   "packages/kernel/src/tools/admin-connectors.ts|AdminConnectors.list|connectors|e74319f91c1c3d30": [
@@ -9071,7 +8137,6 @@
     "channels/outbound-progress.test.ts",
     "channels/outbound.test.ts",
     "channels/outbox-delivery.test.ts",
-    "platform/ops-inbox.test.ts",
     "sandbox/review-pipeline.test.ts",
     "tools/network-approvals.test.ts",
     "tools/secure-input.test.ts"
@@ -9180,12 +8245,10 @@
     "tools/network-approvals.test.ts"
   ],
   "packages/kernel/src/tools/approvals.service.ts|ApprovalsService.get|approvals|7038580ddc3c2811": [
-    "platform/ops-inbox.test.ts",
     "tools/network-approvals.test.ts"
   ],
   "packages/kernel/src/tools/approvals.service.ts|ApprovalsService.list|approvals|49c24ac18bdd4663": [
-    "inbox/automation-attention.test.ts",
-    "platform/ops-inbox.test.ts"
+    "inbox/automation-attention.test.ts"
   ],
   "packages/kernel/src/tools/approvals.service.ts|ApprovalsService.lockConversationOf|approvals|83adfee7b5f6d287": [
     "platform/secure-input-e2e.test.ts",
@@ -9235,7 +8298,6 @@
     "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/tools/approvals.service.ts|ApprovalsService.requestCommandIn|approvals|335fc250ca6b53fa": [
@@ -9249,21 +8311,18 @@
   ],
   "packages/kernel/src/tools/approvals.service.ts|ApprovalsService.requestIn|approvals|51f082c8e2e8b578": [
     "orgs/offboarding.test.ts",
-    "platform/ops-inbox.test.ts",
     "tools/approvals.http.test.ts",
     "tools/network-approvals.test.ts",
     "tools/secure-input.test.ts"
   ],
   "packages/kernel/src/tools/approvals.service.ts|ApprovalsService.requestIn|approvals|674be8e9afa25684": [
     "orgs/offboarding.test.ts",
-    "platform/ops-inbox.test.ts",
     "tools/approvals.http.test.ts",
     "tools/network-approvals.test.ts",
     "tools/secure-input.test.ts"
   ],
   "packages/kernel/src/tools/approvals.service.ts|ApprovalsService.requestIn|conversations|003c5d64af988e4a": [
     "orgs/offboarding.test.ts",
-    "platform/ops-inbox.test.ts",
     "tools/approvals.http.test.ts",
     "tools/network-approvals.test.ts",
     "tools/secure-input.test.ts"
@@ -9297,7 +8356,6 @@
   "packages/kernel/src/tools/approvals.service.ts|ApprovalsService.roleOf|memberships|370c975621725ad0": [
     "channels/outbound.test.ts",
     "inbox/automation-attention.test.ts",
-    "platform/ops-inbox.test.ts",
     "tools/loopback-asks-service.test.ts",
     "tools/network-approvals.test.ts",
     "tools/permission-escalation.test.ts",
@@ -9337,7 +8395,6 @@
     "channels/outbound-progress.test.ts",
     "channels/outbound.test.ts",
     "channels/outbox-delivery.test.ts",
-    "platform/ops-inbox.test.ts",
     "sandbox/review-pipeline.test.ts",
     "tools/network-approvals.test.ts",
     "tools/secure-input.test.ts"
@@ -9373,11 +8430,9 @@
     "tools/connector-tools-deferred.test.ts"
   ],
   "packages/kernel/src/tools/connectors.service.ts|ConnectorsService.liveOrgOf|connectors|1f1481109b388908": [
-    "admin/admin-items.http.test.ts",
     "tools/admin-connectors.test.ts"
   ],
   "packages/kernel/src/tools/connectors.service.ts|ConnectorsService.removeIn|connectors|814566aa5b8bd8cd": [
-    "admin/admin-items.http.test.ts",
     "conversations/inline-tokens-send.test.ts",
     "evals/reconstruct.test.ts",
     "platform/ops-domains-rest.test.ts",
@@ -9385,7 +8440,6 @@
     "tools/admin-connectors.test.ts"
   ],
   "packages/kernel/src/tools/connectors.service.ts|ConnectorsService.removeIn|tool_grants|9f2044317deed95b": [
-    "admin/admin-items.http.test.ts",
     "conversations/inline-tokens-send.test.ts",
     "evals/reconstruct.test.ts",
     "platform/ops-domains-rest.test.ts",
@@ -9399,11 +8453,9 @@
     "handoff/handoff-redeem.test.ts",
     "platform/handoff-view.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "tools/oauth/oauth.http.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/tools/connectors.service.ts|ConnectorsService.row|connectors|c9f5d16fdada0772": [
-    "admin/admin-items.http.test.ts",
     "agents/mentionable-connectors.test.ts",
     "conversations/inline-tokens-send.test.ts",
     "evals/reconstruct.test.ts",
@@ -9411,14 +8463,12 @@
     "handoff/handoff-redeem.test.ts",
     "platform/ops-domains-rest.test.ts",
     "runtime/mention-tools.test.ts",
-    "tools/admin-connectors.test.ts",
-    "tools/oauth/oauth.http.test.ts"
+    "tools/admin-connectors.test.ts"
   ],
   "packages/kernel/src/tools/connectors.service.ts|ConnectorsService.setGitPushPolicy|connectors|4b938fd890f32b6e": [
     "git/connector-git.test.ts"
   ],
   "packages/kernel/src/tools/connectors.service.ts|ConnectorsService.setStatusAsPlatform|connectors|7862c0efa2a823dc": [
-    "admin/admin-items.http.test.ts",
     "tools/admin-connectors.test.ts"
   ],
   "packages/kernel/src/tools/connectors.service.ts|ConnectorsService.slugTaken|connectors|cc4a746fca756ca5": [
@@ -9456,7 +8506,6 @@
     "git/sources.test.ts"
   ],
   "packages/kernel/src/tools/credentials.ts|Credentials.clearConnector|secrets|6cca43203c84816a": [
-    "admin/admin-items.http.test.ts",
     "conversations/inline-tokens-send.test.ts",
     "evals/reconstruct.test.ts",
     "platform/ops-domains-rest.test.ts",
@@ -9479,8 +8528,7 @@
     "platform/ops-connectors-person-fields.test.ts",
     "runtime/mention-tools.test.ts",
     "tools/connector-tools-deferred.test.ts",
-    "tools/connectors.http.test.ts",
-    "tools/oauth/oauth.http.test.ts"
+    "tools/connectors.http.test.ts"
   ],
   "packages/kernel/src/tools/credentials.ts|Credentials.orgInputs|secrets|9ec65c6cc521a51c": [
     "tools/connector-tools-deferred.test.ts",
@@ -9498,7 +8546,6 @@
     "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/tools/drift.ts|ToolDrift.applyChecked|connectors|c2059ae6795fc532": [
@@ -9517,8 +8564,7 @@
     "evals/reconstruct.test.ts",
     "runtime/mention-tools.test.ts",
     "tools/connector-tools-deferred.test.ts",
-    "tools/drift.test.ts",
-    "tools/oauth/oauth.http.test.ts"
+    "tools/drift.test.ts"
   ],
   "packages/kernel/src/tools/drift.ts|ToolDrift.check|connectors|3ecf670c19e8a9f9": [
     "catalog/plugin-install.test.ts",
@@ -9527,18 +8573,10 @@
     "tools/drift.test.ts"
   ],
   "packages/kernel/src/tools/oauth/flow.ts|OAuthFlow.app|connectors|e374ee27df89ea38": [
-    "handoff/handoff-redeem.test.ts",
-    "tools/oauth/oauth.http.test.ts"
+    "handoff/handoff-redeem.test.ts"
   ],
   "packages/kernel/src/tools/oauth/flow.ts|OAuthFlow.storeTokens|connectors|fb19dc30fcefee20": [
-    "handoff/handoff-redeem.test.ts",
-    "tools/oauth/oauth.http.test.ts"
-  ],
-  "packages/kernel/src/tools/org-tool-switches.ts|OrgToolSwitches.agentsSelecting|agents|70af59f2ebc8776c": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
-  "packages/kernel/src/tools/org-tool-switches.ts|OrgToolSwitches.isToolOff|org_tool_switches|2b79759285fdff18": [
-    "platform/ops-catalog-admin.test.ts"
+    "handoff/handoff-redeem.test.ts"
   ],
   "packages/kernel/src/tools/org-tool-switches.ts|OrgToolSwitches.offRows|org_tool_switches|cde2567aaa86e7dc": [
     "agents/agents-tools.test.ts",
@@ -9549,18 +8587,11 @@
     "inbox/automation-attention.test.ts",
     "models/purposes.test.ts",
     "platform/ops-automations.test.ts",
-    "platform/ops-workspace.test.ts",
     "tools/automation-tools.test.ts",
     "tools/drift.test.ts",
     "tools/org-tool-switches.http.test.ts",
     "tools/registry.test.ts",
     "tools/tool-sources.test.ts"
-  ],
-  "packages/kernel/src/tools/org-tool-switches.ts|OrgToolSwitches.offRows|org_tool_switches|e19518c6d4589c48": [
-    "platform/ops-catalog-admin.test.ts"
-  ],
-  "packages/kernel/src/tools/org-tool-switches.ts|OrgToolSwitches.set|org_tool_switches|0832c9423df80c27": [
-    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/tools/outputs.ts|ToolOutputs.save|tool_outputs|65ba4a9c5611004e": [
     "conversations/conversations.http.test.ts"
@@ -9636,7 +8667,6 @@
     "orgs/directory-sync.test.ts",
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
-    "platform/ops-members.test.ts",
     "sandbox/managed-device-context.test.ts"
   ],
   "packages/kernel/src/tools/questions.service.ts|QuestionsService.skipPendingIn|questions|ae1448df112e55cd": [
@@ -9676,7 +8706,6 @@
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
-    "platform/ops-workspace.test.ts",
     "runtime/model-call.test.ts",
     "runtime/permission-context-boundary.test.ts",
     "tools/agent-tool.test.ts",
@@ -9745,40 +8774,15 @@
   ],
   "packages/kernel/test/helpers/library-files.ts|seedLibraryFile|blobs|3ff3aacd815ee615": [
     "attachments/attachments.http.test.ts",
-    "conversations/files.http.test.ts",
-    "evals/reconstruct.test.ts",
-    "files/blob-sweep.test.ts",
-    "files/hash-job.test.ts",
-    "files/library.http.test.ts",
-    "files/previewers.http.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-uploads.test.ts",
-    "shares/shares.http.test.ts",
-    "skills/invoke.http.test.ts",
     "tools/generate-image.test.ts",
-    "tools/sandbox/read-images.test.ts",
-    "tools/sandbox/sandbox-tools.test.ts"
+    "tools/sandbox/read-images.test.ts"
   ],
   "packages/kernel/test/helpers/library-files.ts|seedLibraryFile|files|218449e7d6824703": [
-    "files/blob-sweep.test.ts",
-    "files/hash-job.test.ts",
-    "files/library.http.test.ts",
-    "files/previewers.http.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-uploads.test.ts",
-    "shares/shares.http.test.ts",
     "tools/generate-image.test.ts",
-    "tools/sandbox/read-images.test.ts",
-    "tools/sandbox/sandbox-tools.test.ts"
+    "tools/sandbox/read-images.test.ts"
   ],
   "packages/kernel/test/helpers/library-files.ts|seedLibraryFile|files|f7815ec085455a74": [
-    "attachments/attachments.http.test.ts",
-    "conversations/files.http.test.ts",
-    "evals/reconstruct.test.ts",
-    "files/library.http.test.ts",
-    "shares/shares.http.test.ts",
-    "skills/invoke.http.test.ts",
-    "tools/sandbox/sandbox-tools.test.ts"
+    "attachments/attachments.http.test.ts"
   ],
   "packages/kernel/test/infra/outbox.dispatcher.test.ts|row|outbox|5bdca94af9219103": [
     "infra/outbox.dispatcher.test.ts"
@@ -9794,9 +8798,6 @@
   ],
   "packages/kernel/test/platform/permission-lock-order.test.ts||conversations|5e4539416255e5a1": [
     "platform/permission-lock-order.test.ts"
-  ],
-  "packages/kernel/test/push/fanout.test.ts|outboxRows|outbox|2354a4a7abbf1279": [
-    "push/fanout.test.ts"
   ],
   "packages/kernel/test/runtime/subagents/limits.test.ts||conversations|44584c77ecb146ca": [
     "runtime/subagents/limits.test.ts"
