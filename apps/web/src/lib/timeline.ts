@@ -1546,14 +1546,17 @@ export function buildEventTimeline(
       case "model_switched":
         if (e.payload.reason === "user") {
           switched = e.payload.model;
-          // a person's own switch: one notice line where it applies (the next run on)
-          out.push({
-            kind: "divider",
-            key,
-            divider: "switched",
-            model: e.payload.model,
-            effort: e.payload.effort,
-          });
+          // A person's own switch: one notice line where it applies (the next run on),
+          // omitted before any conversation content exists (initial model/effort selection).
+          if (out.length > 0 || held.length > 0 || runs.size > 0) {
+            out.push({
+              kind: "divider",
+              key,
+              divider: "switched",
+              model: e.payload.model,
+              effort: e.payload.effort,
+            });
+          }
         } else {
           out.push({ kind: "divider", key, divider: "fallback", from: switched, to: null });
           if (e.runId !== null) fallbacks.set(e.runId, out.length - 1);
