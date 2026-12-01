@@ -106,7 +106,12 @@ describe("plugin_context: request building", () => {
     pc(log, "notes", "new notes"); // seq 4
     log.add({
       type: "device_paths",
-      payload: { roots: { workspace: "/w", skills: "/s", tmp: "/t" } },
+      payload: {
+        permissionContextVersion: 1,
+        deviceId: "00000000-0000-4000-8000-000000000001",
+        roots: { workspace: "/w", skills: "/s", tmp: "/t" },
+        workingRoot: "/w",
+      },
     }); // seq 5
     log.assistant("hi"); // seq 6
     log.summary(6, "S");
@@ -114,7 +119,7 @@ describe("plugin_context: request building", () => {
     const messages = build(log).messages;
     expect(messages.map((m) => (m.role === "system" ? m.content : m.role))).toEqual([
       "user",
-      expect.stringMatching(/^This device's directories:/),
+      expect.stringMatching(/^Device directories:/),
       wrapped("memory", "old memory"),
       wrapped("notes", "new notes"),
       "user",

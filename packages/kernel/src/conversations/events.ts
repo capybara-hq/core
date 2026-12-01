@@ -261,8 +261,8 @@ export const PermissionContextV2Schema = z
     if (!s) return;
     // every profile records a scoped sandbox under a block (the producer always writes one); a
     // device filesystem or environment networking is never a sandboxed context's. Only a stored
-    // version 1 context, read as version 2 without a block, records Full access as exactly device
-    // + environment: that form stays readable because the log is never rewritten
+    // Full access context without a sandbox block records device filesystem and environment
+    // networking. Migration 0209 preserves that form as a v2 event with a null block.
     if (p.effectiveProfile === "full-access" && p.sandbox === null) {
       if (s.filesystem.kind !== "device" || s.network.kind !== "environment")
         reject(
@@ -308,44 +308,6 @@ export const PermissionContextV2Schema = z
     }
   });
 export type PermissionContextV2 = z.infer<typeof PermissionContextV2Schema>;
-
-/**
- * Reads a recorded payload as version 2. Stored v1 rows exist on deployments and the log is never
- * rewritten: a v1 payload (`version: 1`, never a `sandbox` key) reads as v2 with `sandbox: null`,
- * which v2 accepts under exactly v1's rules. A payload recorded before device providers reported
- * their boundary (a `location` of `local` / `cloud`, read roots in a scoped filesystem) reads with
- * the boundary that location had (`operation` / `instance`) and without its read roots. Anything
- * else is left for the v2 schema to judge.
- */
-export function upconvertPermissionContext(payload: unknown): unknown {
-  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return payload;
-  let p = payload as Record<string, unknown>;
-  if (p.version === 1 && !Object.hasOwn(p, "sandbox")) p = { ...p, version: 2, sandbox: null };
-  const boundaryOf = (location: unknown) =>
-    location === "local" ? "operation" : location === "cloud" ? "instance" : location;
-  const scope = p.scope as Record<string, unknown> | null | undefined;
-  if (scope && typeof scope === "object" && Object.hasOwn(scope, "location")) {
-    const { location, ...rest } = scope;
-    const fs = rest.filesystem as Record<string, unknown> | undefined;
-    let filesystem: unknown = fs;
-    if (fs && typeof fs === "object" && Object.hasOwn(fs, "readDirectories")) {
-      const { readDirectories: _reads, ...kept } = fs;
-      filesystem = kept;
-    }
-    p = { ...p, scope: { boundary: boundaryOf(location), ...rest, filesystem } };
-  }
-  const box = p.sandbox as Record<string, unknown> | null | undefined;
-  if (box && typeof box === "object" && Object.hasOwn(box, "location")) {
-    const { location: _location, ...kept } = box;
-    p = { ...p, sandbox: kept };
-  }
-  return p;
-}
-/** A recorded `permission_context` payload as every reader parses it (v1 up-converted). */
-export const RecordedPermissionContextSchema = z.preprocess(
-  upconvertPermissionContext,
-  PermissionContextV2Schema,
-);
 
 /** Order-independent identity of an outer network value (host lists are already sorted). */
 function canonicalOuter(value: { kind: string; hosts?: readonly string[] }): string {
@@ -463,22 +425,12 @@ export const COMMAND_ASK_MAX_CHARS = 32 * 1024;
  * `commandHash` is the SHA-256 of the command text the approval holds in full, so an audit can
  * match a record to what ran.
  */
-export const PermissionExpansionSchema = z.preprocess(
-  // a scope recorded before read roots left the kernel (reads are the device provider's rule)
-  // carried `readDirectories`: read without it, as nothing grants a read any more
-  (value) => {
-    if (typeof value !== "object" || value === null || !Object.hasOwn(value, "readDirectories"))
-      return value;
-    const { readDirectories: _reads, ...rest } = value as Record<string, unknown>;
-    return rest;
-  },
-  z
-    .object({
-      writeDirectories: z.array(z.string().max(4096)).max(64),
-      hosts: z.array(z.string().max(253)).max(100),
-    })
-    .strict(),
-);
+export const PermissionExpansionSchema = z
+  .object({
+    writeDirectories: z.array(z.string().max(4096)).max(64),
+    hosts: z.array(z.string().max(253)).max(100),
+  })
+  .strict();
 export const PermissionCallBindingSchema = z
   .object({
     orgId: z.string(),
@@ -1504,46 +1456,11 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
     z.object({ step: count, added: z.array(z.string()), removed: z.array(z.string()) }),
   ),
   /**
-   * The directories of the instance a sandbox tool call entered and the device's sandbox level
-   * (environments spec §13.1; sandbox dev tiers spec §11.5: `tier`, `isolation`, and when they
-   * apply `network: "none"`, a local device's `localhost` / `unixSockets` and `unattended`; all
-   * absent on events recorded before tiers). Written on a conversation's first sandbox call and whenever
-   * they change, before that call's result. **Model-visible**: rendered at its position as a
-   * system message (`devicePathsText`); a summary covering it is followed by the latest one again.
+   * The directories of the device entered by a sandbox call. Written before the call's result
+   * when the paths change. **Model-visible**: rendered at its position as a system message and
+   * restored after a summary that covers it.
    */
-  ev(
-    "device_paths",
-    z.union([
-      ManagedDevicePathsV1Schema,
-      z.object({
-        permissionContextVersion: z.never().optional(),
-        roots: z.object({
-          workspace: z.string().min(1).max(4096),
-          skills: z.string().min(1).max(4096),
-          tmp: z.string().min(1).max(4096),
-        }),
-        tier: z.enum(["strict", "dev", "open"]).optional(),
-        isolation: z.enum(["sandbox", "none"]).optional(),
-        /** The current network (`none` on events recorded before auto mode). */
-        network: z
-          .union([
-            z.literal("none"),
-            z.object({
-              kind: z.enum(["open-public", "allowlist"]),
-              hosts: z.array(z.string()),
-            }),
-          ])
-          .optional(),
-        localhost: z.enum(["on", "off-proxy-detected", "off"]).optional(),
-        unixSockets: z.enum(["roots", "all-masked", "off"]).optional(),
-        unattended: z.literal(true).optional(),
-        /** Auto mode: the mode and its ceiling, and whether the device is a connected machine. */
-        mode: z.enum(["auto", "sandbox"]).optional(),
-        allowedMode: z.enum(["auto", "sandbox"]).optional(),
-        local: z.boolean().optional(),
-      }),
-    ]),
-  ),
+  ev("device_paths", ManagedDevicePathsV1Schema),
   /**
    * The project a bound conversation's run read at its start (project root spec §4.4): the
    * project's name and root, its `AGENTS.md` text, and per skill its name, description and digest;

@@ -53,6 +53,45 @@ drain. Contention or slow scans may require a deliberate retry. Protocol cancell
 backend-signaling privilege; server or network failure may leave the remote commit outcome uncertain.
 These bounds do not change ordinary hot publication or migration timeouts.
 
+### Conversation history cutover (0209)
+
+Use a maintenance window for the first release that applies 0209. Keep the existing PostgreSQL
+database, Redis and object storage. Back them up in place using the deployment's normal backup
+procedure. The older replicas and device clients must be stopped when 0209 runs.
+
+1. Review the candidate histories before the window. The selection covers unmarked device-path
+   events, permission and approval events that still fail validation after the former reader's
+   normalization, and depth-zero sub-agent histories whose ancestry cannot preserve the former
+   request. Descendants are included recursively. The #1180 inventory found 36 direct matches in
+   production and 24 in local dev, all with unmarked device paths.
+2. Use the existing run abort and permission revocation paths to settle active work for the
+   candidates and their descendants. Wait for sandbox operation cancellations, background task
+   cleanup, share revocations and any device notifications needed for those conversations to
+   settle. Then stop all writers, including the API, worker, gateway, device clients and any
+   other database writers. Keep writers stopped from the final export through migration.
+3. From the release source checkout, prepare the pinned reader in a separate worktree. Run the
+   exporter with an already configured read-only PostgreSQL connection in `CAPYBARA_DB__URL`
+   that can see every org. The output path must be a new directory with a private parent.
+
+   ```bash
+   git worktree add --detach /tmp/capybara-0209-reader 7f9219a073776ac42cf142fb6e11200065a2c7ad
+   pnpm --dir /tmp/capybara-0209-reader install --frozen-lockfile
+   pnpm exec tsx --conditions=@capybara-hq/source packages/kernel/scripts/export-0209-history.ts \
+     /tmp/capybara-0209-reader "$export_dir"
+   ```
+
+   Set `export_dir` to `/var/backups/capybara/0209-history` on production and
+   `${HOME}/Library/Application Support/Capybara/ops-backups/0209-history` on local dev.
+   The exporter checks coverage and hashes before writing the operator-only `manifest.json`.
+   Check the direct count and each reason against the approved inventory, verify the files in the
+   manifest can be retrieved, and record the actual export paths in the release notes. If the
+   counts or reasons changed, get maintainer approval for the updated scope before migrating.
+   A run without a complete manifest is an incomplete export.
+4. Apply the migration on the existing database with `capybara migrate` before bringing up the
+   new replicas. Then bootstrap and start the API, worker, gateway and device clients. Open and
+   continue a retained conversation and check its replay. Use the same sequence when this slice
+   ships as a standalone release.
+
 ### Docker Compose
 
 Each release tags its commit `v<version>` (GitHub release), and the `compose.yaml` at that tag

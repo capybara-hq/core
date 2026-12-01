@@ -56,7 +56,6 @@ import {
   TEXT_INLINE_MAX_CHARS,
 } from "../../src/runtime/context/build.js";
 import { CLAUDE_CODE_TOOL_MAP } from "../../src/runtime/context/claude-tools.js";
-import { devicePathsText } from "../../src/runtime/context/device-paths.js";
 import {
   MAX_TRUNCATED_STEPS,
   OUTPUT_TRUNCATED_TEXT,
@@ -68,7 +67,6 @@ import { ProjectKnowledgeService } from "../../src/runtime/project/knowledge.ser
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { RUN_CONTEXT_CLOCK } from "../../src/runtime/run-context.service.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
-import { RunSteps } from "../../src/runtime/run-steps.js";
 import { RUN_HOOKS, type RunHooks } from "../../src/runtime/run-worker.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -301,21 +299,6 @@ async function enableProbe(enabled: boolean): Promise<void> {
     payload: { enabled },
   });
   expect(res.statusCode, res.body).toBe(200);
-}
-
-/**
- * Runs `work` with the live permission context producers dormant, as every run before the paired
- * activation was (the request boundary off: no `permission_context`, no request metadata).
- */
-async function beforeActivation<T>(work: () => Promise<T>): Promise<T> {
-  const deps = k.app.get(RunSteps).deps as { permissionContext?: unknown };
-  const live = deps.permissionContext;
-  delete deps.permissionContext;
-  try {
-    return await work();
-  } finally {
-    deps.permissionContext = live;
-  }
 }
 
 const ASK_INPUT = {
@@ -3818,47 +3801,6 @@ describe("reconstructRequest: the device's permission context (permission runtim
     expect(last).not.toContain("Mode: auto.");
     const calls = modelCalls(events);
     expect(calls.at(-1)?.payload.request.permissionContext?.contextSeq).toBe(contexts[2]?.seq);
-    const snap = await snapshotOf(conv);
-    await expectZeroDrift(conv, snap);
-  });
-
-  it("a log written before the activation (old-mode device lines, no permission context) replays byte for byte", async () => {
-    reset();
-    const agentId = await createAgent({ provider: "model-fake", model: "fake-1" });
-    const conv = await createConv(owner, orgId, agentId);
-    // the old-mode lines the legacy route wrote before a device narrowed between runs; written
-    // directly: the activated route never writes them any more
-    const legacy = (mode: "auto" | "sandbox") => ({
-      roots: { workspace: "/workspace", skills: "/skills", tmp: "/tmp" },
-      mode,
-      allowedMode: mode,
-      network: { kind: "allowlist" as const, hosts: ["*.example.com"] },
-    });
-    const line = async (key: string, mode: "auto" | "sandbox") => {
-      await k.app.get(EventLog).append(conv, [
-        {
-          type: "device_paths",
-          idemKey: `test_device_paths:${conv}:${key}`,
-          payload: legacy(mode) as never,
-        },
-      ]);
-    };
-    await beforeActivation(async () => {
-      await line("1", "auto");
-      await postMessage(owner, orgId, conv, "echo:one");
-      await waitForTerminal(db, conv, 1, 30_000);
-      await line("2", "sandbox");
-      await postMessage(owner, orgId, conv, "echo:two");
-      await waitForTerminal(db, conv, 2, 30_000);
-    });
-    const events = await eventsOf(db, conv);
-    expect(events.filter((e) => e.type === "permission_context")).toEqual([]);
-    for (const c of modelCalls(events)) expect(c.payload.request.permissionContext).toBeUndefined();
-    const last = JSON.stringify(sent.at(-1));
-    for (const mode of ["auto", "sandbox"] as const)
-      expect(last).toContain(JSON.stringify(devicePathsText(legacy(mode) as never)).slice(1, -1));
-    expect(last).not.toContain("Permission context for new operations");
-    // the reconstruction runs on the activated kernel: the log, not the live gate, decides
     const snap = await snapshotOf(conv);
     await expectZeroDrift(conv, snap);
   });

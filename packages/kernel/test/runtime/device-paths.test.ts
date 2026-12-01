@@ -1,4 +1,4 @@
-import { DEFAULT_SANDBOX_ROOTS, type SandboxRoots } from "@capybara-hq/plugin-sdk";
+import type { SandboxRoots } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import type { AppendEvent } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
@@ -6,19 +6,13 @@ import { RecordedToolPipeline, recordedCalls } from "../../src/evals/recorded-to
 import type { CaseSnapshot } from "../../src/evals/snapshot.js";
 import { buildModelRequest } from "../../src/runtime/context/build.js";
 import { compactionPlan } from "../../src/runtime/context/compaction.js";
-import {
-  type DeviceModeLevel,
-  type DevicePathsPayload,
-  devicePathsText,
-  modeLevelText,
-} from "../../src/runtime/context/device-paths.js";
+import type { DevicePathsPayload } from "../../src/runtime/context/device-paths.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
 import { AGENT, compactionSettings, Log, MODEL, NO_TAIL_LIMIT } from "./context/fixtures.js";
 
 /**
  * Devices, local phase (environments spec §13.1, ruling R22): a `device_paths` event in the log
- * (written by the managed device context writer, managed-device-context.test.ts; events of the
- * earlier writer stay in logs) is rendered as a system line, kept through compaction and copied
+ * is rendered as a system line, kept through compaction and copied
  * by a full-run replay.
  */
 
@@ -28,8 +22,14 @@ const ROOTS: SandboxRoots = {
   tmp: "/Users/u/capybara-device/e1/tmp",
 };
 
+const PATHS: DevicePathsPayload = {
+  permissionContextVersion: 1,
+  deviceId: "00000000-0000-4000-8000-000000000001",
+  roots: ROOTS,
+  workingRoot: ROOTS.workspace,
+};
 const LINE =
-  "This device's directories: workspace /Users/u/capybara-device/e1/workspace, skills /Users/u/capybara-device/e1/skills (read only), temporary files /Users/u/capybara-device/e1/tmp. Use these paths in commands and tool calls.";
+  'Device directories: workspace "/Users/u/capybara-device/e1/workspace", skills "/Users/u/capybara-device/e1/skills", temporary files "/Users/u/capybara-device/e1/tmp".\nSelected working directory: "/Users/u/capybara-device/e1/workspace". These paths do not grant access; the current permission context governs new operations.';
 
 type Logged = AppendEvent & { conversationId: string; seq: number };
 
@@ -69,7 +69,7 @@ describe("device_paths: rendered for the model", () => {
       "tool_use",
       1,
     );
-    log.add({ type: "device_paths", payload: { roots: ROOTS } });
+    log.add({ type: "device_paths", payload: PATHS });
     log.add({
       type: "tool_result",
       payload: { step: 1, callId: "call-1", toolKey: "Write", content: "ok", isError: false },
@@ -83,16 +83,12 @@ describe("device_paths: rendered for the model", () => {
     });
     expect(request.messages.map((m) => m.role)).toEqual(["user", "assistant", "user", "system"]);
     expect(request.messages[3]).toEqual({ role: "system", content: LINE });
-    expect(devicePathsText({ roots: ROOTS })).toBe(LINE);
-    expect(devicePathsText({ roots: DEFAULT_SANDBOX_ROOTS })).toBe(
-      "This device's directories: workspace /workspace, skills /skills (read only), temporary files /tmp. Use these paths in commands and tool calls.",
-    );
   });
 
   it("a summary covering the event restores the line right after the summary", () => {
     const log = new Log();
     log.user("hi");
-    log.add({ type: "device_paths", payload: { roots: ROOTS } });
+    log.add({ type: "device_paths", payload: PATHS });
     log.assistant("done");
     const covered = log.events.at(-1)?.seq as number;
     log.summary(covered, "earlier work");
@@ -111,7 +107,7 @@ describe("device_paths: rendered for the model", () => {
   it("is left out of the compaction transcript (the summary is followed by the line anyway)", () => {
     const log = new Log();
     log.user("hi");
-    log.add({ type: "device_paths", payload: { roots: ROOTS } });
+    log.add({ type: "device_paths", payload: PATHS });
     log.assistant("done");
     log.user("more");
     log.assistant("ok");
@@ -121,7 +117,7 @@ describe("device_paths: rendered for the model", () => {
       NO_TAIL_LIMIT,
     );
     expect(plan?.transcript).toContain("User: hi");
-    expect(JSON.stringify(plan)).not.toContain("This device's directories");
+    expect(JSON.stringify(plan)).not.toContain("Device directories");
   });
 });
 
@@ -138,7 +134,7 @@ describe("device_paths: full-run replay", () => {
       content: [{ type: "tool_call", id: "c0", name: "Write", input: { file_path: "f" } }],
     });
     ev("tool_call_started", { step: 1, callId: "c0", toolKey: "Write", specHash: "h" });
-    ev("device_paths", { roots: ROOTS });
+    ev("device_paths", PATHS);
     ev("tool_result", { step: 1, callId: "c0", toolKey: "Write", content: "ok", isError: false });
     return {
       version: 1,
@@ -190,54 +186,9 @@ describe("device_paths: full-run replay", () => {
     });
   }
 
-  it("a recorded level is copied by the replay, all its fields", async () => {
-    const level = {
-      mode: "sandbox",
-      allowedMode: "auto",
-      network: { kind: "allowlist", hosts: ["a.com"] },
-      local: true,
-    } as const;
-    const s = snap();
-    (s.events[2] as { payload: unknown }).payload = { roots: ROOTS, ...level };
-    const recordings = recordedCalls(s);
-    expect(recordings[0]?.devicePaths).toEqual({ roots: ROOTS, ...level });
-    const log = memLog();
-    await pipelineFor(recordings, log, { 1: ["f"] }).runStep({
-      conversationId: "e",
-      runId: "r2",
-      step: 1,
-    } as never);
-    expect(log.appended[0]).toMatchObject({
-      type: "device_paths",
-      payload: { roots: ROOTS, ...level },
-    });
-  });
-
-  it("a recorded pre-auto-mode level is copied by the replay, all its fields", async () => {
-    const level = { tier: "dev", isolation: "sandbox", network: "none", unattended: true } as const;
-    const s = snap();
-    (s.events[2] as { payload: unknown }).payload = { roots: ROOTS, ...level };
-    const recordings = recordedCalls(s);
-    expect(recordings[0]?.devicePaths).toEqual({ roots: ROOTS, ...level });
-    const log = memLog();
-    await pipelineFor(recordings, log, { 1: ["f"] }).runStep({
-      conversationId: "e",
-      runId: "r2",
-      step: 1,
-    } as never);
-    expect(log.appended[0]).toMatchObject({
-      type: "device_paths",
-      payload: { roots: ROOTS, ...level },
-    });
-    // the old line is rendered exactly as the original model saw it
-    expect(devicePathsText(log.appended[0]?.payload as DevicePathsPayload)).toContain(
-      "Sandbox level: development.",
-    );
-  });
-
   it("a replayed call that matched copies the recorded device_paths event, never twice", async () => {
     const recordings = recordedCalls(snap());
-    expect(recordings[0]?.devicePaths).toEqual({ roots: ROOTS });
+    expect(recordings[0]?.devicePaths).toEqual(PATHS);
     const log = memLog();
     // the candidate makes the recorded call twice in one step: one line
     await pipelineFor(recordings, log, { 1: ["f", "f"] }).runStep({
@@ -253,7 +204,7 @@ describe("device_paths: full-run replay", () => {
       "tool_call_started",
       "tool_result",
     ]);
-    expect(log.appended[0]).toMatchObject({ runId: "r2", payload: { roots: ROOTS } });
+    expect(log.appended[0]).toMatchObject({ runId: "r2", payload: PATHS });
   });
 
   it("calls of later steps are marked too: a candidate whose first sandbox call comes later still gets the line", async () => {
@@ -269,7 +220,7 @@ describe("device_paths: full-run replay", () => {
     ev("tool_call_started", { step: 2, callId: "c1", toolKey: "Write", specHash: "h" });
     ev("tool_result", { step: 2, callId: "c1", toolKey: "Write", content: "ok", isError: false });
     const recordings = recordedCalls(s);
-    expect(recordings.map((r) => r.devicePaths)).toEqual([{ roots: ROOTS }, { roots: ROOTS }]);
+    expect(recordings.map((r) => r.devicePaths)).toEqual([PATHS, PATHS]);
     const log = memLog();
     // the candidate skips the first call and makes the second in its own step 1
     await pipelineFor(recordings, log, { 1: ["g"] }).runStep({
@@ -282,106 +233,5 @@ describe("device_paths: full-run replay", () => {
       "tool_call_started",
       "tool_result",
     ]);
-  });
-});
-
-describe("device_paths: a migrated row", () => {
-  it("a migrated device_paths row renders one deterministic system line in build and replay", () => {
-    const log = new Log();
-    log.user("write a file");
-    log.modelCall(1, 1);
-    log.assistant(
-      [{ type: "tool_call", id: "call-1", name: "Write", input: { file_path: "x" } }],
-      "tool_use",
-      1,
-    );
-    // the row as migration 0105 leaves it: only the type name differs from the old log
-    log.add({ type: "device_paths", payload: { roots: ROOTS } });
-    log.add({
-      type: "tool_result",
-      payload: { step: 1, callId: "call-1", toolKey: "Write", content: "ok", isError: false },
-    });
-    const input = { events: log.events, agent: AGENT, agentVersion: 1, model: MODEL, step: 2 };
-    const first = buildModelRequest(input).request.messages;
-    const again = buildModelRequest(input).request.messages;
-    expect(first.at(-1)).toEqual({ role: "system", content: LINE });
-    expect(again).toEqual(first);
-    expect(LINE).not.toMatch(/environment/i);
-  });
-});
-
-describe("device_paths: the mode and network (auto mode spec §4.2)", () => {
-  const AUTO_LOCAL: DeviceModeLevel = {
-    mode: "auto",
-    allowedMode: "auto",
-    network: { kind: "allowlist", hosts: ["a.com"] },
-    local: true,
-  };
-  const SANDBOX_LOCAL: DeviceModeLevel = {
-    mode: "sandbox",
-    allowedMode: "auto",
-    network: { kind: "allowlist", hosts: ["a.com"] },
-    local: true,
-  };
-  const CLOUD_OPEN: DeviceModeLevel = {
-    mode: "auto",
-    allowedMode: "auto",
-    network: { kind: "open-public", hosts: [] },
-    local: false,
-  };
-  const CLOUD_ALLOWLIST: DeviceModeLevel = {
-    mode: "sandbox",
-    allowedMode: "sandbox",
-    network: { kind: "allowlist", hosts: ["a.com"] },
-    local: false,
-  };
-  const AUTO_LINE =
-    "Mode: auto. Commands run as the user on this machine, with their files, credentials and network; every command is reviewed and dangerous ones are blocked or need approval.";
-  const SANDBOX_LINE =
-    "Mode: sandbox. Only the workspace, skills and temporary files are writable; the network reaches the allowed hosts.";
-  const CLOUD_OPEN_LINE =
-    "Mode: auto. Commands run in the device's container; outside it only public addresses are reachable (loopback, private and cloud metadata addresses are blocked).";
-  const CLOUD_ALLOWLIST_LINE =
-    "Mode: sandbox. Commands run in the device's container; outside it the network reaches the organization's allowlisted hosts.";
-
-  it("each mode and network has one English line", () => {
-    expect(modeLevelText(AUTO_LOCAL)).toBe(AUTO_LINE);
-    expect(modeLevelText(SANDBOX_LOCAL)).toBe(SANDBOX_LINE);
-    expect(modeLevelText(CLOUD_OPEN)).toBe(CLOUD_OPEN_LINE);
-    expect(modeLevelText(CLOUD_ALLOWLIST)).toBe(CLOUD_ALLOWLIST_LINE);
-    expect(devicePathsText({ roots: ROOTS, ...AUTO_LOCAL })).toBe(`${LINE}\n${AUTO_LINE}`);
-  });
-
-  it("an event recorded before auto mode renders exactly as it always did", () => {
-    expect(devicePathsText({ roots: ROOTS, tier: "dev", isolation: "sandbox" })).toBe(
-      `${LINE}\nSandbox level: development. Package registries and common developer hosts are reachable; other domains need the user's approval. Local servers and unix sockets work.`,
-    );
-    expect(devicePathsText({ roots: ROOTS, tier: "open", isolation: "none" })).toMatch(
-      /^This device's directories: .*\nSandbox level: open, without a sandbox\./,
-    );
-  });
-
-  it("renders the mode line after the roots at the event's position; a replay copies the level", () => {
-    const log = new Log();
-    log.user("write a file");
-    log.modelCall(1, 1);
-    log.assistant(
-      [{ type: "tool_call", id: "call-1", name: "Write", input: { file_path: "x" } }],
-      "tool_use",
-      1,
-    );
-    log.add({ type: "device_paths", payload: { roots: ROOTS, ...AUTO_LOCAL } });
-    log.add({
-      type: "tool_result",
-      payload: { step: 1, callId: "call-1", toolKey: "Write", content: "ok", isError: false },
-    });
-    const { request } = buildModelRequest({
-      events: log.events,
-      agent: AGENT,
-      agentVersion: 1,
-      model: MODEL,
-      step: 2,
-    });
-    expect(request.messages.at(-1)).toEqual({ role: "system", content: `${LINE}\n${AUTO_LINE}` });
   });
 });

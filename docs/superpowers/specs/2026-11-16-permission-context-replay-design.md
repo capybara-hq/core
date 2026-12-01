@@ -4,6 +4,13 @@ Status: technically accepted on 2026-11-16 after B1–B5 correction review. Sour
 
 Task 8 fix-round-1 contract has technical GO: handoff SHA-256 `ed0b8e01f4e28ed9646d7703f8ae63206b44c9a728b25c69529f2fd7359b4c52`, plan SHA-256 `10519e7d7f53395d5ededa42b1220b80ab9a9ad9ec10fb9bc42222379da6a080`. Its B6 shared context writer remains gated on this Task 9 contract's independent acceptance. These are accepted planning dependencies, not implemented Task 8 APIs or support proof.
 
+
+Current-format cutover (0209): PostgreSQL materializes the former reader's permission-context
+normalization and strips read roots at the two approval event paths. The request builder,
+recorder and evals validate current v2 permission contexts and managed v1 device paths directly.
+An invalid event makes an imported case snapshot unreplayable (`eval.snapshot_invalid`).
+Surviving logs preserve the exact request bytes, permission hashes and summary restoration.
+The pre-release cleanup spec governs conversion, export and removal of incompatible histories.
 ## Scope and source anchors
 
 This implements the approved profile design's model-context/replay requirement. It introduces no profile selector, permission grant, scheduled Full opt-in, helper protocol, provider proof or external permission policy.
@@ -240,7 +247,10 @@ Managed paths text is exactly two lines joined by one LF, without trailing LF: `
 
 Canonical hashes use a new pure `canonicalPermissionJson`: recursively serialize objects with keys sorted by Unicode code point, arrays in their validated order, strings/numbers/null via standard ECMAScript JSON.stringify, no spacing/newline/BOM; encode UTF-8. Undefined, non-finite numbers and omitted required/null fields reject. Do not reuse the authority helper's locale-dependent key comparator or change its existing hashes. Payload hash is SHA-256 of canonical JSON `["permission_context",1,payload]`; managed hash uses `["device_paths",1,payload]`. Metadata hash uses `[1,contributions.map(({type,text}) => [type,text])]`, with rendered contribution order retained. Reordered input object keys hash identically; normalized arrays hash identically; unnormalized new arrays reject instead of being silently rearranged. Hashing uses the payload's actual nulls; null differs from absent. Every predecessor sentinel is integer **0** when no latest event exists; otherwise its positive seq, rendered as base-10 without padding. Permission idem is `permission_context:v1:<full lowercase 64-hex hash>:<previousSeq>`; managed idem is `device_paths:permission-v1:<full lowercase 64-hex hash>:<previousSeq>`. `model_call.request.permissionContext` is entirely absent without new contributions/markers; it is never null. Its contextSeq is null only when marked managed paths exist but no permission event is visible. Old idem helpers and their hashes remain unchanged.
 
-The old `rootsText`, `modeLevelText`, `sandboxLevelText`, missing-level behavior and old `devicePathsChange` comparisons/idempotency remain byte-for-byte. Dispatch `devicePathsText` to the managed renderer only for the explicit marker. Retain all historical tier/isolation branches. Old logs with audit profile events alone get no new text, metadata, synthetic default profile, drift or changed `systemHash`. Existing fixtures are immutable. An old device-path message can remain in the append-only historical prefix after activation; the new permission snapshot expressly supersedes its meaning for future operations. Do not suppress or rewrite it retroactively.
+Managed device paths render at their recorded position and after a summary that covers them.
+Audit-only profile and approval events add no model text, permission metadata, or drift.
+The pre-cutover renderers for unmarked device paths were removed with 0209. The migration's
+synthetic fixture is the pre-cutover byte baseline for retained history.
 
 ## Task 8 exact common.ts handoff and atomic activation
 
@@ -279,7 +289,7 @@ At managed entry, assert the injected recorder exists **before** any user/prepar
 
 If discovery/subject/incarnation/evidence differs, throw a typed private `ManagedDeviceContextStale` before the user callback, return an actionable tool error (`Device context changed before this operation. Retry the tool call.`), and run no whole-handler automatic retry. Do not invoke provisioning, add another authority subject, reexecute an effect, or use a new operation identity to repair logging. ExecutionRevoked retains its identity; storage/invalid-evidence failures fail the call before its callback. Independent ordinary fresh user tool calls may resolve anew. Root/device strings with identical paths cannot satisfy a changed bindingId/generation. An incarnation replacement with identical roots that passes a **new** held entry does not require a new model event if its entire model-visible payload is unchanged; validation and dedupe are distinct.
 
-The activated managed route may not silently skip recording when legacy `latestOfType` is absent. EventLog's old optional test seam stays only on unactivated legacy paths; new tests inject the real recorder or an explicit managed port. Preserve actual child's conversation/run as destination. Managed equality includes device ID, all roots, working root and marker; old→marked appends even for identical roots, A→B→A remains distinct, and the exact B5 managed idem key uses predecessor 0 initially. Do not use devicePathsLevel to reconstruct a managed payload.
+The activated managed route may not silently skip recording when legacy `latestOfType` is absent. EventLog's old optional test seam stays only on unactivated legacy paths; new tests inject the real recorder or an explicit managed port. Preserve actual child's conversation/run as destination. Managed equality includes device ID, all roots, working root and marker; A→B→A remains distinct, and the exact B5 managed idem key uses predecessor 0 initially.
 
 Task 8 must not emit the old mode payload on *any* activated operation route, including foreground/native/skills/attachments/background paths that use common.ts. Task 9 must not emit v1 operative permission claims while all production calls still execute the legacy route. Proposed activation is one coordinated code cutover with Task 8 phase 8.6: dormant recorder/renderers may land first, but production `RunSteps` wiring and all managed common.ts producers become active together on the paired kernel/device release. The existing staged route is a test-only/dormant binding until then; no new public feature flag. If Task 8 cannot activate, Task 9 must be reported as dormant infrastructure, not completed delivery. Future supported/unprobed facts still describe truthfully unavailable operations after activation.
 

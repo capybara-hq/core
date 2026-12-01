@@ -258,24 +258,22 @@ describe("recorded permission context recorder", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  // deployments hold v1 rows: the recorder reads them as v2 with a null sandbox, never rewrites them
-  it("a stored v1 prior runs fine: the next record appends v2 with its sandbox block", async () => {
+  it("after a prior with a null sandbox, the next record appends the sandbox block", async () => {
     const f = await seedContext(k, raw);
     await record(f);
     const [first] = await contexts(raw, f.rootId);
-    const { sandbox: _sandbox, ...v1 } = { ...must(first).payload, version: 1 };
+    const withoutSandbox = { ...must(first).payload, sandbox: null };
     await f.db
       .updateTable("conversation_events")
-      .set({ payload: JSON.stringify(v1) })
+      .set({ payload: JSON.stringify(withoutSandbox) })
       .where("conversation_id", "=", f.rootId)
       .where("seq", "=", must(first).seq as never)
       .execute();
-    // the producer always records the device sandbox block, which the v1 prior lacks: one v2
-    // context is appended (never a rewrite of the v1 row), then identical facts dedupe
+    // The new facts append once, and identical facts deduplicate on the next record.
     await record(f);
     let events = await contexts(raw, f.rootId);
     expect(events).toHaveLength(2);
-    expect(events[0]?.payload).toEqual(v1);
+    expect(events[0]?.payload).toEqual(withoutSandbox);
     expect(events[1]?.payload).toMatchObject({
       version: 2,
       sandbox: { boundary: "operation" },

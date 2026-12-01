@@ -1487,13 +1487,14 @@ describe("整轮回放", () => {
     expect(metaOnly.drift).toEqual(["device_sandbox_changed"]);
     expect((metaOnly.candidate as RunReplayResult).deviceSandboxDrift).toBe(true);
     expect((metaOnly.candidate as RunReplayResult).permissionContextDrift).toBeUndefined();
-    // a v1-era recording (stored rows never rewritten) replays with zero drift
+    // The migration rewrites database history. Imported snapshots must use the current schema.
     const v1 = await tamper("perm-v1", (p) => {
       p.version = 1;
       delete p.sandbox;
     });
-    expect(v1.status, JSON.stringify(v1.error)).toBe("done");
-    expect(v1.drift).toEqual([]);
+    expect(v1.status).toBe("error");
+    expect(v1.error).toMatchObject({ code: "eval.snapshot_invalid" });
+    expect(v1.evalConversationId).toBeNull();
     const corrupt = await tamper("perm-corrupt", (p) => {
       Object.assign(p, { version: 3 });
     });
