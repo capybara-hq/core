@@ -28,9 +28,16 @@ The evidence below was checked against core `992325853` and plugins `f92dbb755`,
 
 Slice 1 uses 0207 for confirmed destruction and the revocation retry budget, after the
 migration reserved by #1184. The remaining migration numbers below use the next available
-positions and move forward if main advances.
+positions and move forward if main advances. Slice 2 uses
+`0208_convert_stored_permission_settings.sql` to convert persisted org and deployment choices
+and inherited device allowlist snapshots after the old writers stop and before the current
+readers start. The conversion keeps the narrower permissions when old and current choices
+disagree, closes unreadable allowlists, and removes the converted legacy settings. When
+the inventory finds affected rows, let the work that uses those permissions finish or confirm its
+stop before shutting down the old replicas and device clients. Permission publication accepts v3
+and fails closed with an unsupported-version error for older projections.
 
-Slice 5 ships `0208_normalize_conversation_history.sql` with the reader removal. Apply it
+Slice 5 ships `0209_normalize_conversation_history.sql` with the reader removal. Apply it
 before the strict readers start, with the older replicas and device clients stopped. The
 migration changes stored history once. Subsequent writes and reads use the current schema.
 
@@ -44,7 +51,7 @@ migration changes stored history once. Subsequent writes and reads use the curre
 
 The maintainer selected deletion of the incompatible conversations identified by the read-only
 inventory in [PR #1180](https://github.com/capybara-hq/core/pull/1180). The inventory found
-36 direct matches in production and 24 in local dev, before expanding to descendants. In 0208,
+36 direct matches in production and 24 in local dev, before expanding to descendants. In 0209,
 use the same classification predicates as the inventory and recursively include descendants
 of each match. Delete the resulting conversation metadata and dependent rows, including
 events, runs, inbox items, pending messages and approvals. Use foreign-key cascades where
@@ -56,10 +63,10 @@ Files and blobs stay under their current reference and sweep paths. The migratio
 conversation metadata and its reference edges only. It issues no object-store deletes and
 leaves account-owned file rows and objects shared with surviving records available.
 
-With writers stopped and before applying 0208, export the transcripts for that same deletion
+With writers stopped and before applying 0209, export the transcripts for that same deletion
 set, including descendants, using read-only queries. Keep the exports outside the repository
-under `/var/backups/capybara/0208-history/` on the production host and
-`${HOME}/Library/Application Support/Capybara/ops-backups/0208-history/` on the local dev
+under `/var/backups/capybara/0209-history/` on the production host and
+`${HOME}/Library/Application Support/Capybara/ops-backups/0209-history/` on the local dev
 host. Store the transcript and its conversation identifiers in operator-only files. Confirm
 operators can retrieve the export and that it covers the deletion set before migrating.
 Publish the criteria and actual export locations in the release notes.
@@ -71,7 +78,7 @@ deleted and that unaffected conversations still open and continue.
 
 ## One contract migration
 
-Use `packages/kernel/src/migrations/0209_pre_release_cleanup.sql` (next free number after the
+Use `packages/kernel/src/migrations/0210_pre_release_cleanup.sql` (next free number after the
 slice 5 history migration). Ship it after the code slices have removed the dedicated rc
 readers and writers. Verify the in-place upgrade against populated test stores, and separately
 test clean installation with disposable test stores. The SQL contract deletes legacy SID tasks
@@ -93,9 +100,10 @@ conversation history outside the deletion set.
 2. Correct the deployment configuration using the slice 2 pre-release findings.
 3. Export and verify the selected transcripts as described above.
 4. Run the new version's normal migration chain on the existing database through
-   `0208_normalize_conversation_history.sql` and `0209_pre_release_cleanup.sql`. The first
-   deletes the selected conversation metadata and converts retained history. The second
-   removes the other obsolete rc rows listed above.
+   `0208_convert_stored_permission_settings.sql`, `0209_normalize_conversation_history.sql`
+   and `0210_pre_release_cleanup.sql`. The migrations preserve stored permission restrictions,
+   convert retained history, and delete the selected conversation metadata and other obsolete rc
+   rows.
 5. Recreate devices on their intended providers and pair the local devices again. Check
    permission settings against the current keys and resave them.
 6. In each environment, verify one newly created device and one newly paired local device

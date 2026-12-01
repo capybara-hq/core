@@ -2165,8 +2165,7 @@ export const KernelConfigSchema = z.strictObject({
        * deployment setting the super admin changes in the admin console (`devicesOutsideSandbox`);
        * the startup config wins over it, so this field is optional with no schema default (the
        * default `allowed` is applied by `readDeviceSandboxSettings`: a schema default would be
-       * indistinguishable from a value the config source set). The old keys `devices.fullAccess`
-       * and `devices.autoMode` are refused with the conversion message (`config/load.ts`).
+       * indistinguishable from a value the config source set).
        */
       outsideSandbox: z
         .enum(["allowed", "off"])
@@ -2175,7 +2174,7 @@ export const KernelConfigSchema = z.strictObject({
           meta({
             hot: true,
             description:
-              "Whether a device may be granted running a call outside its sandbox (default allowed): a person, the review model or Auto then approves such an escalation per call, within the organization's and the device owner's settings; off refuses every escalation, and devices only run in their sandbox. An organization may turn it off and follow the platform. Set here, it is read-only in the admin console. Replaces devices.fullAccess (CAPYBARA_DEVICES__FULL_ACCESS) and devices.autoMode, which are refused: rename them (the same values; off also needs devices.network.ceiling: allowlist to keep devices on the allowlist), or convert a config file with capybara config migrate-permissions",
+              "Whether a device may be granted running a call outside its sandbox (default allowed): a person, the review model or Auto then approves such an escalation per call, within the organization's and the device owner's settings; off refuses every escalation, and devices only run in their sandbox. An organization may turn it off and follow the platform. Set here, it is read-only in the admin console.",
           }),
         ),
       /**

@@ -5,8 +5,10 @@ import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
+import type { OrgSettingsResponse } from "../src/lib/org-settings";
 import { bodyOf, json, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
+import { orgSettingsReply } from "./support/org-settings";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
@@ -82,23 +84,26 @@ const IDENTITY = {
 
 const ROUTES: Routes = {
   [`GET ${O}/settings`]: () =>
-    json(200, {
-      settings: { toolSearch: "off", locale: "en", sandboxToolPolicy: "ask" },
-      deployment: {
-        outsideSandbox: { permission: "allowed", source: "default" },
-        deviceNetwork: {
-          default: "open",
-          ceiling: "open",
-          sources: { default: "default", ceiling: "default" },
-          allowHosts: [],
-          orgHosts: "extend",
-          off: false,
+    json(
+      200,
+      orgSettingsReply({
+        settings: { toolSearch: "off", locale: "en", sandboxToolPolicy: "ask" },
+        deployment: {
+          outsideSandbox: { permission: "allowed", source: "default" },
+          deviceNetwork: {
+            default: "open",
+            ceiling: "open",
+            sources: { default: "default", ceiling: "default" },
+            allowHosts: [],
+            orgHosts: "extend",
+            off: false,
+          },
         },
-      },
-      sandboxLimits: { cpu: 2, memoryMb: 4096, source: "deployment" },
-      fileLibraryBytes: 1536,
-      effectiveNetwork: { mode: "open", hosts: [] },
-    }),
+        sandboxLimits: { cpu: 2, memoryMb: 4096, source: "deployment" },
+        fileLibraryBytes: 1536,
+        effectiveNetwork: { mode: "open", hosts: [] },
+      }),
+    ),
   [`GET ${O}/ui/contributions`]: () => json(200, { items: [] }),
   [`GET ${O}/network-allowances`]: () => json(200, { allowances: [] }),
   [`GET ${O}/members`]: () => json(200, { members: MEMBERS }),
@@ -355,9 +360,14 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     const calls = stubApi({
       ...ROUTES,
       [`PATCH ${O}/settings`]: (c) =>
-        json(200, {
-          settings: { toolSearch: "off", locale: "en", ...(bodyOf(c) as object) },
-        }),
+        json(
+          200,
+          orgSettingsReply({
+            settings: { toolSearch: "off", locale: "en", ...(bodyOf(c) as object) },
+            sandboxLimits: { cpu: 3, memoryMb: 8192, source: "override" },
+            effectiveNetwork: { mode: "allowlist", hosts: ["example.com"] },
+          }),
+        ),
     });
     const { client } = await renderRouteWithCache("/settings/sandbox", ROUTES);
     const user = userEvent.setup();
@@ -373,14 +383,11 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     await user.click(within(row).getByRole("button", { name: en.orgSettings.save }));
     expect(await screen.findByText(en.sandboxSettings.saved)).toBeTruthy();
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([`PATCH ${O}/settings`]);
-    const cached = client.getQueryData<{ settings: object; sandboxLimits?: object }>([
-      "org",
-      "o1",
-      "orgSettings",
-    ]);
+    const cached = client.getQueryData<OrgSettingsResponse>(["org", "o1", "orgSettings"]);
     expect(cached?.settings).toMatchObject({ sandboxToolPolicy: "allow" });
-    // the read-only parts the answer left out stay
-    expect(cached?.sandboxLimits).toEqual({ cpu: 2, memoryMb: 4096, source: "deployment" });
+    expect(cached?.sandboxLimits).toEqual({ cpu: 3, memoryMb: 8192, source: "override" });
+    expect(cached?.effectiveNetwork).toEqual({ mode: "allowlist", hosts: ["example.com"] });
+    expect(cached?.fileLibraryBytes).toBe(1536);
   });
 
   it("/settings/members: a first render from the hydrated cache makes no browser read (members and, for an admin, the invitations)", async () => {

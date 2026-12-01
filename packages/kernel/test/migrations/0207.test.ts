@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startTestPostgres } from "@capybara-hq/testing";
@@ -19,8 +19,11 @@ beforeAll(async () => {
   pg = await startTestPostgres();
   db = createDb(pg.url, 2);
   earlier = mkdtempSync(join(tmpdir(), "cap-revoke-migration-"));
-  cpSync(KERNEL_MIGRATIONS_DIR, earlier, { recursive: true });
-  unlinkSync(join(earlier, FILE));
+  for (const file of readdirSync(KERNEL_MIGRATIONS_DIR)) {
+    if (file.endsWith(".sql") && file < FILE) {
+      copyFileSync(join(KERNEL_MIGRATIONS_DIR, file), join(earlier, file));
+    }
+  }
   await migrate(pg.url, { schema: "capybara", dir: earlier });
 });
 
@@ -59,7 +62,8 @@ it("queues only existing owed stops and leaves previous destruction evidence unc
   await sql`INSERT INTO capybara.device_instance_destructions
     (device_id, provider, instance_generation) VALUES ('device', 'device-fake', '42')`.execute(db);
 
-  await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+  copyFileSync(join(KERNEL_MIGRATIONS_DIR, FILE), join(earlier, FILE));
+  await migrate(pg.url, { schema: "capybara", dir: earlier });
   const text = readFileSync(join(KERNEL_MIGRATIONS_DIR, FILE), "utf8");
   await sql.raw(`SET search_path TO capybara; ${text}`).execute(db);
 

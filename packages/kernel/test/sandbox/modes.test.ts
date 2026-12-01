@@ -8,7 +8,6 @@ import {
   effectiveDevicePolicy,
   installedWider,
   instanceLimitsJson,
-  intersectNetworks,
   type NetworkLimits,
   type OrgDeviceSettings,
   orgAllowedDomains,
@@ -36,15 +35,6 @@ describe("effectiveDevicePolicy", () => {
       allowedMode: "auto",
       network: { kind: "open-public", hosts: [] },
     });
-  });
-
-  it("intersects allowlists including wildcard entries retained in a stored provider policy", () => {
-    expect(
-      intersectNetworks(
-        { kind: "allowlist", hosts: ["*.x.com", "a.example"] },
-        { kind: "allowlist", hosts: ["api.x.com", "B.example"] },
-      ),
-    ).toEqual({ kind: "allowlist", hosts: ["api.x.com"] });
   });
 
   it.each<

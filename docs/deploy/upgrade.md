@@ -206,33 +206,12 @@ The settings that described "Full access" now describe the device sandbox.
 | `devices.network.default` | `CAPYBARA_DEVICES__NETWORK__DEFAULT` | `open` / `allowlist` | `open` |
 | `devices.network.ceiling` | `CAPYBARA_DEVICES__NETWORK__CEILING` | `open` / `allowlist` | `open` |
 
-**Old keys are refused.** `devices.fullAccess` / `devices.autoMode` (and
-`CAPYBARA_DEVICES__FULL_ACCESS` / `CAPYBARA_DEVICES__AUTO_MODE`) stop the kernel at startup with a
-conversion message. Rename them to `devices.outsideSandbox` (same values). An old `off` also kept
-every device on the allowlist, so with `off` also set `devices.network.ceiling: allowlist`
-(`CAPYBARA_DEVICES__NETWORK__CEILING=allowlist`); otherwise devices that were on the allowlist get
-the open network. `capybara config migrate-permissions --in <file> --out <file>` converts a config
-file or Nacos document and adds the ceiling for an old `off`. Then start one replica with
-`--activate-permission-config` as in [Permission configuration rollout](#permission-configuration-rollout).
-
-**Stored settings are converted, never widened.** The permission configuration publication
-converts the admin console's `devicesFullAccess` / `devicesAutoMode` to `devicesOutsideSandbox`, an
-org's `fullAccess` / `autoMode` to `outsideSandbox`, and an org's `cloudNetwork` to
-`deviceNetwork` (`mode: allowlist` becomes `deviceNetwork.ceiling: allowlist`, keeping `base`,
-`extraHosts` and `excludedHosts`). An old `off` (platform, org, file, Nacos, environment, or an
-invalid value) becomes `outsideSandbox: off` plus the allowlist network ceiling; the conversion
-logs one warning per platform or org it narrowed, with how to reopen it. Until the publication
-converts them, writes keep the old keys in step for replicas of the previous version. Once a new
-replica has converted the publication, rolling back to an older image is blocked (its replicas fail
-the publication barrier).
-
 **Cloud devices.** Migrations `0165` and `0167` add `devices.network_mode` / `network_hosts` and copy
 an allowlist outer network snapshot into them (an empty or unreadable list ran closed and becomes
 `network_mode: none`). A cloud device that followed its org on the allowlist (for example under
 `sandbox.limits.orgHosts: within`) keeps the allowlist. A cloud device has no outside of its
 sandbox: an escalation there is refused, and `owner_full_access` no longer decides anything a cloud
-device may do. The column is still read by the one-time conversions (the B1 snapshot, the
-publication's version conversion) and for the kernel-only mode recorded with an instance's limits;
+device may do. The kernel-only mode is recorded with an instance's limits;
 that mode never decides a provider update, so toggling the platform's or an org's
 `outsideSandbox` updates no running cloud instance. A later release drops the column. `PATCH …/devices/:id`
 no longer takes `mode` or `ownerCeiling` (the codes `device.mode_on_device`,
@@ -302,12 +281,14 @@ allowed`, any other stored `sandboxTier` `off`. `allowUnsandboxed` is not read, 
 are deleted, so no later migration can recover it. If you set `allowUnsandboxed: false` (open
 egress, but no command outside the sandbox), auto mode is now allowed where you had kept the
 sandbox on: after upgrading, turn running outside the sandbox off for those orgs (org settings,
-`outsideSandbox: off`) or for the platform (`devices.outsideSandbox: off`, or the admin console; the
-old names `autoMode`, `fullAccess`, `devices.autoMode` and `devices.fullAccess` are refused now:
-rename them, or convert a config file with `capybara config migrate-permissions`). Leftover `sandbox.tiers`,
+`outsideSandbox: off`) or for the platform (`devices.outsideSandbox: off`, or the admin console). Leftover `sandbox.tiers`,
 `sandbox.limits.devHosts` or `sandbox.limits.egress: "open"` in the config file, Nacos or the
 environment now stop the kernel at startup with an error: remove them and set
 `devices.outsideSandbox`, `devices.network.*` and the org's `deviceNetwork` instead.
+If the database contains retired permission settings, let affected device work finish or confirm
+its stop while the old replicas are still running. Stop those replicas and device clients before
+applying `0208_convert_stored_permission_settings.sql`, which converts the retired keys and
+inherited allowlist snapshots to current settings while preserving the narrower restrictions.
 
 ### Org sandbox networks follow the platform (migration 0134)
 

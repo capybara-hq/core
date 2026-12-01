@@ -246,6 +246,12 @@ describe("parseCli", () => {
     expect(USAGE).toContain("capybara bootstrap [--dir <path>] [--manifest <path>]");
   });
 
+  it("rejects the removed permission migration command", () => {
+    expect(() => parseCli(["config", "migrate-permissions", "--in", "a", "--out", "b"])).toThrow(
+      UsageError,
+    );
+  });
+
   it("非法输入抛 UsageError", () => {
     expect(() => parseCli(["start", "--role", "db"])).toThrow(UsageError);
     expect(() => parseCli(["start", "--role", ","])).toThrow(/at least one/);

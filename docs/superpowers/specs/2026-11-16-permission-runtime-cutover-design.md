@@ -100,24 +100,24 @@ Existing `runtime/context/device-paths.ts` renders historical tier/isolation and
 Do not delete old mode rendering merely because CLI/web controls disappear. Coordinate the final cutover with Task 9 so new production operations cannot emit a misleading old daily-mode description. Task 10 consumes the accepted owner view above and Task 7's `approval.command.permissionScope`, terminal superseded card semantics, and exact displayed candidate arrays only after those handoffs are accepted.
 
 
-## B1 — public platform/org configuration and effective cloud migration
+## B1 — platform and org device sandbox settings
 
-These are replacement public inputs, not aliases. Keep the values `allowed|off` so the existing allowance and inheritance semantics survive; call the concept Full permission, never daily mode. Own all rows below in phase 8.4, with schemas/semantics frozen in 8.0 and old public readers removed in 8.6.
+The [approval-only profiles design](2026-11-19-approval-only-profiles-design.md) defines
+the current platform and org inputs. Config accepts `devices.outsideSandbox`,
+`devices.network.default` and `devices.network.ceiling`. Environment overrides win over
+file or Nacos, then configured fields win over deployment settings. The admin console
+writes `devicesOutsideSandbox` and `devicesNetwork`. Orgs write `outsideSandbox` and
+`deviceNetwork` under the platform ceiling. A missing override follows the next ceiling,
+and an invalid current stored value fails closed.
 
-| Surface | Exact replacement / stored representation | Conversion and authority behavior |
-| --- | --- | --- |
-| Startup config | optional `devices.fullAccess: "allowed" | "off"`; env `CAPYBARA_DEVICES__FULL_ACCESS`; same key in file/Nacos | Translate old `devices.autoMode`/`CAPYBARA_DEVICES__AUTO_MODE` allowed/off without changing source presence. No schema default on the config field. Effective precedence remains env > file/Nacos winning source > deployment setting > allowed default. Explicit invalid source values fail validation. |
-| Deployment setting | key `devicesFullAccess`; value strict `{permission?:"allowed"|"off"}` | `devicesAutoMode:{mode:x}` maps to `{permission:x}`; absent/empty remains follow default. Invalid stored value becomes explicit off plus warning, never absent. Conflicting old/new stored values stop migration rather than pick a wider value. |
-| Admin settings GET/PUT exported schema | `devicesFullAccess:{permission,source}` read; patch `{devicesFullAccess:{permission:"allowed"|"off"|null}}` | null removes the stored override; configured value remains read-only with its actual env/file/Nacos source. Preserve current admin authorization and audit. Replace old DevicesAutoMode* exported schema consumers and operation parity together. |
-| Org stored settings / exported GET/PATCH | `fullAccess?:"allowed"|"off"`; PATCH accepts the same plus null | Rename valid old autoMode exactly; absent follows platform, null patch removes override; invalid stored value reads/stores off with warning. Org allowed cannot exceed platform off. Session-only widening checks and stored cloudNetwork-delta checks remain; API tokens/Platform tool may only narrow. Replace old public field and error/copy names coherently. |
-| Cloud per-device authority | `ownerCeiling:{fullAccess:boolean}` plus internal persisted `outerNetwork:{kind:"open-public"|"allowlist",hosts:string[]}` and migration provenance | Compute from old **effective** authority below. False stays explicit even after a later platform/org widening; a human owner must deliberately widen and obtain fresh conversation consent. Device PATCH exposes only the explicit Full ceiling, not a way around administrator network limits. |
-| Local owner policy | version 2 ownerCeiling already specified above | Preserve raw owner auto=true even beneath platform/org off; effective Full remains false. No platform migration writes a stronger local owner policy. |
-
-Provide a bounded offline `capybara config migrate-permissions` conversion command in phase 8.4, owned with config schema/startup tooling: take an explicit input file and output file, preserve unrelated keys and source-specific values, reject conflicting old/new keys, print required env-variable renames without printing unrelated secrets. For Nacos, produce the converted candidate and required key replacement; use the existing reviewed config publication path to apply it, not a second remote writer. Env values are replaced by the deployment operator before restart; do not silently edit a process environment or silently ignore a still-present old variable. At activation the normal env/file/Nacos parser explicitly rejects old permission keys with an actionable conversion message. Migration-only parsing is not a runtime alias. SQL/transaction migration handles stored settings; applied migrations remain immutable.
-
-**Existing 6c publication remains the sole publisher.** Evolve its projection to version 2 with fixed property order `{version:2,fullAccess:{kind:"deployment-setting"}|{kind:"configured",value:"allowed"|"off"},egress,orgHosts,allowHosts}`; normalized hosts remain sorted/deduplicated, the 64-KiB bound remains, and SHA-256 is over the exact canonical JSON. Configured-versus-DB is part of the projection; resolved DB fallback still reads under the same platform authority lock. Neither source labels nor secrets enter the hash.
-
-The one-time conversion validates the old stored projection with the old canonical algorithm and exact old fingerprint, computes the v2 projection and converts stored setting/org keys in the **same existing authority publication transaction**, comparing the old fingerprint as CAS predecessor. A format-only equivalent projection publishes the new fingerprint/barrier but does not fabricate a widening, blanket-reset Full consent or cancel work. Any actual semantic change goes through the existing `PermissionCeilingWrites` selector/epoch/transition/outbox flow. Mismatch/corrupt predecessor aborts; do not label every old hash current or initialize over it. New-config startup compares against the published v2 hash; explicit `--activate-permission-config <expectedActiveHash>` and same-next idempotence retain 6c semantics. Old replicas retain their old local hash and fail assertCurrent after publication; the coordinated rollout must fence/drain them before release. File/Nacos reload publishes CAS before exposing local config, with existing rollback/startup cancellation/unknown-commit behavior unchanged. No second publisher, no forced reset of publication rows.
+File, Nacos and environment inputs all undergo strict schema validation, including whole-section
+environment overrides. Publication validates the current version 3 projection, with configured
+or delegated outside-sandbox and network sources, egress, org hosts and the canonical host list.
+It fingerprints the canonical nonsecret projection. The platform authority lock orders
+publication against settings writes and operation admission. A valid predecessor and matching
+compare-and-swap permit a change through live reload or explicit startup activation. Semantic
+changes update revisions and owe exact revocations in the same transaction. The active fingerprint
+continues to fence stale replicas. See [permission config activation](2026-11-16-permission-config-activation-design.md).
 
 **Device lifecycle after the pre-release cleanup.** Operators recreate rc devices and
 review permission settings under the current keys. Device operation admission uses the current

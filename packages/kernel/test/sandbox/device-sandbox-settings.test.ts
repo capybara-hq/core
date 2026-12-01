@@ -9,11 +9,7 @@ import {
   applyDevicesOutsideSandboxPatch,
   DEVICES_NETWORK_SETTING,
   DEVICES_OUTSIDE_SANDBOX_SETTING,
-  LEGACY_DEVICES_AUTO_MODE_SETTING,
-  LEGACY_DEVICES_FULL_ACCESS_SETTING,
   orgDeviceSandboxOf,
-  parseLegacyStoredDevicesAutoMode,
-  parseLegacyStoredDevicesFullAccess,
   parseStoredDevicesNetwork,
   parseStoredDevicesOutsideSandbox,
   readDeviceSandboxSettings,
@@ -142,41 +138,14 @@ describe("readDeviceSandboxSettings (config > db > default)", () => {
   });
 });
 
-describe("old platform keys (read narrower until the publication converts them)", () => {
-  it("an old off reads as outside off and the allowlist ceiling; allowed reads as allowed", async () => {
-    for (const [key, value] of [
-      [LEGACY_DEVICES_FULL_ACCESS_SETTING, { permission: "off" }],
-      [LEGACY_DEVICES_AUTO_MODE_SETTING, { mode: "off" }],
-    ] as const) {
-      await db.deleteFrom("deployment_settings").execute();
-      await store(key, value);
-      expect(await readDeviceSandboxSettings(db, configOf())).toEqual({
-        outsideSandbox: "off",
-        network: { default: "allowlist", ceiling: "allowlist" },
-      });
-    }
-    await db.deleteFrom("deployment_settings").execute();
-    await store(LEGACY_DEVICES_FULL_ACCESS_SETTING, { permission: "allowed" });
-    expect(await readDeviceSandboxSettings(db, configOf())).toEqual({
-      outsideSandbox: "allowed",
-      network: { default: "open", ceiling: "open" },
-    });
-  });
-
-  it("never widens a new key: the narrower of the old and the new wins", async () => {
-    await store(DEVICES_OUTSIDE_SANDBOX_SETTING, { permission: "allowed" });
-    await store(LEGACY_DEVICES_FULL_ACCESS_SETTING, { permission: "off" });
-    expect((await readDeviceSandboxSettings(db, configOf())).outsideSandbox).toBe("off");
-    await store(LEGACY_DEVICES_FULL_ACCESS_SETTING, { permission: "maybe" });
-    expect((await readDeviceSandboxSettings(db, configOf())).outsideSandbox).toBe("off");
-  });
-
-  it("a network stored in step with an old off is not narrowed again", async () => {
-    await store(DEVICES_OUTSIDE_SANDBOX_SETTING, { permission: "off" });
-    await store(LEGACY_DEVICES_FULL_ACCESS_SETTING, { permission: "off" });
-    await store(DEVICES_NETWORK_SETTING, { ceiling: "open" });
-    expect((await readDeviceSandboxSettings(db, configOf())).network.ceiling).toBe("open");
-  });
+it("ignores retired platform keys when current choices are absent or conflict", async () => {
+  await store("devicesFullAccess", { permission: "off" });
+  await store("devicesAutoMode", { mode: "off" });
+  const defaults = { outsideSandbox: "allowed", network: { default: "open", ceiling: "open" } };
+  expect(await readDeviceSandboxSettings(db, configOf())).toEqual(defaults);
+  await store(DEVICES_OUTSIDE_SANDBOX_SETTING, { permission: "allowed" });
+  await store(DEVICES_NETWORK_SETTING, { ceiling: "open" });
+  expect(await readDeviceSandboxSettings(db, configOf())).toEqual(defaults);
 });
 
 describe("pure parsers and patches", () => {
@@ -190,26 +159,6 @@ describe("pure parsers and patches", () => {
     expect(parseStoredDevicesNetwork({ default: "open" })).toEqual({ default: "open" });
     expect(parseStoredDevicesNetwork({ mode: "open" })).toEqual({
       default: "allowlist",
-      ceiling: "allowlist",
-    });
-  });
-
-  it("convert the old keys exactly, an off with the allowlist ceiling, never wider", () => {
-    expect(parseLegacyStoredDevicesFullAccess({ permission: "allowed" })).toEqual({
-      outsideSandbox: { permission: "allowed" },
-      network: {},
-    });
-    expect(parseLegacyStoredDevicesFullAccess({})).toEqual({ outsideSandbox: {}, network: {} });
-    for (const off of [{ permission: "off" }, { permission: "maybe" }, "off", null])
-      expect(parseLegacyStoredDevicesFullAccess(off)).toEqual({
-        outsideSandbox: { permission: "off" },
-        network: { ceiling: "allowlist" },
-      });
-    expect(parseLegacyStoredDevicesAutoMode({ mode: "allowed" })).toEqual({
-      outsideSandbox: { permission: "allowed" },
-      network: {},
-    });
-    expect(parseLegacyStoredDevicesAutoMode({ mode: "off" }).network).toEqual({
       ceiling: "allowlist",
     });
   });
@@ -240,69 +189,25 @@ describe("pure parsers and patches", () => {
   });
 });
 
-describe("orgDeviceSandboxOf (org stored keys, the Migration table)", () => {
-  it("absent stays absent: the org follows the platform", () => {
-    expect(orgDeviceSandboxOf({})).toEqual({});
-    expect(orgDeviceSandboxOf({ cloudNetwork: { mode: "open" } })).toEqual({});
-    expect(orgDeviceSandboxOf({ fullAccess: "allowed" })).toEqual({ outsideSandbox: "allowed" });
+describe("orgDeviceSandboxOf", () => {
+  it("ignores retired org settings and follows only current choices", () => {
+    const retired = { autoMode: "off", fullAccess: "off", cloudNetwork: { mode: "allowlist" } };
+    expect(orgDeviceSandboxOf(retired)).toEqual({});
+    const current = { outsideSandbox: "allowed", deviceNetwork: { default: "open" } };
+    expect(orgDeviceSandboxOf({ ...retired, ...current })).toEqual(current);
   });
 
-  it("cloudNetwork allowlist becomes the allowlist ceiling, keeping the host delta", () => {
-    const hosts = { base: "none", extraHosts: ["pypi.org"], excludedHosts: ["github.com"] };
-    expect(orgDeviceSandboxOf({ cloudNetwork: { mode: "allowlist", ...hosts } })).toEqual({
-      deviceNetwork: { ceiling: "allowlist", ...hosts },
-    });
-    expect(orgDeviceSandboxOf({ cloudNetwork: { mode: "open", ...hosts } })).toEqual({
-      deviceNetwork: hosts,
-    });
-    // an invalid old value reads as the empty allowlist, as before
-    expect(orgDeviceSandboxOf({ cloudNetwork: { mode: "wide" } })).toEqual({
+  it("narrows invalid current choices even with permissive retired values", () => {
+    expect(
+      orgDeviceSandboxOf({
+        fullAccess: "allowed",
+        cloudNetwork: { mode: "open" },
+        outsideSandbox: "unknown",
+        deviceNetwork: { default: "unknown" },
+      }),
+    ).toEqual({
+      outsideSandbox: "off",
       deviceNetwork: { default: "allowlist", ceiling: "allowlist", base: "none" },
-    });
-  });
-
-  it("fullAccess / autoMode off becomes outside off and the allowlist ceiling", () => {
-    for (const key of ["fullAccess", "autoMode"])
-      expect(
-        orgDeviceSandboxOf({ [key]: "off", cloudNetwork: { extraHosts: ["a.example"] } }),
-      ).toEqual({
-        outsideSandbox: "off",
-        deviceNetwork: { ceiling: "allowlist", extraHosts: ["a.example"] },
-      });
-    expect(orgDeviceSandboxOf({ fullAccess: "maybe" })).toEqual({
-      outsideSandbox: "off",
-      deviceNetwork: { ceiling: "allowlist" },
-    });
-  });
-
-  it("the new keys win only when the old ones are in step; a divergent old key narrows", () => {
-    // in step: what a write leaves next to the new keys
-    expect(
-      orgDeviceSandboxOf({
-        outsideSandbox: "off",
-        fullAccess: "off",
-        deviceNetwork: { ceiling: "open", extraHosts: ["a.example"] },
-        cloudNetwork: { extraHosts: ["a.example"] },
-      }),
-    ).toEqual({
-      outsideSandbox: "off",
-      deviceNetwork: { ceiling: "open", extraHosts: ["a.example"] },
-    });
-    // the follow marker a write leaves while old keys are stored
-    expect(
-      orgDeviceSandboxOf({ outsideSandbox: "off", fullAccess: "off", deviceNetwork: {} }),
-    ).toEqual({ outsideSandbox: "off" });
-    // an old replica wrote its keys after the new ones: the narrower wins
-    expect(
-      orgDeviceSandboxOf({
-        outsideSandbox: "allowed",
-        fullAccess: "off",
-        deviceNetwork: { extraHosts: ["a.example", "b.example"] },
-        cloudNetwork: { mode: "allowlist", extraHosts: ["a.example"] },
-      }),
-    ).toEqual({
-      outsideSandbox: "off",
-      deviceNetwork: { ceiling: "allowlist", extraHosts: ["a.example"] },
     });
   });
 });

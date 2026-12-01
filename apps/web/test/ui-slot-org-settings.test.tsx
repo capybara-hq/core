@@ -7,6 +7,7 @@ import type { UiContributionItem } from "../src/lib/ui";
 import { json, lastStubRoutes, stubApi } from "./support/api";
 import { FakeEventSource } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
+import { ORG_SETTINGS } from "./support/org-settings";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 
@@ -30,7 +31,7 @@ const section: UiContributionItem = {
 
 function api(items: UiContributionItem[]) {
   return stubApi({
-    [`GET ${ORG}/settings`]: () => json(200, { settings: { toolSearch: "on" } }),
+    [`GET ${ORG}/settings`]: () => json(200, ORG_SETTINGS),
     [`GET ${ORG}/ui/contributions`]: () => json(200, { items }),
     [`GET ${ORG}/network-allowances`]: () => json(200, { allowances: [] }),
     [`GET ${ORG}/ui/views/fake-tools-ui/org-admin`]: () =>

@@ -7,7 +7,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
-import { parseOrgSettings } from "../../src/orgs/settings.service.js";
 
 /**
  * 0134_org_cloud_network_delta.sql: an org's stored cloudNetwork list (`allowHosts`) becomes
@@ -89,12 +88,6 @@ describe("0134 org cloud network delta", () => {
         extraHosts: ["registry.npmjs.org", "pypi.org", "github.com"],
       },
       toolSearch: "off",
-    });
-    // the current reader converts it (approval-only profiles: the allowlist becomes the ceiling)
-    expect(parseOrgSettings(await settingsOf("o_list")).deviceNetwork).toEqual({
-      ceiling: "allowlist",
-      base: "none",
-      extraHosts: ["registry.npmjs.org", "pypi.org", "github.com"],
     });
   });
 

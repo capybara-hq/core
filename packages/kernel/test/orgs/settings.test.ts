@@ -182,13 +182,10 @@ describe("org outsideSandbox", () => {
     expect(parseOrgSettings({ outsideSandbox: "maybe" }).outsideSandbox).toBe("off");
     expect(parseOrgSettings({ outsideSandbox: null }).outsideSandbox).toBe("off");
     expect(parseOrgSettings({}).outsideSandbox).toBeUndefined();
-    // old stored keys the publication conversion has not reached yet are read too and the
-    // narrower wins (fail closed)
-    expect(parseOrgSettings({ fullAccess: "allowed" }).outsideSandbox).toBe("allowed");
+    expect(parseOrgSettings({ fullAccess: "allowed" }).outsideSandbox).toBeUndefined();
     expect(parseOrgSettings({ autoMode: "off", outsideSandbox: "allowed" }).outsideSandbox).toBe(
-      "off",
+      "allowed",
     );
-    expect(parseOrgSettings({ fullAccess: "maybe" }).outsideSandbox).toBe("off");
   });
 
   it("the Platform tool / an API token may turn it off, never allow it", async () => {
