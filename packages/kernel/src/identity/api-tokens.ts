@@ -250,16 +250,7 @@ export class ApiTokenService {
   }
 
   async revokeAllPersonal(accountId: string): Promise<void> {
-    await asPlatform("Revoke all personal tokens for an account", async () => {
-      // org-filter: deployment-wide account token revocation (personal tokens have a null org_id).
-      await this.db
-        .updateTable("api_tokens")
-        .set({ revoked_at: sql<Date>`now()` })
-        .where("kind", "=", "personal")
-        .where("account_id", "=", accountId)
-        .where("revoked_at", "is", null)
-        .execute();
-    });
+    await revokePersonalTokens(this.db, accountId);
   }
 
   private scoped<
@@ -291,4 +282,18 @@ export class ApiTokenService {
       .executeTakeFirstOrThrow();
     return { token, record: toRecord(row) };
   }
+}
+
+/** Revokes the account-wide credentials in the caller's transaction. */
+export async function revokePersonalTokens(db: KernelDb, accountId: string): Promise<void> {
+  await asPlatform("Revoke all personal tokens for an account", async () => {
+    // org-filter: deployment-wide account token revocation (personal tokens have a null org_id).
+    await db
+      .updateTable("api_tokens")
+      .set({ revoked_at: sql<Date>`now()` })
+      .where("kind", "=", "personal")
+      .where("account_id", "=", accountId)
+      .where("revoked_at", "is", null)
+      .execute();
+  });
 }

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { usableTemplates } from "../../src/agents/templates.js";
 import { connectorTemplateState } from "../../src/catalog/component-state.js";
 import { PluginScopeSync } from "../../src/catalog/scope-sync.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { SkillsService } from "../../src/skills/skills.service.js";
 import { usableSkills } from "../../src/skills/usable.js";
 import { createOrgWithProviders } from "../helpers/runs.js";
@@ -41,6 +42,11 @@ beforeEach(async () => {
   await env.db.deleteFrom("agent_versions").execute();
   await env.db.deleteFrom("agents").execute();
 });
+
+const needsConfig = (itemId: string) =>
+  withOrgScope(env.orgId, () =>
+    env.k.app.get(PluginScopeSync).needsConfig(env.orgId, itemId, "1.0.0"),
+  );
 
 const skillNames = async (orgId: string) =>
   (await usableSkills(env.db, orgId)).map((s) => `${s.origin}:${s.name}`);
@@ -99,11 +105,13 @@ async function agentUsing(skillId: string): Promise<string> {
 /** An org's own skill (no provenance), written like an upload. */
 const ownSkill = (orgId: string, name: string, actor = env.rootId) => {
   const md = new TextEncoder().encode(SKILL_MD(name));
-  return env.k.app.get(SkillsService).createVersionFromFiles(orgId, actor, {
-    name,
-    description: "Mine.",
-    files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
-  });
+  return withOrgScope(orgId, () =>
+    env.k.app.get(SkillsService).createVersionFromFiles(orgId, actor, {
+      name,
+      description: "Mine.",
+      files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
+    }),
+  );
 };
 
 async function previewScope(kind: string, id: string, body: Record<string, unknown>) {
@@ -668,8 +676,7 @@ describe("fix round 1", () => {
       if (off === "disabled") {
         await env.db.updateTable("platform_connector_templates").set({ disabled: true }).execute();
       }
-      const sync = env.k.app.get(PluginScopeSync);
-      expect(await sync.needsConfig(env.orgId, itemId, "1.0.0"), off).toBe(false);
+      expect(await needsConfig(itemId), off).toBe(false);
       const bare = await install(env.boss, env, itemId);
       expect(bare.statusCode, `${off}: ${bare.body}`).toBe(201);
       expect(await liveConnectors(), off).toEqual([]);
@@ -683,8 +690,7 @@ describe("fix round 1", () => {
       .updateTable("platform_connector_templates")
       .set({ file: sql`file || '{"defaultEnabled": false}'::jsonb` })
       .execute();
-    const sync = env.k.app.get(PluginScopeSync);
-    expect(await sync.needsConfig(env.orgId, itemId, "1.0.0")).toBe(false);
+    expect(await needsConfig(itemId)).toBe(false);
     const bare = await install(env.boss, env, itemId);
     expect(bare.statusCode, bare.body).toBe(201);
     expect(await liveConnectors()).toEqual([]);
@@ -823,9 +829,7 @@ describe("fix round 1", () => {
   it("a template on in the org: makes a connector, never a reason to wait; switched off after the install, its connector stays and the preview counts it", async () => {
     const itemId = await seedPlugin(env, { name: "github", skills: [] });
     tplId = await templateId();
-    expect(await env.k.app.get(PluginScopeSync).needsConfig(env.orgId, itemId, "1.0.0")).toBe(
-      false,
-    );
+    expect(await needsConfig(itemId)).toBe(false);
     expect((await install(env.boss, env, itemId, ghBody)).statusCode).toBe(201);
     const [conn] = await liveConnectors();
     const linked = await env.db

@@ -81,7 +81,6 @@
     "inbox/automation-attention.test.ts",
     "platform/ops-agent-register-skill.test.ts",
     "platform/ops-automations.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
@@ -119,7 +118,6 @@
     "inbox/automation-attention.test.ts",
     "platform/ops-agent-register-skill.test.ts",
     "platform/ops-automations.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
@@ -173,7 +171,6 @@
     "inbox/automation-attention.test.ts",
     "platform/ops-agent-register-skill.test.ts",
     "platform/ops-automations.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
@@ -222,7 +219,6 @@
     "agents/subagents-definition.test.ts",
     "platform/ops-agent-register-skill.test.ts",
     "platform/ops-automations.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
@@ -1141,11 +1137,6 @@
     "tools/sandbox/read-images.test.ts",
     "tools/web-fetch-extract.test.ts"
   ],
-  "packages/kernel/src/catalog/catalog-files.ts|sweepDisplayFiles|plugin_import_staging|d4575f02cb533e7d": [
-    "catalog/org-upload.test.ts",
-    "catalog/plugin-import.test.ts",
-    "client/client-builds.test.ts"
-  ],
   "packages/kernel/src/catalog/catalog-items.ts|countInstalls|extension_org_configs|c694dd90a7d2ff92": [
     "platform/appearance-ops.test.ts",
     "platform/ops-inbox.test.ts"
@@ -1153,29 +1144,16 @@
   "packages/kernel/src/catalog/catalog-items.ts|countInstalls|plugin_installs|19a8244775f11617": [
     "platform/appearance-ops.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-inbox.test.ts"
   ],
   "packages/kernel/src/catalog/catalog-items.ts|itemScopeFacts|catalog_item_scope_orgs|81c0c0b7915194b9": [
-    "extensions/bootstrap-default-theme.test.ts",
-    "extensions/bootstrap-git-cli.test.ts",
-    "extensions/bootstrap-git.test.ts",
-    "extensions/bootstrap.test.ts",
-    "extensions/single-provider.test.ts",
     "platform/appearance-ops.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-inbox.test.ts"
   ],
   "packages/kernel/src/catalog/catalog-items.ts|itemScopeFacts|plugin_installs|a7658c0ab0ed67d9": [
-    "extensions/bootstrap-default-theme.test.ts",
-    "extensions/bootstrap-git-cli.test.ts",
-    "extensions/bootstrap-git.test.ts",
-    "extensions/bootstrap.test.ts",
-    "extensions/single-provider.test.ts",
     "platform/appearance-ops.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-inbox.test.ts"
   ],
   "packages/kernel/src/catalog/catalog-scope.service.ts|CatalogScopeService.compute|catalog_item_org_switches|842bd0d34bdcc9aa": [
@@ -1208,55 +1186,27 @@
   "packages/kernel/src/catalog/component-promotion.ts|readOrgRow|agent_templates|6877bf7e17eacd52": [
     "skills/promote-on-share.test.ts"
   ],
-  "packages/kernel/src/catalog/component-scope.service.ts|ComponentScopeService.effectiveScope|catalog_item_scope_orgs|a7fae9ebcbd97b6d": [
-    "platform/ops-skills-components.test.ts"
-  ],
-  "packages/kernel/src/catalog/component-scope.service.ts|ComponentScopeService.linkedCopies|agent_templates|b161854812c6d3a1": [
-    "platform/ops-skills-components.test.ts"
-  ],
-  "packages/kernel/src/catalog/component-scope.service.ts|ComponentScopeService.linkedCopies|skills|b24657d3ddea6315": [
-    "platform/ops-skills-components.test.ts"
-  ],
-  "packages/kernel/src/catalog/component-scope.service.ts|ComponentScopeService.listed|component_scope_orgs|0b81322b54a0790c": [
-    "platform/ops-skills-components.test.ts"
-  ],
   "packages/kernel/src/catalog/component-scope.service.ts|ComponentScopeService.orgOwned|skills|f1b5add99bd67dee": [
-    "platform/ops-skills-components.test.ts",
     "platform/ops-uploads.test.ts"
-  ],
-  "packages/kernel/src/catalog/component-scope.service.ts|ComponentScopeService.setSwitch|component_org_switches|f65e967b5269067f": [
-    "platform/ops-skills-components.test.ts"
-  ],
-  "packages/kernel/src/catalog/component-scope.service.ts|ComponentScopeService.writeScope|component_scope_orgs|0111a0fdee002255": [
-    "platform/ops-skills-components.test.ts"
-  ],
-  "packages/kernel/src/catalog/component-scope.service.ts|ComponentScopeService.writeScope|component_scope_orgs|f3a8942fce0a3454": [
-    "platform/ops-skills-components.test.ts"
   ],
   "packages/kernel/src/catalog/component-state.ts|agentDefinitionRefs|agents|70af59f2ebc8776c": [
     "catalog/platform-inbox.test.ts",
     "catalog/platform-update.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/catalog/component-state.ts|agentDefinitionRefs|connectors|905dc0e80bac10c1": [
     "catalog/platform-inbox.test.ts",
     "catalog/platform-update.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
-    "platform/ops-domains-rest.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "platform/ops-domains-rest.test.ts"
   ],
   "packages/kernel/src/catalog/component-state.ts|clashingOrgSkills|skills|9574dee51c239ef3": [
     "catalog/platform-update.test.ts",
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/catalog/component-state.ts|loadScopeState|catalog_item_scope_orgs|087f6009fe19941c": [
     "agents/theme-avatars.test.ts",
-    "catalog/component-scope.test.ts",
     "catalog/platform-update.test.ts",
     "catalog/scope-sync.test.ts",
     "catalog/share-gate.test.ts",
@@ -1265,9 +1215,7 @@
     "extensions/bootstrap-default-theme.test.ts",
     "platform/appearance-ops.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-skills-components.test.ts",
     "platform/ops-uploads.test.ts",
     "platform/ops-workspace.test.ts",
     "themes/public-routes.test.ts",
@@ -1276,7 +1224,6 @@
   ],
   "packages/kernel/src/catalog/component-state.ts|loadScopeState|component_org_switches|09a15e763f7393a4": [
     "agents/theme-avatars.test.ts",
-    "catalog/component-scope.test.ts",
     "catalog/platform-update.test.ts",
     "catalog/scope-sync.test.ts",
     "catalog/share-gate.test.ts",
@@ -1285,9 +1232,7 @@
     "extensions/bootstrap-default-theme.test.ts",
     "platform/appearance-ops.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-skills-components.test.ts",
     "platform/ops-uploads.test.ts",
     "platform/ops-workspace.test.ts",
     "skills/promote-on-share.test.ts",
@@ -1297,7 +1242,6 @@
   ],
   "packages/kernel/src/catalog/component-state.ts|loadScopeState|component_scope_orgs|88f6ecc746f4042c": [
     "agents/theme-avatars.test.ts",
-    "catalog/component-scope.test.ts",
     "catalog/platform-update.test.ts",
     "catalog/scope-sync.test.ts",
     "catalog/share-gate.test.ts",
@@ -1306,9 +1250,7 @@
     "extensions/bootstrap-default-theme.test.ts",
     "platform/appearance-ops.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-skills-components.test.ts",
     "platform/ops-uploads.test.ts",
     "platform/ops-workspace.test.ts",
     "skills/promote-on-share.test.ts",
@@ -1318,7 +1260,6 @@
   ],
   "packages/kernel/src/catalog/component-state.ts|loadScopeState|plugin_installs|54cd14963cbfbe8a": [
     "agents/theme-avatars.test.ts",
-    "catalog/component-scope.test.ts",
     "catalog/platform-update.test.ts",
     "catalog/scope-sync.test.ts",
     "catalog/share-gate.test.ts",
@@ -1327,9 +1268,7 @@
     "extensions/bootstrap-default-theme.test.ts",
     "platform/appearance-ops.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-skills-components.test.ts",
     "platform/ops-uploads.test.ts",
     "platform/ops-workspace.test.ts",
     "themes/public-routes.test.ts",
@@ -1341,79 +1280,41 @@
   ],
   "packages/kernel/src/catalog/component-state.ts|referenceIds|skills|a3847a1e051c2dbf": [
     "catalog/platform-update.test.ts",
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/catalog/marketplaces.service.ts|MarketplacesService.views|secrets|9ec65c6cc521a51c": [
-    "catalog/claude-import.test.ts",
-    "catalog/git-marketplaces.test.ts",
-    "catalog/marketplaces.test.ts",
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts"
+    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/catalog/org-catalog.service.ts|OrgCatalogService.isOrgAdmin|memberships|370c975621725ad0": [
     "platform/ops-catalog-admin.test.ts",
     "platform/ops-catalog.test.ts",
-    "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "platform/ops-connectors-person-fields.test.ts"
   ],
   "packages/kernel/src/catalog/org-catalog.service.ts|OrgCatalogService.list|catalog_item_org_switches|aef8468fcd701962": [
     "platform/ops-catalog-admin.test.ts",
     "platform/ops-catalog.test.ts",
-    "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "platform/ops-connectors-person-fields.test.ts"
   ],
   "packages/kernel/src/catalog/org-catalog.service.ts|OrgCatalogService.list|catalog_item_scope_orgs|7ea54462f95b1a04": [
     "platform/ops-catalog-admin.test.ts",
     "platform/ops-catalog.test.ts",
-    "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "platform/ops-connectors-person-fields.test.ts"
   ],
   "packages/kernel/src/catalog/org-catalog.service.ts|OrgCatalogService.list|catalog_requests|1727af081720e262": [
     "platform/ops-catalog-admin.test.ts",
     "platform/ops-catalog.test.ts",
-    "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "platform/ops-connectors-person-fields.test.ts"
   ],
   "packages/kernel/src/catalog/org-catalog.service.ts|OrgCatalogService.list|plugin_installs|08437de81dbb8d59": [
     "platform/ops-catalog-admin.test.ts",
     "platform/ops-catalog.test.ts",
-    "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts"
-  ],
-  "packages/kernel/src/catalog/org-catalog.service.ts|OrgCatalogService.liveInstall|plugin_installs|f423170d35b92e64": [
-    "platform/ops-catalog.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "platform/ops-connectors-person-fields.test.ts"
   ],
   "packages/kernel/src/catalog/org-catalog.service.ts|OrgCatalogService.uninstall|plugin_installs|11be8b1d747666b3": [
     "platform/ops-catalog-admin.test.ts"
   ],
-  "packages/kernel/src/catalog/org-catalog.service.ts|OrgCatalogService.visibleItem|catalog_item_scope_orgs|8ad614844fa02424": [
-    "platform/ops-catalog.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts"
-  ],
-  "packages/kernel/src/catalog/owned-items.ts|OwnedItems.orgSkill|skills|0f95040269c1e878": [
-    "platform/ops-skills-components.test.ts"
-  ],
-  "packages/kernel/src/catalog/owned-items.ts|OwnedItems.orgSkill|skills|ffb4829363c40ac4": [
-    "platform/ops-skills-components.test.ts"
-  ],
-  "packages/kernel/src/catalog/owned-items.ts|OwnedItems.ownedComponent|skills|2ecee2513fb457ba": [
-    "platform/ops-skills-components.test.ts"
-  ],
   "packages/kernel/src/catalog/owned-items.ts|OwnedItems.setComponentShareable|agent_templates|19c135b9ce354c67": [
     "platform/ops-domains-rest.test.ts"
-  ],
-  "packages/kernel/src/catalog/owned-items.ts|OwnedItems.setComponentShareable|skills|247ddb5d6ab33609": [
-    "platform/ops-skills-components.test.ts"
   ],
   "packages/kernel/src/catalog/owned-items.ts|OwnedItems.uninstallInOwner|plugin_installs|f1953c9c2b9f96e1": [
     "platform/ops-catalog-admin.test.ts"
@@ -1431,20 +1332,6 @@
   "packages/kernel/src/catalog/plugin-connectors.ts|switchOffItemConnectors|connectors|41d79d69137871d0": [
     "platform/ops-catalog-admin.test.ts"
   ],
-  "packages/kernel/src/catalog/plugin-import.ts|PluginImport.commit|plugin_import_staging|63ae561e540b2f4b": [
-    "extensions/bootstrap-default-theme.test.ts",
-    "extensions/bootstrap-git-cli.test.ts",
-    "extensions/bootstrap-git.test.ts",
-    "extensions/bootstrap.test.ts",
-    "extensions/single-provider.test.ts"
-  ],
-  "packages/kernel/src/catalog/plugin-import.ts|PluginImport.confirm|plugin_import_staging|0047508821ba2c08": [
-    "extensions/bootstrap-default-theme.test.ts",
-    "extensions/bootstrap-git-cli.test.ts",
-    "extensions/bootstrap-git.test.ts",
-    "extensions/bootstrap.test.ts",
-    "extensions/single-provider.test.ts"
-  ],
   "packages/kernel/src/catalog/plugin-import.ts|PluginImport.stagedTarget|plugin_import_staging|936a03269e787be7": [
     "platform/ops-uploads.test.ts"
   ],
@@ -1452,11 +1339,6 @@
     "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-import.ts|PluginImport.writeStaging|plugin_import_staging|b3b8600822359093": [
-    "extensions/bootstrap-default-theme.test.ts",
-    "extensions/bootstrap-git-cli.test.ts",
-    "extensions/bootstrap-git.test.ts",
-    "extensions/bootstrap.test.ts",
-    "extensions/single-provider.test.ts",
     "platform/ops-uploads.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.addMissingDependencies|plugin_installs|4e9cc5152fe44792": [
@@ -1468,26 +1350,19 @@
     "orgs/org-delete-owned.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.assertKeepsPlatformDefault|plugin_installs|dcc3156d6bf74fc0": [
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts"
+    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.createInstallRow|plugin_installs|6bea372f46a64086": [
     "catalog/org-upload-update.test.ts",
     "catalog/platform-inbox.test.ts",
     "catalog/scope-sync.test.ts",
-    "catalog/template-connectors-ensure.test.ts",
-    "platform/ops-catalog.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "catalog/template-connectors-ensure.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.createInstallRow|plugin_installs|acaaee4d4293bb38": [
     "catalog/org-upload-update.test.ts",
     "catalog/platform-inbox.test.ts",
     "catalog/scope-sync.test.ts",
-    "catalog/template-connectors-ensure.test.ts",
-    "platform/ops-catalog.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "catalog/template-connectors-ensure.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.createSwitchedOnTemplateConnectorIn|plugin_installs|c044e5ef6d262cc2": [
     "catalog/template-connectors-ensure.test.ts"
@@ -1498,8 +1373,7 @@
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.heir|plugin_installs|5ca4a4f0a4f51aee": [
     "catalog/platform-inbox.test.ts",
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts"
+    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.list|plugin_installs|62c4c5068c32e1fa": [
     "platform/ops-catalog-admin.test.ts"
@@ -1507,34 +1381,25 @@
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.list|plugin_installs|6b2fed2aeb0fb2a9": [
     "catalog/org-upload-update.test.ts",
     "catalog/platform-inbox.test.ts",
-    "catalog/scope-sync.test.ts",
-    "platform/ops-catalog.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "catalog/scope-sync.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.liveTemplateConnectors|connectors|699708cba8eda871": [
-    "catalog/template-connectors-ensure.test.ts",
-    "platform/ops-catalog.test.ts"
+    "catalog/template-connectors-ensure.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.liveTemplateConnectors|connectors|ad02dfae42b09d94": [
     "catalog/platform-update.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-connectors-person-fields.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.markInstalled|plugin_installs|0ca63dbf668a849a": [
     "catalog/org-upload-update.test.ts",
     "catalog/platform-inbox.test.ts",
     "catalog/scope-sync.test.ts",
-    "catalog/template-connectors-ensure.test.ts",
-    "platform/ops-catalog.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "catalog/template-connectors-ensure.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.previewUninstall|plugin_installs|fdfc73f08d03a71a": [
     "catalog/platform-update.test.ts",
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts"
+    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.recordTemplateConnectorIn|plugin_installs|f423170d35b92e64": [
     "catalog/platform-update.test.ts",
@@ -1542,73 +1407,56 @@
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.uninstallIn|plugin_installs|44fa29f744d4c620": [
     "catalog/platform-inbox.test.ts",
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts"
+    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.uninstallIn|plugin_installs|695cc1bbafdecb75": [
     "catalog/platform-inbox.test.ts",
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts"
+    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.uninstallIn|plugin_installs|ab0e96f2125b71cd": [
     "catalog/platform-inbox.test.ts",
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts"
+    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.uninstallIn|plugin_installs|dcc3156d6bf74fc0": [
     "catalog/platform-inbox.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|PluginInstaller.writeUninstall|plugin_installs|b3962d64de113434": [
     "catalog/platform-inbox.test.ts",
-    "catalog/scope-sync.test.ts",
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts"
+    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|upsertOrgSwitch|catalog_item_org_switches|5291ee5b71cdea2b": [
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-install.ts|visit|plugin_installs|b3962d64de113434": [
     "catalog/platform-update.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-upgrade.ts|PlatformPluginUpdater.commit|plugin_installs|289e9317d70e8987": [
-    "catalog/platform-update.test.ts",
-    "platform/ops-catalog.test.ts"
+    "catalog/platform-update.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-upgrade.ts|PlatformPluginUpdater.diff|catalog_item_scope_orgs|a7fae9ebcbd97b6d": [
     "catalog/platform-update.test.ts"
-  ],
-  "packages/kernel/src/catalog/plugin-upgrade.ts|PlatformPluginUpdater.diff|connectors|f7b12a3a8fc6a993": [
-    "platform/ops-catalog.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-upgrade.ts|PlatformPluginUpdater.diff|skills|6df1e02f7a7981ae": [
     "catalog/platform-update.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-upgrade.ts|PlatformPluginUpdater.lockUpdateOrgs|connectors|7217f7700b5f0e43": [
-    "catalog/platform-update.test.ts",
-    "platform/ops-catalog.test.ts"
+    "catalog/platform-update.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-upgrade.ts|PlatformPluginUpdater.pluginOrgs|plugin_installs|8f85d8f24e39c899": [
     "catalog/platform-update.test.ts",
-    "catalog/themes-scope.test.ts",
-    "platform/ops-catalog.test.ts"
+    "catalog/themes-scope.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-upgrade.ts|PlatformPluginUpdater.scopeInstallsOf|catalog_item_org_switches|842bd0d34bdcc9aa": [
     "catalog/platform-update.test.ts",
-    "catalog/themes-scope.test.ts",
-    "platform/ops-catalog.test.ts"
+    "catalog/themes-scope.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-upgrade.ts|PlatformPluginUpdater.scopeInstallsOf|catalog_item_scope_orgs|a7fae9ebcbd97b6d": [
     "catalog/platform-update.test.ts",
-    "catalog/themes-scope.test.ts",
-    "platform/ops-catalog.test.ts"
+    "catalog/themes-scope.test.ts"
   ],
   "packages/kernel/src/catalog/plugin-upgrade.ts|PlatformPluginUpdater.scopeInstallsOf|plugin_scope_sync_failures|570c6abcb5a419cb": [
     "catalog/platform-update.test.ts",
-    "catalog/themes-scope.test.ts",
-    "platform/ops-catalog.test.ts"
+    "catalog/themes-scope.test.ts"
   ],
   "packages/kernel/src/catalog/request-rules.ts|cancelPendingRequests|catalog_requests|8186d3ff5947c476": [
     "platform/ops-catalog-admin.test.ts"
@@ -1618,21 +1466,11 @@
     "catalog/platform-inbox.test.ts",
     "catalog/platform-update.test.ts"
   ],
-  "packages/kernel/src/catalog/request-rules.ts|resolveImportRequests|catalog_requests|a250580bb1e858a4": [
-    "extensions/bootstrap-default-theme.test.ts",
-    "extensions/bootstrap-git-cli.test.ts",
-    "extensions/bootstrap-git.test.ts",
-    "extensions/bootstrap.test.ts",
-    "extensions/single-provider.test.ts"
-  ],
   "packages/kernel/src/catalog/request-rules.ts|resolveRequestsByInstall|catalog_requests|958a395cd302378e": [
     "catalog/org-upload-update.test.ts",
     "catalog/platform-inbox.test.ts",
     "catalog/scope-sync.test.ts",
-    "catalog/template-connectors-ensure.test.ts",
-    "platform/ops-catalog.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "catalog/template-connectors-ensure.test.ts"
   ],
   "packages/kernel/src/catalog/requests.service.ts|CatalogRequestsService.countPendingDeployment|catalog_requests|fab0adde7c9a7fab": [
     "platform/ops-admin.test.ts",
@@ -1666,35 +1504,15 @@
     "inbox/automation-attention.test.ts",
     "platform/ops-inbox.test.ts"
   ],
-  "packages/kernel/src/catalog/requests.service.ts|CatalogRequestsService.listForRequester|agents|1ffad3006a0bccaf": [
-    "platform/ops-catalog.test.ts"
-  ],
-  "packages/kernel/src/catalog/requests.service.ts|CatalogRequestsService.listForRequester|catalog_requests|1ffad3006a0bccaf": [
-    "platform/ops-catalog.test.ts"
-  ],
-  "packages/kernel/src/catalog/requests.service.ts|CatalogRequestsService.view|agents|0842ec8d2968b7d6": [
-    "platform/ops-catalog.test.ts"
-  ],
-  "packages/kernel/src/catalog/requests.service.ts|CatalogRequestsService.view|catalog_requests|0842ec8d2968b7d6": [
-    "platform/ops-catalog.test.ts"
-  ],
-  "packages/kernel/src/catalog/requests.service.ts|CatalogRequestsService.writeItemRequest|catalog_requests|16ccc0b50569df48": [
-    "platform/ops-catalog.test.ts"
-  ],
-  "packages/kernel/src/catalog/requests.service.ts|CatalogRequestsService.writeItemRequest|catalog_requests|2a106a0d322246a6": [
-    "platform/ops-catalog.test.ts"
-  ],
   "packages/kernel/src/catalog/scope-state.ts|wantedByScope|catalog_item_org_switches|5fdc3574bbbd0782": [
     "catalog/org-upload-update.test.ts",
     "catalog/platform-inbox.test.ts",
-    "catalog/platform-update.test.ts",
-    "catalog/scope-sync.test.ts"
+    "catalog/platform-update.test.ts"
   ],
   "packages/kernel/src/catalog/scope-state.ts|wantedByScope|catalog_item_scope_orgs|8ad614844fa02424": [
     "catalog/org-upload-update.test.ts",
     "catalog/platform-inbox.test.ts",
-    "catalog/platform-update.test.ts",
-    "catalog/scope-sync.test.ts"
+    "catalog/platform-update.test.ts"
   ],
   "packages/kernel/src/catalog/scope-sync.ts|PluginScopeSync.createdDependencies|plugin_installs|f24ee8ba9f50a609": [
     "catalog/platform-inbox.test.ts"
@@ -1769,15 +1587,6 @@
   "packages/kernel/src/catalog/template-connector-ensure.ts|TemplateConnectorEnsurer.orgsMissing|plugin_installs|8a49733d7b5aec4b": [
     "catalog/template-connectors-ensure.test.ts"
   ],
-  "packages/kernel/src/catalog/template-connector-ensure.ts|TemplateConnectorEnsurer.sweep|component_org_switches|5a8dcedddc1e50d4": [
-    "catalog/template-connectors-ensure.test.ts"
-  ],
-  "packages/kernel/src/catalog/template-connector-ensure.ts|TemplateConnectorEnsurer.sweep|connectors|5a8dcedddc1e50d4": [
-    "catalog/template-connectors-ensure.test.ts"
-  ],
-  "packages/kernel/src/catalog/template-connector-ensure.ts|TemplateConnectorEnsurer.sweep|plugin_installs|5a8dcedddc1e50d4": [
-    "catalog/template-connectors-ensure.test.ts"
-  ],
   "packages/kernel/src/catalog/unshare.ts|narrowComponentOnUnshare|component_scope_orgs|0111a0fdee002255": [
     "catalog/share-gate.test.ts"
   ],
@@ -1827,10 +1636,6 @@
   ],
   "packages/kernel/src/channels/connections.service.ts|ChannelConnections.list|channel_connections|3579f30c3f998547": [
     "platform/ops-channels-settings.test.ts"
-  ],
-  "packages/kernel/src/channels/connections.service.ts|ChannelConnections.notifyOrgChanged|channel_connections|bfeedafc64a5bfe5": [
-    "extensions/point-defaults.test.ts",
-    "platform/ops-catalog.test.ts"
   ],
   "packages/kernel/src/channels/connections.service.ts|ChannelConnections.removeIn|channel_connections|b4b243c5650b079c": [
     "platform/ops-channels-settings.test.ts"
@@ -2999,7 +2804,6 @@
     "automations/marker.test.ts"
   ],
   "packages/kernel/src/conversations/source.ts|conversationSourceOf|conversations|ef7d05bb10697c4d": [
-    "platform/ops-catalog.test.ts",
     "platform/ops-workspace.test.ts",
     "tools/tool-sources.test.ts"
   ],
@@ -3346,7 +3150,6 @@
     "models/purposes.test.ts",
     "platform/appearance-ops.test.ts",
     "platform/ops-automations.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-channels-create.test.ts",
     "platform/ops-domains-rest.test.ts",
     "platform/ops-workspace.test.ts",
@@ -3384,7 +3187,6 @@
     "platform/ops-catalog-admin.test.ts",
     "platform/ops-channels-settings.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-extension-config.test.ts",
     "tools/connectors.http.test.ts"
   ],
   "packages/kernel/src/ctx/secrets.ts|Object.get|secrets|51abbe65cdfe11d7": [
@@ -3409,14 +3211,11 @@
     "conversations/source.test.ts",
     "evals/reconstruct.test.ts",
     "extensions/org-bound-calls.http.test.ts",
-    "extensions/org-overrides.http.test.ts",
-    "extensions/point-defaults.test.ts",
     "git/sources.test.ts",
     "handoff/handoff-redeem.test.ts",
     "platform/ops-channels-create.test.ts",
     "platform/ops-channels-settings.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-extension-config.test.ts",
     "runtime/mention-tools.test.ts",
     "runtime/permission-activation.test.ts",
     "sandbox/review-pipeline.test.ts",
@@ -3435,13 +3234,11 @@
     "catalog/plugin-install.test.ts",
     "conversations/inline-tokens-send.test.ts",
     "evals/reconstruct.test.ts",
-    "extensions/point-defaults.test.ts",
     "git/sources.test.ts",
     "handoff/handoff-redeem.test.ts",
     "orgs/directory-sync.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-channels-create.test.ts",
-    "platform/ops-extension-config.test.ts",
     "runtime/mention-tools.test.ts",
     "setup/kernel-checks.connector.test.ts",
     "tools/connector-tools-deferred.test.ts",
@@ -3454,12 +3251,10 @@
     "agents/mentionable-connectors.test.ts",
     "conversations/inline-tokens-send.test.ts",
     "evals/reconstruct.test.ts",
-    "extensions/point-defaults.test.ts",
     "git/sources.test.ts",
     "orgs/directory-sync.test.ts",
     "orgs/offboarding.test.ts",
     "platform/ops-channels-create.test.ts",
-    "platform/ops-extension-config.test.ts",
     "runtime/mention-tools.test.ts",
     "tools/connector-tools-deferred.test.ts",
     "tools/web-fetch.test.ts",
@@ -3485,8 +3280,6 @@
     "conversations/source.test.ts",
     "evals/reconstruct.test.ts",
     "extensions/org-bound-calls.http.test.ts",
-    "extensions/org-overrides.http.test.ts",
-    "extensions/point-defaults.test.ts",
     "git/sources.test.ts",
     "handoff/handoff-redeem.test.ts",
     "orgs/directory-sync.test.ts",
@@ -3494,7 +3287,6 @@
     "platform/ops-channels-create.test.ts",
     "platform/ops-channels-settings.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
-    "platform/ops-extension-config.test.ts",
     "runtime/mention-tools.test.ts",
     "runtime/permission-activation.test.ts",
     "sandbox/review-pipeline.test.ts",
@@ -3544,10 +3336,6 @@
   ],
   "packages/kernel/src/device-access/site-grants.ts|DeviceSiteGrants.liveForRoot|device_site_grants|dd700823d620c19c": [
     "tools/loopback-asks-service.test.ts"
-  ],
-  "packages/kernel/src/device-access/site-grants.ts|revokeGrants|device_site_grants|665a912ab26f6d8d": [
-    "extensions/point-defaults.test.ts",
-    "platform/ops-catalog.test.ts"
   ],
   "packages/kernel/src/device-access/site-grants.ts|revokeGrants|device_site_grants|71d631e7aaa6d826": [
     "platform/ops-devices-skills.test.ts",
@@ -4383,18 +4171,6 @@
     "platform/ops-inbox.test.ts",
     "runtime/run-orphan-check.test.ts"
   ],
-  "packages/kernel/src/extensions/deployment-config.ts|ExtensionDeploymentConfigService.clearStored|secrets|3adb23edc63e0a16": [
-    "platform/ops-extension-config.test.ts"
-  ],
-  "packages/kernel/src/extensions/deployment-config.ts|ExtensionDeploymentConfigService.clearStored|secrets|58e80225451d5d2e": [
-    "platform/ops-extension-config.test.ts"
-  ],
-  "packages/kernel/src/extensions/effective-config.ts|EffectiveConfigs.countNeedingConfig|extension_org_configs|f80a89a0ea8c5219": [
-    "extensions/org-overrides.http.test.ts"
-  ],
-  "packages/kernel/src/extensions/effective-config.ts|EffectiveConfigs.countNeedingConfig|extension_org_overrides|f80a89a0ea8c5219": [
-    "extensions/org-overrides.http.test.ts"
-  ],
   "packages/kernel/src/extensions/effective-config.ts|EffectiveConfigs.readCopy|extension_org_overrides|94759043425a1b01": [
     "agents/admin-agents.test.ts",
     "agents/agents.test.ts",
@@ -4409,8 +4185,6 @@
     "extensions/inflight.test.ts",
     "extensions/org-bound-calls.http.test.ts",
     "extensions/org-levels-schemas.test.ts",
-    "extensions/org-overrides.http.test.ts",
-    "extensions/point-defaults.test.ts",
     "http/plugin-route-access.test.ts",
     "models/embedding-hooks.test.ts",
     "models/enablement.http.test.ts",
@@ -4419,12 +4193,9 @@
     "platform/ops-agent-register-skill.test.ts",
     "platform/ops-automations.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts",
     "platform/ops-workspace.test.ts",
     "runtime/subagents/definition.test.ts",
     "tools/registry.test.ts",
@@ -4437,14 +4208,11 @@
     "extensions/inflight.test.ts",
     "extensions/org-bound-calls.http.test.ts",
     "extensions/org-levels-schemas.test.ts",
-    "extensions/org-overrides.http.test.ts",
-    "extensions/point-defaults.test.ts",
     "http/plugin-route-access.test.ts",
     "models/embedding-hooks.test.ts",
     "models/enablement.http.test.ts",
     "models/purposes.test.ts",
     "orgs/directory-sync.test.ts",
-    "platform/ops-extension-config.test.ts",
     "tools/registry.test.ts",
     "tools/web-fetch-extract.test.ts",
     "tools/web-fetch.test.ts",
@@ -4473,16 +4241,13 @@
     "dial-in/gateway.test.ts",
     "dial-in/provider-routing.test.ts",
     "dial-in/streams.test.ts",
-    "extensions/point-defaults.test.ts",
     "extensions/run-lifecycle-hook.test.ts",
     "models/embedding-hooks.test.ts",
     "models/embeddings.test.ts",
     "models/image-extension.test.ts",
     "platform/ops-agent-register-skill.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
     "platform/ops-devices-skills.test.ts",
-    "platform/ops-extension-config.test.ts",
     "runtime/project-knowledge.test.ts",
     "runtime/usage-report-outbox.test.ts",
     "sandbox/device-providers.test.ts",
@@ -4503,10 +4268,6 @@
   ],
   "packages/kernel/src/extensions/guide-places.ts|liveConnector|connectors|cccb65275926eb7d": [
     "setup/setup-checks.connector.test.ts"
-  ],
-  "packages/kernel/src/extensions/org-config.ts|OrgExtensionConfigs.enabledSet|extension_org_configs|5f007b3fcf3aa92b": [
-    "extensions/point-defaults.test.ts",
-    "platform/ops-catalog.test.ts"
   ],
   "packages/kernel/src/extensions/org-config.ts|OrgExtensionConfigs.get|extension_org_configs|fa368f288d583965": [
     "automations/acceptance.test.ts",
@@ -4532,7 +4293,6 @@
     "dial-in/streams.test.ts",
     "extensions/inflight.test.ts",
     "extensions/org-bound-calls.http.test.ts",
-    "extensions/point-defaults.test.ts",
     "orgs/directory-sync.test.ts",
     "platform/ops-agent-register-skill.test.ts",
     "platform/ops-automations.test.ts",
@@ -4555,83 +4315,45 @@
     "tools/web-fetch.test.ts",
     "tools/web-search.test.ts"
   ],
-  "packages/kernel/src/extensions/org-config.ts|OrgExtensionConfigs.listSnapshot|extension_org_configs|5b8d1e54cc1369bf": [
-    "platform/ops-catalog.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts"
-  ],
   "packages/kernel/src/extensions/org-config.ts|OrgExtensionConfigs.withLayers|extension_org_overrides|2e1e99c6a9b3b508": [
-    "extensions/point-defaults.test.ts",
-    "platform/ops-catalog.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts",
     "tools/web-fetch.test.ts",
     "tools/web-search.test.ts"
   ],
   "packages/kernel/src/extensions/org-config.ts|OrgExtensionConfigs.write|extension_org_configs|49ff15abd730351d": [
     "catalog/org-upload-update.test.ts",
     "catalog/template-connectors-ensure.test.ts",
-    "extensions/point-defaults.test.ts",
-    "platform/ops-catalog.test.ts",
-    "platform/ops-extension-config.test.ts",
     "tools/web-fetch.test.ts",
     "tools/web-search.test.ts"
   ],
   "packages/kernel/src/extensions/org-config.ts|OrgExtensionConfigs.write|extension_org_configs|fa368f288d583965": [
     "catalog/org-upload-update.test.ts",
     "catalog/template-connectors-ensure.test.ts",
-    "extensions/point-defaults.test.ts",
-    "platform/ops-catalog.test.ts",
-    "platform/ops-extension-config.test.ts",
     "tools/web-fetch.test.ts",
     "tools/web-search.test.ts"
   ],
-  "packages/kernel/src/extensions/org-config.ts|extensionVisibleTo|catalog_item_scope_orgs|9da10104d938f78c": [
-    "platform/ops-extension-config.test.ts"
-  ],
   "packages/kernel/src/extensions/org-overrides.ts|OrgOverrides.lockedRow|extension_org_overrides|646e981db62988ec": [
-    "extensions/point-defaults.test.ts",
-    "platform/ops-extension-config.test.ts",
     "tools/web-fetch.test.ts",
     "tools/web-search.test.ts"
   ],
   "packages/kernel/src/extensions/org-overrides.ts|OrgOverrides.render|extension_org_overrides|99a6ed11f35aeb94": [
-    "extensions/point-defaults.test.ts",
-    "platform/ops-extension-config.test.ts",
     "tools/web-fetch.test.ts",
     "tools/web-search.test.ts"
   ],
   "packages/kernel/src/extensions/org-overrides.ts|OrgOverrides.secretKeys|secrets|f68f5996f025d2cb": [
-    "extensions/point-defaults.test.ts",
-    "platform/ops-extension-config.test.ts",
     "tools/web-fetch.test.ts",
     "tools/web-search.test.ts"
-  ],
-  "packages/kernel/src/extensions/org-overrides.ts|OrgOverrides.writeReset|extension_org_overrides|862451fb89b692fe": [
-    "platform/ops-extension-config.test.ts"
   ],
   "packages/kernel/src/extensions/org-overrides.ts|OrgOverrides.writeSave|extension_org_overrides|e9d2368c1c820789": [
-    "extensions/point-defaults.test.ts",
-    "platform/ops-extension-config.test.ts",
     "tools/web-fetch.test.ts",
     "tools/web-search.test.ts"
-  ],
-  "packages/kernel/src/extensions/org-overrides.ts|OrgOverrides.writeTake|extension_org_overrides|1ba86c8c3f7abd98": [
-    "platform/ops-extension-config.test.ts"
   ],
   "packages/kernel/src/extensions/plugin-icons.ts|orgVisibleItems|catalog_item_scope_orgs|9da10104d938f78c": [
     "catalog/guides.http.test.ts",
     "catalog/org.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-channels-create.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
     "setup/setup-checks.connector.test.ts",
     "setup/setup-checks.http.test.ts"
-  ],
-  "packages/kernel/src/extensions/plugin-items.ts|scopeListedFor|catalog_item_scope_orgs|7ea54462f95b1a04": [
-    "platform/ops-catalog.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-skills-components.test.ts"
   ],
   "packages/kernel/src/extensions/point-defaults.ts|ExtensionPointDefaults.candidates|extension_org_configs|ecb493985a44692d": [
     "agents/agents-tools.test.ts",
@@ -4653,7 +4375,6 @@
     "dial-in/provider-routing.test.ts",
     "dial-in/streams.test.ts",
     "extensions/org-bound-calls.http.test.ts",
-    "extensions/point-defaults.test.ts",
     "inbox/automation-attention.test.ts",
     "models/purposes.test.ts",
     "platform/ops-automations.test.ts",
@@ -4674,11 +4395,9 @@
     "tools/web-search.test.ts"
   ],
   "packages/kernel/src/extensions/point-defaults.ts|ExtensionPointDefaults.setDefault|org_extension_point_defaults|5e2d743c708cfea1": [
-    "extensions/point-defaults.test.ts",
     "tools/web-fetch.test.ts"
   ],
   "packages/kernel/src/extensions/point-defaults.ts|ExtensionPointDefaults.storedDefaults|org_extension_point_defaults|3ed1f8c6e3e0a564": [
-    "extensions/point-defaults.test.ts",
     "platform/ops-catalog-admin.test.ts",
     "tools/web-fetch.test.ts",
     "tools/web-search.test.ts"
@@ -5016,28 +4735,9 @@
   "packages/kernel/src/git/tickets.ts|GitTickets.resolve|memberships|8b4ee5763f9ec2de": [
     "git/tickets.test.ts"
   ],
-  "packages/kernel/src/identity/account-avatar.controller.ts|AccountAvatarController.avatar|memberships|fe2bdb49644124a7": [
-    "identity/account-avatar-access.test.ts"
-  ],
-  "packages/kernel/src/identity/accounts.ts|AccountsService.applyUpdate|api_tokens|79e4b658f6523c1c": [
-    "platform/ops-admin.test.ts"
-  ],
-  "packages/kernel/src/identity/accounts.ts|AccountsService.applyUpdate|conversations|2f0b732278831b05": [
-    "platform/ops-admin.test.ts"
-  ],
-  "packages/kernel/src/identity/accounts.ts|AccountsService.changePasswordIn|api_tokens|79e4b658f6523c1c": [
-    "identity/auth.http.test.ts",
-    "platform/accounts-create-e2e.test.ts",
-    "push/registrations.http.test.ts"
-  ],
-  "packages/kernel/src/identity/api-tokens.ts|ApiTokenService.insertToken|api_tokens|d2199f35f595cc23": [
-    "agents/mentionable-connectors.test.ts",
-    "platform/ops-channels-settings.test.ts"
-  ],
   "packages/kernel/src/identity/audit.ts|audit|audit_events|89d088f7b5d19822": [
     "admin/admin-items.http.test.ts",
     "admin/admin.http.test.ts",
-    "admin/login-sources.http.test.ts",
     "admin/org-network.http.test.ts",
     "agents/admin-agents.test.ts",
     "agents/agents.test.ts",
@@ -5052,23 +4752,16 @@
     "automations/service.test.ts",
     "background/managed-launch.test.ts",
     "background/poll.test.ts",
-    "catalog/catalog.test.ts",
-    "catalog/component-scope.test.ts",
-    "catalog/marketplaces.test.ts",
     "catalog/org-upload-extension.test.ts",
     "catalog/org-upload-update.test.ts",
     "catalog/org.test.ts",
     "catalog/owned-plugins.test.ts",
     "catalog/platform-inbox.test.ts",
     "catalog/platform-update.test.ts",
-    "catalog/plugin-import.test.ts",
     "catalog/plugin-install.test.ts",
-    "catalog/scope-sync.test.ts",
-    "catalog/share-gate.test.ts",
     "catalog/template-connectors-ensure.test.ts",
     "channels/outbound.test.ts",
     "channels/webhook.test.ts",
-    "config/permission-config-activation.test.ts",
     "config/permission-config-migration.test.ts",
     "conversations/compact.http.test.ts",
     "conversations/inline-tokens-send.test.ts",
@@ -5087,21 +4780,9 @@
     "dial-in/streams.test.ts",
     "evals/reconstruct.test.ts",
     "evals/subagents-replay.test.ts",
-    "extensions/bootstrap-default-theme.test.ts",
-    "extensions/bootstrap-git-cli.test.ts",
-    "extensions/bootstrap-git.test.ts",
-    "extensions/bootstrap.test.ts",
     "extensions/org-bound-calls.http.test.ts",
-    "extensions/point-defaults.test.ts",
-    "extensions/single-provider.test.ts",
     "git/connector-git.test.ts",
     "handoff/handoff-redeem.test.ts",
-    "identity/account-avatar-access.test.ts",
-    "identity/account-profile.test.ts",
-    "identity/app-auth.http.test.ts",
-    "identity/login-sources.test.ts",
-    "identity/sso-link.test.ts",
-    "identity/sso.http.test.ts",
     "inbox/automation-attention.test.ts",
     "models/embedding-hooks.test.ts",
     "models/image-extension.test.ts",
@@ -5109,34 +4790,26 @@
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "orgs/org-delete-owned.test.ts",
-    "platform/accounts-create-e2e.test.ts",
-    "platform/appearance-ops.test.ts",
     "platform/ops-admin.test.ts",
     "platform/ops-agent-register-skill.test.ts",
     "platform/ops-automations.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-channels-create.test.ts",
     "platform/ops-channels-settings.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
-    "platform/ops-extension-config.test.ts",
-    "platform/ops-inbox.test.ts",
     "platform/ops-members.test.ts",
-    "platform/ops-skills-components.test.ts",
     "platform/ops-uploads.test.ts",
     "platform/ops-workspace.test.ts",
     "platform/permission-lock-order.test.ts",
     "platform/reveal-by-call.test.ts",
-    "push/registrations.http.test.ts",
     "runtime/hooks-runtime.test.ts",
     "runtime/idle-preemption.test.ts",
     "runtime/mention-tools.test.ts",
     "runtime/permission-activation.test.ts",
     "runtime/permission-context-recorder.test.ts",
-    "runtime/plugin-context.test.ts",
     "runtime/project-knowledge.test.ts",
     "runtime/subagents/background-recovery.test.ts",
     "runtime/subagents/definition.test.ts",
@@ -5149,7 +4822,6 @@
     "sandbox/loopback-grants.test.ts",
     "sandbox/managed-device-context.test.ts",
     "sandbox/permission-wiring.test.ts",
-    "sandbox/platform-revocation-e2e.test.ts",
     "sandbox/review-acceptance.test.ts",
     "sandbox/review-classifier.test.ts",
     "sandbox/review-pipeline.test.ts",
@@ -5160,7 +4832,6 @@
     "skills/agent-skills.test.ts",
     "skills/manual-skills.test.ts",
     "skills/promote-on-share.test.ts",
-    "themes/platform-icon.test.ts",
     "tools/admin-connectors.test.ts",
     "tools/automation-tools.test.ts",
     "tools/connector-tools-deferred.test.ts",
@@ -5179,14 +4850,6 @@
     "tools/vision-read.test.ts",
     "tools/web-fetch.test.ts",
     "tools/web-search.test.ts"
-  ],
-  "packages/kernel/src/identity/binding.ts|IdentityBinding.connectionUsable|channel_connections|f7cb454d8dff83b2": [
-    "channels/inbound.test.ts",
-    "identity/sso.http.test.ts"
-  ],
-  "packages/kernel/src/identity/binding.ts|IdentityBinding.connectionUsable|extension_org_configs|f7cb454d8dff83b2": [
-    "channels/inbound.test.ts",
-    "identity/sso.http.test.ts"
   ],
   "packages/kernel/src/identity/sessions.ts|SessionService.switchIn|memberships|c9ee2d036d77d90a": [
     "orgs/orgs.http.test.ts"
@@ -5331,7 +4994,6 @@
     "platform/ops-agent-register-skill.test.ts",
     "platform/ops-automations.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
@@ -5444,7 +5106,6 @@
     "models/purposes.test.ts",
     "platform/ops-agent-register-skill.test.ts",
     "platform/ops-automations.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
@@ -5465,7 +5126,6 @@
     "platform/ops-admin.test.ts",
     "platform/ops-agent-register-skill.test.ts",
     "platform/ops-automations.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
@@ -5855,13 +5515,11 @@
     "catalog/plugin-install.test.ts",
     "catalog/scope-sync.test.ts",
     "channels/webhook.test.ts",
-    "config/permission-config-activation.test.ts",
     "config/permission-config-migration.test.ts",
     "conversations/inline-tokens-send.test.ts",
     "device-access/device-access.test.ts",
     "evals/reconstruct.test.ts",
     "extensions/org-bound-calls.http.test.ts",
-    "extensions/point-defaults.test.ts",
     "git/connector-git.test.ts",
     "handoff/handoff-redeem.test.ts",
     "inbox/automation-attention.test.ts",
@@ -5872,16 +5530,13 @@
     "platform/ops-agent-register-skill.test.ts",
     "platform/ops-automations.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-channels-create.test.ts",
     "platform/ops-channels-settings.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
-    "platform/ops-extension-config.test.ts",
     "platform/ops-members.test.ts",
-    "platform/ops-skills-components.test.ts",
     "platform/ops-uploads.test.ts",
     "platform/ops-workspace.test.ts",
     "platform/reveal-by-call.test.ts",
@@ -5983,7 +5638,6 @@
   ],
   "packages/kernel/src/platform/ops/role.ts|roleOf|memberships|370c975621725ad0": [
     "platform/ops-admin.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-channels-create.test.ts",
     "platform/ops-channels-settings.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
@@ -5995,9 +5649,7 @@
     "setup/setup-checks.http.test.ts"
   ],
   "packages/kernel/src/platform/ops/unavailable.ts|errorRoleFor|memberships|6b445350b2032876": [
-    "platform/ops-catalog-admin.test.ts",
-    "platform/ops-catalog.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "platform/ops-catalog-admin.test.ts"
   ],
   "packages/kernel/src/platform/sealed-reveals.ts|SealedReveals.sealIn|platform_sealed_reveals|124cc9c0f994b05e": [
     "platform/ops-members.test.ts",
@@ -7404,7 +7056,6 @@
   ],
   "packages/kernel/src/sandbox/loopback-grant-records.ts|oweLoopbackRefreshes|device_loopback_grants|b22eb3b47b70b615": [
     "background/poll.test.ts",
-    "config/permission-config-activation.test.ts",
     "config/permission-config-migration.test.ts",
     "device-access/device-access.test.ts",
     "orgs/directory-sync.test.ts",
@@ -7883,7 +7534,6 @@
   "packages/kernel/src/sandbox/permission-ceiling-writes.ts|PermissionCeilingWrites.publishLocked|sandbox_operation_intents|73c69e14b2f51c6f": [
     "background/managed-consumers.test.ts",
     "background/managed-launch.test.ts",
-    "config/permission-config-activation.test.ts",
     "sandbox/cloud-permission-snapshot.test.ts",
     "sandbox/permission-wiring.test.ts",
     "sandbox/platform-revocation-e2e.test.ts"
@@ -7895,7 +7545,6 @@
   ],
   "packages/kernel/src/sandbox/permission-ceiling-writes.ts|PermissionCeilingWrites.publishLocked|sandbox_operation_intents|a253941b55c8d960": [
     "background/poll.test.ts",
-    "config/permission-config-activation.test.ts",
     "config/permission-config-migration.test.ts",
     "device-access/device-access.test.ts",
     "orgs/directory-sync.test.ts",
@@ -9139,7 +8788,6 @@
   ],
   "packages/kernel/src/skills/catalog.ts|resolveSkills|skill_change_requests|43b37b34f6753e3e": [
     "conversations/queue-skill.http.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-workspace.test.ts",
     "skills/manual-skills.test.ts",
     "skills/platform-skills.test.ts",
@@ -9196,7 +8844,6 @@
     "catalog/scope-sync.test.ts",
     "orgs/org-delete-owned.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-skills-components.test.ts",
     "platform/ops-workspace.test.ts",
     "skills/agent-skill-sharing.test.ts",
     "skills/promote-on-share.test.ts"
@@ -9210,7 +8857,6 @@
     "catalog/scope-sync.test.ts",
     "orgs/org-delete-owned.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-skills-components.test.ts",
     "platform/ops-workspace.test.ts",
     "skills/agent-skill-sharing.test.ts"
   ],
@@ -9223,18 +8869,11 @@
     "catalog/scope-sync.test.ts",
     "orgs/org-delete-owned.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-skills-components.test.ts",
     "platform/ops-workspace.test.ts",
     "skills/agent-skill-sharing.test.ts"
   ],
   "packages/kernel/src/skills/skills.service.ts|SkillsService.createVersionIn|skills|bccc89b0f6f3915a": [
     "catalog/component-scope.test.ts"
-  ],
-  "packages/kernel/src/skills/skills.service.ts|SkillsService.deleteOrgSkillIn|skill_change_requests|adbe56eccf08319f": [
-    "platform/ops-skills-components.test.ts"
-  ],
-  "packages/kernel/src/skills/skills.service.ts|SkillsService.deleteOrgSkillIn|skills|d799a4c80bf21267": [
-    "platform/ops-skills-components.test.ts"
   ],
   "packages/kernel/src/skills/skills.service.ts|SkillsService.listForAgent|skills|aed514928620e4b2": [
     "platform/ops-devices-skills.test.ts",
@@ -9254,12 +8893,6 @@
   "packages/kernel/src/skills/skills.service.ts|SkillsService.promotedSummary|skills|aa2aac925a3ebe59": [
     "skills/promote-on-share.test.ts"
   ],
-  "packages/kernel/src/skills/skills.service.ts|SkillsService.resolve|skills|13c5e910204b5685": [
-    "platform/ops-skills-components.test.ts"
-  ],
-  "packages/kernel/src/skills/skills.service.ts|SkillsService.resolve|skills|cbcffa724a4ffc11": [
-    "platform/ops-skills-components.test.ts"
-  ],
   "packages/kernel/src/skills/skills.service.ts|SkillsService.softDeleteIn|skills|d799a4c80bf21267": [
     "skills/promote-on-share.test.ts"
   ],
@@ -9278,23 +8911,19 @@
     "catalog/scope-sync.test.ts",
     "orgs/org-delete-owned.test.ts",
     "platform/ops-catalog-admin.test.ts",
-    "platform/ops-skills-components.test.ts",
     "platform/ops-workspace.test.ts",
     "skills/agent-skill-sharing.test.ts",
     "skills/promote-on-share.test.ts"
   ],
   "packages/kernel/src/skills/skills.service.ts|skillConflicts|skills|e9711555de9782fc": [
     "catalog/platform-inbox.test.ts",
-    "catalog/scope-sync.test.ts",
-    "platform/ops-catalog.test.ts",
-    "platform/ops-skills-components.test.ts"
+    "catalog/scope-sync.test.ts"
   ],
   "packages/kernel/src/skills/usable.ts|agentOwnSkillIds|skills|3c4fbfd75d192177": [
     "admin/admin-items.http.test.ts",
     "agents/admin-agents.test.ts",
     "agents/subagents-definition.test.ts",
     "conversations/queue-skill.http.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-uploads.test.ts",
     "platform/ops-workspace.test.ts",
@@ -9320,7 +8949,6 @@
     "agents/admin-agents.test.ts",
     "agents/subagents-definition.test.ts",
     "conversations/queue-skill.http.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-uploads.test.ts",
     "platform/ops-workspace.test.ts",
@@ -9341,7 +8969,6 @@
     "agents/admin-agents.test.ts",
     "agents/subagents-definition.test.ts",
     "conversations/queue-skill.http.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-uploads.test.ts",
     "platform/ops-workspace.test.ts",
@@ -9362,7 +8989,6 @@
     "agents/admin-agents.test.ts",
     "agents/subagents-definition.test.ts",
     "conversations/queue-skill.http.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-uploads.test.ts",
     "platform/ops-workspace.test.ts",
@@ -9386,7 +9012,6 @@
     "agents/admin-agents.test.ts",
     "agents/subagents-definition.test.ts",
     "conversations/queue-skill.http.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-uploads.test.ts",
     "platform/ops-workspace.test.ts",
@@ -9403,7 +9028,6 @@
     "agents/admin-agents.test.ts",
     "agents/subagents-definition.test.ts",
     "conversations/queue-skill.http.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-uploads.test.ts",
     "platform/ops-workspace.test.ts",
@@ -9730,20 +9354,14 @@
   "packages/kernel/src/tools/builtins/builtin-tools.ts|Object.approvalFileSha256|approvals|c420ca668a9a233a": [
     "platform/file-ref.test.ts"
   ],
-  "packages/kernel/src/tools/connectors.service.ts|ConnectorsService.applyTemplateIn|connectors|0df087cb57f2bb22": [
-    "platform/ops-catalog.test.ts"
-  ],
   "packages/kernel/src/tools/connectors.service.ts|ConnectorsService.currentGuide|connectors|33e12f8b33029802": [
-    "platform/ops-catalog.test.ts",
     "platform/ops-connectors-person-fields.test.ts"
   ],
   "packages/kernel/src/tools/connectors.service.ts|ConnectorsService.freeName|connectors|6bf33189ac27d32a": [
     "catalog/platform-update.test.ts",
-    "catalog/template-connectors-ensure.test.ts",
-    "platform/ops-catalog.test.ts"
+    "catalog/template-connectors-ensure.test.ts"
   ],
   "packages/kernel/src/tools/connectors.service.ts|ConnectorsService.guideStates|connectors|6886e857e42bfb12": [
-    "platform/ops-catalog.test.ts",
     "platform/ops-connectors-person-fields.test.ts"
   ],
   "packages/kernel/src/tools/connectors.service.ts|ConnectorsService.listToolsForJob|connectors|2cd0b65c4d6dd136": [
@@ -9753,9 +9371,6 @@
     "evals/reconstruct.test.ts",
     "runtime/mention-tools.test.ts",
     "tools/connector-tools-deferred.test.ts"
-  ],
-  "packages/kernel/src/tools/connectors.service.ts|ConnectorsService.list|connectors|a2943d845bc1e4e6": [
-    "platform/ops-catalog.test.ts"
   ],
   "packages/kernel/src/tools/connectors.service.ts|ConnectorsService.liveOrgOf|connectors|1f1481109b388908": [
     "admin/admin-items.http.test.ts",
@@ -9783,7 +9398,6 @@
     "git/connector-git.test.ts",
     "handoff/handoff-redeem.test.ts",
     "platform/handoff-view.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
     "platform/ops-domains-rest.test.ts",
     "tools/oauth/oauth.http.test.ts"
@@ -9795,7 +9409,6 @@
     "evals/reconstruct.test.ts",
     "git/connector-git.test.ts",
     "handoff/handoff-redeem.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-domains-rest.test.ts",
     "runtime/mention-tools.test.ts",
     "tools/admin-connectors.test.ts",
@@ -9833,7 +9446,6 @@
     "catalog/template-connectors-ensure.test.ts",
     "conversations/inline-tokens-send.test.ts",
     "evals/reconstruct.test.ts",
-    "platform/ops-catalog.test.ts",
     "runtime/mention-tools.test.ts",
     "tools/connector-tools-deferred.test.ts"
   ],
@@ -9847,7 +9459,6 @@
     "admin/admin-items.http.test.ts",
     "conversations/inline-tokens-send.test.ts",
     "evals/reconstruct.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-domains-rest.test.ts",
     "runtime/mention-tools.test.ts",
     "setup/kernel-checks.connector.test.ts",
@@ -9865,7 +9476,6 @@
     "git/sources.test.ts",
     "handoff/handoff-redeem.test.ts",
     "platform/handoff-view.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-connectors-person-fields.test.ts",
     "runtime/mention-tools.test.ts",
     "tools/connector-tools-deferred.test.ts",
@@ -9873,7 +9483,6 @@
     "tools/oauth/oauth.http.test.ts"
   ],
   "packages/kernel/src/tools/credentials.ts|Credentials.orgInputs|secrets|9ec65c6cc521a51c": [
-    "platform/ops-catalog.test.ts",
     "tools/connector-tools-deferred.test.ts",
     "tools/drift.test.ts"
   ],
@@ -9940,7 +9549,6 @@
     "inbox/automation-attention.test.ts",
     "models/purposes.test.ts",
     "platform/ops-automations.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-workspace.test.ts",
     "tools/automation-tools.test.ts",
     "tools/drift.test.ts",
@@ -10065,7 +9673,6 @@
     "models/purposes.test.ts",
     "platform/ops-agent-register-skill.test.ts",
     "platform/ops-automations.test.ts",
-    "platform/ops-catalog.test.ts",
     "platform/ops-conversations.test.ts",
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
@@ -10086,43 +9693,7 @@
   "packages/kernel/test/agents/mentionable-connectors.test.ts||connectors|7a25de69ef7adccd": [
     "agents/mentionable-connectors.test.ts"
   ],
-  "packages/kernel/test/config/permission-config-activation.test.ts|Object.row|conversations|bb181a0e05316bfb": [
-    "config/permission-config-activation.test.ts"
-  ],
-  "packages/kernel/test/config/permission-config-activation.test.ts|consentFixture|agents|f9b7797eea78cac4": [
-    "config/permission-config-activation.test.ts"
-  ],
-  "packages/kernel/test/config/permission-config-activation.test.ts|consentFixture|conversations|0a73ff0f998471cb": [
-    "config/permission-config-activation.test.ts"
-  ],
-  "packages/kernel/test/config/permission-config-activation.test.ts|consentFixture|conversations|7ef5a5d6a62efe70": [
-    "config/permission-config-activation.test.ts"
-  ],
-  "packages/kernel/test/config/permission-config-activation.test.ts|consentFixture|devices|a7663848751c3236": [
-    "config/permission-config-activation.test.ts"
-  ],
-  "packages/kernel/test/config/permission-config-activation.test.ts|consentFixture|memberships|d35ba291e626b460": [
-    "config/permission-config-activation.test.ts"
-  ],
-  "packages/kernel/test/config/permission-config-activation.test.ts|intent|conversations|7ef5a5d6a62efe70": [
-    "config/permission-config-activation.test.ts"
-  ],
-  "packages/kernel/test/config/permission-config-activation.test.ts|intent|sandbox_operation_intents|a0a81d999a71b7bb": [
-    "config/permission-config-activation.test.ts"
-  ],
   "packages/kernel/test/config/permission-config-activation.test.ts|row|conversations|bb181a0e05316bfb": [
-    "config/permission-config-activation.test.ts"
-  ],
-  "packages/kernel/test/config/permission-config-activation.test.ts|snapshot|outbox|bd319f07dcf94667": [
-    "config/permission-config-activation.test.ts"
-  ],
-  "packages/kernel/test/config/permission-config-activation.test.ts||outbox|6368a995d3155ae1": [
-    "config/permission-config-activation.test.ts"
-  ],
-  "packages/kernel/test/config/permission-config-activation.test.ts||sandbox_operation_intents|09ff7752085f03da": [
-    "config/permission-config-activation.test.ts"
-  ],
-  "packages/kernel/test/config/permission-config-activation.test.ts||sandbox_operation_intents|f9a6a4bfc3089227": [
     "config/permission-config-activation.test.ts"
   ],
   "packages/kernel/test/config/permission-config-migration.test.ts|authority|outbox|bd319f07dcf94667": [

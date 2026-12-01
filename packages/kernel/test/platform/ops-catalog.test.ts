@@ -9,6 +9,7 @@ import {
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { AgentsService } from "../../src/agents/agents.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
 import { availability } from "../../src/platform/availability.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
@@ -31,6 +32,7 @@ import {
 import { builtinsOff } from "../helpers/disabled-tools.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { createOrgWithProviders, enableExtensions, waitFor } from "../helpers/runs.js";
+import { inTestOperationScope } from "./operation-scope.js";
 
 /**
  * Task 6 of the Platform tool: the plugins, marketplaces, requests, connectors and extensions
@@ -84,22 +86,25 @@ const ctxOf = (accountId: string): OperationContext => ({
 /** Parses like the tool does, then runs; a service refusal becomes the tool's error. */
 const run = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
-    throw toToolError(e, (code) => nextStepFor(o.errors, code, "orgAdmin"));
-  });
+  return inTestOperationScope(o, ctx, () => o.run(o.input.parse(input), ctx)).catch(
+    (e: unknown) => {
+      throw toToolError(e, (code) => nextStepFor(o.errors, code, "orgAdmin"));
+    },
+  );
 };
 
 /** The operation's precheck, as the tool's callPolicy runs it before the card. */
 const precheck = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  if (o.precheck === undefined) throw new Error(`${id} has no precheck`);
-  return o.precheck(o.input.parse(input), ctx);
+  const precheck = o.precheck;
+  if (precheck === undefined) throw new Error(`${id} has no precheck`);
+  return inTestOperationScope(o, ctx, () => precheck(o.input.parse(input), ctx));
 };
 
 /** The card summary of a write, as the tool's callPolicy reads it. */
 const summarize = async (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.summary?.(o.input.parse(input), ctx);
+  return inTestOperationScope(o, ctx, () => o.summary?.(o.input.parse(input), ctx));
 };
 
 const failure = async (p: Promise<unknown>): Promise<ToolError> => {
@@ -470,21 +475,23 @@ describe("connectors and extensions", () => {
       .filter((t) => t.status === "enabled")
       .map((t) => `mcp__${slug}__${t.name}`);
     expect(enabled.length).toBeGreaterThan(0);
-    const agent = await env.k.app.get(AgentsService).create(env.orgId, env.bossId, {
-      definition: {
-        name: "With connector",
-        instructions: "Use the docs.",
-        model: { provider: "model-fake", model: "fake-1" },
-        disabledSkills: [],
-        disabledTools: builtinsOff("Platform"),
-        toolPolicies: {},
-        fallback: null,
-        modelParams: {},
-        fallbackParams: {},
-        avatarUrl: null,
-      },
-      visibility: "private",
-    });
+    const agent = await withOrgScope(env.orgId, () =>
+      env.k.app.get(AgentsService).create(env.orgId, env.bossId, {
+        definition: {
+          name: "With connector",
+          instructions: "Use the docs.",
+          model: { provider: "model-fake", model: "fake-1" },
+          disabledSkills: [],
+          disabledTools: builtinsOff("Platform"),
+          toolPolicies: {},
+          fallback: null,
+          modelParams: {},
+          fallbackParams: {},
+          avatarUrl: null,
+        },
+        visibility: "private",
+      }),
+    );
     const ctx = { ...ctxOf(env.bossId), agentId: agent.agent.id };
     // platform.me lists the tools of the run's conversation's source: a web conversation
     await env.db

@@ -1877,7 +1877,10 @@ export class PluginImport {
     const total = await this.cleanupStagingRows();
     // display files no version or staging lists (an abandoned import's), older than a staging
     try {
-      await sweepDisplayFiles(this.db, PLUGIN_STAGING_TTL_MS);
+      // org-filter: deployment-wide display files can be retained by staging in any org.
+      await asPlatform("collect display files unused by any version or staging row", () =>
+        sweepDisplayFiles(this.db, PLUGIN_STAGING_TTL_MS),
+      );
     } catch (err) {
       this.log.warn("cannot sweep unused catalog display files", { err });
     }

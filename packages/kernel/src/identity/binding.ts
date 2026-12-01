@@ -3,9 +3,10 @@ import type { ExternalIdentity } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { ApiError } from "../errors.js";
-import { enabledExtensionsByOrg } from "../extensions/enabled.js";
+import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { REDIS } from "../infra/tokens.js";
 import { ExternalIdentities } from "./external.js";
 
@@ -99,19 +100,28 @@ export class IdentityBinding {
     return view(rec);
   }
 
-  /** 渠道连接存在、未软删除，且其插件在连接所属组织启用。 */
+  /** The link's connection must still exist and its plugin must be on in that connection's org. */
   private async connectionUsable(connectionId: string): Promise<boolean> {
-    const row = await this.db
-      .selectFrom("channel_connections")
-      .innerJoin(enabledExtensionsByOrg(this.db.db).as("en"), (j) =>
-        j
-          .onRef("en.org_id", "=", "channel_connections.org_id")
-          .onRef("en.plugin", "=", "channel_connections.plugin"),
-      )
-      .select("channel_connections.id")
-      .where("channel_connections.id", "=", connectionId)
-      .where("channel_connections.deleted_at", "is", null)
-      .executeTakeFirst();
+    // org-filter: deployment-wide lookup of the connection recorded in the one-time binding link.
+    const owner = await asPlatform("Resolve the binding link's connection org", () =>
+      this.db
+        .selectFrom("channel_connections")
+        .select("org_id")
+        .where("id", "=", connectionId)
+        .where("deleted_at", "is", null)
+        .executeTakeFirst(),
+    );
+    if (!owner) return false;
+    const row = await withOrgScope(owner.org_id, () =>
+      this.db
+        .selectFrom("channel_connections")
+        .select("id")
+        .where("id", "=", connectionId)
+        .where("org_id", "=", owner.org_id)
+        .where("deleted_at", "is", null)
+        .where("plugin", "in", enabledExtensionsQuery(this.db.db, owner.org_id))
+        .executeTakeFirst(),
+    );
     return row !== undefined;
   }
 }

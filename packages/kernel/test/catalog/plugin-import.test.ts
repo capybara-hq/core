@@ -25,6 +25,7 @@ import { ApiError } from "../../src/errors.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
+import { withUnscopedQueryCheck } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { truncateTables } from "../helpers/db.js";
@@ -1192,7 +1193,13 @@ describe("staging cleanup (maintenance job app-staging-cleanup)", () => {
       .updateTable("catalog_files")
       .set({ touched_at: sql<Date>`now() - interval '2 days'` as unknown as Date })
       .execute();
-    expect(await k.app.get(PluginImport).cleanupExpired()).toBe(1);
+    const unscoped: string[] = [];
+    const removed = await withUnscopedQueryCheck(
+      (table) => unscoped.push(table),
+      () => k.app.get(PluginImport).cleanupExpired(),
+    );
+    expect(removed).toBe(1);
+    expect(unscoped).toEqual([]);
     const after = await stored();
     expect(after).toContain(sha(icon(2)));
     expect(after).not.toContain(sha(icon(3)));

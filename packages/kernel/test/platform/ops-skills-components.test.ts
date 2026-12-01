@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ToolError } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
 import { availability } from "../../src/platform/availability.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
@@ -19,6 +20,7 @@ import {
 } from "../catalog/org-env.js";
 import { createOrg, enableExtensions } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
+import { inTestOperationScope } from "./operation-scope.js";
 
 /**
  * Task 6 of phase 2 of the Platform tool: the skill and component operations against PG with the
@@ -30,11 +32,13 @@ import { SKILL_MD } from "../skills/zip.js";
 /** An org skill of `name` written through the service (skills enter only as packages). */
 const ownSkill = (orgId: string, actorId: string, name: string) => {
   const md = new TextEncoder().encode(SKILL_MD(name, "Use when testing."));
-  return env.k.app.get(SkillsService).createVersionFromFiles(orgId, actorId, {
-    name,
-    description: "Use when testing.",
-    files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
-  });
+  return withOrgScope(orgId, () =>
+    env.k.app.get(SkillsService).createVersionFromFiles(orgId, actorId, {
+      name,
+      description: "Use when testing.",
+      files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
+    }),
+  );
 };
 
 let env: OrgEnv;
@@ -82,22 +86,25 @@ const ctxOf = (accountId: string): OperationContext => ({
 /** Parses like the tool does, then runs; a service refusal becomes the tool's error. */
 const run = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
-    throw toToolError(e, (code) => nextStepFor(o.errors, code, "orgAdmin"));
-  });
+  return inTestOperationScope(o, ctx, () => o.run(o.input.parse(input), ctx)).catch(
+    (e: unknown) => {
+      throw toToolError(e, (code) => nextStepFor(o.errors, code, "orgAdmin"));
+    },
+  );
 };
 
 /** The operation's precheck, as the tool's callPolicy runs it before the card. */
 const precheck = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  if (o.precheck === undefined) throw new Error(`${id} has no precheck`);
-  return o.precheck(o.input.parse(input), ctx);
+  const precheck = o.precheck;
+  if (precheck === undefined) throw new Error(`${id} has no precheck`);
+  return inTestOperationScope(o, ctx, () => precheck(o.input.parse(input), ctx));
 };
 
 /** The card summary of a write, as the tool's callPolicy reads it. */
 const summarize = async (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.summary?.(o.input.parse(input), ctx);
+  return inTestOperationScope(o, ctx, () => o.summary?.(o.input.parse(input), ctx));
 };
 
 const _failure = async (p: Promise<unknown>): Promise<ToolError> => {
@@ -124,10 +131,7 @@ const audits = (action: string) =>
 const _tokenInput = () => ({ endpoint: { url: env.mcp.url }, credential: { token: MCP_TOKEN } });
 
 const plugin = (itemId: string) =>
-  op("plugins.set-enabled").run(
-    op("plugins.set-enabled").input.parse({ itemId, enabled: true }),
-    ctxOf(env.bossId),
-  );
+  run("plugins.set-enabled", { itemId, enabled: true }, ctxOf(env.bossId));
 
 const skillComponent = async (name: string): Promise<string> =>
   (
