@@ -182,8 +182,9 @@ describe("the org form of a two-level extension config (Sheet)", () => {
     expect(o.ownConfig).toBe("本组织使用自己的配置");
     expect(o.compare).toBe("与平台对比");
     expect(o.take).toBe("采用平台值");
-    expect(o.clear).toBe("清空");
-    expect(o.clearTitle).toBe("清空本组织的配置？");
+    expect(o.clear).toBe("清空组织配置");
+    expect(o.clearTitle).toBe("清空组织配置？");
+    expect(o.resetDone).toBe("已清空组织配置");
     expect(o.clearBody).toBe("将删除本组织自己的配置（包括密钥），之后使用平台的配置。");
     expect(o.firstEdit).toBe("修改后本组织将使用自己的配置，需要填写自己的密钥。");
     expect(zh.configForm.secretState).toEqual({
@@ -361,14 +362,14 @@ describe("the org form of a two-level extension config (Sheet)", () => {
         },
       });
       const { user, sheet } = await openSheet();
-      await user.click(await within(sheet).findByRole("button", { name: p.clear }));
-      const dialog = await screen.findByRole("dialog", { name: p.clearTitle });
+      await user.click(await within(sheet).findByRole("button", { name: "Clear org config" }));
+      const dialog = await screen.findByRole("dialog", { name: "Clear the org config?" });
       expect(within(dialog).getByText(p[body])).toBeTruthy();
       expect(calls.some((c) => c.method === "DELETE")).toBe(false);
-      await user.click(within(dialog).getByRole("button", { name: p.clear }));
+      await user.click(within(dialog).getByRole("button", { name: "Clear org config" }));
       await vi.waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
       expect(await within(sheet).findByText(p.following)).toBeTruthy();
-      expect(await screen.findByText(p.resetDone)).toBeTruthy();
+      expect(await screen.findByText("Cleared the org config")).toBeTruthy();
     },
   );
 
