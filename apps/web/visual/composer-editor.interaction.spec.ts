@@ -11,8 +11,11 @@ const block = (page: Page, id: string) => page.locator(`[data-ref-block="compose
 const editorOf = (b: Locator) => b.locator('[contenteditable="true"]');
 const probeOf = (b: Locator) => b.locator('[data-probe="composer-editor"]');
 
-async function open(page: Page) {
+async function open(page: Page, id: string): Promise<Locator> {
   await openInteractive(page, "/dev/ui/reference/composer-editor");
+  const b = block(page, id);
+  await expect(editorOf(b)).toHaveAttribute("data-lexical-editor", "true");
+  return b;
 }
 
 /** Puts the caret in the editor's `n`th text node (0-based) at `offset`. */
@@ -61,8 +64,7 @@ const tokens = (b: Locator) => b.locator('[data-part="inline-token"]');
 const isMac = process.platform === "darwin";
 
 test("arrow keys step over a token", async ({ page }) => {
-  await open(page);
-  const b = block(page, "selected");
+  const b = await open(page, "selected");
   const editor = editorOf(b);
   // the caret after the first text, right before the Slack token
   await caretAt(editor, 0, 2);
@@ -77,8 +79,7 @@ test("arrow keys step over a token", async ({ page }) => {
 });
 
 test("Shift+Arrow selects a token as a unit", async ({ page }) => {
-  await open(page);
-  const b = block(page, "refused");
+  const b = await open(page, "refused");
   const editor = editorOf(b);
   await caretAt(editor, 0, 2);
   await page.keyboard.press("Shift+ArrowRight");
@@ -91,8 +92,7 @@ test("Shift+Arrow selects a token as a unit", async ({ page }) => {
 });
 
 test("click selects a token (accent outline)", async ({ page }) => {
-  await open(page);
-  const b = block(page, "tokens");
+  const b = await open(page, "tokens");
   const token = tokens(b).nth(1);
   await token.click();
   await expect(token).toHaveAttribute("data-selected", "true");
@@ -110,8 +110,7 @@ test("click selects a token (accent outline)", async ({ page }) => {
 });
 
 test("Delete before a token removes it", async ({ page }) => {
-  await open(page);
-  const b = block(page, "selected");
+  const b = await open(page, "selected");
   const editor = editorOf(b);
   await caretAt(editor, 0, 2);
   await page.keyboard.press("Delete");
@@ -120,8 +119,12 @@ test("Delete before a token removes it", async ({ page }) => {
 });
 
 test("Backspace after a token removes it", async ({ page }) => {
-  await open(page);
-  const b = block(page, "refused");
+  // Leave an unrelated request pending while typing.
+  await page.route("**/__held_composer_request", () => {});
+  await page.addInitScript(() => {
+    void fetch("/__held_composer_request").catch(() => {});
+  });
+  const b = await open(page, "refused");
   const editor = editorOf(b);
   // the caret at the start of the text after the Lark token
   await caretAt(editor, 1, 0);
@@ -131,8 +134,7 @@ test("Backspace after a token removes it", async ({ page }) => {
 });
 
 test("word delete removes the previous token", async ({ page }) => {
-  await open(page);
-  const b = block(page, "skill");
+  const b = await open(page, "skill");
   const editor = editorOf(b);
   // the caret right after the skill token
   await caretAt(editor, 0, 0);
@@ -141,8 +143,7 @@ test("word delete removes the previous token", async ({ page }) => {
 });
 
 test("IME composition holds triggers and Enter", async ({ page, browserName }) => {
-  await open(page);
-  const b = block(page, "empty");
+  const b = await open(page, "empty");
   const editor = editorOf(b);
   const probe = probeOf(b);
   await editor.click();
@@ -210,8 +211,7 @@ test("IME composition holds triggers and Enter", async ({ page, browserName }) =
 });
 
 test("full-width ＠ committed by an IME is not a trigger", async ({ page }) => {
-  await open(page);
-  const b = block(page, "empty");
+  const b = await open(page, "empty");
   await editorOf(b).click();
   await page.keyboard.insertText("＠");
   await page.keyboard.type("sl");
@@ -221,8 +221,7 @@ test("full-width ＠ committed by an IME is not a trigger", async ({ page }) => 
 for (const width of [1280, 390]) {
   test(`token centring at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
-    await open(page);
-    const b = block(page, "selected");
+    const b = await open(page, "selected");
     const centres = await editorOf(b).evaluate((root) => {
       const label = root.querySelector('[data-part="inline-token-label"]')?.firstChild;
       const text = root.querySelector("[data-lexical-text]")?.firstChild;
@@ -240,8 +239,7 @@ for (const width of [1280, 390]) {
 }
 
 test("grows to 8 lines then scrolls", async ({ page }) => {
-  await open(page);
-  const b = block(page, "empty");
+  const b = await open(page, "empty");
   const editor = editorOf(b);
   await editor.click();
   const line = await editor.evaluate((e) => Number.parseFloat(getComputedStyle(e).lineHeight));

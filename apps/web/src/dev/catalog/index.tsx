@@ -9,6 +9,7 @@ import { CollabPrototypeCatalog, type CollabPrototypeView } from "./collab-proto
 import { ComponentsCatalog } from "./components";
 import { MemberPageCatalog } from "./member-pages";
 import { OverlayCatalog } from "./overlays";
+import { RefHydrating } from "./ref-block";
 import { ReferenceCatalog } from "./reference";
 import {
   type AdminPage,
@@ -33,8 +34,17 @@ import { TemplateCatalog } from "./templates";
  */
 const PageCatalog = lazy(() => import("./pages").then((m) => ({ default: m.PageCatalog })));
 
-/** `/dev/ui/<route>` 的分发；空路由为目录首页。 */
+/** Dispatches /dev/ui routes. An empty route shows the catalog home. */
 export function Catalog({ route }: { route: string }) {
+  return (
+    <>
+      <RefHydrating />
+      <CatalogContent route={route} />
+    </>
+  );
+}
+
+function CatalogContent({ route }: { route: string }) {
   if (route === "components") return <ComponentsCatalog />;
   if (route === "table") return <TableCatalog />;
   if (route === "stress") return <StressCatalog />;

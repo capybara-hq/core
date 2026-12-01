@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { openInteractive } from "./reference-page";
 import { heightFor, MATRIX_WIDTHS } from "./size-matrix";
 
 /**
@@ -20,8 +21,7 @@ async function open(page: Page, theme: (typeof THEMES)[number], width: number) {
     },
   ]);
   await page.setViewportSize({ width, height: heightFor(width) });
-  await page.goto("/dev/ui/pages/admin-overview");
-  await page.waitForLoadState("networkidle");
+  await openInteractive(page, "/dev/ui/pages/admin-overview");
   await page.evaluate(() => document.fonts.ready);
   // a loaded section carries no data-state (only loading and error do)
   await expect(page.locator('[data-part="overview-section"]:not([data-state])')).toHaveCount(4);

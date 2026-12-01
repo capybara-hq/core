@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { openInteractive } from "./reference-page";
 
 /**
  * Foldable layout (mobile layout spec §8): with a display feature emulated through the DevTools
@@ -36,9 +37,7 @@ async function fold(page: Page, path: string, kind: Fold) {
       maskLength: HINGE,
     },
   });
-  await page.goto(path);
-  await page.waitForLoadState("networkidle");
-  await page.waitForFunction(() => document.querySelector("[data-ref-pending]") === null);
+  await openInteractive(page, path);
   const media = `(${kind === "vertical" ? "horizontal" : "vertical"}-viewport-segments: 2)`;
   const two = await page.evaluate((q) => matchMedia(q).matches, media);
   if (process.env.CAPYBARA_SKIP_FOLD_EMULATION) test.skip(!two, "no display-feature emulation");

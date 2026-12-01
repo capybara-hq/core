@@ -14,14 +14,13 @@ export async function openReference(page: Page, component: string, theme: Theme,
   await page.context().addCookies([{ name: "cb-theme", value: theme, url: origin }]);
   const res = await page.goto(`/dev/ui/reference/${component}`);
   if (!res?.ok()) throw new Error(`/dev/ui/reference/${component} answered ${res?.status()}`);
-  await page.waitForLoadState("networkidle");
-  await page.evaluate(() => document.fonts.ready);
   // Content a block draws later (`RefPending`: the chart images are made on a canvas, then handed
   // out as blob URLs) must be there before states are forced or anything is measured: under load
   // the image block was still empty and its force selector matched nothing.
   // Hydration likewise (`RefHydrating`): before it the app shell draws both sidebar panels and the
-  // compact top bar (CSS picks one), and a busy runner can still be hydrating at networkidle.
-  await page.waitForFunction(() => document.querySelector("[data-ref-pending]") === null);
+  // compact top bar (CSS picks one).
+  await waitForCatalogReady(page);
+  await page.evaluate(() => document.fonts.ready);
   await forceStates(page);
   return res;
 }
@@ -61,13 +60,12 @@ export async function blockIds(page: Page): Promise<string[]> {
   );
 }
 
-/**
- * Opens a reference page for an interaction spec and waits until React has hydrated it
- * (`RefHydrating`'s `data-ref-pending` marker is gone): the keyboard handlers exist only then, and a
- * busy runner can still be hydrating at `networkidle`, so a key pressed earlier is lost.
- */
+/** Waits for catalog hydration and any explicitly pending reference content. */
+export async function waitForCatalogReady(page: Page): Promise<void> {
+  await page.waitForFunction(() => document.querySelector("[data-ref-pending]") === null);
+}
+
 export async function openInteractive(page: Page, path: string): Promise<void> {
   await page.goto(path);
-  await page.waitForLoadState("networkidle");
-  await page.waitForFunction(() => document.querySelector("[data-ref-pending]") === null);
+  await waitForCatalogReady(page);
 }

@@ -6,6 +6,7 @@ import {
   TEMPLATE_ROUTES,
 } from "../src/dev/catalog/routes";
 import { findSmallTargets } from "./mobile-sizes";
+import { openInteractive } from "./reference-page";
 import { heightFor } from "./size-matrix";
 
 /**
@@ -48,8 +49,7 @@ const platformRoute = (p: string) => `pages/platform-${p}`;
 
 async function open(page: Page, route: string, theme: Theme) {
   await page.context().addCookies([{ name: "cb-theme", value: theme, url: ORIGIN }]);
-  await page.goto(`/dev/ui/${route}`);
-  await page.waitForLoadState("networkidle");
+  await openInteractive(page, `/dev/ui/${route}`);
   await page.evaluate(() => document.fonts.ready);
 }
 

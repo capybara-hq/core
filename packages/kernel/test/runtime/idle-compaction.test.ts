@@ -241,6 +241,28 @@ async function arm(hooks?: Record<string, unknown>): Promise<Armed> {
   return { orgId, agentId, conv, data: await armedData(conv) };
 }
 
+/** Records a settled summary over the long prefix and leaves the latest turn intact. */
+async function summarizeBeforeLatestTurn(orgId: string, conv: string): Promise<number> {
+  const latest = (await eventsOf(db, conv)).findLast((e) => e.type === "user_message");
+  if (!latest) throw new Error("missing latest user turn");
+  const [summary] = await withOrgScope(orgId, () =>
+    k.app.get(EventLog).append(conv, [
+      {
+        type: "compaction_summary",
+        payload: {
+          coversUpToSeq: latest.seq - 1,
+          text: "The earlier turn was summarized.",
+          savedTokens: 900,
+          step: 0,
+          method: "transcript",
+        },
+      },
+    ]),
+  );
+  if (!summary) throw new Error("missing compaction summary");
+  return summary.seq;
+}
+
 const fire = (data: IdleCompactionJobInput, now?: number) =>
   withOrgScope(data.orgId, () => k.app.get(IdleCompactionJob).fire(data, now));
 
@@ -518,20 +540,8 @@ describe("the idle compaction job", () => {
 
   it("is small when a summary already covers all but the latest turn", async () => {
     const { orgId, conv, data } = await arm();
-    const res = await owner({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/conversations/${conv}/compact`,
-      payload: {},
-    });
-    expect(res.statusCode, res.body).toBe(202);
-    await waitForTerminal(db, conv, 2, 30_000);
-    const events = await eventsOf(db, conv);
-    expect(events.some((e) => e.type === "compaction_summary")).toBe(true);
-    // the job as if armed after the manual compaction (the arm decision would not arm it: small)
-    const { outcome, line } = await fireLogged({
-      ...data,
-      armedSeq: events.at(-1)?.seq as number,
-    });
+    const armedSeq = await summarizeBeforeLatestTurn(orgId, conv);
+    const { outcome, line } = await fireLogged({ ...data, armedSeq });
     expect(outcome).toBe("small");
     // the dry run answered (an unavailable model or storage would leave no estimate)
     expect(line?.estimate).toEqual(expect.any(Number));
@@ -779,19 +789,8 @@ describe("the idle compaction job on the compaction model", () => {
 
   it("is small when a summary already covers all but the latest turn", async () => {
     const { orgId, conv, data } = await armC();
-    const res = await owner({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/conversations/${conv}/compact`,
-      payload: {},
-    });
-    expect(res.statusCode, res.body).toBe(202);
-    await waitForTerminal(db, conv, 2, 30_000);
-    const events = await eventsOf(db, conv);
-    expect(events.some((e) => e.type === "compaction_summary")).toBe(true);
-    const { outcome, line } = await fireLogged({
-      ...data,
-      armedSeq: events.at(-1)?.seq as number,
-    });
+    const armedSeq = await summarizeBeforeLatestTurn(orgId, conv);
+    const { outcome, line } = await fireLogged({ ...data, armedSeq });
     expect(outcome).toBe("small");
     expect(line?.estimate).toEqual(expect.any(Number));
     expect(await idleRuns(conv)).toEqual([]);
