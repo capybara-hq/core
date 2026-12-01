@@ -3139,6 +3139,9 @@ textarea {
 .r-menu-item[data-tone="fail"] .cb-icon {
   color: var(--cb-fail);
 }
+.r-menu:has(> .r-menu-item[data-described]) {
+  background: var(--cb-raised);
+}
 /* Described permission rows, shared by the picker and mode menu. */
 .r-menu-item[data-described] {
   gap: var(--cb-space-3);
@@ -3147,9 +3150,6 @@ textarea {
   padding: 10px var(--cb-pad-default-x);
   border-radius: var(--cb-radius-md);
   white-space: normal;
-}
-.r-menu-item[data-described][aria-checked="true"] {
-  background: var(--cb-raised);
 }
 .r-menu-item[data-described] > .cb-icon {
   flex: none;
@@ -7848,7 +7848,7 @@ span.r-scal-daynum {
   padding: 2px;
   border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-sm);
-  background: var(--cb-bg);
+  background: var(--cb-selected);
 }
 .r-menu-segment {
   display: flex;

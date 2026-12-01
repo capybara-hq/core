@@ -371,10 +371,7 @@ span.cb-title-btn {
   flex: 1;
   min-width: 0;
 }
-/* Described items share a raised selection and a larger leading icon. */
-.cb-cmenu:has(.cb-cmenu-item[data-described="true"]) {
-  background: var(--cb-panel);
-}
+/* Described items have a larger leading icon and room for a second line. */
 .cb-cmenu-item[data-described="true"] {
   gap: var(--cb-space-3);
   height: auto;
@@ -382,9 +379,6 @@ span.cb-title-btn {
   padding: 10px var(--cb-pad-default-x);
   border-radius: var(--cb-radius-md);
   white-space: normal;
-}
-.cb-cmenu-item[data-described="true"]:is([aria-checked="true"], [aria-selected="true"]) {
-  background: var(--cb-raised);
 }
 .cb-cmenu-item[data-described="true"] > .cb-icon[data-icon]:not([data-icon="check"]) {
   align-self: flex-start;
@@ -501,7 +495,7 @@ span.cb-title-btn {
   padding: 2px;
   border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-sm);
-  background: var(--cb-bg);
+  background: var(--cb-selected);
 }
 .cb-cmenu-segment {
   display: flex;

@@ -1721,7 +1721,7 @@ States: `empty`, `tokens`, `selected`, `refused`, `skill`, `compact`
 - **Model**: grouped by provider, each group under a label (`micro` `muted`, padding `space.2` `pad.default.x` `space.1`); the chat models of the org's enabled providers (`GET /orgs/:orgId/models`), the agent's own model first and tagged "agent 默认" / "agent default" (`micro` `muted` on the `selected` ground, radius `sm`, padding 0 `space.1`). The agent's fallback model is never listed.
 - **Effort**: exactly the values the selected model declares, in the order low, medium, high, xhigh, max.
 - **Agent**: the agents the person can use (new conversation only).
-- **Permission** (`pickers.permission`, conversation permission profiles spec 2026-11-16; state `permission`): the phone sheet's group after 设备 (智能体 · 设备 · 权限 · 模型 · 档位); from 640 up the same rows are the mode menu's (§6.16.3a), and a page passing no mode menu draws this picker after the device picker. Three **described rows** in this order: 请求批准 / Request approval (`hand`), 帮我批准 / Approve for me (`shield-check`, the default), 自动模式 / Auto (`lock-open`, identifier `full-access`). A described row (`PickerItem.icon`, `PickerItem.description`; `data-described`) grows to two lines: a 20 px muted icon spaced `space.3` from the medium-weight label and optional reason tag, with a 13 px muted sentence 2 px below (disabled with the row), 10 px vertical padding, `pad.default.x` horizontal padding and `radius.md` corners; its accessible name is the label and the tag, its description the sentence. All three rows use one look (maintainer decision 2026-11-16): no tone, badge or accent for Auto, the chosen row marked by a `raised` ground and a 16 px check. A row that cannot be chosen is a disabled item with its reason as the tag; a device without scoped operations does not disable a profile (its notice is the mode menu's, §6.16.3a), and the Auto item carries only the transient tags 检查中 / Checking and 检查失败 / Check failed. An optional **action** (`PickerProps.action`, not a choice) follows the rows after a separator as a plain `menuitem` with its icon (设置审查模型 / Set up the review model, org admins only); choosing it closes the menu; in the phone sheet it is a dense ghost button under the group. There is no standing note; only a transient one (the device is checked when it starts).
+- **Permission** (`pickers.permission`, conversation permission profiles spec 2026-11-16; state `permission`): the phone sheet's group after 设备 (智能体 · 设备 · 权限 · 模型 · 档位); from 640 up the same rows are the mode menu's (§6.16.3a), and a page passing no mode menu draws this picker after the device picker. Three **described rows** in this order: 请求批准 / Request approval (`hand`), 帮我批准 / Approve for me (`shield-check`, the default), 自动模式 / Auto (`lock-open`, identifier `full-access`). A described row (`PickerItem.icon`, `PickerItem.description`; `data-described`) grows to two lines: a 20 px muted icon spaced `space.3` from the medium-weight label and optional reason tag, with a 13 px muted sentence 2 px below (disabled with the row), 10 px vertical padding, `pad.default.x` horizontal padding and `radius.md` corners; its accessible name is the label and the tag, its description the sentence. All three rows use one look (maintainer decision 2026-11-16): no tone, badge or accent for Auto, the chosen row marked by a `selected` ground and a 16 px check. Pointer and keyboard highlight use `hover` on unselected rows. The checked row keeps `selected` when highlighted. A row that cannot be chosen is a disabled item with its reason as the tag; a device without scoped operations does not disable a profile (its notice is the mode menu's, §6.16.3a), and the Auto item carries only the transient tags 检查中 / Checking and 检查失败 / Check failed. An optional **action** (`PickerProps.action`, not a choice) follows the rows after a separator as a plain `menuitem` with its icon (设置审查模型 / Set up the review model, org admins only); choosing it closes the menu; in the phone sheet it is a dense ghost button under the group. There is no standing note; only a transient one (the device is checked when it starts).
 - A note closes each menu (`micro` `muted`, a `line-soft` top line, padding `space.2` `pad.default.x` `space.1`): model and effort "从下一条消息起生效" / "Applies from the next message" (an ongoing conversation only: on a new conversation the pick is the first message's, so its menus have no note); agent "发送第一条消息后不能再换 agent" / "The agent can't change after the first message".
 
 <!-- states: picker-menu -->
@@ -1744,9 +1744,9 @@ States: `model`, `effort`, `agent`, `permission`, `long`
 | menu-note | model | font-size | type.micro |
 | menu-note | model | color | color.muted |
 | menu-note | model | border-top-color | color.line-soft |
-| menu | permission | background-color | color.panel |
+| menu | permission | background-color | color.raised |
 | menu-item | permission | padding-left | pad.default.x |
-| menu-item[aria-checked=true] | permission | background-color | color.raised |
+| menu-item[aria-checked=true] | permission | background-color | color.selected |
 | menu-desc | permission | font-size | type.prose-small |
 | menu-desc | permission | color | color.muted |
 | menu-tag | permission | font-size | type.micro |
@@ -1773,8 +1773,8 @@ States: `model`, `effort`, `agent`, `permission`, `long`
   - the optional action (设置审查模型 / Set up the review model, org admins) after a hairline, with a trailing chevron;
   - a hairline, then the **effort** (only when the selected model declares efforts): the lightbulb
     icon and label (思考档位 / Effort) sit opposite a group of content-width segments in the same row.
-    Each segment uses the 13 px body size, and the checked one has a raised ground and a light
-    shadow. The group is named by the label and each segment is a `menuitemradio`.
+    The track uses `selected`. Each segment uses the 13 px body size, and the checked one has a
+    `raised` ground and `shadow-1`. The group is named by the label and each segment is a `menuitemradio`.
 - At compact widths or with touch sizing the menu is a bottom sheet with the same entries and
   at least `touch.hit` for each choice.
 - **Keyboard**: the menu's roving focus runs through the profiles, the action and the segments with ↑/↓; ←/→ move between the segments; Enter or Space picks; Escape closes; focus returns to the button. Picking a profile closes the menu; picking an effort keeps it open.
@@ -1789,12 +1789,12 @@ States: `closed`, `open`, `no-effort`, `locked`, `notice`
 |---|---|---|---|
 | mode-button | closed | height | control.default |
 | mode-button | closed | color | color.muted |
-| menu | open | background-color | color.panel |
+| menu | open | background-color | color.raised |
 | menu | open | border-top-color | color.line-strong |
 | menu | open | border-radius | radius.md |
 | menu-label | open | font-size | type.micro |
 | menu-hint | open | color | color.muted |
-| menu-item[aria-checked=true] | open | background-color | color.raised |
+| menu-item[aria-checked=true] | open | background-color | color.selected |
 | menu-desc | open | font-size | type.prose-small |
 | menu-segment | open | height | control.dense |
 | menu-segment | open | border-radius | radius.sm |

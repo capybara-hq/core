@@ -16,6 +16,7 @@ import {
   QuickActions,
 } from "../src/index";
 import { SIZES } from "../src/tokens";
+import { css, parseCss } from "./css-rules";
 
 /**
  * The composer toolbar menus (spec §6.16.3): anchored to their trigger, below unless the room
@@ -427,6 +428,27 @@ describe("picker rows with an icon and a description (permission profiles)", () 
     const css = readFileSync(resolve(__dirname, "../src/styles/conversation-page.css"), "utf8");
     expect(css).toMatch(/\.cb-cmenu-desc \{[^}]*color: var\(--cb-muted\)/);
     expect(css).not.toMatch(/cb-cmenu-item\[data-described[^{]*\{[^}]*(warn|fail|accent)/);
+  });
+
+  it("uses the standard menu and selection colors for described rows", () => {
+    const rules = parseCss(css("conversation-page.css"));
+    const index = (selector: string) =>
+      rules.findIndex((r) => r.at === null && r.selector.split(", ").includes(selector));
+    const rule = (selector: string) => rules[index(selector)];
+    expect(rule(".cb-cmenu")?.decls.background).toBe("var(--cb-raised)");
+    expect(
+      rules.filter((r) => r.selector.includes("data-described") && r.decls.background),
+    ).toEqual([]);
+    const highlighted = ".cb-cmenu-item[data-highlighted]";
+    const checked = '.cb-cmenu-item[aria-checked="true"]';
+    expect(rule(highlighted)?.decls.background).toBe("var(--cb-hover)");
+    expect(rule(checked)?.decls.background).toBe("var(--cb-selected)");
+    expect(index(checked)).toBeGreaterThan(index(highlighted));
+    expect(rule(".cb-cmenu-segment-row")?.decls.background).toBe("var(--cb-selected)");
+    expect(rule('.cb-cmenu-segment[aria-checked="true"]')?.decls).toMatchObject({
+      background: "var(--cb-raised)",
+      "box-shadow": "var(--cb-shadow-1)",
+    });
   });
 
   it("offers the picker's action as a plain item after the rows", async () => {
