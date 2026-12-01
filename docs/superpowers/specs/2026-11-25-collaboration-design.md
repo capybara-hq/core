@@ -253,6 +253,9 @@ zero-drift fixtures run before and after.
   also deletes expired cause handles (§4.2), expires work offers left open for seven days (§4.4),
   and deletes inbox items closed or past their expiry more than `inbox.retentionDays` ago
   (platform config, default 30; §4.9).
+- **Directed dispatch:** storing a directed event owes one dispatch through the transactional
+  outbox. The dispatch consumer applies the person's acceptance rule. The sweep recovers lost
+  coalesce jobs after delivery and leaves dispatch to the outbox and its queue.
 - **Rate:** `maxRunsPerHour` applies per person (the runs of the owner's automations in the last
   hour, time and event runs together); add `maxEventRunsPerSubjectPerHour` (default 12).
 - **Overlap:** an event run never waits for its automation's previous run (its events would be
@@ -276,7 +279,7 @@ owed in the transaction that changes the run and delivered after commit. The pha
 - `offer_declined`, to the plugin that emitted a directed event the kernel did not run, with
   `reason`: `off` (the person's rule), `declined` (the person declined the offer), `paused` (the
   acceptance automation is paused or ended), `expired` (the offer stayed open seven days and the
-  sweep expired it) or `undelivered` (the sweep gave up on the pending event after 24 hours).
+  sweep expired it).
 
 Compact runs are never announced. The plugin shows "agent working / waiting on you / done" on the
 item. At least once; the plugin treats it as a hint.
@@ -310,8 +313,8 @@ config, default 30). Dismissing is `inbox.item-dismiss`; clicking an action is a
   plugin, run, depth, trigger account); the handle is valid for 24 hours and accepted only for the
   same org and extension. A queued emit with `cause: { handle }` keeps the chain depth.
 - **Event retention.** Trigger events are deleted after `automations.eventRetentionDays` (platform
-  config, default 30), except an event with an open offer; an event still pending after 10 minutes
-  is dispatched again by the sweep and given up (`undelivered`) after 24 hours.
+  config, default 30) once settled and with neither a waiting delivery nor an open offer.
+  Pending events remain for the transactional dispatch path.
 - **Acceptance.** `automation_acceptance` holds the person's rule per source (`auto`, `confirm`,
   `off`; no row follows `automations.directedDefault`); `automation_offers` holds offers
   (unique per event; `open`, `accepted`, `declined`, `expired`). An offer counts as open only
@@ -328,7 +331,7 @@ config, default 30). Dismissing is `inbox.item-dismiss`; clicking an action is a
 - **`run.lifecycle`.** Phases `started`, `waiting`, `resumed`, `finished`, `failed`, `aborted` and
   `offer_declined` (§4.8). The payload carries ids only (org, account, agent, run, conversation,
   subject, `waitingOn` `approval` or `input` for `waiting` and `resumed`); `offer_declined` has
-  `reason` `declined`, `off`, `paused`, `expired` or `undelivered`, the event's `eventId` and
+  `reason` `declined`, `off`, `paused` or `expired`, the event's `eventId` and
   emitter's `dedupeKey` (to tell a stale decline from one for a newer event), and no run or
   conversation. The
   plugin must be enabled in the org when the notice is owed and again when it is delivered.

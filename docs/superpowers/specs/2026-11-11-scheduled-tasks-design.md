@@ -302,7 +302,10 @@ The goal is that automation is not blocked (*decided*), and the prompt is never 
   its approval goes to the role holders as today, and an escalated approval in a trial run is not
   added to the task's grants (it stays `once`). Org admins can list tools in `forbiddenTools`: those
   never enter a task's grants and are refused in unattended runs.
-- **One rule** (*decided during implementation*): `grantRefusalOf` (`schedules/grant-rules.ts`)
+- **Grant keys** name a current tool, an admitted network host (`network:<host>`) or a Git push
+  (`git:push` or `git:push:<owner>/<repo>`). Other keys take the ordinary tool availability
+  check. Network and Git approvals follow their dedicated rules.
+- **One rule** (*decided during implementation*): `grantRefusalOf` (`automations/grant-rules.ts`)
   decides what can be a task grant, and every path asks it: the task form and `addGrants`
   (`grantable-tools` gives its code per tool: `forbidden`, `not_grantable`, `not_available`,
   `needs_role`, `fixed_ask`), a trial run's kept approvals, and the unattended refusals below. It

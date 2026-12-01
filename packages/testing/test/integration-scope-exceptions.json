@@ -1581,12 +1581,6 @@
     "catalog/platform-inbox.test.ts",
     "catalog/template-connectors-ensure.test.ts"
   ],
-  "packages/kernel/src/catalog/template-connector-ensure.ts|TemplateConnectorEnsurer.orgsMissing|connectors|8a49733d7b5aec4b": [
-    "catalog/template-connectors-ensure.test.ts"
-  ],
-  "packages/kernel/src/catalog/template-connector-ensure.ts|TemplateConnectorEnsurer.orgsMissing|plugin_installs|8a49733d7b5aec4b": [
-    "catalog/template-connectors-ensure.test.ts"
-  ],
   "packages/kernel/src/catalog/unshare.ts|narrowComponentOnUnshare|component_scope_orgs|0111a0fdee002255": [
     "catalog/share-gate.test.ts"
   ],

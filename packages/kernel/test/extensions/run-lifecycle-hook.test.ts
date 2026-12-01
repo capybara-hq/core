@@ -47,9 +47,8 @@ import {
  * hears, durably and observe-only, that a run started, waited on a person, resumed, finished,
  * failed or was aborted; the source plugin of a directed event hears `offer_declined` when the
  * work was not run (the person's rule is off, they declined the offer, their acceptance automation
- * is paused, the offer expired, or the event stayed undelivered). Only a plugin that declares the
- * hook and is enabled in the org (when owed and when delivered) is told; a conversation without a
- * subject tells nobody.
+ * is paused, or the offer expired). The hook must be declared and its plugin enabled in the org
+ * when the notice is owed and delivered. Run notices require a conversation subject.
  */
 
 const MEM_CONNECTOR = fileURLToPath(
@@ -489,30 +488,6 @@ describe("run.lifecycle: offer_declined", () => {
       .execute();
     expect((await k.app.get(TriggerEventSweepJob).sweepAt(new Date())).expiredOffers).toBe(1);
     expect(await told()).toEqual([expected("expired", e)]);
-  });
-
-  it("a directed event the sweep gives up on produces offer_declined with reason undelivered", async () => {
-    const id = randomUUID();
-    await db
-      .insertInto("trigger_events")
-      .values({
-        id,
-        org_id: orgId,
-        plugin: SOURCE,
-        type: "item.assigned",
-        subject: JSON.stringify(ITEM),
-        facts: JSON.stringify({ status: "open" }),
-        summary: "Assigned before.",
-        dedupe_key: `emitter-key-${id}`,
-        audience: JSON.stringify({ accountId: ownerId, agentId }),
-        state: "pending",
-        created_at: new Date(Date.now() - 25 * 3_600_000),
-      })
-      .execute();
-    await k.app.get(TriggerEventSweepJob).sweepAt(new Date());
-    expect(await told()).toEqual([
-      expected("undelivered", { eventId: id, dedupeKey: `emitter-key-${id}` }),
-    ]);
   });
 
   it("a plugin that did not declare run.lifecycle is told nothing", async () => {

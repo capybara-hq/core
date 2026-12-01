@@ -160,7 +160,6 @@
   "automations/calendar.test.ts",
   "automations/effective-settings.test.ts",
   "automations/event-guards.test.ts",
-  "automations/tier-grants.test.ts",
   "shares/share-code.test.ts",
   "shares/sharing-settings.test.ts",
   "skills/invocable.test.ts",

@@ -54,13 +54,12 @@ export interface EnsureResult {
  * `createDeferredIn`, no outbound call, `needs_config` when it needs an org credential or OAuth
  * client, recorded on the install). The create re-checks that the connector kind is available
  * in the org. A refusal (an `ApiError` from those checks) is logged and skipped. Any other error
- * is thrown: the caller's job retries, or the startup pass stops without its mark. A template
- * whose connector extension is not loaded on this replica is counted in `notLoaded` and not
- * attempted: the queued ensure retries until it loads.
+ * is thrown so the caller can retry. A template whose connector extension is still loading is
+ * counted in `notLoaded` and skipped. The queued ensure retries it.
  *
  * Callers: the `template-connectors-ensure` job (owed by an install's commit and by an org
- * switching an extension on), the plugin scope sync after it added a plugin's dependencies, and
- * the one-off startup reconciliation (`TemplateConnectorReconciler`).
+ * switching an extension on), the plugin scope sync after it adds a plugin's dependencies, and
+ * the cursor-based sweep.
  */
 @Injectable()
 export class TemplateConnectorEnsurer {
@@ -78,12 +77,6 @@ export class TemplateConnectorEnsurer {
 
   private get db(): KernelSchemaDb {
     return this.kdb.db;
-  }
-
-  /** The live orgs with at least one template connector they never had (the startup pass). */
-  async orgsMissing(): Promise<string[]> {
-    const rows = await this.missingQuery(undefined, undefined).execute();
-    return [...new Set(rows.map((r) => r.org_id))];
   }
 
   /**

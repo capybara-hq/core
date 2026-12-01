@@ -70,15 +70,12 @@ import {
   grantRefusalOf,
   isGitGrantKey,
   isNetworkGrantKey,
-  isPolicyGrantKey,
-  isTierGrantKey,
   NETWORK_GRANT_PREFIX,
   NETWORK_GRANT_SPEC_HASH,
   type NetworkGrantContext,
   networkGrantHost,
   networkGrantRefusal,
   normalizeGitGrantKey,
-  tierGrantRefusal,
 } from "./grant-rules.js";
 import { oweAutomationFire, oweAutomationSettleUnfired } from "./job-ids.js";
 import { pauseTaskIn } from "./pause.js";
@@ -228,11 +225,8 @@ const NETWORK_GRANT_NEEDS_PERSON = "Network domains are approved on the task pag
 /** Why a git push grant needs a person (sandbox git credentials spec §7). */
 const GIT_GRANT_NEEDS_PERSON = "Git pushes are approved on the task page by a person.";
 
-/**
- * A grant that belongs to no tool: a network domain, a git push or a stale sandbox-level key
- * (never stale, never re-resolved).
- */
-const isNonToolGrantKey = (key: string): boolean => isPolicyGrantKey(key) || isGitGrantKey(key);
+/** Network and Git grants have no tool definition to re-resolve. */
+const isNonToolGrantKey = (key: string): boolean => isNetworkGrantKey(key) || isGitGrantKey(key);
 
 /** Who acts on a task: the service reads their live role itself and decides by that one. */
 export interface AutomationActor {
@@ -1064,7 +1058,7 @@ export class AutomationsService {
       : await this.agentToolFacts(orgId, task.accountId, task.agentId);
     return grants.map((g) => ({
       ...g,
-      // a network, git or sandbox tier grant names no tool definition: never stale
+      // a network or git grant names no tool definition: never stale
       stale: isNonToolGrantKey(g.toolKey)
         ? false
         : current === null
@@ -1229,16 +1223,14 @@ export class AutomationsService {
       // a refused tool granted since drops out, unless its grant no longer matches the tool's
       // definition (stale: it would be refused again); a refused domain granted since drops out
       // while the org's network allowlist admits it (network ask-to-allow spec §8.3)
-      // a refused git push drops out once the task holds a grant for it or for every repository;
-      // a stale sandbox-level grant can never be granted again, so it stays missing
+      // a refused git push drops out once the task holds a grant for it or for every repository
       const isTool = (k: string) => !k.startsWith("connection:") && !isNonToolGrantKey(k);
       const facts = refused.some(isTool) ? await toolsOf(task.agentId) : null;
       const limits = refused.some(isNetworkGrantKey) ? await orgLimits() : null;
-      const admits = (k: string) =>
-        !isTierGrantKey(k) && limits !== null && orgAllows(networkGrantHost(k), limits);
+      const admits = (k: string) => limits !== null && orgAllows(networkGrantHost(k), limits);
       const missing = refused.filter((k) => {
         const hash = have?.get(k);
-        if (isPolicyGrantKey(k)) return hash === undefined || !admits(k);
+        if (isNetworkGrantKey(k)) return hash === undefined || !admits(k);
         if (isGitGrantKey(k)) return hash === undefined && have?.get(GIT_PUSH_GRANT) === undefined;
         if (hash === undefined) return true;
         const current = facts?.get(k);
@@ -1647,15 +1639,6 @@ export class AutomationsService {
         if (why !== null) throw grantNotAllowed(why.message);
         out.set(toolKey, { toolKey, specHash: GIT_GRANT_SPEC_HASH, connectorId: null });
       }
-    }
-    const tiers = grants.filter((g) => isTierGrantKey(g.toolKey));
-    for (const g of tiers) {
-      if (g.connectorId !== undefined) {
-        throw grantNotAllowed(`${g.toolKey} is a sandbox level and comes from no connector`);
-      }
-      // a stale tier:<...> grant from before auto mode: no tier can be granted now
-      const why = tierGrantRefusal(g.toolKey);
-      if (why !== null) throw grantNotAllowed(why.message);
     }
     const toolGrants = grants.filter((g) => !isNonToolGrantKey(g.toolKey));
     if (toolGrants.length === 0) return [...out.values()];
