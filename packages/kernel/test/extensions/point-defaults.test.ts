@@ -11,6 +11,7 @@ import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { OrgOverrides } from "../../src/extensions/org-overrides.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -95,25 +96,32 @@ const disable = (plugin: string) => configs.put(orgId, plugin, { enabled: false 
 
 const errCode = (e: unknown) => (e as { code?: string }).code;
 
+// These service-level scenarios bypass the HTTP guard and use only the fixture's verified org.
+const testInOrg = (name: string, run: () => Promise<void>) =>
+  it(name, () => withOrgScope(orgId, run));
+
 describe("ExtensionPointDefaults.resolve", () => {
-  it("nothing enabled → none", async () => {
+  testInOrg("nothing enabled → none", async () => {
     expect(await points.resolve(orgId, "web-search")).toEqual({ ok: false, reason: "none" });
     expect(await points.resolve(orgId, "web-fetch")).toEqual({ ok: false, reason: "none" });
   });
 
-  it("enabled without a token → none; with the org's copy → that provider and its effective config", async () => {
-    await enable("fake-web");
-    expect(await points.resolve(orgId, "web-search")).toEqual({ ok: false, reason: "none" });
-    await enable("fake-web", "tok-1");
-    const r = await points.resolve<{ search: unknown }>(orgId, "web-search");
-    expect(r).toMatchObject({ ok: true, extension: "fake-web", config: { token: "tok-1" } });
-    expect(r).not.toHaveProperty("orgConfig");
-    expect(r.ok && typeof r.impl.search).toBe("function");
-    const f = await points.resolve<{ fetch: unknown }>(orgId, "web-fetch");
-    expect(f.ok && typeof f.impl.fetch).toBe("function");
-  });
+  testInOrg(
+    "enabled without a token → none; with the org's copy → that provider and its effective config",
+    async () => {
+      await enable("fake-web");
+      expect(await points.resolve(orgId, "web-search")).toEqual({ ok: false, reason: "none" });
+      await enable("fake-web", "tok-1");
+      const r = await points.resolve<{ search: unknown }>(orgId, "web-search");
+      expect(r).toMatchObject({ ok: true, extension: "fake-web", config: { token: "tok-1" } });
+      expect(r).not.toHaveProperty("orgConfig");
+      expect(r.ok && typeof r.impl.search).toBe("function");
+      const f = await points.resolve<{ fetch: unknown }>(orgId, "web-fetch");
+      expect(f.ok && typeof f.impl.fetch).toBe("function");
+    },
+  );
 
-  it("two candidates and no default → ambiguous; the stored default wins", async () => {
+  testInOrg("two candidates and no default → ambiguous; the stored default wins", async () => {
     await enable("fake-web", "a");
     await enable("fake-web-2", "b");
     expect(await points.resolve(orgId, "web-search")).toEqual({ ok: false, reason: "ambiguous" });
@@ -126,52 +134,61 @@ describe("ExtensionPointDefaults.resolve", () => {
     expect(await points.resolve(orgId, "web-fetch")).toEqual({ ok: false, reason: "ambiguous" });
   });
 
-  it("a disabled default is ignored and restored when enabled again (no new setDefault)", async () => {
-    await enable("fake-web", "a");
-    await enable("fake-web-2", "b");
-    await points.setDefault(orgId, "web-search", "fake-web-2", ownerId);
-    await disable("fake-web-2");
-    expect(await points.resolve(orgId, "web-search")).toMatchObject({
-      ok: true,
-      extension: "fake-web",
-    });
-    const row = await db
-      .selectFrom("org_extension_point_defaults")
-      .select(["extension"])
-      .where("org_id", "=", orgId)
-      .where("point", "=", "web-search")
-      .executeTakeFirst();
-    expect(row?.extension).toBe("fake-web-2");
-    await enable("fake-web-2");
-    expect(await points.resolve(orgId, "web-search")).toMatchObject({
-      ok: true,
-      extension: "fake-web-2",
-    });
-  });
+  testInOrg(
+    "a disabled default is ignored and restored when enabled again (no new setDefault)",
+    async () => {
+      await enable("fake-web", "a");
+      await enable("fake-web-2", "b");
+      await points.setDefault(orgId, "web-search", "fake-web-2", ownerId);
+      await disable("fake-web-2");
+      expect(await points.resolve(orgId, "web-search")).toMatchObject({
+        ok: true,
+        extension: "fake-web",
+      });
+      const row = await db
+        .selectFrom("org_extension_point_defaults")
+        .select(["extension"])
+        .where("org_id", "=", orgId)
+        .where("point", "=", "web-search")
+        .executeTakeFirst();
+      expect(row?.extension).toBe("fake-web-2");
+      await enable("fake-web-2");
+      expect(await points.resolve(orgId, "web-search")).toMatchObject({
+        ok: true,
+        extension: "fake-web-2",
+      });
+    },
+  );
 
-  it("an invalid effective config (the org's copy no longer validates) excludes the provider", async () => {
-    await enable("fake-web", "a");
-    await enable("fake-web-2", "b");
-    await breakCopy("fake-web-2");
-    expect(await points.resolve(orgId, "web-search")).toMatchObject({
-      ok: true,
-      extension: "fake-web",
-    });
-    const { providers, failed } = await points.providersFor(orgId, "web-search");
-    expect(providers.map((p) => p.extension)).toEqual(["fake-web"]);
-    // a known state, not a read failure
-    expect([...failed]).toEqual([]);
-  });
+  testInOrg(
+    "an invalid effective config (the org's copy no longer validates) excludes the provider",
+    async () => {
+      await enable("fake-web", "a");
+      await enable("fake-web-2", "b");
+      await breakCopy("fake-web-2");
+      expect(await points.resolve(orgId, "web-search")).toMatchObject({
+        ok: true,
+        extension: "fake-web",
+      });
+      const { providers, failed } = await points.providersFor(orgId, "web-search");
+      expect(providers.map((p) => p.extension)).toEqual(["fake-web"]);
+      // a known state, not a read failure
+      expect([...failed]).toEqual([]);
+    },
+  );
 
-  it("a provider whose configured(config) is false is excluded; each gets its own org's config", async () => {
-    await enable("fake-web", "a");
-    await enable("fake-web-2", "unconfigured");
-    const { providers } = await points.providersFor(orgId, "web-search");
-    expect(providers).toMatchObject([{ extension: "fake-web", config: { token: "a" } }]);
-    for (const p of providers) expect(p).not.toHaveProperty("orgConfig");
-  });
+  testInOrg(
+    "a provider whose configured(config) is false is excluded; each gets its own org's config",
+    async () => {
+      await enable("fake-web", "a");
+      await enable("fake-web-2", "unconfigured");
+      const { providers } = await points.providersFor(orgId, "web-search");
+      expect(providers).toMatchObject([{ extension: "fake-web", config: { token: "a" } }]);
+      for (const p of providers) expect(p).not.toHaveProperty("orgConfig");
+    },
+  );
 
-  it("a configured() that throws excludes the provider and logs a warning", async () => {
+  testInOrg("a configured() that throws excludes the provider and logs a warning", async () => {
     await enable("fake-web", "a");
     await enable("fake-web-2", "throw:configured");
     expect(await points.resolve(orgId, "web-fetch")).toMatchObject({
@@ -183,7 +200,7 @@ describe("ExtensionPointDefaults.resolve", () => {
     );
   });
 
-  it("a point without selection throws", async () => {
+  testInOrg("a point without selection throws", async () => {
     await expect(points.resolve(orgId, "channel")).rejects.toThrow(/selection/);
   });
 });
@@ -202,24 +219,27 @@ describe("ExtensionPointDefaults.serves", () => {
     return out;
   };
 
-  it("agrees with providersFor when on, off, unconfigured and with an invalid copy", async () => {
-    // off: nothing enabled
-    expect(await agree()).toEqual({ "fake-web": false, "fake-web-2": false });
-    // on / enabled but without a valid effective config
-    await enable("fake-web", "a");
-    await enable("fake-web-2");
-    expect(await agree()).toEqual({ "fake-web": true, "fake-web-2": false });
-    await enable("fake-web-2", "b");
-    expect(await agree()).toEqual({ "fake-web": true, "fake-web-2": true });
-    // the org's copy no longer validates (as after a schema change)
-    await breakCopy("fake-web-2");
-    expect(await agree()).toEqual({ "fake-web": true, "fake-web-2": false });
-    // switched off
-    await disable("fake-web");
-    expect(await agree()).toEqual({ "fake-web": false, "fake-web-2": false });
-  });
+  testInOrg(
+    "agrees with providersFor when on, off, unconfigured and with an invalid copy",
+    async () => {
+      // off: nothing enabled
+      expect(await agree()).toEqual({ "fake-web": false, "fake-web-2": false });
+      // on / enabled but without a valid effective config
+      await enable("fake-web", "a");
+      await enable("fake-web-2");
+      expect(await agree()).toEqual({ "fake-web": true, "fake-web-2": false });
+      await enable("fake-web-2", "b");
+      expect(await agree()).toEqual({ "fake-web": true, "fake-web-2": true });
+      // the org's copy no longer validates (as after a schema change)
+      await breakCopy("fake-web-2");
+      expect(await agree()).toEqual({ "fake-web": true, "fake-web-2": false });
+      // switched off
+      await disable("fake-web");
+      expect(await agree()).toEqual({ "fake-web": false, "fake-web-2": false });
+    },
+  );
 
-  it("an extension that does not provide the point does not serve it", async () => {
+  testInOrg("an extension that does not provide the point does not serve it", async () => {
     await enable("fake-web", "a");
     expect(await points.serves(orgId, "channel", "fake-web")).toBe(false);
     expect(await points.serves(orgId, "web-search", "no-such-extension")).toBe(false);
@@ -227,27 +247,30 @@ describe("ExtensionPointDefaults.serves", () => {
 });
 
 describe("ExtensionPointDefaults.setDefault", () => {
-  it("400 validation_failed unless the extension provides the point and is enabled", async () => {
-    await expect(points.setDefault(orgId, "web-search", "fake-web", ownerId)).rejects.toSatisfy(
-      (e) => errCode(e) === "validation_failed",
-    );
-    await enable("fake-web", "a");
-    await expect(points.setDefault(orgId, "web-search", "model-fake", ownerId)).rejects.toSatisfy(
-      (e) => errCode(e) === "validation_failed",
-    );
-    await expect(points.setDefault(orgId, "channel", "fake-web", ownerId)).rejects.toSatisfy(
-      (e) => errCode(e) === "validation_failed",
-    );
-    expect(
-      await db
-        .selectFrom("org_extension_point_defaults")
-        .selectAll()
-        .where("org_id", "=", orgId)
-        .execute(),
-    ).toEqual([]);
-  });
+  testInOrg(
+    "400 validation_failed unless the extension provides the point and is enabled",
+    async () => {
+      await expect(points.setDefault(orgId, "web-search", "fake-web", ownerId)).rejects.toSatisfy(
+        (e) => errCode(e) === "validation_failed",
+      );
+      await enable("fake-web", "a");
+      await expect(points.setDefault(orgId, "web-search", "model-fake", ownerId)).rejects.toSatisfy(
+        (e) => errCode(e) === "validation_failed",
+      );
+      await expect(points.setDefault(orgId, "channel", "fake-web", ownerId)).rejects.toSatisfy(
+        (e) => errCode(e) === "validation_failed",
+      );
+      expect(
+        await db
+          .selectFrom("org_extension_point_defaults")
+          .selectAll()
+          .where("org_id", "=", orgId)
+          .execute(),
+      ).toEqual([]);
+    },
+  );
 
-  it("upserts the default and writes an audit row", async () => {
+  testInOrg("upserts the default and writes an audit row", async () => {
     await enable("fake-web", "a");
     await enable("fake-web-2", "b");
     await points.setDefault(orgId, "web-fetch", "fake-web", ownerId);
@@ -274,7 +297,7 @@ describe("ExtensionPointDefaults.setDefault", () => {
 });
 
 describe("ExtensionPointDefaults.list", () => {
-  it("lists every selection point with candidates, default and effective", async () => {
+  testInOrg("lists every selection point with candidates, default and effective", async () => {
     await enable("fake-web", "a");
     await enable("fake-web-2");
     expect(await points.list(orgId)).toEqual([

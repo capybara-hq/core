@@ -10,7 +10,7 @@ import { PermissionProfileStore } from "../../src/conversations/permission-profi
 import { DeviceAccess } from "../../src/devices/access.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxDispatcher } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { createLogger } from "../../src/log.js";
@@ -53,11 +53,12 @@ const publisher = (cfg = config()) =>
     new KernelConfigService({ config: cfg, env: {} }, log),
     k.app.get(PermissionCeilingWrites),
   );
-const snapshot = async () => ({
-  active: await db.selectFrom("permission_config_publication").selectAll().execute(),
-  epochs: await db.selectFrom("permission_authority_epochs").selectAll().execute(),
-  outbox: await db.selectFrom("outbox").selectAll().execute(),
-});
+const snapshot = () =>
+  asPlatform("Compare publication and queued work across the test deployment", async () => ({
+    active: await db.selectFrom("permission_config_publication").selectAll().execute(),
+    epochs: await db.selectFrom("permission_authority_epochs").selectAll().execute(),
+    outbox: await db.selectFrom("outbox").selectAll().execute(),
+  }));
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   k = await startKernel(config(), { env: {}, logger: log });
@@ -172,42 +173,44 @@ async function consentFixture() {
     .insertInto("orgs")
     .values({ id: orgId, slug: orgId, name: "Activation test", created_by: accountId })
     .execute();
-  await db
-    .insertInto("memberships")
-    .values({ org_id: orgId, account_id: accountId, role: "owner" })
-    .execute();
-  await db
-    .insertInto("agents")
-    .values({
-      id: agentId,
-      org_id: orgId,
-      owner_account_id: accountId,
-      visibility: "org",
-      current_version: 1,
-    })
-    .execute();
-  await db
-    .insertInto("devices")
-    .values({
-      id: deviceId,
-      org_id: orgId,
-      owner_kind: "personal",
-      owner_account_id: accountId,
-      provider: "@activation-test",
-    })
-    .execute();
-  await db
-    .insertInto("conversations")
-    .values({
-      id: conversationId,
-      org_id: orgId,
-      account_id: accountId,
-      agent_id: agentId,
-      title: null,
-      source: "web",
-      device_id: deviceId,
-    })
-    .execute();
+  await withOrgScope(orgId, async () => {
+    await db
+      .insertInto("memberships")
+      .values({ org_id: orgId, account_id: accountId, role: "owner" })
+      .execute();
+    await db
+      .insertInto("agents")
+      .values({
+        id: agentId,
+        org_id: orgId,
+        owner_account_id: accountId,
+        visibility: "org",
+        current_version: 1,
+      })
+      .execute();
+    await db
+      .insertInto("devices")
+      .values({
+        id: deviceId,
+        org_id: orgId,
+        owner_kind: "personal",
+        owner_account_id: accountId,
+        provider: "@activation-test",
+      })
+      .execute();
+    await db
+      .insertInto("conversations")
+      .values({
+        id: conversationId,
+        org_id: orgId,
+        account_id: accountId,
+        agent_id: agentId,
+        title: null,
+        source: "web",
+        device_id: deviceId,
+      })
+      .execute();
+  });
   k.app.get(DeviceProviders).register({
     plugin: "@activation-test",
     version: "test",
@@ -247,17 +250,21 @@ async function consentFixture() {
   // a cloud device has no outside of its sandbox; Full access needs none (it keeps the sandbox)
   expect(preview.outsideSandboxCeiling).toBe(false);
   const consent = { deviceId, scopeRevision: preview.scopeRevision };
-  await db
-    .updateTable("conversations")
-    .set({ permission_profile: "full-access", permission_consent: JSON.stringify(consent) })
-    .where("id", "=", conversationId)
-    .execute();
-  const row = () =>
+  await withOrgScope(orgId, () =>
     db
-      .selectFrom("conversations")
-      .selectAll()
+      .updateTable("conversations")
+      .set({ permission_profile: "full-access", permission_consent: JSON.stringify(consent) })
       .where("id", "=", conversationId)
-      .executeTakeFirstOrThrow();
+      .execute(),
+  );
+  const row = () =>
+    withOrgScope(orgId, () =>
+      db
+        .selectFrom("conversations")
+        .selectAll()
+        .where("id", "=", conversationId)
+        .executeTakeFirstOrThrow(),
+    );
   const ctx = {
     orgId,
     deviceId,
@@ -462,43 +469,43 @@ async function intent(
   restricted = false,
   method: "exec" | "backgroundStart" = "exec",
 ) {
-  if (restricted)
+  return withOrgScope(f.orgId, async () => {
+    if (restricted)
+      await db
+        .updateTable("conversations")
+        .set({ permission_profile: "approve-for-me", permission_consent: null })
+        .where("id", "=", f.conversationId)
+        .execute();
+    const scope = await f.a.authority.resolve(f.ctx, method, new AbortController().signal);
     await db
-      .updateTable("conversations")
-      .set({ permission_profile: "approve-for-me", permission_consent: null })
-      .where("id", "=", f.conversationId)
+      .insertInto("sandbox_operation_intents")
+      .values({
+        operation_id: scope.operationId,
+        org_id: f.orgId,
+        account_id: f.accountId,
+        device_id: f.deviceId,
+        root_conversation_id: f.conversationId,
+        conversation_id: f.conversationId,
+        run_id: null,
+        call_id: null,
+        ordinal: 0,
+        method,
+        input_hash: "a".repeat(64),
+        admission_hash: "b".repeat(64),
+        input: "{}",
+        scope: JSON.stringify(scope),
+        epochs: JSON.stringify({ platform: 0, org: 0, device: 0, root: 0 }),
+        provider: "@activation-test",
+        provider_version: "test",
+        instance_generation: "test",
+        deadline: new Date(Date.now() + 30_000),
+        retain_until: new Date(Date.now() + 60_000),
+        state: "admitted",
+        execution_id: randomUUID(),
+      })
       .execute();
-  const scope = await withOrgScope(f.orgId, () =>
-    f.a.authority.resolve(f.ctx, method, new AbortController().signal),
-  );
-  await db
-    .insertInto("sandbox_operation_intents")
-    .values({
-      operation_id: scope.operationId,
-      org_id: f.orgId,
-      account_id: f.accountId,
-      device_id: f.deviceId,
-      root_conversation_id: f.conversationId,
-      conversation_id: f.conversationId,
-      run_id: null,
-      call_id: null,
-      ordinal: 0,
-      method,
-      input_hash: "a".repeat(64),
-      admission_hash: "b".repeat(64),
-      input: "{}",
-      scope: JSON.stringify(scope),
-      epochs: JSON.stringify({ platform: 0, org: 0, device: 0, root: 0 }),
-      provider: "@activation-test",
-      provider_version: "test",
-      instance_generation: "test",
-      deadline: new Date(Date.now() + 30_000),
-      retain_until: new Date(Date.now() + 60_000),
-      state: "admitted",
-      execution_id: randomUUID(),
-    })
-    .execute();
-  return scope.operationId;
+    return scope.operationId;
+  });
 }
 it.each(["exec", "backgroundStart"] as const)(
   "a host removal revokes the affected %s intents under every profile with one epoch and durable outbox",
@@ -524,29 +531,35 @@ it.each(["exec", "backgroundStart"] as const)(
     expect(after.full_revision).toBe(epoch.full_revision);
     expect(
       (
-        await db
-          .selectFrom("sandbox_operation_intents")
-          .select("state")
-          .where("operation_id", "=", fullId)
-          .executeTakeFirstOrThrow()
+        await withOrgScope(full.orgId, () =>
+          db
+            .selectFrom("sandbox_operation_intents")
+            .select("state")
+            .where("operation_id", "=", fullId)
+            .executeTakeFirstOrThrow(),
+        )
       ).state,
       // the sandbox is the same under every profile: Full access work used the removed host too
     ).toBe("revoked");
     expect(
       (
-        await db
-          .selectFrom("sandbox_operation_intents")
-          .select("state")
-          .where("operation_id", "=", restrictedId)
-          .executeTakeFirstOrThrow()
+        await withOrgScope(restricted.orgId, () =>
+          db
+            .selectFrom("sandbox_operation_intents")
+            .select("state")
+            .where("operation_id", "=", restrictedId)
+            .executeTakeFirstOrThrow(),
+        )
       ).state,
     ).toBe("revoked");
     expect(
-      await db
-        .selectFrom("outbox")
-        .select("job_id")
-        .where("job_id", "=", `sandbox-operation-revoke-${restrictedId}`)
-        .execute(),
+      await withOrgScope(restricted.orgId, () =>
+        db
+          .selectFrom("outbox")
+          .select("job_id")
+          .where("job_id", "=", `sandbox-operation-revoke-${restrictedId}`)
+          .execute(),
+      ),
     ).toHaveLength(1);
   },
 );
@@ -640,18 +653,22 @@ it.each(["exec", "backgroundStart"] as const)(
     const f = await consentFixture();
     const fullId = await intent(f, false, method);
     const restrictedId = await intent(f, true, method);
-    await k.app
-      .get(OrgSettingsService)
-      .update(
-        f.orgId,
-        { deviceNetwork: { ceiling: "allowlist", excludedHosts: ["a.example"], extraHosts: [] } },
-        f.accountId,
-      );
-    const rows = await db
-      .selectFrom("sandbox_operation_intents")
-      .select(["operation_id", "state"])
-      .where("operation_id", "in", [fullId, restrictedId])
-      .execute();
+    await withOrgScope(f.orgId, () =>
+      k.app
+        .get(OrgSettingsService)
+        .update(
+          f.orgId,
+          { deviceNetwork: { ceiling: "allowlist", excludedHosts: ["a.example"], extraHosts: [] } },
+          f.accountId,
+        ),
+    );
+    const rows = await withOrgScope(f.orgId, () =>
+      db
+        .selectFrom("sandbox_operation_intents")
+        .select(["operation_id", "state"])
+        .where("operation_id", "in", [fullId, restrictedId])
+        .execute(),
+    );
     // the sandbox is the same under every profile: Full access work loses the host too
     expect(rows.find((r) => r.operation_id === fullId)?.state).toBe("revoked");
     expect(rows.find((r) => r.operation_id === restrictedId)?.state).toBe("revoked");

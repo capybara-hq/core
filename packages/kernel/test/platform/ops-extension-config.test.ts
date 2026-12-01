@@ -10,6 +10,7 @@ import { ExtensionHost } from "../../src/extensions/host.js";
 import { PLUGIN_DEPLOYMENT_CONFIG_TOPIC } from "../../src/extensions/lifecycle-topics.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import type { OrgOverrideView } from "../../src/extensions/org-overrides.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_BUS } from "../../src/infra/tokens.js";
 import { createLogger } from "../../src/log.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
@@ -108,18 +109,25 @@ const withInputs = (accountId: string, values: Record<string, string>): Operatio
     personInputs: { paths: Object.keys(values), apply: (fn) => fn(values) },
   });
 
+/** These direct operation calls bypass the tool's actor dispatch. */
+const inOperationScope = <T>(id: string, ctx: OperationContext, run: () => T): T =>
+  "superAdmin" in op(id).authz
+    ? asPlatform("Test a super admin Platform operation", run)
+    : withOrgScope(ctx.orgId, run);
+
 /** Parses like the tool does, then runs; a service refusal becomes the tool's error. */
 const run = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
+  return inOperationScope(id, ctx, () => o.run(o.input.parse(input), ctx)).catch((e: unknown) => {
     throw toToolError(e, (code) => nextStepFor(o.errors, code, "superAdmin"));
   });
 };
 
 const personFieldsOf = async (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  if (o.personFields === undefined) throw new Error(`${id} has no person fields`);
-  return o.personFields(o.input.parse(input), ctx);
+  const personFields = o.personFields;
+  if (personFields === undefined) throw new Error(`${id} has no person fields`);
+  return inOperationScope(id, ctx, () => personFields(o.input.parse(input), ctx));
 };
 
 const audits = (action: string) =>
@@ -144,16 +152,19 @@ describe("plugins.set-enabled before the org config exists", () => {
   it("switches on (as the web does) and its result names extensions.save-org-config", async () => {
     const o = op("plugins.set-enabled");
     const input = o.input.parse({ itemId, enabled: true });
-    expect(await o.precheck?.(input, ctxOf(env.rootId))).toEqual({ ok: true });
+    const ctx = ctxOf(env.rootId);
+    expect(
+      await inOperationScope("plugins.set-enabled", ctx, () => o.precheck?.(input, ctx)),
+    ).toEqual({ ok: true });
     const out = (await run("plugins.set-enabled", input, ctxOf(env.rootId))) as {
       item: { state: string };
       configNeeded?: string;
     };
     expect(out.configNeeded).toContain(NAME);
     expect(out.configNeeded).toContain("extensions.save-org-config");
-    const ext = (await env.k.app.get(OrgExtensionConfigs).list(env.orgId)).find(
-      (e) => e.plugin === NAME,
-    );
+    const ext = (
+      await withOrgScope(env.orgId, () => env.k.app.get(OrgExtensionConfigs).list(env.orgId))
+    ).find((e) => e.plugin === NAME);
     expect(ext).toMatchObject({ enabled: true, needsConfig: true });
   });
 });
