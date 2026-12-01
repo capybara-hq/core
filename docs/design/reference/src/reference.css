@@ -7795,11 +7795,13 @@ span.r-scal-daynum {
   line-height: var(--cb-type-micro-line);
 }
 
-/* §6.16.3a the mode menu: hangs from the mode button, its end edge on the button's; the head's
-   key hint at the end of its line; the effort as segments under a hairline. */
+/* Model and effort pickers expand toward the start from the trigger's end edge. */
 .r-menu-stage > .r-anchored-menu.r-anchored-end {
   left: auto;
   right: anchor(right);
+}
+/* §6.16.3a: the wider mode menu starts at the button's leading edge. */
+.r-menu-stage > .r-anchored-menu.r-mode-menu {
   min-width: min(360px, calc(100vw - 16px));
   max-width: min(440px, calc(100vw - 16px));
 }
@@ -8390,6 +8392,9 @@ span.r-scal-daynum {
   background: var(--cb-panel);
   color: var(--cb-ink);
   box-shadow: var(--cb-shadow-1);
+}
+.r-cmm[data-kind="plus"] {
+  inset-inline-start: calc(1px + var(--cb-space-2));
 }
 .r-cmm-scroll {
   flex: 1 1 auto;

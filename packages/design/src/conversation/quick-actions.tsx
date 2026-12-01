@@ -19,8 +19,8 @@ export type QuickActionsProps = {
 /**
  * The selected agent's quick actions (§6.16.27, agent profile design §4.3): a ghost `zap` icon
  * button in the composer's control row, right after the effort picker (`ComposerBox`'s
- * `quickActions`). It opens an anchored menu like the pickers' (§6.16.3: below or above the
- * button, capped, filtered past ten items) listing every quick action by title (a long title cut
+ * `quickActions`). It opens an anchored menu like the pickers' (§6.16.3: above the
+ * button when it fits, capped, filtered past ten items) listing every quick action by title (a long title cut
  * with an ellipsis); choosing one closes it and then
  * calls `onPick`, leaving the focus where that puts it (the composer); Escape returns it to the
  * button. No items: nothing.
@@ -43,6 +43,7 @@ export function QuickActions({
       inline={referenceOpen === true}
       label={name}
       anchored
+      prefer="top"
       // drawn open in place (the reference set): above, as on the conversation page
       side="top"
       align="start"

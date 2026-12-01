@@ -19,9 +19,8 @@ import { SIZES } from "../src/tokens";
 import { css, parseCss } from "./css-rules";
 
 /**
- * The composer toolbar menus (spec §6.16.3): anchored to their trigger, below unless the room
- * below is short, the height capped by `layout.menu-max-height` and the room on that side, a
- * filter past ten items, the checked item scrolled into view.
+ * The composer toolbar menus (spec §6.16.3) prefer the space above their trigger and cap the
+ * height to the available room. Long menus have a filter and scroll the checked item into view.
  */
 const CAP = SIZES.layout["menu-max-height"];
 
@@ -56,6 +55,27 @@ describe("menuPlacement", () => {
       }),
     ).toEqual({ side: "top", maxHeight: CAP });
   });
+
+  it.each([
+    ["both sides fit", 220, 500, 140, "top", 208],
+    ["only below fits", 30, 500, 140, "bottom", CAP],
+    ["neither fits and above has more room", 260, 440, 3200, "top", 248],
+    ["neither fits and below has more room", 140, 440, 3200, "bottom", 256],
+    ["neither fits and both sides have equal room", 184, 400, 3200, "top", 172],
+  ] as const)(
+    "places an above-first menu when %s",
+    (_case, triggerTop, viewportHeight, contentHeight, side, maxHeight) => {
+      expect(
+        menuPlacement({
+          triggerTop,
+          triggerBottom: triggerTop + 32,
+          viewportHeight,
+          contentHeight,
+          prefer: "top",
+        }),
+      ).toEqual({ side, maxHeight });
+    },
+  );
 
   it("when neither side fits, opens on the side with more room, capped to it", () => {
     expect(
@@ -466,7 +486,7 @@ describe("picker rows with an icon and a description (permission profiles)", () 
 });
 
 describe("an anchored picker menu with 100 models", () => {
-  it("opens below, its height capped in CSS by the token and Radix's live room, the checked model scrolled into view, the note kept", async () => {
+  it("falls back below and keeps the checked model and note in view", async () => {
     const user = userEvent.setup();
     wrap(<Picker {...models()} />);
     await user.click(screen.getByRole("button", { name: "切换模型: model-80" }));

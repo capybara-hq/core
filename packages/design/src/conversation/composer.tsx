@@ -180,8 +180,11 @@ export function Picker({
   searchable,
   titled,
   density,
+  align = "start",
 }: PickerProps & {
   searchable?: boolean;
+  /** The trigger edge to align with. Right-side pickers use end alignment. */
+  align?: "start" | "end";
   /**
    * The tray's pickers (§6.16.2): `dense` (control.dense high) so the tray shows 32 above the
    * field; elsewhere the surrounding density (the control row's `default`).
@@ -269,9 +272,10 @@ export function Picker({
       inline={referenceOpen === true}
       label={label}
       anchored
+      prefer="top"
       // drawn open in place (the reference set): above, as on the conversation page
       side="top"
-      align="start"
+      align={align}
       open={open}
       onOpenChange={setOpen}
       {...(searchable
@@ -798,6 +802,7 @@ export function ComposerBox({
             // the effort lives in the mode menu: the model picker names it ("<model> · <effort>")
             <Picker
               {...pickers.model}
+              align="end"
               searchable
               {...(pickers.effort
                 ? { value: `${pickers.model.value} · ${pickers.effort.value}` }
@@ -806,8 +811,8 @@ export function ComposerBox({
           ) : (
             <>
               {pickers.permission ? <Picker {...pickers.permission} /> : null}
-              <Picker {...pickers.model} searchable />
-              {pickers.effort ? <Picker {...pickers.effort} /> : null}
+              <Picker {...pickers.model} align="end" searchable />
+              {pickers.effort ? <Picker {...pickers.effort} align="end" /> : null}
             </>
           )}
         </span>

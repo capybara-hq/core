@@ -77,6 +77,7 @@ describe("ModeMenu", () => {
     expect(button.querySelector('[data-icon="shield-check"]')).not.toBeNull();
     await user.click(button);
     const menu = screen.getByRole("menu");
+    expect(menu.getAttribute("data-align")).toBe("start");
     const hint = menu.querySelector('[data-part="menu-hint"]') as HTMLElement;
     expect([...hint.querySelectorAll("kbd")].map((key) => key.textContent)).toEqual(["⇧", "Tab"]);
     expect(within(hint).getByText("to switch")).toBeTruthy();

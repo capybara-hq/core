@@ -770,7 +770,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       ? ""
       : `<div class="r-menu-effort"><div class="r-menu-effort-label" data-part="menu-effort-label">${icon("lightbulb", 20)}${esc(M.effortLabel)}</div><div class="r-menu-segments" data-part="menu-segments" role="group" aria-label="${esc(M.effortLabel)}">${C.models[0].models[0].efforts.map((e) => `<div class="r-menu-segment" data-part="menu-segment" role="menuitemradio" aria-checked="${e === C.selected.effort}">${esc(C.effortLabels[e])}</div>`).join("")}</div></div>`;
     const bar = composer({ state: o.state === "no-effort" ? "no-effort" : "idle", mode: locked ? "locked" : "open" });
-    return `<div class="r-menu-stage" data-tall>${bar}<div class="r-menu r-anchored-menu r-anchored-end" data-part="menu" role="menu">${head}${notice}${rows}${action}${note}${effort}</div></div>`;
+    return `<div class="r-menu-stage" data-tall>${bar}<div class="r-menu r-anchored-menu r-mode-menu" data-part="menu" role="menu">${head}${notice}${rows}${action}${note}${effort}</div></div>`;
   }
 
   /**
@@ -842,7 +842,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
         .join("");
       body = `<input class="r-menu-filter" placeholder="筛选" aria-label="筛选" value="${esc(L.query)}"><div class="r-menu-list">${rows}</div><div class="r-menu-note">${esc(K.modelHint)}</div>`;
       const value = all[at]?.label ?? L.selected;
-      return `<div class="r-menu-stage" data-tall>${composer({ state: "idle", menu: "model", modelValue: value })}<div class="r-menu r-anchored-menu r-menu-capped" role="menu">${body}</div></div>`;
+      return `<div class="r-menu-stage" data-tall>${composer({ state: "idle", menu: "model", modelValue: value })}<div class="r-menu r-anchored-menu r-anchored-end r-menu-capped" role="menu">${body}</div></div>`;
     } else {
       body = C.agents
         .map((a) => {
@@ -854,7 +854,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     }
     // Anchored to its picker (amendment 2026-10-27: menus hang from their own button), so the
     // menu follows the composer; it was drawn at fixed offsets.
-    return `<div class="r-menu-stage">${composer({ state: o.menu === "agent" ? "new" : "idle", menu: o.menu })}<div class="r-menu r-anchored-menu" role="menu">${body}</div></div>`;
+    return `<div class="r-menu-stage">${composer({ state: o.menu === "agent" ? "new" : "idle", menu: o.menu })}<div class="r-menu r-anchored-menu${o.menu === "agent" ? "" : " r-anchored-end"}" role="menu">${body}</div></div>`;
   }
 
   /** The quick actions' menu (§6.16.27), hanging above the composer from the zap button. */
@@ -924,7 +924,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const sw = (k, label, on) => `<button class="r-cmm-switch" data-part="composer-menu-switch" aria-pressed="${on}">${key(k, label)}</button>`;
     const dot = '<span aria-hidden="true">·</span>';
     const foot = `<div class="r-cmm-foot" data-part="composer-menu-foot">${sw("@", "连接器、文件与会话", kind === "at")}${dot}${sw("/", "技能与命令", kind === "slash")}${dot}<span>${key("↑↓", "选择")}</span>${dot}<span>${key("↵", "使用")}</span>${dot}<span>${key("esc", "关闭")}</span><span class="r-grow"></span>${kind === "plus" ? "" : '<span class="r-cmm-type" data-part="composer-menu-type">输入以搜索</span>'}</div>`;
-    const menu = `<div class="r-cmm" data-part="composer-menu"><div class="r-cmm-scroll">${cmmList(groups, { loading: o.state === "loading", empty: M.empty.at })}</div>${foot}</div>`;
+    const menu = `<div class="r-cmm" data-part="composer-menu" data-kind="${kind}"><div class="r-cmm-scroll">${cmmList(groups, { loading: o.state === "loading", empty: M.empty.at })}</div>${foot}</div>`;
     const bar = composer({ state: "idle", value, plusOpen: kind === "plus" });
     return `<div class="r-cmm-stage"${groups.length === 0 ? " data-short" : ""}><div class="r-cmm-anchor">${menu}${bar}</div></div>`;
   }

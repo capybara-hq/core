@@ -130,9 +130,10 @@ export function ModeMenu(
       inline={p.referenceOpen === true}
       label={p.label}
       anchored
+      prefer="top"
       compactSheet
       side="top"
-      align="end"
+      align="start"
       size="wide"
       open={open}
       onOpenChange={setOpen}
