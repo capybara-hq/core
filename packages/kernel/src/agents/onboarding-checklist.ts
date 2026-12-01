@@ -62,7 +62,7 @@ export class OnboardingChecklist {
       this.personalSteps(orgId, viewer),
       admin ? this.adminSteps(orgId, viewer) : undefined,
       admin ? this.sandboxReady(orgId) : false,
-      can(membership.role, "skills.read") && hasNonBuiltinSkill(this.db.db, orgId),
+      can(membership.role, "skills.read") && this.skillsReady(orgId),
     ]);
     return {
       optional: { ...EMPTY_OPTIONAL, ...org, ...personal, sandbox, skills },
@@ -79,6 +79,22 @@ export class OnboardingChecklist {
       .where("account_id", "=", viewer)
       .where("checklist_dismissed", "=", false)
       .execute();
+  }
+
+  private async skillsReady(orgId: string): Promise<boolean> {
+    const db = this.db.db;
+    const agentSkill = await db
+      .selectFrom("skills as s")
+      .innerJoin("skill_versions as v", (join) =>
+        join.onRef("v.skill_id", "=", "s.id").onRef("v.version", "=", "s.current_version"),
+      )
+      .select("s.id")
+      .where("s.org_id", "=", orgId)
+      .where("s.scope", "=", "agent")
+      .where("s.deleted_at", "is", null)
+      .limit(1)
+      .executeTakeFirst();
+    return agentSkill !== undefined || hasNonBuiltinSkill(db, orgId);
   }
 
   private async sandboxReady(orgId: string): Promise<boolean> {

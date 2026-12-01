@@ -356,6 +356,66 @@ describe("org readiness", () => {
     }
   });
 
+  it("counts an agent skill only while it is live and has its current version", async () => {
+    const k = await boot([MODEL_FAKE], { "model-fake": { models: [{ id: "fake-1" }] } });
+    try {
+      const { owner, req, orgId } = await ownerOrg(k);
+      const otherOrg = await createOrg(req, "Beta");
+      await enableExtensions(raw, orgId, "model-fake");
+      const agent = await req({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/agents`,
+        payload: {
+          visibility: "org",
+          definition: {
+            name: "Helper",
+            instructions: "Be helpful.",
+            model: { provider: "model-fake", model: "fake-1" },
+          },
+        },
+      });
+      expect(agent.statusCode, agent.body).toBe(201);
+      const agentId = (agent.json() as { agent: { id: string } }).agent.id;
+      const skillId = randomUUID();
+      await db
+        .insertInto("skills")
+        .values({
+          id: skillId,
+          org_id: orgId,
+          scope: "agent",
+          agent_id: agentId,
+          name: "agent-skill",
+          description: "An agent's own skill",
+          current_version: 1,
+          created_by: owner.id,
+        })
+        .execute();
+      expect((await readiness(req, orgId)).optional.skills).toBe(false);
+
+      await db
+        .insertInto("skill_versions")
+        .values({
+          skill_id: skillId,
+          version: 1,
+          manifest: JSON.stringify({ name: "agent-skill", description: "Demo", files: [] }),
+          object_prefix: `skills/${skillId}/`,
+          created_by: owner.id,
+        })
+        .execute();
+      expect((await readiness(req, orgId)).optional.skills).toBe(true);
+      expect((await readiness(req, otherOrg)).optional.skills).toBe(false);
+
+      await db
+        .updateTable("skills")
+        .set({ deleted_at: new Date() })
+        .where("id", "=", skillId)
+        .execute();
+      expect((await readiness(req, orgId)).optional.skills).toBe(false);
+    } finally {
+      await k.close();
+    }
+  });
+
   it("counts a platform skill only while it is effective and excludes builtin skills", async () => {
     const k = await boot([]);
     const builtinItem = randomUUID();
