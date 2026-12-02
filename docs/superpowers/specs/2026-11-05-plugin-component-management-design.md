@@ -1,5 +1,8 @@
 # Plugins and components: one model for bringing in, scoping and managing capabilities
 
+Batch 5 proposes an amendment to §5 scope and §9 management pages in
+[Organization plugin and component enablement](2026-12-02-org-usable-design.md).
+
 - Date: 2026-11-05, written against `main` at `40d81dc1` (v0.1.0-rc.4).
 - Status: phases 1, 2, 3 and 4 implemented. Phase 1: plugin scope, the org switch, requests, built-in
   plugins and permission confirmation, the scope sync worker, and the moved admin and workspace plugin
