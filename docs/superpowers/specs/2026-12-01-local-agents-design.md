@@ -277,6 +277,7 @@ login environment is captured.
 
 ## AGENTS.md rules touched
 
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
 - **Device services run in the device sandbox**: host services run unsandboxed, only for
   platform-trusted plugins, on the owner's personal device, after on-machine consent, under the
   #1194 `machine` gate.
