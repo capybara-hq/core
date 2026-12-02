@@ -13,7 +13,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { createKv } from "../../src/ctx/kv.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   TOO_MANY_WATCHED_WAITS_TEXT,
   WAIT_SKIPPED_TEXT,
@@ -24,6 +24,7 @@ import { ToolWatchService } from "../../src/tools/tool-watch.service.js";
 import {
   TOOL_WATCH_QUEUE,
   TOOL_WATCH_TIMINGS,
+  type ToolWatchJobData,
   toolWatchJobId,
 } from "../../src/tools/tool-watch-queue.js";
 import { truncateTables } from "../helpers/db.js";
@@ -206,6 +207,36 @@ describe("watched input waits", () => {
     });
     expect(watched.accountId).toBe(watched.ownerAccountId);
     expect(handled.conversationId).toBe(conv);
+  });
+
+  it("polls in the stored question's org when the queued org is stale", async () => {
+    const queue = k.app.get<Queue<ToolWatchJobData>>(getQueueToken(TOOL_WATCH_QUEUE));
+    const add = queue.addBulk.bind(queue);
+    const stale = vi
+      .spyOn(queue, "addBulk")
+      .mockImplementation((jobs) =>
+        add(jobs.map((job) => ({ ...job, data: { ...job.data, orgId: "stale-owner" } }))),
+      );
+    const watch = k.app.get(ToolWatchService);
+    const decide = watch.decide.bind(watch);
+    const scopes: ReturnType<typeof currentScope>[] = [];
+    const observed = vi.spyOn(watch, "decide").mockImplementation((data) => {
+      scopes.push(currentScope());
+      return decide(data);
+    });
+    try {
+      const { conv, q } = await parked("stale-org");
+      await kv.set("fake-watch:stale-org", "go", { ttlSeconds: 60 });
+      const result = await resultOf(conv);
+      expect(JSON.parse(result.content)).toMatchObject({ outcome: "woken", signal: "go" });
+      expect(await statusOf(q.id)).toBe("woken");
+      expect(stale).toHaveBeenCalledOnce();
+      expect(scopes.length).toBeGreaterThan(0);
+      expect(scopes).toEqual(scopes.map(() => ({ kind: "org", orgId })));
+    } finally {
+      observed.mockRestore();
+      stale.mockRestore();
+    }
   });
 
   it("the deadline expires the wait without a settle", async () => {

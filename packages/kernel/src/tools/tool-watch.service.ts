@@ -67,13 +67,12 @@ export class ToolWatchService {
   async process(job: Job<ToolWatchJobData>, token: string | undefined): Promise<void> {
     let failures = job.data.failures;
     try {
-      // org-filter: deployment-wide lookup of a watched question's conversation owner
+      // org-filter: deployment-wide lookup of a watched question's org
       const owner = await asPlatform("resolve the org of a watched question", () =>
         this.db
-          .selectFrom("questions as q")
-          .innerJoin("conversations as c", "c.id", "q.conversation_id")
-          .select("c.org_id")
-          .where("q.id", "=", job.data.questionId)
+          .selectFrom("questions")
+          .select("org_id")
+          .where("id", "=", job.data.questionId)
           .executeTakeFirst(),
       );
       if (!owner) return;
@@ -103,7 +102,7 @@ export class ToolWatchService {
 
   /** What one poll of the question's watcher says (no writes). */
   async decide(data: ToolWatchJobData): Promise<ToolWatchDecision> {
-    // The poll is scoped to the persisted question's conversation.
+    // The poll is scoped to the persisted question's org.
     const row = await this.db
       .selectFrom("questions as q")
       .innerJoin("runs as r", "r.id", "q.run_id")
