@@ -552,7 +552,7 @@ describe("extensions.set-enabled (a direct-path extension)", () => {
   const orgView = async (name: string) =>
     (
       (await env.boss({ method: "GET", url: `/api/v1/orgs/${env.orgId}/extensions` })).json() as {
-        extensions: { plugin: string; enabled: boolean }[];
+        extensions: { plugin: string; enabled: boolean; available: boolean }[];
       }
     ).extensions.find((e) => e.plugin === name);
 
@@ -651,7 +651,8 @@ describe("extensions.set-enabled (a direct-path extension)", () => {
         extension: { manifest: { ...staticManifestOf(real) }, entry },
       }),
     );
-    await waitFor(async () => (await orgView(NAME)) !== undefined, 15_000, NAME);
+    // loaded on this replica (listed earlier as installed but unavailable): the write needs it
+    await waitFor(async () => (await orgView(NAME))?.available === true, 15_000, NAME);
     const input = { extension: NAME, enabled: true };
     const p = await precheck("extensions.set-enabled", input, ctxOf(env.bossId));
     expect(p).toMatchObject({ ok: false, code: "extension.plugin_not_installed" });
