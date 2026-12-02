@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AgentsService } from "../../src/agents/agents.service.js";
 import { OrgAgentTemplates } from "../../src/agents/org-templates.js";
 import { ConversationsService } from "../../src/conversations/conversations.service.js";
-import { EventLog } from "../../src/conversations/event-log.js";
+import { type AppendEvent, EventLog } from "../../src/conversations/event-log.js";
 import { ToolViewSchema } from "../../src/conversations/events.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
@@ -168,8 +168,10 @@ async function seedFinishedRun(
 ) {
   const conv = await createConversation(accountId, agentId);
   const log = env.k.app.get(EventLog);
+  const append = (events: AppendEvent[]) =>
+    withOrgScope(env.orgId, () => log.append(conv.id, events));
   const runId = randomUUID();
-  const [msg] = await log.append(conv.id, [
+  const [msg] = await append([
     {
       type: "user_message",
       payload: {
@@ -193,7 +195,7 @@ async function seedFinishedRun(
     })
     .execute();
   if (opts.compact === true) {
-    await log.append(conv.id, [
+    await append([
       {
         type: "run_started",
         runId,
@@ -226,7 +228,7 @@ async function seedFinishedRun(
     ]);
     return { conversationId: conv.id, runId };
   }
-  await log.append(conv.id, [
+  await append([
     {
       type: "run_started",
       runId,

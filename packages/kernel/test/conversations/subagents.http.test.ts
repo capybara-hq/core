@@ -9,6 +9,7 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { type ScriptRule, scriptRules } from "../fixtures/plugins/model-script/index.js";
 import { truncateTables } from "../helpers/db.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
@@ -553,21 +554,23 @@ describe("progress and usage", () => {
           title: `Depth ${depth}`,
         })
         .execute();
-      await k.app.get(EventLog).append(id, [
-        {
-          type: "usage",
-          payload: {
-            step: 0,
-            provider: "model-script",
-            model: "script-1",
-            inputTokens: tokens,
-            outputTokens: 1,
-            cacheReadTokens: 0,
-            cacheWriteTokens: tokens,
-            ...(depth === 3 && { cacheWriteByTtl: [{ ttl: 3600, tokens }] }),
+      await withOrgScope(orgId, () =>
+        k.app.get(EventLog).append(id, [
+          {
+            type: "usage",
+            payload: {
+              step: 0,
+              provider: "model-script",
+              model: "script-1",
+              inputTokens: tokens,
+              outputTokens: 1,
+              cacheReadTokens: 0,
+              cacheWriteTokens: tokens,
+              ...(depth === 3 && { cacheWriteByTtl: [{ ttl: 3600, tokens }] }),
+            },
           },
-        },
-      ]);
+        ]),
+      );
       below.push(id);
       parent = id;
     }
