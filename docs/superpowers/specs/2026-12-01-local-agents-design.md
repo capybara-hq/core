@@ -78,6 +78,9 @@ conversation**.
 - Capybara agents and local agents are peers with the same tools (2026-12-02).
 - The new conversation page is the single entry and is extensible; external conversations live in
   the sidebar like chat conversations (option A, 2026-12-02).
+- Deliveries may go into group channel conversations: work dispatched in a group thread reports
+  back there, and the Capybara agent's reply is visible to the thread (2026-12-02). A person who
+  does not want that dispatches from a web or direct-message conversation.
 
 ## Approaches
 

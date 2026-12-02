@@ -4,7 +4,8 @@
 
 **Goal:** Let a platform-trusted plugin run a device service outside the device sandbox on its
 owner's personal machine (a host service), allowed on the machine by the owner, reachable from tool
-calls and from page or inbox actions, and not ended by sandbox suspension.
+calls in the owner's conversations and, before a conversation exists, from page actions; able to
+send events up to its extension; not ended by sandbox suspension.
 
 **Architecture:** The SDK gains `DeviceServiceSpec.host`, `permissions.deviceAccess.hostServices`, a
 person scope and host-specific `ctx.deviceAccess` methods. The kernel admits a host service by
@@ -13,11 +14,12 @@ caps in Task 8) and the device's consent, with an audit entry instead of the com
 `capybara-device` gets an unsandboxed launcher, a consent store with `capybara-device services
 allow | list | revoke`, and keeps host services across suspension.
 
-**Tech Stack:** TypeScript, NestJS kernel, Kysely/PG, Redis tickets, Vitest, `capybara-device`
+**Tech Stack:** TypeScript, NestJS kernel, Kysely/PG, BullMQ outbox jobs, Vitest, `capybara-device`
 (Node, macOS).
 
-**Spec:** `docs/superpowers/specs/2026-12-01-coding-agents-design.md` (phase 1). This is plan 1 of 3;
-plan 2 (the `coding-agents` plugin, plugins repo) and plan 3 (kernel approval contract, quotas)
+**Spec:** `docs/superpowers/specs/2026-12-01-local-agents-design.md` (Part 1). This is plan 1 of 5;
+the plans for Part 2 (external conversations), Part 4 (the `local-agents` plugin), Part 3 (peers)
+and phase 5 (kernel approval contract, quotas)
 are written after this one lands.
 
 ## Global Constraints
@@ -35,7 +37,8 @@ are written after this one lands.
 - Host services are not stopped by suspension, `create` (generation change) or `cancelOwners`; they
   stop on `capybara-device` exit, revocation, plugin disable/uninstall, gate closing, or an explicit
   stop.
-- Viewer stream frames never pass through Redis or PG; tickets stay single-use, 60 s TTL.
+- Device service events are delivered at least once, in order per (device, service), through outbox
+  rows and queue jobs with deterministic ids; no in-process state.
 - Pre-0.1.0: no compatibility readers; applied migrations immutable.
 - English code, comments, model-facing and audit text; UI text through i18n zh + en (zh: 超级管理员,
   智能体, never 企业 or the Latin `agent`).
@@ -79,13 +82,17 @@ are written after this one lands.
   - On `DeviceAccessCtx`:
     - `ensureHostService(at: ToolCallContext | DevicePersonScope, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>`
     - `hostRequest(at: ToolCallContext | DevicePersonScope, req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean }): Promise<Uint8Array>`
-    - `hostStreamTicket(scope: DevicePersonScope & { service: string }): Promise<DeviceStreamTicket>`
+    - `onServiceEvent(service: string, handler: (e: { orgId: string; deviceId: string; accountId: string; body: Uint8Array; seq: number }) => Promise<void>): void`
     - `stopHostService(at: ToolCallContext | DevicePersonScope, service: string): Promise<void>`
     - `personalDevices(args: { orgId: string; accountId: string }): Promise<PersonalDeviceView[]>`
   - `DeviceAccessErrorCode` adds `"host_not_declared" | "host_gate_closed" | "host_consent_missing" | "not_personal_device"`
-  - `DeviceServiceViewerContext` becomes a union with `{ kind: "viewer"; accountId: string }`;
-    `encodeViewerContext` / `parseViewerContext` accept both shapes
   - `DeviceFeature` adds `"hostServices"`
+  - `DEVICE_SERVICE_EVENT_SOCKET_ENV = "CAPYBARA_SERVICE_EVENT_SOCKET"`,
+    `encodeServiceEventFrame({ seq: number; body: Uint8Array }): Uint8Array`,
+    `parseServiceEventFrame(b: Uint8Array): { seq: number; body: Uint8Array } | null` (`seq` a
+    non-negative safe integer, body at most 256 KiB)
+  - `DevicesCtx.serviceEvent(args: { deviceId: string; service: string; seq: number; body: Uint8Array }): Promise<void>`
+    (for dial-in providers; resolves once the kernel stored the event)
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -101,21 +108,21 @@ it("refuses a hostServices name missing from services", () => {
 ```
 In `device-service.test.ts`:
 ```ts
-it("round-trips a person viewer context", () => {
-  const ctx = parseViewerContext(encodeViewerContext({ kind: "viewer", accountId: "acc_1" }));
-  expect(ctx).toEqual({ kind: "viewer", accountId: "acc_1" });
+it("round-trips a service event frame", () => {
+  const f = encodeServiceEventFrame({ seq: 7, body: new Uint8Array([1, 2]) });
+  expect(parseServiceEventFrame(f)).toEqual({ seq: 7, body: new Uint8Array([1, 2]) });
 });
-it("refuses a viewer context with both shapes mixed", () => {
-  expect(parseViewerContext(encode({ kind: "viewer", accountId: "a", conversationId: "c" }))).toBeNull();
+it("refuses a frame with a negative seq", () => {
+  expect(parseServiceEventFrame(encodeRaw({ seq: -1, body: "" }))).toBeNull();
 });
 ```
 
 - [ ] **Step 2: Run to verify they fail**
 
 Run: `pnpm exec vitest run packages/plugin-sdk/test/permissions-device-access.test.ts packages/plugin-sdk/test/device-service.test.ts`
-Expected: FAIL (unknown key `hostServices`; person context parsed as null).
+Expected: FAIL (unknown key `hostServices`; `host` not accepted).
 
-- [ ] **Step 3: Implement the types, the permission branch (update the unknown-key message at :368 to list `hostServices`) and the viewer context union; document the person viewer context in the protocol comment at `device-service.ts:18-27`.**
+- [ ] **Step 3: Implement the types, the permission branch (update the unknown-key message at :368 to list `hostServices`) and `onServiceEvent`; document `service.event` in the protocol comment at `device-service.ts:1-31`.**
 
 - [ ] **Step 4: Run the tests, then `pnpm gen:sdk-api` and `pnpm typecheck`**
 
@@ -286,25 +293,41 @@ git commit -m "feat(plugin-sdk): declare host device services and person scope"
 - [ ] **Step 4: Run** the test, `device-access.test.ts`, `pnpm check:kernel-conventions` and `pnpm typecheck` → PASS.
 - [ ] **Step 5: Commit** `feat(kernel): admit consented host device services on personal devices`.
 
-### Task 7: Person-scoped viewer tickets
+### Task 7: Device service events
 
 **Files:**
-- Modify: `packages/kernel/src/device-access/device-access.service.ts:845-940`
-- Modify: `packages/kernel/src/device-access/viewer.ts:383-407,698-813`
-- Test: `packages/kernel/test/device-access/viewer.test.ts`, `packages/kernel/test/device-access/viewer.dual.test.ts` (container list)
+- Create: `packages/kernel/src/migrations/NNNN_device_service_events.sql` (number allocated at merge)
+- Create: `packages/kernel/src/device-access/service-events.ts` (`ServiceEvents` `@Injectable`,
+  `ServiceEventProcessor` `@Processor` under `WorkerModule`)
+- Modify: `packages/kernel/src/infra/outbox/registry.ts`, `packages/kernel/src/db/kernel-schema.ts`,
+  `packages/kernel/src/ctx/create-ctx.ts` (`devices.serviceEvent`, `deviceAccess.onServiceEvent`)
+- Modify: `packages/device/src/services/supervisor.ts` (event socket for host services, relay)
+- Test: `packages/kernel/test/device-access/service-events.test.ts` (new, integration),
+  `packages/device/test/host-services.test.ts`
 
 **Interfaces:**
-- Consumes: Task 6 admission (`HostServiceAccess`), Task 1 person viewer context.
-- Produces: ticket record `{ kind: "person", orgId, accountId, deviceId, service, extension }`
-  beside the conversation record; `hostStreamTicket` mints it; `openLocal` for a person ticket skips
-  `sandbox.holdForStream`, rechecks with host admission every `VIEWER_RECHECK_MS`, writes audit
-  `device.host_service.viewed`, and sends `{ kind: "viewer", accountId }` first.
+- Consumes: Task 1 frames, `DevicesCtx.serviceEvent`, `onServiceEvent`; Task 4 host launch.
+- Produces:
+  - Table `capybara.device_service_events (org_id, device_id, extension, service, seq, body bytea,
+    created_at, delivered_at)`, primary key `(device_id, extension, service, seq)`, with its
+    `org_scope` RLS policy in the same migration.
+  - `serviceEvent` inserts the row in a `@Transactional()` method (a duplicate seq is a no-op) and
+    owes outbox job `cap-device-service-events` with job id
+    `dse-<deviceId>-<extension>-<service>`; the processor delivers undelivered rows in `seq` order to
+    the extension's handler, marks each delivered, and stops at the first handler failure (BullMQ
+    retries). Delivered rows older than 7 days are deleted by a `@LockedCron` sweep.
+  - Device side: a host service gets `CAPYBARA_SERVICE_EVENT_SOCKET`; frames it writes are relayed
+    as `{ op: "service.event", name, seq, body }` and kept in the state directory until the
+    provider acknowledges them, then resent on reconnect.
 
-- [ ] **Step 1: Failing tests**: `person ticket opens a stream whose first message is the person viewer context`; `person ticket is single use`; `stream closes when the gate closes` (turn outside-sandbox off, wait for the recheck through the test seam, not a sleep); dual test `person ticket redeemed on the other replica`.
-- [ ] **Step 2: Run** `pnpm exec vitest run packages/kernel/test/device-access/viewer.test.ts` → FAIL.
-- [ ] **Step 3: Implement**.
-- [ ] **Step 4: Run** both viewer tests → PASS.
-- [ ] **Step 5: Commit** `feat(kernel): person-scoped viewer streams for host services`.
+- [ ] **Step 1: Failing tests**: kernel `delivers events in seq order to the handler`,
+  `a duplicate seq is stored once`, `a failing handler is retried and later events wait`,
+  `an event for a disabled extension is dropped with a log line`; device `relays frames and resends
+  unacknowledged ones after reconnect`.
+- [ ] **Step 2: Run** `pnpm exec vitest run packages/kernel/test/device-access/service-events.test.ts packages/device/test/host-services.test.ts` → FAIL.
+- [ ] **Step 3: Implement**; `pnpm check:org-filter` and `pnpm check:outbox-registry` must pass.
+- [ ] **Step 4: Run** the tests → PASS.
+- [ ] **Step 5: Commit** `feat(kernel): deliver device service events to extensions`.
 
 ### Task 8: Reach-cap gate and revocation (blocked on #1194 implementation)
 
@@ -337,7 +360,7 @@ Start only after the #1194 implementation has merged `devices.projectReach.ceili
 
 **Interfaces:**
 - Consumes: released `@capybara-hq/plugin-sdk` and `@capybara-hq/device` with Tasks 1 and 4.
-- Produces: `ensureService` forwards `host: true`; maps `consent_needed` to the provider error the
+- Produces: `ensureService` forwards `host: true`; relays `service.event` to `ctx.devices.serviceEvent` and acknowledges after it resolves; maps `consent_needed` to the provider error the
   kernel turns into `host_consent_missing`; new `serviceConsent(h, name)` request; host capability
   from the `hostServices` hello feature.
 
@@ -351,6 +374,6 @@ Start only after the #1194 implementation has merged `devices.projectReach.ceili
 
 - Wave 1 (parallel, disjoint files): Task 1.
 - Wave 2 (parallel): Tasks 2, 3, 4 (after Task 1).
-- Wave 3: Task 5, then Task 6 (trust boundary: reviewed alone on the most capable model), then Task 7.
+- Wave 3: Task 5, then Task 6 (trust boundary: reviewed alone on the most capable model), then Task 7 (migration + multi-replica: reviewed alone).
 - Wave 4: Task 9 after the release; Task 8 when #1194's implementation has merged (trust boundary:
   reviewed alone).
