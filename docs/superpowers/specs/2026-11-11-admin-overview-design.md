@@ -92,11 +92,10 @@ inside a part are headings and hairlines, which is what "one box is enough" asks
 |---|---|---|
 | Runs per day | `runs.created_at` (table `capybara.runs`), org via `conversations.org_id` | **No index on `runs.created_at`** (only `(conversation_id, created_at DESC)`): new index (§5.4). |
 | Model tokens per day (chat) | `conversation_events` rows with `type = 'usage'`: payload `provider`, `model`, `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens` (`conversations/events.ts`; `usageSums` in `conversations.service.ts` already sums them) | Partial index `conversation_events_usage_idx ON (created_at) WHERE type = 'usage'` exists (0040). |
-| Model tokens per day (embeddings) | `model_usage` (0089): `org_id`, `provider`, `model`, `input_tokens`, `occurred_at` | Only `(org_id, occurred_at DESC)`: a global 7-day read needs `(occurred_at)` (§5.4). |
-| Cost (估算) | `PricesService.list()` + `costOf(usage, price)` (`models/prices.ts`), currency = deployment setting `priceCurrency` | A model without a price has no cost; the page says so (partial). |
+| Model tokens per day (embeddings and images) | `model_usage`: token totals and `price_snapshot` | The global window uses the `occurred_at` index. |
+| Cost (estimated) | The rates and currency recorded in each `usage` event or `model_usage` row | A missing snapshot leaves that usage unpriced. |
 
-`model_usage` is not where chat usage lives (the task text named it): chat usage is in the event
-log, embeddings in `model_usage`. Both are summed.
+The overview sums both usage sources and excludes copied replay seeds.
 
 ### 4.4 Part 4: 最近的平台操作
 
@@ -161,7 +160,7 @@ reads, no writes, no audit (reads of aggregates are not audited; D5). Schemas in
 | `GET /admin/inbox` (changed) | 1 | adds `byType: Record<PlatformInboxItem["type"], number>` | Counts all waiting items by source. The pending plugin list contributes `permission_confirmation` for platform extension permissions. |
 | `GET /admin/overview/attention` (new) | 1 | `{ extensions: [{ name, displayName, icon, status, reason }], updates: [{ itemId, name, displayName, icon, version, marketplaceVersion, marketplaceId, marketplaceName }], providers: [{ plugin, displayName, icon, problem }] }` | `ExtensionAdmin.list()` + `CatalogService.list()` filtered on `newerInMarketplace` + `listWithStatus()` (Redis-cached lists, so no provider is called more than once per 600 s; a failure 15 s). Not cached further: everything is already PG or Redis-cached. Lists capped at 20 each with `more: n`. |
 | `GET /admin/overview/health` (new) | 2 | `{ kernel: { version }, replicas: [{ id, roles, version, startedAt, httpReplicaId }], roles: { api, worker, gateway }, queues: [{ name, waiting, active, delayed, failed, failedLastDay }], channels: { online, offline, webhook, disabled, error }, devices: { online, local }, sandboxes: { running, suspended, byProvider: [{ provider, running }] } }` | Redis: one ZRANGE + n HGETALL; 8 × `getJobCounts` + 8 × `ZCOUNT bull:<q>:failed` over the last 24 h (the failed set's score is `finishedOn`; verified by a test, §11). PG: one grouped count on `channel_connections`, one on local `devices`, one on `device_instances` (partial indexes). Not cached (cheap, and stale health misleads). `waiting` = BullMQ `wait` + `prioritized`. Channels (connections not deleted, org not deleted): `online` = the live replicas' `channelsHeld`; `offline` = active long-connection connections minus `online` (≥ 0: waiting for a gateway, backing off, or the plugin is off in the org); `webhook` = active webhook-mode ones; `disabled` / `error` = that status, any mode. The queue counts read the queue instances their owners register (re-exported), no connection of their own. |
-| `GET /admin/overview/usage?tz=<IANA>` (new) | 3 | `{ from, to, tz, currency, days: [{ date, runs, tokens: { input, output, cacheRead, cacheWrite, embedding }, cost }], costPartial, orgs: [{ orgId, name, runs, tokens, cost }] }` (orgs: top 10 by tokens, plus `otherOrgs` totals) | Bounded window: today and the 6 days before, in `tz`. Three grouped queries (§5.4) on time indexes; `@Cacheable` 300 s keyed by `tz` + the window's first day, so every replica serves the same cached answer and at most one recompute per 5 min per zone. Run with `SET LOCAL statement_timeout = '10s'`; a timeout is `admin.usage_unavailable` (503) and the block shows its error. |
+| `GET /admin/overview/usage?tz=<IANA>` (new) | 3 | `{ from, to, tz, days: [{ date, runs, tokens: { input, output, cacheRead, cacheWrite, embedding }, cost }], cost, orgs: [{ orgId, name, runs, tokens, cost }] }` (orgs: top 10 by tokens, plus `otherOrgs` totals) | Bounded window: today and the 6 days before, in `tz`. Three grouped queries (§5.4) on time indexes; `@Cacheable` 300 s keyed by `tz` + the window's first day, so every replica serves the same cached answer and at most one recompute per 5 min per zone. Run with `SET LOCAL statement_timeout = '10s'`; a timeout is `admin.usage_unavailable` (503) and the block shows its error. |
 | `GET /admin/audit?after=<id>&limit=<1..100>` (new) | 1 | `{ events: [{ id, at, actor: { id, name, email } \| null, viaToken, viaAgent, action, target }], next }` | Keyset on `id` descending, `org_id IS NULL`; new partial index (§5.4). `detail` is not returned except `detail.via === "agent"` → `viaAgent` (§9). Actor joined from `accounts` (a deleted account reads as its id). |
 
 `tz` is `IanaTimeZone` (`time-zone.ts`); the web passes `useTimeZone()`. Days are calendar days in
@@ -206,29 +205,17 @@ Both run as plain `CREATE INDEX` (the migrator runs in a transaction, so not `CO
 large `runs` table this locks writes for the build; pre-0.1.0 there are no large deployments, and
 the release note says so. Numbers move to the next free ones at implementation.
 
-Usage queries (phase 3), each grouped in SQL, priced in TS:
+The usage queries group each indexed source by calendar day, org, kind and recorded price
+snapshot. Each group includes its token and classified cache-write totals. The run query groups
+by day and org. All three use the same bounded time window. Each `cost` (day, week, org or
+`otherOrgs`) exposes `amounts` by recorded currency and a `partial` flag for usage without a
+recorded price. Amounts from different currencies stay separate. An empty interval has no amounts
+and a clear partial flag. Org `tokens` includes every token kind.
 
-```sql
--- chat tokens: day × org × provider × model
-SELECT (date_trunc('day', e.created_at AT TIME ZONE $tz))::date AS day, c.org_id,
-       e.payload->>'provider' AS provider, e.payload->>'model' AS model,
-       sum((e.payload->>'inputTokens')::bigint) ..., sum(... cacheWriteTokens)
-FROM capybara.conversation_events e JOIN capybara.conversations c ON c.id = e.conversation_id
-WHERE e.type = 'usage' AND e.created_at >= $from AND e.created_at < $to
-GROUP BY 1, 2, 3, 4;
--- runs: day × org (runs_created_idx); embeddings: day × org × provider × model (model_usage_time_idx)
-```
-
-The row count is bounded by days × orgs × models, not by events. Cost per group = `costOf` with the
-group's price; a group without a price adds tokens but no cost and sets `costPartial`.
-A `cost` (a day, an org, `otherOrgs`) is the sum of its priced groups, `null` when it used tokens
-and none of them had a price (so "not priced" never reads as "free"), and `0` when it used no
-tokens. Org `tokens` is the total of every kind, embeddings included. The window's bounds are the
-zone's midnights computed by PG (`'<day>'::date::timestamp AT TIME ZONE <tz>`, DST-safe); "today"
-comes from the kernel clock (`ADMIN_USAGE_TIMINGS` test seam, with the statement timeout). The
-queries run in their own read-only transaction (`requires_new`) so the `SET LOCAL` never reaches a
-caller's. The cached answer carries the prices and currency of when it was computed: a price
-change shows within 300 s. Eval runs here are the full-run replay runs (they live in `runs`, in
+PostgreSQL computes the zone's calendar midnights as UTC instants. `ADMIN_USAGE_TIMINGS` provides
+the clock and statement timeout for tests. The queries use a separate read-only transaction for
+the local timeout. The cache affects usage freshness. Later model price and currency edits leave
+recorded costs unchanged. Eval runs here are the full-run replay runs (they live in `runs`, in
 `kind = 'eval'` conversations); step replays and the judge write no `usage` event and are not
 counted.
 A malformed token value in a `usage` payload (a string, null) counts 0 and a fraction is rounded,
@@ -296,8 +283,8 @@ One Card titled 用量 · 近 7 天, head action: a muted 「费用为估算」 
   **Token** (sum of the five token kinds); today is the current point (accent). The tooltip / focus
   line reads `11-09 · 运行 128 · Token 3.4M · 估算 ¥12.30`. One measure per panel, never two
   y-scales (D1).
-- Under it, a line 「7 天合计：运行 812 · Token 21.7M · 估算费用 ¥78.40」; with `costPartial`
-  「（部分模型未设置价格，未计入）」 linking `/admin/models`.
+- Under it, a line 「7 天合计：运行 812 · Token 21.7M · 估算费用 ¥78.40」; show each recorded currency subtotal
+  and explain incomplete pricing when `cost.partial` is set.
 - **组织排行**: unframed `DataTable` (组织, 运行, Token, 估算费用), top 10 by tokens, then a 其他 n 个组织
   row; the org name links `/admin/orgs`.
 
@@ -371,8 +358,7 @@ footnote. zh says 平台 / 超级管理员 / 智能体, never 企业 or `agent`.
 
 Counts as today's overview formats them (grouped digits, `en-US` grouping in both locales);
 tokens compact (`3.4M` / `340万` per locale) through a new design helper `formatCompact(n, locale)`
-beside `versionLabel`; cost with the currency
-(`priceCurrency`) and 2 decimals, always with 估算 / est.
+beside `versionLabel`. Format costs in each recorded currency with two decimal places.
 
 ### 8.3 Dates
 
@@ -487,7 +473,7 @@ Kernel (`packages/kernel/test/admin/`, real PG + Redis):
   numbers still present.
 - `usage.http.test.ts` (phase 3): seeded runs, usage events and `model_usage` across two orgs, two
   zones and the 7-day edge (an event at 23:30 UTC falls on the next day in `Asia/Shanghai`); cost
-  with and without prices (`costPartial`); top 10 + others; the second call within 300 s is a cache
+  with and without recorded prices (`cost.partial`); top 10 + others; the second call within 300 s is a cache
   hit, served by the other replica in a dual-replica run; `EXPLAIN` asserts the three queries use
   `conversation_events_usage_idx`, `runs_created_idx`, `model_usage_time_idx`.
 - Platform: `test/platform/ops-admin.test.ts` for the four operations; `pnpm check:platform-ops`

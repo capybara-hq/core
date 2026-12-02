@@ -218,3 +218,65 @@ describe("EventLog", () => {
     });
   });
 });
+
+it("captures the price once per usage write across retries and replicas", async () => {
+  await sql`INSERT INTO capybara.model_prices (provider, model, input_per_mtok, output_per_mtok)
+    VALUES ('snapshot-test', 'one', 0, 3)`.execute(rawA);
+  const usage = {
+    type: "usage" as const,
+    idemKey: "price-snapshot-one",
+    payload: {
+      step: 0,
+      provider: "snapshot-test",
+      model: "one",
+      inputTokens: 100,
+      outputTokens: 10,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    },
+  };
+  const stored = async () =>
+    (
+      await sql<{ payload: unknown }>`SELECT payload FROM capybara.conversation_events
+      WHERE conversation_id = ${conversationId} AND type = 'usage' ORDER BY seq`.execute(rawA)
+    ).rows.map((row) => row.payload);
+
+  await logA.append(conversationId, [usage]);
+  expect((await logA.readAfter(conversationId, 0))[0]?.payload).toEqual(usage.payload);
+  expect(await stored()).toMatchObject([
+    {
+      priceSnapshot: {
+        version: 1,
+        status: "priced",
+        currency: "USD",
+        inputPerMTok: 0,
+        outputPerMTok: 3,
+      },
+    },
+  ]);
+
+  await sql`UPDATE capybara.model_prices SET input_per_mtok = 5
+    WHERE provider = 'snapshot-test'`.execute(rawB);
+  await sql`INSERT INTO capybara.deployment_settings (key, value) VALUES ('priceCurrency', '"CNY"')`.execute(
+    rawB,
+  );
+  try {
+    await logB.append(conversationId, [
+      usage,
+      { ...usage, idemKey: "price-snapshot-two" },
+      {
+        ...usage,
+        idemKey: "price-snapshot-three",
+        payload: { ...usage.payload, model: "missing" },
+      },
+    ]);
+    expect(await stored()).toMatchObject([
+      { priceSnapshot: { status: "priced", currency: "USD", inputPerMTok: 0 } },
+      { priceSnapshot: { status: "priced", currency: "CNY", inputPerMTok: 5 } },
+      { priceSnapshot: { status: "unpriced", currency: "CNY" } },
+    ]);
+  } finally {
+    await sql`DELETE FROM capybara.deployment_settings WHERE key = 'priceCurrency'`.execute(rawB);
+    await sql`DELETE FROM capybara.model_prices WHERE provider = 'snapshot-test'`.execute(rawB);
+  }
+});

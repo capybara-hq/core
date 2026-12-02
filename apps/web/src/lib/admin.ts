@@ -11,6 +11,7 @@ import type {
 import type { DeviceProjectReach, PermissionProfile } from "./permissions";
 import { DEFAULT_PLATFORM_NAME } from "./platform-icons";
 import type { UiArrangementEntry } from "./ui";
+import type { UsageCost } from "./usage-cost";
 
 /**
  * 超级管理员后台（`/api/v1/admin/*`，内核 `admin/admin.controller.ts`）。只有超级管理员能调用，
@@ -199,8 +200,7 @@ export interface AdminUsageDay {
   /** Runs created that day (sub-agent and eval replay runs included). */
   runs: number;
   tokens: AdminUsageTokens;
-  /** Estimated cost in `currency`; null when the day used tokens and none had a price. */
-  cost: number | null;
+  cost: UsageCost;
 }
 
 /** One org's week: totals only (never per account, agent or conversation). */
@@ -210,25 +210,22 @@ export interface AdminUsageOrg {
   runs: number;
   /** Every token kind summed. */
   tokens: number;
-  cost: number | null;
+  cost: UsageCost;
 }
 
 /**
  * `GET /admin/overview/usage?tz=` (kernel `admin/usage.service.ts`): runs, tokens and estimated
  * cost per calendar day in `tz` over today and the 6 days before (today last), and the 10 orgs
- * that used the most tokens, the rest summed in `otherOrgs`. A null cost is "not priced", never 0.
+ * that used the most tokens, the rest summed in `otherOrgs`.
  */
 export interface AdminUsageWeek {
   from: string;
   to: string;
   tz: string;
-  /** The deployment setting `priceCurrency`. */
-  currency: string;
   days: AdminUsageDay[];
-  /** Some tokens of the week had no price: the costs count only the priced ones. */
-  costPartial: boolean;
+  cost: UsageCost;
   orgs: AdminUsageOrg[];
-  otherOrgs: { count: number; runs: number; tokens: number; cost: number | null };
+  otherOrgs: { count: number; runs: number; tokens: number; cost: UsageCost };
 }
 
 /**

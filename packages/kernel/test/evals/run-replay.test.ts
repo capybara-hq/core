@@ -698,6 +698,60 @@ describe("整轮回放", () => {
     expect(await traj("")).not.toContain(cand.conversationId);
   });
 
+  it("preserves seed prices and captures new prices for live replay usage", async () => {
+    await db
+      .insertInto("model_prices")
+      .values({
+        provider: "model-fake",
+        model: "fake-1",
+        input_per_mtok: 2,
+        output_per_mtok: 1,
+        cache_read_per_mtok: null,
+        cache_write_per_mtok: null,
+        updated_by: null,
+      })
+      .execute();
+    try {
+      const conv = await createConv(admin, orgId, agentId);
+      await seedRun(conv, "pricing-first", "echo:first", []);
+      await seedRun(conv, "pricing-replay", "echo:second", []);
+      const setId = await createSet();
+      await addCase(setId, conv, "pricing-replay");
+
+      await db.updateTable("model_prices").set({ input_per_mtok: 5 }).execute();
+      const run = await startRun(setId, {});
+      expect((await finished(run.id)).status).toBe("completed");
+      const [result] = await results(run.id);
+      expect(result?.status, JSON.stringify(result?.error)).toBe("done");
+      const replay = (result?.candidate as RunReplayResult).conversationId;
+      const events = await db
+        .selectFrom("conversation_events")
+        .select("payload")
+        .where("conversation_id", "=", replay)
+        .where("type", "=", "usage")
+        .orderBy("seq")
+        .execute();
+      expect(events.map((event) => event.payload)).toEqual([
+        expect.objectContaining({
+          replaySeed: true,
+          priceSnapshot: expect.objectContaining({ inputPerMTok: 2 }),
+        }),
+        expect.objectContaining({
+          replaySeed: true,
+          priceSnapshot: expect.objectContaining({ inputPerMTok: 2 }),
+        }),
+        expect.objectContaining({ priceSnapshot: expect.objectContaining({ inputPerMTok: 5 }) }),
+      ]);
+      expect(events[2]?.payload).not.toHaveProperty("replaySeed");
+    } finally {
+      await db
+        .deleteFrom("model_prices")
+        .where("provider", "=", "model-fake")
+        .where("model", "=", "fake-1")
+        .execute();
+    }
+  });
+
   it("a run on a person's model switch replays on that model; a candidate model replacing it reports model_switched", async () => {
     const conv = await createConv(admin, orgId, agentId);
     const sent = await admin({

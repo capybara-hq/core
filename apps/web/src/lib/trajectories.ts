@@ -4,6 +4,7 @@ import type { SubagentEndStatus } from "./conversations";
 import { extensionLabel } from "./extension-label";
 import type { PersonRef } from "./people";
 import { toolLabelOfKey, toolLabelText } from "./tool-label";
+import type { UsageCost } from "./usage-cost";
 
 /**
  * 内核轨迹 API 的类型（`packages/kernel/src/evals/trajectory*.ts`；只声明界面用到的字段）。Web 层不 import 内核代码。
@@ -30,7 +31,7 @@ export interface TrajectoryModelCall {
   outcome: "ok" | "failed" | "pending";
   usage: ModelUsage | null;
   /** 估算成本（币种见详情的 `currency`）；没有用量或没有价格时为 null。 */
-  cost: number | null;
+  cost: UsageCost | null;
   request: {
     params: Record<string, string | number | boolean>;
     tools: { key: string; specHash: string }[];
@@ -102,7 +103,7 @@ export interface TrajectoryRun {
   steps: TrajectoryStep[];
   totals: {
     usage: ModelUsage;
-    cost: number | null;
+    cost: UsageCost;
     modelCalls: number;
     toolCalls: number;
     durationMs: number | null;
@@ -123,7 +124,6 @@ export interface TrajectoryDetail {
   runs: TrajectoryRun[];
   /** Every account the runs name (and the conversation's owner), by id; absent = departed. */
   people: Record<string, PersonRef>;
-  currency: string;
   /** 更早一页的游标（作为 `before` 传回）；没有更早的运行为 null。 */
   next?: string | null;
 }

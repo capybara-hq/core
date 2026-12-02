@@ -26,6 +26,7 @@ import {
   type TrajectoryRun,
   type TrajectoryToolCall,
 } from "../lib/trajectories";
+import { formatUsageCosts, type UsageCost } from "../lib/usage-cost";
 import { Person } from "./Person";
 
 /**
@@ -71,22 +72,36 @@ export function useSpanLabels(): SpanLabels {
   };
 }
 
-/** 页头指标：已加载运行的总 token、成本（估算；有任一运行没有价格为 `—`）、调用数（模型 + 工具）、耗时。 */
-export function useTrajectoryMetrics(runs: TrajectoryRun[], currency: string): MetricProps[] {
+function useRecordedCost(): (cost: UsageCost | null) => string {
+  const locale = useLocale();
   const t = useTranslations("trajectories.detail.metrics");
-  const formatCost = useFormatCost();
+  return (cost) => {
+    if (cost === null) return "—";
+    const amount = formatUsageCosts(cost.amounts, locale);
+    if (!cost.partial) return amount || "0";
+    return amount ? t("partialCost", { amount }) : t("unknownCost");
+  };
+}
+
+/** Header metrics cover the loaded runs. */
+export function useTrajectoryMetrics(runs: TrajectoryRun[]): MetricProps[] {
+  const t = useTranslations("trajectories.detail.metrics");
+  const recordedCost = useRecordedCost();
   const tokens = runs.reduce((n, r) => n + usageTotal(r.totals.usage), 0);
-  const cost = runs.reduce<number | null>(
-    (n, r) => (n === null || r.totals.cost === null ? null : n + r.totals.cost),
-    0,
-  );
+  const cost: UsageCost = { amounts: {}, partial: false };
+  for (const { totals } of runs) {
+    for (const [currency, amount] of Object.entries(totals.cost.amounts)) {
+      cost.amounts[currency] = (cost.amounts[currency] ?? 0) + amount;
+    }
+    cost.partial ||= totals.cost.partial;
+  }
   const calls = runs.reduce((n, r) => n + r.totals.modelCalls + r.totals.toolCalls, 0);
   const durations = runs.flatMap((r) =>
     r.totals.durationMs === null ? [] : [r.totals.durationMs],
   );
   return [
     { label: t("tokens"), value: grouped.format(tokens) },
-    { label: t("cost"), value: formatCost(runs.length === 0 ? null : cost, currency) },
+    { label: t("cost"), value: recordedCost(runs.length === 0 ? null : cost) },
     { label: t("calls"), value: grouped.format(calls) },
     {
       label: t("duration"),
@@ -100,21 +115,19 @@ export function useTrajectoryMetrics(runs: TrajectoryRun[], currency: string): M
 /** 选中 span 的详情。 */
 export function SpanDetail({
   source,
-  currency,
   people,
 }: {
   source: SpanSource;
-  currency: string;
   /** Account id -> person (the response's `people`): who started, decided or answered. */
   people?: Readonly<Record<string, PersonRef>>;
 }) {
   switch (source.kind) {
     case "run":
-      return <RunDetail run={source.run} currency={currency} people={people ?? {}} />;
+      return <RunDetail run={source.run} people={people ?? {}} />;
     case "step":
       return <StepDetail step={source.step} />;
     case "model":
-      return <ModelDetail call={source.call} currency={currency} />;
+      return <ModelDetail call={source.call} />;
     default:
       // 工具调用与它的审批 / 提问等待：都显示该工具调用（含审批链与提问）
       return <ToolDetail call={source.call} people={people ?? {}} />;
@@ -132,15 +145,13 @@ function useEndDetail(): (detail: string) => string {
 
 function RunDetail({
   run,
-  currency,
   people,
 }: {
   run: TrajectoryRun;
-  currency: string;
   people: Readonly<Record<string, PersonRef>>;
 }) {
   const t = useTranslations("trajectories.detail.run");
-  const formatCost = useFormatCost();
+  const recordedCost = useRecordedCost();
   const endDetail = useEndDetail();
   const rows: { k: ReactNode; v: ReactNode }[] = [
     { k: t("version"), v: `v${run.agentVersion}` },
@@ -158,7 +169,7 @@ function RunDetail({
           : `${t(`end.${run.end.kind}`)} · ${endDetail(run.end.detail)}`,
     },
     { k: t("tokens"), v: grouped.format(usageTotal(run.totals.usage)) },
-    { k: t("cost"), v: formatCost(run.totals.cost, currency) },
+    { k: t("cost"), v: recordedCost(run.totals.cost) },
     {
       k: t("calls"),
       v: t("callsValue", { model: run.totals.modelCalls, tool: run.totals.toolCalls }),
@@ -214,9 +225,9 @@ function StepDetail({ step }: { step: TrajectoryRun["steps"][number] }) {
   );
 }
 
-function ModelDetail({ call, currency }: { call: TrajectoryModelCall; currency: string }) {
+function ModelDetail({ call }: { call: TrajectoryModelCall }) {
   const t = useTranslations("trajectories.detail.model");
-  const formatCost = useFormatCost();
+  const recordedCost = useRecordedCost();
   const params = Object.entries(call.request.params);
   const tools = call.request.tools.map((x) => x.key);
   const u = call.usage;
@@ -239,7 +250,7 @@ function ModelDetail({ call, currency }: { call: TrajectoryModelCall; currency: 
             }),
     },
     { k: t("latency"), v: formatSpanDuration(call.latencyMs) },
-    { k: t("cost"), v: formatCost(call.cost, currency) },
+    { k: t("cost"), v: recordedCost(call.cost) },
     {
       k: t("params"),
       v: params.length === 0 ? "—" : params.map(([k, v]) => `${k}=${v}`).join(", "),

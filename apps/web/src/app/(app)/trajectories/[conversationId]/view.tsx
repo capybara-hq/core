@@ -133,7 +133,7 @@ function TrajectoryView({ orgId, first }: { orgId: string; first: TrajectoryDeta
     }
   };
 
-  const metrics = useTrajectoryMetrics(runs, first.currency);
+  const metrics = useTrajectoryMetrics(runs);
   // 加入评测集：选中 span 所在的运行（没有选中时为最近一次）
   const targetRun = source?.run ?? lastRun;
 
@@ -194,7 +194,7 @@ function TrajectoryView({ orgId, first }: { orgId: string; first: TrajectoryDeta
                   {t("detail.selectHint")}
                 </Text>
               ) : (
-                <SpanDetail source={source} currency={first.currency} people={people} />
+                <SpanDetail source={source} people={people} />
               )}
             </Stack>
           </section>

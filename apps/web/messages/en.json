@@ -3866,6 +3866,8 @@
         "question": "question"
       },
       "metrics": {
+        "partialCost": "{amount} (partial)",
+        "unknownCost": "Price unavailable",
         "tokens": "Total tokens",
         "cost": "Cost (est.)",
         "calls": "Calls",
@@ -4319,7 +4321,7 @@
       "title": "Models",
       "pageDescription": "Model service connections, models and pricing, and the default model for each purpose. Organization admins can override purpose defaults in their organization settings.",
       "providers": {
-        "description": "Installed model providers and their models. Prices are per million tokens in {currency} (change it in Deployment settings); costs in trajectories and evals are estimated from these prices."
+        "description": "Installed model providers and their models. Prices are per million tokens in {currency} (change it in Deployment settings); new usage records capture these rates and currency."
       },
       "providerError": "Provider {provider} failed to list its models. Other providers are not affected.",
       "noProviders": "No model services yet. Install a model service plugin from the marketplace, then configure it here.",
@@ -4623,8 +4625,8 @@
         "cost": "Est. cost",
         "empty": "No runs in the last 7 days.",
         "total": "7-day total: Runs {runs} · Tokens {tokens} · Est. cost {cost}",
-        "totalPartial": "{total} <link></link>",
-        "costPartial": "(some models have no price and are not counted)",
+        "totalPartial": "{total}. Some usage has no recorded price.",
+        "partialAmount": "{amount} (partial)",
         "ranking": {
           "title": "Top organizations",
           "org": "Organization",
@@ -5054,7 +5056,7 @@
       },
       "currency": {
         "title": "Price currency",
-        "description": "The currency of the model price table; used only to show estimated costs, never converted.",
+        "description": "The currency recorded with new model usage. Previous usage keeps its recorded currency.",
         "label": "Currency code",
         "help": "Three letters from ISO 4217, such as USD or CNY.",
         "invalid": "Enter a three-letter uppercase currency code."

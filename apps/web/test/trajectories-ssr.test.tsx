@@ -77,7 +77,7 @@ const RUN = (runId: string) => ({
   steps: [],
   totals: {
     usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
-    cost: null,
+    cost: { amounts: {}, partial: true },
     modelCalls: 0,
     toolCalls: 0,
     durationMs: 0,
@@ -87,7 +87,6 @@ const DETAIL = (next: string | null = null) => ({
   conversation: { id: "c1", agentId: "ag1", accountId: "a2", title: "Clean up", kind: "chat" },
   runs: [RUN("r2")],
   people: {},
-  currency: "USD",
   next,
 });
 const BOARD = {

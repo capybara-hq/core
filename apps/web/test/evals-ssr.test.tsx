@@ -143,7 +143,7 @@ const TRAJECTORY_RUN = {
   steps: [],
   totals: {
     usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
-    cost: null,
+    cost: { amounts: {}, partial: true },
     modelCalls: 0,
     toolCalls: 0,
     durationMs: 0,
@@ -163,8 +163,7 @@ const ROUTES: Routes = {
   [`GET ${SETS}/s1/runs`]: () => json(200, { runs: [RUN()] }),
   [`GET ${O}/models`]: () => json(200, MODELS),
   [`GET ${O}/model-purposes`]: () => json(200, PURPOSES),
-  [`GET ${SETS}/s1/cases/k1`]: () =>
-    json(200, { case: CASES[0], trajectory: [TRAJECTORY_RUN], currency: "USD" }),
+  [`GET ${SETS}/s1/cases/k1`]: () => json(200, { case: CASES[0], trajectory: [TRAJECTORY_RUN] }),
   [`GET ${O}/eval-runs/er1`]: () => json(200, { run: RUN() }),
   [`GET ${O}/eval-runs/er1/results`]: () =>
     json(200, { results: [ROW("res1"), ROW("res2")], next: null, asOf: T }),

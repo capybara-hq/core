@@ -303,16 +303,23 @@ const ROUTES: Routes = {
       from: "2026-11-03T16:00:00.000Z",
       to: "2026-11-10T16:00:00.000Z",
       tz: "Asia/Shanghai",
-      currency: "USD",
       days: ["04", "05", "06", "07", "08", "09", "10"].map((d, i) => ({
         date: `2026-11-${d}`,
         runs: 10 + i,
         tokens: { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, embedding: 0 },
-        cost: 0.25,
+        cost: { amounts: { USD: 0.25 }, partial: false },
       })),
-      costPartial: false,
-      orgs: [{ orgId: "o1", name: "Acme", runs: 91, tokens: 8400, cost: 1.75 }],
-      otherOrgs: { count: 0, runs: 0, tokens: 0, cost: null },
+      cost: { amounts: { USD: 1.75 }, partial: false },
+      orgs: [
+        {
+          orgId: "o1",
+          name: "Acme",
+          runs: 91,
+          tokens: 8400,
+          cost: { amounts: { USD: 1.75 }, partial: false },
+        },
+      ],
+      otherOrgs: { count: 0, runs: 0, tokens: 0, cost: { amounts: {}, partial: false } },
     }),
   "GET /api/v1/admin/overview/health": () =>
     json(200, {

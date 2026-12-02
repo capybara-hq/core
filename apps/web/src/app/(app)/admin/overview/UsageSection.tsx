@@ -17,6 +17,7 @@ import { useSyncExternalStore } from "react";
 import type { AdminUsageDay, AdminUsageOrg, AdminUsageWeek } from "../../../../lib/admin";
 import { adminUsageQuery } from "../../../../lib/query/admin";
 import { retryOnMountOf } from "../../../../lib/query/client";
+import { formatUsageCosts, type UsageCost } from "../../../../lib/usage-cost";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 
 type T = ReturnType<typeof useTranslations<"admin.overview.usage">>;
@@ -59,31 +60,6 @@ const dayTokens = (d: AdminUsageDay) =>
 /** The week's runs (the header's 近 7 天运行). */
 export const weekRuns = (week: AdminUsageWeek) => week.days.reduce((n, d) => n + d.runs, 0);
 
-/**
- * The week's estimated cost: the priced days summed; null when the week used tokens and none of
- * the days that used them had a price (never shown as 0; a day without tokens costs 0).
- */
-function weekCost(week: AdminUsageWeek): number | null {
-  const used = week.days.filter((d) => dayTokens(d) > 0);
-  if (used.length > 0 && used.every((d) => d.cost === null)) return null;
-  return week.days.reduce((n, d) => n + (d.cost ?? 0), 0);
-}
-
-/** An amount in the answer's currency with 2 decimals (an unknown code: the code and the number). */
-function moneyFormat(locale: string, currency: string): (n: number) => string {
-  try {
-    const f = new Intl.NumberFormat(locale, {
-      style: "currency",
-      currency,
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    });
-    return (n) => f.format(n);
-  } catch {
-    return (n) => `${currency} ${n.toFixed(2)}`;
-  }
-}
-
 /** One row of the ranking: an org, or the sum of the orgs outside the top 10. */
 type RankRow =
   | (AdminUsageOrg & { kind: "org" })
@@ -92,10 +68,8 @@ type RankRow =
 /**
  * 用量 · 近 7 天 (spec §6.3): a `TrendChart` with two panels sharing the dates, 运行 and Token (the
  * five kinds summed), today the current point and the estimated cost in each day's tooltip and
- * in the chart's table (估算 ¥12.30, or 未定价 when the day used tokens and none were priced: never
- * 0); under it the 7-day total (with a note linking `/admin/models` when some models have no
- * price) and 组织排行, the top 10 orgs by tokens and a 其他 row. Totals only (spec §9). Read in the
- * reader's zone, not prefetched: its own skeleton on the first paint, its own error and 重试.
+ * in the chart's table. The total and org ranking show the recorded currency subtotals and
+ * indicate incomplete pricing. The section reads in the browser's time zone.
  */
 export function UsageSection() {
   const t = useTranslations("admin.overview.usage");
@@ -137,16 +111,19 @@ export function UsageSection() {
 
 function UsageWeek({ week, t }: { week: AdminUsageWeek; t: T }) {
   const locale = useLocale();
-  const money = moneyFormat(locale, week.currency);
   const compact = (n: number) => formatCompact(n, locale);
-  const costText = (cost: number | null) => (cost === null ? t("unpriced") : money(cost));
+  const costText = (cost: UsageCost) => {
+    const amount = formatUsageCosts(cost.amounts, locale, 2);
+    if (!cost.partial) return amount || "0";
+    return amount ? t("partialAmount", { amount }) : t("unpriced");
+  };
   const columns = rankColumns(t, { compact, costText });
   const days = week.days;
   const tokens = days.map(dayTokens);
   const total = t("total", {
     runs: count(weekRuns(week)),
     tokens: compact(tokens.reduce((n, v) => n + v, 0)),
-    cost: costText(weekCost(week)),
+    cost: costText(week.cost),
   });
   const rows: RankRow[] = [
     ...week.orgs.map((o) => ({ ...o, kind: "org" as const })),
@@ -164,19 +141,18 @@ function UsageWeek({ week, t }: { week: AdminUsageWeek; t: T }) {
           ]}
           current={days.length - 1}
           extra={(i) => {
-            const cost = days[i]?.cost ?? null;
-            return cost === null ? t("unpriced") : t("estimate", { cost: money(cost) });
+            const day = days[i];
+            if (day === undefined) return "";
+            const display = costText(day.cost);
+            return Object.keys(day.cost.amounts).length > 0
+              ? t("estimate", { cost: display })
+              : display;
           }}
           extraLabel={t("cost")}
           empty={t("empty")}
         />
         <Text variant="prose" tone="muted">
-          {week.costPartial
-            ? t.rich("totalPartial", {
-                total,
-                link: () => <TextLink href="/admin/models">{t("costPartial")}</TextLink>,
-              })
-            : total}
+          {week.cost.partial ? t("totalPartial", { total }) : total}
         </Text>
       </Stack>
       {rows.length > 0 ? (
@@ -199,7 +175,7 @@ function UsageWeek({ week, t }: { week: AdminUsageWeek; t: T }) {
 /** The ranking's columns; `fmt` null draws the headers only (the skeleton). */
 function rankColumns(
   t: T,
-  fmt: { compact(n: number): string; costText(cost: number | null): string } | null,
+  fmt: { compact(n: number): string; costText(cost: UsageCost): string } | null,
 ): Column<RankRow>[] {
   return [
     {
@@ -233,8 +209,7 @@ function rankColumns(
       header: t("ranking.cost"),
       align: "right",
       fit: true,
-      cell: (r) =>
-        r.cost === null ? <Text tone="muted">{fmt?.costText(null)}</Text> : fmt?.costText(r.cost),
+      cell: (r) => fmt?.costText(r.cost) ?? "",
     },
   ];
 }

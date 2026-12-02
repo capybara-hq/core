@@ -16,6 +16,7 @@ import { isExtensionEnabled } from "../extensions/enabled.js";
 import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
@@ -28,6 +29,7 @@ import {
   supportsEmbedding,
 } from "../runtime/providers.js";
 import { UsageReportJobs } from "../runtime/usage-report-jobs.js";
+import { readPriceSnapshot } from "./price-snapshot.js";
 import { ModelPurposesService, type PurposeTarget } from "./purposes.js";
 
 /** An extension's `permissions.models` (what it declared, as approved in its manifest). */
@@ -175,6 +177,16 @@ export class ModelEmbeddings {
     // a copy, read once: the texts the hooks see are the texts sent, whatever the extension does
     // with its own request object meanwhile
     const req: ExtensionEmbedRequest = { ...request, input: request.input.slice() };
+    return withOrgScope(req.orgId, () => this.embedInOrg(plugin, declared, req, signal, hooks));
+  }
+
+  private async embedInOrg(
+    plugin: string,
+    declared: DeclaredModelPurposes,
+    req: ExtensionEmbedRequest,
+    signal: AbortSignal,
+    hooks: HookRunner | undefined,
+  ): Promise<ExtensionEmbedResult> {
     await this.admit(plugin, declared, req.orgId, req.purpose);
     const t = await this.target(req.orgId, req.purpose);
     const dimensions = req.dimensions ?? t.info.defaultDimensions;
@@ -289,10 +301,13 @@ export class ModelEmbeddings {
     model: { provider: string; id: string },
     inputTokens: number,
   ): Promise<void> {
+    const ref = { provider: model.provider, model: model.id };
+    const priceSnapshot = await readPriceSnapshot(this.kdb.db, ref);
     const row = await this.kdb.db
       .insertInto("model_usage")
       .values({
         org_id: orgId,
+        price_snapshot: JSON.stringify(priceSnapshot),
         extension: plugin,
         purpose,
         provider: model.provider,

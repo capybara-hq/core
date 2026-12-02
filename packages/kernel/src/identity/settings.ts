@@ -29,6 +29,7 @@ import { TransactionHost, withOrderedLocks } from "../infra/database/transaction
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { DEFAULT_PRICE_CURRENCY, PriceCurrency } from "../models/price-snapshot.js";
 import {
   type AllowedProfilesView,
   applyDevicesNetworkPatch,
@@ -86,7 +87,6 @@ import { audit } from "./audit.js";
 import { SuperAdminLock } from "./super-admin.js";
 
 /** 币种代码：ISO 4217 的三位大写字母（如 USD、CNY）。 */
-const CurrencyCode = z.string().regex(/^[A-Z]{3}$/, "must be a 3-letter ISO 4217 currency code");
 
 /** 沙箱 cpu（核）与内存（MB）覆盖的范围（C19）。 */
 export const SANDBOX_CPU_RANGE = { min: 0.25, max: 64 } as const;
@@ -301,7 +301,7 @@ export const DEPLOYMENT_SETTINGS = z.object({
   /** 按组织覆盖运行并发上限（orgId → 上限）；未列出的组织用 `runtime.orgConcurrency`。 */
   runConcurrencyOverrides: z.record(z.string().min(1), z.number().int().positive()).default({}),
   /** 模型价格表（`model_prices`）的币种；只用于显示估算成本，不做换算。 */
-  priceCurrency: CurrencyCode.default("USD"),
+  priceCurrency: PriceCurrency.default(DEFAULT_PRICE_CURRENCY),
   /** 按组织覆盖沙箱 cpu / 内存（orgId → 覆盖，C19）；只对之后新建的沙箱生效。组织管理员只读。 */
   sandboxLimitOverrides: z.record(z.string().min(1), SANDBOX_LIMIT_OVERRIDE).default({}),
   /**
@@ -431,7 +431,7 @@ export const DEPLOYMENT_SETTINGS_PATCH = z
     runConcurrencyOverrides: z
       .record(z.string().min(1), z.number().int().positive().nullable())
       .optional(),
-    priceCurrency: CurrencyCode.optional(),
+    priceCurrency: PriceCurrency.optional(),
     sandboxLimitOverrides: z
       .record(z.string().min(1), SANDBOX_LIMIT_OVERRIDE.nullable())
       .optional(),

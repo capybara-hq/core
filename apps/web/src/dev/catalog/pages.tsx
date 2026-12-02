@@ -220,21 +220,49 @@ const USAGE: AdminUsageWeek = {
   from: "2026-11-03T16:00:00.000Z",
   to: "2026-11-10T16:00:00.000Z",
   tz: "Asia/Shanghai",
-  currency: "CNY",
   days: USAGE_DAYS.map(([date, runs, tokens, cost]) => ({
     date,
     runs,
     tokens: TOKENS(tokens),
-    cost,
+    cost: { amounts: cost === null ? {} : { CNY: cost }, partial: cost === null },
   })),
-  costPartial: true,
+  cost: { amounts: { CNY: 78.4 }, partial: true },
   orgs: [
-    { orgId: "o1", name: "Acme", runs: 402, tokens: 10_900_000, cost: 39.85 },
-    { orgId: "o2", name: "Globex", runs: 213, tokens: 6_120_000, cost: 22.4 },
-    { orgId: "o3", name: "Initech", runs: 118, tokens: 3_010_000, cost: null },
-    { orgId: "o4", name: "Umbrella", runs: 61, tokens: 1_420_000, cost: 5.18 },
+    {
+      orgId: "o1",
+      name: "Acme",
+      runs: 402,
+      tokens: 10_900_000,
+      cost: { amounts: { CNY: 39.85 }, partial: false },
+    },
+    {
+      orgId: "o2",
+      name: "Globex",
+      runs: 213,
+      tokens: 6_120_000,
+      cost: { amounts: { CNY: 22.4 }, partial: false },
+    },
+    {
+      orgId: "o3",
+      name: "Initech",
+      runs: 118,
+      tokens: 3_010_000,
+      cost: { amounts: {}, partial: true },
+    },
+    {
+      orgId: "o4",
+      name: "Umbrella",
+      runs: 61,
+      tokens: 1_420_000,
+      cost: { amounts: { CNY: 5.18 }, partial: false },
+    },
   ],
-  otherOrgs: { count: 3, runs: 18, tokens: 250_000, cost: 0.97 },
+  otherOrgs: {
+    count: 3,
+    runs: 18,
+    tokens: 250_000,
+    cost: { amounts: { CNY: 0.97 }, partial: false },
+  },
 };
 
 /** A query cache holding the page's answers, never read again (no kernel behind the catalog). */

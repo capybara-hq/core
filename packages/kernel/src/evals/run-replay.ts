@@ -248,7 +248,9 @@ export class EvalReplaySeeder {
             type: e.type,
             run_id: e.runId,
             idem_key: null,
-            payload: JSON.stringify(e.payload),
+            payload: JSON.stringify(
+              e.type === "usage" ? { ...(e.payload as object), replaySeed: true } : e.payload,
+            ),
             created_at: new Date(e.createdAt),
           })),
         )

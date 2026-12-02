@@ -486,8 +486,7 @@ see `.agents/skills/writing-web-ui`). Design basis: overall design §6 principle
   (`kind = 'eval'`) are visible only to org admins (Ruling S1-c). **No permission and does not exist both return 404** (`trajectory.not_found`).
 - Every view of trajectory details or eval case details writes the audit entry `trajectory.viewed`. Eval data has no export endpoint. Super admins cannot read conversations by default.
 - Latency is derived from event `created_at`, with no new event fields (C2): model latency = that step's `usage` - `model_call`, tool duration = `tool_result` -
-  `tool_call_started`, approval wait = `approval_decided` - `approval_requested`. Cost is computed at read time from PG `model_prices` (per million tokens, currency =
-  the deployment setting `priceCurrency`), is not written to the log, is labeled "estimated" in the UI, and shows "—" when there is no price.
+  `tool_call_started`, approval wait = `approval_decided` - `approval_requested`. Cost comes from the snapshot captured on each `usage` write. Aggregate by recorded currency and flag missing prices. Snapshot prices are reporting metadata, independent of model request reconstruction.
 - A compaction call logs its own `usage` event with `purpose: "compaction"` (written with
   `compaction_summary` / `compaction_failed`, before the step's `model_call`). It is not a step call:
   anything that pairs `usage` with a step's `model_call` (estimate calibration, trajectory steps,

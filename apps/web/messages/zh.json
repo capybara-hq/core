@@ -3854,6 +3854,8 @@
         "question": "提问"
       },
       "metrics": {
+        "partialCost": "{amount}（部分计价）",
+        "unknownCost": "价格不可用",
         "tokens": "总 token",
         "cost": "成本（估算）",
         "calls": "调用次数",
@@ -4307,7 +4309,7 @@
       "title": "模型",
       "pageDescription": "模型服务的连接、模型与价格，以及各用途的默认模型。组织管理员可以在组织设置里覆盖用途默认。",
       "providers": {
-        "description": "已安装的模型供应商及其模型。价格为每百万 token 的单价，币种 {currency}（在部署设置中修改）；轨迹与评测里的成本都按这里的价格估算。"
+        "description": "已安装的模型供应商及其模型。价格为每百万 token 的单价，币种 {currency}（在部署设置中修改）；新的用量记录会保存当时的价格和币种。"
       },
       "providerError": "供应商 {provider} 列模型失败，其他供应商不受影响。",
       "noProviders": "还没有模型服务。从插件市场安装一个模型服务插件，再在这里配置它。",
@@ -4611,8 +4613,8 @@
         "cost": "估算费用",
         "empty": "近 7 天没有运行。",
         "total": "7 天合计：运行 {runs} · Token {tokens} · 估算费用 {cost}",
-        "totalPartial": "{total}<link></link>",
-        "costPartial": "（部分模型未设置价格，未计入）",
+        "totalPartial": "{total}。部分用量没有记录价格。",
+        "partialAmount": "{amount}（部分计价）",
         "ranking": {
           "title": "组织排行",
           "org": "组织",
@@ -5042,7 +5044,7 @@
       },
       "currency": {
         "title": "价格币种",
-        "description": "模型价格表使用的币种，只用于显示估算成本，不做换算。",
+        "description": "新用量记录使用的价格币种。历史用量保留原有币种。",
         "label": "币种代码",
         "help": "ISO 4217 的三位字母，如 USD、CNY。",
         "invalid": "请输入三位大写字母的币种代码。"

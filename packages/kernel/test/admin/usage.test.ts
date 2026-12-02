@@ -14,14 +14,13 @@ import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import { CacheService } from "../../src/infra/cache/cache.service.js";
 import { createLogger } from "../../src/log.js";
-import { PricesService } from "../../src/models/prices.js";
 import { truncateTables } from "../helpers/db.js";
-import { handlesFor, settingsFor } from "../helpers/identity.js";
+import { handlesFor } from "../helpers/identity.js";
 
 /**
  * `AdminUsageService.week(tz)` (admin overview spec §4.3, §5.2, §5.4, §9, §11; D6): runs, tokens and
  * cost per calendar day in the reader's zone over 7 days, top 10 orgs + the rest, priced with the
- * price table, cached in Redis for every replica, on the three time indexes, bounded by a statement
+ * stored snapshots, cached in Redis for every replica, on the three time indexes, bounded by a statement
  * timeout. Real PG + Redis.
  */
 
@@ -66,14 +65,10 @@ function replica(timings: Partial<AdminUsageTimings> = {}): AdminUsageService {
   const h = handlesFor(raw);
   const redis = new Redis(rdc.url);
   redisClients.push(redis);
-  return new AdminUsageService(
-    h.db,
-    h.txHost,
-    new CacheService(redis, quiet),
-    new PricesService(h.db, h.txHost, h.adminLock),
-    settingsFor(raw, quiet),
-    { now: () => NOW, ...timings },
-  );
+  return new AdminUsageService(h.db, h.txHost, new CacheService(redis, quiet), {
+    now: () => NOW,
+    ...timings,
+  });
 }
 
 let seq = 0;
@@ -120,6 +115,8 @@ async function seedUsage(
     cacheRead?: number;
     cacheWrite?: number;
     cacheWriteByTtl?: unknown;
+    priceSnapshot?: unknown;
+    replaySeed?: boolean;
   },
 ): Promise<void> {
   const payload = {
@@ -131,15 +128,20 @@ async function seedUsage(
     cacheReadTokens: u.cacheRead ?? 0,
     cacheWriteTokens: u.cacheWrite ?? 0,
     cacheWriteByTtl: u.cacheWriteByTtl,
+    priceSnapshot: u.priceSnapshot,
+    replaySeed: u.replaySeed,
   };
   await sql`INSERT INTO capybara.conversation_events (conversation_id, seq, type, payload, created_at)
     VALUES (${conv}, ${++seq}, 'usage', ${JSON.stringify(payload)}::jsonb, ${at})`.execute(raw);
 }
 
-async function seedEmbedding(orgId: string, at: string, tokens: number, model = "e1") {
+async function seedEmbedding(orgId: string, at: string, tokens: number, priceSnapshot?: unknown) {
   await sql`INSERT INTO capybara.model_usage
-      (org_id, extension, purpose, provider, model, input_tokens, occurred_at)
-    VALUES (${orgId}, 'memory', 'embedding', 'fake', ${model}, ${tokens}, ${at})`.execute(raw);
+      (org_id, extension, purpose, provider, model, input_tokens, occurred_at, price_snapshot)
+    VALUES (${orgId}, 'memory', 'embedding', 'fake', 'e1', ${tokens}, ${at},
+            ${priceSnapshot === undefined ? null : JSON.stringify(priceSnapshot)}::jsonb)`.execute(
+    raw,
+  );
 }
 
 async function seedPrice(model: string, input: number, output: number): Promise<void> {
@@ -189,10 +191,58 @@ async function seedTwoOrgs(): Promise<void> {
   await seedUsage(b.conv, "2026-11-11T10:00:00Z", { input: 20, output: 2 });
 }
 
+const unknownCost = { amounts: {}, partial: true };
+const emptyCost = { amounts: {}, partial: false };
+
+const rates = {
+  version: 1,
+  status: "priced",
+  currency: "CNY",
+  inputPerMTok: 2,
+  outputPerMTok: 10,
+  cacheReadPerMTok: 0.2,
+  cacheWritePerMTok: 4,
+};
+
 const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, embedding: 0 };
 const tok = (t: Partial<typeof zero>) => ({ ...zero, ...t });
 
 describe("AdminUsageService.week", () => {
+  it("reports immutable currency subtotals and excludes replay seeds", async () => {
+    const { conv } = await seedOrg("pricing", "Pricing");
+    const priceSnapshot = {
+      version: 1,
+      status: "priced",
+      currency: "USD",
+      inputPerMTok: 2,
+      outputPerMTok: 0,
+      cacheReadPerMTok: null,
+      cacheWritePerMTok: null,
+    };
+    const date = "2026-11-11T10:00:00Z";
+    await seedUsage(conv, date, { input: 1_000_000, priceSnapshot });
+    await seedUsage(conv, date, {
+      input: 1_000_000,
+      priceSnapshot: { ...priceSnapshot, currency: "CNY", inputPerMTok: 3 },
+    });
+    await seedUsage(conv, date, { input: 1_000_000, priceSnapshot, replaySeed: true });
+    await seedUsage(conv, date, { input: 7 });
+    await seedPrice("m1", 80, 0);
+    const before = await replica().week("UTC");
+    expect(before.days.at(-1)).toMatchObject({
+      tokens: { input: 2_000_007 },
+      cost: { amounts: { CNY: 3, USD: 2 }, partial: true },
+    });
+
+    await sql`DELETE FROM capybara.model_prices`.execute(raw);
+    await sql`INSERT INTO capybara.deployment_settings (key, value)
+      VALUES ('priceCurrency', '"EUR"')`.execute(raw);
+    const redis = new Redis(rdc.url);
+    redisClients.push(redis);
+    await redis.flushall();
+    expect(await replica().week("UTC")).toEqual(before);
+  });
+
   it("UTC: seven calendar days, zero-filled, every run kind and token source, no prices", async () => {
     await seedTwoOrgs();
     const week = await replica().week("UTC");
@@ -200,34 +250,38 @@ describe("AdminUsageService.week", () => {
       from: "2026-11-05T00:00:00.000Z",
       to: "2026-11-12T00:00:00.000Z",
       tz: "UTC",
-      currency: "USD",
       days: [
         {
           date: "2026-11-05",
           runs: 1,
           tokens: tok({ input: 1000, output: 200, cacheRead: 300, cacheWrite: 40 }),
-          cost: null,
+          cost: unknownCost,
         },
         // the sub-agent run and the eval replay run both count (D6)
-        { date: "2026-11-06", runs: 2, tokens: tok({ input: 150, output: 15 }), cost: null },
-        { date: "2026-11-07", runs: 0, tokens: zero, cost: 0 },
-        { date: "2026-11-08", runs: 1, tokens: tok({ input: 500, output: 500 }), cost: null },
-        { date: "2026-11-09", runs: 0, tokens: zero, cost: 0 },
-        { date: "2026-11-10", runs: 0, tokens: tok({ embedding: 4000 }), cost: null },
-        { date: "2026-11-11", runs: 2, tokens: tok({ input: 23, output: 2 }), cost: null },
+        { date: "2026-11-06", runs: 2, tokens: tok({ input: 150, output: 15 }), cost: unknownCost },
+        { date: "2026-11-07", runs: 0, tokens: zero, cost: emptyCost },
+        {
+          date: "2026-11-08",
+          runs: 1,
+          tokens: tok({ input: 500, output: 500 }),
+          cost: unknownCost,
+        },
+        { date: "2026-11-09", runs: 0, tokens: zero, cost: emptyCost },
+        { date: "2026-11-10", runs: 0, tokens: tok({ embedding: 4000 }), cost: unknownCost },
+        { date: "2026-11-11", runs: 2, tokens: tok({ input: 23, output: 2 }), cost: unknownCost },
       ],
-      costPartial: true,
+      cost: unknownCost,
       orgs: [
         {
           orgId: "org-a",
           name: "Alpha",
           runs: 5,
           tokens: 1540 + 165 + 1000 + 4000 + 3,
-          cost: null,
+          cost: unknownCost,
         },
-        { orgId: "org-b", name: "Beta", runs: 1, tokens: 22, cost: null },
+        { orgId: "org-b", name: "Beta", runs: 1, tokens: 22, cost: unknownCost },
       ],
-      otherOrgs: { count: 0, runs: 0, tokens: 0, cost: 0 },
+      otherOrgs: { count: 0, runs: 0, tokens: 0, cost: emptyCost },
     });
   });
 
@@ -251,45 +305,39 @@ describe("AdminUsageService.week", () => {
     ]);
   });
 
-  it("prices each model group; an unpriced group adds tokens but no cost and marks costPartial", async () => {
-    await seedTwoOrgs();
-    // m1 priced (input 2 / output 10 per MTok, cache read 0.2, cache write 4), e1 priced; m2 not
-    await seedPrice("m1", 2, 10);
-    await seedPrice("e1", 0.5, 0);
-    await sql`INSERT INTO capybara.deployment_settings (key, value) VALUES ('priceCurrency', '"CNY"')`.execute(
-      raw,
-    );
+  it("reports recorded embedding and image token prices in their currencies", async () => {
+    const { conv } = await seedOrg("org-a", "Alpha");
+    const at = "2026-11-11T11:00:00Z";
+    await seedUsage(conv, at, {
+      input: 1000,
+      output: 200,
+      cacheRead: 300,
+      cacheWrite: 40,
+      priceSnapshot: rates,
+    });
+    await seedEmbedding("org-a", at, 4000, { ...rates, inputPerMTok: 0.5, currency: "USD" });
+    await sql`INSERT INTO capybara.model_usage
+      (org_id, extension, purpose, provider, model, input_tokens, output_tokens,
+        output_images, kind, occurred_at, price_snapshot)
+      VALUES ('org-a', 'image', 'generate', 'fake', 'i1', 100, 40, 2, 'image_generation', ${at},
+        ${JSON.stringify(rates)}::jsonb)`.execute(raw);
+    await seedEmbedding("org-a", at, 80);
     const week = await replica().week("UTC");
-    expect(week.currency).toBe("CNY");
-    expect(week.costPartial).toBe(true);
-    const cost = Object.fromEntries(week.days.map((d) => [d.date, d.cost]));
-    expect(cost["2026-11-05"]).toBeCloseTo((1000 * 2 + 200 * 10 + 300 * 0.2 + 40 * 4) / 1e6, 9);
-    expect(cost["2026-11-06"]).toBeCloseTo((150 * 2 + 15 * 10) / 1e6, 9);
-    // only m2 that day: tokens without any price → null, not 0
-    expect(cost["2026-11-08"]).toBeNull();
-    expect(cost["2026-11-10"]).toBeCloseTo((4000 * 0.5) / 1e6, 9);
-    expect(cost["2026-11-09"]).toBe(0);
-    // Alpha's week: priced groups summed, m2 left out (partial)
-    const alpha = week.orgs.find((o) => o.orgId === "org-a");
-    expect(alpha?.cost).toBeCloseTo(
-      (1000 * 2 + 200 * 10 + 300 * 0.2 + 40 * 4 + 150 * 2 + 15 * 10 + 3 * 2 + 4000 * 0.5) / 1e6,
-      9,
+    const day = week.days.at(-1);
+    expect(day?.tokens).toEqual(
+      tok({ input: 1100, output: 240, cacheRead: 300, cacheWrite: 40, embedding: 4080 }),
     );
-
-    // with m2 priced too nothing is partial
-    await seedPrice("m2", 1, 1);
-    const all = await replica().week("Europe/London");
-    expect(all.costPartial).toBe(false);
-    expect(all.days.every((d) => d.cost !== null)).toBe(true);
+    expect(day?.cost).toEqual({ amounts: { CNY: 0.00482, USD: 0.002 }, partial: true });
+    expect(week.cost).toEqual(day?.cost);
+    expect(week.orgs[0]?.cost).toEqual(day?.cost);
   });
 
   it("prices distinct write tiers and the unclassified remainder in a model group", async () => {
     const { conv } = await seedOrg("org-a", "Alpha");
     const at = "2026-11-11T11:00:00Z";
-    await seedPrice("m1", 2, 10);
-    await sql`UPDATE capybara.model_prices
-      SET cache_write_per_mtok_by_ttl = '{"300": 1, "3600": 6}'`.execute(raw);
+    const priceSnapshot = { ...rates, cacheWritePerMTokByTtl: { "300": 1, "3600": 6 } };
     await seedUsage(conv, at, {
+      priceSnapshot,
       input: 5,
       cacheWrite: 100,
       cacheWriteByTtl: [
@@ -298,6 +346,7 @@ describe("AdminUsageService.week", () => {
       ],
     });
     await seedUsage(conv, at, {
+      priceSnapshot,
       output: 1,
       cacheWrite: 30,
       cacheWriteByTtl: [
@@ -305,9 +354,14 @@ describe("AdminUsageService.week", () => {
         { ttl: 43200, tokens: 10 },
       ],
     });
-    await seedUsage(conv, at, { cacheWrite: 25 });
-    await seedUsage(conv, at, { cacheWrite: 5, cacheWriteByTtl: [{ ttl: 3600, tokens: "5" }] });
+    await seedUsage(conv, at, { priceSnapshot, cacheWrite: 25 });
     await seedUsage(conv, at, {
+      priceSnapshot,
+      cacheWrite: 5,
+      cacheWriteByTtl: [{ ttl: 3600, tokens: "5" }],
+    });
+    await seedUsage(conv, at, {
+      priceSnapshot,
       cacheWrite: 10,
       cacheWriteByTtl: [
         { ttl: 3600, tokens: 5 },
@@ -318,8 +372,8 @@ describe("AdminUsageService.week", () => {
     const week = await replica().week("UTC");
     const today = week.days.at(-1);
     expect(today?.tokens).toEqual(tok({ input: 5, output: 1, cacheWrite: 170 }));
-    expect(today?.cost).toBe((5 * 2 + 1 * 10 + 40 * 1 + 80 * 6 + 50 * 4) / 1e6);
-    expect(week.orgs[0]?.cost).toBe(today?.cost);
+    expect(today?.cost).toEqual({ amounts: { CNY: 0.00074 }, partial: false });
+    expect(week.orgs[0]?.cost).toEqual(today?.cost);
   });
 
   it("lists the 10 orgs with the most tokens and sums the rest", async () => {
@@ -338,12 +392,12 @@ describe("AdminUsageService.week", () => {
       name: "Org 12",
       runs: 1,
       tokens: 1200,
-      cost: null,
+      cost: unknownCost,
     });
-    expect(week.otherOrgs).toEqual({ count: 2, runs: 2, tokens: 300, cost: null });
+    expect(week.otherOrgs).toEqual({ count: 2, runs: 2, tokens: 300, cost: unknownCost });
     // no per-account, per-agent or per-conversation numbers (spec §9)
     expect(Object.keys(week).sort()).toEqual(
-      ["costPartial", "currency", "days", "from", "orgs", "otherOrgs", "to", "tz"].sort(),
+      ["cost", "days", "from", "orgs", "otherOrgs", "to", "tz"].sort(),
     );
     for (const o of week.orgs)
       expect(Object.keys(o).sort()).toEqual(["cost", "name", "orgId", "runs", "tokens"]);
@@ -366,7 +420,9 @@ describe("AdminUsageService.week", () => {
     expect(other).toEqual(first);
     expect(q1).toHaveBeenCalledTimes(1);
     expect(q2).not.toHaveBeenCalled();
-    const ttl = await new Redis(rdc.url).ttl("cache:admin-usage:Asia/Shanghai:2026-11-05");
+    const ttl = await new Redis(rdc.url).ttl(
+      "cache:admin-usage-snapshots:Asia/Shanghai:2026-11-05",
+    );
     expect(ttl).toBeGreaterThan(290);
     expect(ttl).toBeLessThanOrEqual(300);
     // another zone is its own entry
@@ -397,7 +453,7 @@ describe("AdminUsageService.week", () => {
     };
     expect(await plan(q.tokens)).toContain("conversation_events_usage_idx");
     expect(await plan(q.runs)).toContain("runs_created_idx");
-    expect(await plan(q.embeddings)).toContain("model_usage_time_idx");
+    expect(await plan(q.modelUsage)).toContain("model_usage_time_idx");
   });
 
   it("a statement timeout is admin.usage_unavailable (503), not cached", async () => {

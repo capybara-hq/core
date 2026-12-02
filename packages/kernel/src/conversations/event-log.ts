@@ -8,6 +8,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { readPriceSnapshots } from "../models/price-snapshot.js";
 import { PushOwed, PushOwedModule } from "../push/push-owed.js";
 import type { DeliveryScope, ScopeArtifact } from "./delivery-scope.js";
 import {
@@ -159,13 +160,22 @@ interface EventRow {
   created_at: Date;
 }
 
-function toEvent(r: EventRow): ConversationEvent {
+function toEvent(r: EventRow, withUsagePricing = false): ConversationEvent {
+  let payload = r.payload;
+  if (r.type === "usage" && !withUsagePricing && payload && typeof payload === "object") {
+    const {
+      priceSnapshot: _priceSnapshot,
+      replaySeed: _replaySeed,
+      ...usage
+    } = payload as Record<string, unknown>;
+    payload = usage;
+  }
   return {
     conversationId: r.conversation_id,
     seq: Number(r.seq),
     type: r.type,
     runId: r.run_id,
-    payload: r.payload,
+    payload,
     createdAt: r.created_at,
   } as ConversationEvent;
 }
@@ -283,6 +293,7 @@ export class EventLog {
     conversationId: string,
     afterSeq: number,
     limit = 500,
+    withUsagePricing = false,
   ): Promise<ConversationEvent[]> {
     const rows = await this.db
       .selectFrom("conversation_events")
@@ -292,7 +303,7 @@ export class EventLog {
       .orderBy("seq")
       .limit(limit)
       .execute();
-    return rows.map(toEvent);
+    return rows.map((row) => toEvent(row, withUsagePricing));
   }
 
   /**
@@ -354,7 +365,7 @@ export class EventLog {
             .executeTakeFirst()
         : undefined;
     return {
-      events: [...head, ...rows].map(toEvent),
+      events: [...head, ...rows].map((row) => toEvent(row)),
       turnsBefore: Number(turns?.n ?? 0),
     };
   }
@@ -369,6 +380,7 @@ export class EventLog {
     runIds: readonly string[],
     afterSeq: number,
     limit = 500,
+    withUsagePricing = false,
   ): Promise<ConversationEvent[]> {
     if (runIds.length === 0) return [];
     const rows = await this.db
@@ -380,7 +392,7 @@ export class EventLog {
       .orderBy("seq")
       .limit(limit)
       .execute();
-    return rows.map(toEvent);
+    return rows.map((row) => toEvent(row, withUsagePricing));
   }
 
   /**
@@ -635,6 +647,12 @@ export class EventLog {
       .executeTakeFirstOrThrow();
     const toSeq = Number(last_seq);
     const base = toSeq - n;
+    const usageModels = fresh.flatMap((i) => {
+      const body = bodies[i];
+      return body?.type === "usage" ? [body.payload] : [];
+    });
+    const priceOf =
+      usageModels.length > 0 ? await readPriceSnapshots(t.db, usageModels) : undefined;
     const inserted = await t
       .insertInto("conversation_events")
       .values(
@@ -647,7 +665,11 @@ export class EventLog {
             type: body.type,
             run_id: e.runId ?? null,
             idem_key: e.idemKey ?? null,
-            payload: payloadJson(body.payload),
+            payload: payloadJson(
+              body.type === "usage"
+                ? { ...body.payload, priceSnapshot: priceOf?.(body.payload) }
+                : body.payload,
+            ),
           };
         }),
       )
