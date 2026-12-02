@@ -37,11 +37,11 @@ export type PluginStateLabel = { label: string; tone: "ok" | "warn" | "muted" };
 
 /**
  * How something that is on in the org reads: one vocabulary for plugins, their components and
- * extensions, so the same state reads the same on every page (#1226). `platform` (已启用 · 平台统一)
- * when the platform keeps it on and the org cannot switch it off (a builtin plugin and its
- * extensions, a required extension, a component the platform turned on for every org);
- * `platformDefault` (平台默认启用) when the platform turns it on for every org by default and an
- * org admin may switch it off (scope `all`); else `on` (已启用).
+ * extensions, so the same state reads the same on every page (#1226). `platform` (on, set by the
+ * platform) when the platform keeps it on and the org cannot switch it off (a builtin plugin and
+ * its extensions, a required extension, a component the platform turned on for every org);
+ * `platformDefault` (on by default for all orgs) when the platform turns it on for every org and
+ * an org admin may switch it off (scope `all`); else `on`.
  */
 export type OnState = "platform" | "platformDefault" | "on";
 

@@ -45,11 +45,13 @@ import { useErrorMessage } from "../../../../lib/use-error-message";
 import NotFound from "../../not-found";
 
 /**
- * `/channels/new`：新建渠道连接（FormPage）：选插件（该组织已启用、提供 `channel@1` 的）→
- * 按插件的连接 schema 填写配置 → 绑定 agent → 未绑定策略。保存时内核先向平台校验凭据。With no
- * channel extension enabled there is nothing to create: the page is only the empty state, never a
- * form, pointing at 扩展 when a channel extension is off, else saying the platform has no channel
- * plugin (a super admin gets the plugin market, an org admin is told to ask one). A create form: the primary waits until it is valid.
+ * `/channels/new`: create a channel connection (FormPage): pick the plugin (enabled in the org,
+ * providing `channel@1`) → fill its connection schema → bind an agent → the unbound policy. On
+ * save the kernel first checks the credentials with the platform. With no channel extension
+ * enabled there is nothing to create: the page is only the empty state, never a form, pointing at
+ * Extensions when a channel extension is off, else saying the platform has no channel plugin (a
+ * super admin gets the plugin market, an org admin is told to ask one). A create form: the
+ * primary waits until it is valid.
  * The plugins and the agents come from the query cache (the layout prefetched them on a first
  * load), the preset (`?agentId=&returnTo=`, from an agent page) from `page.tsx`; a plugin's schema
  * is read when it is picked.
@@ -131,7 +133,7 @@ function NewChannel({
   const enabled = channels.filter((p) => p.enabled);
   if (enabled.length === 0) {
     // Nothing to create: say what is missing and who acts (#1226). A channel extension the org
-    // has but keeps off is switched on in 扩展; none at all means the platform has no channel
+    // has but keeps off is switched on in Extensions; none at all means the platform has no channel
     // plugin yet, which only a super admin can import (from the plugin market).
     const empty =
       channels.length > 0

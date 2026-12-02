@@ -22,6 +22,15 @@ export function schemeOf(cookie: string | undefined, prefersLight: boolean): The
   return prefersLight ? "light" : "dark";
 }
 
+/** {@link schemeOf} in the browser: the cookie value given, the system scheme read here. */
+export function browserScheme(cookie: string | undefined): Theme {
+  const light =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-color-scheme: light)").matches;
+  return schemeOf(cookie, light);
+}
+
 /**
  * The first visit's no-flash script (#1226): a classic inline script in the root layout's
  * `<head>` (before the first paint, with the request's CSP nonce). Without a choice in the

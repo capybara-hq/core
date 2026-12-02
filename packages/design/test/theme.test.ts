@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyTheme, parseTheme, THEME_COOKIE } from "../src/index";
-import { SYSTEM_SCHEME_SCRIPT, schemeOf } from "../src/theme";
+import { browserScheme, SYSTEM_SCHEME_SCRIPT, schemeOf } from "../src/theme";
 
 const clearCookie = () => {
   // biome-ignore lint/suspicious/noDocumentCookie: the test resets the visitor's choice
@@ -43,6 +43,9 @@ describe("theme", () => {
     expect(schemeOf(undefined, false)).toBe("dark");
     // an invalid value is no choice
     expect(schemeOf("x", true)).toBe("light");
+    prefers(true);
+    expect(browserScheme(undefined)).toBe("light");
+    expect(browserScheme("dark")).toBe("dark");
   });
 
   it("the no-flash script follows the system scheme without a choice and writes no cookie (#1226)", () => {
