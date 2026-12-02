@@ -191,12 +191,31 @@ export interface ExtensionModels {
 export type DeviceAccessScope = { orgId: string; conversationId: string; accountId: string };
 
 /**
- * The person and personal device a host service call is for, from outside a tool call (`orgId` and
- * `accountId` must be the device's org and owner).
+ * The kernel's mark of the person a `ctx.ui.action` or `ctx.ui.query` handler runs for
+ * (`UiOrgActionArgs.person`, `UiOrgQueryArgs.person`): opaque, valid only while that handler runs.
+ * The kernel derives the org and account from it; a value built by the extension, kept past the
+ * handler or used inside a tool handler is refused.
+ */
+export interface DevicePersonHandle {
+  readonly kind: "device-person";
+}
+
+/**
+ * A host service call made for a person before a conversation exists (a page action or query):
+ * the handle the kernel passed to the handler, and one of the person's personal devices.
  */
 export interface DevicePersonScope {
-  orgId: string;
-  accountId: string;
+  person: DevicePersonHandle;
+  deviceId: string;
+}
+
+/**
+ * A host service call made from a tool call: the call the kernel passed to the handler, and the
+ * device the tool chose, which must be a personal machine of the conversation's owner (the call's
+ * trigger account must be that owner).
+ */
+export interface DeviceToolScope {
+  call: ToolCallContext;
   deviceId: string;
 }
 
@@ -205,10 +224,18 @@ export interface PersonalDeviceView {
   deviceId: string;
   name: string;
   online: boolean;
-  /** The device announced the `hostServices` feature. */
-  hostServices: boolean;
-  /** Running outside the sandbox is allowed for the device (all ceilings and the owner's setting). */
-  outsideSandbox: boolean;
+  /**
+   * The device can run host services: false when it cannot (not a machine of the person's, or its
+   * provider is off), null while not known (the machine's announced features are not known to
+   * the kernel yet), never false for unknown.
+   */
+  hostServices: boolean | null;
+  /**
+   * Running outside the sandbox is allowed for the device (all ceilings and the owner's setting):
+   * false when a ceiling or the owner's known setting keeps it off, null while the machine's own
+   * setting is not known yet (it is read once the device has run).
+   */
+  outsideSandbox: boolean | null;
 }
 
 /**
@@ -237,17 +264,19 @@ export interface DeviceAccessCtx {
   ): Promise<Uint8Array>;
   /**
    * Starts a host service (`spec.host`, listed in `permissions.deviceAccess.hostServices`) on the
-   * owner's personal machine outside the device sandbox, or finds it running. `at` is a tool call
-   * or a {@link DevicePersonScope}; the account must own the personal device. Refuses with
-   * `host_not_declared`, `host_gate_closed`, `host_consent_missing` or `not_personal_device`.
+   * owner's personal machine outside the device sandbox, or finds it running. `at` is a
+   * {@link DeviceToolScope} in a tool handler (always: never build a person scope there) or a
+   * {@link DevicePersonScope} in a page action or query. Refuses with `host_not_declared`,
+   * `not_owner`, `not_personal_device`, `host_gate_closed`, `host_consent_missing` or
+   * `invalid_request` (a scope the kernel did not issue).
    */
   ensureHostService(
-    at: ToolCallContext | DevicePersonScope,
+    at: DeviceToolScope | DevicePersonScope,
     spec: DeviceServiceSpec,
   ): Promise<DeviceServiceStatus>;
   /** One request to a running host service; `ifRunning` as in {@link request}. */
   hostRequest(
-    at: ToolCallContext | DevicePersonScope,
+    at: DeviceToolScope | DevicePersonScope,
     req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean },
   ): Promise<Uint8Array>;
   /**
@@ -266,7 +295,7 @@ export interface DeviceAccessCtx {
     }) => Promise<void>,
   ): void;
   /** Stops the host service on the personal device; succeeds when it is not running. */
-  stopHostService(at: ToolCallContext | DevicePersonScope, service: string): Promise<void>;
+  stopHostService(at: DeviceToolScope | DevicePersonScope, service: string): Promise<void>;
   /** The person's personal devices in the org. */
   personalDevices(args: { orgId: string; accountId: string }): Promise<PersonalDeviceView[]>;
   /**

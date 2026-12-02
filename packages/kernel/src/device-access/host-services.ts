@@ -3,8 +3,10 @@ import {
   type DevicePersonScope,
   type DeviceServiceSpec,
   type DeviceServiceStatus,
+  type DeviceToolScope,
   deviceServiceFilesDigest,
   deviceServiceId,
+  isDeviceOfflineError,
   type Logger,
   type PersonalDeviceView,
   type SandboxHandle,
@@ -13,7 +15,6 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { DeviceAccess } from "../devices/access.js";
-import { ConversationDevices } from "../devices/conversation-devices.js";
 import { DevicesService } from "../devices/devices.service.js";
 import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
@@ -24,12 +25,14 @@ import { rootConversationOf } from "../runtime/subagents/child.js";
 import { assertServiceSpec, nameOnlySpec } from "../sandbox/device-services.js";
 import { DeviceProviders, servesDialIn } from "../sandbox/providers.js";
 import { type DeviceServiceMethods, SandboxService } from "../sandbox/sandbox.service.js";
+import { SandboxProviderUnreachableError } from "../sandbox/unreachable.js";
 import type { SandboxUseContext } from "../sandbox/use-context.js";
 import { mapSandboxError } from "../tools/builtins/sandbox/common.js";
 import { attachCallScope, callScopeOf, whileDeviceStarting } from "../tools/call-scope.js";
 import type { DeviceAccessCaller } from "./device-access.service.js";
 import { HostServiceGate } from "./host-gate.js";
 import type { HostServicesStopJobData } from "./host-service-stop.js";
+import { personOf } from "./person-handles.js";
 
 /** The audit action of a host service start (local agents spec, call 4). */
 export const HOST_SERVICE_STARTED_ACTION = "device.host_service.started";
@@ -37,6 +40,10 @@ export const HOST_SERVICE_STARTED_ACTION = "device.host_service.started";
 /** What a tool call by anyone but the conversation's owner is refused with. */
 export const HOST_NOT_OWNER_TEXT =
   "Host services only run for the conversation's owner, on their own personal device.";
+
+/** What a scope the kernel did not issue is refused with. */
+export const HOST_SCOPE_TEXT =
+  "A host service call takes { call, deviceId } with the tool call the kernel passed to a tool handler, or { person, deviceId } with the person handle the kernel passed to a page action or query (valid only while that handler runs).";
 
 /**
  * The holder of a person-scoped use of the device (a page action before any conversation): no
@@ -48,8 +55,10 @@ const PERSON_SCOPE_HOLDER = "device-owner";
 const PERSON_SCOPE_TIMEOUT_MS = 120_000;
 /** What a person-scoped request adds to its own `timeoutMs` (the device's round trip). */
 const PERSON_REQUEST_SLACK_MS = 30_000;
-/** The budget of one device's stop in {@link HostServiceAccess.stopForExtension}. */
+/** The budget of one owed stop's delivery in {@link HostServiceAccess.deliverOwedStops}. */
 const STOP_JOB_DEVICE_TIMEOUT_MS = 60_000;
+
+type HostAt = DeviceToolScope | DevicePersonScope;
 
 /** The person, device and use a host service call was admitted for. */
 interface Admitted {
@@ -64,8 +73,39 @@ interface Admitted {
   gate: boolean;
 }
 
-const isToolCall = (at: ToolCallContext | DevicePersonScope): at is ToolCallContext =>
-  typeof (at as Partial<ToolCallContext>).callId === "string";
+/** Who and where a host service call is for, read from a scope the kernel issued. */
+interface Resolved {
+  orgId: string;
+  accountId: string;
+  deviceId: string;
+  call: ToolCallContext | null;
+}
+
+/**
+ * Reads `at`: a tool scope (`{ call, deviceId }` with the kernel's tool call context) or a person
+ * scope (`{ person, deviceId }` with a live kernel-issued handle); anything else, a plain
+ * `{ orgId, accountId }` or a handle the kernel did not issue or already revoked, is refused.
+ */
+function resolveAt(at: HostAt): Resolved {
+  const deviceId = (at as { deviceId?: unknown })?.deviceId;
+  if (typeof deviceId !== "string" || deviceId === "")
+    throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
+  const call = (at as Partial<DeviceToolScope>).call;
+  if (call !== undefined) {
+    if (
+      typeof call !== "object" ||
+      call === null ||
+      typeof call.callId !== "string" ||
+      typeof call.orgId !== "string" ||
+      typeof call.accountId !== "string"
+    )
+      throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
+    return { orgId: call.orgId, accountId: call.accountId, deviceId, call };
+  }
+  const person = personOf((at as Partial<DevicePersonScope>).person);
+  if (person === null) throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
+  return { ...person, deviceId, call: null };
+}
 
 /**
  * Host device services (local agents spec, Part 1): a service of a platform-trusted extension that
@@ -74,20 +114,22 @@ const isToolCall = (at: ToolCallContext | DevicePersonScope): at is ToolCallCont
  * 1. `host_not_declared`: the service is not in the approved manifest's
  *    `permissions.deviceAccess.hostServices`, a start's spec is not `host: true`, or the extension
  *    came from an org-owned catalog item (org uploads with code are refused at import; this is the
- *    backstop);
+ *    backstop); `invalid_request`: a scope the kernel did not issue ({@link resolveAt});
  * 2. `capability_missing`: the extension is not enabled in the org;
  * 3. `not_owner`: a tool call whose trigger account is not the conversation's owner (calls act for
  *    the owner, unattended runs included);
- * 4. `not_personal_device`: the device is not a live personal device of the person served by a
- *    dial-in provider (a machine of theirs);
+ * 4. `not_personal_device`: the device is not a live personal device of the person (the
+ *    conversation's owner for a tool call) served by a dial-in provider (a machine of theirs);
  * 5. `host_gate_closed`: {@link HostServiceGate} (running outside the sandbox is off for the
- *    device);
+ *    device), read inside the device's use;
  * 6. `host_consent_missing`: the machine's owner has not allowed these files of the service on the
  *    machine (`capybara-device services allow <extension>.<service>`), reported by the provider.
  * A start passes no command review: the on-machine consent to the exact files is the check, and
- * each new process is audited {@link HOST_SERVICE_STARTED_ACTION}. A tool call works on its
- * conversation's device; a person scope (before a conversation exists) names the device. The
- * provider gets each service by its id (`<extension>.<name>`). Every call goes through the
+ * each new process is audited {@link HOST_SERVICE_STARTED_ACTION}. Where a host service runs is
+ * state (`device_host_services`): the row is written before the machine is asked to start it and
+ * deleted on a confirmed stop; a switch-off of the extension marks its rows owed and
+ * {@link deliverOwedStops} delivers them (again on the machine's next connect when it is away).
+ * The provider gets each service by its id (`<extension>.<name>`). Every call goes through the
  * device's use ({@link SandboxService.withDeviceServices}: the instance is resumed, the lease and
  * fencing apply), silently: a host service's lifetime is not the sandbox's, the machine keeps it
  * across suspension.
@@ -98,12 +140,10 @@ export class HostServiceAccess {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(SandboxService)
     private readonly sandbox: Pick<SandboxService, "withDeviceServices">,
-    @Inject(ConversationDevices)
-    private readonly conversations: Pick<ConversationDevices, "forTool">,
     @Inject(DeviceAccess) private readonly access: Pick<DeviceAccess, "usable">,
     @Inject(DevicesService) private readonly devices: Pick<DevicesService, "list">,
     @Inject(DeviceProviders) private readonly providers: Pick<DeviceProviders, "forDevice">,
-    @Inject(HostServiceGate) private readonly gate: Pick<HostServiceGate, "refusal">,
+    @Inject(HostServiceGate) private readonly gate: Pick<HostServiceGate, "refusal" | "known">,
     @Inject(KERNEL_LOGGER) private readonly log: Logger,
   ) {}
 
@@ -114,13 +154,14 @@ export class HostServiceAccess {
   /**
    * Starts the host service on the person's machine, or finds it running on these files. A
    * service running other files (the extension was upgraded) is started again on the spec's
-   * files, which needs the owner's consent to them again. A start that made a new process writes
-   * one {@link HOST_SERVICE_STARTED_ACTION} audit row (two replicas' calls finding the same new
-   * process write it once).
+   * files, which needs the owner's consent to them again. The placement row is written before the
+   * machine is asked to start anything, and the extension's enablement is read again after it,
+   * so a switch-off that commits meanwhile either marks the row owed or refuses this start. A
+   * start that made a new process writes one {@link HOST_SERVICE_STARTED_ACTION} audit row.
    */
   async ensure(
     caller: DeviceAccessCaller,
-    at: ToolCallContext | DevicePersonScope,
+    at: HostAt,
     spec: DeviceServiceSpec,
   ): Promise<DeviceServiceStatus> {
     const name = spec.name;
@@ -138,29 +179,47 @@ export class HostServiceAccess {
     const id = deviceServiceId(caller.extension, name);
     const providerSpec: DeviceServiceSpec = { ...spec, name: id };
     assertServiceSpec(providerSpec);
-    if (isToolCall(at) && callScopeOf(at)?.watch === true)
+    const r = resolveAt(at);
+    if (r.call !== null && callScopeOf(r.call)?.watch === true)
       throw new Error(
         `plugin ${caller.extension}: ctx.deviceAccess.ensureHostService is not allowed in a tool watcher; a watcher's requests only reach a running service`,
       );
     const start = async (): Promise<DeviceServiceStatus> => {
-      const a = await this.admit(caller, at, { gate: true });
+      const a = await this.admit(caller, r, { gate: true });
       const digest = deviceServiceFilesDigest(spec.files);
       const found = await this.onDevice(caller, name, a, (h, p, sig) =>
         ensureOf(p)(h, nameOnlySpec(id), sig, { ifRunning: true }),
       );
-      if (
-        found.state === "running" &&
-        (found.filesDigest === undefined || found.filesDigest === digest)
-      )
+      if (found.state === "running" && found.filesDigest === digest) {
+        // running on these files: its placement is recorded (a start whose row was lost too)
+        await this.place(a, caller.extension, name, { digest, startedAt: found.startedAt });
         return { ...found, name };
-      const started = await this.onDevice(caller, name, a, (h, p, sig) =>
-        ensureOf(p)(h, providerSpec, sig),
-      );
-      if (started.state === "running" && started.startedAt !== found.startedAt)
-        await this.auditStart(caller, a, name, id, digest, started);
+      }
+      // intent first: the row exists before the machine is asked to start anything
+      await this.place(a, caller.extension, name, null);
+      if (!(await isExtensionEnabled(this.db, a.orgId, caller.extension))) {
+        if (found.state !== "running") await this.unplace(a, caller.extension, name);
+        throw notEnabled(caller.extension);
+      }
+      let started: DeviceServiceStatus;
+      try {
+        started = await this.onDevice(caller, name, a, (h, p, sig) =>
+          ensureOf(p)(h, providerSpec, sig),
+        );
+      } catch (e) {
+        // refused before anything started (consent, gate): nothing runs where nothing ran
+        if (found.state !== "running" && e instanceof DeviceAccessError)
+          await this.unplace(a, caller.extension, name);
+        throw e;
+      }
+      if (started.state === "running") {
+        await this.place(a, caller.extension, name, { digest, startedAt: started.startedAt });
+        if (started.startedAt !== found.startedAt)
+          await this.auditStart(caller, a, name, id, digest, started);
+      }
       return { ...started, name };
     };
-    return isToolCall(at) ? whileDeviceStarting(at, start) : start();
+    return r.call !== null ? whileDeviceStarting(r.call, start) : start();
   }
 
   /**
@@ -169,14 +228,15 @@ export class HostServiceAccess {
    */
   async request(
     caller: DeviceAccessCaller,
-    at: ToolCallContext | DevicePersonScope,
+    at: HostAt,
     req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean },
   ): Promise<Uint8Array> {
     await this.assertDeclared(caller, req.service);
     const id = deviceServiceId(caller.extension, req.service);
-    const scope = isToolCall(at) ? (callScopeOf(at) ?? attachCallScope(at)) : null;
+    const r = resolveAt(at);
+    const scope = r.call !== null ? (callScopeOf(r.call) ?? attachCallScope(r.call)) : null;
     const ifRunning = req.ifRunning === true || scope?.watch === true;
-    const a = await this.admit(caller, at, {
+    const a = await this.admit(caller, r, {
       gate: true,
       timeoutMs: req.timeoutMs + PERSON_REQUEST_SLACK_MS,
     });
@@ -202,27 +262,26 @@ export class HostServiceAccess {
 
   /**
    * Stops the host service on the person's machine; a service that is not running is no error.
-   * No gate: a stop is always admitted for the person's own device.
+   * No gate: a stop is always admitted for the person's own device. The placement row goes once
+   * the machine confirmed the stop.
    */
-  async stop(
-    caller: DeviceAccessCaller,
-    at: ToolCallContext | DevicePersonScope,
-    service: string,
-  ): Promise<void> {
+  async stop(caller: DeviceAccessCaller, at: HostAt, service: string): Promise<void> {
     await this.assertDeclared(caller, service);
     const id = deviceServiceId(caller.extension, service);
-    const a = await this.admit(caller, at, { gate: false });
+    const a = await this.admit(caller, resolveAt(at), { gate: false });
     await this.onDevice(caller, service, a, (h, p, sig) =>
       (p.stopService as NonNullable<DeviceServiceMethods["stopService"]>)(h, id, sig),
     );
+    await this.unplace(a, caller.extension, service);
   }
 
   /**
    * The person's personal devices in the org, with what a host service needs on each: the machine
-   * is connected (`online`), the device is a machine of theirs on a provider serving the org
-   * (`hostServices`) and the host gate is open (`outsideSandbox`) as far as known now: the
-   * machine owner's own setting is known once the device has run (an admission reads it again
-   * inside the device's use).
+   * is connected (`online`); it can run host services (`hostServices`: false off a machine of
+   * theirs or with its provider off, null otherwise, since the machine's announced features do
+   * not reach the kernel); the host gate is open (`outsideSandbox`, null while the machine's own
+   * setting is not known yet: it is read once the device has run). An admission reads the gate
+   * again inside the device's use.
    */
   async personalDevices(
     caller: DeviceAccessCaller,
@@ -236,49 +295,38 @@ export class HostServiceAccess {
         deviceId: d.id,
         name: d.name ?? "Personal",
         online: d.online === true,
-        hostServices: d.dialIn && d.available,
-        outsideSandbox: (await this.gate.refusal(args.orgId, d.id)) === null,
+        hostServices: d.dialIn && d.available ? null : false,
+        outsideSandbox: await this.gate.known(args.orgId, d.id),
       })),
     );
   }
 
   /**
-   * The {@link HOST_SERVICES_STOP_JOB} body: stops `extension`'s host services on every device of
-   * the org (every org without `orgId`) where one was started (its
-   * {@link HOST_SERVICE_STARTED_ACTION} audit rows). A device that is gone or no longer served is
-   * skipped; a stop that fails on a device that is still there fails the job after the others
-   * were tried, so the queue retries it (a stop of a service that is not running is no error).
+   * The {@link HOST_SERVICES_STOP_JOB} body: delivers the owed stops `data` narrows to
+   * (`device_host_services.stop_owed_at`), each through the machine's provider; a confirmed stop
+   * deletes the row. A machine that is away (offline, its provider off or unavailable) keeps its
+   * rows owed: its next connect owes the delivery again. A device that is gone takes its rows
+   * with it (cascade). Any other failure fails the job after the others were tried, so the queue
+   * retries it; the rows stay owed either way.
    */
-  async stopForExtension(data: HostServicesStopJobData): Promise<void> {
+  async deliverOwedStops(data: HostServicesStopJobData): Promise<void> {
     let q = this.db
-      .selectFrom("audit_events")
-      .select([
-        "org_id",
-        "target",
-        sql<string>`detail->>'serviceId'`.as("service_id"),
-        sql<string>`detail->>'service'`.as("service"),
-      ])
-      .distinct()
-      .where("action", "=", HOST_SERVICE_STARTED_ACTION)
-      .where(sql<string>`detail->>'extension'`, "=", data.extension);
-    if (data.orgId !== undefined) q = q.where("org_id", "=", data.orgId);
-    // every org when the extension was disabled on the deployment (no orgId): its host services
-    // stop in every org that started one
+      .selectFrom("device_host_services as h")
+      .innerJoin("devices as d", (j) =>
+        j.onRef("d.id", "=", "h.device_id").onRef("d.org_id", "=", "h.org_id"),
+      )
+      .select(["h.org_id", "h.device_id", "h.extension", "h.service", "d.owner_account_id"])
+      .where("h.stop_owed_at", "is not", null)
+      .where("d.deleted_at", "is", null);
+    if (data.extension !== undefined) q = q.where("h.extension", "=", data.extension);
+    if (data.orgId !== undefined) q = q.where("h.org_id", "=", data.orgId);
+    if (data.deviceId !== undefined) q = q.where("h.device_id", "=", data.deviceId);
+    // every org when the extension was disabled on the deployment (no orgId)
     const rows = await q.execute();
     const failed: unknown[] = [];
     for (const r of rows) {
-      if (r.org_id === null || r.target === null || r.service_id === null) continue;
-      const orgId = r.org_id;
-      const deviceId = r.target;
-      const device = await this.db
-        .selectFrom("devices")
-        .select(["owner_account_id"])
-        .where("id", "=", deviceId)
-        .where("org_id", "=", orgId)
-        .where("deleted_at", "is", null)
-        .executeTakeFirst();
-      if (device === undefined || device.owner_account_id === null) continue;
-      const use = useOf(orgId, device.owner_account_id, deviceId, null);
+      if (r.owner_account_id === null) continue;
+      const use = useOf(r.org_id, r.owner_account_id, r.device_id, null);
       try {
         await this.sandbox.withDeviceServices(
           use,
@@ -286,35 +334,98 @@ export class HostServiceAccess {
           (h, p, sig) =>
             (p.stopService as NonNullable<DeviceServiceMethods["stopService"]>)(
               h,
-              r.service_id,
+              deviceServiceId(r.extension, r.service),
               sig,
             ),
           AbortSignal.timeout(STOP_JOB_DEVICE_TIMEOUT_MS),
         );
       } catch (err) {
-        // no longer reachable through this kernel: nothing to stop it with
+        // away: the stop stays owed, delivered on the machine's next connect
         if (
-          err instanceof ApiError &&
-          (err.code === "device.not_found" ||
-            err.code === "device.unavailable" ||
-            err.code === "sandbox.unavailable")
-        )
+          isDeviceOfflineError(err) ||
+          err instanceof SandboxProviderUnreachableError ||
+          (err instanceof ApiError &&
+            (err.code === "device.unavailable" || err.code === "sandbox.unavailable"))
+        ) {
+          this.log.info("host service stop stays owed until the machine is back", {
+            extension: r.extension,
+            orgId: r.org_id,
+            deviceId: r.device_id,
+            service: r.service,
+          });
           continue;
-        this.log.warn("host service not stopped after its extension was switched off", {
-          extension: data.extension,
-          orgId,
-          deviceId,
+        }
+        this.log.warn("owed host service stop not delivered", {
+          extension: r.extension,
+          orgId: r.org_id,
+          deviceId: r.device_id,
           service: r.service,
           err,
         });
         failed.push(err);
+        continue;
       }
+      await this.db
+        .deleteFrom("device_host_services")
+        .where("org_id", "=", r.org_id)
+        .where("device_id", "=", r.device_id)
+        .where("extension", "=", r.extension)
+        .where("service", "=", r.service)
+        .where("stop_owed_at", "is not", null)
+        .execute();
     }
     if (failed.length > 0)
-      throw new Error(
-        `${failed.length} host service stop(s) of ${data.extension} failed; retried by the queue`,
-        { cause: failed[0] },
-      );
+      throw new Error(`${failed.length} owed host service stop(s) failed; retried by the queue`, {
+        cause: failed[0],
+      });
+  }
+
+  /**
+   * Records the placement of the service on the admitted device: `null` writes the intent (the row
+   * as it is, or a new one with no start yet), a start its digest and time. Either clears an owed
+   * stop: the extension is enabled now (the caller checked it).
+   */
+  private async place(
+    a: Admitted,
+    extension: string,
+    service: string,
+    started: { digest: string; startedAt: string | null } | null,
+  ): Promise<void> {
+    const startedAt =
+      started?.startedAt != null && !Number.isNaN(Date.parse(started.startedAt))
+        ? new Date(started.startedAt)
+        : null;
+    await this.db
+      .insertInto("device_host_services")
+      .values({
+        org_id: a.orgId,
+        device_id: a.deviceId,
+        extension,
+        service,
+        digest: started?.digest ?? null,
+        started_at: started === null ? null : startedAt,
+      })
+      .onConflict((oc) =>
+        oc
+          .columns(["device_id", "extension", "service"])
+          .doUpdateSet(
+            started === null
+              ? { stop_owed_at: null }
+              : { stop_owed_at: null, digest: started.digest, started_at: startedAt },
+          ),
+      )
+      .execute();
+  }
+
+  /** Deletes the placement (a confirmed stop, or a start refused before anything ran). */
+  private async unplace(a: Admitted, extension: string, service: string): Promise<void> {
+    await this.db
+      .deleteFrom("device_host_services")
+      .where("org_id", "=", a.orgId)
+      .where("device_id", "=", a.deviceId)
+      .where("extension", "=", extension)
+      .where("service", "=", service)
+      .execute();
   }
 
   /**
@@ -323,55 +434,39 @@ export class HostServiceAccess {
    */
   private async admit(
     caller: DeviceAccessCaller,
-    at: ToolCallContext | DevicePersonScope,
+    r: Resolved,
     opts: { gate: boolean; timeoutMs?: number },
   ): Promise<Admitted> {
-    await this.assertEnabled(caller, at.orgId);
-    let accountId: string;
-    let deviceId: string;
-    let call: ToolCallContext | null = null;
-    if (isToolCall(at)) {
-      call = at;
+    await this.assertEnabled(caller, r.orgId);
+    const call = r.call;
+    if (call !== null) {
       // the trigger account acts only when it is the conversation's owner (group threads,
       // another member's message): never for the owner by anyone else's word
-      if (at.ownerAccountId === undefined || at.accountId !== at.ownerAccountId)
+      if (call.ownerAccountId === undefined || call.accountId !== call.ownerAccountId)
         throw new DeviceAccessError("not_owner", HOST_NOT_OWNER_TEXT);
       const root =
-        callScopeOf(at)?.facts?.rootConversationId ??
-        (await rootConversationOf(this.db, at.conversationId));
+        callScopeOf(call)?.facts?.rootConversationId ??
+        (await rootConversationOf(this.db, call.conversationId));
       const conv = await this.db
         .selectFrom("conversations")
         .select(["account_id"])
         .where("id", "=", root)
-        .where("org_id", "=", at.orgId)
+        .where("org_id", "=", call.orgId)
         .where("deleted_at", "is", null)
         .executeTakeFirst();
       if (conv === undefined)
-        throw new DeviceAccessError("no_device", "The conversation has no device to run in.");
+        throw new DeviceAccessError("no_device", "The conversation does not exist.");
       // the owner of the conversation itself, not only by the call's word
-      if (conv.account_id !== at.accountId)
+      if (conv.account_id !== call.accountId)
         throw new DeviceAccessError("not_owner", HOST_NOT_OWNER_TEXT);
-      accountId = at.accountId;
-      try {
-        deviceId = await this.conversations.forTool(at.orgId, root);
-      } catch (e) {
-        // bound to a device the owner may not use: someone else's
-        if (e instanceof ApiError && e.code === "device.not_found") throw notPersonal(e);
-        throw deviceRefusal(e, this.log);
-      }
-      const scope = callScopeOf(at);
-      if (scope !== null) scope.device = deviceId;
-    } else {
-      accountId = at.accountId;
-      deviceId = at.deviceId;
-      if (!(await this.isMember(at.orgId, accountId))) throw notPersonal();
-    }
-    await this.assertPersonalMachine(at.orgId, accountId, deviceId);
+    } else if (!(await this.isMember(r.orgId, r.accountId))) throw notPersonal();
+    // the tool's chosen device must be a machine of the conversation's owner (the trigger account)
+    await this.assertPersonalMachine(r.orgId, r.accountId, r.deviceId);
     return {
-      orgId: at.orgId,
-      accountId,
-      deviceId,
-      use: useOf(at.orgId, accountId, deviceId, call),
+      orgId: r.orgId,
+      accountId: r.accountId,
+      deviceId: r.deviceId,
+      use: useOf(r.orgId, r.accountId, r.deviceId, call),
       signal: call?.signal ?? AbortSignal.timeout(opts.timeoutMs ?? PERSON_SCOPE_TIMEOUT_MS),
       call,
       gate: opts.gate,
@@ -541,10 +636,7 @@ export class HostServiceAccess {
 
   private async assertEnabled(caller: DeviceAccessCaller, orgId: string): Promise<void> {
     if (!(await isExtensionEnabled(this.db, orgId, caller.extension)))
-      throw new DeviceAccessError(
-        "capability_missing",
-        `The extension ${caller.extension} is not enabled in the conversation's organization.`,
-      );
+      throw notEnabled(caller.extension);
   }
 
   private async isMember(orgId: string, accountId: string): Promise<boolean> {
@@ -598,6 +690,13 @@ function isConsentMissing(e: unknown): boolean {
     e !== null &&
     (e as { name?: unknown }).name === "DeviceAccessError" &&
     (e as { code?: unknown }).code === "host_consent_missing"
+  );
+}
+
+function notEnabled(extension: string): DeviceAccessError {
+  return new DeviceAccessError(
+    "capability_missing",
+    `The extension ${extension} is not enabled in the organization.`,
   );
 }
 

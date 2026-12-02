@@ -508,30 +508,43 @@ treats a dial-in device like any other (its provider, report and permission supp
   tests.
 - **Host services** (local agents spec, Part 1). A spec with `host: true` runs on the owner's
   personal machine outside the device sandbox, as the machine's user (a service listed in
-  `permissions.deviceAccess.hostServices`). The kernel's admission is `HostServiceAccess`
-  (`device-access/host-services.ts`), in this order: `host_not_declared` (not listed, not a host
-  spec, or the extension came from an org-owned catalog item; a host spec with `env` is
-  `invalid_request`) → `capability_missing` (extension off in the org) → `not_owner` (a tool
-  call's trigger account is not the conversation's owner) → `not_personal_device` (not a live
-  personal device of the person on a dial-in provider) → `host_gate_closed` (`HostServiceGate`:
-  `box.outsideSandbox` of the effective device sandbox, read inside the device's use where the
-  provider's support is known; the #1194 reach caps join as `reach_capped`) → the provider's
-  `host_consent_missing`. No command review runs; each new process (a start whose `startedAt`
-  differs from the first look's) is audited `device.host_service.started` with `{ deviceId,
-  extension, service, digest, serviceId, startedAt }`, deduped like `device.service_started`.
-  Every host call is a silent device use (`withDeviceServices`; the instance is resumed); a
-  person scope holds it as `device-owner`. What a provider must do: forward `host: true` on
-  `service.ensure` (with `filesDigest` the SDK `deviceServiceFilesDigest` of the files) and throw
-  `DeviceAccessError("host_consent_missing", …)` for the machine's `consent_needed` (the kernel
-  replaces the message with `Allow it on the machine: capybara-device services allow
-  <extension>.<service>`); an `ifRunning` ensure finds a running host service by its id. A host
-  service's lifetime is not the sandbox's: suspension, `create` and the instance's other
-  lifecycle steps leave it running; it ends on `capybara-device` exit, consent revocation, an
-  explicit stop, or its extension switched off in the org or on the deployment (the
-  `device-host-services-stop` outbox job, owed by `OrgExtensionConfigs` and `ExtensionAdminOps`,
-  stops it on every device its `device.host_service.started` rows name). Tests:
-  `device-access/host-services.test.ts` on `fake-dial-in` with `fakeHostServiceHandler` /
-  `setFakeHostConsent` (consent binds a digest) from `@capybara-hq/testing`.
+  `permissions.deviceAccess.hostServices`). Only `HostServiceAccess` (`device-access/
+  host-services.ts`) starts or reaches one: the ordinary path refuses a host spec
+  (`DeviceAccessService.ensureService` and `DeviceServices.ensure`: `host_not_declared`) and a
+  host service's name (`ensureService`, `request`, viewer tickets, loopback grants). Admission,
+  in this order: `host_not_declared` (not listed, not a host spec, or the extension came from an
+  org-owned catalog item; a host spec with `env` is `invalid_request`) → `invalid_request` (a
+  scope the kernel did not issue: a tool handler passes `{ call, deviceId }`, a page action or
+  query `{ person, deviceId }` with the `DevicePersonHandle` the kernel put on its args, live only
+  while that handler runs, `device-access/person-handles.ts`) → `capability_missing` (extension
+  off in the org) → `not_owner` (a tool call's trigger account is not the conversation's owner) →
+  `not_personal_device` (the chosen device is not a live personal device of that person on a
+  dial-in provider) → `host_gate_closed` (`HostServiceGate`: `box.outsideSandbox` of the
+  effective device sandbox, read inside the device's use where the provider's support is known;
+  the #1194 reach caps join as `reach_capped`) → the provider's `host_consent_missing`. No command
+  review runs; each new process is audited `device.host_service.started` (`{ deviceId,
+  extension, service, digest, serviceId, startedAt }`, deduped like `device.service_started`).
+  Placement is state, `device_host_services` (0216): the row is written before the machine is
+  asked to start (intent first; the extension's enablement is read again after it), updated with
+  the digest and start time, and deleted on a confirmed stop or a start refused before anything
+  ran. A switch-off (`OrgExtensionConfigs` in the org, `ExtensionAdminOps` on the deployment)
+  sets `stop_owed_at` on the extension's rows in its transaction and owes the
+  `device-host-services-stop` job; the job stops each owed service and deletes its row, keeps the
+  rows of a machine that is away (offline, provider off), and `DialInMachines.recordConnect`
+  owes the delivery again when such a machine connects. Every host call is a silent device use
+  (`withDeviceServices`; the instance is resumed); a person scope holds it as `device-owner`.
+  `personalDevices` reports `hostServices` and `outsideSandbox` as `null` while not known. What a
+  provider must do: forward `host: true` on `service.ensure` (with `filesDigest` the SDK
+  `deviceServiceFilesDigest` of the files) and throw `DeviceAccessError("host_consent_missing",
+  …)` for the machine's `consent_needed` (the kernel replaces the message with `Allow it on the
+  machine: capybara-device services allow <extension>.<service>`); an `ifRunning` ensure finds a
+  running host service by its id. A host service's lifetime is not the sandbox's: suspension,
+  `create` and the instance's other lifecycle steps leave it running; it ends on
+  `capybara-device` exit, consent revocation, the owner's ceiling turning outside-sandbox work
+  off (`ServiceSupervisor.reconcile`, `hostAllowed`), an explicit stop, or its extension switched
+  off. Tests: `device-access/host-services.test.ts` on `fake-dial-in` with
+  `fakeHostServiceHandler` / `setFakeHostConsent` (consent binds a digest) from
+  `@capybara-hq/testing`.
 - **Stream holds.** `SandboxService.holdForStream(deviceId, orgId, signal)` returns
   `{ h, p, signal, release }` for an open viewer: a token in the sorted set
   `capk:sandbox-streams:<device>` (scored by expiry, renewed while held) that exempts the device

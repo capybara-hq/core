@@ -54,6 +54,8 @@ async function fixture(
     /** Another connection's directory to read the consent from. */
     consentDir?: string;
     installCache?: InstallCache;
+    /** The owner's outside-sandbox ceiling, read live (default: no ceiling applies). */
+    hostAllowed?: () => boolean;
   } = {},
 ) {
   const root = o.root ?? (await realpath(await mkdtemp(join(tmpdir(), "cap-host-"))));
@@ -73,6 +75,7 @@ async function fixture(
     launcher: () => sandboxed.launcher,
     hostLauncher: () => o.hostLauncher ?? host.launcher,
     hostConsent: consent,
+    ...(o.hostAllowed && { hostAllowed: o.hostAllowed }),
     ...(o.installCache && { installCache: o.installCache }),
     ...(o.pollMs !== undefined && { hostConsentPollMs: o.pollMs }),
     ...(o.watch !== undefined && { hostConsentWatch: o.watch }),
@@ -242,6 +245,28 @@ it("revoke stops a running host service", async () => {
     supervisor.request(KEY, bytes("x"), { timeoutMs: 5000, signal: signal() }),
   ).rejects.toThrow(/services allow ext\.agents/);
   expect(supervisor.status(KEY).state).toBe("stopped");
+});
+
+it("turning the owner's outside-sandbox ceiling off stops host services and refuses starts", async () => {
+  let outside = true;
+  const { supervisor, host, consent } = await fixture({ watch: false, hostAllowed: () => outside });
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  consent.allow(KEY);
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  expect(supervisor.status(KEY).state).toBe("running");
+  outside = false;
+  // the owner reconcile (the program's periodic policy check) stops it
+  await supervisor.reconcile(signal());
+  expect(supervisor.status(KEY).state).toBe("stopped");
+  expect(host.stopped).toBe(1);
+  // the consent stands, but no host start while the ceiling says no
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({ ok: false });
+  expect(host.calls).toHaveLength(1);
+  outside = true;
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
+    ok: true,
+    result: { state: "running" },
+  });
 });
 
 it("consent survives a supervisor restart", async () => {

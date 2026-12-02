@@ -3,11 +3,13 @@ import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { isDeviceBootId } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import { oweHostServicesDelivery } from "../device-access/host-service-stop.js";
 import { sha256Hex } from "../identity/hash.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
@@ -74,6 +76,8 @@ export class DialInMachines {
     @Inject(KERNEL_BUS) private readonly bus: ExtensionContext["bus"],
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
+    /** The delivery of host service stops owed to a machine that connects again. */
+    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
   ) {}
 
   /**
@@ -206,7 +210,9 @@ export class DialInMachines {
    * What a machine's hello envelope says about its program, recorded once the connection holds the
    * device's lease (before the provider's `onHello`): its version, OS and architecture, and the
    * host's boot identity (none clears the stored one). Marks the machine seen. A revoked machine
-   * is left alone.
+   * is left alone. A device with host service stops still owed (its extension was switched off
+   * while the machine was away) owes their delivery now: requests to the machine wait for its
+   * `ready`, so the stop reaches it once this connection is up.
    */
   // org-filter: machineId is the connection's authenticated machine credential, not caller input
   @Transactional()
@@ -214,7 +220,7 @@ export class DialInMachines {
     machineId: string,
     program: { version: string; os: string; arch: string; bootId?: string },
   ): Promise<void> {
-    await this.db
+    const machine = await this.db
       .updateTable("device_machines")
       .set({
         program_version: program.version,
@@ -226,7 +232,22 @@ export class DialInMachines {
       })
       .where("id", "=", machineId)
       .where("revoked_at", "is", null)
-      .execute();
+      .returning(["org_id", "device_id"])
+      .executeTakeFirst();
+    if (machine === undefined) return;
+    const owed = await this.db
+      .selectFrom("device_host_services")
+      .select("service")
+      .where("org_id", "=", machine.org_id)
+      .where("device_id", "=", machine.device_id)
+      .where("stop_owed_at", "is not", null)
+      .limit(1)
+      .executeTakeFirst();
+    if (owed !== undefined)
+      await oweHostServicesDelivery(this.outbox, {
+        orgId: machine.org_id,
+        deviceId: machine.device_id,
+      });
   }
 
   /** Marks the machine seen (a ping); writes at most once every 60 seconds. */

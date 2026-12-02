@@ -421,6 +421,8 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     launcher: () => (mode === "os" && platform === "darwin" ? serviceLauncher : undefined),
     hostLauncher: () => (hostServices ? hostLauncher : undefined),
     hostConsent: new HostConsentStore(stateDir),
+    // a host service is whole-machine work: the owner's outside-sandbox ceiling bounds it too
+    hostAllowed: () => policy.current().ownerCeiling.outsideSandbox,
     installCache,
     warn: o.log ?? ((line) => console.error(line)),
   });

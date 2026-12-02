@@ -183,7 +183,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(IdleCompactionJob) private readonly idleCompaction: Pick<IdleCompactionJob, "fire">,
     @Inject(LoopbackGrants) private readonly loopback: Pick<LoopbackGrants, "refresh">,
     @Inject(HostServiceAccess)
-    private readonly hostServices: Pick<HostServiceAccess, "stopForExtension">,
+    private readonly hostServices: Pick<HostServiceAccess, "deliverOwedStops">,
   ) {
     super();
   }
@@ -347,7 +347,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       // a switched-off extension's host services on the machines that run them (local agents
       // spec, call 5)
       case HOST_SERVICES_STOP_JOB:
-        await this.hostServices.stopForExtension(job.data as HostServicesStopJobData);
+        await this.hostServices.deliverOwedStops(job.data as HostServicesStopJobData);
         return;
       // a large idle conversation's compaction before its prompt cache expires (idle compaction §4.3)
       case IDLE_COMPACTION_JOB:

@@ -1089,13 +1089,13 @@ export interface DeviceAccessCtx {
         handoffConversationId: string;
         done: boolean;
     }): Promise<void>;
-    ensureHostService(at: ToolCallContext | DevicePersonScope, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>;
+    ensureHostService(at: DeviceToolScope | DevicePersonScope, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>;
     ensureService(call: ToolCallContext, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>;
     grantLoopbackPort(scope: DeviceAccessScope & {
         service: string;
         port: number;
     }): Promise<LoopbackGrantView>;
-    hostRequest(at: ToolCallContext | DevicePersonScope, req: {
+    hostRequest(at: DeviceToolScope | DevicePersonScope, req: {
         service: string;
         body: Uint8Array;
         timeoutMs: number;
@@ -1138,7 +1138,7 @@ export interface DeviceAccessCtx {
     siteGrants(scope: DeviceAccessScope & {
         service: string;
     }): Promise<SiteGrantView[]>;
-    stopHostService(at: ToolCallContext | DevicePersonScope, service: string): Promise<void>;
+    stopHostService(at: DeviceToolScope | DevicePersonScope, service: string): Promise<void>;
     streamTicket(scope: DeviceAccessScope & {
         service: string;
     }): Promise<{
@@ -1202,10 +1202,14 @@ export class DeviceOfflineError extends Error {
 }
 
 // @public
+export interface DevicePersonHandle {
+    readonly kind: "device-person";
+}
+
+// @public
 export interface DevicePersonScope {
-    accountId: string;
     deviceId: string;
-    orgId: string;
+    person: DevicePersonHandle;
 }
 
 // @public
@@ -1404,6 +1408,12 @@ export interface DeviceStream {
 export interface DeviceText {
     en: string;
     zh?: string;
+}
+
+// @public
+export interface DeviceToolScope {
+    call: ToolCallContext;
+    deviceId: string;
 }
 
 // @public
@@ -3650,10 +3660,10 @@ export type PermissionProfile = "request-approval" | "approve-for-me" | "full-ac
 // @public
 export interface PersonalDeviceView {
     deviceId: string;
-    hostServices: boolean;
+    hostServices: boolean | null;
     name: string;
     online: boolean;
-    outsideSandbox: boolean;
+    outsideSandbox: boolean | null;
 }
 
 // @public
@@ -5752,10 +5762,12 @@ export interface UiOpen {
 
 // @public
 export interface UiOrgActionArgs extends UiOrgRenderArgs, UiActionInput {
+    person: DevicePersonHandle;
 }
 
 // @public
 export interface UiOrgQueryArgs extends UiOrgRenderArgs, UiQueryInput {
+    person: DevicePersonHandle;
 }
 
 // @public

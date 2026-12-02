@@ -247,7 +247,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
         },
       },
       { refresh: async (d) => void calls.push(["loopback-refresh", d]) },
-      { stopForExtension: async (d) => void calls.push(["host-services-stop", d]) },
+      { deliverOwedStops: async (d) => void calls.push(["host-services-stop", d]) },
     );
     const job = (name: string, data: unknown) => ({ name, data, id: `${name}-1` }) as never;
     await processor.process(job("wait-timeout", { waitId: "w" }), "tok");

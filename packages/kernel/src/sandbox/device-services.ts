@@ -83,7 +83,8 @@ export class DeviceServices {
    * Starts the service in the device, or finds it running (the provider keeps a running one).
    * With `ifRunning` it never starts one: a stopped service answers its `stopped` status, and the
    * provider gets only the name ({@link nameOnlySpec}), as with every ifRunning ensure. A spec
-   * breaking {@link serviceSpecIssue} is refused before the device is touched.
+   * breaking {@link serviceSpecIssue}, or a host spec (`host` set: `host_not_declared`), is refused
+   * before the device is touched.
    */
   async ensure(
     use: SandboxUseContext,
@@ -92,6 +93,12 @@ export class DeviceServices {
     opts: { ifRunning?: boolean } = {},
   ): Promise<DeviceServiceStatus> {
     assertServiceSpec(spec);
+    // a host service starts only through its own admission (`HostServiceAccess`), never here
+    if (spec.host !== undefined)
+      throw new DeviceAccessError(
+        "host_not_declared",
+        `The device service spec ${spec.name} sets host: a host service starts only through ensureHostService.`,
+      );
     return this.sandbox.withDeviceServices(
       use,
       requireServices,

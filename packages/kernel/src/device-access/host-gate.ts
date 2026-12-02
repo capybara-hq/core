@@ -23,4 +23,18 @@ export class HostServiceGate {
     const facts = await this.facts.deviceSandboxFacts(orgId, deviceId);
     return facts.box.outsideSandbox ? null : "outside_sandbox_off";
   }
+
+  /**
+   * Whether the gate is open as far as known now, for display (`personalDevices`): true when
+   * open; false when a ceiling of the platform, the org or the device keeps it shut, or the
+   * machine's known setting does; null while the provider's support (the machine owner's setting)
+   * is not known yet: it is read once the device has run.
+   */
+  async known(orgId: string, deviceId: string): Promise<boolean | null> {
+    const facts = await this.facts.deviceSandboxFacts(orgId, deviceId);
+    if (facts.box.outsideSandbox) return true;
+    const layer = facts.box.layer.outsideSandbox;
+    if (layer === "platform" || layer === "org" || layer === "device") return false;
+    return facts.support === null ? null : false;
+  }
 }

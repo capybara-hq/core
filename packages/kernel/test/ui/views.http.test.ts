@@ -425,6 +425,8 @@ describe("插件视图接口", () => {
       actionId: "toast",
       payload: { n: 1 },
       answer: { q0: "yes" },
+      // the kernel-issued person handle of the action (host device services)
+      person: { kind: "device-person" },
     });
     const view = await act("view");
     expect(view.statusCode).toBe(200);

@@ -181,10 +181,13 @@ Each line is the rule you must not miss; the skill has the rest.
   under the host gate (the device's outside-sandbox setting; #1194's `machine` reach later) and
   after the owner's on-machine consent to the exact files digest
   (`capybara-device services allow <ext>.<service>`), never the command review; each new process
-  is audited `device.host_service.started`; they also take a person scope
-  (`DevicePersonScope`) before a conversation exists; a tool call acts for the conversation's
-  owner (`not_owner` for anyone else), unattended runs included (they rest on the consent);
-  switching the plugin off stops them (an outbox job).
+  is audited `device.host_service.started`; only the host methods reach them (the ordinary
+  service path refuses host specs and names); a tool handler passes `{ call, deviceId }` and acts
+  for the conversation's owner (`not_owner` for anyone else), unattended runs included (they rest
+  on the consent); before a conversation exists a page action or query passes the kernel-issued
+  person handle (`DevicePersonScope`), never one built by the extension; where one runs is state
+  (`device_host_services`, intent first), and switching the plugin off owes its stop until the
+  machine confirms it, also after a reconnect.
   [browser use spec](docs/superpowers/specs/2026-11-23-browser-use-design.md),
   [local agents spec](docs/superpowers/specs/2026-12-01-local-agents-design.md)
 - **Plugins and the catalog:** plugin tgz with `.capybara-plugin/plugin.json`; downloads always

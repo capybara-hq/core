@@ -1552,6 +1552,24 @@ export interface DeviceSiteGrantsTable {
   revoked_at: TsNullable;
 }
 
+/**
+ * 0216: a host device service running, or being started, on a personal machine (intent first,
+ * deleted on a confirmed stop); `stop_owed_at` marks a stop the kernel owes until the machine
+ * confirms it.
+ */
+export interface DeviceHostServicesTable {
+  org_id: string;
+  device_id: string;
+  extension: string;
+  /** The service's name as the extension declares it (the provider's id is `<extension>.<service>`). */
+  service: string;
+  /** The files digest last started (null before the first confirmed start). */
+  digest: ColumnType<string | null, string | null | undefined, string | null>;
+  started_at: TsNullable;
+  stop_owed_at: TsNullable;
+  created_at: Ts;
+}
+
 /** 0088_environments.sql, renamed in 0105: the device a member's new conversations use by default. */
 export interface DeviceDefaultsTable {
   org_id: string;
@@ -2386,6 +2404,7 @@ export interface KernelDatabase {
   device_conversation_notices: DeviceConversationNoticesTable;
   device_loopback_grants: DeviceLoopbackGrantsTable;
   device_site_grants: DeviceSiteGrantsTable;
+  device_host_services: DeviceHostServicesTable;
   background_tasks: BackgroundTasksTable;
   automations: AutomationsTable;
   automation_runs: AutomationRunsTable;

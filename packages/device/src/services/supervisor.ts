@@ -306,6 +306,12 @@ export interface ServiceSupervisorOptions {
   hostLauncher?: () => ServiceLauncher | undefined;
   /** The owner's consent to host services; without it every host spec is refused. */
   hostConsent?: HostConsentStore;
+  /**
+   * Whether the owner's ceiling allows running outside the sandbox now (`ownerCeiling.
+   * outsideSandbox`), read at each host start and owner reconcile: while it says no, a host spec
+   * is refused and running host services are stopped. Absent: no ceiling of the owner's applies.
+   */
+  hostAllowed?: () => boolean;
   /** The poll interval of the consent watch ({@link HOST_CONSENT_POLL_MS}). */
   hostConsentPollMs?: number;
   /** A test seam: false runs no consent watch (the reconcile and connection checks remain). */
@@ -622,6 +628,10 @@ export class ServiceSupervisor {
       throw new SandboxPermissionUnsupportedError(
         "Host device services need a macOS host device in this version of capybara-device",
       );
+    if (this.o.hostAllowed?.() === false)
+      throw new SandboxScopeDeniedError(
+        "The machine's owner keeps running outside the sandbox off (capybara-device policy), so host services do not start",
+      );
     if (filesDigest !== undefined && !HOST_DIGEST_RE.test(filesDigest))
       throw new ServiceSpecError(
         "A host service's filesDigest must be the SDK digest of its files (sha256:<64 hex>)",
@@ -779,7 +789,8 @@ export class ServiceSupervisor {
    * with every owner reconcile (the connection's periodic policy check): a sandbox grant is fixed
    * when the worker starts, so a narrowed ceiling must end the process, and the next `ensure`
    * starts it again under the new one. A host service has no grant: it is stopped once the
-   * owner's consent no longer names the files it runs ({@link stopRevokedHostServices}, also run
+   * owner's consent no longer names the files it runs, or the owner's ceiling no longer allows
+   * running outside the sandbox ({@link stopRevokedHostServices}, also run
    * by the consent watch whether or not the device is connected). A service whose start is in
    * flight is left to that start.
    */
@@ -790,7 +801,10 @@ export class ServiceSupervisor {
       if (this.starting.has(name)) continue;
       let holds = false;
       if (r.spec.host === true) {
-        holds = this.o.hostConsent?.isAllowed(name, r.filesDigest) === true;
+        // the owner's consent to these files and their ceiling allowing outside-sandbox work
+        holds =
+          this.o.hostConsent?.isAllowed(name, r.filesDigest) === true &&
+          this.o.hostAllowed?.() !== false;
         if (!holds && this.running.get(name) === r) stale.push(name);
         continue;
       }

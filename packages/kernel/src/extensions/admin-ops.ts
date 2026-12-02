@@ -367,7 +367,7 @@ export class ExtensionAdminOps {
     });
     afterCommit(() => this.notify(name));
     if (leftDisabled !== undefined) {
-      await oweHostServicesStop(this.outbox, { extension: name });
+      await oweHostServicesStop(db, this.outbox, { extension: name });
       return { changed: true, state: "disabled", leftDisabled };
     }
     // A new version of an enabled extension is a deploy: it owes its plugin's scope sync
@@ -535,7 +535,7 @@ export class ExtensionAdminOps {
     if (state === "disabled") {
       await revokeSiteGrantsOfExtensionEverywhere(db, name);
       // its host services stop on every machine that runs one (local agents spec, call 5)
-      await oweHostServicesStop(this.outbox, { extension: name });
+      await oweHostServicesStop(db, this.outbox, { extension: name });
     }
     await this.audit(
       actor,

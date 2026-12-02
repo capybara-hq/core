@@ -7,4 +7,5 @@ the machine's user, with the owner's login environment, only after the owner all
 of its files on the machine (`capybara-device services list | allow | revoke`). Host services
 outlive suspensions, machine stops and new instances, and stop on a revoke or when the program
 ends. `service.ensure` answers `consent_needed` and the new `service.consent` op reports the
-consent; the hello announces the `hostServices` feature on macOS host devices.
+consent; the hello announces the `hostServices` feature on macOS host devices. Host services also need the owner's `outsideSandbox` ceiling: turning it off
+stops them and refuses new starts.

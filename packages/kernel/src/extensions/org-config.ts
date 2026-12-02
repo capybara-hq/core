@@ -415,7 +415,7 @@ export class OrgExtensionConfigs {
     if (!enabled) {
       await revokeSiteGrantsOfExtension(t, { orgId, extensionName: plugin });
       // its host services on the org's machines stop (local agents spec, call 5)
-      await oweHostServicesStop(this.outbox, { orgId, extension: plugin });
+      await oweHostServicesStop(t, this.outbox, { orgId, extension: plugin });
     }
     // Switched on: it may provide the connector kind of a template whose plugin is installed in
     // the org without its connector; a worker creates the connectors it never had, once the
@@ -542,7 +542,7 @@ export class OrgExtensionConfigs {
       .executeTakeFirst();
     if (!r) return false;
     await revokeSiteGrantsOfExtension(t, { orgId, extensionName: plugin });
-    await oweHostServicesStop(this.outbox, { orgId, extension: plugin });
+    await oweHostServicesStop(t, this.outbox, { orgId, extension: plugin });
     await audit(t, {
       actorAccountId,
       orgId,
