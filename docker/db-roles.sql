@@ -156,6 +156,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA capybara TO capybar
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA capybara TO capybara_runtime;
 GRANT EXECUTE ON ALL ROUTINES IN SCHEMA capybara TO capybara_runtime;
 REVOKE ALL ON capybara._migrations FROM capybara_runtime;
+REVOKE ALL (name, checksum, applied_at) ON capybara._migrations
+  FROM PUBLIC, capybara_extensions, capybara_runtime;
 GRANT SELECT ON capybara._migrations TO capybara_runtime;
 
 -- PostgreSQL grants EXECUTE on new routines to PUBLIC by default. That default is global for
