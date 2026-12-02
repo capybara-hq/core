@@ -268,6 +268,7 @@ export class PermissionContextRecorder {
     if (payload.rootConversationId !== subject.rootConversationId)
       throw new PermissionContextSubjectChanged();
     // the persisted log decides: the latest snapshot of this conversation, under its row lock
+    // org-filter: input.conversationId was verified in input.orgId by readRoot above
     const latest = await this.db
       .selectFrom("conversation_events")
       .select(["seq", "payload"])

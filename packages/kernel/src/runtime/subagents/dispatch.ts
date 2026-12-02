@@ -444,6 +444,7 @@ const isActiveStatus = (status: string): boolean =>
  * key), so the `deliver-to-parent` job never delivers it a second time. Null when the parent already
  * has a delivery for the run (it carries the result) or the run has no terminal event yet.
  */
+// org-filter: row is a kernel-written dispatch row for the caller's org-scoped parent conversation
 async function rcFinishedResult(
   d: Pick<DispatchDeps, "db" | "eventLog">,
   row: DispatchRow,

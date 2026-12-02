@@ -341,6 +341,7 @@ export class SandboxOperationAuthority {
       undefined,
       crossing === undefined ? {} : { crossing },
     );
+    // org-filter: snapshot verified ctx.holderConversationId in ctx.orgId above
     const messages = await this.db
       .selectFrom("conversation_events")
       .select("payload")
@@ -386,6 +387,7 @@ export class SandboxOperationAuthority {
     const f = await this.snapshot(ctx, call, signal, (grant) => {
       networkGrant = grant;
     });
+    // org-filter: snapshot verified ctx.holderConversationId in ctx.orgId above
     const started = await this.db
       .selectFrom("conversation_events")
       .select("payload")

@@ -88,6 +88,7 @@ export function effectiveDefinition(def: AgentDefinition, sel: Selection): Agent
  * The selection from the log: the latest `model_switched` (before `beforeSeq` when given). Pass a
  * transaction that holds the conversation row lock to read it consistently with an append.
  */
+// org-filter: callers resolve and lock conversationId in its org before reading its selection
 export async function readSelection(
   db: Kysely<KernelDatabase>,
   conversationId: string,

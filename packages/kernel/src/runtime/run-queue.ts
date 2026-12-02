@@ -591,6 +591,7 @@ export class RunQueue {
    * finished background task or delivery outside its wake window. Reads only: a wake inside its
    * window owes nothing here (the idle run's finish re-derives it).
    */
+  // org-filter: callers locked conversationId and resolved its org_id into conv
   private async inputPendingIn(
     conversationId: string,
     conv: { consumed_seq: string; org_id: string; queue_paused: boolean; account_id: string },
@@ -632,6 +633,7 @@ export class RunQueue {
    * worker that read it as queued re-checks it under the row locks before its `run_started`
    * ({@link abortQueuedIn}'s rule).
    */
+  // org-filter: called under the conversation row lock from ensureRunIn
   private async endQueuedIdleIn(
     conversationId: string,
     active: ActiveRunRow,
@@ -816,6 +818,7 @@ export class RunQueue {
    * `aborted`): a message that reached it while running and then stopped is parked, and the next
    * run its parent starts absorbs it. Called under the sub-agent's row lock.
    */
+  // org-filter: called under the sub-agent conversation row lock in orgId
   private async pendingMessageIn(
     conversationId: string,
     consumed: number,

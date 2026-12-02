@@ -1359,6 +1359,7 @@ export class RunWorker {
         : current;
     // a wake run's boundary is a finished background task (background Bash §3) or a sub-agent's
     // delivery (agent map spec §5.3), not a message
+    // org-filter: conversationId is the claimed run's conversation under its row lock
     const boundary = await t
       .selectFrom("conversation_events")
       .select(["type", "payload"])

@@ -143,6 +143,7 @@ export class RunContextService {
     // wake run has no message of its own). Messages record the zone and language used at send time
     // (IM-provided, account, browser, web language, org: message-context.ts); without a message,
     // the org's (§3.4).
+    // org-filter: input.conversationId is the claimed run's conversation in input.orgId
     const person = await t
       .selectFrom("conversation_events")
       .select([
@@ -225,6 +226,7 @@ export async function conversationTimeZone(
   orgId: string,
   conversationId: string,
 ): Promise<string> {
+  // org-filter: conversationId belongs to orgId (caller's running tool context)
   const row = await t
     .selectFrom("conversation_events")
     .select(sql<string | null>`payload->>'timeZone'`.as("timeZone"))
@@ -240,6 +242,7 @@ export async function conversationTimeZone(
 }
 
 /** The fold of a conversation's `run_context` events (read inside the caller's transaction). */
+// org-filter: callers locked and verified conversationId in its org
 async function foldOf(t: KernelSchemaDb, conversationId: string): Promise<RunContext> {
   const rows = await t
     .selectFrom("conversation_events")
@@ -272,6 +275,7 @@ async function parentDefinitionName(t: KernelSchemaDb, runId: string): Promise<s
 }
 
 /** The latest sender name in a conversation's log (the person the conversation works for). */
+// org-filter: conversationId is the parent of a claimed sub-agent run in the same org
 async function latestSenderName(
   t: KernelSchemaDb,
   conversationId: string,

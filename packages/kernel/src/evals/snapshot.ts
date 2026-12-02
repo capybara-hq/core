@@ -229,6 +229,7 @@ export async function takeSnapshot(
 ): Promise<CaseSnapshot> {
   const { conv, agentVersion } = await conversationRun(db, orgId, conversationId, runId);
 
+  // org-filter: conversationRun verified conversationId belongs to orgId above
   const end = await db
     .selectFrom("conversation_events")
     .select("seq")
@@ -253,6 +254,7 @@ export async function takeSnapshot(
   let bytes = 0;
   let after = 0;
   for (;;) {
+    // org-filter: conversationRun verified conversationId belongs to orgId above
     const rows = await db
       .selectFrom("conversation_events")
       .select(["seq", "type", "run_id", "payload", "created_at"])

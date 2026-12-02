@@ -101,6 +101,7 @@ const UNBILLED_KINDS: ReadonlySet<string> = new Set([
 const usageIdemKey = (runId: string): string => `usage_suggestion:${runId}`;
 
 /** Whether the run's suggestion usage event exists (its call was made: a rerun is a no-op). */
+// org-filter: conversationId is the finished run's conversation, scoped to its org by the job
 async function suggestionUsageExists(
   db: KernelSchemaDb,
   conversationId: string,

@@ -48,6 +48,7 @@ export async function automationRunAt(
   conversationId: string,
   seq: number | string,
 ): Promise<AutomationLineage> {
+  // org-filter: caller holds the conversation row lock in its org
   const ev = await t
     .selectFrom("conversation_events")
     .select(["type", "payload"])
@@ -177,6 +178,7 @@ export const unattendedFails = (u: UnattendedRun | null | undefined): boolean =>
  * task posted into) does not make it attended: the task's grants are the creator's, and only the
  * creator is the one asked.
  */
+// org-filter: runId is the claimed run's id; events are correlated by r.conversation_id
 async function personJoined(db: KernelSchemaDb, runId: string): Promise<boolean> {
   const row = await db
     .selectFrom("runs as r")

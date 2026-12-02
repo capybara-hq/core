@@ -217,6 +217,7 @@ export class SandboxOperationIntents {
       run.status !== "running"
     )
       denied("The tool execution claim is no longer current");
+    // org-filter: c.conversationId is the fenced run's conversation in ctx.orgId
     const call = await this.db
       .selectFrom("conversation_events")
       .select("seq")

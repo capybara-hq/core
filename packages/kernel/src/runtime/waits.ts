@@ -566,7 +566,8 @@ export class Waits implements OnApplicationShutdown {
     return row !== undefined && row.status !== "pending";
   }
 
-  /** 审批所在的步（`approval_requested` 事件里记的）。 */
+  /** Step recorded on the approval's `approval_requested` event. */
+  // org-filter: conversationId is the run's conversation verified in its org by the wait caller
   private async approvalStep(
     t: KernelSchemaDb,
     conversationId: string,
@@ -586,6 +587,7 @@ export class Waits implements OnApplicationShutdown {
    * 等待中被中止的运行：这些步里每个调用都补一条 `tool_result`（已有结果的按幂等键命中、不重复），
    * 等待中的调用给取消说明，其余（排在等待调用之后、尚未执行的）给「未执行」说明。
    */
+  // org-filter: conversationId is the stopping run's conversation verified in its org
   private async stoppedResults(
     t: KernelSchemaDb,
     conversationId: string,

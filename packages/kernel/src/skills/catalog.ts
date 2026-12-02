@@ -307,6 +307,7 @@ export const hasInvocation = (events: readonly ConversationEvent[]): boolean =>
   events.some((e) => e.type === "user_message" && e.payload.skill !== undefined);
 
 /** {@link skillLoadOffered} for a conversation, read from the database. */
+// org-filter: conversationId is the running conversation in its org scope
 export async function skillLoadOfferedIn(
   db: KernelSchemaDb,
   eventLog: Pick<EventLog, "latestOfType">,

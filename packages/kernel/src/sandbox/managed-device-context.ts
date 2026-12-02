@@ -384,6 +384,7 @@ export class ManagedDeviceContextRecorder {
       workingRoot: held.workingRoot,
     });
     // the persisted log decides (old to marked appends even for identical roots; A to B to A too)
+    // org-filter: input.conversationId was verified in input.orgId under the run fence
     const latest = await this.db
       .selectFrom("conversation_events")
       .select(["seq", "payload"])

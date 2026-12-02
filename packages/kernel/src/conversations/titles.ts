@@ -166,6 +166,7 @@ export interface TitleDeps {
 }
 
 /** The attempt number to enqueue for this conversation, or null when no title job is due. */
+// org-filter: EXISTS subquery is correlated to conversations filtered by c.org_id = orgId
 export async function titleAttemptDue(
   db: KernelSchemaDb,
   orgId: string,

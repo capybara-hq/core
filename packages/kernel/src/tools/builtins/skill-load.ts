@@ -466,6 +466,7 @@ async function invokedEntry(
   name: string,
 ): Promise<{ entry: CatalogSkill; conversationId: string } | "removed" | undefined> {
   // only the `skill` field: a message's content holds the rendered skill (up to 200k characters)
+  // org-filter: ctx.conversationId is the running tool call's conversation in ctx.orgId
   const rows = await db
     .selectFrom("conversation_events")
     .select(["seq", sql<unknown>`payload -> 'skill'`.as("skill")])
@@ -513,6 +514,7 @@ async function invokedEntry(
  * does not cover or re-renders as an opening message. `Skill` then copies the files and names
  * their directory without repeating the instructions. Read from the log, so a replay agrees.
  */
+// org-filter: conversationId is the running Skill tool call's conversation in its org scope
 async function invokedInContext(
   db: KernelSchemaDb,
   conversationId: string,

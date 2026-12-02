@@ -216,6 +216,7 @@ export function projectSkillBlocked(
 }
 
 /** The payload of the conversation's latest `project_root`, read with `db`. */
+// org-filter: callers verified conversationId in orgId before calling
 async function latestProjectRoot(
   db: KernelSchemaDb,
   conversationId: string,
@@ -251,6 +252,7 @@ export async function latestKnownProjectRoot(
   db: KernelSchemaDb,
   a: { orgId: string; accountId: string; binding: ProjectBinding },
 ): Promise<ProjectRootPayload | undefined> {
+  // org-filter: lateral subquery correlates to conversations filtered by c.org_id = a.orgId
   const rows = await db
     .selectFrom("conversations as c")
     .innerJoinLateral(

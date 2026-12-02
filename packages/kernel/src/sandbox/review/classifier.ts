@@ -465,6 +465,7 @@ function textOfUserMessage(payload: unknown): string {
  * bounded to `budget` estimated tokens (`sandbox.review.messageTokens`). The command review and the
  * tool review read the same messages.
  */
+// org-filter: rootConversationId was resolved in its org by the review caller
 export async function readPersonMessages(
   db: KernelDb["db"],
   rootConversationId: string,

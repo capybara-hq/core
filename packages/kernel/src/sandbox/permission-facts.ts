@@ -472,6 +472,7 @@ export class PermissionFacts {
       .where("org_id", "=", orgId)
       .executeTakeFirst();
     if (conv?.project_path == null) return null;
+    // org-filter: rootConversationId was verified in orgId above
     const row = await this.db
       .selectFrom("conversation_events")
       .select([
@@ -489,6 +490,7 @@ export class PermissionFacts {
   }
 
   /** The workspace root of a conversation's latest `device_paths` event, or null. */
+  // org-filter: callers verified conversationId in orgId before reading device paths
   private async recordedWorkspace(conversationId: string): Promise<string | null> {
     const row = await this.db
       .selectFrom("conversation_events")

@@ -195,6 +195,7 @@ const EVENT_COLUMNS = [
  * §8.1); a conversation without one writes nothing more. A push trigger event (an approval, a
  * run's end, ...: `push/triggers.ts`) owes its push fanout in the same transaction (`PushOwed`).
  */
+// org-filter: EventLog is keyed by conversation id; callers resolve the conversation in its org
 @Injectable()
 export class EventLog {
   constructor(
@@ -552,8 +553,6 @@ export class EventLog {
   }
 
   /** The append itself, in the context's transaction (both callers open or join one). */
-  // org-filter: the log writer is keyed by conversation id only; every append path resolved the
-  // conversation in its org first (access check, run claim, channel binding)
   private async write(
     conversationId: string,
     events: AppendEvent[],
@@ -657,6 +656,7 @@ export class EventLog {
           const body = bodies[i] as ConversationEventBody;
           return {
             conversation_id: conversationId,
+            org_id: conv.org_id,
             seq: base + j + 1,
             type: body.type,
             run_id: e.runId ?? null,

@@ -614,9 +614,11 @@ export interface ConversationSubject {
 /** chat; eval (a hidden full-run replay conversation); subagent (0053: a sub-agent's conversation). */
 export type ConversationKind = "chat" | "eval" | "subagent";
 
-/** 0006_conversations.sql：会话事件日志，只追加。 */
+/** 0006_conversations.sql: append-only conversation event log. */
 export interface ConversationEventsTable {
   conversation_id: string;
+  /** 0213: owning org (nullable during expand; populated by app and backfill before NOT NULL). */
+  org_id: ColumnType<string | null, string | null | undefined, string | null>;
   seq: Int8;
   type: string;
   run_id: string | null;
