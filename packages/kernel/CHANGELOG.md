@@ -1,5 +1,25 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.130
+
+### Minor Changes
+
+- cab3407: Expand `conversation_events` in migration `0215` with nullable `org_id`, `conversations`
+  `UNIQUE (id, org_id)`, a `NOT VALID` composite foreign key to `conversations(id, org_id)`, and the
+  dark `org_scope` RLS policy (short locks only). Populate `org_id` in event append and full-run
+  replay insert paths, and add the worker-only batched `EventOrgBackfillJob` maintenance job to
+  backfill existing and rolling-window `NULL` rows in committed 5,000-row batches.
+- c3eac84: Prepare separate PostgreSQL owner, runtime and extension logins. Support a migration-only owner URL
+  and read-only migration readiness for serving and administrative commands using split roles.
+
+### Patch Changes
+
+- 423a15a: Remove the retired organization policy storage and its write fences. Keep the active organization
+  tool and Git rules, automation settings, and connector declaration defaults.
+- 762ccd5: Capture model rates and currency when recording usage. Historical reports group cost by recorded currency and show distinct token counts for unpriced and historical usage.
+- 6c9dab8: Preserve the authorized organization scope across conversation stream callbacks and resolve
+  idle compaction and evaluation worker scopes from their persisted runs.
+
 ## 0.1.0-rc.129
 
 ### Patch Changes

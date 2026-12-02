@@ -1,5 +1,20 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.158
+
+### Patch Changes
+
+- 423a15a: Remove the retired organization policy storage and its write fences. Keep the active organization
+  tool and Git rules, automation settings, and connector declaration defaults.
+- c3eac84: Prepare separate PostgreSQL owner, runtime and extension logins. Support a migration-only owner URL
+  and read-only migration readiness for serving and administrative commands using split roles.
+- Updated dependencies [423a15a]
+- Updated dependencies [cab3407]
+- Updated dependencies [762ccd5]
+- Updated dependencies [c3eac84]
+- Updated dependencies [6c9dab8]
+  - @capybara-hq/kernel@0.1.0-rc.130
+
 ## 0.1.0-rc.157
 
 ### Patch Changes

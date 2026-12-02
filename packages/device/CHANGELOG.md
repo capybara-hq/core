@@ -1,5 +1,11 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.53
+
+### Patch Changes
+
+- 3061731: Wait for Docker to finish removing a cancelled helper container and report removal failures.
+
 ## 0.1.0-rc.52
 
 ### Patch Changes
