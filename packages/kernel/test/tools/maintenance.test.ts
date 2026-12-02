@@ -247,6 +247,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
         },
       },
       { refresh: async (d) => void calls.push(["loopback-refresh", d]) },
+      { stopForExtension: async (d) => void calls.push(["host-services-stop", d]) },
     );
     const job = (name: string, data: unknown) => ({ name, data, id: `${name}-1` }) as never;
     await processor.process(job("wait-timeout", { waitId: "w" }), "tok");
@@ -290,6 +291,8 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     await processor.process(job("idle-compaction", idle));
     const loopback = { orgId: "o", deviceId: "d1", serviceId: "browser.daemon" };
     await processor.process(job("device-loopback-refresh", loopback));
+    const hostStop = { orgId: "o", extension: "local-agents" };
+    await processor.process(job("device-host-services-stop", hostStop));
     await processor.process(job("sandbox-suspend-idle", {}));
     // an unknown name fails (BullMQ retries it, a newer replica knows it), never completes unrun
     await expect(processor.process(job("no-such-job", {}))).rejects.toThrow(
@@ -324,6 +327,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       ["automation-coalesce", pair],
       ["idle-compaction", idle],
       ["loopback-refresh", loopback],
+      ["host-services-stop", hostStop],
       ["periodic", "sandbox-suspend-idle"],
     ]);
     expect(warned).toEqual([]);

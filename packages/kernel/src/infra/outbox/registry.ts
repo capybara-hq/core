@@ -577,6 +577,21 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
+  // `device-access/host-service-stop.ts` HOST_SERVICES_STOP_JOB: owed by the transaction that
+  // switches an extension off in an org (`OrgExtensionConfigs`) or on the deployment
+  // (`ExtensionAdminOps`), under `hostServicesStopJobId` (local agents spec, call 5)
+  "device-host-services-stop": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "Stops the extension's host services on the devices that started one; stopping a service that is not running is a no-op",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: {
+      attempts: 10,
+      backoff: { type: "exponential", delay: 5_000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
   // `extensions/run-lifecycle-owe.ts` RUN_LIFECYCLE_JOB: owed by the transaction that starts a
   // run, suspends it on a person, resumes it, ends it (finished, failed, aborted) or declines,
   // expires or gives up on directed work, once per phase of a run (and wait) and plugin

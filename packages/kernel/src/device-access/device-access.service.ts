@@ -3,6 +3,7 @@ import {
   DEVICE_SERVICE_ROLL_CHECK,
   DeviceAccessError,
   type DeviceAccessScope,
+  type DevicePersonScope,
   type DeviceServiceSpec,
   type DeviceServiceStatus,
   deviceServiceFilesDigest,
@@ -11,6 +12,7 @@ import {
   type Logger,
   type LoopbackGrantView,
   type NetworkBlockLayer,
+  type PersonalDeviceView,
   parseRollCheck,
   parseToolKey,
   type ServiceBlockedHost,
@@ -60,6 +62,7 @@ import {
   whileDeviceStarting,
 } from "../tools/call-scope.js";
 import { QuestionsService } from "../tools/questions.service.js";
+import { HostServiceAccess } from "./host-services.js";
 import { assertSiteAccessAction, siteAccessInstallActive } from "./site-access-request.js";
 import { DeviceSiteGrants, type SiteGrantScope } from "./site-grants.js";
 
@@ -106,6 +109,11 @@ export interface DeviceAccessCaller {
    */
   loopbackPorts: boolean;
   siteAccess?: boolean;
+  /**
+   * The approved manifest's `permissions.deviceAccess.hostServices`: the services that may run on
+   * the owner's machine outside the device sandbox ({@link HostServiceAccess}).
+   */
+  hostServices?: readonly string[];
 }
 
 /**
@@ -207,7 +215,44 @@ export class DeviceAccessService {
     @Inject(ApprovalsService)
     private readonly approvals: Pick<ApprovalsService, "settleLoopbackAsks">,
     @Inject(DeviceSiteGrants) private readonly site: DeviceSiteGrants,
+    /** Host services (`ensureHostService` and the rest): their own admission. */
+    @Inject(HostServiceAccess) private readonly host: HostServiceAccess,
   ) {}
+
+  /** `ctx.deviceAccess.ensureHostService` ({@link HostServiceAccess.ensure}). */
+  ensureHostService(
+    caller: DeviceAccessCaller,
+    at: ToolCallContext | DevicePersonScope,
+    spec: DeviceServiceSpec,
+  ): Promise<DeviceServiceStatus> {
+    return this.host.ensure(caller, at, spec);
+  }
+
+  /** `ctx.deviceAccess.hostRequest` ({@link HostServiceAccess.request}). */
+  hostRequest(
+    caller: DeviceAccessCaller,
+    at: ToolCallContext | DevicePersonScope,
+    req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean },
+  ): Promise<Uint8Array> {
+    return this.host.request(caller, at, req);
+  }
+
+  /** `ctx.deviceAccess.stopHostService` ({@link HostServiceAccess.stop}). */
+  stopHostService(
+    caller: DeviceAccessCaller,
+    at: ToolCallContext | DevicePersonScope,
+    service: string,
+  ): Promise<void> {
+    return this.host.stop(caller, at, service);
+  }
+
+  /** `ctx.deviceAccess.personalDevices` ({@link HostServiceAccess.personalDevices}). */
+  personalDevices(
+    caller: DeviceAccessCaller,
+    args: { orgId: string; accountId: string },
+  ): Promise<PersonalDeviceView[]> {
+    return this.host.personalDevices(caller, args);
+  }
 
   private get db() {
     return this.kdb.db;

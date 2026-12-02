@@ -175,8 +175,18 @@ Each line is the rule you must not miss; the skill has the rest.
   ticket's conversation and its root), never one from the panel; stream frames never pass through
   Redis or PG; a deleted conversation is refused, and only the kernel's conversation-deleted
   notice (owed in the deleting transaction, kept owed until the device's services ack it or the
-  restore window passes) reaches its device.
-  [browser use spec](docs/superpowers/specs/2026-11-23-browser-use-design.md)
+  restore window passes) reaches its device. Host services (`DeviceServiceSpec.host`, listed in
+  `permissions.deviceAccess.hostServices`) run unsandboxed, only for platform plugins (an
+  org-owned one is refused at import and at admission), only on the owner's own personal machine,
+  under the host gate (the device's outside-sandbox setting; #1194's `machine` reach later) and
+  after the owner's on-machine consent to the exact files digest
+  (`capybara-device services allow <ext>.<service>`), never the command review; each new process
+  is audited `device.host_service.started`; they also take a person scope
+  (`DevicePersonScope`) before a conversation exists; a tool call acts for the conversation's
+  owner (`not_owner` for anyone else), unattended runs included (they rest on the consent);
+  switching the plugin off stops them (an outbox job).
+  [browser use spec](docs/superpowers/specs/2026-11-23-browser-use-design.md),
+  [local agents spec](docs/superpowers/specs/2026-12-01-local-agents-design.md)
 - **Plugins and the catalog:** plugin tgz with `.capybara-plugin/plugin.json`; downloads always
   verified against recorded integrity; every admin-supplied URL goes through
   `packages/kernel/src/net` (and a URL a person supplies to a plugin, an overridable config URL included, through `ctx.net`). A
@@ -228,8 +238,11 @@ Each line is the rule you must not miss; the skill has the rest.
   review model, nobody); another role's approval and secure input are never decided by it;
   running outside the sandbox is a per-call escalation bounded by the device's outside-sandbox
   setting; every command and every write outside the workspace passes the command review, a kernel
-  step that fails closed; abort must kill the command; locking, suspension, destruction and the
-  per-provider sweeps are the kernel's; never publish the socket proxy on a host address.
+  step that fails closed (a host service launch is admitted by the gate and the consent digest
+  instead, audited; a local agent's own commands are its own permission mode's); abort must kill
+  the command; locking, suspension, destruction and the per-provider sweeps are the kernel's;
+  suspension covers sandboxed work, not host services; never publish the socket proxy on a host
+  address.
   [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md)
 - **Push:** channels are `push-provider@1` plugins; delivery is the kernel's (an outbox row in the
   event's transaction, one `cap-push-deliver` job per registration, retries only there); a push

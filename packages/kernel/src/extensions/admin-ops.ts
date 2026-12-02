@@ -6,6 +6,7 @@ import { itemRemovedError } from "../catalog/ownership.js";
 import { oweDeployedExtensionSync } from "../catalog/scope-jobs.js";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { oweHostServicesStop } from "../device-access/host-service-stop.js";
 import { revokeSiteGrantsOfExtensionEverywhere } from "../device-access/site-grants.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
@@ -365,7 +366,10 @@ export class ExtensionAdminOps {
       ...ownerDetail(opts.owner),
     });
     afterCommit(() => this.notify(name));
-    if (leftDisabled !== undefined) return { changed: true, state: "disabled", leftDisabled };
+    if (leftDisabled !== undefined) {
+      await oweHostServicesStop(this.outbox, { extension: name });
+      return { changed: true, state: "disabled", leftDisabled };
+    }
     // A new version of an enabled extension is a deploy: it owes its plugin's scope sync
     if (row?.desired_state === "enabled") await oweDeployedExtensionSync(this.outbox, db, name);
     return { changed: true, state: row?.desired_state ?? "disabled" };
@@ -528,7 +532,11 @@ export class ExtensionAdminOps {
       })
       .where("name", "=", name)
       .execute();
-    if (state === "disabled") await revokeSiteGrantsOfExtensionEverywhere(db, name);
+    if (state === "disabled") {
+      await revokeSiteGrantsOfExtensionEverywhere(db, name);
+      // its host services stop on every machine that runs one (local agents spec, call 5)
+      await oweHostServicesStop(this.outbox, { extension: name });
+    }
     await this.audit(
       actor,
       actorTokenId,

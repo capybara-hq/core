@@ -169,12 +169,15 @@ export class FakeMachineStream {
 type StreamHandler = (open: unknown, stream: FakeMachineStream) => void;
 
 interface FakeHostState {
-  /** Consent per service key (`<extension>.<service>`). */
-  consent: Map<string, boolean>;
-  /** The digest a refused start asked consent for, per service name. */
+  /**
+   * Consent per service key (`<extension>.<service>`): the files digest the owner allowed, `"*"`
+   * for any digest, or absent / false for none.
+   */
+  consent: Map<string, string | false>;
+  /** The digest a refused start asked consent for, per service key. */
   pending: Map<string, string>;
-  /** Services started (and not stopped) on the device, by name. */
-  running: Set<string>;
+  /** Services started (and not stopped) on the device, by key: their start time and digest. */
+  running: Map<string, { startedAt: string; digest: string }>;
 }
 
 const fakeHostStates = new Map<string, FakeHostState>();
@@ -182,7 +185,7 @@ const fakeHostStates = new Map<string, FakeHostState>();
 function hostState(deviceId: string): FakeHostState {
   let s = fakeHostStates.get(deviceId);
   if (s === undefined) {
-    s = { consent: new Map(), pending: new Map(), running: new Set() };
+    s = { consent: new Map(), pending: new Map(), running: new Map() };
     fakeHostStates.set(deviceId, s);
   }
   return s;
@@ -190,13 +193,31 @@ function hostState(deviceId: string): FakeHostState {
 
 /**
  * Test only: the owner's consent on the fake device `deviceId` for the host service `key`
- * (`<extension>.<service>`), as `capybara-device services allow <key>` would set it.
+ * (`<extension>.<service>`), as `capybara-device services allow <key>` would set it. Consent binds
+ * a files digest: `digest` when given, else the digest a refused start is waiting with (as the
+ * real `allow` allows the pending digest), else any digest. `allowed: false` revokes it and stops
+ * the running service, as `services revoke` does.
  */
-export function setFakeHostConsent(deviceId: string, key: string, allowed: boolean): void {
-  hostState(deviceId).consent.set(key, allowed);
+export function setFakeHostConsent(
+  deviceId: string,
+  key: string,
+  allowed: boolean,
+  digest?: string,
+): void {
+  const state = hostState(deviceId);
+  if (!allowed) {
+    state.consent.set(key, false);
+    state.running.delete(key);
+    return;
+  }
+  state.consent.set(key, digest ?? state.pending.get(key) ?? "*");
+  state.pending.delete(key);
 }
 
-/** Whether the host service `name` is running on the fake device `deviceId`. */
+/**
+ * Whether the host service is running on the fake device `deviceId`; `name` is its key
+ * (`<extension>.<service>`, the id the provider sends).
+ */
 export function fakeHostServiceRunning(deviceId: string, name: string): boolean {
   return fakeHostStates.get(deviceId)?.running.has(name) ?? false;
 }
@@ -204,46 +225,59 @@ export function fakeHostServiceRunning(deviceId: string, name: string): boolean 
 /**
  * A request handler for {@link FakeDialInMachine.onRequest} that answers the device's service
  * ops for host services like the real device (`service.ensure` with `host: true`, `service.stop`,
- * `service.status`, `service.consent`): a start without consent (set with
- * {@link setFakeHostConsent}, key `<extension>.<name>`) answers `consent_needed`; a host spec with
- * an `env` answers `invalid`. `service.request` answers `{ body }` echoing the request's body.
- * Other bodies go to `fallback`.
+ * `service.status`, `service.consent`): a start without consent for the start's `filesDigest`
+ * (set with {@link setFakeHostConsent}, key `<extension>.<name>`) answers `consent_needed` and
+ * notes the digest as pending; a host spec with an `env` answers `invalid`. A start of a running
+ * service on its own digest keeps it (same `startedAt`); on another allowed digest it restarts it.
+ * An `ifRunning` ensure answers the service's status without starting anything. `service.request`
+ * answers `{ body }` echoing the request's body. Service names are the provider's ids
+ * (`<extension>.<name>`); a name without a dot is taken as `<extension>.<name>`. Other bodies go
+ * to `fallback`.
  */
 export function fakeHostServiceHandler(
   deviceId: string,
   extension: string,
   fallback: RequestHandler = () => ({}),
 ): RequestHandler {
+  const keyOf = (name: string) => (name.includes(".") ? name : `${extension}.${name}`);
   return (body) => {
     const b = body as {
       op?: string;
       name?: string;
       host?: boolean;
+      ifRunning?: boolean;
       spec?: { name: string; env?: unknown };
       filesDigest?: string;
       body?: string;
     };
     if (typeof b !== "object" || b === null || typeof b.op !== "string") return fallback(body);
     const state = hostState(deviceId);
-    const status = (name: string) => ({
-      name,
-      state: state.running.has(name) ? "running" : "stopped",
-      startedAt: state.running.has(name) ? new Date().toISOString() : null,
-      stateDir: `/fake/${deviceId}/${name}`,
-    });
+    const status = (name: string) => {
+      const run = state.running.get(keyOf(name));
+      return {
+        name,
+        state: run !== undefined ? "running" : "stopped",
+        startedAt: run?.startedAt ?? null,
+        stateDir: `/fake/${deviceId}/${name}`,
+        ...(run !== undefined && { filesDigest: run.digest }),
+      };
+    };
     switch (b.op) {
       case "service.ensure": {
-        if (b.host !== true || b.spec === undefined) return fallback(body);
+        if (b.spec === undefined) return fallback(body);
         const name = b.spec.name;
+        const key = keyOf(name);
+        if (b.ifRunning === true) return { ok: true, result: status(name) };
+        if (b.host !== true) return fallback(body);
         if (b.spec.env !== undefined)
           return {
             ok: false,
             error: { kind: "invalid", message: "A host service takes no env" },
           };
-        const key = `${extension}.${name}`;
-        if (state.consent.get(key) !== true) {
-          const digest = b.filesDigest ?? "fake-digest";
-          state.pending.set(name, digest);
+        const digest = b.filesDigest ?? "fake-digest";
+        const allowed = state.consent.get(key);
+        if (allowed === undefined || allowed === false || (allowed !== "*" && allowed !== digest)) {
+          state.pending.set(key, digest);
           return {
             ok: false,
             error: {
@@ -254,27 +288,30 @@ export function fakeHostServiceHandler(
             },
           };
         }
-        state.running.add(name);
+        const run = state.running.get(key);
+        if (run === undefined || run.digest !== digest)
+          state.running.set(key, { startedAt: new Date().toISOString(), digest });
         return { ok: true, result: status(name) };
       }
       case "service.consent": {
-        const name = b.name as string;
-        const pendingDigest = state.pending.get(name);
+        const key = keyOf(b.name as string);
+        const pendingDigest = state.pending.get(key);
+        const allowed = state.consent.get(key);
         return {
           ok: true,
           result: {
-            allowed: state.consent.get(`${extension}.${name}`) === true,
+            allowed: allowed !== undefined && allowed !== false,
             ...(pendingDigest !== undefined && { pendingDigest }),
           },
         };
       }
       case "service.stop":
-        state.running.delete(b.name as string);
+        state.running.delete(keyOf(b.name as string));
         return { ok: true, result: null };
       case "service.status":
         return { ok: true, result: status(b.name as string) };
       case "service.request":
-        if (!state.running.has(b.name as string))
+        if (!state.running.has(keyOf(b.name as string)))
           return { ok: false, error: { kind: "error", message: "service is not running" } };
         return { ok: true, result: { body: b.body ?? "" } };
       default:

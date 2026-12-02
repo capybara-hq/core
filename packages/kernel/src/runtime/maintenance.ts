@@ -26,6 +26,12 @@ import {
   CONVERSATION_NOTICE_JOB,
   type ConversationNoticeJobData,
 } from "../device-access/conversation-notices.js";
+import { ExtensionDeviceAccessModule } from "../device-access/device-access.module.js";
+import {
+  HOST_SERVICES_STOP_JOB,
+  type HostServicesStopJobData,
+} from "../device-access/host-service-stop.js";
+import { HostServiceAccess } from "../device-access/host-services.js";
 import {
   BLOB_DELETE_JOB,
   type BlobDeleteData,
@@ -126,7 +132,8 @@ export const MAINTENANCE_CONCURRENCY = 5;
  * {@link BlobObjects}, `file-library-hash`, `file-library-hash-org` → {@link FileLibraryHashJob},
  * `file-library-backfill` → {@link FileLibraryBackfill}, `platform-icon-delete` →
  * {@link PlatformIconObjects}, `device-conversation-notice` → {@link ConversationNoticeDelivery},
- * `idle-compaction` → {@link IdleCompactionJob}, `device-loopback-refresh` → {@link LoopbackGrants}). The name of a periodic job (a `@LockedCron` / `@LockedInterval` job,
+ * `idle-compaction` → {@link IdleCompactionJob}, `device-loopback-refresh` → {@link LoopbackGrants}, `device-host-services-stop` →
+ * {@link HostServiceAccess}). The name of a periodic job (a `@LockedCron` / `@LockedInterval` job,
  * such as `sandbox-suspend-idle`) runs that job's body once ({@link ScheduledRuns.runNow}), as the
  * maintenance handlers did when those jobs were schedulers on this queue: an operator's or a
  * test's one-off run, not a second schedule (decision R23 of the Nest kernel spec). Any other
@@ -175,6 +182,8 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(EventCoalescer) private readonly coalescer: Pick<EventCoalescer, "flush">,
     @Inject(IdleCompactionJob) private readonly idleCompaction: Pick<IdleCompactionJob, "fire">,
     @Inject(LoopbackGrants) private readonly loopback: Pick<LoopbackGrants, "refresh">,
+    @Inject(HostServiceAccess)
+    private readonly hostServices: Pick<HostServiceAccess, "stopForExtension">,
   ) {
     super();
   }
@@ -335,6 +344,11 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
           AbortSignal.timeout(LOOPBACK_REFRESH_TIMEOUT_MS),
         );
         return;
+      // a switched-off extension's host services on the machines that run them (local agents
+      // spec, call 5)
+      case HOST_SERVICES_STOP_JOB:
+        await this.hostServices.stopForExtension(job.data as HostServicesStopJobData);
+        return;
       // a large idle conversation's compaction before its prompt cache expires (idle compaction §4.3)
       case IDLE_COMPACTION_JOB:
         await this.idleCompaction.fire(job.data as IdleCompactionJobInput);
@@ -390,6 +404,8 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     PlatformIconObjectsModule,
     // a deleted conversation's notice to its device's services
     ConversationNoticesModule,
+    // a switched-off extension's host services stop
+    ExtensionDeviceAccessModule,
     QueueModule.registerQueue(MAINTENANCE_QUEUE_NAME),
   ],
   providers: [

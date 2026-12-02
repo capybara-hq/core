@@ -193,6 +193,10 @@ export type DeviceAccessBackend = Pick<
   | "grantLoopbackPort"
   | "revokeLoopbackPort"
   | "loopbackPorts"
+  | "ensureHostService"
+  | "hostRequest"
+  | "stopHostService"
+  | "personalDevices"
 >;
 
 /** What `ctx.triggers` calls through (`TriggerEventsService`). */
@@ -771,6 +775,8 @@ export function createExtensionContext(
           // read from the approved manifest: an upgrade adding it waits for approval again
           loopbackPorts: perms.deviceAccess?.loopbackPorts === true,
           siteAccess: perms.deviceAccess?.siteAccess === true,
+          // read from the approved manifest: only these may run outside the device sandbox
+          hostServices: [...(perms.deviceAccess?.hostServices ?? [])],
         };
         const hostNotAvailable = () =>
           new DeviceAccessError("host_not_declared", "Host device services are not available yet.");
@@ -797,20 +803,13 @@ export function createExtensionContext(
           requestSiteAccess: (call, ask) => backend().requestSiteAccess(caller, call, ask),
           siteGrants: async (scope) => backend().siteGrants(caller, scope),
           revokeSiteGrant: async (scope) => backend().revokeSiteGrant(caller, scope),
-          // stubs until the kernel implements host services (later tasks)
-          ensureHostService: async () => {
-            throw hostNotAvailable();
-          },
-          hostRequest: async () => {
-            throw hostNotAvailable();
-          },
+          // host services: the approved manifest's hostServices, on the person's own machine
+          ensureHostService: async (at, spec) => backend().ensureHostService(caller, at, spec),
+          hostRequest: async (at, req) => backend().hostRequest(caller, at, req),
+          stopHostService: async (at, service) => backend().stopHostService(caller, at, service),
+          personalDevices: async (args) => backend().personalDevices(caller, args),
+          // stub until the kernel stores service events (host device services, later task)
           onServiceEvent: () => {
-            throw hostNotAvailable();
-          },
-          stopHostService: async () => {
-            throw hostNotAvailable();
-          },
-          personalDevices: async () => {
             throw hostNotAvailable();
           },
         } satisfies DeviceAccessCtx;
