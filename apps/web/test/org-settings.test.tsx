@@ -1,4 +1,4 @@
-import { cleanup, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -337,16 +337,16 @@ it("clears organization overrides, shows settled usage and distinguishes an inhe
   expect(await screen.findByText("Priced usage · 1.000000000000000001 EUR")).toBeTruthy();
   expect(screen.getByText(/5 unpriced tokens and 9 tokens/)).toBeTruthy();
   expect(screen.getByText("Tokens · 12")).toBeTruthy();
-  const user = userEvent.setup();
-  await user.clear(screen.getByRole("textbox", { name: "Organization budget · Token limit" }));
+  const tokenLimit = screen.getByRole("textbox", { name: "Organization budget · Token limit" });
+  fireEvent.change(tokenLimit, { target: { value: "" } });
   const cap = screen.getByRole("textbox", { name: en.modelBudgets.concurrency });
   expect(cap).toHaveProperty("value", "0");
-  await user.clear(cap);
-  await user.click(screen.getByRole("button", { name: en.orgSettings.save }));
+  fireEvent.change(cap, { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: en.orgSettings.save }));
+  await vi.waitFor(() => expect(client.getQueryState(memberKey)?.isInvalidated).toBe(true));
   expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({
     modelBudgets: null,
     memberRunConcurrency: null,
   });
-  await vi.waitFor(() => expect(client.getQueryState(memberKey)?.isInvalidated).toBe(true));
   expect(client.getQueryState(otherKey)?.isInvalidated).toBe(false);
 });
