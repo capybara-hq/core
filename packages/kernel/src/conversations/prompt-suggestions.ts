@@ -499,6 +499,7 @@ export class PromptSuggestionGenerator {
   ): Promise<ConversationEvent | undefined> {
     const event: AppendEvent = {
       type: "usage",
+      usageAccountRunId: runId,
       idemKey: usageIdemKey(runId),
       payload: {
         step: 0,

@@ -44,7 +44,8 @@ describe("OrgQuota", () => {
   it("admits another member while one member is saturated and fences expired holders", async () => {
     const replica = redis.duplicate();
     try {
-      const quotas = [new OrgQuota(redis), new OrgQuota(replica)];
+      const q = new OrgQuota(redis);
+      const quotas = [q, new OrgQuota(replica)];
       const alice = { accountId: "alice", limit: 1 };
       const bob = { accountId: "bob", limit: 1 };
       const orgKey = "capk:org-runs:o1";
@@ -56,12 +57,11 @@ describe("OrgQuota", () => {
       const old = `run/${winners.indexOf(true)}`;
       expect(await redis.zrange(orgKey, 0, -1)).toEqual([old]);
       expect(await redis.zrange(memberKey, 0, -1)).toEqual([old]);
-      const q = quotas[0];
       expect(await q.tryEnter("o1", "other/1", 2, 60_000, bob)).toBe(true);
       expect(await q.tryEnter("o1", "third/1", 2, 60_000, { accountId: "third", limit: 1 })).toBe(
         false,
       );
-      await redis.multi().zadd(orgKey, 0, old).zadd(memberKey, 0, old).exec();
+      await redis.multi().zadd(orgKey, "0", old).zadd(memberKey, "0", old).exec();
       expect(await q.tryEnter("o1", "run/new", 2, 60_000, alice)).toBe(true);
       expect(await q.renew("o1", old, 60_000, alice)).toBe(false);
       await q.leave("o1", old, alice);

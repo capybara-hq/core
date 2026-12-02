@@ -1,11 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { EventLog } from "../../src/conversations/event-log.js";
+import { PromptSuggestionGenerator } from "../../src/conversations/prompt-suggestions.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { readSettledModelUsage } from "../../src/models/budget-counters.js";
+import type { HookRunner } from "../../src/runtime/hook-calls.js";
 import { ProviderRegistry, prepareModelStream } from "../../src/runtime/providers.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -88,7 +91,7 @@ function prepare(api: TestKernel, conversationId: string, hooks?: HookRunner) {
     const { provider } = await api.app.get(ProviderRegistry).resolve(orgId, model);
     return prepareModelStream(
       provider,
-      { model: model.model, system: [], messages: [], tools: [], maxOutputTokens: 8 },
+      { model: model.model, system: [], messages: [], tools: [], maxOutputTokens: 8, params: {} },
       {
         ...model,
         orgId,
@@ -231,17 +234,49 @@ it("lets the existing policy hook deny a call before checking an exhausted budge
   await setPolicy({ modelBudgets: { org: { tokens: 0 } } });
   const hooks: HookRunner = {
     has: () => true,
-    run: vi
-      .fn()
-      .mockResolvedValue({
-        allowed: false,
-        plugin: "policy",
-        reason: "Refused by policy",
-        cause: "deny",
-      }),
+    run: vi.fn().mockResolvedValue({
+      allowed: false,
+      plugin: "policy",
+      reason: "Refused by policy",
+      cause: "deny",
+    }),
   };
   await expect(prepare(apiA, conversationA, hooks)).rejects.toMatchObject({
     code: "model.hook_denied",
   });
   expect(hooks.run).toHaveBeenCalledOnce();
+});
+
+it("attributes a run-less prompt suggestion to the triggering account", async () => {
+  const trigger = await accountsFor(db).createLocal({
+    login: "budget-trigger",
+    displayName: "Budget trigger",
+    password: PW,
+  });
+  const runId = randomUUID();
+  await db
+    .insertInto("runs")
+    .values({
+      id: runId,
+      conversation_id: conversationB,
+      status: "completed",
+      agent_version: 1,
+      trigger_account_id: trigger.id,
+      trigger_seq: 0,
+    })
+    .execute();
+  const written = await withOrgScope(orgId, () =>
+    apiB.app.get(PromptSuggestionGenerator).writeUsage(conversationB, runId, {
+      ...model,
+      usage: { inputTokens: 7, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    }),
+  );
+  expect(written).toMatchObject({ type: "usage", runId: null, payload: { purpose: "suggestion" } });
+  expect(await readSettledModelUsage(db, orgId, trigger.id, new Date())).toMatchObject({
+    org: { tokens: "8" },
+    member: { tokens: "8" },
+  });
+  expect(await readSettledModelUsage(db, orgId, accountId, new Date())).toMatchObject({
+    member: { tokens: "0" },
+  });
 });

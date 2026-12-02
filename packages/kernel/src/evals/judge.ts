@@ -1,7 +1,11 @@
 import { isModelError, type ModelUsage } from "@capybara-hq/plugin-sdk";
 import { ApiError } from "../errors.js";
 import { ExtensionUnloadedError } from "../extensions/inflight.js";
-import type { ModelBudgetSite } from "../models/budget-admission.js";
+import {
+  type ModelBudgetErrorDetail,
+  ModelBudgetRefused,
+  type ModelBudgetSite,
+} from "../models/budget-admission.js";
 import { type ModelPurposesService, PurposeAttemptError } from "../models/purposes.js";
 import type { HookDenial, HookRunner } from "../runtime/hook-calls.js";
 import { usageTokens } from "./budget.js";
@@ -71,6 +75,8 @@ export interface JudgeVerdict {
  * `tokens` 是应计入预算的用量（解析失败 = 实际用量；请求发出后失败 = 估算；发出之前失败 = 0）。
  */
 export interface JudgeFailure {
+  message?: string;
+  budget?: ModelBudgetErrorDetail;
   error: string;
   provider?: string;
   model?: string;
@@ -184,6 +190,15 @@ export async function judge(
         provider: err.provider,
         model: err.model,
         tokens: err.tokens,
+        usage: err.usage,
+      };
+    }
+    if (err instanceof ModelBudgetRefused) {
+      return {
+        error: err.code,
+        message: err.message,
+        ...(err.budgetDetail && { budget: err.budgetDetail }),
+        tokens: 0,
       };
     }
     return { error: failureCode(err), tokens: 0 };

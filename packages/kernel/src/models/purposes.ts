@@ -261,13 +261,20 @@ export class PurposePutDto extends createZodDto(PURPOSE_PUT, "ModelPurposePut") 
  * 与评测回放一致），`cause` 是原始错误。请求发出之前的失败（未映射、模型不可用）原样抛出。
  */
 export class PurposeAttemptError extends Error {
+  readonly usage: ModelUsage;
+  get tokens(): number {
+    return this.usage.inputTokens + this.usage.outputTokens;
+  }
+
   constructor(
     override readonly cause: unknown,
-    readonly tokens: number,
+    inputTokens: number,
     readonly provider: string,
     readonly model: string,
+    outputTokens = 0,
   ) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.usage = { inputTokens, outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0 };
     this.name = "PurposeAttemptError";
   }
 }
@@ -779,9 +786,14 @@ export class ModelPurposesService {
         model: target.model.model,
       };
     } catch (err) {
-      const tokens =
-        estimateTokens(request.messages, request.system, request.tools) + Math.ceil(chars / 4);
-      throw new PurposeAttemptError(err, tokens, target.model.provider, target.model.model);
+      const input = estimateTokens(request.messages, request.system, request.tools);
+      throw new PurposeAttemptError(
+        err,
+        input,
+        target.model.provider,
+        target.model.model,
+        Math.ceil(chars / 4),
+      );
     }
   }
 }

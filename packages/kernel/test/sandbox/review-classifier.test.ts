@@ -21,6 +21,7 @@ import {
 } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ModelPurposesService } from "../../src/models/purposes.js";
 import { estimateTokens } from "../../src/runtime/context/tokens.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
@@ -197,24 +198,26 @@ const answerText = (text: string) =>
 
 let callSeq = 0;
 const call = (over: Partial<ReviewInput & ReviewCall> = {}): Promise<ReviewVerdict> =>
-  review.review({
-    orgId,
-    conversationId: conv,
-    runId,
-    accountId: ownerId,
-    agentId,
-    agentVersion: 1,
-    conversationKind: "chat",
-    toolKey: "Bash",
-    input: { command: UNSURE_COMMAND },
-    mode: "auto",
-    workspace: WORKSPACE,
-    attended: true,
-    step: 3,
-    callId: `call-${++callSeq}`,
-    signal: new AbortController().signal,
-    ...over,
-  });
+  withOrgScope(orgId, () =>
+    review.review({
+      orgId,
+      conversationId: conv,
+      runId,
+      accountId: ownerId,
+      agentId,
+      agentVersion: 1,
+      conversationKind: "chat",
+      toolKey: "Bash",
+      input: { command: UNSURE_COMMAND },
+      mode: "auto",
+      workspace: WORKSPACE,
+      attended: true,
+      step: 3,
+      callId: `call-${++callSeq}`,
+      signal: new AbortController().signal,
+      ...over,
+    }),
+  );
 
 const reviewChats = () => chatSpy.mock.calls.filter((c) => c[1] === "review");
 /** The request as the classifier sent it (the spy sees it before the model and params are added). */
@@ -374,6 +377,25 @@ describe("the classifier's answer parsing", () => {
 });
 
 describe("CommandReviewService", () => {
+  it("denies an unsure command with the budget refusal without asking for approval", async () => {
+    answer("allow");
+    await db
+      .updateTable("orgs")
+      .set({
+        settings: JSON.stringify({ modelBudgets: { org: { tokens: 0 } } }),
+      })
+      .where("id", "=", orgId)
+      .execute();
+    const beforeSend = vi.fn();
+    await expect(call({ beforeSend })).resolves.toMatchObject({
+      decision: "deny",
+      by: "classifier",
+      reason: expect.stringContaining("monthly organization token budget"),
+    });
+    expect(beforeSend).not.toHaveBeenCalled();
+    expect(await reviewUsage()).toEqual([]);
+  });
+
   it("a device service launch's entry reaches the rules: allowed by allow.service, no classifier", async () => {
     const entry = `${WORKSPACE}/svc-files/browser/daemon.mjs`;
     const command = `node ${entry}`;
@@ -1706,25 +1728,27 @@ describe("the loopback port review", () => {
   const loopback = (
     over: Partial<Parameters<CommandReviewService["reviewLoopbackPort"]>[0]> = {},
   ) =>
-    review.reviewLoopbackPort({
-      orgId,
-      conversationId: conv,
-      runId,
-      step: 3,
-      callId: `call-${++callSeq}`,
-      signal: new AbortController().signal,
-      accountId: ownerId,
-      agentId,
-      agentVersion: 1,
-      conversationKind: "chat",
-      profile: "approve-for-me",
-      attended: true,
-      service: "browser.browser",
-      port: 3999,
-      url: "http://127.0.0.1:3999/",
-      database: false,
-      ...over,
-    });
+    withOrgScope(orgId, () =>
+      review.reviewLoopbackPort({
+        orgId,
+        conversationId: conv,
+        runId,
+        step: 3,
+        callId: `call-${++callSeq}`,
+        signal: new AbortController().signal,
+        accountId: ownerId,
+        agentId,
+        agentVersion: 1,
+        conversationKind: "chat",
+        profile: "approve-for-me",
+        attended: true,
+        service: "browser.browser",
+        port: 3999,
+        url: "http://127.0.0.1:3999/",
+        database: false,
+        ...over,
+      }),
+    );
 
   it("reviews a loopback port with the classifier under approve-for-me", async () => {
     answer("allow", "The person asked to test the local server.");
@@ -1818,25 +1842,27 @@ describe("site access review", () => {
   const reviewSite = (
     over: Partial<Parameters<CommandReviewService["reviewSiteAccess"]>[0]> = {},
   ) =>
-    review.reviewSiteAccess({
-      orgId,
-      conversationId: conv,
-      runId,
-      step: 3,
-      callId: `call-${++callSeq}`,
-      signal: new AbortController().signal,
-      accountId: ownerId,
-      agentId,
-      agentVersion: 1,
-      conversationKind: "chat",
-      profile: "approve-for-me",
-      attended: true,
-      service: "browser.browser",
-      origin,
-      action: "evaluate",
-      detail,
-      ...over,
-    });
+    withOrgScope(orgId, () =>
+      review.reviewSiteAccess({
+        orgId,
+        conversationId: conv,
+        runId,
+        step: 3,
+        callId: `call-${++callSeq}`,
+        signal: new AbortController().signal,
+        accountId: ownerId,
+        agentId,
+        agentVersion: 1,
+        conversationKind: "chat",
+        profile: "approve-for-me",
+        attended: true,
+        service: "browser.browser",
+        origin,
+        action: "evaluate",
+        detail,
+        ...over,
+      }),
+    );
 
   function siteAnswer(decision: "allow" | "ask" | "deny", reason = "Scripted decision.") {
     scriptRules([

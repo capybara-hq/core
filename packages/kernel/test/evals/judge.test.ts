@@ -210,12 +210,12 @@ describe("judge", () => {
     });
   });
 
-  it("请求失败：发出后失败按估算给出 tokens；发出前失败（未映射）tokens 为 0", async () => {
+  it("keeps input and output estimates after dispatch and charges zero before dispatch", async () => {
     const sent = await judge(
       {
         purposes: {
           async chat() {
-            throw new PurposeAttemptError(new ModelError("overloaded", "busy"), 33, "p", "m");
+            throw new PurposeAttemptError(new ModelError("overloaded", "busy"), 30, "p", "m", 3);
           },
         },
       },
@@ -223,7 +223,13 @@ describe("judge", () => {
       input,
       new AbortController().signal,
     );
-    expect(sent).toEqual({ error: "model.overloaded", provider: "p", model: "m", tokens: 33 });
+    expect(sent).toEqual({
+      error: "model.overloaded",
+      provider: "p",
+      model: "m",
+      tokens: 33,
+      usage: { inputTokens: 30, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    });
     const unmapped = await judge(
       {
         purposes: {
@@ -626,6 +632,28 @@ describe("评委与运行停下（T6 补测）", () => {
     await waitFor(async () => evalModelState().inflight === 0, 5_000, "judge done", 25);
     await new Promise((x) => setTimeout(x, 200));
   };
+
+  it("persists the member token refusal when the judge is denied", async () => {
+    const setId = await echoSet("member limit");
+    beforeJudgeHook = async () => {
+      await db
+        .updateTable("orgs")
+        .set({ settings: JSON.stringify({ modelBudgets: { memberDefault: { tokens: 0 } } }) })
+        .where("id", "=", orgId)
+        .execute();
+    };
+    const id = await start(setId);
+    const { r } = await settledJudge(id);
+    expect(r).toMatchObject({
+      judge_status: "error",
+      judge: {
+        error: "model.budget_exceeded",
+        message: expect.any(String),
+        budget: { scope: "member", constraint: "tokens", resetAt: expect.any(String) },
+      },
+    });
+    expect(judgeRequests()).toHaveLength(0);
+  });
 
   it("评委在途时取消：评委记 skipped，迟到的结论写不进来，运行 cancelled", async () => {
     const setId = await echoSet("cancel judge");

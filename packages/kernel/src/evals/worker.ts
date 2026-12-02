@@ -17,6 +17,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { type ModelBudgetErrorDetail, ModelBudgetRefused } from "../models/budget-admission.js";
 import { recordSettledModelUsage } from "../models/budget-counters.js";
 import { readPriceSnapshot } from "../models/price-snapshot.js";
 import { ModelPurposesService, PurposeAttemptError } from "../models/purposes.js";
@@ -114,6 +115,7 @@ interface EvalWorkerDeps {
 }
 
 interface Failure {
+  budget?: ModelBudgetErrorDetail;
   retryable: boolean;
   code: string;
   message: string;
@@ -166,6 +168,14 @@ export function replayLoopDeps(
 
 /** 回放出错的分类（与运行时的降级梯子同一套码）。 */
 function classify(err: unknown): Failure {
+  if (err instanceof ModelBudgetRefused || err instanceof RunError) {
+    return {
+      retryable: false,
+      code: err.code,
+      message: err.message,
+      ...(err.budgetDetail && { budget: err.budgetDetail }),
+    };
+  }
   if (err instanceof ModelRequestDenied) {
     return { retryable: false, code: err.code, message: err.message, denial: err.verdict };
   }
@@ -180,8 +190,6 @@ function classify(err: unknown): Failure {
   if (err instanceof MediaUnavailableError) {
     return { retryable: true, code: "run.storage_unavailable", message: err.message };
   }
-  // 整轮回放的 loop 失败（降级梯子已在 loop 内重试过）：沿用运行时的码
-  if (err instanceof RunError) return { retryable: false, code: err.code, message: err.message };
   // 供应商插件在请求途中被撤销 / 升级 / 重新加载：与运行时一致按可重试处理，重试时实时取到新实例
   if (isPluginUnloaded(err) || err instanceof ProviderListError) {
     return {
@@ -464,7 +472,7 @@ export class EvalWorker {
     data: EvalJobData,
     resultId: string,
     claim: string,
-    error: { code: string; message: string },
+    error: { code: string; message: string; budget?: ModelBudgetErrorDetail },
     denial?: AuditEntry,
   ): Promise<boolean> {
     const db = this.d.db;
@@ -487,7 +495,7 @@ export class EvalWorker {
   private async writeResultErrorIn(
     resultId: string,
     claim: string,
-    error: { code: string; message: string },
+    error: { code: string; message: string; budget?: ModelBudgetErrorDetail },
     denial?: AuditEntry,
   ): Promise<boolean> {
     const db = this.d.db;
@@ -616,7 +624,7 @@ export class EvalWorker {
           // 已发出的请求没有正常收完：按估算计入预算（与成功的请求走同一个原子累加，越限同样置 capped）。
           // 不以认领为条件：钱已经花出去了
           if (err instanceof ReplayAttemptError) {
-            await this.consumeDirectUsage(data.orgId, runId, err.tokens, resolved.model);
+            await this.consumeDirectUsage(data.orgId, runId, err.tokens, resolved.model, err.usage);
           }
           if (signal.aborted) throw new Aborted();
           const f = classify(err instanceof ReplayAttemptError ? err.cause : err);
@@ -636,7 +644,13 @@ export class EvalWorker {
         const entry =
           f.denial && evalDeniedAudit({ ...data, resultId: r.id, evaluation: "step" }, f.denial);
         if (
-          await this.resultError(data, r.id, claim, { code: f.code, message: f.message }, entry)
+          await this.resultError(
+            data,
+            r.id,
+            claim,
+            { code: f.code, message: f.message, ...(f.budget && { budget: f.budget }) },
+            entry,
+          )
         ) {
           return;
         }
@@ -753,7 +767,7 @@ export class EvalWorker {
       } catch (err) {
         // 中止时已发出的评委请求：按估算计费（与失败的回放尝试一致）
         if (err instanceof PurposeAttemptError) {
-          await this.consumeDirectUsage(data.orgId, data.runId, err.tokens, err);
+          await this.consumeDirectUsage(data.orgId, data.runId, err.tokens, err, err.usage);
         }
         if (signal.aborted) throw new Aborted();
         throw err;
@@ -790,6 +804,8 @@ export class EvalWorker {
       "error" in v
         ? {
             error: v.error,
+            ...(v.message && { message: v.message }),
+            ...(v.budget && { budget: v.budget }),
             ...(v.provider !== undefined && { provider: v.provider }),
             ...(v.model !== undefined && { model: v.model }),
           }
@@ -903,7 +919,11 @@ export class EvalWorker {
       // 下一次执行删掉这次的评测对话、从头重跑（C6）；用尽后 failed 事件把结果记 error
       if (!isReplayFailure(err)) throw err;
       const f = classify(err);
-      await this.resultError(data, resultId, claim, { code: f.code, message: f.message });
+      await this.resultError(data, resultId, claim, {
+        code: f.code,
+        message: f.message,
+        ...(f.budget && { budget: f.budget }),
+      });
       return;
     }
     if (signal.aborted) throw new Aborted();
@@ -961,7 +981,7 @@ export class EvalWorker {
   ): Promise<{ capped: boolean }> {
     const db = this.d.db;
     const result = await consumeTokens(db, runId, tokens);
-    if (!ref.provider || !ref.model) return result;
+    if (!usage || !ref.provider || !ref.model) return result;
     const run = await db
       .selectFrom("eval_runs")
       .select(["org_id", "created_by", sql<Date>`now()`.as("settled_at")])
@@ -973,12 +993,7 @@ export class EvalWorker {
         orgId: run.org_id,
         accountId: run.created_by,
         at: run.settled_at,
-        usage: usage ?? {
-          inputTokens: tokens,
-          outputTokens: 0,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-        },
+        usage,
         snapshot: await readPriceSnapshot(db, { provider: ref.provider, model: ref.model }),
       });
     }

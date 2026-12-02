@@ -208,11 +208,18 @@ function withInstructions(def: AgentDefinition, instructions: string | undefined
  * `cause` 是原始错误（调用方按它分类重试）。请求发出之前的失败（解析模型、取附件）原样抛出，不计费。
  */
 export class ReplayAttemptError extends Error {
+  readonly usage: ModelUsage;
+  get tokens(): number {
+    return this.usage.inputTokens + this.usage.outputTokens;
+  }
+
   constructor(
     override readonly cause: unknown,
-    readonly tokens: number,
+    inputTokens: number,
+    outputTokens = 0,
   ) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.usage = { inputTokens, outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0 };
     this.name = "ReplayAttemptError";
   }
 }
@@ -329,7 +336,7 @@ export async function replayStep(
     // 请求已发出：供应商流里不带中途用量（model-provider@2 只在 message_complete 给 usage），
     // 按估算计费——输入 = 与运行时同一个估算器，输出 = 已流出的字符数 / 4
     const input = estimateTokens(request.messages, request.system, request.tools, mediaTokens);
-    throw new ReplayAttemptError(err, input + Math.ceil(streamedChars / 4));
+    throw new ReplayAttemptError(err, input, Math.ceil(streamedChars / 4));
   }
   return {
     baseline,

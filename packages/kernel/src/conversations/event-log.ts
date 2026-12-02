@@ -11,6 +11,7 @@ import type { KernelLogger } from "../log.js";
 import { recordSettledModelUsage, settledUsageBucket } from "../models/budget-counters.js";
 import { readPriceSnapshots } from "../models/price-snapshot.js";
 import { PushOwed, PushOwedModule } from "../push/push-owed.js";
+import { currentExecutionClaim } from "../runtime/run-execution.js";
 import { runPrincipalAccount } from "../runtime/run-principal.js";
 import type { DeliveryScope, ScopeArtifact } from "./delivery-scope.js";
 import {
@@ -30,6 +31,8 @@ export interface EventBus {
 export interface AppendEvent {
   type: ConversationEventType;
   runId?: string;
+  /** For a run-less usage event, the persisted run whose trigger account incurred it. */
+  usageAccountRunId?: string;
   /** 幂等键：同一会话内已有同键事件时返回已有事件，不分配新 seq。 */
   idemKey?: string;
   payload: unknown;
@@ -676,21 +679,28 @@ export class EventLog {
     // Only the inserted rows count. Replay seeds bypass the live append, and an event
     // referencing a run of another conversation cannot settle usage for this conversation.
     const actors = new Map<string, { accountId: string | null } | undefined>();
-    const freshUsage = inserted
-      .filter((row) => row.type === "usage")
-      .map((row) => toEvent(row, true))
-      .filter((event) => event.type === "usage")
-      // All rows use the transaction timestamp. Take bucket locks in a stable order across runs.
-      .sort((a, b) =>
-        settledUsageBucket(a.payload.priceSnapshot ?? null).localeCompare(
-          settledUsageBucket(b.payload.priceSnapshot ?? null),
-          "en",
-        ),
-      );
+    const freshUsage = inserted.flatMap((row) => {
+      if (row.type !== "usage") return [];
+      const event = toEvent(row, true);
+      if (event.type !== "usage") return [];
+      const inputIndex = fresh[Number(row.seq) - base - 1];
+      const sourceRunId =
+        event.runId ??
+        (inputIndex === undefined ? undefined : events[inputIndex]?.usageAccountRunId);
+      return [{ event, sourceRunId }];
+    });
+    // All rows use the transaction timestamp. Take bucket locks in a stable order across runs.
+    freshUsage.sort((a, b) =>
+      settledUsageBucket(a.event.payload.priceSnapshot ?? null).localeCompare(
+        settledUsageBucket(b.event.payload.priceSnapshot ?? null),
+        "en",
+      ),
+    );
+    const claim = currentExecutionClaim();
     let conversationAccount: string | undefined;
-    for (const event of freshUsage) {
+    for (const { event, sourceRunId } of freshUsage) {
       let accountId: string | null;
-      if (event.runId === null) {
+      if (sourceRunId === undefined) {
         conversationAccount ??= (
           await t
             .selectFrom("conversations")
@@ -701,21 +711,34 @@ export class EventLog {
         ).account_id;
         accountId = conversationAccount;
       } else {
-        if (!actors.has(event.runId)) {
+        if (!actors.has(sourceRunId)) {
+          // Device review can surface its usage on the root log while a child owns the run.
+          const owningConversation =
+            event.payload.purpose === "review" &&
+            claim?.runId === sourceRunId &&
+            claim.rootId === conversationId &&
+            claim.orgId === conv.org_id
+              ? claim.conversationId
+              : conversationId;
           const run = await t
             .selectFrom("runs")
             .select(["id", "trigger_account_id", "budget_run_id", "compact_origin"])
-            .where("id", "=", event.runId)
-            .where("conversation_id", "=", conversationId)
+            .where("id", "=", sourceRunId)
+            .where("conversation_id", "=", owningConversation)
             .executeTakeFirst();
           actors.set(
-            event.runId,
+            sourceRunId,
             run && {
-              accountId: (await runPrincipalAccount(t.db, run, conv.kind)) ?? null,
+              accountId:
+                (await runPrincipalAccount(
+                  t.db,
+                  run,
+                  owningConversation === conversationId ? conv.kind : "subagent",
+                )) ?? null,
             },
           );
         }
-        const actor = actors.get(event.runId);
+        const actor = actors.get(sourceRunId);
         if (!actor) continue;
         accountId = actor.accountId;
       }

@@ -40,7 +40,7 @@ export async function readModelBudgetAccount(
   site?: ModelBudgetSite,
 ): Promise<string | null> {
   const claim = currentExecutionClaim();
-  const source = site ?? (claim?.orgId === orgId ? claim : undefined);
+  const source = site && "evalRunId" in site ? site : claim?.orgId === orgId ? claim : site;
   if (!source) return null;
   if ("evalRunId" in source) {
     const evalRun = await db
