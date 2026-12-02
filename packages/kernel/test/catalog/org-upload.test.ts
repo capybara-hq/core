@@ -486,6 +486,23 @@ describe("org plugin upload without an extension", () => {
     await expectNoCodeUploadWrites("with-ext", bytes);
   });
 
+  // Pins spec call 2 of docs/superpowers/specs/2026-12-01-local-agents-design.md: host device
+  // services are only for platform-trusted plugins. Org uploads carry no code at all, so the
+  // declaration is refused with the rest of the extension; the platform import accepts it.
+  it("refuses an org upload whose extension declares hostServices", async () => {
+    const opts = {
+      extension: {
+        manifest: {
+          permissions: { deviceAccess: { services: ["x"], hostServices: ["x"] } },
+        },
+      },
+    };
+    const bytes = await skillPlugin("with-host-services", opts);
+    expect(errorOf(await upload(env.boss, orgA, bytes))).toEqual([403, "catalog.org_upload_code"]);
+    await expectNoCodeUploadWrites("with-host-services", bytes);
+    await importPlugin(env, bytes);
+  });
+
   it("refuses a package with browser client code before staging it", async () => {
     const entry = "./dist/client/client.mjs";
     const code = "export default {};";
