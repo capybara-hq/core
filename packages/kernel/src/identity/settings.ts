@@ -301,8 +301,8 @@ export const DEPLOYMENT_SETTINGS = z.object({
   orgCreation: z.enum(["anyone", "super_admin"]).default("anyone"),
   /** 按组织覆盖运行并发上限（orgId → 上限）；未列出的组织用 `runtime.orgConcurrency`。 */
   runConcurrencyOverrides: z.record(z.string().min(1), z.number().int().positive()).default({}),
-  /** 模型价格表（`model_prices`）的币种；只用于显示估算成本，不做换算。 */
   modelBudgets: PlatformModelBudgetsSchema.default({}),
+  /** The currency of model prices used for cost estimates, without conversion. */
   priceCurrency: PriceCurrency.default(DEFAULT_PRICE_CURRENCY),
   /** 按组织覆盖沙箱 cpu / 内存（orgId → 覆盖，C19）；只对之后新建的沙箱生效。组织管理员只读。 */
   sandboxLimitOverrides: z.record(z.string().min(1), SANDBOX_LIMIT_OVERRIDE).default({}),

@@ -291,9 +291,10 @@ export const OrgSettingsSchema = z.object({
   deviceNetwork: OrgDeviceSandboxStoredSchema.shape.deviceNetwork,
   /** The org's default device provider; absent follows the platform. */
   deviceDefaultProvider: DeviceProviderName.optional().catch(undefined),
-  /** Overrides `runtime.wakeOnBackgroundTask`; absent follows the deployment. */
-  modelBudgets: OrgModelBudgetsSchema.optional(),
+  // Admission validates the raw policy separately. General org reads tolerate malformed budgets.
+  modelBudgets: OrgModelBudgetsSchema.optional().catch(undefined),
   memberRunConcurrency: z.number().int().nonnegative().optional(),
+  /** Overrides `runtime.wakeOnBackgroundTask`; absent follows the deployment. */
   wakeOnBackgroundTask: z.boolean().optional().catch(undefined),
   /** The org's default time zone (run context spec §3.3); absent = UTC. */
   timeZone: IanaTimeZone.optional().catch(undefined),
@@ -471,9 +472,9 @@ export interface OrgSettingsDeployment {
   externalSharing: ExternalSharingView;
   /** The longest expiry a share may take, in days. */
   shareMaxExpiryDays: number;
-  /** The platform's prompt suggestions switch (off: the org's own switch has no effect). */
   modelBudgets: PlatformModelBudgets;
   memberRunConcurrency: number;
+  /** The platform's prompt suggestions switch (off: the org's own switch has no effect). */
   promptSuggestions: "on" | "off";
 }
 
@@ -1127,7 +1128,8 @@ export class OrgSettingsService {
     if (after.promptCache === undefined) delete after.promptCache;
     if (after.externalSharing === undefined) delete after.externalSharing;
     if (after.promptSuggestions === undefined) delete after.promptSuggestions;
-    if (sameSettings(before, after)) return before;
+    const clearsStoredBudget = patch.modelBudgets === null && Object.hasOwn(stored, "modelBudgets");
+    if (!clearsStoredBudget && sameSettings(before, after)) return before;
     // Lock order: the org row (orgLock above), then the theme's catalog item and its row FOR
     // SHARE (assertThemeOnIn), then the check, so no scope writer changes what it read first
     if (patch.theme?.id != null && patch.theme.id !== before.theme?.id) {
@@ -1155,6 +1157,10 @@ export class OrgSettingsService {
       ...rest
     } = stored;
     const written: Record<string, unknown> = { ...rest, ...after };
+    // Only an explicit budget change may repair a malformed raw policy and reopen admission.
+    if (patch.modelBudgets === undefined && Object.hasOwn(stored, "modelBudgets")) {
+      written.modelBudgets = stored.modelBudgets;
+    }
     written.automations =
       patch.automations === undefined && Object.hasOwn(stored, "automations")
         ? stored.automations

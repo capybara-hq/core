@@ -56,13 +56,13 @@ function constrain(budget: ModelBudget, ceiling: ModelBudget = {}): ModelBudget 
   return result;
 }
 
+export const StoredMemberBudgetsSchema = z
+  .custom<Record<string, unknown>>((v) => v !== null && typeof v === "object" && !Array.isArray(v))
+  .optional();
+
 const StoredFields = z.object({
   modelBudgets: OrgModelBudgetsSchema.optional(),
-  memberModelBudgets: z
-    .custom<Record<string, unknown>>(
-      (v) => v !== null && typeof v === "object" && !Array.isArray(v),
-    )
-    .optional(),
+  memberModelBudgets: StoredMemberBudgetsSchema,
 });
 
 export function readMemberBudget(raw: unknown, accountId: string) {

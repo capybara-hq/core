@@ -13,6 +13,7 @@ import {
   readMemberBudget,
   readPlatformModelBudgets,
   resolveModelBudgets,
+  StoredMemberBudgetsSchema,
 } from "../models/budget-policy.js";
 import { Offboarding, type OffboardResult } from "./offboarding.js";
 import { OrgLock } from "./org-lock.js";
@@ -124,12 +125,10 @@ export class MembersService {
   ) {
     await this.orgLock.lockAndAuthorize(orgId, actorAccountId, "org.members.manage");
     const stored = await this.budgetSettings(orgId, targetId);
-    const previous = readMemberBudget(stored, targetId);
-    const overrides = {
-      ...(stored.memberModelBudgets as Record<string, unknown>),
-      [targetId]: budget,
-    };
+    const overrides = { ...StoredMemberBudgetsSchema.parse(stored.memberModelBudgets) };
+    const previous = Object.hasOwn(overrides, targetId) ? overrides[targetId] : null;
     if (budget === null) delete overrides[targetId];
+    else overrides[targetId] = budget;
     const updated = { ...stored, memberModelBudgets: overrides };
     await this.db
       .updateTable("orgs")

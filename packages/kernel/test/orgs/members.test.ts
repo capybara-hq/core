@@ -6,6 +6,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import type { ApiError } from "../../src/errors.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
+import { resolveModelBudgets } from "../../src/models/budget-policy.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
 import type { Org, OrgsService } from "../../src/orgs/orgs.service.js";
 import type { OrgRole } from "../../src/orgs/roles.js";
@@ -97,6 +98,27 @@ async function ownerCount(): Promise<number> {
 }
 
 describe("MembersService", () => {
+  it.each([{ tokens: 8 }, null])(
+    "repairs a malformed individual override (%j) without touching other accounts",
+    async (budget) => {
+      await members.add(org.id, B.id, "member", A.id);
+      const malformed = {
+        memberModelBudgets: { [A.id]: { tokens: "broken" }, [B.id]: { tokens: 0 } },
+      };
+      await db
+        .updateTable("orgs")
+        .set({ settings: JSON.stringify(malformed) })
+        .where("id", "=", org.id)
+        .execute();
+      expect(() => resolveModelBudgets({}, malformed, A.id)).toThrow();
+      expect(await members.setModelBudget(org.id, A.id, budget, A.id)).toEqual({
+        budget,
+        effective: budget ?? {},
+      });
+      expect((await members.modelBudget(org.id, B.id)).budget).toEqual({ tokens: 0 });
+    },
+  );
+
   it("rechecks budget management under the org lock and enforces the target membership", async () => {
     await members.add(org.id, B.id, "member", A.id);
     await expect(members.setModelBudget(org.id, A.id, { tokens: 1 }, B.id)).rejects.toMatchObject({

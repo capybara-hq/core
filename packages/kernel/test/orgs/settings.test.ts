@@ -6,6 +6,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import type { ApiError } from "../../src/errors.js";
 import { COMPACTION_SETTINGS, readPromptSuggestions } from "../../src/identity/settings.js";
+import { resolveModelBudgets } from "../../src/models/budget-policy.js";
 import {
   type DeviceNetworkSetting,
   effectivePromptSuggestions,
@@ -114,6 +115,34 @@ beforeEach(async () => {
 });
 
 describe("organization model budgets", () => {
+  it.each([{ org: { tokens: 22 } }, null])(
+    "isolates malformed org budgets until an authorized repair (%j)",
+    async (repair) => {
+      const s = settingsWith();
+      const malformed = { org: { tokens: "broken" } };
+      await db
+        .updateTable("orgs")
+        .set({ settings: JSON.stringify({ modelBudgets: malformed }) })
+        .where("id", "=", orgId)
+        .execute();
+      const raw = async () =>
+        (
+          await db
+            .selectFrom("orgs")
+            .select("settings")
+            .where("id", "=", orgId)
+            .executeTakeFirstOrThrow()
+        ).settings;
+      expect((await s.get(orgId)).modelBudgets).toBeUndefined();
+      await s.update(orgId, { locale: "zh" }, accountId);
+      expect(await raw()).toMatchObject({ modelBudgets: malformed, locale: "zh" });
+      const storedAfterLocaleUpdate = await raw();
+      expect(() => resolveModelBudgets({}, storedAfterLocaleUpdate)).toThrow();
+      await s.update(orgId, { modelBudgets: repair }, accountId);
+      expect(resolveModelBudgets({}, await raw()).org).toEqual(repair?.org ?? {});
+    },
+  );
+
   it("keeps member overrides private and preserves them across organization writes", async () => {
     const s = settingsWith();
     await db
