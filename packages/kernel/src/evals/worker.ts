@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ContentBlock } from "@capybara-hq/plugin-sdk";
+import type { ContentBlock, ModelUsage } from "@capybara-hq/plugin-sdk";
 import { isModelError, isRetryableKind, type Logger } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { DelayedError, type Job, type Worker } from "bullmq";
@@ -17,6 +17,8 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { recordSettledModelUsage } from "../models/budget-counters.js";
+import { readPriceSnapshot } from "../models/price-snapshot.js";
 import { ModelPurposesService, PurposeAttemptError } from "../models/purposes.js";
 import { KyselyCheckpointSaver } from "../runtime/checkpointer.js";
 import { type AuditEntry, evalDeniedAudit, type HookDenial } from "../runtime/hook-calls.js";
@@ -608,12 +610,14 @@ export class EvalWorker {
           return;
         }
         try {
-          out = await replayStep(this.d.replay, s, call, resolved, signal);
+          out = await replayStep(this.d.replay, s, call, resolved, signal, { evalRunId: runId });
           break;
         } catch (err) {
           // 已发出的请求没有正常收完：按估算计入预算（与成功的请求走同一个原子累加，越限同样置 capped）。
           // 不以认领为条件：钱已经花出去了
-          if (err instanceof ReplayAttemptError) await consumeTokens(db, runId, err.tokens);
+          if (err instanceof ReplayAttemptError) {
+            await this.consumeDirectUsage(data.orgId, runId, err.tokens, resolved.model);
+          }
           if (signal.aborted) throw new Aborted();
           const f = classify(err instanceof ReplayAttemptError ? err.cause : err);
           if (!f.retryable || attempt >= EVAL_MAX_RETRIES) {
@@ -646,7 +650,7 @@ export class EvalWorker {
         { ...b, stopReason: result.baseline.stopReason },
         { ...c, stopReason: result.candidate.stopReason },
       );
-      const outcome = await this.writeStepResultIn(runId, r.id, claim, result, diff, grade, tokens);
+      const outcome = await this.writeStepResultIn(data, r.id, claim, result, diff, grade, tokens);
       // 失去认领：这个用例已由别的执行接手，本次停下
       if (outcome === "lost") return;
       if (outcome === "capped") {
@@ -740,6 +744,7 @@ export class EvalWorker {
               denial = verdict;
             },
             maxOutputTokens: this.d.config.get().evals.judgeMaxOutputTokens,
+            budgetSite: { evalRunId: data.runId },
           },
           data.orgId,
           input,
@@ -747,7 +752,9 @@ export class EvalWorker {
         );
       } catch (err) {
         // 中止时已发出的评委请求：按估算计费（与失败的回放尝试一致）
-        if (err instanceof PurposeAttemptError) await consumeTokens(db, data.runId, err.tokens);
+        if (err instanceof PurposeAttemptError) {
+          await this.consumeDirectUsage(data.orgId, data.runId, err.tokens, err);
+        }
         if (signal.aborted) throw new Aborted();
         throw err;
       }
@@ -759,7 +766,13 @@ export class EvalWorker {
       ) {
         break;
       }
-      const { capped } = await consumeTokens(db, data.runId, v.tokens);
+      const { capped } = await this.consumeDirectUsage(
+        data.orgId,
+        data.runId,
+        v.tokens,
+        v,
+        v.usage,
+      );
       if (capped || !(await runActive(db, data.runId))) {
         await db
           .updateTable("eval_results")
@@ -772,7 +785,7 @@ export class EvalWorker {
       await sleep(RETRY_DELAYS_MS[attempt] ?? 4000, signal);
     }
     const tokens = "error" in v ? v.tokens : usageTokens(v.usage);
-    const { capped } = await consumeTokens(db, data.runId, tokens);
+    const { capped } = await this.consumeDirectUsage(data.orgId, data.runId, tokens, v, v.usage);
     const stored =
       "error" in v
         ? {
@@ -937,13 +950,48 @@ export class EvalWorker {
     );
   }
 
+  /** Step eval and judge calls have no conversation usage event. Settle them with eval usage. */
+  @Transactional()
+  private async consumeDirectUsage(
+    orgId: string,
+    runId: string,
+    tokens: number,
+    ref: { provider?: string; model?: string },
+    usage?: ModelUsage,
+  ): Promise<{ capped: boolean }> {
+    const db = this.d.db;
+    const result = await consumeTokens(db, runId, tokens);
+    if (!ref.provider || !ref.model) return result;
+    const run = await db
+      .selectFrom("eval_runs")
+      .select(["org_id", "created_by", sql<Date>`now()`.as("settled_at")])
+      .where("id", "=", runId)
+      .where("org_id", "=", orgId)
+      .executeTakeFirst();
+    if (run) {
+      await recordSettledModelUsage(db, {
+        orgId: run.org_id,
+        accountId: run.created_by,
+        at: run.settled_at,
+        usage: usage ?? {
+          inputTokens: tokens,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        },
+        snapshot: await readPriceSnapshot(db, { provider: ref.provider, model: ref.model }),
+      });
+    }
+    return result;
+  }
+
   /**
    * 写一条单步回放的结果：只在仍由本次执行认领时写结果（stalled 后被接手的旧执行不覆盖结果）。用量照样计入（请求确实
    * 发出且已付费，与失败尝试一样不以认领为条件），走同一个原子 consumeTokens。
    */
   @Transactional({ propagation: "requires_new" })
   private async writeStepResultIn(
-    runId: string,
+    { orgId, runId }: EvalJobData,
     resultId: string,
     claim: string,
     result: Awaited<ReturnType<typeof replayStep>>,
@@ -970,11 +1018,17 @@ export class EvalWorker {
       .where("claimed_by", "=", claim)
       .executeTakeFirst();
     if (Number(w.numUpdatedRows) === 0) {
-      await consumeTokens(db, runId, tokens);
+      await this.consumeDirectUsage(orgId, runId, tokens, result.candidate, result.candidate.usage);
       return "lost";
     }
     await recordOutcome(db, runId, true, this.d.config.get().evals.maxConsecutiveErrors);
-    const { capped } = await consumeTokens(db, runId, tokens);
+    const { capped } = await this.consumeDirectUsage(
+      orgId,
+      runId,
+      tokens,
+      result.candidate,
+      result.candidate.usage,
+    );
     return capped ? "capped" : "ok";
   }
 

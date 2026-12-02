@@ -13,6 +13,7 @@ import {
   sameModel,
 } from "../conversations/selection.js";
 import type { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import type { ModelBudgetSite } from "../models/budget-admission.js";
 import type { CompactionSettingsService } from "../runtime/compaction-settings.service.js";
 import { estimateTokens } from "../runtime/context/tokens.js";
 import type { HookRunner } from "../runtime/hook-calls.js";
@@ -264,6 +265,7 @@ export async function replayStep(
   call: { seq: number; step: number; assistantSeq: number },
   candidate: ResolvedCandidate,
   signal: AbortSignal,
+  budgetSite?: ModelBudgetSite,
 ): Promise<{
   baseline: { content: ContentBlock[]; stopReason: StopReason; usage: ModelUsage | null };
   candidate: ReplayOutput;
@@ -310,6 +312,7 @@ export async function replayStep(
       orgId: s.orgId,
       purpose: "eval",
       hooks: d.hooks,
+      budgetSite,
       step: call.step,
       attempt: 1,
     },

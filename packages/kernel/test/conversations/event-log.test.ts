@@ -9,6 +9,7 @@ import { createBus, createBusSubscriber } from "../../src/ctx/bus.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { createLogger } from "../../src/log.js";
+import { readSettledModelUsage } from "../../src/models/budget-counters.js";
 import { eventLogFor, legacyDbFor } from "../helpers/conversations.js";
 import { truncateTables } from "../helpers/db.js";
 import { handlesFor } from "../helpers/identity.js";
@@ -277,6 +278,26 @@ it("captures the price once per usage write across retries and replicas", async 
       { priceSnapshot: { status: "priced", currency: "CNY", inputPerMTok: "5" } },
       { priceSnapshot: { status: "unpriced", currency: "CNY" } },
     ]);
+    const { org_id: orgId } = await dbA
+      .selectFrom("conversations")
+      .select("org_id")
+      .where("id", "=", conversationId)
+      .executeTakeFirstOrThrow();
+    const expected = {
+      tokens: "330",
+      amounts: { USD: "0.00003", CNY: "0.00053" },
+      unpricedTokens: "110",
+      historicalUnknownTokens: "0",
+    };
+    expect(await readSettledModelUsage(dbA, orgId, accountId, new Date())).toMatchObject({
+      org: expected,
+      member: expected,
+    });
+    await dbB.deleteFrom("conversations").where("id", "=", conversationId).execute();
+    expect(await readSettledModelUsage(dbA, orgId, accountId, new Date())).toMatchObject({
+      org: expected,
+      member: expected,
+    });
   } finally {
     await sql`DELETE FROM capybara.deployment_settings WHERE key = 'priceCurrency'`.execute(rawB);
     await sql`DELETE FROM capybara.model_prices WHERE provider = 'snapshot-test'`.execute(rawB);

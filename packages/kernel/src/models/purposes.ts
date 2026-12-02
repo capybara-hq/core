@@ -34,6 +34,7 @@ import {
   prepareModelStream,
 } from "../runtime/providers.js";
 import { StorageService } from "../storage/storage.service.js";
+import type { ModelBudgetSite } from "./budget-admission.js";
 import { IMAGE_PURPOSE, imagePurposeState } from "./image-usable.js";
 
 /**
@@ -714,6 +715,7 @@ export class ModelPurposesService {
       fallback?: PurposeTarget;
       hooks: ChatRequestSite["hooks"];
       scope?: ChatRequestSite["scope"];
+      budgetSite?: ModelBudgetSite;
       step?: number;
       onDenied?: (verdict: HookDenial) => Promise<void>;
       beforeSend?: (target: ModelRef, request: ModelRequest) => Promise<void>;
@@ -746,6 +748,7 @@ export class ModelPurposesService {
         purpose,
         hooks: opts.hooks,
         scope: opts.scope,
+        budgetSite: opts.budgetSite,
         step: opts.step ?? 0,
         attempt: 1,
       },

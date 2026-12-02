@@ -35,6 +35,7 @@ import { TransactionHost, withOrderedLocks } from "../infra/database/transaction
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { readSettledModelUsage, type SettledModelUsage } from "../models/budget-counters.js";
 import {
   OrgModelBudgetsSchema,
   type PlatformModelBudgets,
@@ -487,6 +488,7 @@ export interface OrgSettingsResponse {
   sandboxLimits: OrgSandboxLimits;
   /** Distinct ready blobs referenced by an org file or share, for user admins only. */
   fileLibraryBytes?: number;
+  modelBudgetUsage?: SettledModelUsage;
 }
 
 /** Compare by value (`deviceNetwork` is an object); the schema fixes the key order. */
@@ -845,7 +847,10 @@ export class OrgSettingsService {
       effectiveNetwork: this.effectiveNetwork(settings),
       sandboxLimits: await this.sandboxLimits(orgId),
       ...(role !== null && can(role, "org.update")
-        ? { fileLibraryBytes: await this.fileLibraryBytes(orgId) }
+        ? {
+            fileLibraryBytes: await this.fileLibraryBytes(orgId),
+            modelBudgetUsage: await readSettledModelUsage(this.db.db, orgId, null, new Date()),
+          }
         : {}),
     };
   }

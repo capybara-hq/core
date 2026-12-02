@@ -811,7 +811,16 @@ export async function replayRun(
         runId,
         status: "failed",
         consumed: null,
-        event: { type: "run_failed", payload: { error: { code: err.code, message: err.message } } },
+        event: {
+          type: "run_failed",
+          payload: {
+            error: {
+              code: err.code,
+              message: err.message,
+              ...(err.budgetDetail && { budget: err.budgetDetail }),
+            },
+          },
+        },
       })
       .catch((x) => d.log.warn("cannot finish eval replay run", { runId, err: x }));
     await Promise.allSettled([...charges]);

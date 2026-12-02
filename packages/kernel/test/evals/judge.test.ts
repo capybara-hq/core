@@ -182,7 +182,7 @@ describe("judge", () => {
     expect(text).toMatch(/at least as/i);
   });
 
-  it("解析失败 → unparseable（用量照样给出，调用方计费）", async () => {
+  it("returns exact billed usage even when the verdict cannot be parsed", async () => {
     const v = await judge(
       {
         purposes: {
@@ -201,7 +201,13 @@ describe("judge", () => {
       input,
       new AbortController().signal,
     );
-    expect(v).toEqual({ error: "unparseable", provider: "p", model: "m", tokens: 15 });
+    expect(v).toEqual({
+      error: "unparseable",
+      provider: "p",
+      model: "m",
+      tokens: 15,
+      usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    });
   });
 
   it("请求失败：发出后失败按估算给出 tokens；发出前失败（未映射）tokens 为 0", async () => {

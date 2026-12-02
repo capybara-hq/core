@@ -8,6 +8,7 @@ import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost, withOrderedLocks } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { readSettledModelUsage } from "../models/budget-counters.js";
 import {
   type ModelBudget,
   readMemberBudget,
@@ -96,7 +97,11 @@ export class MembersService {
   }
 
   async modelBudget(orgId: string, targetId: string) {
-    return this.budgetView(await this.budgetSettings(orgId, targetId), targetId);
+    const view = await this.budgetView(await this.budgetSettings(orgId, targetId), targetId);
+    return {
+      ...view,
+      modelBudgetUsage: await readSettledModelUsage(this.db.db, orgId, targetId, new Date()),
+    };
   }
 
   async setModelBudget(

@@ -527,7 +527,6 @@ export class RunWorker {
     // 运行在等人处理（例如暂停后本任务被 stalled 机制重新投递）：不执行，续跑由处理 / 超时发起的新任务负责。
     if (run.status === "waiting") return;
     await this.hooks?.afterRunRead?.(runId, conversationId);
-    // org-filter: kernel-written conversation id scoped to its resolved org
     const conv = await this.db
       .selectFrom("conversations")
       .innerJoin("orgs", "orgs.id", "conversations.org_id")
@@ -1041,7 +1040,13 @@ export class RunWorker {
         // 用户看到 run_failed 后可以重发。
         await this.finish(conversationId, runId, "failed", absorbed, {
           type: "run_failed",
-          payload: { error: { code: err.code, message: err.message } },
+          payload: {
+            error: {
+              code: err.code,
+              message: err.message,
+              ...(err.budgetDetail && { budget: err.budgetDetail }),
+            },
+          },
         });
         return "finished";
       } finally {
@@ -1237,7 +1242,18 @@ export class RunWorker {
       if (abortedBy === undefined) {
         // a shutdown abort: nothing terminal, the job goes back for another replica
         if (state.shutdown.signal.aborted) return "interrupted";
-        throw err;
+        if (!(err instanceof RunError)) throw err;
+        await this.finish(conversationId, runId, "failed", null, {
+          type: "run_failed",
+          payload: {
+            error: {
+              code: err.code,
+              message: err.message,
+              ...(err.budgetDetail && { budget: err.budgetDetail }),
+            },
+          },
+        });
+        return "finished";
       }
       await this.finish(conversationId, runId, "aborted", null, {
         type: "run_aborted",

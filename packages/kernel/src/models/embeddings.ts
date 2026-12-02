@@ -29,6 +29,8 @@ import {
   supportsEmbedding,
 } from "../runtime/providers.js";
 import { UsageReportJobs } from "../runtime/usage-report-jobs.js";
+import { readModelBudgetAccount } from "./budget-admission.js";
+import { recordSettledModelUsage } from "./budget-counters.js";
 import { readPriceSnapshot } from "./price-snapshot.js";
 import { ModelPurposesService, type PurposeTarget } from "./purposes.js";
 
@@ -303,6 +305,7 @@ export class ModelEmbeddings {
   ): Promise<void> {
     const ref = { provider: model.provider, model: model.id };
     const priceSnapshot = await readPriceSnapshot(this.kdb.db, ref);
+    const tokens = Math.round(inputTokens);
     const row = await this.kdb.db
       .insertInto("model_usage")
       .values({
@@ -312,10 +315,17 @@ export class ModelEmbeddings {
         purpose,
         provider: model.provider,
         model: model.id,
-        input_tokens: Math.round(inputTokens),
+        input_tokens: tokens,
       })
-      .returning("id")
+      .returning(["id", "occurred_at"])
       .executeTakeFirstOrThrow();
+    await recordSettledModelUsage(this.kdb.db, {
+      orgId,
+      accountId: await readModelBudgetAccount(this.kdb.db, orgId),
+      at: row.occurred_at,
+      usage: { inputTokens: tokens, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      snapshot: priceSnapshot,
+    });
     await this.usage.oweModelUsage(row.id, orgId);
   }
 }

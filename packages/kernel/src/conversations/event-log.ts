@@ -8,8 +8,10 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { recordSettledModelUsage, settledUsageBucket } from "../models/budget-counters.js";
 import { readPriceSnapshots } from "../models/price-snapshot.js";
 import { PushOwed, PushOwedModule } from "../push/push-owed.js";
+import { runPrincipalAccount } from "../runtime/run-principal.js";
 import type { DeliveryScope, ScopeArtifact } from "./delivery-scope.js";
 import {
   type ConversationEvent,
@@ -671,6 +673,60 @@ export class EventLog {
       )
       .returning(EVENT_COLUMNS)
       .execute();
+    // Only the inserted rows count. Replay seeds bypass the live append, and an event
+    // referencing a run of another conversation cannot settle usage for this conversation.
+    const actors = new Map<string, { accountId: string | null } | undefined>();
+    const freshUsage = inserted
+      .filter((row) => row.type === "usage")
+      .map((row) => toEvent(row, true))
+      .filter((event) => event.type === "usage")
+      // All rows use the transaction timestamp. Take bucket locks in a stable order across runs.
+      .sort((a, b) =>
+        settledUsageBucket(a.payload.priceSnapshot ?? null).localeCompare(
+          settledUsageBucket(b.payload.priceSnapshot ?? null),
+          "en",
+        ),
+      );
+    let conversationAccount: string | undefined;
+    for (const event of freshUsage) {
+      let accountId: string | null;
+      if (event.runId === null) {
+        conversationAccount ??= (
+          await t
+            .selectFrom("conversations")
+            .select("account_id")
+            .where("id", "=", conversationId)
+            .where("org_id", "=", conv.org_id)
+            .executeTakeFirstOrThrow()
+        ).account_id;
+        accountId = conversationAccount;
+      } else {
+        if (!actors.has(event.runId)) {
+          const run = await t
+            .selectFrom("runs")
+            .select(["id", "trigger_account_id", "budget_run_id", "compact_origin"])
+            .where("id", "=", event.runId)
+            .where("conversation_id", "=", conversationId)
+            .executeTakeFirst();
+          actors.set(
+            event.runId,
+            run && {
+              accountId: (await runPrincipalAccount(t.db, run, conv.kind)) ?? null,
+            },
+          );
+        }
+        const actor = actors.get(event.runId);
+        if (!actor) continue;
+        accountId = actor.accountId;
+      }
+      await recordSettledModelUsage(t.db, {
+        orgId: conv.org_id,
+        accountId,
+        at: event.createdAt,
+        usage: event.payload,
+        snapshot: event.payload.priceSnapshot ?? null,
+      });
+    }
     if (conv.im) await oweDelivery(this.outbox, { conversationId, orgId: conv.org_id, seq: toSeq });
     const bySeq = new Map(inserted.map((r) => [Number(r.seq), toEvent(r)]));
     await this.push.oweIn(conversationId, conv.org_id, conv.kind, [...bySeq.values()]);

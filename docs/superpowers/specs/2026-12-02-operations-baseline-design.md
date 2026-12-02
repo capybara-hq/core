@@ -116,9 +116,11 @@ checked. Return an actionable English error for the model and a stable error cod
 details (scope, constraint and reset time where applicable) for en/zh person-facing text.
 Refusals are terminal for the step. Keep any new model-visible guidance in the append-only
 log with a `DriftReason`. Overshoot is bounded by the usage of calls already admitted when
-the settled total reaches its limit, including calls whose usage has yet to commit. There
-is no fixed token or dollar bound per call. Once the threshold is visible, the next
-admission check refuses the call.
+the settled total reaches its limit, including calls whose usage has yet to commit. The
+embedding broker still writes one usage record per extension invocation, so answered batches
+accumulate in that invocation until its write commits. Each later batch still checks the latest
+committed totals. There is no fixed token or dollar bound per call. Once the threshold is visible,
+the next admission check refuses the call.
 
 Start counters with usage writes from upgraded replicas. Configure budgets after all
 model-serving replicas have upgraded and report the coverage start for the first partial
