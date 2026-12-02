@@ -72,7 +72,10 @@ export interface CatalogItem {
   latestVersion: string;
   versions: string[];
   installs: number;
-  /** The latest version's source: file / npm / marketplace. */
+  /**
+   * The latest version's source: file / npm / marketplace / git / bootstrap (installed by the
+   * deployment's bootstrap manifests).
+   */
   source: string;
   /** The marketplace it was imported from (`official` or a custom marketplace id), else null. */
   marketplaceId: string | null;
