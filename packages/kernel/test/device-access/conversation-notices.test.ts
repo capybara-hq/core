@@ -244,6 +244,9 @@ const notices = (conversationId = s.conversationId) =>
 
 /** The real attempt (a test's spy on `attempt` holds back only the prompt job). */
 const realAttempt = ConversationNoticeDelivery.prototype.attempt;
+/** The real sweep (the worker's background tick is held back in the single-replica block). */
+const sweepNow = (signal?: AbortSignal) =>
+  ConversationNoticeDelivery.prototype.sweepOnce.call(delivery, signal);
 
 /**
  * Deletes the conversation. With `holdJob`, the prompt notice job is held back (its attempt
@@ -285,6 +288,13 @@ const ageNotice = () =>
     .execute();
 
 describe("conversation-deleted notice", () => {
+  // The worker's sweep tick (every 30 s) would claim a notice a test is about to attempt itself
+  // (`attemptNow` makes it due), so its attempt found the lease taken and answered `skipped`. The
+  // tests drive every attempt and sweep themselves.
+  beforeEach(() => {
+    vi.spyOn(delivery, "sweepOnce").mockResolvedValue(new Map());
+  });
+
   it("is owed by the deletion with its outbox job and delivered to the running service", async () => {
     await startEcho();
     await deleteConv();
@@ -451,7 +461,7 @@ describe("conversation-deleted notice", () => {
     const ifRunning = vi
       .spyOn(k.app.get(SandboxService), "ifRunning")
       .mockRejectedValue(new DeviceOfflineError(s.deviceId));
-    const out = await delivery.sweepOnce();
+    const out = await sweepNow();
     // one attempt reached the silent machine; the device's other notice waits for a later tick
     expect(ifRunning).toHaveBeenCalledTimes(1);
     expect([...out.values()]).toEqual(["unreachable"]);
@@ -464,7 +474,7 @@ describe("conversation-deleted notice", () => {
     expect(left.map((r) => r.id).sort()).toEqual([a, b].sort());
     // an aborted sweep attempts nothing
     ifRunning.mockClear();
-    expect((await delivery.sweepOnce(AbortSignal.abort())).size).toBe(0);
+    expect((await sweepNow(AbortSignal.abort())).size).toBe(0);
     expect(ifRunning).not.toHaveBeenCalled();
   });
 
@@ -486,7 +496,7 @@ describe("conversation-deleted notice", () => {
     await startEcho();
     await deleteConv({ holdJob: true });
     expect((await logged()).length).toBe(0);
-    const out = await delivery.sweepOnce();
+    const out = await sweepNow();
     const [row] = await notices();
     expect(row).toBeUndefined();
     expect([...out.values()]).toContain("delivered");
