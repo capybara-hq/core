@@ -46,9 +46,11 @@ export function EmptyArea<T>({
         </div>
         {error ? (
           <>
-            <div className="cb-table-empty-hint">
-              {error.requestId ? `${error.code} · ${error.requestId}` : error.code}
-            </div>
+            {error.code || error.requestId ? (
+              <div className="cb-table-empty-hint">
+                {[error.code, error.requestId].filter(Boolean).join(" · ")}
+              </div>
+            ) : null}
             <Button onClick={error.onRetry}>
               <Icon name="refresh" size={14} />
               {t("table.retry")}

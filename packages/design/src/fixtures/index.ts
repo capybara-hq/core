@@ -677,6 +677,46 @@ export const SELECT_PERSON_FIXTURE = {
   value: "grace",
 };
 
+/**
+ * A select whose options stand in titled groups (spec §6.2 "Option groups"): the audit log's 操作
+ * filter, each area's first option the whole group.
+ */
+export const SELECT_GROUPS_FIXTURE = {
+  label: "操作",
+  options: [
+    { value: "", label: "全部操作" },
+    {
+      group: "插件",
+      options: [
+        { value: "plugin", label: "全部插件操作" },
+        { value: "plugin.enable", label: "启用插件" },
+        { value: "plugin.disable", label: "停用插件" },
+      ],
+    },
+    {
+      group: "成员",
+      options: [
+        { value: "member", label: "全部成员操作" },
+        { value: "member.invite", label: "邀请成员" },
+      ],
+    },
+  ],
+  value: "plugin.disable",
+};
+
+/**
+ * A table read page by page (spec §6.6 "Pages", §6.4): the connector rows on page 2 of 20 per
+ * page, and the capped count's page.
+ */
+export const PAGED_TABLE_FIXTURE = {
+  page: 2,
+  size: 20,
+  total: 128,
+  summary: "共 128 个 · 第 2 / 7 页",
+  capped: { page: 3, total: 10_000, summary: "超过 10,000 个 · 第 3 页" },
+  perPage: "每页 20",
+};
+
 export * from "./brand";
 export * from "./conversation";
 

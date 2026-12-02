@@ -3,6 +3,7 @@ import { SkeletonGroup } from "../display/skeleton";
 import { edgeAttrs, Tabs, useScrollEdges } from "../display/tabs";
 import { Stack } from "../layout/index";
 import { LinkPendingMark, useDesignLink, useDesignT } from "../provider";
+import { CompactFilters, WideFilters } from "../shell/field-filters";
 import { ActionRow, type ActionRowProps, Body, type PageHeaderProps } from "../shell/index";
 import { LoadingFormSection } from "./form-page";
 import {
@@ -54,6 +55,12 @@ export type SettingsNavGroup = {
  * `shape` repeated `count` times (default {@link LOADING_CARDS}, 3); they
  * stand in a 16-gap stack, as the loaded cards do. Without either the children render as they are (each `FormSection` or list says for
  * itself whether it is loading). One busy announcement.
+ *
+ * `filters` / `filterCount` (a section that is a filtered table, e.g. the org's audit log; spec
+ * §5.1 "Filters"): the field filters ListPage takes, drawn the same way with the same parts: from
+ * 600 one wrapping row in the content column (after the description, above the children), below
+ * 600 the 筛选 button with the active count there, opening one bottom sheet with the filters one
+ * per line. Kept while loading.
  */
 export function SettingsPage({
   header,
@@ -61,12 +68,18 @@ export function SettingsPage({
   activeNav,
   actionRow,
   loading,
+  filters,
+  filterCount,
   children,
 }: {
   header: PageHeaderProps;
   nav: SettingsNavGroup[];
   activeNav: string;
   actionRow?: ActionRowProps;
+  /** Field filters of the section's table (see above); never a view choice. */
+  filters?: ReactNode;
+  /** How many `filters` are active: shown on the compact Filter button. */
+  filterCount?: number;
   loading?: {
     sections?: {
       fields?: number | FieldShape[];
@@ -182,6 +195,15 @@ export function SettingsPage({
               <p className="cb-settings-description" data-part="settings-description">
                 {description}
               </p>
+            ) : null}
+            {filters != null && filters !== false ? (
+              <>
+                <WideFilters filters={filters} />
+                <CompactFilters
+                  filters={filters}
+                  {...(filterCount !== undefined ? { count: filterCount } : {})}
+                />
+              </>
             ) : null}
             {loading?.sections ? (
               loading.sections.map((s, i) => (

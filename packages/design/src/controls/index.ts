@@ -14,7 +14,14 @@ export {
   type PrincipalPickerProps,
 } from "./principal-picker";
 export { Repeater, type RepeaterItem, type RepeaterPreset, type RepeaterProps } from "./repeater";
-export { Select, type SelectChangeEvent, type SelectOption, type SelectProps } from "./select";
+export {
+  Select,
+  type SelectChangeEvent,
+  type SelectEntry,
+  type SelectOption,
+  type SelectOptionGroup,
+  type SelectProps,
+} from "./select";
 export { Slider } from "./slider";
 export {
   Checkbox,

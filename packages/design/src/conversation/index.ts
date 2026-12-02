@@ -155,6 +155,7 @@ export { ImageViewer, type ImageViewerImage, type ImageViewerProps } from "./ima
 export {
   ConvMenu,
   type ConvMenuEntry,
+  type ConvMenuItem,
   type ConvMenuProps,
   filterMenuEntries,
   MENU_COLLISION_PADDING,

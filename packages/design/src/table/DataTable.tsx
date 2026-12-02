@@ -13,7 +13,7 @@ import { Button, IconButton } from "../controls/button";
 import { DensityContext } from "../controls/density";
 import { Select } from "../controls/select";
 import { Checkbox } from "../controls/toggles";
-import { ListEnd, ListMoreButton } from "../display/list-end";
+import { ListEnd, ListMoreButton, type ListMoreProps } from "../display/list-end";
 import { Pagination } from "../display/pagination";
 import { rowActionsLabel } from "../display/row-actions-label";
 import { useScrollbarRelayout } from "../display/scrollbar-relayout";
@@ -35,7 +35,25 @@ import {
   declaresCompact,
 } from "./compact-rows";
 import { EmptyArea } from "./empty";
-import type { DataTableProps } from "./types";
+import type { DataTableProps, TablePaging } from "./types";
+
+/** The per-page choices of a paged table (table pagination spec §2.2). */
+const PAGE_SIZES = [20, 50, 100];
+
+/** Whether a page follows the paging's `page`: the server's `hasNext`, else before the last page. */
+function pagingHasNext(p: TablePaging): boolean {
+  return p.hasNext ?? p.page < Math.max(1, Math.ceil(p.total / p.size));
+}
+
+/** A table is paged one way: `paging`, `pagination` or `onLoadMore` (spec §6.6 "Pages"). */
+function assertOnePaging(p: { paging: unknown; pagination: unknown; onLoadMore: unknown }): void {
+  if (process.env.NODE_ENV === "production" || p.paging === undefined) return;
+  if (p.onLoadMore !== undefined || p.pagination !== undefined)
+    throw new Error(
+      "DataTable: `paging` is never given with `onLoadMore` or `pagination`; a table read page " +
+        "by page passes `paging` alone",
+    );
+}
 
 /**
  * Explicit table roles (spec §6.6): below 600 the stacked rows give the table's elements block,
@@ -86,7 +104,7 @@ function rowNameOf(node: ReactNode): string | undefined {
 
 export function DataTable<T>({
   columns,
-  rows,
+  rows: givenRows,
   rowKey,
   label,
   state = "ready",
@@ -106,6 +124,7 @@ export function DataTable<T>({
   compactLead,
   sort,
   pagination,
+  paging,
   rowHeight = "default",
   framed: framedProp,
   onLoadMore,
@@ -113,8 +132,20 @@ export function DataTable<T>({
   loadingMore,
   loadMoreError,
 }: DataTableProps<T>) {
-  const more = { onLoadMore, hasMore, loadingMore, loadMoreError };
+  assertOnePaging({ paging, pagination, onLoadMore });
   const t = useDesignT();
+  const cursorMore: ListMoreProps = { onLoadMore, hasMore, loadingMore, loadMoreError };
+  // Below 600 a paged table continues by infinite scroll (D6): its end asks for the next page,
+  // and a failed page's retry is the end's.
+  const more: ListMoreProps = paging
+    ? {
+        onLoadMore: () =>
+          paging.error ? paging.error.retry() : paging.onPage(paging.page + 1, "append"),
+        hasMore: paging.error != null || pagingHasNext(paging),
+        loadingMore: paging.loading === true,
+        loadMoreError: paging.error ? (paging.error.message ?? t("table.loadFailed")) : null,
+      }
+    : cursorMore;
   // One box is enough (spec §1, §6.6): inside a box the table has no ground of its own.
   const box = useInBox();
   const framed = framedProp ?? box === null;
@@ -129,6 +160,27 @@ export function DataTable<T>({
   const wideColumns = columns.filter((c) => !c.compactOnly);
   const classForm = useClassForm();
   const mappedCompact = mapped && classForm === "compact";
+  // From 600 (and before hydration) a paged table shows one page: a page in flight dims it under
+  // the loading bar, a failed page is the error state; below 600 its end carries both.
+  const pagingWide = paging !== undefined && classForm !== "compact";
+  // Rows appended below 600 hold pages `first` to `page`: from 600 only page `page`'s are drawn.
+  const rows =
+    pagingWide && paging.first !== undefined && paging.first < paging.page
+      ? givenRows.slice((paging.page - paging.first) * paging.size)
+      : givenRows;
+  const pageLoading = pagingWide && paging.loading === true;
+  const pageError = pagingWide && paging.error != null ? paging.error : null;
+  const rootRef = useRef<HTMLDivElement>(null);
+  // A new page from 600 brings the table's head into view when it is above the viewport.
+  const shownPage = paging?.page;
+  const lastPage = useRef(shownPage);
+  useEffect(() => {
+    if (lastPage.current === shownPage) return;
+    lastPage.current = shownPage;
+    if (classForm === "compact") return;
+    const root = rootRef.current;
+    if (root && root.getBoundingClientRect().top < 0) root.scrollIntoView?.({ block: "start" });
+  }, [shownPage, classForm]);
   const [sheetKey, setSheetKey] = useState<string | null>(null);
   const bodyRef = useRef<HTMLTableSectionElement>(null);
   const [focusKey, setFocusKey] = useState<string | undefined>();
@@ -157,7 +209,7 @@ export function DataTable<T>({
   const kind =
     state === "loading"
       ? "loading"
-      : state === "error"
+      : state === "error" || pageError !== null
         ? "error"
         : rows.length === 0
           ? noResults
@@ -531,6 +583,7 @@ export function DataTable<T>({
   // reference draws them; the rows (row menus) and pagination are `dense`.
   return (
     <div
+      ref={rootRef}
       className="cb-table"
       data-row-height={rowHeight}
       data-framed={framed ? "true" : "false"}
@@ -560,8 +613,12 @@ export function DataTable<T>({
       <div
         className="cb-table-panel"
         data-part="table"
-        aria-busy={kind === "loading" || loadingMore === true || undefined}
+        data-page-loading={pageLoading && kind === null ? "true" : undefined}
+        aria-busy={kind === "loading" || more.loadingMore === true || undefined}
       >
+        {pageLoading && kind === null ? (
+          <span className="cb-table-loading-bar" data-part="table-loading-bar" aria-hidden="true" />
+        ) : null}
         {kind ? (
           <>
             {/* The header only, drawn above every empty state (spec §6.6); hidden from
@@ -569,7 +626,20 @@ export function DataTable<T>({
             <table className="cb-table-el" aria-hidden="true">
               {head}
             </table>
-            <EmptyArea<T> kind={kind} error={error} empty={empty} noResults={noResults} />
+            <EmptyArea<T>
+              kind={kind}
+              error={
+                pageError && state !== "error"
+                  ? {
+                      code: pageError.code ?? "",
+                      ...(pageError.requestId ? { requestId: pageError.requestId } : {}),
+                      onRetry: pageError.retry,
+                    }
+                  : error
+              }
+              empty={empty}
+              noResults={noResults}
+            />
           </>
         ) : (
           <>
@@ -590,8 +660,26 @@ export function DataTable<T>({
         )}
       </div>
       {pagination ? <Pagination {...pagination} /> : null}
+      {paging && (kind === null || pageError !== null) ? (
+        // From 600 the pages (under a failed page too, to step back); below 600 the end above.
+        <ClassForms
+          compact={null}
+          wide={
+            <Pagination
+              page={paging.page}
+              pageSize={paging.size}
+              total={paging.total}
+              totalCapped={paging.totalCapped}
+              hasNext={paging.hasNext}
+              pageSizes={paging.sizes ?? PAGE_SIZES}
+              onPage={paging.onPage}
+              onPageSize={paging.onSize}
+            />
+          }
+        />
+      ) : null}
       {/* only under rows: a loading, failed or empty table has no next page to offer */}
-      {kind === null ? <ListMoreButton more={more} /> : null}
+      {kind === null && !paging ? <ListMoreButton more={cursorMore} /> : null}
       {rowMenu && (mappedCompact || sheetRow !== undefined) ? (
         // Mounted while its row is chosen, so leaving compact with a sheet up does not drop it.
         <ActionSheet
