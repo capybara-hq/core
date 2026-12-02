@@ -21,11 +21,11 @@ deployment currency. The platform operator supplies all rates.
 ## Usage and cost
 
 Price valid per-call breakdowns by lifetime. Missing or invalid per-call breakdowns use the generic
-cache-write rate, then the input price. Live and historical conversations are priced when read
-using the same price table as before. The admin overview aggregates by day, org, provider, model,
-and lifetime. For a group that mixes classified and unclassified writes, the unclassified remainder
-uses the generic fallback. The overview's total token counts, cost visibility, and currency follow
-the existing rules. Eval trajectories use each call's breakdown. New eval case plans retain
+cache-write rate, then the input price. Recorded usage reports use the rates and currency
+captured at the usage write. Records predating snapshots have unknown cost. The admin overview
+aggregates by day, org, usage kind and snapshot. For a group that mixes classified and
+unclassified writes, the unclassified remainder uses the generic fallback. Eval trajectories
+use each call's breakdown and recorded price. New eval case plans retain
 classified writes to estimate replay cost. Older plans use the generic fallback.
 
 Conversation usage adds an optional, sorted breakdown of the classified writes, including writes

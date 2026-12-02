@@ -197,29 +197,33 @@ const USAGE_DATES = [
 const USAGE_RUNS = [100, 120, 90, 0, 140, 234, 128];
 const USAGE_TOKENS = [3_000_000, 3_500_000, 2_800_000, 0, 4_000_000, 5_000_000, 3_400_000];
 const USAGE_COSTS = [10.5, 12, 9.6, 0, 14, 20, 12.3];
+const emptyCost = { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 0 };
+const priced = (amount: number) => ({ ...emptyCost, amounts: { CNY: String(amount) } });
+const unknownCost = { ...emptyCost, historicalUnknownTokens: 12 };
 const USAGE = {
   from: "2026-11-03T16:00:00.000Z",
   to: "2026-11-10T16:00:00.000Z",
   tz: "Asia/Shanghai",
-  currency: "CNY",
   days: USAGE_DATES.map((date, i) => ({
     date,
     runs: USAGE_RUNS[i],
     tokens: tok(USAGE_TOKENS[i] as number),
-    cost: USAGE_COSTS[i],
+    images: 0,
+    cost: i === 3 ? emptyCost : priced(USAGE_COSTS[i] as number),
   })),
-  costPartial: false,
+  cost: priced(78.4),
   orgs: [
-    { orgId: "o1", name: "Acme", runs: 600, tokens: 15_000_000, cost: 55.2 },
-    { orgId: "o2", name: "Beta", runs: 200, tokens: 6_650_000, cost: null },
+    { orgId: "o1", name: "Acme", runs: 600, tokens: 15_000_000, images: 0, cost: priced(55.2) },
+    { orgId: "o2", name: "Beta", runs: 200, tokens: 6_650_000, images: 0, cost: unknownCost },
   ],
-  otherOrgs: { count: 3, runs: 12, tokens: 50_000, cost: 0.5 },
+  otherOrgs: { count: 3, runs: 12, tokens: 50_000, images: 0, cost: priced(0.5) },
 };
 const EMPTY_USAGE = {
   ...USAGE,
-  days: USAGE_DATES.map((date) => ({ date, runs: 0, tokens: tok(0), cost: 0 })),
+  days: USAGE_DATES.map((date) => ({ date, runs: 0, tokens: tok(0), images: 0, cost: emptyCost })),
+  cost: emptyCost,
   orgs: [],
-  otherOrgs: { count: 0, runs: 0, tokens: 0, cost: null },
+  otherOrgs: { count: 0, runs: 0, tokens: 0, images: 0, cost: emptyCost },
 };
 const overviewRoutes = (over: Record<string, () => Response> = {}) => ({
   "GET /api/v1/admin/overview": () => json(200, { orgs: 2, accounts: 7, attentionTotal: 12 }),
@@ -1192,7 +1196,7 @@ describe("/admin 概览（OverviewPage）", () => {
       expect(rows.map((r) => r[1])).toEqual(USAGE_RUNS.map(String));
       expect(rows.map((r) => r[2])).toEqual(USAGE_TOKENS.map((n) => formatCompact(n, locale)));
       expect(rows.map((r) => r[3])).toEqual(
-        USAGE_COSTS.map((c) => fill(u.estimate, { cost: money(locale, c) })),
+        USAGE_COSTS.map((c, i) => (i === 3 ? "0" : fill(u.estimate, { cost: money(locale, c) }))),
       );
       expect(
         chart.querySelector('[data-part="trend-chart-point"][data-kind="current"]'),
@@ -1212,7 +1216,6 @@ describe("/admin 概览（OverviewPage）", () => {
           }),
         ),
       ).toBeTruthy();
-      expect(within(box).queryByText(u.costPartial)).toBeNull();
       expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     },
   );
@@ -1227,45 +1230,47 @@ describe("/admin 概览（OverviewPage）", () => {
   });
 
   it.each(LOCALES)(
-    "用量：费用为 null 时写「未定价」而不是 0；部分未定价时合计行后的说明链接到模型页（%s）",
+    "shows separate unknown token counts and links to model prices (%s)",
     async (locale) => {
       const u = msgs[locale].admin.overview.usage;
+      const cost = { ...priced(58.4), unpricedTokens: 17, historicalUnknownTokens: 12 };
+      const historical = u.historicalUnknownTokens.replace("{count, number}", "12");
+      const unpriced = u.unpricedTokens.replace("{count, number}", "17");
       stubApi(
         overviewRoutes({
           "GET /api/v1/admin/overview/usage": () =>
             json(200, {
               ...USAGE,
-              days: USAGE.days.map((d, i) => (i === 5 ? { ...d, cost: null } : d)),
-              costPartial: true,
+              cost,
+              days: USAGE.days.map((d, i) => (i === 5 ? { ...d, cost: unknownCost } : d)),
             }),
         }),
       );
       await renderRouteWithCache("/admin", lastStubRoutes(), { locale });
       const box = await usageBox(u.title);
       const rows = chartRows(box);
-      expect(rows[5]?.[3]).toBe(u.unpriced);
-      expect(rows[3]?.[3]).toBe(fill(u.estimate, { cost: money(locale, 0) }));
-      // the total counts only the priced days, and says so (a space before the note in en)
-      const note = within(box).getByRole("link", { name: u.costPartial });
-      expect(note.getAttribute("href")).toBe("/admin/models");
+      const unknown = fill(u.costWithCoverage, { amount: u.unpriced, coverage: historical });
+      expect(rows[5]?.[3]).toBe(unknown);
+      expect(rows[3]?.[3]).toBe("0");
+      const linkName = locale === "zh" ? "模型价格" : "Model prices";
+      const link = within(box).getByRole("link", { name: linkName });
+      expect(link.getAttribute("href")).toBe("/admin/models");
       const total = fill(u.total, {
         runs: 812,
         tokens: formatCompact(21_700_000, locale),
-        cost: money(locale, 78.4 - 20),
+        cost: money(locale, 58.4),
       });
-      expect(note.closest('[data-variant="prose"]')?.textContent).toBe(
-        `${total}${locale === "zh" ? "" : " "}${u.costPartial}`,
-      );
-      // an org without priced tokens is 未定价 too
+      expect(link.parentElement?.textContent).toContain(total);
+      expect(link.parentElement?.textContent).toContain(unpriced);
+      expect(link.parentElement?.textContent).toContain(historical);
       const ranking = within(box).getByRole("table", { name: u.ranking.title });
       const beta = within(ranking).getByText("Beta").closest("tr") as HTMLElement;
-      expect(within(beta).getByText(u.unpriced)).toBeTruthy();
-      expect(within(beta).queryByText(money(locale, 0))).toBeNull();
+      expect(within(beta).getByText(unknown)).toBeTruthy();
     },
   );
 
   it.each(LOCALES)(
-    "用量：一周都未定价时合计写「未定价」；其他组织未定价时也是（%s）",
+    "labels the week and other organizations when all prices are unknown (%s)",
     async (locale) => {
       const u = msgs[locale].admin.overview.usage;
       stubApi(
@@ -1273,45 +1278,57 @@ describe("/admin 概览（OverviewPage）", () => {
           "GET /api/v1/admin/overview/usage": () =>
             json(200, {
               ...USAGE,
-              days: USAGE.days.map((d) => ({ ...d, cost: d.runs === 0 ? 0 : null })),
-              costPartial: true,
-              otherOrgs: { ...USAGE.otherOrgs, cost: null },
+              cost: unknownCost,
+              days: USAGE.days.map((d) => ({ ...d, cost: d.runs === 0 ? emptyCost : unknownCost })),
+              otherOrgs: { ...USAGE.otherOrgs, cost: unknownCost },
             }),
         }),
       );
       await renderRouteWithCache("/admin", lastStubRoutes(), { locale });
       const box = await usageBox(u.title);
-      const note = within(box).getByRole("link", { name: u.costPartial });
-      const line = note.closest('[data-variant="prose"]')?.textContent ?? "";
+      const total = fill(u.total, {
+        runs: 812,
+        tokens: formatCompact(21_700_000, locale),
+        cost: u.unpriced,
+      });
+      const linkName = locale === "zh" ? "模型价格" : "Model prices";
       expect(
-        line.startsWith(
-          fill(u.total, {
-            runs: 812,
-            tokens: formatCompact(21_700_000, locale),
-            cost: u.unpriced,
-          }),
-        ),
-      ).toBe(true);
+        within(box).getByRole("link", { name: linkName }).parentElement?.textContent,
+      ).toContain(total);
       const ranking = within(box).getByRole("table", { name: u.ranking.title });
       const others = locale === "zh" ? "其他 3 个组织" : "3 other organizations";
       const row = within(ranking).getByText(others).closest("tr") as HTMLElement;
-      expect(within(row).getByText(u.unpriced)).toBeTruthy();
+      expect(
+        within(row).getByText(
+          fill(u.costWithCoverage, {
+            amount: u.unpriced,
+            coverage: u.historicalUnknownTokens.replace("{count, number}", "12"),
+          }),
+        ),
+      ).toBeTruthy();
     },
   );
 
-  it("用量：币种代码不合法时写成代码加两位小数", async () => {
-    const u = zh.admin.overview.usage;
+  it("shows distinct recorded currency subtotals and separate image counts", async () => {
+    const u = en.admin.overview.usage;
+    const cost = {
+      ...emptyCost,
+      amounts: { CNY: "78.4", USD: "1234567890123456789.1249999999999999" },
+    };
     stubApi(
       overviewRoutes({
-        "GET /api/v1/admin/overview/usage": () => json(200, { ...USAGE, currency: "EURO" }),
+        "GET /api/v1/admin/overview/usage": () =>
+          json(200, {
+            ...USAGE,
+            cost,
+            days: USAGE.days.map((day, i) => ({ ...day, images: i === 6 ? 5 : 0 })),
+          }),
       }),
     );
-    await renderRouteWithCache("/admin", lastStubRoutes(), { locale: "zh" });
+    await renderRouteWithCache("/admin", lastStubRoutes(), { locale: "en" });
     const box = await usageBox(u.title);
-    expect(
-      within(box).getByText(fill(u.total, { runs: 812, tokens: "2170万", cost: "EURO 78.40" })),
-    ).toBeTruthy();
-    expect(chartRows(box)[6]?.[3]).toBe(fill(u.estimate, { cost: "EURO 12.30" }));
+    expect(within(box).getByText(/CNY\s*78.40 · USD\s*1,234,567,890,123,456,789.12/)).toBeTruthy();
+    expect(within(box).getByText("5 images generated")).toBeTruthy();
   });
 
   it.each(LOCALES)(

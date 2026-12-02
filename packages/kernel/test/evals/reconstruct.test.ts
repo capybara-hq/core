@@ -3207,7 +3207,7 @@ describe("reconstructRequest：基线零漂移", () => {
       expect(JSON.stringify(sent.at(-1))).not.toContain("hook_denied");
       const snap = await snapshotOf(conv);
       await expectZeroDrift(conv, snap);
-      const [run] = buildTrajectory(toEvents(snap), new Map());
+      const [run] = buildTrajectory(toEvents(snap));
       expect(run?.steps[0]?.toolCalls[0]?.hookDenied).toEqual({
         plugin: "hooks-probe",
         reason: "nope",
@@ -3294,7 +3294,7 @@ describe("reconstructRequest：基线零漂移", () => {
     expect(last).not.toContain('"hosts"');
     const snap = await snapshotOf(conv);
     await expectZeroDrift(conv, snap);
-    const [run] = buildTrajectory(toEvents(snap), new Map());
+    const [run] = buildTrajectory(toEvents(snap));
     expect(run?.steps[0]?.toolCalls[0]).toMatchObject({
       networkBlocked: [{ host: "files.example.com", port: 443, layer: "device" }],
       approval: { approvalId, decision: "approved", scope: "once" },

@@ -4,12 +4,10 @@ import { typedInvocation } from "../conversations/events.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
-import { SettingsService } from "../identity/settings.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import { PricesService } from "../models/prices.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { EvalBudget } from "./budget.js";
 import { casePlans } from "./plan.js";
@@ -52,8 +50,6 @@ export interface EvalSetDetail extends EvalSetView {
 export interface EvalCaseDetail {
   case: EvalCaseView;
   trajectory: TrajectoryRun[];
-  /** 成本的币种（部署设置 `priceCurrency`）。 */
-  currency: string;
   /** A sub-agent's case: the parent call that dispatched its run (navigation only). */
   parent?: { conversationId: string; runId: string; callId: string };
   /** Phase D: a fork child's case: the skill a person invoked that the child ran. */
@@ -172,8 +168,6 @@ export class EvalSetsService {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
-    @Inject(PricesService) private readonly prices: Pick<PricesService, "table">,
-    @Inject(SettingsService) private readonly settings: Pick<SettingsService, "get">,
     /** The org row lock (orgs/org-lock.ts): joins the caller's transaction. */
     @Inject(OrgLock) private readonly orgLock: Pick<OrgLock, "lockAndAuthorize">,
     @Inject(EvalBudget) private readonly budget: Pick<EvalBudget, "skipRun">,
@@ -761,7 +755,6 @@ export class EvalSetsService {
       .executeTakeFirst();
     if (!row) throw caseNotFound();
     const snapshot = readSnapshot(row.snapshot);
-    const [table, settings] = await Promise.all([this.prices.table(), this.settings.get()]);
     await audit(this.db, {
       actorAccountId: actor,
       ...(actorTokenId !== undefined && { actorTokenId }),
@@ -772,8 +765,7 @@ export class EvalSetsService {
     });
     return {
       case: toCaseView(row),
-      trajectory: buildTrajectory(toEvents(snapshot), table),
-      currency: settings.priceCurrency,
+      trajectory: buildTrajectory(toEvents(snapshot)),
       ...(snapshot.parent !== undefined && { parent: snapshot.parent }),
       ...(snapshot.subagent?.invokedSkill !== undefined && {
         invokedSkill: snapshot.subagent.invokedSkill,

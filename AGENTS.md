@@ -217,7 +217,9 @@ Each line is the rule you must not miss; the skill has the rest.
   carry `{ orgId, config }`. Extensions embed through `ctx.models.embed` (needs
   `permissions.models`, an org where the extension is enabled; recorded in `model_usage`,
   delivered by `usage.report` with purpose `embedding`; `generateImage` likewise, purpose
-  `image`). [writing-model-providers](.agents/skills/writing-model-providers/SKILL.md)
+  `image`). Capture the price and currency when writing `model_usage` or a conversation
+  `usage` event. Historical reports use these snapshots. Missing snapshots mean unknown cost.
+  [writing-model-providers](.agents/skills/writing-model-providers/SKILL.md)
 - **Sandboxes:** work happens in devices (one instance + a file system kept until the device is
   deleted); a device is made on a chosen device provider (`device-provider@1`) and stays bound to
   it for life, with no demotion: a provider that is not loaded or not on in the org makes the device

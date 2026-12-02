@@ -13,8 +13,8 @@ This is the proposed order. The current draft contains design and plan only.
 ## PR order and rollout
 
 1. **Price snapshots.** Standalone and first. Ship the nullable column, write-side snapshot,
-   readers and reporting UI together. Confirm all reporting replicas are upgraded before relying
-   on stable deployment-wide reports.
+   readers and reporting UI together. Drain old public API traffic and conversation streams
+   before starting snapshot writers. Old workers can continue writing usage without snapshots.
 2. **Opt-in budgets and optional member concurrency.** Depends on PR 1. Roll the usage counters
    and admission logic with both settings off by default. Configure a budget after every
    model-serving replica has upgraded, and a member cap after old workers and their leases
@@ -48,12 +48,14 @@ Do not reserve numbers for this plan. Keep applied migrations immutable.
   `models/embeddings.ts` and `models/images.ts`. Test new writes with zero or missing rates.
   Verify the older shape can still be written during overlap and reads
   as historical unknown with no later price lookup. Check idempotent writes, replay imports
-  carrying a snapshot and replay seeds excluded from billing while visible in trajectories.
+  carrying a snapshot. Verify billing excludes copied eval usage by run ownership, including
+  seeds copied by older replicas, while trajectory details keep the original snapshot.
   Keep both writes independent of `conversation_events.org_id` and exercise tenant scope.
 - [ ] Add the snapshot projection and cost grouping beside `models/prices.ts`. Update
   `admin/usage.service.ts`, `evals/trajectory.service.ts`, `evals/trajectory.ts`, and the
   admin/trajectory views and API types. Test cost persistence after price change/delete,
-  rounding, fallback and TTL pricing, both usage sources, currency splits, and partial coverage.
+  exact decimal rates, rounding only in the views, fallback and TTL pricing, both usage sources,
+  currency splits, and separate unpriced and historical-unknown token counts.
   Inspect `evals/runs.service.ts` and `evals/sets.service.ts` for quote-only consumers and verify
   that replay imports copy recorded metadata without recomputing it. Preserve queued and
   pending `usage.report` deliveries from the old build.

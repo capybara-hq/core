@@ -660,10 +660,9 @@ OpenTelemetry (traces / metrics / structured JSON logs); built-in metrics: queue
 number of active / suspended sandboxes, approval backlog; `/healthz`, `/readyz`; the admin console trajectory viewer. Langfuse and the like are built as plugins.
 
 **M6 implementation notes** (plan `2026-10-22-m6-eval-admin.md`): the trajectory viewer lives on the org side ("Evals"), is open only to org admins and agent owners (the enterprise admin by default
-cannot read conversations; eval replay conversations are open only to org admins), anyone without permission gets 404, and every view is audited as `trajectory.viewed`. A trajectory is derived entirely from the event log, with no new event fields (C2):
+cannot read conversations; eval replay conversations are open only to org admins), anyone without permission gets 404, and every view is audited as `trajectory.viewed`. A trajectory is derived from the event log:
 model latency = the `usage` time of that step − the `model_call` time (an attempt not followed by a `usage` counts as failed), tool duration = `tool_result` − `tool_call_started`, approval wait =
-`approval_decided` − `approval_requested`. Cost is computed at read time: the PG table `model_prices` (per million tokens, currency taken from the deployment setting `priceCurrency`), not written to the log,
-labeled "estimated" in the UI, and shown as "—" when there is no price; plugins do not declare prices.
+`approval_decided` − `approval_requested`. Estimated cost uses the price and currency captured when each `usage` event was written. Totals are grouped by recorded currency and flag usage with missing prices. Plugins do not declare prices.
 
 ### 8.8 Data security
 

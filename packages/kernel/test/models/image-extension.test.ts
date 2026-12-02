@@ -306,6 +306,7 @@ describe("ctx.models.generateImage: calls and usage", () => {
     await map(ART, FAKE_IMAGE);
     await ctx().models.generateImage({ orgId, purpose: ART, prompt: PROMPT, n: 3 });
     const row = await db.selectFrom("model_usage").selectAll().executeTakeFirstOrThrow();
+    expect(row.price_snapshot).toEqual({ version: 1, status: "unpriced", currency: "USD" });
     const got = await waitFor(
       async () => {
         const d = await probeUsage(row.id);

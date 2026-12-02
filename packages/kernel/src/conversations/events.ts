@@ -28,6 +28,7 @@ import {
   ModelRef,
 } from "../agents/definition.js";
 import type { AutomationEventMarker, ScheduleMarker } from "../automations/types.js";
+import { PriceSnapshotSchema } from "../models/price-snapshot.js";
 import { ORG_ROLES } from "../orgs/roles.js";
 import { coversHost } from "../sandbox/modes.js";
 import {
@@ -1419,6 +1420,7 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       provider: z.string(),
       model: z.string(),
       ...ModelUsageShape,
+      priceSnapshot: PriceSnapshotSchema.optional(),
       purpose: z
         .enum(["compaction", "title", "web_fetch", "review", "image", "vision", "suggestion"])
         .optional(),

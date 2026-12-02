@@ -8,9 +8,7 @@ import type { ConversationKind } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import type { PersonRef } from "../identity/account-avatar.js";
 import { audit } from "../identity/audit.js";
-import { SettingsService } from "../identity/settings.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
-import { PricesService } from "../models/prices.js";
 import { type OrgRole, roleAtLeast } from "../orgs/roles.js";
 import { buildTrajectory, type TrajectoryRun } from "./trajectory.js";
 
@@ -42,8 +40,6 @@ export interface TrajectoryDetail {
   runs: TrajectoryRun[];
   /** Every account the events name (and the conversation's owner), by id; read time. */
   people: Record<string, PersonRef>;
-  /** 成本的币种（部署设置 `priceCurrency`）。 */
-  currency: string;
   /**
    * 只在按运行分页（给了 `limit` / `before`）时出现：更早一页的游标（本页最早一次运行的 id，作为 `before`
    * 传回）；没有更早的运行时为 null。给 `runId` 时总是 null。不带窗口时没有这个字段（形状与以前一致）。
@@ -84,8 +80,6 @@ export class TrajectoryService {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(EventLog) private readonly eventLog: EventLog,
-    @Inject(PricesService) private readonly prices: PricesService,
-    @Inject(SettingsService) private readonly settings: SettingsService,
   ) {}
 
   /** 调用者当前在组织里的角色；不是成员或组织已删除 → null。 */
@@ -274,7 +268,9 @@ export class TrajectoryService {
     let next: string | null | undefined;
     if (window === undefined) {
       for (let after = 0; ; ) {
-        const page = await this.eventLog.readAfter(conversationId, after, EVENT_PAGE);
+        const page = await this.eventLog.readAfter(conversationId, after, EVENT_PAGE, {
+          includeUsagePricing: true,
+        });
         events.push(...page);
         const last = page.at(-1);
         if (page.length < EVENT_PAGE || last === undefined) break;
@@ -287,18 +283,16 @@ export class TrajectoryService {
       let after = Math.min(...picked.runs.map((r) => r.triggerSeq));
       const ids = picked.runs.map((r) => r.id);
       while (ids.length > 0) {
-        const page = await this.eventLog.readRunsAfter(conversationId, ids, after, EVENT_PAGE);
+        const page = await this.eventLog.readRunsAfter(conversationId, ids, after, EVENT_PAGE, {
+          includeUsagePricing: true,
+        });
         events.push(...page);
         const last = page.at(-1);
         if (page.length < EVENT_PAGE || last === undefined) break;
         after = last.seq;
       }
     }
-    const [table, settings, parent] = await Promise.all([
-      this.prices.table(),
-      this.settings.get(),
-      conv.kind === "subagent" ? this.firstDispatch(conv.id) : undefined,
-    ]);
+    const parent = conv.kind === "subagent" ? await this.firstDispatch(conv.id) : undefined;
     await audit(this.db.db, {
       actorAccountId: accountId,
       ...(actorTokenId !== undefined && { actorTokenId }),
@@ -316,9 +310,8 @@ export class TrajectoryService {
         kind: conv.kind,
         ...(parent !== undefined && { parent }),
       },
-      runs: buildTrajectory(events, table),
+      runs: buildTrajectory(events),
       people: await peopleOfEvents(this.db.db, events, [conv.account_id]),
-      currency: settings.priceCurrency,
       ...(next !== undefined && { next }),
     };
   }

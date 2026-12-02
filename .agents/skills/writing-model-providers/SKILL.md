@@ -116,6 +116,11 @@ The three kinds of input do not overlap, and the kernel corrects the context est
 - `cacheWriteByTtl` (optional, `{ ttl, tokens }[]`): the writes per lifetime tier from the vendor's per-tier counts; it sums to `cacheWriteTokens` (`validateCacheWriteByTtl`). A request's `cacheTtl` (seconds, one of the model's `ttlOptions`) is mapped to the vendor's field; a model without options ignores it.
 - When the provider's input count already includes the cached part, **subtract it first**: openai `inputTokens = input_tokens − cached_tokens − cache_write_tokens` (floor 0); anthropic's `input_tokens` already excludes cache reads and writes, so use it directly.
 
+When the kernel records model usage, it captures current platform rates and currency in the
+same write transaction. Conversation `usage` events and `model_usage` snapshots feed reporting.
+Missing snapshots mean historical unknown. Providers and `usage.report` subscribers keep the
+same usage contract.
+
 ## Error mapping
 
 Always throw `ModelError(kind, message, { retryAfterMs?, cause })`. Decide only by the SDK exception class, the HTTP status code and the structured error `type` / `code`, and **never match error message strings**. When `signal` has already aborted, classify as `aborted` whatever the SDK threw.

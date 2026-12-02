@@ -1768,6 +1768,7 @@ export interface ModelUsageTable {
   /** 0160: the answer's cache write tokens (0 for an embedding call). */
   cache_write_tokens: Generated<number>;
   cache_write_by_ttl: Json<CacheWriteByTtl[] | null>;
+  price_snapshot: Json<unknown>;
   occurred_at: Ts;
   reported_at: TsNullable;
   /** Set when the row's `usage.report` job gave up after its last attempt. */

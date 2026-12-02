@@ -11,15 +11,6 @@
   "packages/kernel/src/admin/audit-log.service.ts|AuditLogService.list|audit_events|ea517f8e29b42bca": [
     "platform/ops-admin.test.ts"
   ],
-  "packages/kernel/src/admin/usage.service.ts|AdminUsageService.aggregate|conversations|2756ddc4489560b8": [
-    "platform/ops-admin.test.ts"
-  ],
-  "packages/kernel/src/admin/usage.service.ts|AdminUsageService.aggregate|conversations|bf592502664bb012": [
-    "platform/ops-admin.test.ts"
-  ],
-  "packages/kernel/src/admin/usage.service.ts|AdminUsageService.aggregate|model_usage|da1734961902daf5": [
-    "platform/ops-admin.test.ts"
-  ],
   "packages/kernel/src/agents/admin-agents.ts|AdminAgents.connectorsOf|connectors|770c6f7a91ceb6ab": [
     "agents/admin-agents.test.ts"
   ],
@@ -4101,11 +4092,6 @@
   "packages/kernel/src/infra/outbox/outbox.service.ts|OutboxService.addMany|outbox|ab22bc0a9fba3ca2": [
     "catalog/platform-components.test.ts"
   ],
-  "packages/kernel/src/models/embeddings.ts|ModelEmbeddings.record|model_usage|3e3b6d014ccb8e4f": [
-    "models/embedding-hooks.test.ts",
-    "models/embeddings.test.ts",
-    "runtime/usage-report-outbox.test.ts"
-  ],
   "packages/kernel/src/models/enablement.ts|ModelEnablement.agentsUsing|agents|23d5199fccc56e17": [
     "platform/ops-admin.test.ts"
   ],
@@ -4305,12 +4291,6 @@
     "platform/ops-devices-skills.test.ts",
     "platform/ops-domains-rest.test.ts",
     "runtime/subagents/definition.test.ts"
-  ],
-  "packages/kernel/src/models/images.ts|ModelImages.recordExtensionUsage|model_usage|9e28cc2de2e5eee2": [
-    "models/image-extension.test.ts"
-  ],
-  "packages/kernel/src/models/images.ts|ModelImages.recordExtensionUsage|model_usage|c6edbdb9f24c47b9": [
-    "models/image-extension.test.ts"
   ],
   "packages/kernel/src/models/purposes.ts|ModelPurposesService.rows|model_purpose_mappings|b489a27f86d70a5a": [
     "platform/ops-admin.test.ts"
