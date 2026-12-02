@@ -339,7 +339,11 @@ describe("the compaction model on the chat paths", () => {
         60_000,
         "the manual compact run completed",
       );
-      return eventsOf(db, conv);
+      const events = await eventsOf(db, conv);
+      const started = ofType(events, "run_started").find((event) => event.runId === runId);
+      expect(started?.payload).toMatchObject({ trigger: "compact" });
+      expect(started?.payload).not.toHaveProperty("compactOrigin");
+      return events;
     };
 
     const unmapped = await run();

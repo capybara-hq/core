@@ -810,6 +810,10 @@ INSERT INTO history_event_shapes (type, shape) VALUES
     }
   $shape$::jsonb);
 
+-- Hold the selection and the rows checked before deletion stable through the cutover.
+LOCK TABLE conversations, conversation_events, runs, approvals, permission_call_grants,
+  sandbox_operation_intents, device_conversation_notices IN SHARE ROW EXCLUSIVE MODE;
+
 CREATE TEMP TABLE IF NOT EXISTS history_missing_depths ON COMMIT DROP AS
 SELECT c.id, coalesce(
   p.kind IS DISTINCT FROM 'subagent' AND p.id IS NOT NULL
@@ -857,12 +861,52 @@ WHERE g.root_conversation_id IN (SELECT id FROM history_delete_conversations)
    OR g.run_id IN (SELECT id FROM history_delete_runs)
    OR g.approval_id IN (SELECT id FROM history_delete_approvals);
 
--- capybara:allow-destructive Retire settled operations for the deleted history and release grant FKs. Payload chunks cascade.
-DELETE FROM sandbox_operation_intents
+CREATE TEMP TABLE IF NOT EXISTS history_delete_operations ON COMMIT DROP AS
+SELECT operation_id, state, revoke_acknowledged FROM sandbox_operation_intents
 WHERE root_conversation_id IN (SELECT id FROM history_delete_conversations)
    OR conversation_id IN (SELECT id FROM history_delete_conversations)
    OR run_id IN (SELECT id FROM history_delete_runs)
    OR permission_grant_id IN (SELECT id FROM history_delete_grants);
+
+-- capybara:allow-destructive Guard every deletion and rewrite below with exact verified export coverage and settled device work.
+DO $$
+DECLARE
+  exported text[];
+BEGIN
+  IF to_regclass('capybara._history_export_0210') IS NOT NULL THEN
+    SELECT conversation_ids INTO exported FROM _history_export_0210 FOR SHARE;
+  END IF;
+
+  IF exported IS NULL THEN
+    IF EXISTS (SELECT FROM history_delete_conversations) THEN
+      RAISE EXCEPTION '0210 history export receipt is missing. Follow the conversation history cutover in docs/deploy/upgrade.md.';
+    END IF;
+  ELSIF EXISTS (
+    (SELECT id FROM history_delete_conversations EXCEPT SELECT unnest(exported))
+    UNION ALL
+    (SELECT unnest(exported) EXCEPT SELECT id FROM history_delete_conversations)
+  ) THEN
+    RAISE EXCEPTION '0210 history export does not match the SQL deletion set. Follow docs/deploy/upgrade.md.';
+  END IF;
+
+  IF EXISTS (
+    SELECT FROM history_delete_operations
+    WHERE state <> 'completed' AND NOT (state = 'revoked' AND revoke_acknowledged)
+  ) THEN
+    RAISE EXCEPTION '0210 has unsettled sandbox operations for histories selected for deletion.';
+  END IF;
+
+  IF EXISTS (
+    SELECT FROM device_conversation_notices
+    WHERE conversation_id IN (SELECT id FROM history_delete_conversations)
+  ) THEN
+    RAISE EXCEPTION '0210 has pending device notices for histories selected for deletion.';
+  END IF;
+END
+$$;
+
+-- capybara:allow-destructive Retire settled operations for the deleted history and release grant FKs. Payload chunks cascade.
+DELETE FROM sandbox_operation_intents WHERE operation_id IN (SELECT operation_id FROM history_delete_operations);
 
 -- capybara:allow-destructive Call grants belong to the deleted history and otherwise block conversation, run and approval cascades.
 DELETE FROM permission_call_grants WHERE id IN (SELECT id FROM history_delete_grants);

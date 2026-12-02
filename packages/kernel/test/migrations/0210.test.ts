@@ -5,7 +5,16 @@ import { join } from "node:path";
 import type { ModelInfo } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { Client } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  HISTORY_EVENT_TYPES,
+  type HistoryEventRow,
+  loadHistoryReader,
+  reasonsFor,
+  recordHistoryExport,
+  selectHistoryCandidates,
+} from "../../scripts/export-0210-history.js";
 import { AgentDefinitionSchema } from "../../src/agents/definition.js";
 import {
   ConversationEventSchema,
@@ -31,6 +40,7 @@ import {
   waitForTerminal,
 } from "../helpers/runs.js";
 import fixture from "./fixtures/0210-history.json" with { type: "json" };
+import { selectionFixtures, unaffectedHistoryId as unaffected } from "./fixtures/0210-selection.js";
 
 const migration = "0210_normalize_conversation_history.sql";
 const dir = mkdtempSync(join(tmpdir(), "cap-history-"));
@@ -42,21 +52,11 @@ const { conversationId, orgId, agentId, runId } = snapshot;
 const accountId = "a-history";
 const compactRun = "r-compact-history";
 const idleRun = "r-idle";
-const unaffected = "00000000-0000-4000-8000-000000000213";
+const selection = selectionFixtures(snapshot);
 const managed = snapshot.events.find((e) => e.type === "device_paths")?.payload as {
   roots: { workspace: string; skills: string; tmp: string };
   deviceId: string;
 };
-const legacyContext = snapshot.events[0]?.payload as Record<string, unknown>;
-const review = snapshot.events.find((e) => e.type === "permission_reviewed")?.payload as Record<
-  string,
-  unknown
->;
-const approval = snapshot.events.find((e) => e.type === "approval_requested")?.payload as Record<
-  string,
-  unknown
->;
-
 const laterBaseline = fixture.baseline.at(-1);
 ok(laterBaseline);
 const located = snapshot.events.find((e) => e.seq === laterBaseline.context.contextSeq);
@@ -163,49 +163,11 @@ beforeAll(async () => {
   await addConversation("remove-bad-depth", "keep-convertible-child");
   await addConversation(unaffected, null, 0, 2);
   await addConversation("remove-child-similar");
-  const removableEvents: [string, SnapshotEvent["type"], unknown][] = [
-    ["remove-child", "device_paths", { roots: managed.roots }],
-    ["remove-mode", "device_paths", { roots: managed.roots, mode: "auto" }],
-    ["remove-tier", "device_paths", { roots: managed.roots, tier: "dev", network: "none" }],
-    ["remove-other", "device_paths", ["permissionContextVersion"]],
-    ["remove-invalid-paths", "device_paths", { ...managed, workingRoot: "/w/%2f" }],
-    [
-      "remove-invalid-context",
-      "permission_context",
-      { ...legacyContext, effectiveProfile: "full-access" },
-    ],
-    [
-      "remove-invalid-review",
-      "permission_reviewed",
-      { ...review, escalation: { justification: "🙂".repeat(501) } },
-    ],
-    [
-      "remove-invalid-approval",
-      "approval_requested",
-      { ...approval, command: { permissionScope: { hosts: [], readDirectories: [] } } },
-    ],
-  ];
-  const at = "2026-11-30T00:00:00.000Z";
-  for (const [id, type, payload] of removableEvents) {
+  for (const { id, event } of selection.removable) {
     if (id !== "remove-child") await addConversation(id);
-    await addEvent(id, { type, payload, seq: 1, runId: null, createdAt: at });
+    await addEvent(id, event);
   }
-  // The unrecognized field belongs to a stripping object in the approved inventory.
-  // The paths test a literal invalid escape and valid Unicode above the BMP.
-  await addEvent(unaffected, {
-    type: "approval_requested",
-    payload: { ...approval, unrelated: "remove-child" },
-    seq: 1,
-    runId: null,
-    createdAt: at,
-  });
-  await addEvent(unaffected, {
-    type: "device_paths",
-    payload: { ...managed, workingRoot: "/w/%f0/%2f%xx/🙂" },
-    seq: 2,
-    runId: null,
-    createdAt: at,
-  });
+  for (const { id, event } of selection.additional) await addEvent(id, event);
   for (const event of snapshot.events) await addEvent(conversationId, event);
   for (const { seq, sandbox, toSeq } of calls)
     await addEvent(conversationId, {
@@ -220,21 +182,6 @@ beforeAll(async () => {
         },
       },
     });
-  await addEvent(conversationId, {
-    ...located,
-    seq: 15,
-    payload: {
-      ...(located.payload as object),
-      sandbox: normalizedSandbox,
-      scope: {
-        boundary: "operation",
-        workingRoot: "/workspace",
-        filesystem: { kind: "scoped", writeDirectories: ["/workspace"] },
-        network: { kind: "none" },
-        outerNetwork: { kind: "host-environment" },
-      },
-    },
-  });
 
   before = await rowsOf(conversationId);
   await addRun(runId, conversationId, false, null);
@@ -327,7 +274,6 @@ beforeAll(async () => {
   }
 
   copyFileSync(join(KERNEL_MIGRATIONS_DIR, migration), join(dir, migration));
-  await migrate(pg.url, { schema: "capybara", dir });
 });
 
 afterAll(async () => {
@@ -336,21 +282,129 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-it("selects exactly the incompatible histories and preserves the matched child's parent", async () => {
-  const remaining = await sql<{ id: string; subagent_depth: number }>`SELECT id, subagent_depth
-    FROM capybara.conversations ORDER BY id`.execute(db);
-  expect(remaining.rows).toEqual([
-    { id: conversationId, subagent_depth: 0 },
-    { id: unaffected, subagent_depth: 0 },
-    { id: "keep-convertible-child", subagent_depth: 1 },
-    { id: "keep-parent", subagent_depth: 0 },
-    { id: "keep-recorded-depth", subagent_depth: 2 },
-    { id: "remove-child-similar", subagent_depth: 0 },
-  ]);
+const applyMigration = () => migrate(pg.url, { schema: "capybara", dir });
+
+async function usingClient<T>(run: (client: Client) => Promise<T>): Promise<T> {
+  const client = new Client({ connectionString: pg.url });
+  await client.connect();
+  try {
+    return await run(client);
+  } finally {
+    await client.end();
+  }
+}
+
+const manifest = "/operator-backups/0210-history/manifest.json";
+const recordExport = (ids: readonly string[]) =>
+  usingClient((client) => recordHistoryExport(client, ids, manifest));
+
+const candidateRows = [
+  ...snapshot.events.map((event) => ({ id: conversationId, event })),
+  ...selection.additional,
+  ...selection.removable,
+].filter(({ event }) => HISTORY_EVENT_TYPES.includes(event.type));
+
+async function exportedIds(): Promise<string[]> {
+  const baseline = process.env.CAPYBARA_0210_BASELINE_WORKTREE;
+  const reader = baseline ? await loadHistoryReader(baseline) : undefined;
+  // CI reuses the pinned reader's verdicts on these exact synthetic inputs.
+  const classify = (row: HistoryEventRow): string[] => {
+    const key = `${row.conversation_id}:${row.seq}`;
+    const expected = candidateRows.find(({ id, event }) => `${id}:${event.seq}` === key)?.event;
+    expect({ type: row.type, payload: row.payload }).toEqual({
+      type: expected?.type,
+      payload: expected?.payload,
+    });
+    const verdict = fixture.selection[key as keyof typeof fixture.selection];
+    ok(verdict, `Missing baseline verdict for ${key}`);
+    if (reader) expect(reasonsFor(row, reader)).toEqual(verdict);
+    return verdict;
+  };
+  return (await usingClient((client) => selectHistoryCandidates(client, classify))).map(
+    ({ id }) => id,
+  );
+}
+
+async function expectPreserved() {
+  expect(await rowsOf(conversationId)).toEqual(before);
+  expect(await rowsOf("remove-child")).toHaveLength(1);
+}
+
+it("refuses an upgrade with incompatible histories when there is no export receipt", async () => {
+  await expect(applyMigration()).rejects.toThrow("0210 history export receipt is missing");
+  await expectPreserved();
 });
 
-it("cleans the exact inbox, pending message, approval and operation links", async () => {
-  const dependents = await sql`SELECT
+it("refuses a verified export whose conversation IDs differ from the SQL deletion set", async () => {
+  const exported = await exportedIds();
+  for (const recorded of [exported.slice(1), [...exported, unaffected]]) {
+    await recordExport(recorded);
+    await expect(applyMigration()).rejects.toThrow("0210 history export does not match");
+    await expectPreserved();
+  }
+});
+
+it("refuses to delete history with an unsettled operation or a pending device notice", async () => {
+  await recordExport(await exportedIds());
+  await sql`UPDATE capybara.sandbox_operation_intents SET state = 'revoked'
+    WHERE operation_id = 'remove-op'`.execute(db);
+  try {
+    await expect(applyMigration()).rejects.toThrow("0210 has unsettled sandbox operations");
+    await expectPreserved();
+  } finally {
+    await sql`UPDATE capybara.sandbox_operation_intents SET state = 'completed'
+      WHERE operation_id = 'remove-op'`.execute(db);
+  }
+  await sql`INSERT INTO capybara.device_conversation_notices
+    (id, org_id, device_id, conversation_id, kind)
+    VALUES ('pending-notice', ${orgId}, ${managed.deviceId}, 'remove-child', 'conversation_deleted')`.execute(
+    db,
+  );
+  try {
+    await expect(applyMigration()).rejects.toThrow("0210 has pending device notices");
+    await expectPreserved();
+  } finally {
+    await sql`DELETE FROM capybara.device_conversation_notices WHERE id = 'pending-notice'`.execute(
+      db,
+    );
+  }
+});
+
+describe("with a verified export", () => {
+  let exported: string[];
+  let existingIds: string[];
+  const conversationIds = async () =>
+    (
+      await sql<{ id: string }>`SELECT id FROM capybara.conversations ORDER BY id`.execute(db)
+    ).rows.map(({ id }) => id);
+
+  beforeAll(async () => {
+    exported = await exportedIds();
+    existingIds = await conversationIds();
+    await recordExport(exported);
+    await applyMigration();
+  });
+
+  it("deletes exactly the set selected by the legacy exporter on the same rows", async () => {
+    const remaining = new Set(await conversationIds());
+    expect(existingIds.filter((id) => !remaining.has(id))).toEqual(exported);
+  });
+
+  it("selects exactly the incompatible histories and preserves the matched child's parent", async () => {
+    const remaining = await sql<{ id: string; subagent_depth: number }>`SELECT id, subagent_depth
+    FROM capybara.conversations ORDER BY id`.execute(db);
+    expect(remaining.rows).toEqual([
+      { id: conversationId, subagent_depth: 0 },
+      { id: unaffected, subagent_depth: 0 },
+      { id: "keep-convertible-child", subagent_depth: 1 },
+      { id: "keep-parent", subagent_depth: 0 },
+      { id: "keep-recorded-depth", subagent_depth: 2 },
+      { id: "remove-child-similar", subagent_depth: 0 },
+    ]);
+  });
+
+  it("cleans the exact inbox, pending message, approval and operation links", async () => {
+    const dependents = await sql`SELECT
     ARRAY(SELECT id FROM capybara.approvals ORDER BY id) AS approvals,
     ARRAY(SELECT id FROM capybara.conversation_queue ORDER BY id) AS queue,
     ARRAY(SELECT id::text FROM capybara.permission_call_grants ORDER BY id) AS grants,
@@ -359,126 +413,130 @@ it("cleans the exact inbox, pending message, approval and operation links", asyn
     ARRAY(SELECT id FROM capybara.inbox_items ORDER BY id) AS inbox,
     ARRAY(SELECT DISTINCT conversation_id FROM capybara.conversation_events ORDER BY conversation_id) AS history,
     ARRAY(SELECT conversation_id FROM capybara.conversation_files ORDER BY conversation_id) AS links`.execute(
-    db,
-  );
-  expect(dependents.rows).toEqual([
-    {
-      approvals: ["keep-approval"],
-      queue: ["keep-message"],
-      grants: [grants[1]],
-      operations: ["keep-op"],
-      chunks: ["keep-op"],
-      inbox: ["keep-cross-org", "keep-similar-link"],
-      history: [conversationId, unaffected],
-      links: ["keep-parent"],
-    },
-  ]);
-});
-
-it("keeps the shared blob and account-owned file", async () => {
-  const files = await sql`SELECT f.id, f.source_conversation_id, b.object_key FROM capybara.files f
-    JOIN capybara.blobs b ON b.id = f.blob_id`.execute(db);
-  expect(files.rows).toEqual([
-    { id: "file", source_conversation_id: null, object_key: "blobs/shared" },
-  ]);
-});
-
-it("sets the origin of old compact runs and preserves other origins", async () => {
-  const runs = await sql`SELECT id, compact_origin FROM capybara.runs ORDER BY id`.execute(db);
-  expect(runs.rows).toEqual([
-    { id: compactRun, compact_origin: "manual" },
-    { id: runId, compact_origin: null },
-    { id: idleRun, compact_origin: "idle" },
-  ]);
-});
-
-it("opens and continues an unaffected conversation under the strict reader", async () => {
-  const redis = await startTestRedis();
-  let kernel: TestKernel | undefined;
-  try {
-    kernel = await startKernel(
-      runConfig(
-        { pg: pg.url, redis: redis.url },
-        {
-          roles: ["api", "worker"],
-          extensions: [MODEL_FAKE],
-        },
-      ),
+      db,
     );
-    await enableModelProviders(kernel, orgId);
-    const owner = await session(kernel, "history-owner");
-    const response = await owner({
-      method: "GET",
-      url: `/api/v1/orgs/${orgId}/conversations/${unaffected}`,
-    });
-    expect(response.statusCode, response.body).toBe(200);
-    await postMessage(owner, orgId, unaffected, "echo:continue after migration");
-    const [finished] = await waitForTerminal(kernelDb(db), unaffected);
-    expect(finished?.type, JSON.stringify(finished?.payload)).toBe("run_finished");
-  } finally {
-    await kernel?.close();
-    await redis.stop();
-  }
-});
+    expect(dependents.rows).toEqual([
+      {
+        approvals: ["keep-approval"],
+        queue: ["keep-message"],
+        grants: [grants[1]],
+        operations: ["keep-op"],
+        chunks: ["keep-op"],
+        inbox: ["keep-cross-org", "keep-similar-link"],
+        history: [conversationId, unaffected],
+        links: ["keep-parent"],
+      },
+    ]);
+  });
 
-it("rebuilds the old reader request bytes and metadata on both sides of the summary", async () => {
-  const events = await rowsOf(conversationId);
-  expect(events.map(({ payload: _payload, ...identity }) => identity)).toEqual(
-    before.map(({ payload: _payload, ...identity }) => identity),
-  );
-  const parsed = events.map((event) => ConversationEventSchema.parse(event));
-  expect(parsed.find((e) => e.type === "run_started")?.payload).not.toHaveProperty("compactOrigin");
-  expect(events[3]?.payload).not.toHaveProperty("permissionScope.readDirectories");
-  expect(events[4]?.payload).not.toHaveProperty("command.permissionScope.readDirectories");
-  for (const baseline of fixture.baseline) {
-    const { request, drift, meta } = reconstructRequest({ ...snapshot, events }, baseline.seq, {
-      model: fixture.model as ModelInfo,
-    });
-    const { system, messages, tools } = request;
-    expect(JSON.stringify({ system, messages, tools })).toBe(baseline.bytes);
-    const expectedContext =
-      baseline.context.sandbox === undefined
-        ? baseline.context
-        : { ...baseline.context, sandbox: canonicalDigest };
-    expect(meta.permissionContext).toEqual(expectedContext);
-    const old = before.find((e) => e.seq === baseline.seq)?.payload as typeof oldCallPayload;
-    expect(events.find((e) => e.seq === baseline.seq)?.payload).toEqual({
-      ...old,
-      request: { ...old.request, permissionContext: expectedContext },
-    });
-    expect(drift).toEqual([]);
-  }
-});
+  it("keeps the shared blob and account-owned file", async () => {
+    const files =
+      await sql`SELECT f.id, f.source_conversation_id, b.object_key FROM capybara.files f
+    JOIN capybara.blobs b ON b.id = f.blob_id`.execute(db);
+    expect(files.rows).toEqual([
+      { id: "file", source_conversation_id: null, object_key: "blobs/shared" },
+    ]);
+  });
 
-it("leaves unmatched digests, current digests and stale locators intact", async () => {
-  const events = await rowsOf(conversationId);
-  for (const { title, seq } of calls) {
-    expect(
-      events.find((event) => event.seq === seq),
-      title,
-    ).toEqual(before.find((event) => event.seq === seq));
-  }
-});
+  it("sets the origin of old compact runs and preserves other origins", async () => {
+    const runs = await sql`SELECT id, compact_origin FROM capybara.runs ORDER BY id`.execute(db);
+    expect(runs.rows).toEqual([
+      { id: compactRun, compact_origin: "manual" },
+      { id: runId, compact_origin: null },
+      { id: idleRun, compact_origin: "idle" },
+    ]);
+  });
 
-it("rewrites compatible saved eval cases independently of their source and retains incompatible copies", async () => {
-  const result = await sql<{ title: string; snapshot: CaseSnapshot }>`SELECT title, snapshot
+  it("opens and continues an unaffected conversation under the strict reader", async () => {
+    const redis = await startTestRedis();
+    let kernel: TestKernel | undefined;
+    try {
+      kernel = await startKernel(
+        runConfig(
+          { pg: pg.url, redis: redis.url },
+          {
+            roles: ["api", "worker"],
+            extensions: [MODEL_FAKE],
+          },
+        ),
+      );
+      await enableModelProviders(kernel, orgId);
+      const owner = await session(kernel, "history-owner");
+      const response = await owner({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/conversations/${unaffected}`,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      await postMessage(owner, orgId, unaffected, "echo:continue after migration");
+      const [finished] = await waitForTerminal(kernelDb(db), unaffected);
+      expect(finished?.type, JSON.stringify(finished?.payload)).toBe("run_finished");
+    } finally {
+      await kernel?.close();
+      await redis.stop();
+    }
+  });
+
+  it("rebuilds the old reader request bytes and metadata on both sides of the summary", async () => {
+    const events = await rowsOf(conversationId);
+    expect(events.map(({ payload: _payload, ...identity }) => identity)).toEqual(
+      before.map(({ payload: _payload, ...identity }) => identity),
+    );
+    const parsed = events.map((event) => ConversationEventSchema.parse(event));
+    expect(parsed.find((e) => e.type === "run_started")?.payload).not.toHaveProperty(
+      "compactOrigin",
+    );
+    expect(events[3]?.payload).not.toHaveProperty("permissionScope.readDirectories");
+    expect(events[4]?.payload).not.toHaveProperty("command.permissionScope.readDirectories");
+    for (const baseline of fixture.baseline) {
+      const { request, drift, meta } = reconstructRequest({ ...snapshot, events }, baseline.seq, {
+        model: fixture.model as ModelInfo,
+      });
+      const { system, messages, tools } = request;
+      expect(JSON.stringify({ system, messages, tools })).toBe(baseline.bytes);
+      const expectedContext =
+        baseline.context.sandbox === undefined
+          ? baseline.context
+          : { ...baseline.context, sandbox: canonicalDigest };
+      expect(meta.permissionContext).toEqual(expectedContext);
+      const old = before.find((e) => e.seq === baseline.seq)?.payload as typeof oldCallPayload;
+      expect(events.find((e) => e.seq === baseline.seq)?.payload).toEqual({
+        ...old,
+        request: { ...old.request, permissionContext: expectedContext },
+      });
+      expect(drift).toEqual([]);
+    }
+  });
+
+  it("leaves unmatched digests, current digests and stale locators intact", async () => {
+    const events = await rowsOf(conversationId);
+    for (const { title, seq } of calls) {
+      expect(
+        events.find((event) => event.seq === seq),
+        title,
+      ).toEqual(before.find((event) => event.seq === seq));
+    }
+  });
+
+  it("rewrites compatible saved eval cases independently of their source and retains incompatible copies", async () => {
+    const result = await sql<{ title: string; snapshot: CaseSnapshot }>`SELECT title, snapshot
     FROM capybara.eval_cases ORDER BY title`.execute(db);
-  expect(result.rows.map((row) => row.title)).toEqual(["compatible", "incompatible"]);
-  expect(result.rows[1]?.snapshot).toEqual(incompatibleCase);
+    expect(result.rows.map((row) => row.title)).toEqual(["compatible", "incompatible"]);
+    expect(result.rows[1]?.snapshot).toEqual(incompatibleCase);
 
-  const retained = result.rows[0]?.snapshot;
-  ok(retained);
-  expect({ ...retained, events: [] }).toEqual({ ...savedCase, events: [] });
-  expect(retained.events.at(-1)).toEqual(untypedEvent);
-  expect(retained.events.map(({ payload: _payload, ...identity }) => identity)).toEqual(
-    savedCase.events.map(({ payload: _payload, ...identity }) => identity),
-  );
-  for (const baseline of fixture.baseline) {
-    const { request, drift } = reconstructRequest(readSnapshot(retained), baseline.seq, {
-      model: fixture.model as ModelInfo,
-    });
-    const { system, messages, tools } = request;
-    expect(JSON.stringify({ system, messages, tools })).toBe(baseline.bytes);
-    expect(drift).toEqual([]);
-  }
+    const retained = result.rows[0]?.snapshot;
+    ok(retained);
+    expect({ ...retained, events: [] }).toEqual({ ...savedCase, events: [] });
+    expect(retained.events.at(-1)).toEqual(untypedEvent);
+    expect(retained.events.map(({ payload: _payload, ...identity }) => identity)).toEqual(
+      savedCase.events.map(({ payload: _payload, ...identity }) => identity),
+    );
+    for (const baseline of fixture.baseline) {
+      const { request, drift } = reconstructRequest(readSnapshot(retained), baseline.seq, {
+        model: fixture.model as ModelInfo,
+      });
+      const { system, messages, tools } = request;
+      expect(JSON.stringify({ system, messages, tools })).toBe(baseline.bytes);
+      expect(drift).toEqual([]);
+    }
+  });
 });

@@ -233,7 +233,9 @@ production and 24 in local dev, before including descendants.
   conversation-owned inbox items and other dependents without a cascade by their exact
   links, including permission call grants that would block an FK and their dependent rows.
   Settle outstanding work with the existing abort and revocation paths before the
-  maintenance window so needed cleanup obligations are fulfilled. Add
+  maintenance window. Soft-delete selected chats through the normal path, wait for device notices
+  to drain, and follow the upgrade guide for child-only histories. Abort 0210 if a selected
+  sandbox operation is unsettled or a device notice is still pending. Add
   `-- capybara:allow-destructive <reason>` immediately above every explicit deletion.
   Delete metadata and conversation reference edges only. Leave account-owned files and
   blob objects to the existing reference and sweep paths.
@@ -258,9 +260,12 @@ production and 24 in local dev, before including descendants.
   migration. Save the transcripts and a manifest outside the repo in operator-only files
   under `/var/backups/capybara/0210-history/` on production and
   `${HOME}/Library/Application Support/Capybara/ops-backups/0210-history/` on local dev.
-  Verify the manifest and export coverage before applying 0210. If direct-match counts or
-  reasons differ from the reviewed inventory, have the maintainer confirm the new scope
-  before rollout.
+  Take a full PostgreSQL dump after stopping the writers. Verify the final manifest and export
+  coverage before applying 0210. Record its exact conversation IDs and manifest location in
+  the kernel database after verification. Test set equality between the old reader's export
+  selection and the migration and prove that a mismatch aborts 0210. If the scope differs
+  from the reviewed inventory, have the maintainer confirm it before rollout. Roll back by
+  restoring the full dump and previous images.
   The release notes state the selection criteria, descendant deletion and actual export
   locations. A standalone slice 5 release uses the same stop, export and migrate order.
 - [ ] Amend permission context replay, idle compaction and the replay skill. Rerun the

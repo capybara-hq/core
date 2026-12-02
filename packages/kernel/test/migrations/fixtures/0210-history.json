@@ -380,5 +380,23 @@
         "sandbox": "ce6989e31a505f115880a7cf94b9b9d4ff951238a90d6f548ff70ec9aa30ab92"
       }
     }
-  ]
+  ],
+  "selection": {
+    "00000000-0000-4000-8000-000000000209:1": [],
+    "00000000-0000-4000-8000-000000000209:2": [],
+    "00000000-0000-4000-8000-000000000209:4": [],
+    "00000000-0000-4000-8000-000000000209:5": [],
+    "00000000-0000-4000-8000-000000000209:9": [],
+    "00000000-0000-4000-8000-000000000213:1": [],
+    "00000000-0000-4000-8000-000000000213:2": [],
+    "00000000-0000-4000-8000-000000000209:15": [],
+    "remove-child:1": ["device_paths_roots_only"],
+    "remove-mode:1": ["device_paths_auto_sandbox"],
+    "remove-tier:1": ["device_paths_tier_isolation", "device_paths_string_network_none"],
+    "remove-other:1": ["device_paths_other_unmarked"],
+    "remove-invalid-paths:1": ["invalid_after_rewrite"],
+    "remove-invalid-context:1": ["invalid_after_rewrite"],
+    "remove-invalid-review:1": ["invalid_after_rewrite"],
+    "remove-invalid-approval:1": ["invalid_after_rewrite"]
+  }
 }

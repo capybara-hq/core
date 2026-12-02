@@ -57,40 +57,86 @@ These bounds do not change ordinary hot publication or migration timeouts.
 
 Use a maintenance window for the first release that applies 0210. Keep the existing PostgreSQL
 database, Redis and object storage. Back them up in place using the deployment's normal backup
-procedure. The older replicas and device clients must be stopped when 0210 runs.
+procedure. Complete this sequence before running any command that starts migration, including
+Compose `init` (also started by `docker compose up`) and `capybara admin-create`.
 
-1. Review the candidate histories before the window. The selection covers unmarked device-path
-   events, permission and approval events that still fail validation after the former reader's
-   normalization, and depth-zero sub-agent histories whose ancestry cannot preserve the former
-   request. Descendants are included recursively. The #1180 inventory found 36 direct matches in
-   production and 24 in local dev, all with unmarked device paths.
-2. Use the existing run abort and permission revocation paths to settle active work for the
-   candidates and their descendants. Wait for sandbox operation cancellations, background task
-   cleanup, share revocations and any device notifications needed for those conversations to
-   settle. Then stop all writers, including the API, worker, gateway, device clients and any
-   other database writers. Keep writers stopped from the final export through migration.
-3. From the release source checkout, prepare the pinned reader in a separate worktree. Run the
-   exporter with an already configured read-only PostgreSQL connection in `CAPYBARA_DB__URL`
-   that can see every org. The output path must be a new directory with a private parent.
+1. Prepare the pinned reader in a separate worktree. Use `--preview` with a read-only connection
+   in `CAPYBARA_DB__URL` that can see every org and a new private output directory outside the
+   repository. This writes a preliminary export for inspection. The selection covers unmarked
+   device-path events, permission and approval events that still fail validation after the former
+   reader's normalization, and depth-zero sub-agent histories whose ancestry cannot preserve the
+   former request. Descendants are included recursively. The #1180 inventory found 36 direct
+   matches in production and 24 in local dev, all with unmarked device paths.
 
    ```bash
    git worktree add --detach /tmp/capybara-0210-reader 7f9219a073776ac42cf142fb6e11200065a2c7ad
    pnpm --dir /tmp/capybara-0210-reader install --frozen-lockfile
+   pnpm exec tsx --conditions=@capybara-hq/source packages/kernel/scripts/export-0210-history.ts \
+     /tmp/capybara-0210-reader "$preview_dir" --preview
+   ```
+
+2. Block new traffic and keep the old API, workers and relevant device clients running for cleanup.
+   Use the existing run abort and permission revocation paths for the selected conversations and
+   their descendants. Have the owner delete each selected chat through the web UI or
+   `DELETE /api/v1/orgs/{orgId}/conversations/{id}`. This soft-deletes the chat and owes its
+   `conversation_deleted` notice to the bound device. A root's notice also clears its descendants'
+   state. Keep the devices reachable and wait for the notices to drain from
+   `capybara.device_conversation_notices` for those chat IDs. Confirm delivery during the window,
+   before the notice expiry. Wait for sandbox operation revocations and their acknowledgments,
+   background task cleanup and share revocations.
+
+   Use each transcript's `deviceIds` in the preview manifest to identify devices that will not
+   receive a notice, including those attached to a selected child of a retained chat. The list
+   includes device bindings on the candidate and its ancestors and devices from the candidate's
+   sandbox operations. Before migrating, close the selected conversations' tabs and clear their
+   saved per-conversation state on those devices. If the service cannot clear that state
+   separately, stop the old service instance and set aside its restore state so it cannot be
+   loaded again. Re-pair each affected connected device with fresh service session state before
+   letting it resume. Use the provider's equivalent service reset for a managed device.
+   Preserve device workspaces and backing storage. A fresh credential alone cannot clear
+   restored tabs. Once the old service state cannot be restored there is no state left for a
+   notice to clear. Leave any retained chat in place. If cleanup cannot be confirmed, postpone
+   the migration.
+
+3. Stop **all** writers, including API, worker, gateway, device clients and any other database
+   writers. Keep them stopped through migration. Take a **full PostgreSQL dump** of the existing
+   database using `pg_dump` (for example `PGSERVICE=capybara pg_dump --format=custom --file="$dump_path"`,
+   where the configured libpq service points at the deployment database). Store it privately and verify its readability with
+   `pg_restore --list "$dump_path"`. Record the previous image versions alongside the dump.
+   Take the dump before running the final exporter or any migration.
+
+   Next run the exporter again with a new output directory and without `--preview`. Set
+   `CAPYBARA_DB__URL` for the **same database**, using the migration role with access to all orgs
+   and permission to create or update the receipt table in `capybara`.
+
+   ```bash
    pnpm exec tsx --conditions=@capybara-hq/source packages/kernel/scripts/export-0210-history.ts \
      /tmp/capybara-0210-reader "$export_dir"
    ```
 
    Set `export_dir` to `/var/backups/capybara/0210-history` on production and
    `${HOME}/Library/Application Support/Capybara/ops-backups/0210-history` on local dev.
-   The exporter checks coverage and hashes before writing the operator-only `manifest.json`.
-   Check the direct count and each reason against the approved inventory, verify the files in the
-   manifest can be retrieved, and record the actual export paths in the release notes. If the
-   counts or reasons changed, get maintainer approval for the updated scope before migrating.
-   A run without a complete manifest is an incomplete export.
+   The transcript queries run in a read-only snapshot. After checking transcript counts and
+   hashes and writing the operator-only `manifest.json`, the exporter records its absolute path
+   and exact conversation IDs in `capybara._history_export_0210`. Check the final IDs against
+   the prepared set, check the direct count and reasons against the approved inventory, verify
+   the files can be retrieved and record the actual export paths in the release notes. Have the
+   maintainer approve any change in scope before migrating. A failed exporter run has no new
+   receipt. Use a new directory for a new export run.
+
 4. Apply the migration on the existing database with `capybara migrate` before bringing up the
-   new replicas. Then bootstrap and start the API, worker, gateway and device clients. Open and
-   continue a retained conversation and check its replay. Use the same sequence when this slice
-   ships as a standalone release.
+   new replicas. 0210 refuses a missing receipt for a nonempty deletion set, any mismatch between
+   recorded and SQL-selected IDs, unsettled sandbox operations and pending device notices.
+   Resolve the reported condition and repeat the applicable preparation and final export.
+   Bootstrap and start the API, worker, gateway and device clients after migration. Open and
+   continue a retained conversation and check its replay. Use the same sequence for a standalone
+   slice 5 release.
+
+If an upgrade must be rolled back after 0210 applies, stop the new writers, restore the **full
+PostgreSQL dump from step 3** into the original deployment, and restart the previous images with
+their original configuration. 0210 also rewrites retained conversations, so restoring the
+transcript export alone cannot roll it back. Keep Redis and storage in place and use the normal
+coordinated backup procedure if they also need to be restored.
 
 ### Docker Compose
 
