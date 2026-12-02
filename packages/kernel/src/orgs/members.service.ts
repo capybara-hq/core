@@ -6,8 +6,14 @@ import type { Account } from "../identity/accounts.js";
 import { audit } from "../identity/audit.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
-import { TransactionHost } from "../infra/database/transaction-host.js";
+import { TransactionHost, withOrderedLocks } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import {
+  type ModelBudget,
+  readMemberBudget,
+  readPlatformModelBudgets,
+  resolveModelBudgets,
+} from "../models/budget-policy.js";
 import { Offboarding, type OffboardResult } from "./offboarding.js";
 import { OrgLock } from "./org-lock.js";
 import type { OrgRole } from "./roles.js";
@@ -69,6 +75,77 @@ export class MembersService {
     /** Removing and leaving go through offboarding. */
     @Inject(Offboarding) private readonly offboarding: Offboarding,
   ) {}
+
+  private async budgetSettings(orgId: string, targetId: string) {
+    await this.requireMember(orgId, targetId);
+    const row = await this.db
+      .selectFrom("orgs")
+      .select("settings")
+      .where("id", "=", orgId)
+      .executeTakeFirstOrThrow();
+    return row.settings as Record<string, unknown>;
+  }
+
+  private async budgetView(settings: Record<string, unknown>, targetId: string) {
+    const platform = await readPlatformModelBudgets(this.db.db);
+    return {
+      budget: readMemberBudget(settings, targetId),
+      effective: resolveModelBudgets(platform, settings, targetId).member,
+    };
+  }
+
+  async modelBudget(orgId: string, targetId: string) {
+    return this.budgetView(await this.budgetSettings(orgId, targetId), targetId);
+  }
+
+  async setModelBudget(
+    orgId: string,
+    targetId: string,
+    budget: ModelBudget | null,
+    actorAccountId: string,
+    actorTokenId?: string,
+    auditDetail?: Record<string, unknown>,
+  ) {
+    return withOrderedLocks(
+      () => this.orgLock.lockFor(orgId, actorAccountId, "org.members.manage"),
+      () =>
+        this.setModelBudgetIn(orgId, targetId, budget, actorAccountId, actorTokenId, auditDetail),
+    );
+  }
+
+  @Transactional()
+  private async setModelBudgetIn(
+    orgId: string,
+    targetId: string,
+    budget: ModelBudget | null,
+    actorAccountId: string,
+    actorTokenId?: string,
+    auditDetail?: Record<string, unknown>,
+  ) {
+    await this.orgLock.lockAndAuthorize(orgId, actorAccountId, "org.members.manage");
+    const stored = await this.budgetSettings(orgId, targetId);
+    const previous = readMemberBudget(stored, targetId);
+    const overrides = {
+      ...(stored.memberModelBudgets as Record<string, unknown>),
+      [targetId]: budget,
+    };
+    if (budget === null) delete overrides[targetId];
+    const updated = { ...stored, memberModelBudgets: overrides };
+    await this.db
+      .updateTable("orgs")
+      .set({ settings: JSON.stringify(updated) })
+      .where("id", "=", orgId)
+      .execute();
+    await audit(this.db.db, {
+      actorAccountId,
+      ...(actorTokenId !== undefined && { actorTokenId }),
+      orgId,
+      action: "org.member.model_budget_updated",
+      target: targetId,
+      detail: { before: previous, after: budget, ...auditDetail },
+    });
+    return this.budgetView(updated, targetId);
+  }
 
   async list(orgId: string): Promise<Member[]> {
     const rows = await this.db

@@ -36,6 +36,12 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import {
+  OrgModelBudgetsSchema,
+  type PlatformModelBudgets,
+  readPlatformModelBudgets,
+  resolveModelBudgets,
+} from "../models/budget-policy.js";
+import {
   type DeviceNetworkMode,
   hostGrantable,
   hostGrantCeiling,
@@ -286,6 +292,8 @@ export const OrgSettingsSchema = z.object({
   /** The org's default device provider; absent follows the platform. */
   deviceDefaultProvider: DeviceProviderName.optional().catch(undefined),
   /** Overrides `runtime.wakeOnBackgroundTask`; absent follows the deployment. */
+  modelBudgets: OrgModelBudgetsSchema.optional(),
+  memberRunConcurrency: z.number().int().nonnegative().optional(),
   wakeOnBackgroundTask: z.boolean().optional().catch(undefined),
   /** The org's default time zone (run context spec §3.3); absent = UTC. */
   timeZone: IanaTimeZone.optional().catch(undefined),
@@ -340,6 +348,8 @@ export const OrgSettingsPatchSchema = z
      */
     deviceDefaultProvider: DeviceProviderName.nullable().optional(),
     /** null clears (follow the deployment again). */
+    modelBudgets: OrgModelBudgetsSchema.nullable().optional(),
+    memberRunConcurrency: z.number().int().nonnegative().nullable().optional(),
     wakeOnBackgroundTask: z.boolean().nullable().optional(),
     /**
      * The org's outside-sandbox ceiling; null clears it (follow the platform). `allowed` while the
@@ -462,6 +472,8 @@ export interface OrgSettingsDeployment {
   /** The longest expiry a share may take, in days. */
   shareMaxExpiryDays: number;
   /** The platform's prompt suggestions switch (off: the org's own switch has no effect). */
+  modelBudgets: PlatformModelBudgets;
+  memberRunConcurrency: number;
   promptSuggestions: "on" | "off";
 }
 
@@ -469,6 +481,7 @@ export interface OrgSettingsDeployment {
 export interface OrgSettingsResponse {
   settings: OrgSettingsView;
   deployment: OrgSettingsDeployment;
+  effectiveModelBudgets: ReturnType<typeof resolveModelBudgets>;
   effectiveNetwork: OrgEffectiveNetwork;
   sandboxLimits: OrgSandboxLimits;
   /** Distinct ready blobs referenced by an org file or share, for user admins only. */
@@ -659,6 +672,7 @@ export class OrgSettingsService {
       externalSharing,
       shareMaxExpiry,
       promptSuggestions,
+      modelBudgets,
     ] = await Promise.all([
       readDeviceSandboxSettingsView(this.db.db, this.config, this.log),
       readPlatformAttribution(this.db.db, this.config, this.log),
@@ -667,6 +681,7 @@ export class OrgSettingsService {
       readExternalSharing(this.db.db, this.config, this.log),
       readShareMaxExpiry(this.db.db, this.config, this.log),
       readPromptSuggestions(this.db.db, this.log),
+      readPlatformModelBudgets(this.db.db),
     ]);
     return {
       outsideSandbox: deviceSandbox.outsideSandbox,
@@ -679,6 +694,8 @@ export class OrgSettingsService {
         off: lim.egress === "none",
       },
       attribution,
+      modelBudgets,
+      memberRunConcurrency: this.config.get().runtime.memberRunConcurrency,
       publicUrl: this.config.get().http.publicUrl !== undefined,
       compaction,
       promptCache,
@@ -819,9 +836,11 @@ export class OrgSettingsService {
 
   async view(orgId: string, role: OrgRole | null): Promise<OrgSettingsResponse> {
     const settings = await this.get(orgId);
+    const deployment = await this.deployment();
     return {
       settings,
-      deployment: await this.deployment(),
+      deployment,
+      effectiveModelBudgets: resolveModelBudgets(deployment.modelBudgets, settings),
       effectiveNetwork: this.effectiveNetwork(settings),
       sandboxLimits: await this.sandboxLimits(orgId),
       ...(role !== null && can(role, "org.update")
@@ -1084,6 +1103,8 @@ export class OrgSettingsService {
       after.uiArrangement = mergeArrangement(before.uiArrangement, arrangementPatch);
       if (Object.keys(after.uiArrangement).length === 0) delete after.uiArrangement;
     }
+    if (after.memberRunConcurrency === undefined) delete after.memberRunConcurrency;
+    if (after.modelBudgets === undefined) delete after.modelBudgets;
     if (after.allowedProfiles === undefined) delete after.allowedProfiles;
     if (after.projectReach === undefined) delete after.projectReach;
     if (after.outsideSandbox === undefined) delete after.outsideSandbox;
@@ -1114,6 +1135,8 @@ export class OrgSettingsService {
     }
     // Preserve unknown settings and apply cleared optional fields.
     const {
+      memberRunConcurrency: _oldMemberConcurrency,
+      modelBudgets: _oldBudgets,
       allowedProfiles: _oldProfiles,
       projectReach: _oldReach,
       outsideSandbox: _oldOutside,

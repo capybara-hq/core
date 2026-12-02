@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MemberBudgetBody } from "../models/budget-policy.js";
 import type { RouteSchemas } from "../platform/route-schemas.js";
 import { INVITABLE_ROLES, MAX_INVITATION_HOURS } from "./invitations.service.js";
 import { ORG_ROLES } from "./roles.js";
@@ -50,6 +51,12 @@ export const ORG_ROUTES: readonly RouteSchemas[] = [
     route: "PATCH /api/v1/orgs/:orgId/members/:accountId",
     params: MemberParams,
     body: MemberRoleBody,
+  },
+  { route: "GET /api/v1/orgs/:orgId/members/:accountId/model-budget", params: MemberParams },
+  {
+    route: "PATCH /api/v1/orgs/:orgId/members/:accountId/model-budget",
+    params: MemberParams,
+    body: MemberBudgetBody,
   },
   { route: "DELETE /api/v1/orgs/:orgId/members/:accountId", params: MemberParams },
   { route: "POST /api/v1/orgs/:orgId/invitations", body: InvitationCreateBody },

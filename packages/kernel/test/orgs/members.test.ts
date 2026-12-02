@@ -97,6 +97,27 @@ async function ownerCount(): Promise<number> {
 }
 
 describe("MembersService", () => {
+  it("rechecks budget management under the org lock and enforces the target membership", async () => {
+    await members.add(org.id, B.id, "member", A.id);
+    await expect(members.setModelBudget(org.id, A.id, { tokens: 1 }, B.id)).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    await expect(members.setModelBudget(org.id, C.id, { tokens: 1 }, A.id)).rejects.toMatchObject({
+      code: "member.not_found",
+    });
+    expect(await members.setModelBudget(org.id, B.id, { tokens: 0 }, A.id)).toEqual({
+      budget: { tokens: 0 },
+      effective: { tokens: 0 },
+    });
+    expect(await members2.modelBudget(org.id, B.id)).toEqual({
+      budget: { tokens: 0 },
+      effective: { tokens: 0 },
+    });
+    expect(await members.setModelBudget(org.id, B.id, null, A.id)).toEqual({
+      budget: null,
+      effective: {},
+    });
+  });
   it("add / list；重复 add → member.already_exists；写审计 org.member.added", async () => {
     await members.add(org.id, B.id, "member", A.id);
     expect(await codeOf(members.add(org.id, B.id, "guest", A.id))).toBe("member.already_exists");

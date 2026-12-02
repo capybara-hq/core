@@ -29,6 +29,7 @@ import { TransactionHost, withOrderedLocks } from "../infra/database/transaction
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { PlatformModelBudgetsSchema } from "../models/budget-policy.js";
 import { DEFAULT_PRICE_CURRENCY, PriceCurrency } from "../models/price-snapshot.js";
 import {
   type AllowedProfilesView,
@@ -301,6 +302,7 @@ export const DEPLOYMENT_SETTINGS = z.object({
   /** 按组织覆盖运行并发上限（orgId → 上限）；未列出的组织用 `runtime.orgConcurrency`。 */
   runConcurrencyOverrides: z.record(z.string().min(1), z.number().int().positive()).default({}),
   /** 模型价格表（`model_prices`）的币种；只用于显示估算成本，不做换算。 */
+  modelBudgets: PlatformModelBudgetsSchema.default({}),
   priceCurrency: PriceCurrency.default(DEFAULT_PRICE_CURRENCY),
   /** 按组织覆盖沙箱 cpu / 内存（orgId → 覆盖，C19）；只对之后新建的沙箱生效。组织管理员只读。 */
   sandboxLimitOverrides: z.record(z.string().min(1), SANDBOX_LIMIT_OVERRIDE).default({}),
@@ -431,6 +433,7 @@ export const DEPLOYMENT_SETTINGS_PATCH = z
     runConcurrencyOverrides: z
       .record(z.string().min(1), z.number().int().positive().nullable())
       .optional(),
+    modelBudgets: PlatformModelBudgetsSchema.nullable().optional(),
     priceCurrency: PriceCurrency.optional(),
     sandboxLimitOverrides: z
       .record(z.string().min(1), SANDBOX_LIMIT_OVERRIDE.nullable())
@@ -1322,6 +1325,8 @@ export class SettingsService {
         deletes.push(DEVICES_DEFAULT_PROVIDER_SETTING);
       else writes.push([DEVICES_DEFAULT_PROVIDER_SETTING, patch.devicesDefaultProvider]);
     }
+    if (patch.modelBudgets === null) deletes.push("modelBudgets");
+    else if (patch.modelBudgets !== undefined) writes.push(["modelBudgets", patch.modelBudgets]);
     if (patch.promptSuggestions === null) deletes.push(PROMPT_SUGGESTIONS_SETTING);
     else if (patch.promptSuggestions !== undefined) {
       writes.push([PROMPT_SUGGESTIONS_SETTING, patch.promptSuggestions]);

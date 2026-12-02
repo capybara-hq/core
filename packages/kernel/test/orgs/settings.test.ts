@@ -52,6 +52,7 @@ const settingsWith = (
   const cfg = {
     sandbox: { limits: { ...LIMITS, ...limits } },
     devices: { outsideSandbox: opts.outsideSandbox, network: { ceiling: opts.networkCeiling } },
+    runtime: { memberRunConcurrency: 3 },
     attribution: {},
     platform: {},
     http: { publicUrl: undefined },
@@ -110,6 +111,51 @@ beforeEach(async () => {
   accountId = alice.id;
   const org = await orgsFor(db).create({ name: "Acme" }, alice);
   orgId = org.id;
+});
+
+describe("organization model budgets", () => {
+  it("keeps member overrides private and preserves them across organization writes", async () => {
+    const s = settingsWith();
+    await db
+      .updateTable("orgs")
+      .set({ settings: JSON.stringify({ memberModelBudgets: { [accountId]: { tokens: 1 } } }) })
+      .where("id", "=", orgId)
+      .execute();
+    await db
+      .insertInto("deployment_settings")
+      .values({
+        key: "modelBudgets",
+        value: JSON.stringify({ orgCeiling: { tokens: 12 }, memberDefault: { tokens: 3 } }),
+      })
+      .execute();
+    expect(
+      await s.update(
+        orgId,
+        { modelBudgets: { org: { tokens: 15 } }, memberRunConcurrency: 0 },
+        accountId,
+      ),
+    ).toMatchObject({ modelBudgets: { org: { tokens: 15 } }, memberRunConcurrency: 0 });
+    const view = await s.view(orgId, "member");
+    expect(view.settings).not.toHaveProperty("memberModelBudgets");
+    expect(view.effectiveModelBudgets).toEqual({ org: { tokens: 12 }, member: { tokens: 3 } });
+    expect(view.deployment.memberRunConcurrency).toBe(3);
+    const cleared = await s.update(
+      orgId,
+      { modelBudgets: null, memberRunConcurrency: null },
+      accountId,
+    );
+    expect(cleared.modelBudgets).toBeUndefined();
+    expect(cleared.memberRunConcurrency).toBeUndefined();
+    expect(
+      (
+        await db
+          .selectFrom("orgs")
+          .select("settings")
+          .where("id", "=", orgId)
+          .executeTakeFirstOrThrow()
+      ).settings,
+    ).toMatchObject({ memberModelBudgets: { [accountId]: { tokens: 1 } } });
+  });
 });
 
 describe("org outsideSandbox", () => {
@@ -534,6 +580,8 @@ describe("org deviceNetwork", () => {
     await storePlatformNetwork({ default: "allowlist" });
     const s = settingsWith();
     expect(await s.deployment()).toEqual({
+      modelBudgets: {},
+      memberRunConcurrency: 3,
       outsideSandbox: { permission: "off", source: "db" },
       allowedProfiles: {
         value: ["request-approval", "approve-for-me", "full-access"],
