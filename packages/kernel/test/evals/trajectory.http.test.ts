@@ -319,6 +319,7 @@ describe("GET /orgs/:orgId/trajectories/:conversationId", () => {
       expect(b1.runs.map((r) => r.runId)).toEqual(["run-a2", "run-a3"]);
       // 只建这两次运行：别的运行的事件不进来
       expect(b1.runs[0]?.steps[0]?.text).toBe("hello");
+      expect(b1.runs[0]?.totals.cost).toEqual({ amounts: { USD: 0.003 }, partial: false });
       expect(b1.next).toBe("run-a2");
       expect(b1.conversation.id).toBe(convAlice);
 

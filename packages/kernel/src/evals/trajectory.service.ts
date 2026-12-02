@@ -283,13 +283,9 @@ export class TrajectoryService {
       let after = Math.min(...picked.runs.map((r) => r.triggerSeq));
       const ids = picked.runs.map((r) => r.id);
       while (ids.length > 0) {
-        const page = await this.eventLog.readRunsAfter(
-          conversationId,
-          ids,
-          after,
-          EVENT_PAGE,
-          true,
-        );
+        const page = await this.eventLog.readRunsAfter(conversationId, ids, after, EVENT_PAGE, {
+          includeUsagePricing: true,
+        });
         events.push(...page);
         const last = page.at(-1);
         if (page.length < EVENT_PAGE || last === undefined) break;
