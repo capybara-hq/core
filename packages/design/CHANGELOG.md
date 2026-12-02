@@ -1,5 +1,18 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.61
+
+### Patch Changes
+
+- b45719c: First-start fixes (#1226): the org settings open in the setup frame while the org is not ready
+  (automations stay disabled in the settings nav with the reason); joining from an invite no longer
+  reads the used invitation again (a 409 in the console); /channels/new says the platform has no
+  channel plugin yet and who adds one; the setup home's model step tells the org to add its own API
+  key unless the platform configured a connection (readiness reports `needsOrgConfig` per fixable
+  provider); plugins, components and extensions share one on-state vocabulary; a first visit follows
+  the system color scheme until the visitor picks one.
+- 45b34c4: Apply organization tool policies and platform and organization ceilings for permission profiles and project reach.
+
 ## 0.2.0-rc.60
 
 ### Patch Changes
