@@ -56,6 +56,8 @@ export function PermissionReview({
         return t("review.loopbackItem");
       case "device_site_access":
         return t("review.siteAccessItem");
+      case "device_host_service":
+        return t("review.hostServiceItem", { service: item.value.replace(/^host:/, "") });
       default:
         return item.value;
     }

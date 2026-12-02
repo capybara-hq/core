@@ -70,7 +70,13 @@ export interface PermissionSet {
      * its services may be granted local ports of the device, one blocking key; present only when
      * declared true.
      */
-    deviceAccess?: { services: string[]; loopbackPorts?: true; siteAccess?: true };
+    deviceAccess?: {
+      services: string[];
+      loopbackPorts?: true;
+      siteAccess?: true;
+      /** Services that may run on the owner's machine outside the sandbox: one blocking key each. */
+      hostServices?: string[];
+    };
     /**
      * The event types the extension may emit (`permissions.triggers.emit`, collaboration spec
      * §4.2): one blocking key per type, so an upgrade adding a type waits for approval. Absent
@@ -241,6 +247,9 @@ export function buildPermissionSet(input: {
               services: sortedUnique(p.deviceAccess.services),
               ...(p.deviceAccess.loopbackPorts === true && { loopbackPorts: true as const }),
               ...(p.deviceAccess.siteAccess === true && { siteAccess: true as const }),
+              ...(p.deviceAccess.hostServices && p.deviceAccess.hostServices.length > 0
+                ? { hostServices: sortedUnique(p.deviceAccess.hostServices) }
+                : {}),
             },
           }
         : {}),
@@ -298,6 +307,8 @@ export function permissionKeys(set: PermissionSet): string[] {
   for (const svc of p.deviceAccess?.services ?? []) keys.push(`${DEVICE_ACCESS_KEY_PREFIX}${svc}`);
   if (p.deviceAccess?.loopbackPorts === true) keys.push(DEVICE_LOOPBACK_PORTS_KEY);
   if (p.deviceAccess?.siteAccess === true) keys.push(DEVICE_SITE_ACCESS_KEY);
+  for (const svc of p.deviceAccess?.hostServices ?? [])
+    keys.push(`${DEVICE_HOST_KEY_PREFIX}${svc}`);
   for (const t of p.triggers?.emit ?? []) keys.push(`${TRIGGERS_KEY_PREFIX}${t}`);
   if (p.inbox === true) keys.push(INBOX_KEY);
   if (p.agents?.read === true) keys.push(AGENTS_KEY);
@@ -338,6 +349,12 @@ export const DEVICE_ACCESS_KEY_PREFIX = "permissions.deviceaccess:";
  * upgrade without approval again. Recorded only when declared.
  */
 export const DEVICE_LOOPBACK_PORTS_KEY = "permissions.deviceaccess.loopbackports";
+
+/**
+ * Key prefix of a host service (`permissions.deviceAccess.hostServices`): the service runs on the
+ * owner's machine outside the sandbox; sensitive and blocking like any device service key.
+ */
+export const DEVICE_HOST_KEY_PREFIX = "permissions.deviceaccess.host:";
 
 /** Blocking permission for profile decisions on non-loopback site actions. */
 export const DEVICE_SITE_ACCESS_KEY = "permissions.deviceaccess.siteaccess";
