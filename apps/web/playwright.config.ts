@@ -32,6 +32,9 @@ export default defineConfig({
     trace: "retain-on-failure",
     // the UI language follows Accept-Language when no NEXT_LOCALE cookie is set: the specs read zh
     locale: "zh-CN",
+    // without a cb-theme choice the page follows the system scheme (#1226): the specs and baselines
+    // assume a dark system (Playwright emulates light by default); a spec emulates light itself
+    colorScheme: "dark",
   },
   // setup 项目在全新内核上跑初始化向导（初始化页的断言只在 setup.spec.ts）；其余用例依赖它先跑完，
   // 再用 e2e/support/sign-in.ts 登录，不依赖文件名排序。

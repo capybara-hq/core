@@ -128,7 +128,7 @@ test.describe("CSS cascade layers", () => {
     const theme = await page.evaluate(() => document.documentElement.dataset.theme);
     // tokens.css (built-in theme) values, read through the design rules that use them
     const accent = theme === "light" ? "rgb(204, 70, 9)" : "rgb(255, 106, 19)";
-    const bg = theme === "light" ? "rgb(250, 249, 246)" : "rgb(10, 10, 10)";
+    const bg = theme === "light" ? "rgb(253, 253, 252)" : "rgb(10, 10, 10)";
     await expect(button).toHaveCSS("background-color", accent);
     await expect(page.locator("body")).toHaveCSS("background-color", bg);
     await expect(button).toHaveCSS("border-top-style", "solid");

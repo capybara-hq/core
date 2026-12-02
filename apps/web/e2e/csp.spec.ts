@@ -108,7 +108,8 @@ test("every page boots under the CSP", async ({ page }) => {
   await hydrated(page);
   expect(await violations(page)).toEqual([]);
 
-  // the sign-in page (signed out, so dark): only hydrated React moves <html> to the light scheme
+  // the sign-in page (signed out, no choice, a dark system: dark): only hydrated React moves <html>
+  // to the light scheme
   await page.context().clearCookies();
   nonces.add(await visit(page, "/login"));
   const html = page.locator("html");
@@ -120,8 +121,16 @@ test("every page boots under the CSP", async ({ page }) => {
   await expect(html).toHaveAttribute("data-theme", "light");
   expect(await violations(page)).toEqual([]);
 
+  // no choice and a light system (#1226): the nonce'd head script paints light, writing no cookie
+  await page.context().clearCookies();
+  await page.emulateMedia({ colorScheme: "light" });
+  nonces.add(await visit(page, "/login"));
+  await expect(html).toHaveAttribute("data-theme", "light");
+  expect((await page.context().cookies()).some((c) => c.name === "cb-theme")).toBe(false);
+  expect(await violations(page)).toEqual([]);
+
   // a fresh nonce per document
-  expect(nonces.size).toBe(6);
+  expect(nonces.size).toBe(7);
 });
 
 test("dotted and slash-less app paths render under the CSP with the server's nonce, never the client's", async ({
