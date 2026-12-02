@@ -636,11 +636,12 @@ describe("评委与运行停下（T6 补测）", () => {
   it("persists the member token refusal when the judge is denied", async () => {
     const setId = await echoSet("member limit");
     beforeJudgeHook = async () => {
-      await db
-        .updateTable("orgs")
-        .set({ settings: JSON.stringify({ modelBudgets: { memberDefault: { tokens: 0 } } }) })
-        .where("id", "=", orgId)
-        .execute();
+      const configured = await admin({
+        method: "PATCH",
+        url: `/api/v1/orgs/${orgId}/settings`,
+        payload: { modelBudgets: { memberDefault: { tokens: 0 } } },
+      });
+      expect(configured.statusCode, configured.body).toBe(200);
     };
     const id = await start(setId);
     const { r } = await settledJudge(id);

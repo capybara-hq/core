@@ -1,6 +1,8 @@
 import { Inject, Injectable } from "@nestjs/common";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
+import { CacheService } from "../infra/cache/cache.service.js";
+import { Cacheable } from "../infra/cache/cacheable.decorator.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
@@ -11,6 +13,8 @@ import { readSettledModelUsage, type SettledUsageTotals } from "./budget-counter
 import {
   compareBudgetAmounts,
   type ModelBudget,
+  orgModelBudgetCacheKey,
+  PLATFORM_MODEL_BUDGET_CACHE_KEY,
   readPlatformModelBudgets,
   resolveModelBudgets,
 } from "./budget-policy.js";
@@ -123,28 +127,38 @@ function enforce(
 @Injectable()
 export class ModelBudgetAdmission {
   constructor(
+    @Inject(CacheService) readonly cacheService: CacheService,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
   ) {}
 
+  @Cacheable({ key: PLATFORM_MODEL_BUDGET_CACHE_KEY, ttl: 30 })
+  private readPlatformPolicy() {
+    return readPlatformModelBudgets(this.db.db, { strict: true });
+  }
+
+  @Cacheable({ key: orgModelBudgetCacheKey("#{0}"), ttl: 30, cacheNull: true })
+  private async readOrgPolicy(orgId: string) {
+    return (await readStoredOrgSettings(this.db.db, orgId)) ?? null;
+  }
+
   async check(orgId: string, site?: ModelBudgetSite): Promise<void> {
     try {
-      const db = this.db.db;
       const [platform, raw] = await Promise.all([
-        readPlatformModelBudgets(db),
-        readStoredOrgSettings(db, orgId),
+        this.readPlatformPolicy(),
+        this.readOrgPolicy(orgId),
       ]);
       const defaults = resolveModelBudgets(platform, raw);
       const accountId =
         hasBudget(defaults.member) || hasMemberOverrides(raw)
-          ? await readModelBudgetAccount(db, orgId, site)
+          ? await readModelBudgetAccount(this.db.db, orgId, site)
           : null;
       const { org, member } =
         accountId === null ? defaults : resolveModelBudgets(platform, raw, accountId);
       const memberApplies = accountId !== null && hasBudget(member);
       if (!hasBudget(org) && !memberApplies) return;
       const totals = await readSettledModelUsage(
-        db,
+        this.db.db,
         orgId,
         memberApplies ? accountId : null,
         new Date(),

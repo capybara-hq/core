@@ -6,8 +6,16 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import { PromptSuggestionGenerator } from "../../src/conversations/prompt-suggestions.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { SettingsService } from "../../src/identity/settings.js";
+import { CacheService } from "../../src/infra/cache/cache.service.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { ModelBudgetAdmission } from "../../src/models/budget-admission.js";
 import { readSettledModelUsage } from "../../src/models/budget-counters.js";
+import {
+  orgModelBudgetCacheKey,
+  PLATFORM_MODEL_BUDGET_CACHE_KEY,
+} from "../../src/models/budget-policy.js";
 import type { HookRunner } from "../../src/runtime/hook-calls.js";
 import { ProviderRegistry, prepareModelStream } from "../../src/runtime/providers.js";
 import { truncateTables } from "../helpers/db.js";
@@ -75,15 +83,20 @@ afterAll(async () => {
 beforeEach(async () => {
   await truncateTables(raw, "capybara.model_budget_org_usage, capybara.model_budget_member_usage");
   await setPolicy({});
-  await db.deleteFrom("deployment_settings").where("key", "=", "priceCurrency").execute();
+  await db
+    .deleteFrom("deployment_settings")
+    .where("key", "in", ["priceCurrency", "modelBudgets"])
+    .execute();
+  await apiA.app.get(CacheService).del(PLATFORM_MODEL_BUDGET_CACHE_KEY);
 });
 
-function setPolicy(settings: Record<string, unknown>) {
-  return db
+async function setPolicy(settings: Record<string, unknown>) {
+  await db
     .updateTable("orgs")
     .set({ settings: JSON.stringify(settings) })
     .where("id", "=", orgId)
     .execute();
+  await apiA.app.get(CacheService).del(orgModelBudgetCacheKey(orgId));
 }
 
 function prepare(api: TestKernel, conversationId: string, hooks?: HookRunner) {
@@ -278,5 +291,72 @@ it("attributes a run-less prompt suggestion to the triggering account", async ()
   });
   expect(await readSettledModelUsage(db, orgId, accountId, new Date())).toMatchObject({
     member: { tokens: "0" },
+  });
+});
+
+it("uses cached permissive settings across replicas and evicts them on an org settings write", async () => {
+  const check = (api: TestKernel) =>
+    withOrgScope(orgId, () => api.app.get(ModelBudgetAdmission).check(orgId));
+  await check(apiA);
+  const dbAccess = vi.spyOn(apiB.app.get(KernelDb), "db", "get");
+  try {
+    await check(apiB);
+    expect(dbAccess).not.toHaveBeenCalled();
+  } finally {
+    dbAccess.mockRestore();
+  }
+
+  const update = await owner({
+    method: "PATCH",
+    url: `/api/v1/orgs/${orgId}/settings`,
+    payload: { modelBudgets: { org: { tokens: 0 } } },
+  });
+  expect(update.statusCode, update.body).toBe(200);
+  await expect(check(apiB)).rejects.toMatchObject({ code: "model.budget_exceeded" });
+});
+
+it("evicts cached admission settings on platform and individual member writes", async () => {
+  await db
+    .updateTable("accounts")
+    .set({ is_super_admin: true })
+    .where("id", "=", accountId)
+    .execute();
+  const settings = apiA.app.get(SettingsService);
+  await expect(prepare(apiB, conversationB)).resolves.toBeTypeOf("function");
+  await settings.update({ modelBudgets: { orgDefault: { tokens: 0 } } }, accountId);
+  await expect(prepare(apiB, conversationB)).rejects.toMatchObject({
+    code: "model.budget_exceeded",
+    budgetDetail: { scope: "org" },
+  });
+  await settings.update({ modelBudgets: null }, accountId);
+  await expect(prepare(apiB, conversationB)).resolves.toBeTypeOf("function");
+
+  const update = await owner({
+    method: "PATCH",
+    url: `/api/v1/orgs/${orgId}/members/${accountId}/model-budget`,
+    payload: { budget: { tokens: 0 } },
+  });
+  expect(update.statusCode, update.body).toBe(200);
+  await expect(prepare(apiB, conversationB)).rejects.toMatchObject({
+    code: "model.budget_exceeded",
+    budgetDetail: { scope: "member" },
+  });
+});
+
+it("keeps the settings view readable while admission refuses a malformed platform policy", async () => {
+  await db
+    .insertInto("deployment_settings")
+    .values({
+      key: "modelBudgets",
+      value: JSON.stringify({ orgDefault: { tokens: "invalid" } }),
+    })
+    .execute();
+  await setPolicy({ memberRunConcurrency: "invalid" });
+  const response = await owner({ method: "GET", url: `/api/v1/orgs/${orgId}/settings` });
+  expect(response.statusCode, response.body).toBe(200);
+  expect(response.json().deployment.modelBudgets).toEqual({});
+  expect(response.json().settings).not.toHaveProperty("memberRunConcurrency");
+  await expect(prepare(apiB, conversationB)).rejects.toMatchObject({
+    code: "model.budget_unavailable",
   });
 });

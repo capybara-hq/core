@@ -322,6 +322,7 @@ export class ModelEmbeddings {
     await recordSettledModelUsage(this.kdb.db, {
       orgId,
       accountId: await readModelBudgetAccount(this.kdb.db, orgId),
+      usageSourceId: row.id,
       at: row.occurred_at,
       usage: { inputTokens: tokens, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
       snapshot: priceSnapshot,

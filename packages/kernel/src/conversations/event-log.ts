@@ -689,13 +689,9 @@ export class EventLog {
         (inputIndex === undefined ? undefined : events[inputIndex]?.usageAccountRunId);
       return [{ event, sourceRunId }];
     });
-    // All rows use the transaction timestamp. Take bucket locks in a stable order across runs.
-    freshUsage.sort((a, b) =>
-      settledUsageBucket(a.event.payload.priceSnapshot ?? null).localeCompare(
-        settledUsageBucket(b.event.payload.priceSnapshot ?? null),
-        "en",
-      ),
-    );
+    // All rows share the transaction timestamp and conversation shard. Resolve member keys
+    // before taking locks so appends acquire buckets and member rows in a stable order.
+    const settlements = [];
     const claim = currentExecutionClaim();
     let conversationAccount: string | undefined;
     for (const { event, sourceRunId } of freshUsage) {
@@ -743,14 +739,21 @@ export class EventLog {
         if (!actor) continue;
         accountId = actor.accountId;
       }
-      await recordSettledModelUsage(t.db, {
+      settlements.push({
         orgId: conv.org_id,
         accountId,
+        usageSourceId: conversationId,
         at: event.createdAt,
         usage: event.payload,
         snapshot: event.payload.priceSnapshot ?? null,
       });
     }
+    settlements.sort(
+      (a, b) =>
+        settledUsageBucket(a.snapshot).localeCompare(settledUsageBucket(b.snapshot), "en") ||
+        (a.accountId ?? "").localeCompare(b.accountId ?? "", "en"),
+    );
+    for (const entry of settlements) await recordSettledModelUsage(t.db, entry);
     if (conv.im) await oweDelivery(this.outbox, { conversationId, orgId: conv.org_id, seq: toSeq });
     const bySeq = new Map(inserted.map((r) => [Number(r.seq), toEvent(r)]));
     await this.push.oweIn(conversationId, conv.org_id, conv.kind, [...bySeq.values()]);

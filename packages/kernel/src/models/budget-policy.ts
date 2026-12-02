@@ -24,13 +24,21 @@ export const OrgModelBudgetsSchema = z.strictObject({
 });
 export const MemberBudgetBody = z.strictObject({ budget: ModelBudgetSchema.nullable() });
 
-export async function readPlatformModelBudgets(db: KernelSchemaDb): Promise<PlatformModelBudgets> {
+export const PLATFORM_MODEL_BUDGET_CACHE_KEY = "model-budget:platform";
+export const orgModelBudgetCacheKey = (orgId: string) => `model-budget:org:${orgId}`;
+
+export async function readPlatformModelBudgets(
+  db: KernelSchemaDb,
+  opts?: { strict: boolean },
+): Promise<PlatformModelBudgets> {
   const row = await db
     .selectFrom("deployment_settings")
     .select("value")
     .where("key", "=", "modelBudgets")
     .executeTakeFirst();
-  return row ? PlatformModelBudgetsSchema.parse(row.value) : {};
+  if (!row) return {};
+  if (opts?.strict) return PlatformModelBudgetsSchema.parse(row.value);
+  return PlatformModelBudgetsSchema.safeParse(row.value).data ?? {};
 }
 
 /** Compare unsigned decimal strings from settings or PostgreSQL without rounding. */

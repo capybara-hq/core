@@ -5,7 +5,8 @@ CREATE TABLE IF NOT EXISTS model_budget_org_usage (
   bucket text NOT NULL CHECK (bucket ~ '^[A-Z]{3}$' OR bucket IN ('unpriced', 'unknown')),
   tokens bigint NOT NULL,
   amount numeric NOT NULL,
-  PRIMARY KEY (org_id, period_start, bucket)
+  shard smallint NOT NULL CHECK (shard BETWEEN 0 AND 15),
+  PRIMARY KEY (org_id, period_start, bucket, shard)
 );
 DROP POLICY IF EXISTS org_scope ON model_budget_org_usage;
 CREATE POLICY org_scope ON model_budget_org_usage USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id));

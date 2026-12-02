@@ -53,7 +53,14 @@ it("settles exact currency buckets and all tokens in the usage transaction and U
     kernelDb(db)
       .transaction()
       .execute(async (trx) => {
-        await recordSettledModelUsage(trx, { orgId: "o", accountId, usage, at, snapshot });
+        await recordSettledModelUsage(trx, {
+          orgId: "o",
+          usageSourceId: "usage-1",
+          accountId,
+          usage,
+          at,
+          snapshot,
+        });
         if (rollback) throw new Error("rollback");
       });
   await expect(add(price, "a", true)).rejects.toThrow("rollback");
@@ -112,6 +119,7 @@ it("keeps integer and fractional precision beyond JavaScript's safe integer rang
       .execute((trx) =>
         recordSettledModelUsage(trx, {
           orgId: "precise",
+          usageSourceId: `usage-${inputTokens}`,
           accountId: null,
           at,
           snapshot,

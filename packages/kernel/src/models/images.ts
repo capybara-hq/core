@@ -291,6 +291,7 @@ export class ModelImages {
     await recordSettledModelUsage(this.kdb.db, {
       orgId,
       accountId: await readModelBudgetAccount(this.kdb.db, orgId),
+      usageSourceId: row.id,
       at: row.occurred_at,
       usage: res.usage,
       snapshot: priceSnapshot,

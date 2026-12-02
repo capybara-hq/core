@@ -1,9 +1,10 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { avatarColumns, personAvatarUrl } from "../identity/account-avatar.js";
 import type { Account } from "../identity/accounts.js";
 import { audit } from "../identity/audit.js";
+import { CacheService } from "../infra/cache/cache.service.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost, withOrderedLocks } from "../infra/database/transaction-host.js";
@@ -11,6 +12,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { readSettledModelUsage } from "../models/budget-counters.js";
 import {
   type ModelBudget,
+  orgModelBudgetCacheKey,
   readMemberBudget,
   readPlatformModelBudgets,
   resolveModelBudgets,
@@ -76,6 +78,7 @@ export class MembersService {
     @Inject(OrgLock) private readonly orgLock: OrgLock,
     /** Removing and leaving go through offboarding. */
     @Inject(Offboarding) private readonly offboarding: Offboarding,
+    @Optional() @Inject(CacheService) private readonly budgetCache?: CacheService,
   ) {}
 
   private async budgetSettings(orgId: string, targetId: string) {
@@ -140,6 +143,7 @@ export class MembersService {
       .set({ settings: JSON.stringify(updated) })
       .where("id", "=", orgId)
       .execute();
+    afterCommit(() => this.budgetCache?.del(orgModelBudgetCacheKey(orgId)));
     await audit(this.db.db, {
       actorAccountId,
       ...(actorTokenId !== undefined && { actorTokenId }),

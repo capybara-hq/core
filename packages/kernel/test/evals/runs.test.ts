@@ -825,11 +825,12 @@ describe("运行", () => {
 describe("失败计费与熔断", () => {
   it("stores the member token refusal for a step denied before dispatch", async () => {
     const setId = await seededSet(1);
-    await db
-      .updateTable("orgs")
-      .set({ settings: JSON.stringify({ modelBudgets: { memberDefault: { tokens: 0 } } }) })
-      .where("id", "=", orgId)
-      .execute();
+    const configured = await owner({
+      method: "PATCH",
+      url: `/api/v1/orgs/${orgId}/settings`,
+      payload: { modelBudgets: { memberDefault: { tokens: 0 } } },
+    });
+    expect(configured.statusCode, configured.body).toBe(200);
     const run = await startRun(setId, { mode: "step", candidate: { model: EVAL_1 } });
     const results = await settled(run.id);
     expect(results[0]).toMatchObject({

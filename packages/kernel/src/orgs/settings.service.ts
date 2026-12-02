@@ -29,7 +29,9 @@ import {
   readSandboxLimitOverride,
   type SandboxLimitOverride,
 } from "../identity/settings.js";
+import { CacheService } from "../infra/cache/cache.service.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost, withOrderedLocks } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
@@ -38,6 +40,7 @@ import type { KernelLogger } from "../log.js";
 import { readSettledModelUsage, type SettledModelUsage } from "../models/budget-counters.js";
 import {
   OrgModelBudgetsSchema,
+  orgModelBudgetCacheKey,
   type PlatformModelBudgets,
   readPlatformModelBudgets,
   resolveModelBudgets,
@@ -294,7 +297,7 @@ export const OrgSettingsSchema = z.object({
   deviceDefaultProvider: DeviceProviderName.optional().catch(undefined),
   // Admission validates the raw policy separately. General org reads tolerate malformed budgets.
   modelBudgets: OrgModelBudgetsSchema.optional().catch(undefined),
-  memberRunConcurrency: z.number().int().nonnegative().optional(),
+  memberRunConcurrency: z.number().int().nonnegative().optional().catch(undefined),
   /** Overrides `runtime.wakeOnBackgroundTask`; absent follows the deployment. */
   wakeOnBackgroundTask: z.boolean().optional().catch(undefined),
   /** The org's default time zone (run context spec §3.3); absent = UTC. */
@@ -638,6 +641,7 @@ export class OrgSettingsService {
         opts: { strict: false },
       ): Pick<ExtensionPointDefaults, "providersFor">;
     },
+    @Optional() @Inject(CacheService) private readonly budgetCache?: CacheService,
   ) {}
 
   /** Parses stored settings and warns when malformed network or capability fields narrow. */
@@ -1175,6 +1179,9 @@ export class OrgSettingsService {
       .set({ settings: JSON.stringify(written) })
       .where("id", "=", orgId)
       .execute();
+    if (patch.modelBudgets !== undefined) {
+      afterCommit(() => this.budgetCache?.del(orgModelBudgetCacheKey(orgId)));
+    }
     await audit(this.db.db, {
       actorAccountId,
       ...(actorTokenId !== undefined && { actorTokenId }),

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ModelUsage } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { jsonArrayFrom } from "kysely/helpers/postgres";
@@ -41,13 +42,15 @@ export async function recordSettledModelUsage(
   db: KernelSchemaDb,
   input: {
     orgId: string;
+    usageSourceId: string;
     accountId: string | null;
     at: Date;
     usage: ModelUsage;
     snapshot: PriceSnapshot | null;
   },
 ): Promise<void> {
-  const { orgId, accountId, at, usage, snapshot } = input;
+  const { orgId, usageSourceId, accountId, at, usage, snapshot } = input;
+  const shard = createHash("sha256").update(usageSourceId).digest().readUInt8(0) % 16;
   const cost = snapshotCost(snapshot, usage);
   const tokens =
     BigInt(usage.inputTokens) +
@@ -64,9 +67,9 @@ export async function recordSettledModelUsage(
   };
   await db
     .insertInto("model_budget_org_usage")
-    .values(row)
+    .values({ ...row, shard })
     .onConflict((oc) =>
-      oc.columns(["org_id", "period_start", "bucket"]).doUpdateSet({
+      oc.columns(["org_id", "period_start", "bucket", "shard"]).doUpdateSet({
         tokens: sql`model_budget_org_usage.tokens + excluded.tokens`,
         amount: sql`model_budget_org_usage.amount + excluded.amount`,
       }),
@@ -133,7 +136,12 @@ export async function readSettledModelUsage(
       jsonArrayFrom(
         eb
           .selectFrom("model_budget_org_usage")
-          .select(columns)
+          .select([
+            "bucket",
+            sql<string>`sum(tokens)::text`.as("tokens"),
+            sql<string>`sum(amount)::text`.as("amount"),
+          ])
+          .groupBy("bucket")
           .where("org_id", "=", orgId)
           .where("period_start", "=", period),
       ).as("org"),

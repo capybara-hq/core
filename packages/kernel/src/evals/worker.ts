@@ -1015,6 +1015,7 @@ export class EvalWorker {
       await recordSettledModelUsage(db, {
         orgId: run.org_id,
         accountId: run.created_by,
+        usageSourceId: runId,
         at: run.settled_at,
         usage,
         snapshot: await readPriceSnapshot(db, { provider: ref.provider, model: ref.model }),

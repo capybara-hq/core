@@ -1,5 +1,5 @@
 import { EXTENSION_NAME_RE, narrowerProjectReach } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { z } from "zod";
 import {
   applyPlatformAttributionPatch,
@@ -23,13 +23,18 @@ import {
   readPlatformDefaultProvider,
 } from "../devices/default-provider-setting.js";
 import { ApiError } from "../errors.js";
+import { CacheService } from "../infra/cache/cache.service.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost, withOrderedLocks } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { PlatformModelBudgetsSchema } from "../models/budget-policy.js";
+import {
+  PLATFORM_MODEL_BUDGET_CACHE_KEY,
+  PlatformModelBudgetsSchema,
+} from "../models/budget-policy.js";
 import { DEFAULT_PRICE_CURRENCY, PriceCurrency } from "../models/price-snapshot.js";
 import {
   type AllowedProfilesView,
@@ -733,6 +738,7 @@ export class SettingsService {
     @Inject(KernelConfigService)
     private readonly config: Pick<KernelConfigService, "get" | "fieldSource">,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
+    @Optional() @Inject(CacheService) private readonly budgetCache?: CacheService,
   ) {}
 
   /** The settings with the platform's device sandbox settings and attribution defaults in effect. */
@@ -1324,6 +1330,9 @@ export class SettingsService {
       if (patch.devicesDefaultProvider.provider === null)
         deletes.push(DEVICES_DEFAULT_PROVIDER_SETTING);
       else writes.push([DEVICES_DEFAULT_PROVIDER_SETTING, patch.devicesDefaultProvider]);
+    }
+    if (patch.modelBudgets !== undefined) {
+      afterCommit(() => this.budgetCache?.del(PLATFORM_MODEL_BUDGET_CACHE_KEY));
     }
     if (patch.modelBudgets === null) deletes.push("modelBudgets");
     else if (patch.modelBudgets !== undefined) writes.push(["modelBudgets", patch.modelBudgets]);

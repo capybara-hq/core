@@ -1756,6 +1756,10 @@ export interface ModelBudgetUsageTable {
   amount: string;
 }
 
+export interface ModelBudgetOrgUsageTable extends ModelBudgetUsageTable {
+  shard: number;
+}
+
 export interface ModelBudgetMemberUsageTable extends ModelBudgetUsageTable {
   account_id: string;
 }
@@ -2316,7 +2320,7 @@ export interface KernelDatabase {
   model_purpose_mappings: ModelPurposeMappingsTable;
   model_disabled: ModelDisabledTable;
   model_usage: ModelUsageTable;
-  model_budget_org_usage: ModelBudgetUsageTable;
+  model_budget_org_usage: ModelBudgetOrgUsageTable;
   model_budget_member_usage: ModelBudgetMemberUsageTable;
   _migrations: AppliedMigrationTable;
   extension_packages: ExtensionPackagesTable;

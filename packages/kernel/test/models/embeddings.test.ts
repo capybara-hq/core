@@ -135,16 +135,15 @@ async function seenB(id: string): Promise<number> {
 describe("ctx.models.embed", () => {
   it("checks settled organization usage at the next provider dispatch", async () => {
     await map(PROBE);
-    const { settings } = await db
-      .selectFrom("orgs")
-      .select("settings")
-      .where("id", "=", orgId)
-      .executeTakeFirstOrThrow();
-    await db
-      .updateTable("orgs")
-      .set({ settings: JSON.stringify({ modelBudgets: { org: { tokens: 4 } } }) })
-      .where("id", "=", orgId)
-      .execute();
+    const setBudget = async (modelBudgets: { org: { tokens: number } } | null) => {
+      const response = await owner({
+        method: "PATCH",
+        url: `/api/v1/orgs/${orgId}/settings`,
+        payload: { modelBudgets },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+    };
+    await setBudget({ org: { tokens: 4 } });
     try {
       await ctx().models.embed({ orgId, purpose: PURPOSE, input: texts(4) });
       expect(await readSettledModelUsage(db, orgId, null, new Date())).toMatchObject({
@@ -159,11 +158,7 @@ describe("ctx.models.embed", () => {
       });
       expect(embedProbe().calls).toHaveLength(1);
     } finally {
-      await db
-        .updateTable("orgs")
-        .set({ settings: JSON.stringify(settings) })
-        .where("id", "=", orgId)
-        .execute();
+      await setBudget(null);
     }
   });
 
