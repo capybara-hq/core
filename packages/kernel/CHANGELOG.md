@@ -1,5 +1,12 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.127
+
+### Patch Changes
+
+- 745a78a: Pin device-local rc.18, which forwards negotiated project reach ceilings and fences a generation whose device acknowledgment is missing or mismatched.
+- 2678a74: Contract the retired pre-release schema with migration 0211. Existing deployments must complete the pre-release cleanup cutover, including the verified 0210 export and a full PostgreSQL backup, before upgrading. See the pre-release cleanup release notes for the in-place upgrade and rollback sequence.
+
 ## 0.1.0-rc.126
 
 ### Patch Changes

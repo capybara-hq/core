@@ -1,5 +1,14 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.155
+
+### Patch Changes
+
+- 745a78a: Pin device-local rc.18, which forwards negotiated project reach ceilings and fences a generation whose device acknowledgment is missing or mismatched.
+- Updated dependencies [745a78a]
+- Updated dependencies [2678a74]
+  - @capybara-hq/kernel@0.1.0-rc.127
+
 ## 0.1.0-rc.154
 
 ### Patch Changes
