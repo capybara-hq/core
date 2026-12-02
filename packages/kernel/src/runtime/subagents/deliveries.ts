@@ -211,6 +211,7 @@ export class SubagentDeliveries {
   }
 
   /** Whether the child run handed back a report (`SubagentHandback`) before it finished. */
+  // org-filter: row is a kernel-written dispatch row processed inside its org scope
   private async handedBack(row: DispatchRow): Promise<boolean> {
     const hit = await this.db
       .selectFrom("conversation_events")

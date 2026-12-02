@@ -136,6 +136,7 @@ export class PromptSuggestionStore {
       .executeTakeFirst();
     if (latest?.id !== s.runId) return false;
     if (latest.status !== "completed") return false;
+    // org-filter: conversationId was resolved in its org by the caller or job
     const newer = await db
       .selectFrom("conversation_events")
       .select(sql`1`.as("one"))

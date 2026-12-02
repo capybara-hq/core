@@ -61,11 +61,12 @@ afterAll(async () => {
 
 let conversationId: string;
 let accountId: string;
+let orgId: string;
 
 beforeEach(async () => {
   await truncateTables(rawA, "capybara.accounts, capybara.orgs");
   accountId = randomUUID();
-  const orgId = randomUUID();
+  orgId = randomUUID();
   const agentId = randomUUID();
   conversationId = randomUUID();
   await sql`INSERT INTO capybara.accounts (id, display_name) VALUES (${accountId}, 'U')`.execute(
@@ -212,7 +213,26 @@ describe("EventLog", () => {
     expect(JSON.parse(payloadJson({ s: "\\u0000" }))).toEqual({ s: "\\u0000" });
   });
 
-  it("会话不存在 → conversation.not_found", async () => {
+  it("persists the conversation's org_id on append and appendIn without changing the event contract", async () => {
+    const [appended] = await logA.append(conversationId, [userMsg("direct")]);
+    expect(appended).toBeDefined();
+    expect("orgId" in (appended as Record<string, unknown>)).toBe(false);
+    await handlesFor(dbA).txHost.run(async () => {
+      await logA.appendIn(conversationId, [userMsg("transactional")]);
+    });
+    const rows = await dbA
+      .selectFrom("conversation_events")
+      .select(["seq", "org_id"])
+      .where("conversation_id", "=", conversationId)
+      .orderBy("seq")
+      .execute();
+    expect(rows).toEqual([
+      { seq: "1", org_id: orgId },
+      { seq: "2", org_id: orgId },
+    ]);
+  });
+
+  it("conversation not found -> conversation.not_found", async () => {
     await expect(logA.append(randomUUID(), [userMsg("a")])).rejects.toMatchObject({
       code: "conversation.not_found",
     });

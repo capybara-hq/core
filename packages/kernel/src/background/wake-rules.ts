@@ -76,6 +76,7 @@ const WAKE_EVENT_TYPES = ["background_task_finished", "subagent_delivery"] as co
  * - no other wake of this conversation started in the last {@link WAKE_WINDOW_MS} (else `later`).
  * The boundary is the newest event whose trigger account can send.
  */
+// org-filter: conv was locked and resolved in its org by the caller (RunQueue)
 export async function wakeDecisionIn(
   t: KernelSchemaDb,
   conv: { id: string; orgId: string; rootId: string },

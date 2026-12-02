@@ -113,6 +113,7 @@ export class PermissionCallGrants {
         "conflict",
         "Permissions changed or the call is unattended; review the current call again",
       );
+    // org-filter: binding.conversationId was verified in binding.orgId under the run fence
     const messages = await this.db
       .selectFrom("conversation_events")
       .select("payload")
@@ -358,6 +359,7 @@ export class PermissionCallGrants {
         );
       evidence = (approval.detail as { permissionCandidate?: unknown } | null)?.permissionCandidate;
     } else {
+      // org-filter: b.conversationId was verified in b.orgId under the permission grant lock
       const event = await this.db
         .selectFrom("conversation_events")
         .selectAll()

@@ -274,6 +274,7 @@ export async function chatModelSeesImages(
   ctx: BuiltinCallContext,
 ): Promise<boolean> {
   if (ctx.runId === undefined) return false;
+  // org-filter: ctx.conversationId is the running tool call's conversation in ctx.orgId
   const row = await db.db
     .selectFrom("conversation_events")
     .select("payload")

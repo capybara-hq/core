@@ -107,6 +107,14 @@ async function resolveConversation(
   conversationId: string,
   seq: number,
 ): Promise<ResolvedRecipients | null> {
+  const conv = await db
+    .selectFrom("conversations")
+    .select(["kind", "account_id", "deleted_at"])
+    .where("id", "=", conversationId)
+    .where("org_id", "=", orgId)
+    .executeTakeFirst();
+  if (!conv || conv.kind === "eval" || conv.deleted_at !== null) return null;
+  // org-filter: conversationId was verified in orgId above
   const event = await db
     .selectFrom("conversation_events")
     .select(["type", "payload", "run_id"])
@@ -116,13 +124,6 @@ async function resolveConversation(
   if (!event) return null;
   const trigger = pushTriggerOf({ type: event.type, payload: event.payload } as never);
   if (trigger === null) return null;
-  const conv = await db
-    .selectFrom("conversations")
-    .select(["kind", "account_id", "deleted_at"])
-    .where("id", "=", conversationId)
-    .where("org_id", "=", orgId)
-    .executeTakeFirst();
-  if (!conv || conv.kind === "eval" || conv.deleted_at !== null) return null;
   if (trigger.category === "replies" && conv.kind !== "chat") return null;
   if (!(await orgLive(db, orgId))) return null;
   const rootId =

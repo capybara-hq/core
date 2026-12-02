@@ -18,6 +18,7 @@
   "channels/webhook.dual.test.ts",
   "config/permission-config-activation.dual.test.ts",
   "conversations/compact.dual.test.ts",
+  "conversations/event-org-backfill.dual.test.ts",
   "conversations/queue.dual.test.ts",
   "conversations/titles.dual.test.ts",
   "device-access/conversation-notices.test.ts",

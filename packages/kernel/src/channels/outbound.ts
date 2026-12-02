@@ -218,6 +218,7 @@ export async function conversationLocale(
   conversationId: string,
   uptoSeq: number,
 ): Promise<ChannelLocale> {
+  // org-filter: conversationId was resolved in orgId by the channel delivery or caller
   const m = await db
     .selectFrom("conversation_events")
     .select([
@@ -2108,6 +2109,7 @@ class Delivery {
    * card. The handoff links an answer took along count as sent.
    */
   private async rebuildProgress(runId: string, final: boolean): Promise<void> {
+    // org-filter: this.conversationId is the channel delivery job's org-scoped conversation
     const start = await this.d.db
       .selectFrom("conversation_events")
       .select("seq")

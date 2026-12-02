@@ -138,6 +138,7 @@ export class IdleCompactionJob {
     };
 
     // cache mode: the armed call, its lifetime (for the log) and its model (check 7)
+    // org-filter: idle compaction job runs inside the conversation's org scope (data.orgId)
     const call =
       cache &&
       (await t
@@ -178,6 +179,7 @@ export class IdleCompactionJob {
     if (outcome !== undefined) return outcome;
 
     // check 3 (S14): an active run (queued, running, waiting), an unconsumed message, a queue head
+    // org-filter: readLive verified conversationId belongs to orgId above
     const [active, unconsumed, head] = await Promise.all([
       t
         .selectFrom("runs")
@@ -222,6 +224,7 @@ export class IdleCompactionJob {
     if (outcome !== undefined) return outcome;
 
     // check 6: the latest compaction record after the latest summary is a failure
+    // org-filter: readLive verified conversationId belongs to orgId above
     const latest = await t
       .selectFrom("conversation_events")
       .select("type")
@@ -357,6 +360,7 @@ export class IdleCompactionJob {
   }
 
   /** S1: an event after `armedSeq` that `isIdleNeutralEvent` rejects, in SQL. */
+  // org-filter: callers verified conversationId in orgId before checking staleness
   private async staleAfter(conversationId: string, armedSeq: number): Promise<boolean> {
     const later = await this.kdb.db
       .selectFrom("conversation_events")

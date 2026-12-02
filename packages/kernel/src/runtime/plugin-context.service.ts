@@ -202,6 +202,7 @@ export class PluginContextService {
       .forUpdate()
       .executeTakeFirst();
     if (await runEndedIn(t, input.runId)) return "ended";
+    // org-filter: conversation row was locked with org_id = input.orgId above
     const rows = await t
       .selectFrom("conversation_events")
       .select(["seq", "payload"])

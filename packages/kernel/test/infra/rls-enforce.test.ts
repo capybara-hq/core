@@ -1,9 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { type Kysely, sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
+import { EventLog } from "../../src/conversations/event-log.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { EvalReplaySeeder } from "../../src/evals/run-replay.js";
 import { AccountsService } from "../../src/identity/accounts.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { audit } from "../../src/identity/audit.js";
@@ -494,5 +497,184 @@ describe("identity operations under enforced RLS", () => {
       .execute();
     expect(rows.map((r) => r.permission_profile)).toEqual(["approve-for-me", "approve-for-me"]);
     expect(await tokens.authenticate(token)).toBeNull();
+  });
+});
+
+describe("conversation_events ownership and enforced RLS", () => {
+  it("isolates raw and query-builder reads, hides null-org rows from org scopes, rejects cross-org writes, and populates org_id on append and replay seed", async () => {
+    const agentA = `ev-agent-${ORG_A}`;
+    const agentB = `ev-agent-${ORG_B}`;
+    const convA = `ev-conv-${ORG_A}`;
+    const convB = `ev-conv-${ORG_B}`;
+    await sql`insert into capybara.agents (id, org_id, owner_account_id, visibility, current_version)
+      values (${agentA}, ${ORG_A}, ${alice}, 'org', 1), (${agentB}, ${ORG_B}, ${bob}, 'org', 1)`.execute(
+      raw,
+    );
+    await sql`insert into capybara.conversations (id, org_id, account_id, agent_id, last_seq)
+      values (${convA}, ${ORG_A}, ${alice}, ${agentA}, 2), (${convB}, ${ORG_B}, ${bob}, ${agentB}, 1)`.execute(
+      raw,
+    );
+    // Owned events for ORG_A and ORG_B plus an old-writer NULL org_id row in ORG_A.
+    await sql`insert into capybara.conversation_events (conversation_id, seq, org_id, type, payload)
+      values
+        (${convA}, 1, ${ORG_A}, 'user_message', '{"content":[{"type":"text","text":"a1"}]}'::jsonb),
+        (${convA}, 2, null, 'user_message', '{"content":[{"type":"text","text":"legacy-null"}]}'::jsonb),
+        (${convB}, 1, ${ORG_B}, 'user_message', '{"content":[{"type":"text","text":"b1"}]}'::jsonb)`.execute(
+      raw,
+    );
+
+    const db = pool("enforce");
+    const qbRead = () =>
+      db
+        .withSchema("capybara")
+        .selectFrom("conversation_events")
+        .select(["conversation_id", "seq", "org_id"])
+        .where("conversation_id", "in", [convA, convB])
+        .orderBy("conversation_id")
+        .orderBy("seq")
+        .execute();
+    const rawRead = () =>
+      sql<{ conversation_id: string; seq: string; org_id: string | null }>`
+        select conversation_id, seq, org_id
+        from capybara.conversation_events
+        where conversation_id in (${convA}, ${convB})
+        order by conversation_id, seq`.execute(db);
+
+    // Unscoped connection fails closed on both query-builder and raw SQL reads.
+    await withUnscopedQueryCheck(undefined, async () => {
+      expect(await qbRead()).toEqual([]);
+      expect((await rawRead()).rows).toEqual([]);
+    });
+
+    // Org scope sees only its own populated rows; NULL org_id rows never pass enforcing org_scope.
+    expect(await withOrgScope(ORG_A, qbRead)).toEqual([
+      { conversation_id: convA, seq: "1", org_id: ORG_A },
+    ]);
+    expect((await withOrgScope(ORG_A, rawRead)).rows).toEqual([
+      { conversation_id: convA, seq: "1", org_id: ORG_A },
+    ]);
+    expect(await withOrgScope(ORG_B, qbRead)).toEqual([
+      { conversation_id: convB, seq: "1", org_id: ORG_B },
+    ]);
+
+    // Platform scope sees every row, including an unbackfilled NULL org_id row.
+    expect((await asPlatform("event ownership rls check", rawRead)).rows).toEqual([
+      { conversation_id: convA, seq: "1", org_id: ORG_A },
+      { conversation_id: convA, seq: "2", org_id: null },
+      { conversation_id: convB, seq: "1", org_id: ORG_B },
+    ]);
+
+    // Cross-org writes are rejected by RLS (wrong org or NULL under org scope) and by FK (wrong owner).
+    await withOrgScope(ORG_A, async () => {
+      await expect(
+        db
+          .withSchema("capybara")
+          .insertInto("conversation_events")
+          .values({
+            conversation_id: convB,
+            seq: 2,
+            org_id: ORG_B,
+            type: "user_message",
+            payload: JSON.stringify({ content: [{ type: "text", text: "cross-rls" }] }),
+          })
+          .execute(),
+      ).rejects.toThrow(/row-level security/);
+      await expect(
+        db
+          .withSchema("capybara")
+          .insertInto("conversation_events")
+          .values({
+            conversation_id: convA,
+            seq: 3,
+            org_id: null,
+            type: "user_message",
+            payload: JSON.stringify({ content: [{ type: "text", text: "null-under-enforce" }] }),
+          })
+          .execute(),
+      ).rejects.toThrow(/row-level security/);
+      await expect(
+        db
+          .withSchema("capybara")
+          .insertInto("conversation_events")
+          .values({
+            conversation_id: convB,
+            seq: 2,
+            org_id: ORG_A,
+            type: "user_message",
+            payload: JSON.stringify({ content: [{ type: "text", text: "wrong-owner-fk" }] }),
+          })
+          .execute(),
+      ).rejects.toMatchObject({
+        code: "23503",
+        constraint: "conversation_events_conversation_org_fkey",
+      });
+    });
+
+    // App EventLog.append writes the persisted conversation org_id under org scope.
+    const eventLog = k.app.get(EventLog);
+    const [appended] = await withOrgScope(ORG_A, () =>
+      eventLog.append(convA, [
+        {
+          type: "user_message",
+          payload: { content: [{ type: "text", text: "via-event-log" }], authorAccountId: alice },
+        },
+      ]),
+    );
+    expect(appended?.seq).toBe(3);
+    const storedAppended = await sql<{ org_id: string | null }>`
+      select org_id from capybara.conversation_events
+      where conversation_id = ${convA} and seq = 3`.execute(raw);
+    expect(storedAppended.rows).toEqual([{ org_id: ORG_A }]);
+
+    // Full-run replay seeding writes org_id on seeded events and appended run_started.
+    const evalSetId = randomUUID();
+    const evalRunId = randomUUID();
+    const replayConvId = randomUUID();
+    const replayRunId = randomUUID();
+    await sql`insert into capybara.eval_sets (id, org_id, agent_id, name, created_by)
+      values (${evalSetId}, ${ORG_A}, ${agentA}, 'RLS Replay Set', ${alice})`.execute(raw);
+    await sql`insert into capybara.eval_runs
+      (id, org_id, set_id, mode, candidate, status, token_cap, cases_total, estimate, created_by)
+      values (${evalRunId}, ${ORG_A}, ${evalSetId}, 'run', '{}'::jsonb, 'running', 10000, 1, '{}'::jsonb, ${alice})`.execute(
+      raw,
+    );
+    const seeder = k.app.get(EvalReplaySeeder);
+    await withOrgScope(ORG_A, () =>
+      seeder.seed({
+        evalRunId,
+        orgId: ORG_A,
+        agentId: agentA,
+        source: "web",
+        accountId: alice,
+        conversationId: replayConvId,
+        runId: replayRunId,
+        runStartedSeq: 2,
+        consumed: 0,
+        seeds: [
+          {
+            seq: 1,
+            type: "user_message",
+            runId: null,
+            payload: { content: [{ type: "text", text: "seed" }], authorAccountId: alice },
+            createdAt: new Date().toISOString(),
+          },
+        ],
+        trigger: 1,
+        agentVersion: 1,
+        model: { provider: "fake", model: "fake-1" },
+        catalog: undefined,
+        runContext: undefined,
+        pluginContexts: [],
+        projectRoot: undefined,
+      }),
+    );
+    const replayRows = await sql<{ seq: string; type: string; org_id: string | null }>`
+      select seq, type, org_id from capybara.conversation_events
+      where conversation_id = ${replayConvId}
+      order by seq`.execute(raw);
+    expect(replayRows.rows).toEqual([
+      { seq: "1", type: "user_message", org_id: ORG_A },
+      { seq: "2", type: "run_started", org_id: ORG_A },
+    ]);
   });
 });

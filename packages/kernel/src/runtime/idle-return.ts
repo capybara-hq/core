@@ -119,6 +119,7 @@ export class IdleReturn {
     if (now - finishedAt <= IDLE_RETURN_GAP_MS) return;
 
     // the previous run's last step usage (a side call's usage carries a `purpose`)
+    // org-filter: conv is the claimed run's conversation in its org scope
     const usageRow = await t
       .selectFrom("conversation_events")
       .select("payload")
@@ -141,6 +142,7 @@ export class IdleReturn {
     const usage = usageRow?.payload as Usage | undefined;
     let lastCall: IdleReturnInput["lastCall"] = null;
     if (usage !== undefined) {
+      // org-filter: conv is the claimed run's conversation in its org scope
       const call = await t
         .selectFrom("conversation_events")
         .select("payload")
@@ -176,6 +178,7 @@ export class IdleReturn {
     });
     if (facts === null) return;
 
+    // org-filter: conv is the claimed run's conversation in its org scope
     const summary = await t
       .selectFrom("conversation_events as e")
       .innerJoin("runs as r", "r.id", "e.run_id")

@@ -34,6 +34,7 @@ export async function publishSubagentProgress(
   s: SubagentStep,
 ): Promise<void> {
   try {
+    // org-filter: s.conversationId and s.runId come from the claimed sub-agent run in its org scope
     const { rows } = await sql<{ n: string; last: string | null }>`
       SELECT count(*) AS n,
         (array_agg(e.payload->>'toolKey' ORDER BY e.seq DESC))[1] AS last

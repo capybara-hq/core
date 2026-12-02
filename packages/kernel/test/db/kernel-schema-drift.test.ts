@@ -18,6 +18,8 @@ import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 interface DeclaredColumn {
   /** The select type includes null. */
   nullable: boolean | "unknown";
+  /** The select type (excluding null) resolves to `string`. */
+  stringSelect: boolean;
 }
 
 /** Drops a `//` comment from a line unless the `//` sits inside a string literal. */
@@ -151,6 +153,31 @@ function nullability(type: string, where: string): boolean | "unknown" {
   return false;
 }
 
+/** Whether the select type (excluding null) resolves strictly to `string`. */
+function isStringSelectType(type: string): boolean {
+  const t = type.trim().replace(/^\|\s*/, "");
+  const ref = /^(\w+)(?:<([\s\S]*)>)?$/.exec(t);
+  if (ref) {
+    const [, name, rawArgs] = ref as unknown as [string, string, string | undefined];
+    const args = rawArgs === undefined ? [] : splitTop(rawArgs, ",").map((a) => a.trim());
+    if (name === "Generated" || name === "ColumnType") return isStringSelectType(args[0] ?? "");
+    const alias = ALIASES.get(name);
+    if (alias) {
+      let body = alias.body;
+      alias.params.forEach((p, i) => {
+        body = body.replace(new RegExp(`\\b${p}\\b`, "g"), args[i] ?? "unknown");
+      });
+      return isStringSelectType(body);
+    }
+  }
+  const parts = splitTop(t, "|")
+    .map((p) => p.trim())
+    .filter((p) => p !== "" && p !== "null");
+  if (parts.length === 0) return false;
+  if (parts.length > 1) return parts.every((p) => p !== t && isStringSelectType(p));
+  return parts[0] === "string";
+}
+
 function declaredTables(): Map<string, Map<string, DeclaredColumn>> {
   const tables = new Map<string, Map<string, DeclaredColumn>>();
   const duplicates: string[] = [];
@@ -169,6 +196,7 @@ function declaredTables(): Map<string, Map<string, DeclaredColumn>> {
       if (columns.has(c[1] as string)) duplicates.push(`${m[1]}.${c[1]}`);
       columns.set(c[1] as string, {
         nullable: nullability(c[2] as string, `${m[1]}.${c[1]}`),
+        stringSelect: isStringSelectType(c[2] as string),
       });
     }
     // Every member is parsed as a column (a dropped member would hide drift).
@@ -252,6 +280,9 @@ function compareOrgColumns(
       problems.push(`${table}.org_id: declared in kernel-schema.ts, missing from database`);
       continue;
     }
+    if (dOrg && !dOrg.stringSelect) {
+      problems.push(`${table}.org_id: declared select type is not string`);
+    }
     if (rOrg && rOrg.dataType !== "text") {
       problems.push(`${table}.org_id: expected text, got ${rOrg.dataType}`);
     }
@@ -288,6 +319,11 @@ function compareRlsPolicies(
       if (!orgScope) {
         problems.push(`${table}: org_id table is missing org_scope RLS policy`);
       } else {
+        if (orgScope.cmd !== "ALL") {
+          problems.push(
+            `${table}: org_scope policy must apply to ALL commands, got ${orgScope.cmd}`,
+          );
+        }
         if (!orgScope.qual?.includes("rls_admits(org_id)")) {
           problems.push(`${table}: org_scope USING clause does not call rls_admits(org_id)`);
         }
@@ -393,17 +429,29 @@ describe("kernel-schema.ts matches the migrated database", () => {
   });
 
   it("declares every org_id column with text type and matching nullability", () => {
-    expect(compareOrgColumns(declaredTables(), actual)).toEqual([]);
+    const declared = declaredTables();
+    expect(compareOrgColumns(declared, actual)).toEqual([]);
+    expect(actual.get("conversation_events")?.get("org_id")).toEqual({
+      nullable: true,
+      dataType: "text",
+    });
+    expect(declared.get("conversation_events")?.get("org_id")).toEqual({
+      nullable: true,
+      stringSelect: true,
+    });
   });
 
   it("ships dark org_scope policies on every org_id table", () => {
     expect(compareRlsPolicies(actual, rlsFlags, policies)).toEqual([]);
+    expect(policies.get("conversation_events")?.some((p) => p.policyname === "org_scope")).toBe(
+      true,
+    );
   });
 
   it("detects omitted tables, extra tables, org-column drift, nullability drift, and missing policies", () => {
     const sampleDeclared = new Map<string, Map<string, DeclaredColumn>>([
-      ["widgets", new Map([["org_id", { nullable: false }]])],
-      ["ghost_table", new Map([["org_id", { nullable: false }]])],
+      ["widgets", new Map([["org_id", { nullable: false, stringSelect: false }]])],
+      ["ghost_table", new Map([["org_id", { nullable: false, stringSelect: true }]])],
     ]);
     const sampleActual = new Map<string, Map<string, ActualColumn>>([
       ["widgets", new Map([["org_id", { nullable: true, dataType: "integer" }]])],
@@ -417,6 +465,7 @@ describe("kernel-schema.ts matches the migrated database", () => {
     expect(compareOrgColumns(sampleDeclared, sampleActual)).toEqual([
       "ghost_table.org_id: declared in kernel-schema.ts, missing from database",
       "unlisted_table.org_id: in database, missing from kernel-schema.ts",
+      "widgets.org_id: declared select type is not string",
       "widgets.org_id: expected text, got integer",
       "widgets.org_id: database nullable, declared not null",
     ]);
@@ -429,12 +478,13 @@ describe("kernel-schema.ts matches the migrated database", () => {
       ["widgets", []],
       [
         "unlisted_table",
-        [{ policyname: "org_scope", cmd: "ALL", qual: "true", withCheck: "true" }],
+        [{ policyname: "org_scope", cmd: "SELECT", qual: "true", withCheck: "true" }],
       ],
     ]);
     expect(compareRlsPolicies(sampleActual, sampleFlags, samplePolicies)).toEqual([
       "unlisted_table: org_scope USING clause does not call rls_admits(org_id)",
       "unlisted_table: org_scope WITH CHECK clause does not call rls_admits(org_id)",
+      "unlisted_table: org_scope policy must apply to ALL commands, got SELECT",
       "widgets: RLS flags must remain dark until phase 5 (enabled=true, forced=false)",
       "widgets: org_id table is missing org_scope RLS policy",
     ]);

@@ -361,6 +361,7 @@ export class UsageReporter {
   }
 
   /** The payload of one usage event, read from the log; null when the event no longer exists. */
+  // org-filter: called inside withOrgScope(orgId) after resolveConversationOrg for the usage job
   private async payloadOf(conversationId: string, seq: number): Promise<UsageReportPayload | null> {
     const row = await this.db
       .selectFrom("conversation_events as e")

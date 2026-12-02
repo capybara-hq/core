@@ -684,6 +684,7 @@ export class EvalSetsService {
     if (input.to !== undefined) q = q.where("r.created_at", "<", new Date(input.to));
     const minToolCalls = input.minToolCalls ?? 0;
     if (minToolCalls > 0) {
+      // org-filter: correlated to outer runs query joined with org-filtered conversations
       q = q.where(
         (eb) =>
           sql<boolean>`(
