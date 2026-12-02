@@ -45,14 +45,17 @@ import { toolLabel, toolLabelOfKey, toolLabelText } from "./tool-label";
  * themselves.
  *
  * - Consecutive tool calls form one `tools` entry; prose, thinking, a user message, a
- *   human-in-the-loop item or a divider ends the group. Prose is never folded into a group.
+ *   human-in-the-loop item or a divider ends the group, and so does an output the run does not wait
+ *   for (files, an output card, a handoff, a reveal: the next step's calls start a new group).
+ *   Prose is never folded into a group.
  * - Prose is `narration` when its step also calls a tool, else an answer (process blocks spec
  *   §1.1); a card carries its `placement` (`output` when the log has none). `groupProcess`
  *   (`lib/process.ts`) folds a run's process into blocks after this builder.
- * - A call's `artifact_created` files and its inline card (`tool_result.card`) land right after the
- *   group that holds the call (files first), then its network facts (`network_blocked` hosts of the
- *   `org` and `address` layers; `device`-layer hosts are asked about in an approval instead), then
- *   a `device_code` card (`gh auth login --web`). Inline images of a group stand in call order
+ * - After the group that holds a call: its process and pinned cards (`tool_result.card`), its
+ *   network facts (`network_blocked` hosts of the `org` and `address` layers; `device`-layer hosts
+ *   are asked about in an approval instead) and a `device_code` card (`gh auth login --web`); then
+ *   what ends the process block (`groupProcess`, spec §4): its `artifact_created` files, output
+ *   cards, and handoffs and reveals in log order. Inline images of a group stand in call order
  *   (not log order); while a `GenerateImage` call runs (started, not waiting for a person), its
  *   images still missing are `generating` slots that the images replace in place.
  * - `hook_denied` with a `callId` marks that row as blocked by the extension.
@@ -1044,13 +1047,16 @@ const GROUP_EXTRAS = new Set<TimelineEntry["kind"]>([
   "reveal",
 ]);
 
+/** An extra the run does not wait for: it ends its group's process block (spec §4). */
+const endsGroup = (e: TimelineEntry) =>
+  e.kind === "handoff" || e.kind === "reveal" || (e.kind === "card" && e.placement === "output");
+
 /**
  * The index of the tools group a prose-less step's calls join once logged, or -1: the last entry,
- * or the last group followed only by its cards, network facts, device codes, handoffs or reveals.
- * A files entry or an extra with no group of its call ends the group. This reads the timeline
- * before `groupProcess`, where a card of
- * any placement still follows its group, so the joined rows land in the process block's rail step
- * of the logged calls (same group key, same step).
+ * or the last group followed only by its process or pinned cards, network facts or device codes.
+ * A files entry, an output card, a handoff, a reveal or an extra with no group of its call ends
+ * the group (the logged calls start a new one, `openGroup`), so the joined rows land in the
+ * process block's rail step of the logged calls (same group key, same step).
  */
 function joinedGroupAt(out: readonly TimelineEntry[]): number {
   for (let i = out.length - 1; i >= 0; i--) {
@@ -1059,7 +1065,7 @@ function joinedGroupAt(out: readonly TimelineEntry[]): number {
       const calls = new Set(e.rows.map((r) => r.callId));
       for (let j = i + 1; j < out.length; j++) {
         const x = out[j] as TimelineEntry;
-        if (!("callId" in x) || !calls.has(x.callId)) return -1;
+        if (!("callId" in x) || !calls.has(x.callId) || endsGroup(x)) return -1;
       }
       return i;
     }
@@ -1342,8 +1348,8 @@ export function buildEventTimeline(
   /** Group key → the network facts of its calls. */
   const groupFacts = new Map<string, Extract<TimelineEntry, { kind: "network-facts" }>[]>();
   const groupDeviceCodes = new Map<string, Extract<TimelineEntry, { kind: "device-code" }>[]>();
-  const groupHandoffs = new Map<string, Extract<TimelineEntry, { kind: "handoff" }>[]>();
-  const groupReveals = new Map<string, Extract<TimelineEntry, { kind: "reveal" }>[]>();
+  /** Group key → the handoffs and reveals of its calls, in log order. */
+  const groupActions = new Map<string, Extract<TimelineEntry, { kind: "handoff" | "reveal" }>[]>();
   /** The last user message (Retry repeats it). */
   let lastUser: RetryMessage | null = null;
   /** Plain user bubbles by seq, and the fork invocations (phase D: who waits for a sub-agent). */
@@ -1489,14 +1495,24 @@ export function buildEventTimeline(
     return g;
   };
 
+  /**
+   * Whether a group's calls produced an output the run does not wait for (files, an output card, a
+   * handoff, a reveal): it ends the process block there (spec §4), so a later step's calls start a
+   * group of their own after it instead of joining the rows drawn above it.
+   */
+  const hasEvent = (g: Extract<TimelineEntry, { kind: "tools" }>) =>
+    groupFiles.has(g.key) ||
+    groupActions.has(g.key) ||
+    (groupCards.get(g.key)?.some((c) => c.placement === "output") ?? false) ||
+    g.rows.some(generatingImage);
+
   /** The group a call joins; a new one is keyed by its first call, as its streaming form is (D8). */
   const openGroup = (
     firstCall: string,
     step?: StepRef,
   ): Extract<TimelineEntry, { kind: "tools" }> => {
     const last = out.at(-1);
-    if (last?.kind === "tools" && !groupFiles.has(last.key) && !last.rows.some(generatingImage))
-      return last;
+    if (last?.kind === "tools" && !hasEvent(last)) return last;
     const g: Extract<TimelineEntry, { kind: "tools" }> = {
       kind: "tools",
       key: toolGroupKey(firstCall),
@@ -1934,7 +1950,7 @@ export function buildEventTimeline(
           groupCards.set(c.group, list);
         }
         if (view?.kind === "handoff" && !p.isError) {
-          const list = groupHandoffs.get(c.group) ?? [];
+          const list = groupActions.get(c.group) ?? [];
           list.push({
             kind: "handoff",
             key: `${key}:handoff`,
@@ -1942,10 +1958,10 @@ export function buildEventTimeline(
             title: view.title[locale],
             target: view.target,
           });
-          groupHandoffs.set(c.group, list);
+          groupActions.set(c.group, list);
         }
         if (view?.kind === "reveal" && !p.isError && e.runId !== null) {
-          const list = groupReveals.get(c.group) ?? [];
+          const list = groupActions.get(c.group) ?? [];
           const starter = starters.get(e.runId);
           list.push({
             kind: "reveal",
@@ -1955,7 +1971,7 @@ export function buildEventTimeline(
             reveal: view.reveal,
             ...(starter !== undefined ? { starterAccountId: starter } : {}),
           });
-          groupReveals.set(c.group, list);
+          groupActions.set(c.group, list);
         }
         break;
       }
@@ -2593,8 +2609,7 @@ export function buildEventTimeline(
     groupCards.size === 0 &&
     groupFacts.size === 0 &&
     groupDeviceCodes.size === 0 &&
-    groupHandoffs.size === 0 &&
-    groupReveals.size === 0 &&
+    groupActions.size === 0 &&
     !shown.some((entry) => entry.kind === "tools" && entry.rows.some(generatingImage))
   )
     return { entries: shown, modelOf, info, locale };
@@ -2629,18 +2644,16 @@ export function buildEventTimeline(
     const others = delivered
       .filter((d) => !isInlineImageType(d.file.contentType))
       .map((d) => d.file);
-    const hasFiles = images.length > 0 || others.length > 0;
     const cards = groupCards.get(entry.key) ?? [];
-    // A file closes the process block. Place its group's rail and waiting entries before it.
-    for (const card of cards) if (!hasFiles || card.placement !== "output") withExtras.push(card);
+    // The group's rail and waiting entries first; then what the run does not wait for (files,
+    // output cards, handoffs, reveals), which ends the process block (spec §4): one boundary.
+    for (const card of cards) if (card.placement !== "output") withExtras.push(card);
     for (const fact of groupFacts.get(entry.key) ?? []) withExtras.push(fact);
     for (const device of groupDeviceCodes.get(entry.key) ?? []) withExtras.push(device);
-    for (const handoff of groupHandoffs.get(entry.key) ?? []) withExtras.push(handoff);
-    for (const reveal of groupReveals.get(entry.key) ?? []) withExtras.push(reveal);
-    if (hasFiles) {
+    if (images.length > 0 || others.length > 0)
       withExtras.push({ kind: "files", key: `${entry.key}:files`, images, others });
-      for (const card of cards) if (card.placement === "output") withExtras.push(card);
-    }
+    for (const card of cards) if (card.placement === "output") withExtras.push(card);
+    for (const action of groupActions.get(entry.key) ?? []) withExtras.push(action);
   }
   return { entries: withExtras, modelOf, info, locale };
 }

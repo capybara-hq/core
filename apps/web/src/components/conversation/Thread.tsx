@@ -1713,9 +1713,9 @@ function DecidedStep({
 }
 
 /**
- * A turn's handoffs and reveals (spec §4, must see, non-blocking): the handoffs as one list (a
- * link opens its page; a connector's connection starts here, as its connect card does), then what
- * a call shows the run's person once.
+ * Adjacent handoffs and reveals (spec §4, must see, non-blocking), where their calls ended the
+ * process block: the handoffs as one list (a link opens its page; a connector's connection starts
+ * here, as its connect card does), then what a call shows the run's person once.
  */
 function PendingView({ e, c }: { e: PendingEntry; c: EntryContext }): ReactNode {
   const t = useTranslations("chat.handoff");
