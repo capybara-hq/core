@@ -17,9 +17,15 @@ BEGIN
         RAISE EXCEPTION 'Missing bootstrap password for %', identity.name;
       END IF;
       EXECUTE format(
-        'CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS PASSWORD %L',
-        identity.name, identity.password
+        'CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS',
+        identity.name
       );
+      BEGIN
+        EXECUTE format('ALTER ROLE %I PASSWORD %L', identity.name, identity.password);
+      EXCEPTION WHEN query_canceled OR assert_failure OR OTHERS THEN
+        -- The failing SQL statement can contain the cleartext password.
+        RAISE EXCEPTION 'Could not set bootstrap password for %', identity.name USING ERRCODE = SQLSTATE;
+      END;
     END IF;
     IF EXISTS (
       SELECT FROM pg_roles r WHERE r.rolname = identity.name AND (
@@ -42,6 +48,10 @@ BEGIN
   END IF;
 END
 $roles$;
+
+ALTER ROLE capybara_owner SET search_path TO capybara, public;
+ALTER ROLE capybara_runtime SET search_path TO capybara, public;
+ALTER ROLE capybara_extensions SET search_path TO public;
 
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, capybara_runtime;
 GRANT USAGE ON SCHEMA public TO capybara_extensions;
@@ -105,13 +115,65 @@ END
 $inventory$;
 
 CREATE SCHEMA IF NOT EXISTS capybara AUTHORIZATION capybara_owner;
--- Provision the journal before default DML grants take effect. The migrator also creates it
--- on a standalone database. Serving processes only need to read it.
-CREATE TABLE IF NOT EXISTS capybara._migrations (
-  name text PRIMARY KEY,
-  checksum text NOT NULL,
-  applied_at timestamptz NOT NULL DEFAULT now()
-);
+-- Validate independently named objects before changing ownership. Table row types, generated
+-- arrays, indexes and other attached objects follow their parent's ownership.
+DO $core_inventory$
+DECLARE
+  legacy_role text := coalesce(nullif(current_setting('capybara.bootstrap_legacy_role', true), ''), 'capybara');
+  core_schema oid := 'capybara'::regnamespace;
+  unexpected text;
+BEGIN
+  WITH objects(classid, objid) AS (
+    SELECT 'pg_class'::regclass::oid, oid FROM pg_class
+      WHERE relnamespace = core_schema AND relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+    UNION
+    SELECT 'pg_proc'::regclass::oid, oid FROM pg_proc WHERE pronamespace = core_schema
+    UNION
+    SELECT d.classid, d.objid FROM pg_depend d
+      WHERE d.refclassid = 'pg_namespace'::regclass AND d.refobjid = core_schema
+        AND d.objsubid = 0 AND d.deptype = 'n'
+        AND d.classid <> 'pg_extension'::regclass
+    UNION
+    SELECT 'pg_namespace'::regclass::oid, core_schema
+  ), identified AS (
+    SELECT object.type, object.identity, member.extension_oid IS NOT NULL AS extension_member,
+      coalesce(c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f'), false) OR p.oid IS NOT NULL OR n.oid IS NOT NULL AS transferable,
+      pg_get_userbyid(coalesce(c.relowner, p.proowner, n.nspowner, t.typowner,
+        coll.collowner, conv.conowner, op.oprowner, opc.opcowner, opf.opfowner,
+        cfg.cfgowner, dict.dictowner, stats.stxowner)) AS owner
+    FROM objects o
+    CROSS JOIN LATERAL pg_identify_object(o.classid, o.objid, 0) object
+    LEFT JOIN LATERAL (
+      SELECT e.oid AS extension_oid FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
+        WHERE d.classid = o.classid AND d.objid = o.objid AND d.objsubid = 0
+          AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'
+    ) member ON true
+    LEFT JOIN pg_class c ON o.classid = 'pg_class'::regclass AND c.oid = o.objid
+    LEFT JOIN pg_proc p ON o.classid = 'pg_proc'::regclass AND p.oid = o.objid
+    LEFT JOIN pg_namespace n ON o.classid = 'pg_namespace'::regclass AND n.oid = o.objid
+    LEFT JOIN pg_type t ON o.classid = 'pg_type'::regclass AND t.oid = o.objid
+    LEFT JOIN pg_collation coll ON o.classid = 'pg_collation'::regclass AND coll.oid = o.objid
+    LEFT JOIN pg_conversion conv ON o.classid = 'pg_conversion'::regclass AND conv.oid = o.objid
+    LEFT JOIN pg_operator op ON o.classid = 'pg_operator'::regclass AND op.oid = o.objid
+    LEFT JOIN pg_opclass opc ON o.classid = 'pg_opclass'::regclass AND opc.oid = o.objid
+    LEFT JOIN pg_opfamily opf ON o.classid = 'pg_opfamily'::regclass AND opf.oid = o.objid
+    LEFT JOIN pg_ts_config cfg ON o.classid = 'pg_ts_config'::regclass AND cfg.oid = o.objid
+    LEFT JOIN pg_ts_dict dict ON o.classid = 'pg_ts_dict'::regclass AND dict.oid = o.objid
+    LEFT JOIN pg_statistic_ext stats ON o.classid = 'pg_statistic_ext'::regclass AND stats.oid = o.objid
+  )
+  SELECT string_agg(format('%s %s (%s)', type, identity, concat_ws('; ',
+    CASE WHEN transferable IS NOT TRUE AND NOT extension_member THEN 'unsupported kind' END,
+    CASE WHEN owner NOT IN (legacy_role, 'capybara_owner') THEN format('unexpected owner %I', owner) END
+  )), ', ' ORDER BY identity) INTO unexpected
+  FROM identified
+  WHERE (transferable IS NOT TRUE AND NOT extension_member)
+    OR owner NOT IN (legacy_role, 'capybara_owner');
+  IF unexpected IS NOT NULL THEN
+    RAISE EXCEPTION 'Unexpected capybara objects: %', unexpected;
+  END IF;
+END
+$core_inventory$;
+
 ALTER SCHEMA capybara OWNER TO capybara_owner;
 
 -- Move core objects from an existing single-login installation, without transferring anything
@@ -127,7 +189,7 @@ BEGIN
       WHEN 'S' THEN 'SEQUENCE'
       WHEN 'f' THEN 'FOREIGN TABLE'
       ELSE 'TABLE'
-    END, n.nspname, c.relname) AS target
+    END, n.nspname, c.relname) AS target, 'pg_class'::regclass AS classid, c.oid
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'capybara' AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
       AND c.relowner <> 'capybara_owner'::regrole
@@ -137,14 +199,31 @@ BEGIN
           AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
       ))
     UNION ALL
-    SELECT format('ROUTINE %I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid))
+    SELECT format('ROUTINE %I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)),
+      'pg_proc'::regclass, p.oid
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'capybara' AND p.proowner <> 'capybara_owner'::regrole
   LOOP
-    EXECUTE format('ALTER %s OWNER TO capybara_owner', object.target);
+    IF NOT EXISTS (
+      SELECT FROM pg_depend d
+      WHERE d.classid = object.classid AND d.objid = object.oid AND d.objsubid = 0
+        AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e'
+    ) THEN
+      EXECUTE format('ALTER %s OWNER TO capybara_owner', object.target);
+    END IF;
   END LOOP;
 END
 $ownership$;
+
+-- Provision the journal before default DML grants take effect. The migrator also creates it
+-- on a standalone database. Serving processes only need to read it.
+CREATE TABLE IF NOT EXISTS capybara._migrations (
+  name text PRIMARY KEY,
+  checksum text NOT NULL,
+  applied_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE capybara._migrations OWNER TO capybara_owner;
+
 
 REVOKE ALL ON SCHEMA capybara FROM PUBLIC, capybara_extensions, capybara_runtime;
 REVOKE ALL ON ALL TABLES IN SCHEMA capybara FROM PUBLIC, capybara_extensions, capybara_runtime;

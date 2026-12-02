@@ -27,6 +27,32 @@ async function migrationFiles(dir: string) {
   );
 }
 
+// Use the effective login on the actual connection, including when a URL sets a role.
+const kernelMigrationPrivileges = `
+  select pg_catalog.has_database_privilege(current_user, current_database(), 'CREATE') as can_create,
+         exists (select from pg_catalog.pg_roles where rolname = 'capybara_owner') as has_owner_role,
+         current_user = pg_catalog.pg_get_userbyid(n.nspowner) as owns_schema
+    from (values ('capybara'::name)) as target(schema_name)
+    left join pg_catalog.pg_namespace n on n.nspname = target.schema_name
+`;
+
+type KernelMigrationPrivileges = {
+  can_create: boolean;
+  has_owner_role: boolean;
+  owns_schema: boolean | null;
+};
+
+export async function canMigrateKernel(db: QueryExecutorProvider): Promise<boolean> {
+  const {
+    rows: [privileges],
+  } = await sql.raw<KernelMigrationPrivileges>(kernelMigrationPrivileges).execute(db);
+  if (privileges === undefined) throw new Error("Could not read kernel migration privileges");
+  return privileges.can_create && (privileges.owns_schema ?? !privileges.has_owner_role);
+}
+
+const migrateHint =
+  "Run capybara migrate with CAPYBARA_DB__MIGRATION_URL set to the schema owner URL for split roles.";
+
 /** Verify the files expected by this binary without taking a migration lock or writing the journal.
  * Extra entries are valid when a newer release has already migrated a shared database.
  */
@@ -44,7 +70,7 @@ export async function verifyMigrations(db: QueryExecutorProvider, { schema, dir 
     const code = (cause as { code?: string } | undefined)?.code;
     if (code !== "42P01" && code !== "3F000" && code !== "42501") throw cause;
     throw new Error(
-      `Cannot read the ${schema} migration journal. Run capybara migrate and check the runtime's journal grants.`,
+      `Cannot read the ${schema} migration journal. ${migrateHint} Check the runtime's journal grants.`,
       { cause },
     );
   }
@@ -52,9 +78,7 @@ export async function verifyMigrations(db: QueryExecutorProvider, { schema, dir 
   for (const { name, checksum } of files) {
     const stored = applied.get(name);
     if (stored === undefined)
-      throw new Error(
-        `Migration ${schema}/${name} is missing. Run capybara migrate before starting the runtime.`,
-      );
+      throw new Error(`Migration ${schema}/${name} is missing. ${migrateHint}`);
     if (stored !== checksum)
       throw new Error(
         `Migration ${schema}/${name} was modified after being applied (checksum mismatch)`,
@@ -147,7 +171,17 @@ export async function migrate(
     if (opts.lockTimeoutMs !== undefined) {
       await client.query(`set lock_timeout = ${Math.max(1, Math.floor(opts.lockTimeoutMs))}`);
     }
-    await client.query("select pg_advisory_lock(hashtext($1))", [`capybara-migrate:${schema}`]);
+    await client.query("select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1))", [
+      `capybara-migrate:${schema}`,
+    ]);
+    if (schema === "capybara") {
+      const {
+        rows: [privileges],
+      } = await client.query<KernelMigrationPrivileges>(kernelMigrationPrivileges);
+      if (privileges?.has_owner_role && !privileges.owns_schema) {
+        throw new Error(`The migration login must own the capybara schema. ${migrateHint}`);
+      }
+    }
     await client.query(`create schema if not exists ${ident(schema)}`);
     await client.query(`create table if not exists ${table} (
       name text primary key,

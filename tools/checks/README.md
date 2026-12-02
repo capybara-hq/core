@@ -171,6 +171,9 @@ gains it in step 3).
 `packages/kernel/test/db/role-bootstrap.test.ts` exercises the Compose provisioning SQL on
 fresh and populated PostgreSQL 15 and 17 databases. The public-schema inventory rejects a
 non-extension object and an object from another extension with effective privileges inherited
-from PUBLIC. The tests also authenticate as each login and check migration journal, DDL,
-core-schema and plugin-schema privileges. This is a kernel integration case. Changes under
-`docker/` select the full CI test matrix.
+from PUBLIC. The core-schema inventory rejects unsupported objects and unexpected owners.
+The fixture authenticates as each login, starts the API with the runtime login, and checks
+migration journal, DDL, routine, sequence and plugin-schema privileges. This is a kernel
+integration case. The Compose smoke test runs the opt-in profile and verifies init migrates
+as the owner before clearing its URL for bootstrap. Changes under `docker/` select the full CI
+test matrix.

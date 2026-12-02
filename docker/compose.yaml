@@ -117,6 +117,7 @@ services:
       PGDATABASE: capybara
       PGUSER: capybara
       PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      CAPYBARA_DB_LEGACY_ROLE: ${CAPYBARA_DB_LEGACY_ROLE:-capybara}
       CAPYBARA_DB_OWNER_PASSWORD: ${CAPYBARA_DB_OWNER_PASSWORD:-}
       CAPYBARA_DB_RUNTIME_PASSWORD: ${CAPYBARA_DB_RUNTIME_PASSWORD:-}
       CAPYBARA_DB_EXTENSIONS_PASSWORD: ${CAPYBARA_DB_EXTENSIONS_PASSWORD:-}
@@ -130,10 +131,12 @@ services:
         test -f /db-roles.sql || { echo "Place db-roles.sql next to compose.yaml" >&2; exit 1; }
         {
           cat <<'PSQL'
+        \getenv legacy_role CAPYBARA_DB_LEGACY_ROLE
         \getenv owner_pw CAPYBARA_DB_OWNER_PASSWORD
         \getenv runtime_pw CAPYBARA_DB_RUNTIME_PASSWORD
         \getenv extensions_pw CAPYBARA_DB_EXTENSIONS_PASSWORD
         BEGIN;
+        SELECT pg_catalog.set_config('capybara.bootstrap_legacy_role', :'legacy_role', true) IS NOT NULL AS configured \gset
         SELECT pg_catalog.set_config('capybara.bootstrap_owner_password', :'owner_pw', true) IS NOT NULL AS configured \gset
         SELECT pg_catalog.set_config('capybara.bootstrap_runtime_password', :'runtime_pw', true) IS NOT NULL AS configured \gset
         SELECT pg_catalog.set_config('capybara.bootstrap_extensions_password', :'extensions_pw', true) IS NOT NULL AS configured \gset

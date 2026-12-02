@@ -25,11 +25,12 @@ function identity(url: string, role: string) {
   return target.toString();
 }
 
-function configure(admin: Database) {
+function configure(admin: Database, legacyRole: string) {
   return admin.transaction().execute(async (tx) => {
     await sql`select set_config('capybara.bootstrap_owner_password', ${password}, true),
       set_config('capybara.bootstrap_runtime_password', ${password}, true),
-      set_config('capybara.bootstrap_extensions_password', ${password}, true)`.execute(tx);
+      set_config('capybara.bootstrap_extensions_password', ${password}, true),
+      set_config('capybara.bootstrap_legacy_role', ${legacyRole}, true)`.execute(tx);
     await sql.raw(bootstrap).execute(tx);
   });
 }
@@ -48,6 +49,7 @@ describe.each([
   let ownerUrl: string;
   let runtimeUrl: string;
   let extensionsUrl: string;
+  let legacyRole: string;
   const config = (db: object) =>
     KernelConfigSchema.parse({
       db,
@@ -57,6 +59,7 @@ describe.each([
 
   beforeAll(async () => {
     pg = await startPostgresContainer({ image });
+    legacyRole = decodeURIComponent(new URL(pg.url).username);
     ownerUrl = identity(pg.url, "capybara_owner");
     runtimeUrl = identity(pg.url, "capybara_runtime");
     extensionsUrl = identity(pg.url, "capybara_extensions");
@@ -78,17 +81,21 @@ describe.each([
       await sql`ALTER TABLE plugin_legacy.items ADD COLUMN indexed public.vector(3);
         UPDATE plugin_legacy.items SET indexed = '[1,2,3]'`.execute(admin);
 
-    await configure(admin);
+    await configure(admin, legacyRole);
     if (populated) {
       await sql`GRANT CREATE ON SCHEMA capybara, public TO capybara_runtime;
         GRANT TRUNCATE ON capybara._migrations TO capybara_runtime;
         GRANT UPDATE (checksum) ON capybara._migrations TO capybara_runtime`.execute(admin);
     } else {
-      await expect(
-        prepareKernelDatabase(config({ url: runtimeUrl, extensionsUrl }).db),
-      ).rejects.toThrow(/0001/);
+      await expect(prepareKernelDatabase(config({ url: runtimeUrl }).db)).rejects.toThrow(
+        /0001.*CAPYBARA_DB__MIGRATION_URL/,
+      );
+      await expect(prepareKernelDatabase(config({ url: pg.url }).db)).rejects.toThrow(
+        /0001.*CAPYBARA_DB__MIGRATION_URL/,
+      );
     }
-    await configure(admin);
+    await configure(admin, legacyRole);
+    await expect(migrateAll(config({ url: pg.url }))).rejects.toThrow("CAPYBARA_DB__MIGRATION_URL");
     await migrateAll(config({ url: runtimeUrl, migrationUrl: ownerUrl, extensionsUrl }));
   });
 
@@ -111,7 +118,7 @@ describe.each([
     ).rejects.toThrow("only be set for capybara migrate");
   });
 
-  if (!populated && !vector) {
+  if (populated && vector) {
     it("starts the API and administrative context with the restricted runtime login", async () => {
       const redis = await startTestRedis();
       try {
@@ -215,9 +222,20 @@ describe.each([
   });
 
   it("lets the extension login create its own schema and store embeddings", async () => {
-    await expect(sql`SELECT * FROM capybara.orgs`.execute(extension)).rejects.toThrow(
-      "permission denied",
-    );
+    for (const statement of [
+      "SELECT * FROM capybara.orgs",
+      "SELECT capybara.rls_admits('old')",
+      "SELECT nextval('capybara.org_tool_policy_row_revision_seq')",
+      "SELECT * FROM capybara._migrations",
+    ]) {
+      await expect(sql.raw(statement).execute(extension)).rejects.toThrow("permission denied");
+    }
+    expect((await sql`SHOW search_path`.execute(extension)).rows).toEqual([
+      { search_path: "public" },
+    ]);
+    expect((await sql`SHOW search_path`.execute(runtime)).rows).toEqual([
+      { search_path: "capybara, public" },
+    ]);
     await expect(sql`CREATE TABLE public.forbidden (x int)`.execute(extension)).rejects.toThrow(
       "permission denied",
     );
@@ -240,17 +258,52 @@ describe.each([
     }
   });
 
+  it("rejects unsupported independently owned objects in capybara", async () => {
+    await sql`CREATE TYPE capybara.unexpected_status AS ENUM ('new');
+      CREATE DOMAIN capybara.unexpected_domain AS integer;
+      CREATE COLLATION capybara.unexpected_collation FROM pg_catalog."C"`.execute(admin);
+    try {
+      await expect(configure(admin, legacyRole)).rejects.toThrow(
+        /capybara\.unexpected_collation.*capybara\.unexpected_domain.*capybara\.unexpected_status/,
+      );
+    } finally {
+      await sql`DROP TYPE capybara.unexpected_status;
+        DROP DOMAIN capybara.unexpected_domain;
+        DROP COLLATION capybara.unexpected_collation`.execute(admin);
+    }
+  });
+
+  it("rejects core relations and routines owned by an unexpected login", async () => {
+    await sql`CREATE ROLE foreign_owner NOLOGIN;
+      CREATE TABLE capybara.foreign_table (id int);
+      CREATE SEQUENCE capybara.foreign_sequence;
+      CREATE FUNCTION capybara.foreign_value() RETURNS integer LANGUAGE sql AS 'SELECT 7';
+      ALTER TABLE capybara.foreign_table OWNER TO foreign_owner;
+      ALTER SEQUENCE capybara.foreign_sequence OWNER TO foreign_owner;
+      ALTER FUNCTION capybara.foreign_value() OWNER TO foreign_owner`.execute(admin);
+    try {
+      await expect(configure(admin, legacyRole)).rejects.toThrow(
+        /capybara\.foreign_sequence.*foreign_owner.*capybara\.foreign_table.*foreign_owner.*capybara\.foreign_value.*foreign_owner/,
+      );
+    } finally {
+      await sql`DROP TABLE capybara.foreign_table;
+        DROP SEQUENCE capybara.foreign_sequence;
+        DROP FUNCTION capybara.foreign_value();
+        DROP ROLE foreign_owner`.execute(admin);
+    }
+  });
+
   it("rejects non-extension objects and effective non-vector privileges in public", async () => {
     await sql`CREATE TABLE public.operator_table (id integer)`.execute(admin);
-    await expect(configure(admin)).rejects.toThrow("public.operator_table");
+    await expect(configure(admin, legacyRole)).rejects.toThrow("public.operator_table");
     await sql`DROP TABLE public.operator_table;
       CREATE TABLE public.column_grant_table (id integer);
       ALTER EXTENSION plpgsql ADD TABLE public.column_grant_table;
       GRANT SELECT (id) ON public.column_grant_table TO PUBLIC`.execute(admin);
-    await expect(configure(admin)).rejects.toThrow("public.column_grant_table");
+    await expect(configure(admin, legacyRole)).rejects.toThrow("public.column_grant_table");
     await sql`ALTER EXTENSION plpgsql DROP TABLE public.column_grant_table;
       DROP TABLE public.column_grant_table;
       CREATE EXTENSION pgcrypto SCHEMA public`.execute(admin);
-    await expect(configure(admin)).rejects.toThrow(/public\.digest/);
+    await expect(configure(admin, legacyRole)).rejects.toThrow(/public\.digest/);
   });
 });

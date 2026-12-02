@@ -315,9 +315,12 @@ docker compose --profile db-roles run --rm db-roles
 
 Use this on a dedicated Capybara database. The bootstrap administrator creates
 `capybara_owner`, `capybara_runtime` and `capybara_extensions`. Reruns validate existing roles and
-leave their passwords in place. The owner owns `capybara` and the journal. Runtime can read the
-journal and use core application data, sequences and routines. Runtime cannot create objects or
-access plugin schemas. The extension role can create new schemas and use pgvector in
+leave their passwords in place. The script refuses independently owned objects in the kernel
+schema other than relations, sequences, routines and installed extension members. It also
+refuses objects owned by a role other than `capybara_owner` or the previous application login
+(`CAPYBARA_DB_LEGACY_ROLE`, default `capybara`). The owner owns `capybara` and the journal.
+Runtime can read the journal and use core application data, sequences and routines. Runtime
+cannot create objects or access plugin schemas. The extension role can create new schemas and use pgvector in
 `public`. The script rejects application objects there and objects from another extension that
 are accessible to the shared login. Existing plugin objects keep their owners until the
 extension host rollout.
@@ -325,14 +328,16 @@ extension host rollout.
 On an external dedicated database, a bootstrap administrator can run the same SQL in one
 transaction. Set the transaction-local settings `capybara.bootstrap_owner_password`,
 `capybara.bootstrap_runtime_password` and `capybara.bootstrap_extensions_password` securely on
-that connection before executing the file.
+that connection before executing the file. If the previous login was renamed, set
+`capybara.bootstrap_legacy_role` on that transaction as well.
 
 The one-shot `capybara migrate` takes the owner URL through `CAPYBARA_DB__MIGRATION_URL`. The
 Compose init script unsets it before bootstrap and admin initialization. Once the serving
 configuration uses split roles, `CAPYBARA_DB__URL` is the runtime URL and
 `CAPYBARA_DB__EXTENSIONS_URL` is the shared extension URL. Serving and administrative
-commands with the extension URL configured verify the expected migration files in the
-journal. A stale schema stops startup with an instruction to run `capybara migrate`.
+commands whose login lacks database `CREATE` or does not own the kernel schema verify the
+migration journal read-only. A stale schema stops startup with instructions to migrate as the
+schema owner.
 
 ## Roles and scaling
 

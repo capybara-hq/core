@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import type { QueryExecutorProvider } from "kysely";
 import type { KernelConfig } from "./config/schema.js";
-import { migrate, verifyMigrations } from "./db/migrator.js";
+import { canMigrateKernel, migrate, verifyMigrations } from "./db/migrator.js";
 import { createDb } from "./db/pool.js";
 import type { PendingExtension } from "./extensions/approvals.js";
 import { ExtensionHost } from "./extensions/host.js";
@@ -19,26 +19,27 @@ export const KERNEL_SCHEMA = "capybara";
 
 const coreMigrations = { schema: KERNEL_SCHEMA, dir: KERNEL_MIGRATIONS_DIR };
 
-/** Serving and administrative commands use the runtime URL. A deployment preparing split roles
- * opts into read-only readiness by supplying the extension identity.
- */
+/** Only a login with migration privileges can initialize the kernel schema at startup. */
 export async function prepareKernelDatabase(
   db: KernelConfig["db"],
   opts: { pool?: QueryExecutorProvider; signal?: AbortSignal } = {},
 ): Promise<void> {
   if (db.migrationUrl !== undefined)
     throw new Error("db.migrationUrl may only be set for capybara migrate");
-  if (db.extensionsUrl === undefined) {
-    await migrate(db.url, coreMigrations, {
-      connectTimeoutMs: db.connectTimeoutMs,
-      signal: opts.signal,
-    });
-    return;
-  }
-  if (opts.pool !== undefined) return verifyMigrations(opts.pool, coreMigrations);
+  const prepare = async (pool: QueryExecutorProvider) => {
+    if (await canMigrateKernel(pool)) {
+      await migrate(db.url, coreMigrations, {
+        connectTimeoutMs: db.connectTimeoutMs,
+        signal: opts.signal,
+      });
+    } else {
+      await verifyMigrations(pool, coreMigrations);
+    }
+  };
+  if (opts.pool !== undefined) return prepare(opts.pool);
   const pool = createDb(db.url, 1, undefined, { connectTimeoutMs: db.connectTimeoutMs });
   try {
-    await verifyMigrations(pool, coreMigrations);
+    await prepare(pool);
   } finally {
     await pool.destroy();
   }
