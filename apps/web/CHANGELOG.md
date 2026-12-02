@@ -1,5 +1,19 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.156
+
+### Patch Changes
+
+- 1c57317: A plugin version pinned in the bootstrap manifests is the super admin's consent to its permissions:
+  the preinstalled plugins of a fresh deployment no longer wait in 待确认 or the platform inbox, and
+  existing deployments' items of that kind clear on upgrade. A version off the pin that asks for more
+  still waits for confirmation. The admin plugin list labels bootstrap installs 部署预装 / Preinstalled
+  instead of 手动安装.
+- 4c4420e: Conversation threads stay in time order: a reveal (invitation link, initial password), a handoff
+  card or an output card made mid-run now ends the process block where it was made, so the steps
+  after it open a new block below it instead of piling up above it. Development builds warn when the
+  thread is drawn out of log order.
+
 ## 0.1.0-rc.155
 
 No changes in this release.
