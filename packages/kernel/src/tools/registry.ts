@@ -24,6 +24,7 @@ import {
 import type { EventPayload, ToolView } from "../conversations/events.js";
 import { EffectiveConfigs, NEEDS_CONFIG_REASON } from "../extensions/effective-config.js";
 import { ExtensionHost } from "../extensions/host.js";
+import { extensionVisibleTo } from "../extensions/org-config.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -657,6 +658,34 @@ export class ToolRegistry {
     return { keys, issues };
   }
 
+  /** Canonical keys for security settings, including tools that are currently unavailable. */
+  async securityCatalog(
+    orgId: string,
+  ): Promise<{ toolKey: string; source: "builtin" | "connector" | "extension" }[]> {
+    const tools = this.host.tools();
+    const candidates = [...new Set(tools.map(({ plugin }) => plugin))];
+    const [apps, eligibility] = await Promise.all([
+      this.loadOrgConnectors(orgId, { includeDeleted: false }),
+      Promise.all(candidates.map((plugin) => extensionVisibleTo(this.db.db, orgId, plugin))),
+    ]);
+    const plugins = new Set(candidates.filter((_plugin, index) => eligibility[index]));
+    return [
+      ...this.builtins.map((b) => ({ toolKey: b.spec.name, source: "builtin" as const })),
+      ...apps.flatMap((app) =>
+        app.tools.map((t) => ({
+          toolKey: connectorToolKey(app.slug, t.name),
+          source: "connector" as const,
+        })),
+      ),
+      ...tools
+        .filter((t) => plugins.has(t.plugin))
+        .map((t) => ({
+          toolKey: extensionToolKey(t.plugin, t.spec.name),
+          source: "extension" as const,
+        })),
+    ];
+  }
+
   /**
    * Resolves what the agent has (see the class comment), then decides on `ToolSearch`: the org
    * setting `toolSearch === "on"` and more than `tools.searchThresholdTools` tools or more than
@@ -697,9 +726,17 @@ export class ToolRegistry {
       source: ConversationSource;
     },
   ): Promise<AgentTools> {
-    const resolved = await this.resolve(orgId, def);
+    const [resolved, denied] = await Promise.all([
+      this.resolve(orgId, def),
+      def.replay === true ? new Set<string>() : this.switches.offKeys(orgId),
+    ]);
     const { unavailable, hidden } = resolved;
-    const tools = filterSubagentTools(resolved.tools, def.subagentTools);
+    const visible = (tool: ResolvedTool): boolean => {
+      if (!denied.has(tool.key)) return true;
+      hidden.push({ ref: tool.key, reason: toolTurnedOffReason(tool.key) });
+      return false;
+    };
+    const tools = filterSubagentTools(resolved.tools, def.subagentTools).filter(visible);
     // `SendMessage` to an agent that has `Agent` (to reach its sub-agents) or a parent;
     // `SubagentHandback` to a sub-agent only; a fork invocation's child reports by its reply
     const toParent = def.child === true && def.forkChild !== true;
@@ -722,7 +759,11 @@ export class ToolRegistry {
         ...(sl.timeoutMs !== undefined && { timeoutMs: sl.timeoutMs }),
       });
     }
-    const toolSearch = await this.searchActive(orgId, tools);
+    for (let i = tools.length - 1; i >= 0; i--) {
+      const tool = tools[i];
+      if (tool !== undefined && !visible(tool)) tools.splice(i, 1);
+    }
+    const toolSearch = !denied.has(TOOL_SEARCH) && (await this.searchActive(orgId, tools));
     if (toolSearch) {
       const b = this.builtins.find((x) => x.spec.name === TOOL_SEARCH) as BuiltinTool;
       tools.push({
@@ -819,10 +860,7 @@ export class ToolRegistry {
     // extension tools: the extensions enabled in the org
     const pluginTools = this.host.tools();
     if (pluginTools.length > 0) {
-      const [enabledPlugins, offKeys] = await Promise.all([
-        this.enabledPlugins(orgId),
-        this.switches.offKeys(orgId),
-      ]);
+      const enabledPlugins = await this.enabledPlugins(orgId);
       // one effective config read per extension and resolution, however many tools it has
       const configured = new Map<string, Promise<boolean>>();
       const configuredIn = (plugin: string): Promise<boolean> => {
@@ -837,11 +875,6 @@ export class ToolRegistry {
         if (!enabledPlugins.has(t.plugin)) continue;
         if (extensionToolDisabled(disabled, t.plugin, t.spec.name)) continue;
         const key = extensionToolKey(t.plugin, t.spec.name);
-        // the pipeline refuses such calls too (a resumed step), this keeps them from the model
-        if (offKeys.has(key)) {
-          hidden.push({ ref: key, reason: toolTurnedOffReason(key) });
-          continue;
-        }
         // offered only in some conversation sources; the source never changes, so this also
         // refuses a resumed call (the pipeline resolves the step's tools with the same source)
         if (t.spec.sources !== undefined && !t.spec.sources.includes(source)) {
@@ -999,6 +1032,7 @@ export class ToolRegistry {
         "spec_hash",
         "status",
         "default_policy",
+        "declaration_policy",
         "source",
         "missing_since",
       ])
@@ -1022,7 +1056,7 @@ export class ToolRegistry {
           spec: t.spec as ToolSpec,
           specHash: t.spec_hash,
           status: t.status,
-          defaultPolicy: t.default_policy,
+          defaultPolicy: t.declaration_policy ?? t.default_policy,
           source: t.source,
           gone: t.missing_since !== null,
         })),

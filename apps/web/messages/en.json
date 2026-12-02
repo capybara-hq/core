@@ -148,6 +148,11 @@
       "display_name_too_long": "The name is too long: at most 64 characters."
     },
     "org": {
+      "security_ceiling_not_allowed": "The organization security settings exceed the platform ceiling.",
+      "security_widening_not_allowed": "Open the organization security settings on the web to widen these settings.",
+      "security_revision_conflict": "The security settings changed. Reload them before saving.",
+      "security_confirmation_required": "Review the affected agents before denying these tools.",
+      "permission_profile_not_allowed": "This permission profile is unavailable in the organization.",
       "not_found": "The organization does not exist or you are no longer a member.",
       "sandbox_egress_not_allowed": {
         "default": "Widening the organization's cloud network needs a person in the organization settings.",
@@ -657,6 +662,7 @@
       "offer_unavailable": "This work can't be accepted now: the source, the item or the agent is no longer available to you, or your automation that accepts it is paused."
     },
     "deployment": {
+      "security_widen_not_allowed": "A super admin can widen platform security ceilings in the web admin console.",
       "setting_readonly": "This setting is set in the deployment's startup config (environment, file or Nacos) and can only be changed there.",
       "outside_sandbox_not_allowed": "An API token or the Platform tool can only turn running outside the sandbox off for the platform; a super admin allows it in the admin console.",
       "network_not_allowed": "The platform's network default cannot be above its ceiling, and an API token or the Platform tool can only narrow the network; a super admin opens it in the admin console.",
@@ -2750,8 +2756,8 @@
         "name": "Tool",
         "policy": "Default policy"
       },
-      "hintManage": "Each tool shows its default policy and its switch on the right. Hover a tool's name to see its full name and description.",
-      "hintRead": "Each tool shows its default policy on the right. Hover a tool's name to see its full name and description.",
+      "hintManage": "Use the switch to enable or disable a tool. Hover a tool’s name to see its full name and description.",
+      "hintRead": "Hover a tool’s name to see its full name and description.",
       "search": "Search tools",
       "noMatch": "No matching tools",
       "groups": {
@@ -2988,6 +2994,7 @@
   },
   "connections": {
     "nav": {
+      "security": "Security",
       "groupPersonal": "Personal",
       "groupCapabilities": "Capabilities",
       "groupOrg": "Organization",
@@ -4817,6 +4824,7 @@
         "deviceModeChanged": "Changed a device's mode",
         "deviceNetworkAllowed": "Allowed network access",
         "deviceNetworkChanged": "Changed a cloud device's sandbox network",
+        "deviceServiceLaunchAuthorized": "Authorized a device service launch",
         "deviceServiceStarted": "Started a device service",
         "browserView": "Opened a live view of a device",
         "browserViewClosed": "Closed a live view of a device",
@@ -4853,6 +4861,7 @@
         "extensionPointDefaultSet": "Set the default provider of an extension point",
         "gitFetch": "Fetched from a git repository",
         "gitPush": "Pushed to a git repository",
+        "gitPushAdmitted": "Authorized a Git push",
         "hookDenied": "A hook denied an action",
         "orgCreated": "Created the organization",
         "orgDeleted": "Deleted the organization",
@@ -4875,6 +4884,7 @@
         "orgPluginConfigUpdated": "Changed a plugin's settings",
         "orgServiceTokenCreated": "Created a service token",
         "orgServiceTokenRevoked": "Revoked a service token",
+        "orgSecurityUpdated": "Changed the organization security policy",
         "orgSettingsUpdated": "Changed the organization settings",
         "orgUpdated": "Updated the organization's name or slug",
         "pluginOrgInstallFailed": "A plugin failed to install",
@@ -5020,6 +5030,14 @@
       "internalEndpoints": "Internal endpoints"
     },
     "settings": {
+      "allowedProfiles": {
+        "title": "Allowed permission profiles",
+        "description": "Set the profiles organizations can make available to their members."
+      },
+      "projectReach": {
+        "title": "Project reach ceiling",
+        "description": "Set the maximum project reach organizations can allow on devices."
+      },
       "title": "Deployment settings",
       "save": "Save",
       "saved": "Deployment settings saved",
@@ -7453,6 +7471,48 @@
     "limit": "At most 3 plugin pages can be in the primary navigation.",
     "save": "Save",
     "saved": "Navigation saved."
+  },
+  "orgSecurity": {
+    "title": "Organization security",
+    "tools": "Tools",
+    "source": "Source",
+    "policy": "Policy",
+    "unattendedPolicy": "Unattended",
+    "toolPolicy": "{tool} — {policy}",
+    "allow": "Allow",
+    "ask": "Require one-time human approval",
+    "deny": "Deny",
+    "builtin": "Built-in",
+    "connector": "Connector",
+    "extension": "Extension",
+    "operation": "Platform operation",
+    "unavailable": "Unavailable",
+    "toolHelp": "Allow keeps other permission checks in force. Unattended runs also apply the stricter rule.",
+    "empty": "No tools on this page",
+    "previous": "Previous",
+    "next": "Next",
+    "profiles": "Permission profiles",
+    "profileHelp": "Choose the profiles members can select. Request approval is always available.",
+    "inherit": "Follow the platform",
+    "reach": "Device project reach",
+    "workspace": "Workspace",
+    "paths": "Approved paths",
+    "machine": "Entire machine",
+    "reachHelp": "An organization can narrow the platform ceiling.",
+    "effectiveReach": "Effective: {reach}. Platform ceiling: {platform}.",
+    "network": "Device and network settings",
+    "git": "Unattended Git push denials",
+    "gitHelp": "Enter one owner/repository per line. Use * to deny pushes to all repositories.",
+    "gitInvalid": "Enter a valid repository or * on each line.",
+    "save": "Save",
+    "discard": "Discard",
+    "saved": "Security settings saved",
+    "saveError": "Could not save security settings.",
+    "stale": "The security settings changed. Reload before saving.",
+    "reload": "Reload settings",
+    "affected": "Review affected agents",
+    "affectedList": "{tool} is used by {names}.",
+    "confirm": "Deny these tools"
   },
   "automationSettings": {
     "title": "Automations",

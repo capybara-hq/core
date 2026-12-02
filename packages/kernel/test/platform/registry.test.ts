@@ -60,6 +60,7 @@ describe("PlatformOperations", () => {
       "inbox",
       "approvals",
       "channels",
+      "org-security",
       "org-settings",
       "devices",
       "automations",

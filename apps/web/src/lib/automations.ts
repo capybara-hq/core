@@ -275,12 +275,6 @@ export interface AutomationsSettings {
   directedDefault: AcceptanceMode;
   /** The trigger sources (extension names) whose events fire no automation of the org. */
   eventSourcesOff: string[];
-  forbiddenTools: string[];
-  /**
-   * In responses only: the stored list cannot be read (`forbiddenTools` reads `[]`); unattended
-   * runs fail until an org admin saves the list again.
-   */
-  forbiddenToolsUnreadable?: true;
 }
 
 /** The defaults of spec §9. */
@@ -299,7 +293,6 @@ export const AUTOMATION_SETTINGS_DEFAULTS: AutomationsSettings = {
   maxEventRunsPerSubjectPerHour: 12,
   directedDefault: "auto",
   eventSourcesOff: [],
-  forbiddenTools: [],
 };
 
 const enc = encodeURIComponent;
@@ -834,18 +827,6 @@ export const connectionOf = (key: string): string | null =>
 /** A chat target's value in a select (and back). */
 export const chatKey = (c: Pick<AutomationChat, "connectionId" | "chatId" | "chatType">): string =>
   `${c.connectionId}\n${c.chatId}\n${c.chatType}`;
-
-/** Tool keys typed one per line (commas and spaces split too), trimmed, without repeats. */
-export function splitToolKeys(text: string): string[] {
-  return [
-    ...new Set(
-      text
-        .split(/[\s,]+/)
-        .map((k) => k.trim())
-        .filter((k) => k !== ""),
-    ),
-  ];
-}
 
 /** `YYYY-MM-DD` of an instant in a zone (the date an expiry shows). */
 export function dateIn(iso: string, timeZone: string): string {

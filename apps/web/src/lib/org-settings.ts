@@ -1,6 +1,7 @@
 import { apiFetch } from "./api";
 import type { AutomationsSettings } from "./automations";
 import type { CompactionSettings, CompactionSettingsPatch } from "./compaction";
+import type { DeviceProjectReach, PermissionProfile } from "./permissions";
 import type { UiArrangementEntry } from "./ui";
 
 /** A device sandbox network: the open public internet (private networks blocked) or an allowlist. */
@@ -66,7 +67,6 @@ export const narrowerNetwork = (a: DeviceNetworkMode, b: DeviceNetworkMode): Dev
  * Members read organization settings and admins change them (`orgs/settings.controller.ts`).
  * - `toolSearch`: load tools on demand through the catalog and `ToolSearch` (default on).
  * - `locale`: the org's default language for IM messages (default en).
- * - `sandboxToolPolicy`: the default sandbox tool policy (allow or ask for non-read-only tools).
  * - `outsideSandbox`: whether a call on the org's devices may be granted running outside the
  *   sandbox; absent follows the platform;
  * - `deviceNetwork`: the org's device network (default, ceiling and hosts as a delta over the
@@ -76,7 +76,6 @@ export const narrowerNetwork = (a: DeviceNetworkMode, b: DeviceNetworkMode): Dev
 export interface OrgSettings {
   toolSearch: "on" | "off";
   locale: "zh" | "en";
-  sandboxToolPolicy: "allow" | "ask";
   /** The org's outside-sandbox ceiling; absent = follow the platform. */
   outsideSandbox?: "allowed" | "off";
   /** The org's device network; absent = follow the platform. */
@@ -84,6 +83,8 @@ export interface OrgSettings {
   /** The org's default device provider (an extension name); absent = follow the platform. */
   deviceDefaultProvider?: string;
   platformTool: "on" | "read-only" | "off";
+  allowedProfiles?: PermissionProfile[];
+  projectReach?: DeviceProjectReach;
   /** The org's default time zone (IANA) for senders without one of their own; absent = UTC. */
   timeZone?: string;
   /**
@@ -134,6 +135,8 @@ export interface OrgThemeSetting {
 
 /** The deployment defaults the settings page shows for "follow the platform". */
 export interface OrgSettingsDeployment {
+  allowedProfiles?: { value: PermissionProfile[]; source: DeviceSandboxSource };
+  projectReach?: { ceiling: DeviceProjectReach; source: { ceiling: DeviceSandboxSource } };
   /** The platform's outside-sandbox ceiling and where it comes from. */
   outsideSandbox: DevicesOutsideSandboxView;
   /**
@@ -193,6 +196,8 @@ export type OrgSettingsPatch = Partial<
   Omit<
     OrgSettings,
     | "outsideSandbox"
+    | "allowedProfiles"
+    | "projectReach"
     | "deviceNetwork"
     | "deviceDefaultProvider"
     | "timeZone"
@@ -207,8 +212,7 @@ export type OrgSettingsPatch = Partial<
   /** Replaces the stored value whole; null clears it (every page follows its suggestion). */
   navigation?: NavigationSetting | null;
   /** The automation fields to change; the rest keep their value. */
-  /** `forbiddenToolsUnreadable` is in responses only. */
-  automations?: Partial<Omit<AutomationsSettings, "forbiddenToolsUnreadable">>;
+  automations?: Partial<AutomationsSettings>;
   /** null clears the theme setting (follow the platform, allowed). */
   theme?: OrgThemeSetting | null;
   /** null clears it (follow the platform). */

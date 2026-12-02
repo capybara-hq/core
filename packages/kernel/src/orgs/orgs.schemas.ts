@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { RouteSchemas } from "../platform/route-schemas.js";
 import { INVITABLE_ROLES, MAX_INVITATION_HOURS } from "./invitations.service.js";
 import { ORG_ROLES } from "./roles.js";
+import { OrgSecurityPatchSchema, OrgSecurityQuerySchema } from "./security-settings.service.js";
 import { OrgSettingsPatchSchema } from "./settings.service.js";
 
 export const OrgUpdateBody = z.object({
@@ -58,6 +59,8 @@ export const ORG_ROUTES: readonly RouteSchemas[] = [
 ];
 
 export const ORG_SETTINGS_ROUTES: readonly RouteSchemas[] = [
+  { route: "GET /api/v1/orgs/:orgId/settings/security", query: OrgSecurityQuerySchema },
+  { route: "PATCH /api/v1/orgs/:orgId/settings/security", body: OrgSecurityPatchSchema },
   { route: "GET /api/v1/orgs/:orgId/settings" },
   { route: "PATCH /api/v1/orgs/:orgId/settings", body: OrgSettingsPatchSchema },
 ];

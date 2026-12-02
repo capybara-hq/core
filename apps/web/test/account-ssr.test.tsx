@@ -99,7 +99,7 @@ const ROUTES: Routes = {
     json(
       200,
       orgSettingsReply({
-        settings: { toolSearch: "off", locale: "en", sandboxToolPolicy: "ask" },
+        settings: { toolSearch: "off", locale: "en", outsideSandbox: "off" },
         deployment: {
           outsideSandbox: { permission: "allowed", source: "default" },
           deviceNetwork: {

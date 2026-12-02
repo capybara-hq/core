@@ -2,7 +2,6 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import type { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import {
   type AutomationsSettings,
-  invalidStoredForbiddenTools,
   parseOrgSettings,
   readStoredOrgSettings,
 } from "../orgs/settings.service.js";
@@ -18,14 +17,8 @@ export interface AutomationBounds {
   maxEventRunsPerSubjectPerHourCap: number;
 }
 
-/**
- * The org's automation settings after clamping to the platform bounds. `forbiddenToolsUnreadable`:
- * the stored list cannot be read (`invalidStoredForbiddenTools`); `forbiddenTools` is then `[]`
- * and unattended runs of the org must fail instead of running with nothing forbidden.
- */
-export type EffectiveAutomationSettings = AutomationsSettings & {
-  forbiddenToolsUnreadable: boolean;
-};
+/** The org's automation settings after clamping to the platform bounds. */
+export type EffectiveAutomationSettings = AutomationsSettings;
 
 /**
  * An org value outside the platform bounds is clamped: the interval up, the counts, the event
@@ -34,13 +27,10 @@ export type EffectiveAutomationSettings = AutomationsSettings & {
 export function effectiveAutomationSettings(
   org: AutomationsSettings,
   bounds: AutomationBounds,
-  forbiddenToolsUnreadable = false,
 ): EffectiveAutomationSettings {
   return {
     ...org,
-    forbiddenTools: [...org.forbiddenTools],
     eventSourcesOff: [...org.eventSourcesOff],
-    forbiddenToolsUnreadable,
     minIntervalMinutes: Math.max(org.minIntervalMinutes, bounds.minIntervalFloorMinutes),
     maxTasksPerMember: Math.min(org.maxTasksPerMember, bounds.maxTasksPerMemberCap),
     maxTasksPerOrg: Math.min(org.maxTasksPerOrg, bounds.maxTasksPerOrgCap),
@@ -61,9 +51,5 @@ export async function readAutomationSettings(
   orgId: string,
 ): Promise<EffectiveAutomationSettings> {
   const raw = await readStoredOrgSettings(db, orgId);
-  return effectiveAutomationSettings(
-    parseOrgSettings(raw).automations,
-    config.get().automations,
-    invalidStoredForbiddenTools(raw),
-  );
+  return effectiveAutomationSettings(parseOrgSettings(raw).automations, config.get().automations);
 }

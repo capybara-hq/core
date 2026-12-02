@@ -942,12 +942,15 @@ describe("sandbox tools", () => {
   });
 
   it("org policy ask: write needs approval, read does not", async () => {
-    const patch = await owner({
-      method: "PATCH",
-      url: `/api/v1/orgs/${orgId}/settings`,
-      payload: { sandboxToolPolicy: "ask" },
-    });
-    expect(patch.statusCode, patch.body).toBe(200);
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: orgId,
+        tool_key: "Write",
+        policy: "ask",
+        unattended_policy: "allow",
+      })
+      .execute();
     const conv = await sandboxConversation();
     await postMessage(
       owner,

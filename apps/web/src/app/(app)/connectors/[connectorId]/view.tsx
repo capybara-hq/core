@@ -421,10 +421,9 @@ const SEARCH_FROM = 9;
  * The tools tab (spec §6.36): one card, the tools grouped by what they declare into read-only and
  * may-write (the groups of the member's permissions Sheet), one `ToolPolicyList` (`control:
  * "switch"`) each: a row is the tool's display name (its declared title, else the name without the
- * `mcp__<slug>__` prefix; the full key and description in the tooltip), its default policy and its
- * switch. A tool that cannot be switched on (pending review, …) has its switch locked, with a note
+ * `mcp__<slug>__` prefix; the full key and description in the tooltip) and its enable switch. A tool that cannot be switched on (pending review, …) has its switch locked, with a note
  * saying why and a link to the review tab. Many tools get one search field over both groups.
- * Members read: policies as text, disabled tools named in the note. "Refresh tools" sits in the
+ * Members see enabled states and review notes. "Refresh tools" sits in the
  * card's head, pending and not pressable while it runs.
  */
 function ToolsTab({
@@ -446,10 +445,7 @@ function ToolsTab({
   const [busy, setBusy] = useState<string>();
   const [query, setQuery] = useState("");
 
-  async function patch(
-    tool: ConnectorTool,
-    change: { status?: "enabled" | "disabled"; defaultPolicy?: ToolPolicy },
-  ) {
+  async function patch(tool: ConnectorTool, change: { status: "enabled" | "disabled" }) {
     setBusy(tool.name);
     try {
       await update({ tools: { [tool.name]: change } });
@@ -498,7 +494,6 @@ function ToolsTab({
             x.missing === true ||
             x.reviewedAt === null ||
             (x.pending ?? null) !== null)),
-      policy: x.defaultPolicy,
       ...(note !== undefined ? { note } : {}),
     };
   };
@@ -514,7 +509,6 @@ function ToolsTab({
     id: g,
     tools: shown.filter((x) => (x.annotations?.readOnlyHint === true) === (g === "read")),
   }));
-  const policyOptions = POLICIES.map((p) => ({ value: p, label: t(`policy.${p}`) }));
 
   return (
     <Card
@@ -562,17 +556,12 @@ function ToolsTab({
                   <ToolPolicyList
                     label={t(`tools.groups.${g.id}`)}
                     rows={g.tools.map(rowOf)}
-                    policyOptions={policyOptions}
                     control="switch"
                     readOnly={!manage}
                     disabled={busy !== undefined}
                     onCheck={(name, on) => {
                       const x = byName.get(name);
                       if (x) void patch(x, { status: on ? "enabled" : "disabled" });
-                    }}
-                    onPolicy={(name, v) => {
-                      const x = byName.get(name);
-                      if (x) void patch(x, { defaultPolicy: v as ToolPolicy });
                     }}
                   />
                 </Subsection>

@@ -115,7 +115,7 @@ export interface ConnectorToolView {
    * 默认策略的来历：`derived` 按注解推导（定义变化复核通过后重新推导），`admin` 管理员设定（保留），
    * `template` 来自目录模板的 `defaultToolPolicies`（与 admin 一样保留）。
    */
-  policySource: "derived" | "admin" | "template";
+  policySource: "derived" | "template";
   /** 远端已不再提供该工具（随之停用；又出现时待复核）。 */
   missing: boolean;
   reviewedAt: Date | null;
@@ -331,14 +331,7 @@ const MAX_INSPECT_DETAIL = 500;
 export interface UpdateConnectorInput {
   name?: string | undefined;
   status?: "active" | "disabled" | undefined;
-  tools?:
-    | Record<
-        string,
-        { status?: "enabled" | "disabled" | undefined; defaultPolicy?: ToolPolicy | undefined }
-      >
-    | undefined;
-  /** 把「没有 readOnlyHint / destructiveHint 注解」的工具默认策略批量改为 allow。 */
-  allowUnannotated?: boolean | undefined;
+  tools?: Record<string, { status?: "enabled" | "disabled" | undefined }> | undefined;
   /**
    * Use this connector's credential for git in sandboxes (sandbox git credentials spec §6.2): only
    * an org-ownership connector that declares git hosts; pushes are then the bot's.
@@ -446,10 +439,6 @@ export interface OAuthSetup {
   client: OAuthClientRecord;
   tokens?: OAuthTokenRecord;
 }
-
-/** 无注解 = 既没有 readOnlyHint 也没有 destructiveHint。 */
-const unannotated = (a: ToolAnnotations | undefined) =>
-  a?.readOnlyHint === undefined && a?.destructiveHint === undefined;
 
 /**
  * 连接器（远端服务实例）与其工具快照、凭据。写操作都在组织行锁内复核发起人权限并写审计
@@ -1124,9 +1113,8 @@ export class ConnectorsService {
     // unnamed derived ones and the org's own (`admin`) stay
     const atDefault = await t
       .selectFrom("connector_tools")
-      .select(["name", "spec", "default_policy", "policy_source"])
+      .select(["name", "spec", "default_policy", "declaration_policy", "policy_source"])
       .where("connector_id", "=", connectorId)
-      .where("policy_source", "in", ["template", "derived"])
       .forUpdate()
       .execute();
     const policyChanges: Record<string, { from: ToolPolicy; to: ToolPolicy }> = {};
@@ -1138,12 +1126,17 @@ export class ConnectorsService {
         : policyFromAnnotations((tool.spec as ToolSpec).annotations);
       await t
         .updateTable("connector_tools")
-        .set({ default_policy: next, policy_source: named ? "template" : "derived" })
+        .set(
+          tool.policy_source === "admin"
+            ? { declaration_policy: next }
+            : { default_policy: next, policy_source: named ? "template" : "derived" },
+        )
         .where("connector_id", "=", connectorId)
         .where("name", "=", tool.name)
         .execute();
-      if (next !== tool.default_policy) {
-        policyChanges[tool.name] = { from: tool.default_policy, to: next };
+      const previous = tool.declaration_policy ?? tool.default_policy;
+      if (next !== previous) {
+        policyChanges[tool.name] = { from: previous, to: next };
       }
     }
     if (input.resetCredentials) {
@@ -1437,6 +1430,7 @@ export class ConnectorsService {
         "spec_hash",
         "status",
         "default_policy",
+        "declaration_policy",
         "source",
         "policy_source",
         "missing_since",
@@ -1465,11 +1459,16 @@ export class ConnectorsService {
           annotations: spec.annotations ?? null,
           connectorData: spec.connectorData ?? null,
           status: t.status,
-          defaultPolicy: t.default_policy,
+          defaultPolicy: t.declaration_policy ?? t.default_policy,
           specHash: t.spec_hash,
           issue: toolIssue(r.slug, next ?? spec),
           source: t.source,
-          policySource: t.policy_source,
+          policySource:
+            t.policy_source === "admin"
+              ? Object.hasOwn(r.template_tool_policies ?? {}, t.name)
+                ? "template"
+                : "derived"
+              : t.policy_source,
           missing: t.missing_since !== null,
           reviewedAt: t.reviewed_at,
           pending:
@@ -1641,8 +1640,7 @@ export class ConnectorsService {
   }
 
   /**
-   * Renames, switches on or off, sets tool status and default policies, allows unannotated tools
-   * in bulk (`connectors.manage`), and changes the editable endpoint fields of a template connector
+   * Renames, switches on or off, sets tool availability (`connectors.manage`), and changes the editable endpoint fields of a template connector
    * ({@link endpointChange}).
    */
   @Transactional()
@@ -1761,38 +1759,11 @@ export class ConnectorsService {
         .where("org_id", "=", orgId)
         .execute();
     }
-    const allowed: string[] = [];
-    if (patch.allowUnannotated) {
-      for (const c of current) {
-        const explicit = patch.tools?.[c.name]?.defaultPolicy !== undefined;
-        if (
-          !explicit &&
-          c.default_policy === "ask" &&
-          unannotated((c.spec as ToolSpec).annotations)
-        ) {
-          allowed.push(c.name);
-        }
-      }
-      if (allowed.length > 0) {
-        await t
-          .updateTable("connector_tools")
-          .set({ default_policy: "allow", policy_source: "admin" })
-          .where("connector_id", "=", connectorId)
-          .where("name", "in", allowed)
-          .execute();
-      }
-    }
     for (const [name, change] of toolChanges) {
-      if (change.status === undefined && change.defaultPolicy === undefined) continue;
+      if (change.status === undefined) continue;
       await t
         .updateTable("connector_tools")
-        .set({
-          ...(change.status !== undefined && { status: change.status }),
-          ...(change.defaultPolicy !== undefined && {
-            default_policy: change.defaultPolicy,
-            policy_source: "admin" as const,
-          }),
-        })
+        .set({ status: change.status })
         .where("connector_id", "=", connectorId)
         .where("name", "=", name)
         .execute();
@@ -1832,7 +1803,6 @@ export class ConnectorsService {
         ...(gitChanged && { useForGit: { from: app.use_for_git, to: patch.useForGit } }),
         ...(descriptionChanged && { description: { from: app.description, to: description } }),
         ...(toolChanges.length > 0 && { tools: Object.fromEntries(toolChanges) }),
-        ...(allowed.length > 0 && { allowedUnannotated: allowed }),
         // the changed paths, never their values (a header may carry a tenant key)
         ...(ep !== undefined && { endpoint: ep.changed }),
         // which credentials a destination change cleared, by name
@@ -2334,7 +2304,7 @@ export class ConnectorsService {
   /**
    * Reviews a tool pending review (`connectors.manage`, spec 7.3). `approve`: adopts the pending
    * definition (if any) and enables it, `reviewed_at` set to now; the default policy is derived
-   * again from the new definition's annotations unless an admin set it (`policy_source = admin`)
+   * again from the new definition and connector template
    * and the source did not change. `reject`: disables it, drops the pending definition and keeps
    * the old one; a never-reviewed tool keeps `reviewed_at` empty after a rejection (it can still
    * be approved). A missing tool -> 404 `connector.tool_not_found`; not reviewable (reviewed with
@@ -2388,6 +2358,8 @@ export class ConnectorsService {
       if (issue) throw fail("action", issue);
     }
     const rederive = tool.policy_source === "derived" || nextSource !== tool.source;
+    const declaration =
+      app.template_tool_policies?.[name] ?? policyFromAnnotations(next.annotations);
     await t
       .updateTable("connector_tools")
       .set({
@@ -2399,10 +2371,17 @@ export class ConnectorsService {
                 spec_hash: tool.pending_spec_hash,
                 source: nextSource,
               }),
-              ...(rederive && {
-                default_policy: policyFromAnnotations(next.annotations),
-                policy_source: "derived" as const,
-              }),
+              ...(tool.policy_source === "admin"
+                ? { declaration_policy: declaration }
+                : rederive
+                  ? {
+                      default_policy: declaration,
+                      policy_source:
+                        app.template_tool_policies?.[name] === undefined
+                          ? ("derived" as const)
+                          : ("template" as const),
+                    }
+                  : {}),
             }
           : { status: "disabled" as const }),
         pending_spec: null,

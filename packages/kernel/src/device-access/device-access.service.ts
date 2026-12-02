@@ -3,6 +3,7 @@ import {
   DEVICE_SERVICE_ROLL_CHECK,
   DeviceAccessError,
   type DeviceAccessScope,
+  type DeviceProjectReach,
   type DeviceServiceSpec,
   type DeviceServiceStatus,
   deviceServiceFilesDigest,
@@ -11,6 +12,7 @@ import {
   type Logger,
   type LoopbackGrantView,
   type NetworkBlockLayer,
+  narrowerProjectReach,
   parseRollCheck,
   parseToolKey,
   type ServiceBlockedHost,
@@ -88,6 +90,8 @@ export interface DeviceStreamTicket {
   rootConversationId: string;
   deviceId: string;
   providerName: string;
+  /** The ceiling under which the viewer was issued (absent at the default machine ceiling). */
+  projectReach?: DeviceProjectReach;
   service: string;
   extension: string;
 }
@@ -211,6 +215,21 @@ export class DeviceAccessService {
 
   private get db() {
     return this.kdb.db;
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  private async recordAuthorizedServiceLaunch(
+    call: Pick<ToolCallContext, "orgId" | "accountId">,
+    deviceId: string,
+    serviceId: string,
+  ): Promise<void> {
+    await audit(this.db, {
+      actorAccountId: call.accountId,
+      orgId: call.orgId,
+      action: "device.service_launch_authorized",
+      target: deviceId,
+      detail: { serviceId },
+    });
   }
 
   /**
@@ -346,6 +365,9 @@ export class DeviceAccessService {
       (await this.holdRoll(caller, use, providerSpec.name, name, digest, call.signal))
     )
       return raced;
+    // Record the reviewed launch before asking the provider. A ceiling writer can then refresh
+    // this service even if the caller stops after the device starts it and before recording success.
+    await this.recordAuthorizedServiceLaunch(call, use.deviceId, providerSpec.name);
     const started = await ensure(false);
     // a provider that reports the digest but kept the old files would have every later call
     // reviewed again for nothing: a broken provider, said as such
@@ -869,6 +891,7 @@ export class DeviceAccessService {
         "This device's provider cannot open streams to device services; choose a device on a provider that supports them.",
       );
     const id = randomBytes(24).toString("base64url");
+    const projectReach = await this.services.projectReachCeiling(d.orgId, d.deviceId);
     const record: DeviceStreamTicket = {
       orgId: d.orgId,
       accountId: scope.accountId,
@@ -876,6 +899,7 @@ export class DeviceAccessService {
       rootConversationId: d.rootConversationId,
       deviceId: d.deviceId,
       providerName: d.provider,
+      ...(projectReach !== "machine" && { projectReach }),
       service,
       extension: caller.extension,
     };
@@ -926,12 +950,16 @@ export class DeviceAccessService {
         { extension: t.extension, services: [t.service], loopbackPorts: false },
         { orgId: t.orgId, accountId: t.accountId, conversationId: t.conversationId },
       );
-      return d.orgId === t.orgId &&
-        d.rootConversationId === t.rootConversationId &&
-        d.deviceId === t.deviceId &&
-        d.provider === t.providerName
-        ? "stands"
-        : "revoked";
+      if (
+        d.orgId !== t.orgId ||
+        d.rootConversationId !== t.rootConversationId ||
+        d.deviceId !== t.deviceId ||
+        d.provider !== t.providerName
+      )
+        return "revoked";
+      const currentReach = await this.services.projectReachCeiling(d.orgId, d.deviceId);
+      const ticketReach = t.projectReach ?? "machine";
+      return narrowerProjectReach(currentReach, ticketReach) === ticketReach ? "stands" : "revoked";
     } catch (e) {
       if (e instanceof DeviceAccessError)
         return e.code === "provider_unavailable" ? "provider_off" : "revoked";

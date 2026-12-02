@@ -829,7 +829,6 @@ describe("/settings/automations (org admins)", () => {
       catchUpWindowMinutes: 60,
       unattendedAsk: "fail",
       pauseAfterFailures: 5,
-      forbiddenTools: [],
     },
   };
   const routes = {
@@ -894,10 +893,6 @@ describe("/settings/automations (org admins)", () => {
       await user.clear(runs);
       await user.type(runs, "30");
       await user.type(screen.getByRole("textbox", { name: s.defaultExpiryDays }), "90");
-      await user.type(
-        screen.getByRole("textbox", { name: s.forbiddenTools }),
-        "Bash{enter}mcp__github__create_issue",
-      );
       const row = screen.getByRole("region", {
         name: locale === "zh" ? "待提交改动" : "Pending changes",
       });
@@ -908,40 +903,9 @@ describe("/settings/automations (org admins)", () => {
           unattendedAsk: "wait",
           maxRunsPerHour: 30,
           defaultExpiryDays: 90,
-          forbiddenTools: ["Bash", "mcp__github__create_issue"],
         },
       });
       expect(await screen.findByText(s.saved)).toBeTruthy();
-    },
-  );
-
-  it.each(["zh", "en"] as const)(
-    "an unreadable forbidden list shows a notice whose save sends the list unchanged, not a pending change (%s)",
-    async (locale) => {
-      const s = (locale === "zh" ? zh : en).automationSettings;
-      const calls = stubApi({
-        ...routes,
-        [`GET ${SETTINGS}`]: ok({
-          settings: {
-            ...settings,
-            automations: { ...settings.automations, forbiddenToolsUnreadable: true },
-          },
-        }),
-        [`PATCH ${SETTINGS}`]: () => json(200, { settings }),
-      });
-      await renderRouteWithCache("/settings/automations", lastStubRoutes(), { locale });
-      expect(screen.getByText(s.forbiddenUnreadable)).toBeTruthy();
-      const user = userEvent.setup();
-      // nothing edited: no pending change, the notice carries the repair
-      expect(
-        screen.queryByRole("region", { name: locale === "zh" ? "待提交改动" : "Pending changes" }),
-      ).toBeNull();
-      await user.click(screen.getByRole("button", { name: s.saveRepair }));
-      expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({
-        automations: { forbiddenTools: [] },
-      });
-      expect(await screen.findByText(s.saved)).toBeTruthy();
-      expect(screen.queryByText(s.forbiddenUnreadable)).toBeNull();
     },
   );
 

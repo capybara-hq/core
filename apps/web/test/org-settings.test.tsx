@@ -50,7 +50,6 @@ it("requires the current settings contract on GET and PATCH", () => {
   };
   expectTypeOf<Pick<Read, keyof SandboxSettings>>().toEqualTypeOf<SandboxSettings>();
   expectTypeOf<Update>().toEqualTypeOf<Omit<Read, "fileLibraryBytes">>();
-  expectTypeOf<Read["settings"]["sandboxToolPolicy"]>().toEqualTypeOf<"allow" | "ask">();
 });
 
 describe("组织设置（SettingsPage）", () => {

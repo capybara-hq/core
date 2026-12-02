@@ -1,14 +1,21 @@
 import {
   DEVICE_SERVICE_ID_RE,
   DeviceAccessError,
+  type DeviceProjectReach,
   type DeviceServiceSpec,
   type DeviceServiceStatus,
+  type ProjectReachAuthority,
+  type SandboxHandle,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import { runOutsideTransaction, TransactionHost } from "../infra/database/transaction-host.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { knownLoopbackRefusal } from "./loopback-grant-records.js";
 import { LoopbackLivePorts } from "./loopback-live-ports.js";
-import { PermissionFacts } from "./permission-facts.js";
+import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
+import { PermissionAuthorityLock } from "./permission-authority-lock.js";
+import { PermissionConfigPublication } from "./permission-config-publication.js";
+import { PermissionFacts, permissionScopeHash } from "./permission-facts.js";
 import { type DeviceServiceMethods, SandboxService } from "./sandbox.service.js";
 import type { SandboxUseContext } from "./use-context.js";
 
@@ -50,8 +57,44 @@ export class DeviceServices {
     @Inject(LoopbackLivePorts) private readonly loopback: Pick<LoopbackLivePorts, "livePorts">,
     @Inject(LockService) private readonly locks: Pick<LockService, "run">,
     @Inject(PermissionFacts)
-    private readonly facts: Pick<PermissionFacts, "deviceSandboxFacts">,
+    private readonly facts: Pick<PermissionFacts, "deviceSandboxFacts" | "projectReachAuthority">,
+    @Inject(TransactionHost) private readonly serviceTransactions: Pick<TransactionHost, "run">,
+    @Inject(PermissionAuthorityLock)
+    private readonly authority: Pick<PermissionAuthorityLock, "acquire">,
+    @Inject(PermissionAuthorityEpochStore)
+    private readonly epochs: Pick<PermissionAuthorityEpochStore, "readLocked">,
+    @Inject(PermissionConfigPublication)
+    private readonly publication: Pick<PermissionConfigPublication, "assertCurrent">,
   ) {}
+
+  private atServiceAdmission<T>(
+    orgId: string,
+    deviceId: string,
+    read: (subject: { orgId: string; deviceId: string }) => Promise<T>,
+  ): Promise<T> {
+    const subject = { orgId, deviceId };
+    return runOutsideTransaction(() =>
+      this.serviceTransactions.run(
+        async () => {
+          await this.authority.acquire(subject, { kind: "admit" });
+          await this.publication.assertCurrent();
+          return read(subject);
+        },
+        { propagation: "requires_new" },
+      ),
+    );
+  }
+
+  /**
+   * Starts the admitted operation at the authority boundary without carrying the PG transaction
+   * into the provider. The boxed promise is awaited only after the shared locks release.
+   */
+  private dispatch<T>(signal: AbortSignal, send: () => Promise<T>): { pending: Promise<T> } {
+    signal.throwIfAborted();
+    const pending = runOutsideTransaction(send);
+    void pending.catch(() => {});
+    return { pending };
+  }
 
   /**
    * Runs `send` with the service's live loopback ports under the (device, service) set lock: the
@@ -63,18 +106,38 @@ export class DeviceServices {
     orgId: string,
     deviceId: string,
     name: string,
+    handle: SandboxHandle,
     signal: AbortSignal,
-    send: (loopback: { loopbackPorts?: number[] }, signal: AbortSignal) => Promise<T>,
+    send: (
+      authority: { loopbackPorts?: number[]; projectReach?: ProjectReachAuthority },
+      signal: AbortSignal,
+    ) => Promise<T>,
   ): Promise<T> {
     return this.locks.run(
       `loopback-set-${deviceId}-${name}`,
       { ttlMs: LOOPBACK_SET_LOCK_TTL_MS, waitMs: LOOPBACK_SET_LOCK_WAIT_MS, signal },
       async (held) => {
-        const ports = await this.loopback.livePorts(orgId, deviceId, name);
-        const admitted =
-          ports.length > 0 &&
-          knownLoopbackRefusal(await this.facts.deviceSandboxFacts(orgId, deviceId)) === null;
-        return send(admitted ? { loopbackPorts: ports } : {}, AbortSignal.any([signal, held.lost]));
+        const combined = AbortSignal.any([signal, held.lost]);
+        const { pending } = await this.atServiceAdmission(orgId, deviceId, async () => {
+          const ports = await this.loopback.livePorts(orgId, deviceId, name);
+          const device = await this.facts.deviceSandboxFacts(orgId, deviceId);
+          const admitted = ports.length > 0 && knownLoopbackRefusal(device) === null;
+          const ceiling = device.box.projectReach;
+          const projectReach =
+            ceiling === undefined
+              ? undefined
+              : await this.facts.projectReachAuthority(orgId, deviceId, ceiling, handle);
+          return this.dispatch(combined, () =>
+            send(
+              {
+                ...(admitted && { loopbackPorts: ports }),
+                ...(projectReach !== undefined && { projectReach }),
+              },
+              combined,
+            ),
+          );
+        });
+        return pending;
       },
     );
   }
@@ -98,7 +161,7 @@ export class DeviceServices {
       (h, p, sig) => {
         const ensure = p.ensureService as NonNullable<typeof p.ensureService>;
         // read under the use and the set lock, so a grant committed before it is in the set
-        return this.withLoopbackSet(use.orgId, use.deviceId, spec.name, sig, (loopback, s) =>
+        return this.withLoopbackSet(use.orgId, use.deviceId, spec.name, h, sig, (loopback, s) =>
           opts.ifRunning === true
             ? ensure(h, nameOnlySpec(spec.name), s, { ifRunning: true, ...loopback })
             : ensure(h, spec, s, loopback),
@@ -174,13 +237,65 @@ export class DeviceServices {
       async (p, h, sig) => {
         requireServices(p);
         const ensure = p.ensureService as NonNullable<typeof p.ensureService>;
-        return this.withLoopbackSet(orgId, deviceId, name, sig, (loopback, s) =>
+        return this.withLoopbackSet(orgId, deviceId, name, h, sig, (loopback, s) =>
           ensure(h, nameOnlySpec(name), s, { ifRunning: true, ...loopback }),
         );
       },
       signal,
     );
     return r.kind === "ran" ? r.value : null;
+  }
+
+  async projectReachCeiling(orgId: string, deviceId: string): Promise<DeviceProjectReach> {
+    return (await this.facts.deviceSandboxFacts(orgId, deviceId)).box.projectReach ?? "machine";
+  }
+
+  private async readReachAdmission(orgId: string, deviceId: string) {
+    const ceiling = await this.projectReachCeiling(orgId, deviceId);
+    const vector = await this.epochs.readLocked({ orgId, deviceId });
+    return { ceiling, revision: permissionScopeHash({ ceiling, vector }) };
+  }
+
+  /**
+   * Proves the held service's reach, then admits the actual request or stream under that same
+   * authority. A concurrent writer can win while the proof runs. Its epoch or ceiling differs at
+   * admission, so the provider does not receive this use. The default machine ceiling is checked
+   * at both boundaries too.
+   */
+  async withConfirmedReach<T>(
+    orgId: string,
+    deviceId: string,
+    name: string,
+    h: SandboxHandle,
+    p: Pick<DeviceServiceMethods, "ensureService">,
+    signal: AbortSignal,
+    send: () => Promise<T>,
+  ): Promise<T> {
+    const initial = await this.atServiceAdmission(orgId, deviceId, () =>
+      this.readReachAdmission(orgId, deviceId),
+    );
+    if (initial.ceiling !== "machine") {
+      if (!p.ensureService)
+        throw new DeviceAccessError(
+          "capability_missing",
+          "The provider cannot verify the running service's project reach.",
+        );
+      const ensure = p.ensureService.bind(p);
+      const status = await this.withLoopbackSet(orgId, deviceId, name, h, signal, (authority, s) =>
+        ensure(h, nameOnlySpec(name), s, { ifRunning: true, ...authority }),
+      );
+      if (status.state !== "running") throw notRunning();
+    }
+    const { pending } = await this.atServiceAdmission(orgId, deviceId, async () => {
+      const current = await this.readReachAdmission(orgId, deviceId);
+      if (current.revision !== initial.revision)
+        throw new DeviceAccessError(
+          "not_running",
+          "Device service authority changed. Retry with its current settings.",
+        );
+      return this.dispatch(signal, send);
+    });
+    return pending;
   }
 
   /**
@@ -203,11 +318,14 @@ export class DeviceServices {
     return this.sandbox.withDeviceServices(
       use,
       requireServices,
-      (h, p, sig) =>
-        (p.serviceRequest as NonNullable<typeof p.serviceRequest>)(h, name, body, {
-          timeoutMs,
-          signal: sig,
-        }),
+      async (h, p, sig) => {
+        return this.withConfirmedReach(use.orgId, use.deviceId, name, h, p, sig, () =>
+          (p.serviceRequest as NonNullable<typeof p.serviceRequest>)(h, name, body, {
+            timeoutMs,
+            signal: sig,
+          }),
+        );
+      },
       signal,
     );
   }
@@ -230,10 +348,12 @@ export class DeviceServices {
           const st = await p.serviceStatus(h, name, sig);
           if (st !== null && st.state !== "running") throw notRunning();
         }
-        return (p.serviceRequest as NonNullable<typeof p.serviceRequest>)(h, name, body, {
-          timeoutMs,
-          signal: sig,
-        });
+        return this.withConfirmedReach(use.orgId, use.deviceId, name, h, p, sig, () =>
+          (p.serviceRequest as NonNullable<typeof p.serviceRequest>)(h, name, body, {
+            timeoutMs,
+            signal: sig,
+          }),
+        );
       },
       signal,
     );

@@ -29,6 +29,7 @@ export const ORG_SETTINGS_HREFS = [
   "/settings/shares",
   "/settings/audit",
   "/settings/sandbox",
+  "/settings/security",
   "/settings/automations",
 ] as const;
 
@@ -46,7 +47,7 @@ export const ACCOUNT_HREFS = [
 /**
  * The organization settings' second-level navigation (`/settings/*`): Organization [General,
  * Appearance, Navigation, Members, Models, Service tokens, Shares, Audit log] and Capabilities
- * [Sandbox, Automations] (plugins and extensions are the workspace's Plugins and Extensions
+ * [Sandbox, Security, Automations] (plugins and extensions are the workspace's Plugins and Extensions
  * pages). Members see General, Appearance, Members and Sandbox (read-only); the rest is for
  * admins; guests never open these pages. This only hides items, the kernel decides. Groups without items are dropped.
  * While the org is not ready (no model or no agent) every page opens in the setup frame except
@@ -88,9 +89,10 @@ export function useOrgSettingsNav(): NavGroup[] {
       group: t("groupCapabilities"),
       items: [
         { id: "sandbox", label: t("sandbox"), href: "/settings/sandbox" },
-        // automations.manage: admins (every task of the org and the §9 settings)
         ...(admin
           ? [
+              { id: "security", label: t("security"), href: "/settings/security" },
+              // automations.manage: admins (every task of the org and the §9 settings)
               {
                 id: "automations",
                 label: t("automations"),

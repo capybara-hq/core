@@ -160,7 +160,7 @@ Each line is the rule you must not miss; the skill has the rest.
   stay); an overridable URL is fetched through `configUrlFetch` / `ctx.net` (`plugin-org-url-net`),
   and an extension whose entries are not org-bound marks its config platform-only
   (`plugin-config-unbound`); an org whose effective config is invalid gets no call
-  (`needsConfig`); org admins may switch off single extension tools. A setup check
+  (`needsConfig`); the org tool policy applies to builtin, connector and extension tools and sub-agent dispatch. A setup check
   (`ctx.setup.check`, declared in `permissions.setupChecks`) never writes and never returns a secret; it never gets an OAuth
   client secret or a member's token.
   [writing-extensions](.agents/skills/writing-extensions/SKILL.md)
@@ -204,6 +204,8 @@ Each line is the rule you must not miss; the skill has the rest.
   confirm, review or decide on the web returns a handoff link card or states `noHandoff`
   (`platform-op-handoff`); an operation that changes a person's own consent declares `personOnly`
   (always the person's ask, refused unattended).
+  Platform and token writes may only narrow org tool policy, profile availability and project
+  reach. Widening requires the interactive web route and a handoff to its settings page.
   [writing-kernel-api](.agents/skills/writing-kernel-api/SKILL.md)
 - **Tools, sub-agents, web tools, skills:** English descriptions and actionable errors; tool keys
   contain no dots. [writing-tools](.agents/skills/writing-tools/SKILL.md)
@@ -226,8 +228,11 @@ Each line is the rule you must not miss; the skill has the rest.
   provider enforces allowlists; private ranges, metadata and host services stay closed, except a loopback port granted to a device
   service for one conversation (`loopback-port`, decided like an outside-sandbox escalation and
   bounded by the device's outside-sandbox setting); minimal
-  environment. A profile chooses who approves every approval addressed to the person (person,
-  review model, nobody); another role's approval and secure input are never decided by it;
+  environment. The org can narrow the platform's allowed permission profiles and project reach.
+  Restricted project reach also closes outside-sandbox and dependent loopback access. A profile
+  chooses who approves ordinary approvals addressed to the person (person, review model, nobody).
+  Fixed org asks require one-time human approval, and the profile never decides another role's
+  approval or secure input;
   running outside the sandbox is a per-call escalation bounded by the device's outside-sandbox
   setting; every command and every write outside the workspace passes the command review, a kernel
   step that fails closed; abort must kill the command; locking, suspension, destruction and the

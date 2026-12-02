@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../../src/config/schema.js";
 import { ApiError } from "../../../src/errors.js";
-import { BUILTIN_TOOL_KINDS, SANDBOX_ASK_TOOL_NAMES } from "../../../src/tools/builtin-names.js";
+import { BUILTIN_TOOL_KINDS } from "../../../src/tools/builtin-names.js";
 import {
   type SandboxToolDeps,
   sandboxFetchAttachmentTool,
@@ -262,7 +262,6 @@ describe("FetchAttachment", () => {
     expect(r.tool.defaultPolicy).toBe("allow");
     expect(r.tool.spec.keyArgs).toEqual(["file"]);
     expect(BUILTIN_TOOL_KINDS.FetchAttachment).toBe("tool");
-    expect(SANDBOX_ASK_TOOL_NAMES.has("FetchAttachment")).toBe(false);
     // the exported factory builds the same tool
     expect(sandboxFetchAttachmentTool(r.deps).spec.name).toBe("FetchAttachment");
   });

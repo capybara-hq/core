@@ -140,7 +140,7 @@ describe("沙箱设置（SettingsPage）", () => {
       me: { ...MEMBER, memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "admin" }] },
       readiness: NOT_READY,
     });
-    expect(await sectionOf(en.orgSettings.sandbox.title)).toBeTruthy();
+    expect(await sectionOf(en.orgSettings.outsideSandbox.title)).toBeTruthy();
     expect(router.replace).not.toHaveBeenCalled();
   });
 
@@ -153,7 +153,7 @@ describe("沙箱设置（SettingsPage）", () => {
           json(
             200,
             orgSettingsReply({
-              settings: { toolSearch: "on", sandboxToolPolicy: "allow" },
+              settings: { toolSearch: "on" },
               deployment: DEPLOYMENT,
               effectiveNetwork: OPEN_NETWORK,
             }),
@@ -171,8 +171,10 @@ describe("沙箱设置（SettingsPage）", () => {
       const { container } = await renderRouteWithCache("/settings/sandbox", lastStubRoutes(), {
         locale,
       });
-      const tools = await sectionOf(m.orgSettings.sandbox.title);
-      await within(tools).findByRole("radio", { name: prefix(m.orgSettings.sandbox.allow) });
+      const tools = await sectionOf(m.orgSettings.outsideSandbox.title);
+      await within(tools).findByRole("radio", {
+        name: prefix(m.orgSettings.outsideSandbox.allowed),
+      });
       const current = container.querySelector('.cb-settings-nav [aria-current="page"]');
       expect(current?.textContent).toBe(m.connections.nav.sandbox);
       expect(current?.getAttribute("href")).toBe("/settings/sandbox");
@@ -180,71 +182,16 @@ describe("沙箱设置（SettingsPage）", () => {
       expect(screen.queryByText(m.orgSettings.toolSearch.title)).toBeNull();
       const user = userEvent.setup();
       await user.click(
-        within(tools).getByRole("radio", { name: prefix(m.orgSettings.sandbox.ask) }),
+        within(tools).getByRole("radio", { name: prefix(m.orgSettings.outsideSandbox.off) }),
       );
       await user.click(
         within(actionRow(locale) as HTMLElement).getByRole("button", { name: m.orgSettings.save }),
       );
       // Only this page's field goes in the shared PATCH
-      expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({ sandboxToolPolicy: "ask" });
+      expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({ outsideSandbox: "off" });
       expect(await screen.findByText(m.sandboxSettings.saved)).toBeTruthy();
     },
   );
-
-  it.each(LOCALES)(
-    "管理员：沙箱工具改为「需要审批」→ 保存 PATCH sandboxToolPolicy（%s）",
-    async (locale) => {
-      const o = msgs[locale].orgSettings;
-      const calls = stubApi({
-        [`GET ${SETTINGS}`]: () =>
-          json(
-            200,
-            orgSettingsReply({
-              settings: { toolSearch: "on", locale: "en", sandboxToolPolicy: "allow" },
-              deployment: DEPLOYMENT,
-              effectiveNetwork: OPEN_NETWORK,
-            }),
-          ),
-        [`PATCH ${SETTINGS}`]: (c) =>
-          json(
-            200,
-            orgSettingsReply({
-              settings: { toolSearch: "on", locale: "en", ...(bodyOf(c) as Partial<OrgSettings>) },
-              deployment: DEPLOYMENT,
-              effectiveNetwork: OPEN_NETWORK,
-            }),
-          ),
-      });
-      await renderRouteWithCache("/settings/sandbox", lastStubRoutes(), { locale });
-      const tools = await sectionOf(o.sandbox.title);
-      const allow = await within(tools).findByRole("radio", { name: prefix(o.sandbox.allow) });
-      expect(allow).toHaveProperty("checked", true);
-      const user = userEvent.setup();
-      await user.click(within(tools).getByRole("radio", { name: prefix(o.sandbox.ask) }));
-      const row = actionRow(locale);
-      expect(row).not.toBeNull();
-      await user.click(within(row as HTMLElement).getByRole("button", { name: o.save }));
-      expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({ sandboxToolPolicy: "ask" });
-      await vi.waitFor(() => expect(actionRow(locale)).toBeNull());
-      expect(within(tools).getByRole("radio", { name: prefix(o.sandbox.ask) })).toHaveProperty(
-        "checked",
-        true,
-      );
-    },
-  );
-
-  it("shows the sandbox policy supplied by the kernel", async () => {
-    stubApi({
-      [`GET ${SETTINGS}`]: () => json(200, answer({ sandboxToolPolicy: "ask" })),
-    });
-    await renderRouteWithCache("/settings/sandbox", lastStubRoutes());
-    const tools = await sectionOf(en.orgSettings.sandbox.title);
-    const ask = await within(tools).findByRole("radio", {
-      name: prefix(en.orgSettings.sandbox.ask),
-    });
-    expect(ask).toHaveProperty("checked", true);
-    expect(actionRow("en")).toBeNull();
-  });
 
   describe("run outside the sandbox (outsideSandbox)", () => {
     it.each(LOCALES)("an org admin narrows to off, then allows it again (%s)", async (locale) => {

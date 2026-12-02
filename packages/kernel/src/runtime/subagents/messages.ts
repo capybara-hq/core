@@ -33,6 +33,7 @@ import {
   type ChildWriter,
   commit,
   commitDispatchIn,
+  type DispatchAdmission,
   type DispatchArgs,
   type DispatchCommit,
   type DispatchDeps,
@@ -158,10 +159,10 @@ export class SubagentMessages {
     childId: string,
     text: string,
     /** The pipeline's record of why the call was allowed (the `tool.called` audit of a restart). */
-    opts: { authorization?: Record<string, unknown> } = {},
+    opts: { authorization?: Record<string, unknown>; admit?: DispatchAdmission } = {},
   ): Promise<MessageOutcome> {
     if (childId === PARENT_TARGET && ctx.parent !== undefined) {
-      return this.toParent(ctx, "note", text, callId);
+      return this.toParent(ctx, "note", text, callId, opts.admit);
     }
     const child = await this.db
       .selectFrom("conversations")
@@ -221,13 +222,9 @@ export class SubagentMessages {
       const active = prior === undefined && (await this.activeRunOf(child.id)) !== undefined;
       await this.hooks?.afterStatusRead?.(child.id);
       if (active) {
-        const seq = await this.appendToRunning(
-          ctx,
-          callId,
-          child.id,
-          text,
-          narrowFollowUp(frozen, current),
-        );
+        const write = () =>
+          this.appendToRunning(ctx, callId, child.id, text, narrowFollowUp(frozen, current));
+        const seq = await (opts.admit === undefined ? write() : opts.admit(write));
         if (seq !== null) {
           await this.eventLog.notify(child.id, seq);
           return { content: sentToRunningText(target), isError: false };
@@ -252,6 +249,7 @@ export class SubagentMessages {
           tierFallback: false,
         },
         frozen,
+        opts.admit,
       );
       if (out === "active") continue;
       return out;
@@ -269,17 +267,20 @@ export class SubagentMessages {
     kind: "note" | "report",
     text: string,
     callId: string,
+    admit?: DispatchAdmission,
   ): Promise<MessageOutcome> {
     if (ctx.parent === undefined) return refused(HANDBACK_NOT_A_CHILD_TEXT);
     const row = await deliveryRowOfChildRun(this.db, ctx.runId);
     if (!row) return refused(SEND_MESSAGE_REFUSALS.notAvailableHere);
     // a fork invocation's parent run waits for the final reply (phase D, agent map spec §5.4)
     if (row.forSkill === true) return refused(HANDBACK_FORK_TEXT);
-    await this.deliveries.deliverIn(
-      row,
-      { kind, text },
-      { idemKey: toParentIdemKey(ctx.runId, callId) },
-    );
+    const write = () =>
+      this.deliveries.deliverIn(
+        row,
+        { kind, text },
+        { idemKey: toParentIdemKey(ctx.runId, callId) },
+      );
+    await (admit === undefined ? write() : admit(write));
     return {
       content: kind === "report" ? HANDBACK_RESULT_TEXT : SENT_TO_PARENT_TEXT,
       isError: false,
@@ -326,11 +327,13 @@ export class SubagentMessages {
     authorization: Record<string, unknown> | undefined,
     plan: DispatchPlan,
     frozen: ReturnType<typeof normalizeStoredDefinition>,
+    admit?: DispatchAdmission,
   ): Promise<MessageOutcome | "active"> {
     const a: DispatchArgs = {
       ctx,
       callId,
       input: { description: target.description || target.id, prompt: text },
+      ...(admit !== undefined && { admit }),
       call: {
         toolKey: SEND_MESSAGE,
         authorization: authorization ?? { policy: "allow" },

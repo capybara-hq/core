@@ -348,7 +348,10 @@ generation and intersects the ceiling with the live owner reach before work. It 
 grant on success so the provider can confirm application. A ceiling below `machine` prevents
 outside-sandbox operations and loopback service grants. Trusted staging uses its existing dedicated
 roots. Requests with the default `machine` ceiling do not require the capability. An older program
-also remains available when its owner reach already meets the ceiling.
+also remains available when its owner reach already meets the ceiling. The platform supplies the
+maximum reach and the organization can narrow it. For reach below `machine`, the outside-sandbox
+result names the limiting platform or organization layer and reason `reach`. A stricter independent
+outside-sandbox rule still takes precedence.
 
 ### 7.2 Many connections per machine
 

@@ -376,6 +376,25 @@ export interface OrgToolSwitchesTable {
   updated_at: Ts;
 }
 
+/** Organization policy for a canonical tool or named per-call key. */
+export interface OrgToolPoliciesTable {
+  org_id: string;
+  tool_key: string;
+  policy: "allow" | "ask" | "deny";
+  unattended_policy: "allow" | "ask" | "deny";
+  row_revision: Generated<string>;
+  updated_by: string | null;
+  updated_at: Ts;
+}
+
+export interface OrgGitPushDenialsTable {
+  org_id: string;
+  /** A normalized owner/repository, or '*' for all repositories. */
+  target: string;
+  updated_by: string | null;
+  updated_at: Ts;
+}
+
 /** 0145: an internal endpoint a super admin lets the org's extension requests reach. */
 export interface OrgNetworkAllowancesTable {
   id: string;
@@ -812,6 +831,8 @@ export interface ConnectorToolsTable {
   spec_hash: string;
   status: "enabled" | "disabled" | "pending_review";
   default_policy: "allow" | "ask" | "deny";
+  /** The baseline kept independently of a migrated connector admin override. */
+  declaration_policy: Generated<"allow" | "ask" | "deny" | null>;
   reviewed_at: TsNullable;
   /** 0013：工具来源（`resources` = 内核为支持 resources 的连接器补上的两个工具）。 */
   source: Generated<"connector" | "resources">;
@@ -2214,6 +2235,8 @@ export interface KernelDatabase {
   extension_org_configs: ExtensionOrgConfigsTable;
   extension_org_overrides: ExtensionOrgOverridesTable;
   org_tool_switches: OrgToolSwitchesTable;
+  org_tool_policies: OrgToolPoliciesTable;
+  org_git_push_denials: OrgGitPushDenialsTable;
   org_network_allowances: OrgNetworkAllowancesTable;
   audit_events: AuditEventsTable;
   secrets: SecretsTable;

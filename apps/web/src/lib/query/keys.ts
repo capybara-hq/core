@@ -261,12 +261,6 @@ export const keys = {
         "orgExtensionOverrides",
         name,
       ],
-      /** One extension's single-tool switches in the org. */
-      extensionToolSwitches: (name: string): readonly unknown[] => [
-        ...all,
-        "extensionToolSwitches",
-        name,
-      ],
       /** The org's `org-default` extension points: candidates, stored and effective default. */
       extensionPointDefaults: (): readonly unknown[] => [...all, "extensionPointDefaults"],
       /** Whether each `org-default` point has a provider for the org now (the web tools). */
@@ -350,6 +344,8 @@ export const keys = {
       /** The org's members. */
       members: (): readonly unknown[] => [...all, "members"],
       /** The org's settings (with the deployment's defaults and the sandbox limits). */
+      orgSecurity: (cursor?: string): readonly unknown[] =>
+        cursor === undefined ? [...all, "orgSecurity"] : [...all, "orgSecurity", cursor],
       orgSettings: (): readonly unknown[] => [...all, "orgSettings"],
       /** The internal endpoints a super admin allowed the org's extension requests (org admins read). */
       networkAllowances: (): readonly unknown[] => [...all, "networkAllowances"],

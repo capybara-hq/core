@@ -10,12 +10,11 @@ import {
   unattendedRules,
 } from "../automations/unattended.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import type { KernelLogger } from "../log.js";
 import { type OrgRole, roleAtLeast } from "../orgs/roles.js";
-import { FORBIDDEN_TOOLS_UNREADABLE_ERROR, readOrgSettings } from "../orgs/settings.service.js";
-import { BUILTIN, SANDBOX_ASK_TOOL_NAMES } from "./builtin-names.js";
+import { BUILTIN } from "./builtin-names.js";
 import { personalAuth } from "./connector-account-policies.js";
 import { isFixedAsk } from "./fixed-ask.js";
+import { readOrgToolPolicy } from "./org-tool-policies.js";
 import type { AskRequest, DecidePolicy } from "./pipeline.js";
 import type { ResolvedTool, ToolPolicy } from "./registry.js";
 
@@ -118,7 +117,7 @@ export function connectorPolicy(input: {
 
 /**
  * 执行时的策略判定（spec 3.6 R5：在动作执行那一刻判定）。每次调用都实时读取：
- * - 沙箱工具（bash / write / edit / deliver）的组织设置 `sandboxToolPolicy`（为 ask 时组织默认至少 ask）；
+ * - The organization’s live tool and per-call ceilings; a fixed organization ask needs a human.
  * - 连接器工具的 `connector_tools.default_policy` / 状态 / 指纹（连接器或工具已不存在、停用、删除、待审核 →
  *   `{ unavailable: 原因 }`，管线写「工具不可用」的事实说明，而非策略拒绝）；
  * - agent 当前版本的 `toolPolicies`，与运行所用版本取更严者（负责人运行中收紧立即生效；放宽不影响已在跑的运行）；
@@ -136,8 +135,7 @@ export function connectorPolicy(input: {
  * 结果为 `ask` 时返回审批请求，默认指向发起人本人；记住的授权把 `ask` 放行时返回 `{ grant }`（按 allow 执行）。
  *
  * An unattended run (`ctx.unattended`, not a trial run; scheduled tasks spec §7):
- * - a tool in the org's `forbiddenTools` (by tool key or per-call key) is denied; when the stored
- *   list cannot be read every call is refused (`FORBIDDEN_TOOLS_UNREADABLE_ERROR`);
+ * - the unattended column further narrows the organization’s general tool ceiling;
  * - a Platform call that changes the agent's skills (`agents.register-skill`, ...) is an ask no
  *   grant covers, even on a private agent where it would run without asking;
  * - an ask is also allowed by a task grant of the current definition (`{ grant: "task" }`), never
@@ -150,16 +148,13 @@ export function connectorPolicy(input: {
  * the ask (profiles govern every approval, R5): the pipeline asks for their values in a secure
  * input request after the consent. The pipeline refuses both before this in an unattended run.
  */
-export function createDecidePolicy(
-  db: KernelSchemaDb,
-  /** Logs (debug: once per call) when an org's stored security setting is unreadable. */
-  log?: Pick<KernelLogger, "debug">,
-): DecidePolicy {
+export function createDecidePolicy(db: KernelSchemaDb): DecidePolicy {
   return async (tool, agentDef, ctx) => {
     // a per-call policy (Platform tool spec §6.2): its key replaces the tool key for policies,
     // grants and approvals, and its policy replaces the tool's default
     const call = ctx.callPolicy ?? null;
     const policyKey = call?.key ?? tool.key;
+    const unattended = unattendedRules(ctx.unattended) ? ctx.unattended : undefined;
     let connectorDefault: ToolPolicy = call?.policy ?? tool.defaultPolicy;
     let connectorId: string | null = null;
     let hashCurrent = true;
@@ -181,7 +176,7 @@ export function createDecidePolicy(
       if (app.status !== "active") return { unavailable: `App ${app.slug} is disabled` };
       const row = await db
         .selectFrom("connector_tools")
-        .select(["default_policy", "spec_hash", "status", "missing_since"])
+        .select(["default_policy", "declaration_policy", "spec_hash", "status", "missing_since"])
         .where("connector_id", "=", tool.source.connectorId)
         .where("name", "=", tool.source.name)
         .executeTakeFirst();
@@ -190,7 +185,7 @@ export function createDecidePolicy(
       }
       if (row.status === "disabled") return { unavailable: "Tool is disabled" };
       if (row.status !== "enabled") return { unavailable: "Tool is pending review" };
-      connectorDefault = row.default_policy;
+      connectorDefault = row.declaration_policy ?? row.default_policy;
       hashCurrent = row.spec_hash === tool.specHash;
       // The call is made with the acting account's own connection (the credential the pipeline
       // injects for `ctx.accountId`): that account's settings apply, never another's
@@ -207,31 +202,17 @@ export function createDecidePolicy(
         memberSetting = mine?.policy;
       }
     }
-    // scheduled tasks spec §7: what an unattended run may not do at all
-    const unattended = unattendedRules(ctx.unattended) ? ctx.unattended : undefined;
-    if (unattended !== undefined) {
-      // fail closed: an unreadable list never runs as "nothing forbidden"
-      if (unattended.forbiddenToolsUnreadable === true) {
-        return { refused: FORBIDDEN_TOOLS_UNREADABLE_ERROR };
-      }
-      const forbidden = unattended.forbiddenTools;
-      if (forbidden.includes(tool.key) || forbidden.includes(policyKey)) return "deny";
-      if (
-        unattended.unattendedAsk === "fail" &&
-        tool.source.kind === "builtin" &&
-        tool.key === BUILTIN.AskUserQuestion
-      ) {
-        return { refused: UNATTENDED_QUESTION_ERROR };
-      }
-    }
-    // 沙箱工具的组织默认（M5 T8）：组织设置 sandboxToolPolicy 为 ask 时，有副作用的沙箱工具至少 ask
-    // `orgAsk`: the org setting, not the tool's own default, is what makes it ask
-    let orgAsk = false;
-    if (tool.source.kind === "builtin" && SANDBOX_ASK_TOOL_NAMES.has(tool.source.name)) {
-      if ((await readOrgSettings(db, ctx.orgId, log)).sandboxToolPolicy === "ask") {
-        orgAsk = connectorDefault === "allow";
-        connectorDefault = stricter(connectorDefault, "ask");
-      }
+    const orgPolicy = await readOrgToolPolicy(
+      db,
+      ctx.orgId,
+      tool.key,
+      policyKey,
+      unattended !== undefined,
+    );
+    if (orgPolicy.policy === "deny") return "deny";
+    const orgAsk = orgPolicy.policy === "ask";
+    if (unattended?.unattendedAsk === "fail" && tool.key === BUILTIN.AskUserQuestion) {
+      return { refused: UNATTENDED_QUESTION_ERROR };
     }
 
     // 运行所用版本可能是加 toolPolicies 字段之前保存的：缺省为空
@@ -310,6 +291,7 @@ export function createDecidePolicy(
     // a call only the person may confirm (its result is shown to them once, R6) asks every time,
     // outside every grant, and no agent `allow` lifts it
     const fixedAsk =
+      orgAsk ||
       unattendedSkillChange ||
       call?.personOnly === true ||
       isFixedAsk(tool) ||
@@ -349,7 +331,7 @@ export function createDecidePolicy(
         : grantRefusalOf(policyKey, tool, {
             // only `requiredRole` reads the role, and then it was read above
             role: memberRole ?? "guest",
-            forbiddenTools: unattended.forbiddenTools,
+            orgPolicy: orgPolicy.policy,
           });
       if (why !== null && why.code !== "needs_role") {
         return { refused: UNATTENDED_FIXED_ASK_ERROR(policyKey) };
@@ -363,22 +345,22 @@ export function createDecidePolicy(
       requestedFor: escalateTo === null ? ctx.accountId : null,
       approverRole: escalateTo,
       // the most specific rule that asked: role escalation, the agent's tightening, the connector,
-      // a fixed ask (requiresUserInteraction), the org's sandboxToolPolicy, else the tool's own
-      // default
+      // an organization ceiling, a fixed ask, or the declaration default
       policy:
         escalateTo !== null
           ? "role"
-          : agentOverride === "ask" || (decidedBy === "agent" && connectorDefault === "ask")
-            ? "agent"
-            : decidedBy === "member" && connectorDefault === "ask"
-              ? "member"
-              : tool.source.kind === "connector" && connectorDefault === "ask"
-                ? "connector"
-                : fixedAsk
-                  ? "fixed"
-                  : orgAsk
-                    ? "org"
+          : orgAsk
+            ? "org"
+            : agentOverride === "ask" || (decidedBy === "agent" && connectorDefault === "ask")
+              ? "agent"
+              : decidedBy === "member" && connectorDefault === "ask"
+                ? "member"
+                : tool.source.kind === "connector" && connectorDefault === "ask"
+                  ? "connector"
+                  : fixedAsk
+                    ? "fixed"
                     : "default",
+      ...(orgAsk && { orgAskRevisions: orgPolicy.revisions }),
     };
     return { ask };
   };

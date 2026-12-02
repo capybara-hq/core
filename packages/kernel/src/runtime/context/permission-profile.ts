@@ -180,6 +180,10 @@ export function permissionContextText(payload: PermissionContextV2): string {
     `Permission context for new operations: ${p.availability.state === "supported" && p.effectiveProfile !== null ? labels[p.effectiveProfile] : "unavailable"}.`,
     "This context supersedes earlier device-mode descriptions for new operations.",
   ];
+  if (p.allowedProfiles)
+    lines.push(
+      `Permission profiles available in this organization: ${p.allowedProfiles.map((profile) => labels[profile]).join(", ")}.`,
+    );
   if (s !== null) {
     if (box !== null)
       lines.push(
@@ -188,6 +192,12 @@ export function permissionContextText(payload: PermissionContextV2): string {
           : "Sandbox: the same under every profile; new commands run in the device's OS sandbox, limited to the directories and network below.",
       );
     lines.push(`Working directory: ${permissionQuote(s.workingRoot)}.`);
+    if (box?.projectReach !== undefined)
+      lines.push(
+        box.projectReach === "workspace"
+          ? "Project reach is capped at the device workspace."
+          : "Project reach is capped at the device owner's approved paths.",
+      );
     if (s.filesystem.kind === "scoped") {
       lines.push(
         "Readable files: set by this device's provider, not by the permission profile.",

@@ -108,7 +108,10 @@ function replica(pool: ReturnType<typeof createDb>) {
     db,
     lock,
     epochs,
-    ceilings: new PermissionCeilingWrites(transitions, db, host, lock, epochs, outbox),
+    ceilings: new PermissionCeilingWrites(transitions, db, host, lock, epochs, outbox, {
+      get: () => ({}) as never,
+      fieldSource: () => undefined,
+    }),
     intents: new SandboxOperationIntents(
       db,
       host,

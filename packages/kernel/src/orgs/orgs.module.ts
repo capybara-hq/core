@@ -6,6 +6,7 @@ import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { LifecycleHooksModule } from "../extensions/lifecycle-hooks.js";
 import { IdentityModule } from "../identity/identity.module.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
+import { PlatformModule } from "../platform/platform.module.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { RuntimeModule } from "../runtime/runtime.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
@@ -17,6 +18,7 @@ import { OrgNetworkAllowancesModule } from "./network-allowances.service.js";
 import { Offboarding } from "./offboarding.js";
 import { OrgLockModule } from "./org-lock.js";
 import { OrgsService } from "./orgs.service.js";
+import { OrgSecuritySettingsService } from "./security-settings.service.js";
 import { OrgSettingsModule } from "./settings.service.js";
 
 /**
@@ -31,6 +33,7 @@ import { OrgSettingsModule } from "./settings.service.js";
     EventLogModule,
     OrgLockModule,
     OrgSettingsModule,
+    PlatformModule,
     ExtensionsModule,
     // offboarding and the org delete record lifecycle hook deliveries
     LifecycleHooksModule,
@@ -48,10 +51,18 @@ import { OrgSettingsModule } from "./settings.service.js";
     QueueModule.registerQueue(MAINTENANCE_QUEUE_NAME),
     OrgNetworkAllowancesModule,
   ],
-  providers: [OrgsService, MembersService, InvitationsService, Offboarding, DirectorySync],
+  providers: [
+    OrgsService,
+    MembersService,
+    InvitationsService,
+    Offboarding,
+    DirectorySync,
+    OrgSecuritySettingsService,
+  ],
   exports: [
     OrgLockModule,
     OrgSettingsModule,
+    OrgSecuritySettingsService,
     OrgsService,
     MembersService,
     InvitationsService,

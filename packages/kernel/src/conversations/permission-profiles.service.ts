@@ -1,3 +1,4 @@
+import type { PermissionProfile } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { DeviceAccess } from "../devices/access.js";
 import { ApiError } from "../errors.js";
@@ -39,6 +40,18 @@ export class PermissionProfilesService {
       await this.store.readOwnedRoot(orgId, id, accountId),
     );
   }
+  async defaultProfile(orgId: string): Promise<PermissionProfile> {
+    return (await this.facts.allowedProfiles(orgId)).includes("approve-for-me")
+      ? "approve-for-me"
+      : "request-approval";
+  }
+  private async assertAllowed(orgId: string, profile: PermissionProfile): Promise<void> {
+    if (!(await this.facts.allowedProfiles(orgId)).includes(profile))
+      throw new ApiError(
+        "org.permission_profile_not_allowed",
+        "This permission profile is not available in the organization. Choose an allowed profile.",
+      );
+  }
   /** Reserve the root ID and authority before resolving its project or inserting first-send state. */
   @Transactional({ propagation: "mandatory" })
   async lockInitial(orgId: string, id: string, deviceId: string | null): Promise<void> {
@@ -58,6 +71,8 @@ export class PermissionProfilesService {
     const subject = { orgId, rootConversationId: id, ...(deviceId ? { deviceId } : {}) };
     await this.locks.acquire(subject, { kind: "write", level: "root" });
     await this.epochs.readLocked(subject);
+    await this.assertAllowed(orgId, selection.profile);
+    const oldProfile = await this.defaultProfile(orgId);
     const consent = await this.consent(orgId, accountId, deviceId, projectPath, project, selection);
     await this.db
       .updateTable("conversations")
@@ -69,7 +84,7 @@ export class PermissionProfilesService {
       .where("org_id", "=", orgId)
       .execute();
     const detail = {
-      oldProfile: "approve-for-me" as const,
+      oldProfile,
       newProfile: selection.profile,
       actorAccountId: accountId,
       deviceId,
@@ -169,6 +184,7 @@ export class PermissionProfilesService {
       throw new ApiError("conflict", "The conversation binding changed; refresh and retry");
     if (row.permission_revision !== body.expectedRevision)
       throw new ApiError("conflict", "Permissions changed; refresh and retry");
+    await this.assertAllowed(orgId, body.profile);
     const consent = await this.consent(
       orgId,
       accountId,

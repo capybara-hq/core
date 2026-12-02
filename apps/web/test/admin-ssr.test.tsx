@@ -592,16 +592,16 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     await release();
   });
 
-  it("/admin/settings: the loading sections are the page's own (seven card radios, the currency)", async () => {
+  it("/admin/settings: the loading sections mirror the settings controls", async () => {
     const { release } = await renderHeld("/admin/settings", "GET /api/v1/admin/settings");
     await expectLoading("FormPage", en.admin.settings.orgCreation.anyone);
-    // three policies, running outside the sandbox, the device network's ceiling and default and
+    // three policies, running outside the sandbox, the project reach setting, the device network and
     // the appearance theme cards, then the plugin UI code switch row
-    expect(document.querySelectorAll('[data-part="loading-radios"]')).toHaveLength(7);
+    expect(document.querySelectorAll('[data-part="loading-radios"]')).toHaveLength(8);
     // ... plus the login methods (rows), the prompt suggestion switch, the compaction section (a
     // switch and four numbers, no card radios), the prompt cache switch and the sharing section (a
     // switch, a number and a list)
-    expect(document.querySelectorAll(".cb-form-section")).toHaveLength(13);
+    expect(document.querySelectorAll(".cb-form-section")).toHaveLength(15);
     await release();
   });
 

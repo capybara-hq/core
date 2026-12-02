@@ -10,7 +10,6 @@ import {
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
 import { normalizeStoredDefinition } from "../agents/definition.js";
-import { readAutomationSettings } from "../automations/effective-settings.js";
 import {
   GIT_GRANT_SPEC_HASH,
   gitGrantRefusal,
@@ -82,6 +81,11 @@ import { isSessionGrantableRule } from "../sandbox/review/types.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
 import { gitPushPolicyName, personalAuth } from "./connector-account-policies.js";
 import { pluginDisplayNames } from "./display-names.js";
+import {
+  type OrgToolPolicyRevision as OrgAskRevision,
+  readOrgGitPushDenials,
+  readOrgToolPolicy,
+} from "./org-tool-policies.js";
 import type { ApprovalPolicySource } from "./pipeline.js";
 import { ToolRegistry } from "./registry.js";
 
@@ -315,7 +319,7 @@ export const NETWORK_ASK_CANCELLED_NOTE =
 export const GIT_ASK_CANCELLED_NOTE =
   "[git] The run was stopped before the user answered; the push was not made.";
 
-/** 一条审批记录。 */
+/** A stored approval. */
 export interface ApprovalRecord {
   id: string;
   orgId: string;
@@ -355,6 +359,7 @@ export interface ApprovalRecord {
    * approval, R3): the card says it is the person's call. Absent otherwise.
    */
   reviewUnsure?: true;
+  orgAskRevisions?: readonly OrgAskRevision[];
   toolKey: string;
   specHash: string;
   connectorId: string | null;
@@ -381,7 +386,8 @@ export interface ApprovalRecord {
 }
 
 /** An approval as a route answers it: a network or git ask's detail without the kept command result. */
-export interface ApprovalPublicRecord extends Omit<ApprovalRecord, "detail" | "git"> {
+export interface ApprovalPublicRecord
+  extends Omit<ApprovalRecord, "detail" | "git" | "orgAskRevisions"> {
   detail: NetworkAskView | null;
   git: GitAskView | null;
 }
@@ -423,8 +429,9 @@ export function publicRecord(r: ApprovalRecord): ApprovalPublicRecord {
     const { result: _result, ...rest } = d;
     return rest;
   };
+  const { orgAskRevisions: _internalBinding, ...visible } = r;
   return {
-    ...r,
+    ...visible,
     // never offered, even from a row stored before the catch-all was excluded: a `command` ask
     // remembers one concrete rule class, and a classifier ask (no rule) remembers nothing
     scopes:
@@ -484,6 +491,8 @@ export interface ApprovalRequestInput {
   scopes?: ApprovalScope[];
   /** The file a tool ask's call takes and the review's unsure mark (stored in `detail`). */
   detail?: ToolAskDetail;
+  /** Previous attempt invalidated by a change to its fixed org ask binding. */
+  supersedesOrgAsk?: string;
 }
 
 /**
@@ -519,6 +528,7 @@ export interface ToolAskDetail {
   file?: FileCardDetail;
   /** The review model could not decide the ask under Approve for me (R3). */
   reviewUnsure?: true;
+  orgAskRevisions?: readonly OrgAskRevision[];
 }
 
 /** A secure input request's `detail`: the fields the person enters and their target. */
@@ -707,6 +717,25 @@ const isRole = (v: string | null): v is OrgRole =>
 const derivedScopes = (requestedFor: string | null): ApprovalScope[] =>
   requestedFor === null ? ["once"] : ["once", "session", "always"];
 
+function orgAskRevisionsOf(detail: unknown): Pick<ApprovalRecord, "orgAskRevisions"> | null {
+  if (typeof detail !== "object" || detail === null || !("orgAskRevisions" in detail)) return null;
+  const rows = detail.orgAskRevisions;
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  if (
+    !rows.every(
+      (row: unknown): row is OrgAskRevision =>
+        typeof row === "object" &&
+        row !== null &&
+        "toolKey" in row &&
+        "rowRevision" in row &&
+        typeof row.toolKey === "string" &&
+        typeof row.rowRevision === "string",
+    )
+  )
+    return null;
+  return { orgAskRevisions: rows };
+}
+
 function toRecord(r: Selectable<ApprovalsTable>): ApprovalRecord {
   return {
     id: r.id,
@@ -722,6 +751,7 @@ function toRecord(r: Selectable<ApprovalsTable>): ApprovalRecord {
     ...(r.kind === "secure_input" && personFieldsOf(r.detail)),
     ...(r.kind === "tool" && fileOf(r.detail)),
     ...(r.kind === "tool" && reviewUnsureOf(r.detail)),
+    ...(r.kind === "tool" && orgAskRevisionsOf(r.detail)),
     toolKey: r.tool_key,
     specHash: r.spec_hash,
     connectorId: r.connector_id,
@@ -852,6 +882,18 @@ export class ApprovalsService {
       .where("org_id", "=", input.orgId)
       .forUpdate()
       .execute();
+    if (input.supersedesOrgAsk !== undefined) {
+      await t
+        .updateTable("approvals")
+        .set({ status: "superseded", superseded_reason: "The organization’s tool policy changed" })
+        .where("org_id", "=", input.orgId)
+        .where("run_id", "=", input.runId)
+        .where("call_id", "=", input.callId)
+        .where("kind", "=", "tool")
+        .where("id", "=", input.supersedesOrgAsk)
+        .where("status", "in", ["pending", "approved"])
+        .execute();
+    }
     await t
       .insertInto("approvals")
       .values({
@@ -868,7 +910,7 @@ export class ApprovalsService {
         requested_for: input.requestedFor,
         approver_role: input.approverRole,
         summary: input.summary === undefined ? null : JSON.stringify(input.summary),
-        scopes: input.scopes ?? null,
+        scopes: input.detail?.orgAskRevisions ? ["once"] : (input.scopes ?? null),
         ...(input.detail !== undefined && { detail: JSON.stringify(input.detail) }),
         scope: null,
         decided_by: null,
@@ -2252,6 +2294,12 @@ export class ApprovalsService {
       await this.permissionGrants.assertCurrent(before.command.permissionCandidate.binding);
     }
     const approved = body.decision === "approve";
+    if (approved && before.orgAskRevisions && actorTokenId !== undefined) {
+      throw new ApiError(
+        "auth.session_required",
+        "A fixed organization ask must be confirmed by a person",
+      );
+    }
     // only a secure input request takes values
     const person = before.kind === "secure_input" ? before.personFields : undefined;
     if (body.inputs !== undefined && (person === undefined || !approved)) {
@@ -2660,10 +2708,10 @@ export class ApprovalsService {
       source: await conversationSourceOf(t, a.conversationId),
     });
     const tool = tools.find((x) => x.key === a.toolKey);
-    const { forbiddenTools } = await readAutomationSettings(t, this.config, a.orgId);
+    const orgPolicy = await readOrgToolPolicy(t, a.orgId, tool?.key ?? a.toolKey, a.toolKey, true);
     const why = grantRefusalOf(a.toolKey, tool, {
       role: member.role,
-      forbiddenTools,
+      orgPolicy: orgPolicy.policy,
     });
     if (why !== null) return;
     await this.automations.addGrant(t, served.taskId, {
@@ -2764,8 +2812,8 @@ export class ApprovalsService {
       .executeTakeFirst();
     if (task?.account_id !== decidedBy) return;
     const key = gitPushGrantKey(a.git.repo);
-    const { forbiddenTools } = await readAutomationSettings(t, this.config, a.orgId);
-    if (gitGrantRefusal(key, { forbiddenTools }) !== null) return;
+    const gitDenials = await readOrgGitPushDenials(t, a.orgId);
+    if (gitGrantRefusal(key, { gitDenials }) !== null) return;
     await this.automations.addGrant(t, served.taskId, {
       toolKey: key,
       specHash: GIT_GRANT_SPEC_HASH,

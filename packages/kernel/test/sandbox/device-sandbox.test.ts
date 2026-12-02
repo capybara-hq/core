@@ -1,4 +1,8 @@
-import type { PermissionProfile, SandboxPermissionSupport } from "@capybara-hq/plugin-sdk";
+import type {
+  DeviceProjectReach,
+  PermissionProfile,
+  SandboxPermissionSupport,
+} from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import {
   type ConsentReach,
@@ -99,6 +103,29 @@ describe("effectiveDeviceSandbox", () => {
         .outsideSandbox,
     ).toBe(false);
   });
+
+  it.each<[DeviceProjectReach, DeviceProjectReach, DeviceProjectReach, "platform" | "org"]>([
+    ["machine", "paths", "paths", "org"],
+    ["paths", "workspace", "workspace", "org"],
+    ["workspace", "paths", "workspace", "platform"],
+    ["paths", "paths", "paths", "platform"],
+  ])(
+    "project reach clamps %s and %s to %s and closes outside authority at %s",
+    (deployment, org, ceiling, layer) => {
+      const p = platform();
+      p.settings.projectReach = deployment;
+      const box = effectiveDeviceSandbox(p, { projectReach: org }, device(), {
+        ...operation,
+        network: { ...operation.network, loopbackPorts: true },
+      });
+      expect(box).toMatchObject({
+        projectReach: ceiling,
+        outsideSandbox: false,
+        loopbackPorts: false,
+        layer: { outsideSandbox: layer, outsideSandboxReason: "reach", projectReach: layer },
+      });
+    },
+  );
 
   it("the network ceiling is the narrower of the platform's and the org's, and clamps the mode", () => {
     const p = effectiveDeviceSandbox(

@@ -26,7 +26,6 @@ import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock, OrgLockModule } from "../orgs/org-lock.js";
-import { FORBIDDEN_TOOLS_UNREADABLE_ERROR } from "../orgs/settings.service.js";
 import { AUTOMATION_EVENT_HEAD, AUTOMATION_EVENT_TAIL } from "../runtime/context/run-context.js";
 import { RuntimeModule } from "../runtime/runtime.module.js";
 import { DeviceProviders, servesDialIn } from "../sandbox/providers.js";
@@ -322,16 +321,6 @@ export class AutomationFirer {
       return skip("missed");
     }
     if (!resumed && !settings.enabled) return skip("org_disabled");
-    // an unattended run must not run with nothing forbidden (a trial run is attended)
-    if (!resumed && !run.trial && settings.forbiddenToolsUnreadable) {
-      this.log.warn("automation run failed: the org's forbidden tool list is unreadable", {
-        orgId,
-        taskId: task.id,
-        taskRunId: run.id,
-      });
-      await this.tracker.failStartIn(run.id, FORBIDDEN_TOOLS_UNREADABLE_ERROR);
-      return null;
-    }
     if (!resumed && !(await this.creatorActive(orgId, task.accountId))) {
       return skip("creator_inactive");
     }

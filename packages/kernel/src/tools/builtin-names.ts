@@ -72,18 +72,6 @@ export const BASH_COMPANION_TOOLS: readonly BuiltinName[] = [
 ];
 
 /**
- * Sandbox tools that need approval when the org setting `sandboxToolPolicy` is `ask` (not the
- * read-only ones). Not `TaskOutput`, `TaskStop` or `TaskList`: they only read, list or stop tasks whose launch
- * already went through `Bash`'s policy (background Bash spec §4.5).
- */
-export const SANDBOX_ASK_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
-  BUILTIN.Bash,
-  BUILTIN.Write,
-  BUILTIN.Edit,
-  BUILTIN.Deliver,
-]);
-
-/**
  * The builtins that manage the person's automations (scheduled tasks spec §11): create and
  * update are fixed asks ({@link R3_FIXED_ASK_TOOL_KEYS}), list, targets and delete only read or
  * narrow.

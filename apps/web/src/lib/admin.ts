@@ -8,6 +8,7 @@ import type {
   DevicesNetworkView,
   DevicesOutsideSandboxView,
 } from "./org-settings";
+import type { DeviceProjectReach, PermissionProfile } from "./permissions";
 import { DEFAULT_PLATFORM_NAME } from "./platform-icons";
 import type { UiArrangementEntry } from "./ui";
 
@@ -329,6 +330,8 @@ export interface DeploymentSettings {
    */
   devicesOutsideSandbox?: DevicesOutsideSandboxView;
   devicesNetwork?: DevicesNetworkView;
+  devicesAllowedProfiles?: { value: PermissionProfile[]; source: DeviceSandboxSource };
+  devicesProjectReach?: { ceiling: DeviceProjectReach; source: { ceiling: DeviceSandboxSource } };
   /**
    * The device provider that makes a person's default device (kernel `DevicesDefaultProviderView`;
    * null: none) with where it comes from.
@@ -469,6 +472,8 @@ export type DeploymentSettingsPatch = Partial<
     | "clientExtensions"
     | "devicesOutsideSandbox"
     | "devicesNetwork"
+    | "devicesAllowedProfiles"
+    | "devicesProjectReach"
     | "devicesDefaultProvider"
     | "attribution"
     | "compaction"
@@ -495,6 +500,8 @@ export type DeploymentSettingsPatch = Partial<
   devicesOutsideSandbox?: DevicesOutsideSandboxPatch;
   /** The platform's device network: each given field replaced, null clears it (the default). */
   devicesNetwork?: DevicesNetworkPatch;
+  devicesAllowedProfiles?: { value: PermissionProfile[] | null };
+  devicesProjectReach?: { ceiling: DeviceProjectReach | null };
   /** The platform's default device provider: `provider` replaced, null clears it (none). */
   devicesDefaultProvider?: DevicesDefaultProviderPatch;
   /** Each given field replaces the stored one; fields left out keep their value. */

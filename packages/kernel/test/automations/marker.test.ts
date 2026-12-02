@@ -175,16 +175,18 @@ async function marker(trial = false): Promise<ScheduleMarker> {
 
 /** Creates a conversation with a marked first message, as a `new`-mode fire does. */
 async function fireNew(m: ScheduleMarker, text: string, timeZoneOverride = "Asia/Tokyo") {
-  return k.app
-    .get(ConversationsService)
-    .createWithMessage(
-      orgId,
-      ownerId,
-      agentId,
-      { text, clientMessageId: m.taskRunId },
-      {},
-      { schedule: m, timeZoneOverride, source: "web" },
-    );
+  return withOrgScope(orgId, () =>
+    k.app
+      .get(ConversationsService)
+      .createWithMessage(
+        orgId,
+        ownerId,
+        agentId,
+        { text, clientMessageId: m.taskRunId },
+        {},
+        { schedule: m, timeZoneOverride, source: "web" },
+      ),
+  );
 }
 
 type RunRow = { id: string; trigger_seq: string; automation_run_id: string | null };

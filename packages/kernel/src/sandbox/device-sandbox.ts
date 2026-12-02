@@ -1,4 +1,10 @@
-import type { SandboxBoundary, SandboxPermissionSupport } from "@capybara-hq/plugin-sdk";
+import {
+  type DeviceProjectReach,
+  narrowerProjectReach,
+  type PermissionProfile,
+  type SandboxBoundary,
+  type SandboxPermissionSupport,
+} from "@capybara-hq/plugin-sdk";
 import { coversHost, orgEffectiveHosts } from "./modes.js";
 
 /**
@@ -35,6 +41,8 @@ export const deviceSideLayer = (layer: DeviceSandboxLayer | null | undefined): b
 export interface DeviceSandboxSettings {
   /** `devices.outsideSandbox`: whether any device may be granted escalation outside the sandbox. */
   outsideSandbox: "allowed" | "off";
+  allowedProfiles?: readonly PermissionProfile[];
+  projectReach?: DeviceProjectReach;
   network: {
     /** `devices.network.default`: the mode a device follows when nothing narrower chooses. */
     default: DeviceNetworkMode;
@@ -57,6 +65,7 @@ export interface DeviceSandboxPlatformLayer {
 /** The org layer: absent fields follow the platform. */
 export interface DeviceSandboxOrgLayer {
   outsideSandbox?: "allowed" | "off";
+  projectReach?: DeviceProjectReach | undefined;
   deviceNetwork?: {
     default?: DeviceNetworkMode | undefined;
     ceiling?: DeviceNetworkMode | undefined;
@@ -123,7 +132,14 @@ export interface DeviceSandbox {
    */
   loopbackPorts: boolean;
   /** The layer that set each ceiling, or null when nothing narrowed it. */
-  layer: { network: DeviceSandboxLayer | null; outsideSandbox: DeviceSandboxLayer | null };
+  layer: {
+    network: DeviceSandboxLayer | null;
+    outsideSandbox: DeviceSandboxLayer | null;
+    outsideSandboxReason?: "reach";
+    projectReach?: "platform" | "org";
+  };
+  /** Omitted at the default machine ceiling. */
+  projectReach?: DeviceProjectReach;
 }
 
 /**
@@ -180,7 +196,7 @@ export function effectiveDeviceSandbox(
 ): DeviceSandbox {
   const instance = provider.boundary === "instance";
   // running outside the sandbox: the first layer that forbids it names the ceiling
-  const outsideLayer: DeviceSandboxLayer | null =
+  const independentOutsideLayer: DeviceSandboxLayer | null =
     platform.settings.outsideSandbox !== "allowed"
       ? "platform"
       : org.outsideSandbox === "off"
@@ -190,6 +206,11 @@ export function effectiveDeviceSandbox(
           : !provider.outsideSandbox
             ? (provider.limitedBy?.outsideSandbox ?? "provider")
             : null;
+  const platformReach = platform.settings.projectReach ?? "machine";
+  const projectReach = narrowerProjectReach(platformReach, org.projectReach ?? "machine");
+  const reachLayer =
+    projectReach === "machine" ? null : projectReach === platformReach ? "platform" : "org";
+  const outsideLayer = independentOutsideLayer ?? reachLayer;
   // the network ceiling: platform, then org, then what the provider can enforce
   let ceiling: DeviceNetworkMode | "none";
   let networkLayer: DeviceSandboxLayer | null = null;
@@ -238,7 +259,14 @@ export function effectiveDeviceSandbox(
     outsideSandbox: outsideLayer === null,
     perCallHosts: !instance && provider.network.perOperationHosts,
     loopbackPorts: outsideLayer === null && provider.network.loopbackPorts === true,
-    layer: { network: networkLayer, outsideSandbox: outsideLayer },
+    ...(reachLayer && { projectReach }),
+    layer: {
+      network: networkLayer,
+      outsideSandbox: outsideLayer,
+      ...(reachLayer && { projectReach: reachLayer }),
+      ...(reachLayer &&
+        independentOutsideLayer === null && { outsideSandboxReason: "reach" as const }),
+    },
   };
 }
 
@@ -400,6 +428,7 @@ const MODE_RANK = { none: 0, allowlist: 1, open: 2 } as const;
  * fingerprint"): running outside, the network ceiling and mode and the per-call host ceiling.
  */
 export interface ConsentReach {
+  projectReach?: DeviceProjectReach;
   outsideSandbox: boolean;
   networkCeiling: DeviceNetworkMode | "none";
   networkMode: DeviceNetworkMode | "none";
@@ -411,6 +440,9 @@ export interface ConsentReach {
  * of any dimension needs a new one (Full access would otherwise auto-approve more).
  */
 export function reachWithin(now: ConsentReach, consented: ConsentReach): boolean {
+  const projectReach = now.projectReach ?? "machine";
+  if (narrowerProjectReach(projectReach, consented.projectReach ?? "machine") !== projectReach)
+    return false;
   if (now.outsideSandbox && !consented.outsideSandbox) return false;
   if (MODE_RANK[now.networkCeiling] > MODE_RANK[consented.networkCeiling]) return false;
   if (MODE_RANK[now.networkMode] > MODE_RANK[consented.networkMode]) return false;

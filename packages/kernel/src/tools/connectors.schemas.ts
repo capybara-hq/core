@@ -77,13 +77,11 @@ export const ConnectorPreviewSchema = z
 const ToolPatch = z
   .object({
     status: z.enum(["enabled", "disabled"]).optional(),
-    defaultPolicy: z.enum(["allow", "ask", "deny"]).optional(),
   })
   .strict();
 
 /**
- * `PATCH …/connectors/:connectorId`: rename, switch on or off, per-tool state and default policy,
- * every unannotated tool to allow, and git use. No endpoint and no credential.
+ * `PATCH …/connectors/:connectorId`: rename, switch on or off, per-tool availability and git use. No endpoint and no credential.
  */
 export const ConnectorUpdateSchema = z
   .object({
@@ -93,7 +91,6 @@ export const ConnectorUpdateSchema = z
       .record(z.string().max(200), ToolPatch)
       .refine((v) => Object.keys(v).length <= 1000, { message: "Too many tools" })
       .optional(),
-    allowUnannotated: z.boolean().optional(),
     /** Use an org-credential connector for git in sandboxes (spec 2026-11-12 §6.2). */
     useForGit: z.boolean().optional(),
     /** The connector's own description; null or blank removes it. */

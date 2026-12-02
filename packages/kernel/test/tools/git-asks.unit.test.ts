@@ -223,7 +223,7 @@ describe("git push task grants", () => {
   });
 
   it("accept git:push and git:push:<owner>/<repo>; refuse a bad repository or a forbidden key", () => {
-    const ctx = { role: "member" as const, forbiddenTools: [] };
+    const ctx = { role: "member" as const };
     expect(isGitGrantKey(GIT_PUSH_GRANT)).toBe(true);
     expect(isGitGrantKey("git:push:acme/app")).toBe(true);
     expect(isGitGrantKey("git:pull")).toBe(false);
@@ -235,16 +235,14 @@ describe("git push task grants", () => {
     expect(grantRefusalOf("git:push:Acme/App", undefined, ctx)?.code).toBe("not_grantable");
     expect(normalizeGitGrantKey("git:push:Acme/App.git")).toBe("git:push:acme/app");
     expect(normalizeGitGrantKey("git:push:nope")).toBe("git:push:nope");
-    expect(gitGrantRefusal("git:push:acme/app", { forbiddenTools: ["git:push"] })?.code).toBe(
+    expect(gitGrantRefusal("git:push:acme/app", { gitDenials: ["*"] })?.code).toBe("forbidden");
+    // forbiddenTools entries compare normalized
+    expect(gitPushForbidden(["acme/app"], "git:push:acme/app")).toBe(true);
+    expect(gitPushForbidden(["*"], "git:push:acme/app")).toBe(true);
+    expect(gitPushForbidden(["acme/other"], "git:push:acme/app")).toBe(false);
+    expect(gitGrantRefusal("git:push:acme/app", { gitDenials: ["acme/app"] })?.code).toBe(
       "forbidden",
     );
-    // forbiddenTools entries compare normalized
-    expect(gitPushForbidden(["git:push:Acme/App.git"], "git:push:acme/app")).toBe(true);
-    expect(gitPushForbidden([" git:push "], "git:push:acme/app")).toBe(true);
-    expect(gitPushForbidden(["git:push:acme/other", "Bash"], "git:push:acme/app")).toBe(false);
-    expect(
-      gitGrantRefusal("git:push:acme/app", { forbiddenTools: ["git:push:ACME/app"] })?.code,
-    ).toBe("forbidden");
     // the longest repository keeps the grant key within a forbiddenTools entry (200)
     const longest = `${"o".repeat(39)}/${"r".repeat(191 - 40)}`;
     expect(normalizeGitRepo(longest)).toBe(longest);
@@ -253,7 +251,7 @@ describe("git push task grants", () => {
     expect(
       grantRefusalOf("git:push:acme/app", undefined, {
         ...ctx,
-        forbiddenTools: ["git:push:acme/app"],
+        gitDenials: ["acme/app"],
       })?.code,
     ).toBe("forbidden");
   });

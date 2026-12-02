@@ -37,6 +37,7 @@ import {
   subscribePermissionWatermarks,
 } from "../../lib/query/permission-state";
 import { permissionPreviewQuery, permissionsQuery } from "../../lib/query/permissions";
+import { orgSettingsQuery } from "../../lib/query/settings";
 import { ApiErrorDetail } from "../ApiErrorDetail";
 import { useSession } from "../shell/session";
 
@@ -206,6 +207,7 @@ export type PermissionChoiceInput = {
    * chooses again (Auto only through the dialog).
    */
   initial?: PermissionProfile;
+  allowedProfiles?: readonly PermissionProfile[];
   /**
    * The scope facts the choice is about, when the caller already holds them (an existing
    * conversation's authoritative view): no preview is read then.
@@ -262,21 +264,45 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     failed: read.isError || (read.data !== undefined && readPreview === undefined),
   };
   const shown = deviceId !== undefined ? preview.data : undefined;
+  const orgQ = orgSettingsQuery(orgId);
+  const orgSettings = useQuery({
+    ...orgQ,
+    enabled: input.context === "new" && deviceId === undefined && orgId !== "",
+    retryOnMount: retryOnMountOf(orgQ.queryKey),
+  }).data;
+  const platform = orgSettings?.deployment?.allowedProfiles?.value ?? PERMISSION_PROFILES;
+  const configured = orgSettings?.settings?.allowedProfiles ?? PERMISSION_PROFILES;
+  const allowed = PERMISSION_PROFILES.filter(
+    (profile) =>
+      platform.includes(profile) &&
+      configured.includes(profile) &&
+      (
+        input.allowedProfiles ??
+        read.data?.allowedProfiles ??
+        shown?.allowedProfiles ??
+        PERMISSION_PROFILES
+      ).includes(profile),
+  );
+  const fallback = allowed.includes(DEFAULT_PERMISSION_PROFILE)
+    ? DEFAULT_PERMISSION_PROFILE
+    : "request-approval";
   const [choice, setChoice] = useState<Choice>({
-    profile: input.initial ?? DEFAULT_PERMISSION_PROFILE,
+    profile: input.initial ?? fallback,
   });
   // The last Auto consent given here; the confirmation shows on the first selection for a
   // device and scope revision, and again once the scope changes (a widened ceiling)
   const [consented, setConsented] = useState<Consent | null>(null);
-  // another device drops it: a device switch always asks again
-  if (consented !== null && consented.deviceId !== deviceId) setConsented(null);
+  if (consented !== null && (consented.deviceId !== deviceId || !allowed.includes("full-access")))
+    setConsented(null);
   // A starting choice that arrives or changes after mount (a recorded profile read later) is
   // taken over, adjusted during render as the consent reset below.
   const [initial, setInitial] = useState(input.initial);
   if (input.initial !== initial) {
     setInitial(input.initial);
-    setChoice({ profile: input.initial ?? DEFAULT_PERMISSION_PROFILE });
+    setChoice({ profile: input.initial ?? fallback });
   }
+  if (!allowed.includes(choice.profile) && choice.profile !== fallback)
+    setChoice({ profile: fallback });
   // Auto consent belongs to one device and scope revision: another device, project or
   // revision clears it (adjusted during render, so no frame shows a stale Auto).
   const c = choice.consent;
@@ -287,10 +313,10 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
       c.project !== (project ?? null) ||
       (shown !== undefined && shown.scopeRevision !== c.scopeRevision))
   )
-    setChoice({ profile: DEFAULT_PERMISSION_PROFILE });
+    setChoice({ profile: fallback });
   // Auto confirmed without a device does not carry over to a device: that one asks again
   if (choice.profile === "full-access" && choice.noDevice === true && deviceId !== undefined)
-    setChoice({ profile: DEFAULT_PERMISSION_PROFILE });
+    setChoice({ profile: fallback });
   /**
    * The preview the confirmation is about, frozen when it opened, with the revision then (null
    * preview: the device-less confirmation).
@@ -300,7 +326,12 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     revision: number | undefined;
   } | null>(null);
   // the picker became unusable or another revision is on display: the question is void
-  if (asked !== null && (input.editable === false || asked.revision !== input.revision))
+  if (
+    asked !== null &&
+    (input.editable === false ||
+      asked.revision !== input.revision ||
+      !allowed.includes("full-access"))
+  )
     setAsked(null);
   const asking = asked !== null;
   const askedPreview = asked?.preview ?? null;
@@ -325,7 +356,7 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     );
   };
   const pick = (id: string) => {
-    const profile = PERMISSION_PROFILES.find((p) => p === id);
+    const profile = allowed.find((p) => p === id);
     if (profile === undefined || reasons[profile] !== undefined || profile === choice.profile)
       return;
     if (profile !== "full-access") choose({ profile });
@@ -353,6 +384,7 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     const p = askedPreview;
     const wasDeviceless = asking && p === null;
     setAsking(null);
+    if (!allowed.includes("full-access")) return;
     if (wasDeviceless) {
       // a device was chosen while the dialog was open: nothing is granted
       if (deviceId === undefined) choose({ profile: "full-access", noDevice: true });
@@ -378,7 +410,7 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     value: t(`profile.${PROFILE_KEY[choice.profile]}`),
     groups: [
       {
-        items: PERMISSION_PROFILES.map((p) => {
+        items: allowed.map((p) => {
           const reason = reasons[p];
           return {
             id: p,
@@ -450,9 +482,7 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
   const clearFullAccess = () => {
     // the kernel refused the consent: the next Auto asks again
     setConsented(null);
-    setChoice((cur) =>
-      cur.profile === "full-access" ? { profile: DEFAULT_PERMISSION_PROFILE } : cur,
-    );
+    setChoice((cur) => (cur.profile === "full-access" ? { profile: fallback } : cur));
   };
   return { picker, dialog, selection, clearFullAccess };
 }
@@ -465,6 +495,7 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
 export function useLockedPermissionPicker(
   profile: PermissionProfile | undefined,
   why: "profile" | "inherited" | "scheduled" | "unconfirmed" = "profile",
+  allowed: readonly PermissionProfile[] = PERMISSION_PROFILES,
 ): PickerProps | undefined {
   const t = useTranslations("chat.permission");
   if (profile === undefined) return undefined;
@@ -483,7 +514,7 @@ export function useLockedPermissionPicker(
     },
     groups: [
       {
-        items: PERMISSION_PROFILES.map((p) => ({
+        items: allowed.map((p) => ({
           id: p,
           label: t(`profile.${PROFILE_KEY[p]}`),
           icon: ICON[p],
@@ -601,6 +632,7 @@ export function useConversationPermission(o: {
     ...(view !== undefined ? { revision: view.revision } : {}),
     editable: interactiveRoot && view !== undefined && confirmed && !patch.isPending,
     ...(view !== undefined ? { initial: view.profile, consentScope: view.consentScope } : {}),
+    ...(view?.allowedProfiles !== undefined ? { allowedProfiles: view.allowedProfiles } : {}),
     // the view is the scope the kernel checks an Auto consent against: no preview is read
     preview: {
       data:
@@ -635,6 +667,7 @@ export function useConversationPermission(o: {
         : scheduled
           ? "scheduled"
           : "profile",
+    view?.allowedProfiles,
   );
   // Unconfirmed: why (no answer to a change, a failed read) and a Refresh that only reads,
   // whenever nothing is being read (never left without a way out).

@@ -20,11 +20,6 @@ import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
 import { roleAtLeast } from "../orgs/roles.js";
-import {
-  type OrgToolSwitch,
-  OrgToolSwitches,
-  type OrgToolSwitchResult,
-} from "../tools/org-tool-switches.js";
 import { AppearanceApplyBody } from "./appearance.schemas.js";
 import { type AppearanceResult, AppearanceService } from "./appearance.service.js";
 import {
@@ -32,8 +27,6 @@ import {
   OrgOverridesPut as OverridesPut,
   OrgOverridesTake as OverridesTake,
   OrgExtensionPut as PutBody,
-  OrgExtensionToolParams as ToolParams,
-  OrgToolSwitchPut as ToolSwitchPut,
 } from "./org-extension.schemas.js";
 
 /** The audit detail of a switch made on the org's Extensions or Models page. */
@@ -41,10 +34,7 @@ const ORG_SWITCH = { reason: "org_switch" } as const;
 
 class OrgExtensionPutBody extends createZodDto(PutBody, "OrgExtensionPutBody") {}
 
-class OrgToolSwitchPutBody extends createZodDto(ToolSwitchPut, "OrgToolSwitchPutBody") {}
-
 class OrgExtensionParamsDto extends createZodDto(ExtensionParams, "OrgExtensionParams") {}
-class OrgExtensionToolParamsDto extends createZodDto(ToolParams, "OrgExtensionToolParams") {}
 
 class OrgAppearanceApplyBody extends createZodDto(AppearanceApplyBody, "OrgAppearanceApplyBody") {}
 
@@ -257,48 +247,5 @@ export class OrgExtensionOverridesController {
       accountId: p.account.id,
       tokenId: patTokenId(p),
     });
-  }
-}
-
-/**
- * The org's switches of an extension's single tools (layering spec A §7): members read them, org
- * admins turn a tool off (previewed with the agents that selected it, PCM §5 rule 8) or on.
- */
-@Controller("api/v1/orgs/:orgId/extensions/:extension/tools")
-export class OrgExtensionToolSwitchesController {
-  constructor(@Inject(OrgToolSwitches) private readonly switches: OrgToolSwitches) {}
-
-  /** Every tool the extension registers, with its switch (on unless the org turned it off). */
-  @Get()
-  @OrgAction("org.extensions.read")
-  async list(
-    @CurrentOrg() org: OrgContext,
-    @ZParam(OrgExtensionParamsDto) { extension }: z.infer<typeof ExtensionParams>,
-  ): Promise<{ tools: OrgToolSwitch[] }> {
-    return { tools: await this.switches.list(org.orgId, extension) };
-  }
-
-  /**
-   * Switches one tool: on applies at once; off answers `{ applied: false, affectedAgents, confirm }`
-   * until `confirm` carries the hash (a changed preview -> 409 `plugin.switch_stale`). A tool the
-   * extension does not register -> 404 `extension.tool_not_found`.
-   */
-  @Put(":tool")
-  @OrgAction("org.extensions.manage")
-  set(
-    @CurrentPrincipal() principal: Principal,
-    @CurrentOrg() org: OrgContext,
-    @ZParam(OrgExtensionToolParamsDto) { extension, tool }: z.infer<typeof ToolParams>,
-    @ZBody(OrgToolSwitchPutBody) body: z.infer<typeof ToolSwitchPut>,
-  ): Promise<OrgToolSwitchResult> {
-    const p = requireUser(principal);
-    return this.switches.set(
-      org.orgId,
-      extension,
-      tool,
-      body.enabled,
-      { accountId: p.account.id, tokenId: patTokenId(p) },
-      body.confirm,
-    );
   }
 }

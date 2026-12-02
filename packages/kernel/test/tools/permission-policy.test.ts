@@ -713,7 +713,9 @@ it.each([
 it("Full retains mandatory tool ask ahead of the staged discretionary branch", async () => {
   const f = await fixture("Bash", { command: "python generated.py" }, true);
   const registry = k.app.get(ToolRegistry),
-    resolved = await registry.forAgent(f.orgId, { ...f.ctx.agent, source: "web" });
+    resolved = await withOrgScope(f.orgId, () =>
+      registry.forAgent(f.orgId, { ...f.ctx.agent, source: "web" }),
+    );
   vi.mocked(registry.forAgent).mockResolvedValue({
     ...resolved,
     tools: resolved.tools.map((tool) => ({

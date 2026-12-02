@@ -317,27 +317,14 @@ following the platform or keeping a copy.
 The exact parameter names and whether old points get `config` additively are the builder's, within
 the SDK API rules (snapshot and changeset bumping `@capybara-hq/plugin-sdk`).
 
-## 7. Per-org tool switch (decided)
+## 7. Organization tool policy
 
-- An org admin can turn off a single tool of an extension that is on in the org. The tool is then
-  absent in that org: not in any agent's tool list at run time, shown as unavailable in the agent
-  editor, refused if called. Replays record this through the existing `tools_changed` drift.
-- Scope: tools registered by extensions (`ctx.tools.register`, keys `plugin__<extension>__<tool>`).
-  Builtin tools and connector tools are out: connector tools already have their own per-connector
-  status (`connector_tools.status`), and the sandbox tools have `sandboxToolPolicy`
-  **(designer's call)**.
-- Turning a tool off follows PCM §5 rule 8 (the confirmation lists the org's agents that selected
-  it). Agents select extension tools one by one (`AgentToolRef` `{ kind: "plugin", plugin, name }`),
-  so a switched-off tool shows as unavailable in every agent that selected it. An agent created from a
-  template (PCM §15) that names a switched-off tool gets it marked unavailable, like
-  any tool the org cannot use **(designer's call)**.
-- Stored per (org, extension, tool name) (builder names the table). A tool the extension stops
-  registering keeps its row harmlessly; the row applies again if the tool comes back.
-- UI: the org's 扩展 detail lists the extension's tools with a switch each, for org admins; members
-  see the list read-only.
-- The platform cannot turn off a single tool for every org in this design (it can disable the
-  extension). **(designer's call:** not asked for; a platform tool switch can come later with the
-  same table keyed by a platform row.)
+[Organization security ceilings](2026-12-01-org-security-ceilings-design.md#org-tool-policy)
+define the policy for builtin, connector and extension tools and sub-agent dispatch. Organization
+admins edit tool rules in the security settings. Denials hide broadly denied tools from new
+inventories and keep dormant keys effective if a tool returns. A fixed ask requires a one-time
+human approval. The confirmation for an extension tool denial lists the agents that select it.
+Availability still depends on the extension and tool lifecycle.
 
 ## 8. Model providers and connectors (decided)
 

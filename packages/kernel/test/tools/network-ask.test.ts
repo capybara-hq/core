@@ -748,7 +748,6 @@ describe("sub-agents and unattended runs", () => {
         taskRunId,
         trial: false,
         unattendedAsk: "fail",
-        forbiddenTools: [],
       },
     } satisfies ToolStepContext;
     const out = await k.app.get(RunExecution).withClaim(

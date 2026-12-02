@@ -376,6 +376,7 @@ describe("browse, search, describe, read", () => {
       "inbox",
       "approvals",
       "channels",
+      "org-security",
       "org-settings",
       "devices",
       "automations",

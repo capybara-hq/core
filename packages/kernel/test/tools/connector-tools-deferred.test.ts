@@ -13,6 +13,7 @@ import type { Queue } from "bullmq";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import {
   CONNECTOR_TOOLS_JOB,
@@ -25,6 +26,7 @@ import {
 } from "../../src/tools/connectors.service.js";
 import { Credentials } from "../../src/tools/credentials.js";
 import { ToolDrift } from "../../src/tools/drift.js";
+import { readOrgToolPolicy, writeOrgToolPolicy } from "../../src/tools/org-tool-policies.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -176,9 +178,9 @@ async function deliver(): Promise<void> {
 
 /** The connector tool keys an agent of the org is offered. */
 async function agentKeys(): Promise<string[]> {
-  const { tools } = await k.app
-    .get(ToolRegistry)
-    .forAgent(orgId, { disabledTools: [], source: "web" });
+  const { tools } = await withOrgScope(orgId, () =>
+    k.app.get(ToolRegistry).forAgent(orgId, { disabledTools: [], source: "web" }),
+  );
   return tools.map((t) => t.key).filter((key) => key.startsWith("mcp__"));
 }
 
@@ -364,9 +366,9 @@ describe("agents get no tools from a needs_config connector", () => {
     await k.app.get(Credentials).clearConnector(orgId, id);
     expect(await setupOf(id)).toBe("needs_config");
     expect(await agentKeys()).toEqual([]);
-    const { hidden } = await k.app
-      .get(ToolRegistry)
-      .forAgent(orgId, { disabledTools: [], source: "web" });
+    const { hidden } = await withOrgScope(orgId, () =>
+      k.app.get(ToolRegistry).forAgent(orgId, { disabledTools: [], source: "web" }),
+    );
     expect(hidden).toContainEqual({
       ref: "mcp__docs__*",
       reason: expect.stringContaining("organization admin"),
@@ -401,14 +403,25 @@ describe("the drift scan writing the first snapshot", () => {
     // a scan tick between the commit and the job lists first
     expect((await k.app.get(ToolDrift).check(orgId, id, "schedule")).status).toBe("checked");
     expect(await policy()).toEqual({ default_policy: "allow", policy_source: "template" });
-    // an admin changes it; the job's listing is not a first snapshot any more
-    await db
-      .updateTable("connector_tools")
-      .set({ default_policy: "deny", policy_source: "admin" })
-      .where("connector_id", "=", id)
-      .execute();
+    // The organization denies it independently of the template declaration.
+    const key = "mcp__docs__search";
+    await withOrgScope(orgId, () =>
+      writeOrgToolPolicy(
+        db.db,
+        orgId,
+        {
+          toolKey: key,
+          policy: "deny",
+          unattendedPolicy: "allow",
+        },
+        ownerId,
+      ),
+    );
     expect(await service().listToolsForJob({ orgId, connectorId: id })).toBe("listed");
-    expect(await policy()).toEqual({ default_policy: "deny", policy_source: "admin" });
+    expect(await policy()).toEqual({ default_policy: "allow", policy_source: "template" });
+    expect(await withOrgScope(orgId, () => readOrgToolPolicy(db.db, orgId, key))).toMatchObject({
+      policy: "deny",
+    });
   });
 });
 

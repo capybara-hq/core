@@ -1,5 +1,10 @@
 # An extension's org switch acts on the extension only
 
+The organization security policy now governs extension tool denials. Its security page shows
+saved unavailable keys and keeps them effective if the extension returns. The approval and
+routing rules are in [organization security ceilings](2026-12-01-org-security-ceilings-design.md).
+The prior extension switch implementation below is the source converted by the expansion migration.
+
 Date: 2026-12-02. Status: decided by the maintainer during the launch polish (2026-12-02); this
 document records the rule and what changes. Implementation: one batch, executed by Codex.
 

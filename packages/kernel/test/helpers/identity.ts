@@ -421,6 +421,7 @@ export function ceilingWritesOver(
     lock,
     new PermissionAuthorityEpochStore(h.db, h.txHost, lock),
     new OutboxService(h.txHost, h.db, async () => {}),
+    { get: () => ({}) as never, fieldSource: () => undefined },
   );
 }
 

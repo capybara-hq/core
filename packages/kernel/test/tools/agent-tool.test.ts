@@ -6,6 +6,7 @@ import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.j
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { Account } from "../../src/identity/accounts.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { ModelPurposesService } from "../../src/models/purposes.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
@@ -485,7 +486,9 @@ describe("tool resolution", () => {
         agents: [{ agentId: a, as: "analyst", description: "Data questions." }],
       },
     });
-    const { tools } = await k.app.get(ToolRegistry).forAgent(orgId, { ...parent, source: "web" });
+    const { tools } = await withOrgScope(orgId, () =>
+      k.app.get(ToolRegistry).forAgent(orgId, { ...parent, source: "web" }),
+    );
     const tool = tools.find((x) => x.key === "Agent");
     expect(tool?.defaultPolicy).toBe("allow");
     expect(tool?.spec).toEqual(agentToolSpec(await resolveRoster(db, orgId, parent), 4));
@@ -498,24 +501,28 @@ describe("tool resolution", () => {
       ),
     ).toBe(true);
     // without subagents the tool lists general-purpose only
-    const plain = await k.app.get(ToolRegistry).forAgent(orgId, {
-      source: "web",
-      disabledTools: onlyBuiltins([{ kind: "builtin", name: "Agent" }]),
-    });
+    const plain = await withOrgScope(orgId, () =>
+      k.app.get(ToolRegistry).forAgent(orgId, {
+        source: "web",
+        disabledTools: onlyBuiltins([{ kind: "builtin", name: "Agent" }]),
+      }),
+    );
     // an agent that has Agent also gets SendMessage, to reach its sub-agents (agent map §4.2)
     expect(plain.tools.map((x) => x.key)).toEqual(["Agent", "SendMessage"]);
     expect(plain.tools[0]?.spec).toEqual(agentTool.spec);
   });
 
   it("an empty roster offers no agent tool at all", async () => {
-    const r = await k.app.get(ToolRegistry).forAgent(orgId, {
-      source: "web",
-      disabledTools: onlyBuiltins([
-        { kind: "builtin", name: "ReadToolOutput" },
-        { kind: "builtin", name: "Agent" },
-      ]),
-      subagents: { general: false },
-    });
+    const r = await withOrgScope(orgId, () =>
+      k.app.get(ToolRegistry).forAgent(orgId, {
+        source: "web",
+        disabledTools: onlyBuiltins([
+          { kind: "builtin", name: "ReadToolOutput" },
+          { kind: "builtin", name: "Agent" },
+        ]),
+        subagents: { general: false },
+      }),
+    );
     expect(r.tools.map((x) => x.key)).toEqual(["ReadToolOutput"]);
     expect(r.unavailable).toEqual([]);
   });
@@ -546,14 +553,14 @@ describe("tool resolution", () => {
         childDepth: 3,
         maxDepth: 3,
       });
-      const atMax = await k.app
-        .get(ToolRegistry)
-        .forAgent(orgId, { ...deep.definition, source: "web" });
+      const atMax = await withOrgScope(orgId, () =>
+        k.app.get(ToolRegistry).forAgent(orgId, { ...deep.definition, source: "web" }),
+      );
       expect(atMax.tools.map((x) => x.key)).toEqual(["ReadToolOutput"]);
       // as a child's run: SendMessage to reach its parent and SubagentHandback, without Agent
-      const asChild = await k.app
-        .get(ToolRegistry)
-        .forAgent(orgId, { source: "web", ...deep.definition, child: true });
+      const asChild = await withOrgScope(orgId, () =>
+        k.app.get(ToolRegistry).forAgent(orgId, { source: "web", ...deep.definition, child: true }),
+      );
       expect(asChild.tools.map((x) => x.key)).toEqual([
         "ReadToolOutput",
         "SendMessage",
@@ -567,9 +574,9 @@ describe("tool resolution", () => {
         childDepth: 1,
         maxDepth: 3,
       });
-      const below = await k.app
-        .get(ToolRegistry)
-        .forAgent(orgId, { ...shallow.definition, source: "web" });
+      const below = await withOrgScope(orgId, () =>
+        k.app.get(ToolRegistry).forAgent(orgId, { ...shallow.definition, source: "web" }),
+      );
       expect(below.tools.map((x) => x.key)).toEqual(["ReadToolOutput", "Agent", "SendMessage"]);
       expect(below.tools.find((x) => x.key === "Agent")?.spec.description).toContain(
         "- scout: Find.",

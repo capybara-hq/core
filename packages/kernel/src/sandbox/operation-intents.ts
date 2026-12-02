@@ -576,6 +576,7 @@ export class SandboxOperationIntents {
     const admitted = parseSandboxOperationScope(row.scope);
     if (
       permissionScopeHash(fresh.filesystem) !== permissionScopeHash(admitted.filesystem) ||
+      permissionScopeHash(fresh.projectReach) !== permissionScopeHash(admitted.projectReach) ||
       fresh.profileRevision !== admitted.profileRevision ||
       fresh.ceilingRevision !== admitted.ceilingRevision
     )
@@ -617,7 +618,10 @@ export class SandboxOperationIntents {
     const fresh = await this.authority.resolveBrowse(ctx, new AbortController().signal, {
       readRoots: admitted.readRoots,
     });
-    if (JSON.stringify(fresh.readRoots) !== JSON.stringify(admitted.readRoots))
+    if (
+      JSON.stringify(fresh.readRoots) !== JSON.stringify(admitted.readRoots) ||
+      permissionScopeHash(fresh.projectReach) !== permissionScopeHash(admitted.projectReach)
+    )
       denied("Authority changed before the browse was dispatched");
     await this.db
       .updateTable("sandbox_operation_intents")
@@ -710,6 +714,8 @@ export class SandboxOperationIntents {
         permissionScopeHash(parseSandboxOperationScope(r.scope).filesystem) ||
       permissionScopeHash(fresh.network) !==
         permissionScopeHash(parseSandboxOperationScope(r.scope).network) ||
+      permissionScopeHash(fresh.projectReach) !==
+        permissionScopeHash(parseSandboxOperationScope(r.scope).projectReach) ||
       fresh.ceilingRevision !== r.scope.ceilingRevision ||
       fresh.profileRevision !== parseSandboxOperationScope(r.scope).profileRevision
     )

@@ -342,6 +342,10 @@ export const PLATFORM_DOMAINS: readonly { id: string; description: string }[] = 
       "The org's channel connections (IM bots): list, read without credentials, change the binding, remove.",
   },
   {
+    id: "org-security",
+    description: "Review and narrow organization tool rules and device security ceilings.",
+  },
+  {
     id: "org-settings",
     description:
       "The org's settings (tool search, language, sandbox policy, the Platform tool switch, the default theme): read and change.",

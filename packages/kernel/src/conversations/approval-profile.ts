@@ -1,5 +1,6 @@
 import type { PermissionProfile } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module } from "@nestjs/common";
+import { sql } from "kysely";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { PermissionFacts } from "../sandbox/permission-facts.js";
 import { PermissionFactsModule } from "../sandbox/permission-facts.module.js";
@@ -22,8 +23,35 @@ export interface ApprovalProfile {
 export class ConversationApprovalProfile {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
-    @Inject(PermissionFacts) private readonly facts: Pick<PermissionFacts, "viewWithAccess">,
+    @Inject(PermissionFacts)
+    private readonly facts: Pick<PermissionFacts, "viewWithAccess" | "allowedProfiles">,
   ) {}
+
+  /** Whether an unstarted call can still use a recorded automatic allow. */
+  async canAdmitRecorded(input: {
+    orgId: string;
+    rootConversationId: string;
+    profile: PermissionProfile;
+    revision: number;
+  }): Promise<boolean> {
+    if (!(await this.facts.allowedProfiles(input.orgId)).includes(input.profile)) return false;
+    const reset = await this.db.db
+      .selectFrom("conversation_events as e")
+      .innerJoin("conversations as c", "c.id", "e.conversation_id")
+      .select("e.seq")
+      .where("c.org_id", "=", input.orgId)
+      .where("c.id", "=", input.rootConversationId)
+      .where("c.permission_revision", ">", input.revision)
+      .where("e.type", "=", "permission_profile_changed")
+      .where(
+        sql<boolean>`payload->>'reason' in ('platform-profile-ceiling', 'org-profile-ceiling')`,
+      )
+      .where(sql<boolean>`payload->>'oldProfile' = ${input.profile}`)
+      .where(sql<boolean>`(payload->>'revision')::integer > ${input.revision}`)
+      .limit(1)
+      .executeTakeFirst();
+    return reset === undefined;
+  }
 
   /** The root's effective profile for an ask addressed to `requestedFor`; null: the profile does not apply (R1). */
   async resolve(input: {

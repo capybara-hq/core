@@ -139,7 +139,7 @@ export class AdminConnectors {
     if (!r) throw notFound();
     const tools = await this.db
       .selectFrom("connector_tools")
-      .select(["name", "spec", "status", "default_policy"])
+      .select(["name", "spec", "status", "default_policy", "declaration_policy"])
       .where("connector_id", "=", connectorId)
       .orderBy("name")
       .execute();
@@ -154,7 +154,7 @@ export class AdminConnectors {
           name: t.name,
           title: typeof title === "string" ? title : null,
           status: t.status,
-          defaultPolicy: t.default_policy,
+          defaultPolicy: t.declaration_policy ?? t.default_policy,
         };
       }),
     };

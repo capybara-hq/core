@@ -17,6 +17,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { openBarrier, scriptRules } from "../fixtures/plugins/model-script/index.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
@@ -467,7 +468,9 @@ describe("subject mode", () => {
       .where("id", "=", t.id)
       .execute();
     const empty = () =>
-      k.app.get(ConversationsService).create(orgId, ownerId, agentId, {}, { source: "web" });
+      withOrgScope(orgId, () =>
+        k.app.get(ConversationsService).create(orgId, ownerId, agentId, {}, { source: "web" }),
+      );
 
     // mapped: a start that created and mapped the conversation stopped before its message
     const mappedConv = await empty();

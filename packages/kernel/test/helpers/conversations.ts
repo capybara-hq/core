@@ -129,7 +129,8 @@ export function conversationsFor(
   return new ConversationsService(
     {
       initialize: refuse("permission initialization"),
-      lockInitial: refuse("permission initialization"),
+      lockInitial: async () => {},
+      defaultProfile: async () => "approve-for-me",
     },
     h.db,
     d.eventLog,

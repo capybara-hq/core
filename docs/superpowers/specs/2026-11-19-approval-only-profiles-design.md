@@ -299,9 +299,11 @@ The kernel validates each winning config input against the current strict schema
 permission configuration fingerprint covers `devices.outsideSandbox` and both network
 fields. Changes use the existing live publication or `--activate-permission-config`.
 
-Org settings GET and PATCH return the current `sandboxToolPolicy`, `deployment`,
-`sandboxLimits` and `effectiveNetwork` fields. The Web can update individual cache fields
-locally after a write. The kernel supplies the effective policy and network on each response.
+Org settings report the deployment, effective network and sandbox limits. The
+[organization security settings](2026-12-01-org-security-ceilings-design.md) supply the organization
+override and effective ceilings. The platform sets the maximum allowed profile list and the
+organization can narrow it. Request approval remains available. An organization-fixed ask
+requires affirmative one-time human approval regardless of the selected profile.
 
 ## Open network
 

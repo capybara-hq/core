@@ -1031,12 +1031,14 @@ describe("SubagentHandback", () => {
     );
     expect(ofType(await eventsOf(db, conv), "subagent_delivery")).toHaveLength(before);
     // and it is offered neither tool to reach its parent
-    const tools = await k.app.get(ToolRegistry).forAgent(orgId, {
-      source: "web",
-      disabledTools: onlyBuiltins([{ kind: "builtin", name: "Read" }]),
-      child: true,
-      forkChild: true,
-    });
+    const tools = await withOrgScope(orgId, () =>
+      k.app.get(ToolRegistry).forAgent(orgId, {
+        source: "web",
+        disabledTools: onlyBuiltins([{ kind: "builtin", name: "Read" }]),
+        child: true,
+        forkChild: true,
+      }),
+    );
     expect(tools.tools.map((t) => t.key)).toEqual(["Read"]);
   });
 

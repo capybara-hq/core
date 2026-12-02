@@ -28,6 +28,7 @@ import {
 import { bootstrapManifestSha256 } from "../../src/extensions/bootstrap-manifest.js";
 import { enabledExtensionsByOrg, isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
 import type { KernelOverride } from "../../src/overrides.js";
@@ -352,10 +353,12 @@ describe("a fresh deployment", () => {
     expect(pairs).toContainEqual({ org_id: orgId, plugin: "alpha" });
     expect(pairs).not.toContainEqual({ org_id: orgId, plugin: "beta" });
     // A required plugin's tools are available to the org's agents
-    const tools = await k.app.get(ToolRegistry).forAgent(orgId, {
-      source: "web",
-      disabledTools: onlyBuiltins([{ kind: "plugin", plugin: "alpha", name: "wait" }]),
-    });
+    const tools = await withOrgScope(orgId, () =>
+      k.app.get(ToolRegistry).forAgent(orgId, {
+        source: "web",
+        disabledTools: onlyBuiltins([{ kind: "plugin", plugin: "alpha", name: "wait" }]),
+      }),
+    );
     expect(tools.tools.map((t) => t.key)).toEqual(["plugin__alpha__wait"]);
   });
 
@@ -1621,10 +1624,12 @@ describe("a builtin entry", () => {
       const eta = (list.json().extensions as { plugin: string }[]).find((p) => p.plugin === "eta");
       expect(eta).toMatchObject({ enabled: true, required: false, switchable: false });
       // Its tools reach the org's agents
-      const tools = await k.app.get(ToolRegistry).forAgent(orgId, {
-        source: "web",
-        disabledTools: onlyBuiltins([{ kind: "plugin", plugin: "eta", name: "wait" }]),
-      });
+      const tools = await withOrgScope(orgId, () =>
+        k.app.get(ToolRegistry).forAgent(orgId, {
+          source: "web",
+          disabledTools: onlyBuiltins([{ kind: "plugin", plugin: "eta", name: "wait" }]),
+        }),
+      );
       expect(tools.tools.map((t) => t.key)).toEqual(["plugin__eta__wait"]);
       // Switching it off is refused: its plugin is builtin
       const off = await admin({

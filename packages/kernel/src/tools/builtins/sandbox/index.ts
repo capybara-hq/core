@@ -12,7 +12,7 @@ import { taskOutputTool } from "./task-output.js";
 import { taskStopTool } from "./task-stop.js";
 import { sandboxWriteTool } from "./write.js";
 
-export { SANDBOX_ASK_TOOL_NAMES, SANDBOX_TOOL_NAMES } from "../../builtin-names.js";
+export { SANDBOX_TOOL_NAMES } from "../../builtin-names.js";
 export { BASH_SPILL_CHARS, formatExec } from "./bash.js";
 export {
   assignAttachmentNames,
@@ -37,12 +37,10 @@ export { compileGlob, GlobPatternError, MAX_GLOB_STARS } from "./glob-match.js";
  * all run in the conversation's device (`SandboxService.withOperations`). Attachments are not
  * copied into it by a sandbox call: `FetchAttachment` is the only way in, writing one file under
  * `<workspace>/attachments/<conversation>` (the instance's roots, environments spec §13.1).
- * Unavailable without a provider for it. Allowed by default; with the org setting
- * `sandboxToolPolicy` set to ask, every one but Read / Glob / Grep / FetchAttachment needs approval
- * (see policy.ts).
+ * Availability depends on the provider. Each call follows its live organization tool ceiling.
  * `TaskOutput` and `TaskStop` read and stop background `Bash` tasks through
  * `SandboxService.ifRunning` (never creating or resuming a sandbox); `TaskList` lists them and the
- * conversation's sub-agents from PG; all three always allowed.
+ * conversation's sub-agents from PG.
  */
 export function sandboxTools(deps: SandboxToolDeps): BuiltinTool[] {
   return [

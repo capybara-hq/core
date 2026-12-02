@@ -936,6 +936,27 @@ describe("ToolPipeline.runStep", () => {
     expect(resultsOf(evs)[2]?.content).toMatch(/not found or expired/);
   });
 
+  it("rechecks organization policy at admission even without permission locks", async () => {
+    const name = "plugin__probe__echo";
+    decidePolicy = async () => {
+      await db
+        .insertInto("org_tool_policies")
+        .values({
+          org_id: seed.orgId,
+          tool_key: name,
+          policy: "deny",
+          unattended_policy: "allow",
+        })
+        .execute();
+      return "allow";
+    };
+
+    const events = await runCalls([{ id: "c1", name, input: { text: "blocked" } }]);
+    expect(handlerCalls.echo).toBeUndefined();
+    expect(startedOf(events)).toEqual([]);
+    expect(resultsOf(events)).toEqual([expect.objectContaining({ isError: true })]);
+  });
+
   it("策略：deny → 拒绝说明；ask → 建审批并暂停（之后的调用留到续跑）；decidePolicy 可注入", async () => {
     await insertRun();
     await assistant([

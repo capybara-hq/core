@@ -10,6 +10,7 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { runModelStep } from "../../src/runtime/model-call.js";
 import { RunExecution } from "../../src/runtime/run-execution.js";
@@ -388,9 +389,11 @@ describe("运行时：工具带入请求，不可用工具写提醒（Review Foc
 
   /** The keys `forAgent` resolves for `agent` now. */
   const keysOf = async (agent: AgentDefinition) =>
-    (await k.app.get(ToolRegistry).forAgent(orgId, { ...agent, source: "web" })).tools.map(
-      (t) => t.key,
-    );
+    (
+      await withOrgScope(orgId, () =>
+        k.app.get(ToolRegistry).forAgent(orgId, { ...agent, source: "web" }),
+      )
+    ).tools.map((t) => t.key);
 
   it("model_call.request.tools records the tools by key with their spec hashes", async () => {
     await installConnector("docs");
@@ -400,9 +403,9 @@ describe("运行时：工具带入请求，不可用工具写提醒（Review Foc
     const r = await step(agent.definition, convId, 1);
     expect(r.aborted).toBe(false);
     const [call] = await ofType(convId, "model_call");
-    const { tools } = await k.app
-      .get(ToolRegistry)
-      .forAgent(orgId, { ...agent.definition, source: "web" });
+    const { tools } = await withOrgScope(orgId, () =>
+      k.app.get(ToolRegistry).forAgent(orgId, { ...agent.definition, source: "web" }),
+    );
     const hash = (key: string) => tools.find((t) => t.key === key)?.specHash;
     expect(call?.payload.request.tools).toEqual([
       { key: "mcp__docs__read", specHash: hash("mcp__docs__read") },
@@ -471,11 +474,18 @@ describe("运行时：工具带入请求，不可用工具写提醒（Review Foc
     const on = await keysOf(agent.definition);
     expect(on).toContain("plugin__tools-probe__echo");
     // the org admin turns the tool off org-wide: no agent gets it, and the model is not told
-    await sql`INSERT INTO capybara.org_tool_switches (org_id, plugin, tool, enabled)
-      VALUES (${orgId}, 'tools-probe', 'echo', false)`.execute(raw);
-    const switched = await k.app
-      .get(ToolRegistry)
-      .forAgent(orgId, { ...agent.definition, source: "web" });
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: orgId,
+        tool_key: "plugin__tools-probe__echo",
+        policy: "deny",
+        unattended_policy: "allow",
+      })
+      .execute();
+    const switched = await withOrgScope(orgId, () =>
+      k.app.get(ToolRegistry).forAgent(orgId, { ...agent.definition, source: "web" }),
+    );
     expect(switched.tools.map((t) => t.key)).not.toContain("plugin__tools-probe__echo");
     expect(switched.unavailable).toEqual([]);
     expect(switched.hidden?.some((h) => h.ref === "plugin__tools-probe__echo")).toBe(true);

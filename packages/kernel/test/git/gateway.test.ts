@@ -14,7 +14,8 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import type { Redis } from "ioredis";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { AutomationStore } from "../../src/automations/store.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import {
@@ -40,6 +41,7 @@ import { type ConnectorAuth, Credentials } from "../../src/tools/credentials.js"
 import { gitAskKey } from "../../src/tools/git-asks.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
+import { barrier } from "../helpers/managed-background.js";
 import { testMembers } from "../helpers/members.js";
 import {
   createAgent,
@@ -711,6 +713,99 @@ describe("pushes the gateway reads before it decides", () => {
     expect(receives()).toHaveLength(0);
   });
 
+  it("refuses an unattended push when an org deny commits during credential lookup", async () => {
+    const { ticket, runId, conversationId } = await ticketFor();
+    const tasks = new AutomationStore();
+    const taskId = randomUUID();
+    const taskRunId = randomUUID();
+    await tasks.insertTask(db, {
+      id: taskId,
+      orgId,
+      accountId: aliceId,
+      agentId,
+      name: "Release",
+      prompt: "Push.",
+      trigger: { kind: "cron", expr: "0 9 * * *", timeZone: "UTC" },
+      mode: "conversation",
+      conversationId,
+      chat: null,
+      model: null,
+      effort: null,
+      deviceId: null,
+      status: "active",
+      nextRunAt: null,
+      jitterSeconds: 0,
+      expiresAt: null,
+    });
+    await tasks.insertRun(db, {
+      id: taskRunId,
+      taskId,
+      orgId,
+      scheduledFor: new Date(),
+      trial: false,
+      status: "running",
+    });
+    await db
+      .updateTable("runs")
+      .set({ automation_run_id: taskRunId })
+      .where("id", "=", runId)
+      .execute();
+    await db
+      .updateTable("connectors")
+      .set({ git_push_policy: "allow" })
+      .where("id", "=", connectorId)
+      .execute();
+
+    const credentials = k.app.get(Credentials);
+    const authorize = credentials.gitAuthorization.bind(credentials);
+    const entered = barrier();
+    const released = barrier();
+    const pending = vi
+      .spyOn(credentials, "gitAuthorization")
+      .mockImplementationOnce(async (...args) => {
+        entered.resolve();
+        await released.promise;
+        return authorize(...args);
+      });
+    const securityUrl = `/api/v1/orgs/${orgId}/settings/security`;
+    const request = rawPost(RECEIVE, ticket, [pushBody()]);
+    try {
+      await Promise.race([
+        entered.promise,
+        request.then(({ body }) => {
+          throw new Error(`Push ended before looking up credentials: ${body}`);
+        }),
+      ]);
+      const view = await owner({ method: "GET", url: securityUrl });
+      expect(view.statusCode, view.body).toBe(200);
+      const denied = await owner({
+        method: "PATCH",
+        url: securityUrl,
+        payload: {
+          expectedRevision: view.json().revision,
+          gitPush: [{ target: "acme/app", denied: true }],
+        },
+      });
+      expect(denied.statusCode, denied.body).toBe(200);
+      released.resolve();
+
+      const response = await request;
+      expect(response.status).toBe(200);
+      expect(response.body).toContain("ng refs/heads/main not allowed");
+      expect(receives()).toHaveLength(0);
+      expect(await auditRows("git.push_admitted", runId)).toEqual([]);
+    } finally {
+      released.resolve();
+      pending.mockRestore();
+      await request;
+      await db
+        .deleteFrom("org_git_push_denials")
+        .where("org_id", "=", orgId)
+        .where("target", "=", "acme/app")
+        .execute();
+    }
+  });
+
   it("refuses compressed, malformed, oversized and overlong command lists", async () => {
     const { ticket } = await ticketFor();
     const gz = await rawPost(RECEIVE, ticket, [pushBody()], {
@@ -847,6 +942,19 @@ describe("run end, audit and revocation", () => {
     await commitIn(c.dir, env);
     const p = await git(["push", "origin", "HEAD:refs/heads/audit-ok"], env, c.dir);
     expect(p.code, p.out).toBe(0);
+    expect(await auditRows("git.push_admitted", okRun.runId)).toEqual([
+      expect.objectContaining({
+        actor_account_id: aliceId,
+        org_id: orgId,
+        target: "github.com/acme/app",
+        detail: {
+          runId: okRun.runId,
+          connectorId,
+          refs: ["refs/heads/audit-ok"],
+          reason: "org_allow",
+        },
+      }),
+    ]);
     await expect.poll(async () => (await auditRows("git.push", okRun.runId)).length).toBe(1);
     const [ok] = await auditRows("git.push", okRun.runId);
     expect(ok).toMatchObject({

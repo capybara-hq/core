@@ -700,7 +700,10 @@ const toUsage = (r: UsageRow): UsageTotals => ({
 export class ConversationsService {
   constructor(
     @Inject(PermissionProfilesService)
-    private readonly permissions: Pick<PermissionProfilesService, "initialize" | "lockInitial">,
+    private readonly permissions: Pick<
+      PermissionProfilesService,
+      "initialize" | "lockInitial" | "defaultProfile"
+    >,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(EventLog) private readonly eventLog: EventLog,
     @Inject(AgentLookup) private readonly agents: Pick<AgentLookup, "get">,
@@ -766,12 +769,16 @@ export class ConversationsService {
   ): Promise<ConversationView> {
     await this.agents.get(orgId, agentId, accountId);
     const deviceId = await this.devices.forNew(orgId, accountId, pick);
+    const id = randomUUID();
+    await this.permissions.lockInitial(orgId, id, deviceId);
+    const profile = await this.permissions.defaultProfile(orgId);
     const project = await this.bindingFor(orgId, accountId, deviceId, pick.project);
     const row = await this.db
       .insertInto("conversations")
       .values({
-        id: randomUUID(),
+        id,
         org_id: orgId,
+        permission_profile: profile,
         agent_id: agentId,
         account_id: accountId,
         device_id: deviceId,
@@ -918,7 +925,8 @@ export class ConversationsService {
     internal: InternalMessageOptions & NewConversationOptions,
   ): Promise<ConversationEvent[] | undefined> {
     const { id, orgId, accountId } = conv;
-    if (internal.initialPermission) await this.permissions.lockInitial(orgId, id, conv.deviceId);
+    await this.permissions.lockInitial(orgId, id, conv.deviceId);
+    const profile = await this.permissions.defaultProfile(orgId);
     const project = await this.bindingFor(orgId, accountId, conv.deviceId, conv.project);
     // the project changed since its files were checked: the blocks would name another root
     if (extra.projectRoot !== undefined && extra.projectRoot !== project?.path) {
@@ -930,6 +938,7 @@ export class ConversationsService {
         id,
         org_id: orgId,
         agent_id: conv.agentId,
+        permission_profile: profile,
         account_id: accountId,
         device_id: conv.deviceId,
         project_name: project?.name ?? null,

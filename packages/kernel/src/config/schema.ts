@@ -8,6 +8,7 @@ import {
   validateAllowHost,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
+import { AllowedProfilesSchema } from "../conversations/permission-profiles.schemas.js";
 import { LOG_FORMATS, LOG_LEVELS } from "../log.js";
 import { noProxyEntryProblem, proxyUrlProblem } from "../net/proxy.js";
 import { privateHostEntryProblem } from "../net/public-address.js";
@@ -2221,6 +2222,27 @@ export const KernelConfigSchema = z.strictObject({
                 hot: true,
                 description:
                   "The widest sandbox network an organization or a device may choose (default open). Set it to allowlist for egress control: every device then reaches only the hosts of sandbox.limits.allowHosts and its organization's list. Set here, it is read-only in the admin console",
+              }),
+            ),
+        })
+        .prefault({} as never),
+      allowedProfiles: AllowedProfilesSchema.optional().meta(
+        meta({
+          hot: true,
+          description:
+            "Permission profiles members may choose; Request approval is always available. Set here, it is read-only in the admin console",
+        }),
+      ),
+      projectReach: z
+        .strictObject({
+          ceiling: z
+            .enum(["workspace", "paths", "machine"])
+            .optional()
+            .meta(
+              meta({
+                hot: true,
+                description:
+                  "The maximum project reach of a device, from workspace to owner-approved paths to the machine. Set here, it is read-only in the admin console",
               }),
             ),
         })

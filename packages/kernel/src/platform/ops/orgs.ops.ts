@@ -312,6 +312,8 @@ export class OrgsOperations implements OnModuleInit {
           "clientExtensions",
           "devicesOutsideSandbox",
           "devicesNetwork",
+          "devicesAllowedProfiles",
+          "devicesProjectReach",
           "devicesDefaultProvider",
           "attribution",
           "compaction",

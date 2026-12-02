@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  Callout,
   CheckList,
   type Column,
   DataTable,
@@ -13,7 +12,6 @@ import {
   Stack,
   SwitchField,
   Text,
-  Textarea,
   useToast,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -38,7 +36,6 @@ import {
   AUTOMATION_SETTINGS_DEFAULTS,
   type AutomationListItem,
   type AutomationsSettings,
-  splitToolKeys,
 } from "../../../../lib/automations";
 import { extensionLabel, labelLocale } from "../../../../lib/extension-label";
 import {
@@ -59,10 +56,8 @@ import NotFound from "../../not-found";
 
 /**
  * `/settings/automations` (org admins, `automations.manage`; SettingsPage): the automation settings
- * of spec §9 (on / off, what an ask outside the grants does, the limits, the forbidden tools), saved
- * through the shared org-settings PATCH with only the changed fields (while the kernel flags the
- * forbidden list unreadable, a notice with its own save sends the list shown to repair it; that is
- * no pending change of the form), and every task of the org
+ * of spec §9 (on / off, what an ask outside the grants does, and the limits), saved
+ * through the shared org-settings PATCH with only the changed fields, and every task of the org
  * (a row opens it read-only; its menu pauses, resumes or deletes it: admins never edit another
  * member's task). From the query cache (the layout prefetched the settings and the tasks on a first
  * load).
@@ -96,7 +91,6 @@ type Draft = Partial<{
   unattendedAsk: "fail" | "wait";
   counts: Partial<Record<CountKey, string>>;
   expiry: string;
-  forbidden: string;
   /** The event sources turned off, as the full list. */
   off: string[];
   /** What work assigned to a member does when they set no rule for its source. */
@@ -159,11 +153,6 @@ function AutomationSettings({ orgId }: { orgId: string }) {
               title: t("events"),
               description: t("eventsHint"),
             },
-            {
-              fields: [{ control: "textarea", rows: 4, help: true }],
-              title: t("forbidden"),
-              description: t("forbiddenHint"),
-            },
           ],
         }}
       />
@@ -181,10 +170,6 @@ function AutomationSettings({ orgId }: { orgId: string }) {
   const directed = draft.directed ?? saved.directedDefault;
   const expiryText =
     draft.expiry ?? (saved.defaultExpiryDays === null ? "" : String(saved.defaultExpiryDays));
-  // the stored list cannot be read (it reads []): the notice's save sends the list shown to repair it
-  const unreadable = saved.forbiddenToolsUnreadable === true;
-  const forbiddenText = draft.forbidden ?? saved.forbiddenTools.join("\n");
-  const forbidden = splitToolKeys(forbiddenText);
   const invalid = new Set<string>([...COUNTS, ...EVENT_COUNTS].filter((k) => countOf(k) === null));
   const expiry = expiryText.trim() === "" ? null : count(expiryText);
   if (expiryText.trim() !== "" && expiry === null) invalid.add("defaultExpiryDays");
@@ -203,7 +188,6 @@ function AutomationSettings({ orgId }: { orgId: string }) {
     ...(!invalid.has("defaultExpiryDays") && expiry !== saved.defaultExpiryDays
       ? { defaultExpiryDays: expiry }
       : {}),
-    ...(!sameList(forbidden, saved.forbiddenTools) ? { forbiddenTools: forbidden } : {}),
   };
   const unsaved = Object.keys(patch).length;
   const dirty = unsaved > 0 || invalid.size > 0;
@@ -213,18 +197,6 @@ function AutomationSettings({ orgId }: { orgId: string }) {
     try {
       await update.mutateAsync({ automations: patch });
       setDraft({});
-      toast.success(t("saved"));
-    } catch (e) {
-      toast.error(errorMessage(e));
-    }
-  }
-  async function repair() {
-    try {
-      await update.mutateAsync({ automations: { forbiddenTools: forbidden } });
-      setDraft((d) => {
-        const { forbidden: _, ...rest } = d;
-        return rest;
-      });
       toast.success(t("saved"));
     } catch (e) {
       toast.error(errorMessage(e));
@@ -254,11 +226,6 @@ function AutomationSettings({ orgId }: { orgId: string }) {
           }
         : {})}
     >
-      {unreadable && (
-        <Callout tone="warn" action={{ label: t("saveRepair"), onSelect: () => void repair() }}>
-          {t("forbiddenUnreadable")}
-        </Callout>
-      )}
       <FormSection id="automations-general" title={t("general")} description={t("generalHint")}>
         <Stack gap={12}>
           <Field label={t("enabled")} help={t("enabledHint")}>
@@ -352,20 +319,6 @@ function AutomationSettings({ orgId }: { orgId: string }) {
             onChange={(next) => setDraft((d) => ({ ...d, off: next }))}
           />
         </Stack>
-      </FormSection>
-      <FormSection
-        id="automations-forbidden"
-        title={t("forbidden")}
-        description={t("forbiddenHint")}
-      >
-        <Field label={t("forbiddenTools")} help={t("forbiddenHelp")}>
-          <Textarea
-            code
-            rows={4}
-            value={forbiddenText}
-            onChange={(e) => setDraft((d) => ({ ...d, forbidden: e.target.value }))}
-          />
-        </Field>
       </FormSection>
       <AllTasks orgId={orgId} />
     </SettingsPage>

@@ -3,6 +3,7 @@ import { listExtensionPointDefaults } from "../extensions";
 import { listInvitations } from "../members";
 import { getModelsCatalog, listOrgPurposes, listPurposeAvailability } from "../models";
 import { listOrgNetworkAllowances } from "../org-network";
+import { getOrgSecurity } from "../org-security";
 import { getOrgSettings } from "../org-settings";
 import { listOrgAudit, listServiceTokens } from "../orgs";
 import { getOrgFilePreviewers } from "../previewers";
@@ -97,5 +98,12 @@ export const orgNetworkAllowancesQuery = (orgId: string) =>
   defineQuery({
     key: keys.org(orgId).networkAllowances(),
     fn: () => listOrgNetworkAllowances(orgId),
+    freshness: "orgConfig",
+  });
+
+export const orgSecurityQuery = (orgId: string, cursor?: string) =>
+  defineQuery({
+    key: keys.org(orgId).orgSecurity(cursor),
+    fn: () => getOrgSecurity(orgId, cursor),
     freshness: "orgConfig",
   });

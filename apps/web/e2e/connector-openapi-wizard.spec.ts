@@ -96,11 +96,15 @@ test("OpenAPI 连接器经安装向导接入（文档认证提示预填 API key�
   await actionRow(page).getByRole("button", { name: w.openConnector }).click();
   await expect(page).toHaveURL(/\/connectors\/[^/]+$/);
   await expect(
-    page.getByRole("combobox", {
-      name: designZh("toolPolicy.policyOf").replace("{tool}", "createPet"),
+    page.getByRole("switch", {
+      name: designZh("toolPolicy.enableOf").replace("{tool}", "createPet"),
     }),
-  ).toHaveAttribute("value", "ask");
-  await expect(page.getByText("deletePet", { exact: true })).toHaveCount(0);
+  ).toBeChecked();
+  await expect(
+    page.getByRole("switch", {
+      name: designZh("toolPolicy.enableOf").replace("{tool}", "deletePet"),
+    }),
+  ).toHaveCount(0);
 
   // 4. agent 调 POST 操作 → 审批 → 批准 → 回复含接口返回
   const input = await chatWithAgent(page, "Pets agent", "Pets");

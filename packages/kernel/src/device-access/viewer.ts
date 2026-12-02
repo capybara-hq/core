@@ -19,6 +19,7 @@ import { withOrgScope } from "../infra/database/org-scope.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER, KEYRING } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { DeviceServices } from "../sandbox/device-services.js";
 import { SandboxService, type StreamHold } from "../sandbox/sandbox.service.js";
 import { DeviceAccessService, type DeviceStreamTicket } from "./device-access.service.js";
 
@@ -394,6 +395,9 @@ export function parseTicketRecord(raw: unknown): DeviceStreamTicket | null {
     "extension",
   ] as const;
   for (const k of keys) if (typeof r[k] !== "string" || r[k] === "") return null;
+  const reach = r.projectReach;
+  if (reach !== undefined && reach !== "workspace" && reach !== "paths" && reach !== "machine")
+    return null;
   return {
     orgId: r.orgId as string,
     accountId: r.accountId as string,
@@ -401,6 +405,7 @@ export function parseTicketRecord(raw: unknown): DeviceStreamTicket | null {
     rootConversationId: r.rootConversationId as string,
     deviceId: r.deviceId as string,
     providerName: r.providerName as string,
+    ...(reach !== undefined && { projectReach: reach }),
     service: r.service as string,
     extension: r.extension as string,
   };
@@ -468,6 +473,7 @@ export class DeviceStreamViewers {
     @Inject(DeviceAccessService)
     private readonly access: Pick<DeviceAccessService, "takeTicket" | "ticketCheck">,
     @Inject(SandboxService) private readonly sandbox: Pick<SandboxService, "holdForStream">,
+    @Inject(DeviceServices) private readonly services: Pick<DeviceServices, "withConfirmedReach">,
     @Inject(DialInGateway)
     private readonly gateway: Pick<DialInGateway, "holdsLocally" | "holderAddress">,
     @Inject(DialInHandlers) private readonly handlers: Pick<DialInHandlers, "forDevice">,
@@ -722,10 +728,15 @@ export class DeviceStreamViewers {
     let stream: DeviceStream;
     try {
       // the provider knows the service by its id: the ticket's extension and service name
-      stream = await hold.p.openStream(
+      const service = deviceServiceId(record.extension, record.service);
+      stream = await this.services.withConfirmedReach(
+        record.orgId,
+        record.deviceId,
+        service,
         hold.h,
-        { service: deviceServiceId(record.extension, record.service) },
+        hold.p,
         hold.signal,
+        () => hold.p.openStream(hold.h, { service }, hold.signal),
       );
     } catch (err) {
       await hold.release();

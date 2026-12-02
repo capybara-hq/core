@@ -391,7 +391,7 @@ describe("Platform tool end to end", () => {
   it("(g) two calls with different params: each needs its own approval, none borrows another's", async () => {
     const conv = await conversation(owner);
     const a = { locale: "zh" };
-    const b = { sandboxToolPolicy: "ask" };
+    const b = { toolSearch: "off" };
     const msg = `tools:${JSON.stringify(
       [a, b].map((params) => ({
         name: "Platform",
@@ -412,14 +412,14 @@ describe("Platform tool end to end", () => {
       "second approval_requested",
     );
     expect(second.payload.approvalId).not.toBe(first.payload.approvalId);
-    const otherKey = firstKey === "locale" ? "sandboxToolPolicy" : "locale";
+    const otherKey = firstKey === "locale" ? "toolSearch" : "locale";
     expect(Object.keys((await inputOf(second.payload.approvalId)).params)).toEqual([otherKey]);
     const mid = await settingsOf(owner);
-    expect(mid[firstKey]).toBe(firstKey === "locale" ? "zh" : "ask");
-    expect(mid[otherKey]).toBe(otherKey === "locale" ? "en" : "allow");
+    expect(mid[firstKey]).toBe(firstKey === "locale" ? "zh" : "off");
+    expect(mid[otherKey]).toBe(otherKey === "locale" ? "en" : "on");
     await decide(owner, second.payload.approvalId, { decision: "deny" });
     await conv.finish();
-    expect((await settingsOf(owner))[otherKey]).toBe(otherKey === "locale" ? "en" : "allow");
+    expect((await settingsOf(owner))[otherKey]).toBe(otherKey === "locale" ? "en" : "on");
     await waitForEvent(db, conv.id, (e) => e.type === "run_finished");
   });
 });

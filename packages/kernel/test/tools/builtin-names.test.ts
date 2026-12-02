@@ -15,7 +15,6 @@ import {
   BUILTIN_TOOL_NAMES,
   CHILD_REMOVED_TOOLS,
   R3_FIXED_ASK_TOOL_KEYS,
-  SANDBOX_ASK_TOOL_NAMES,
   SANDBOX_TOOL_NAMES,
   WEB_TOOL_NAMES,
 } from "../../src/tools/builtin-names.js";
@@ -124,13 +123,9 @@ describe("builtin names", () => {
       "TaskList",
     ]);
     // reading or stopping a task changes nothing the person has not already approved
-    expect(SANDBOX_ASK_TOOL_NAMES.has("TaskOutput")).toBe(false);
-    expect(SANDBOX_ASK_TOOL_NAMES.has("TaskStop")).toBe(false);
     expect(BUILTIN_TOOL_KINDS.TaskOutput).toBe("task");
     expect(BUILTIN_TOOL_KINDS.TaskStop).toBe("command");
-    expect(SANDBOX_ASK_TOOL_NAMES.has("TaskList")).toBe(false);
     expect(BUILTIN_TOOL_KINDS.TaskList).toBe("task");
-    expect([...SANDBOX_ASK_TOOL_NAMES]).toEqual(["Bash", "Write", "Edit", "Deliver"]);
   });
 
   it("the tools BuiltinTools builds are exactly BUILTIN_TOOL_NAMES", () => {

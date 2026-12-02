@@ -63,12 +63,16 @@ export interface DispatchDeps {
   ) => Promise<DispatchCommit | null>;
 }
 
+/** Apply the tool admission fence to the one transaction that writes this dispatch. */
+export type DispatchAdmission = <T>(commit: () => Promise<T>) => Promise<T>;
+
 /** One dispatch's call. */
 export interface DispatchArgs {
   ctx: ToolStepContext;
   callId: string;
   input: AgentToolInputT;
   forSkill?: SkillForkDispatch;
+  admit?: DispatchAdmission;
   /**
    * The `Agent` call's own record (not for a fork invocation): the logged key its `tool_result`
    * keeps (the rc `agent` for a call logged before the rename), the `tool.called` audit's
@@ -717,7 +721,8 @@ export async function commit(
   child: ChildWriter,
 ): Promise<DispatchOutcome | null> {
   const { ctx } = a;
-  const out = await d.commitDispatch(a, plan, child);
+  const write = () => d.commitDispatch(a, plan, child);
+  const out = await (a.admit === undefined ? write() : a.admit(write));
   if (out === null) return null;
   if (out.kind === "existing") {
     // the child's job was owed with the first dispatch (a still queued child has it)
