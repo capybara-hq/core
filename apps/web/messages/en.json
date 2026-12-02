@@ -1740,6 +1740,8 @@
         "waiting": "Waiting for a super admin",
         "enableDescription": "The platform offers model services, but none is ready in this organization yet. Turn one on or finish its configuration under Settings → Models so agents can answer.",
         "askOrgAdmin": "The platform offers model services. You can use them once an org admin turns one on or configures it for this organization.",
+        "ownKeyDescription": "No model service is ready in this organization, and the platform has not configured one for it. Turn one on under Settings → Models and enter the organization's own API key so agents can answer.",
+        "askOrgAdminOwnKey": "No model service is ready in this organization yet. You can use one once an org admin turns it on under Settings → Models and enters the organization's own API key.",
         "enableAction": "Turn on",
         "noModelsOrgFix": "{problem}. Enter this organization's own configuration or turn a chat model on under Settings → Models so agents can answer.",
         "noModelsAdminFix": "{problem}. Check this model service's configuration and key under Admin → Models so agents can answer.",

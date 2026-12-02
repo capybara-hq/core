@@ -278,7 +278,9 @@ describe("the setup sidebar's steps per role (web-SSR spec §4)", () => {
     const notEnabled = {
       ...NOT_READY,
       modelProvider: "org_fixable" as const,
-      orgFixableProviders: [{ provider: "anthropic", reason: "not_enabled" as const }],
+      orgFixableProviders: [
+        { provider: "anthropic", reason: "not_enabled" as const, needsOrgConfig: false },
+      ],
       unusableProviders: [],
       agents: 0,
     };

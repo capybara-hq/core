@@ -517,7 +517,9 @@ describe("the checklist by role", () => {
       readiness: {
         ...NOT_READY,
         modelProvider: "org_fixable",
-        orgFixableProviders: [{ provider: "anthropic", reason: "needs_config" }],
+        orgFixableProviders: [
+          { provider: "anthropic", reason: "needs_config", needsOrgConfig: true },
+        ],
         unusableProviders: [],
         agents: 0,
       },
@@ -527,6 +529,30 @@ describe("the checklist by role", () => {
       "/settings/models",
     );
     expect(within(model).queryByRole("link", { name: s.model.enableAction })).toBeNull();
+    // the platform left the key empty: never "the platform provides models" (#1226)
+    expect(within(model).getByText(s.model.ownKeyDescription)).toBeTruthy();
+    expect(within(model).queryByText(s.model.enableDescription)).toBeNull();
+  });
+
+  it("every provider the org can switch on needs the org's own key: the copy says to add it, admin and member (#1226)", () => {
+    const ownKey = {
+      ...ORG_FIXABLE,
+      orgFixableProviders: [
+        { provider: "anthropic", reason: "not_enabled" as const, needsOrgConfig: true },
+      ],
+    };
+    renderFrame({ me: memberMe("admin"), readiness: ownKey });
+    let model = step(sl.steps.model);
+    expect(within(model).getByText(s.model.ownKeyDescription)).toBeTruthy();
+    expect(within(model).queryByText(s.model.enableDescription)).toBeNull();
+    expect(
+      within(model).getByRole("link", { name: s.model.enableAction }).getAttribute("href"),
+    ).toBe("/settings/models");
+    cleanup();
+    renderFrame({ me: memberMe("member"), readiness: ownKey });
+    model = step(sl.steps.model);
+    expect(within(model).getByText(s.model.askOrgAdminOwnKey)).toBeTruthy();
+    expect(within(model).queryByText(s.model.askOrgAdmin)).toBeNull();
   });
 
   it("a member waits for an org admin when the org can switch a provider on", () => {
