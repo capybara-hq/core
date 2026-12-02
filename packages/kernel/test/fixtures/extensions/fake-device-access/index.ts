@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import {
+  type DevicePersonScope,
   type DeviceServiceSpec,
   defineExtension,
   type ExtensionContext,
@@ -97,6 +98,14 @@ export function echoServiceSpec(): DeviceServiceSpec {
   };
 }
 
+/**
+ * The host echo service's spec: the same echo script, `host: true` (runs outside the device
+ * sandbox on the owner's machine) and, as a host spec must, no `env`.
+ */
+export function echoHostServiceSpec(): DeviceServiceSpec {
+  return { ...echoServiceSpec(), name: "echo-host", host: true };
+}
+
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
 
 export default defineExtension({
@@ -105,9 +114,23 @@ export default defineExtension({
   sdk: "^0.1.0-rc.0",
   provides: [],
   permissions: {
-    tools: ["navigate", "echo", "handoff", "grant", "site"],
-    deviceAccess: { services: ["echo"], loopbackPorts: true, siteAccess: true },
+    tools: ["navigate", "echo", "handoff", "grant", "site", "host_echo"],
+    deviceAccess: {
+      services: ["echo", "echo-host"],
+      loopbackPorts: true,
+      siteAccess: true,
+      hostServices: ["echo-host"],
+    },
+    ui: { views: ["host-echo-page"] },
   },
+  ui: [
+    {
+      id: "host-echo-page",
+      title: { zh: "主机回显", en: "Host echo" },
+      slot: "org.page",
+      kind: "view",
+    },
+  ],
   setup(ctx: ExtensionContext) {
     const echo = async (call: ToolCallContext, body: string): Promise<string> => {
       await ctx.deviceAccess.ensureService(call, echoServiceSpec());
@@ -118,6 +141,61 @@ export default defineExtension({
       });
       return new TextDecoder().decode(answer);
     };
+    const hostEcho = async (
+      at: ToolCallContext | DevicePersonScope,
+      body: string,
+    ): Promise<string> => {
+      await ctx.deviceAccess.ensureHostService(at, echoHostServiceSpec());
+      const answer = await ctx.deviceAccess.hostRequest(at, {
+        service: "echo-host",
+        body: new TextEncoder().encode(body),
+        timeoutMs: 10_000,
+      });
+      return new TextDecoder().decode(answer);
+    };
+    const refusal = (e: unknown) => {
+      const err = e as { code?: string; message?: string };
+      return `${err.code ?? "error"}: ${err.message ?? String(e)}`;
+    };
+    ctx.tools.register(
+      {
+        name: "host_echo",
+        description:
+          "Test only: sends text to the host echo service on the owner's personal machine.",
+        defaultPolicy: "allow",
+        inputSchema: {
+          type: "object",
+          properties: { text: { type: "string" } },
+          required: ["text"],
+        },
+      },
+      async (input, call) => {
+        try {
+          return text(await hostEcho(call, (input as { text: string }).text));
+        } catch (e) {
+          return text(refusal(e));
+        }
+      },
+    );
+    ctx.ui.view("host-echo-page", async () => ({
+      blocks: [{ type: "text", markdown: "Host echo" }],
+    }));
+    ctx.ui.action("host-echo-page", async (args) => {
+      if (args.scope === "platform") return { toast: { zh: "需要组织", en: "Needs an org" } };
+      const payload = args.payload as { deviceId?: string; text?: string } | undefined;
+      const message = (m: string) => ({ toast: { zh: m, en: m } });
+      if (payload?.deviceId === undefined) return message("deviceId is required");
+      try {
+        return message(
+          await hostEcho(
+            { orgId: args.orgId, accountId: args.accountId, deviceId: payload.deviceId },
+            payload.text ?? "page",
+          ),
+        );
+      } catch (e) {
+        return message(refusal(e));
+      }
+    });
     ctx.tools.register(
       {
         name: "site",
