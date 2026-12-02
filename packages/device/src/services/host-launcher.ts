@@ -1,9 +1,9 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
 import { type ProcessRow, parseProcessTable } from "../exec/mac-orphans.js";
-import { psLookup } from "../pid.js";
 import { writePrivate } from "../state.js";
 import type { ServiceLaunch, ServiceLauncher, ServiceProcess } from "./supervisor.js";
 
@@ -25,36 +25,68 @@ export const HOST_GROUP_GRACE_MS = 2_000;
 /** How often a stop checks whether the group it signalled is empty yet. */
 const GROUP_CHECK_MS = 25;
 
-/** How much a recorded start time may differ from the one `ps` reports (whole seconds). */
+/** How much a recorded start time may be off from the boot time (whole seconds). */
 const START_SLACK_MS = 2_000;
 
+/** The environment variable carrying a host launch's token (inherited by its descendants). */
+export const HOST_SERVICE_TOKEN_ENV = "CAPYBARA_HOST_SERVICE_TOKEN";
+
+/** A per-launch token: 128 random bits as hex. */
+const TOKEN_RE = /^[0-9a-f]{32}$/;
+
 /**
- * The guard that runs in the host service's process before its entry (`--import`): fd 3 is the
- * read end of a pipe whose write end only this program holds. When this program ends in any way
- * (an exit, a crash, SIGKILL), the kernel closes that end and the guard ends the service's process
- * group. It first starts a detached reaper outside the group (so a SIGTERM to the group cannot end
- * it, and it outlives the service) that SIGKILLs the whole group after `graceMs`. Then it sends
- * SIGTERM to the group. A member that ignores SIGTERM is killed even when the service itself exited
- * at once. The guard never holds the event loop open by itself.
+ * The reaper the lifeline guard starts (`node -e <this> <snapshot> <graceMs>`), detached and outside
+ * the service's group. The guard hands it a snapshot of the group's members taken as the lifeline
+ * closed (`<pid> <pgid> <start>` lines, from `ps` in UTC). After the grace it reads the process
+ * table again and SIGKILLs each process whose pid, group and start time are exactly as in the
+ * snapshot. A pid or group id reused in the meantime belongs to a process with another start time
+ * and is never signalled. If `ps` fails, nothing is sent.
  */
-function lifelineGuard(graceMs: number): string {
+export const REAPER_SOURCE =
+  'const{execFileSync}=require("node:child_process");' +
+  "const[snap,ms]=process.argv.slice(1);" +
+  'const norm=(l)=>l.trim().replace(/\\s+/g," ");' +
+  'const want=new Set(String(snap).split("\\n").map(norm).filter(Boolean));' +
+  "setTimeout(()=>{let now;" +
+  'try{now=execFileSync("/bin/ps",["-axo","pid=,pgid=,lstart="],{encoding:"utf8",env:{LC_ALL:"C",TZ:"UTC0"}})}catch{return}' +
+  'for(const l of now.split("\\n")){const t=norm(l);if(t&&want.has(t)){try{process.kill(Number(t.split(" ")[0]),"SIGKILL")}catch{}}}' +
+  "},Number(ms));";
+
+/**
+ * The guard that runs in the host service's process before its entry (`--import`). fd 3 is the
+ * read end of a pipe whose write end only this program holds. When this program ends in any way
+ * (an exit, a crash, SIGKILL), the kernel closes that end and the guard ends the service's group:
+ * 1. It snapshots the group's members (pid, group, start time).
+ * 2. It starts the {@link REAPER_SOURCE} reaper with that snapshot, detached and outside the group,
+ *    so the group's SIGTERM cannot end it and it outlives the service.
+ * 3. It sends SIGTERM to the group.
+ *
+ * After the grace, the reaper SIGKILLs every snapshotted member still running as itself, so a
+ * member that ignores SIGTERM is killed even when the service itself exited at once. The
+ * launch's token ends the guard as a comment, so the service's command line carries it
+ * ({@link sweepHostLeftovers}). The guard never holds the event loop open by itself.
+ */
+function lifelineGuard(graceMs: number, token: string): string {
   const ms = Math.max(0, Math.floor(graceMs));
   return (
-    'import{Socket}from"node:net";import{spawn}from"node:child_process";' +
+    'import{Socket}from"node:net";import{spawn,execFileSync}from"node:child_process";' +
     "const l=new Socket({fd:3,readable:true,writable:false});" +
     'l.on("error",()=>{});' +
     "let ending=false;" +
-    "const end=()=>{if(ending)return;ending=true;const g=process.pid;" +
-    `try{spawn(process.execPath,["-e","setTimeout(()=>{try{process.kill(-"+g+",\\"SIGKILL\\")}catch{}},${ms})"],{detached:true,stdio:"ignore",env:{}}).unref()}catch{}` +
+    'const end=()=>{if(ending)return;ending=true;const g=process.pid;let snap="";' +
+    'try{snap=execFileSync("/bin/ps",["-axo","pid=,pgid=,lstart="],{encoding:"utf8",env:{LC_ALL:"C",TZ:"UTC0"}})' +
+    '.split("\\n").filter((x)=>x.trim().split(/\\s+/)[1]===String(g)).join("\\n")}catch{}' +
+    `try{const r=spawn(process.execPath,["-e",${JSON.stringify(REAPER_SOURCE)},snap,"${ms}"],{detached:true,stdio:"ignore",env:{}});r.on("error",()=>{});r.unref()}catch{}` +
     'try{process.kill(-g,"SIGTERM")}catch{}' +
     `setTimeout(()=>{try{process.kill(-g,"SIGKILL")}catch{}process.exit(1)},${ms}).unref()};` +
-    'l.once("end",end);l.once("close",end);l.resume();l.unref();'
+    'l.once("end",end);l.once("close",end);l.resume();l.unref();' +
+    `//${token}`
   );
 }
 
 /** The node option that loads the lifeline guard before the service's entry. */
-export function lifelineImport(graceMs: number = HOST_GROUP_GRACE_MS): string {
-  return `--import=data:text/javascript,${encodeURIComponent(lifelineGuard(graceMs))}`;
+export function lifelineImport(graceMs: number = HOST_GROUP_GRACE_MS, token = ""): string {
+  return `--import=data:text/javascript,${encodeURIComponent(lifelineGuard(graceMs, token))}`;
 }
 
 export interface HostServiceLauncherOptions {
@@ -62,8 +94,8 @@ export interface HostServiceLauncherOptions {
   loginEnv: () => Promise<Record<string, string>>;
   /**
    * Where each running host process is recorded (`<name>.json`: pid, process group, start time,
-   * entry) until it and its group are gone: the connection's directory, which sandboxed work can
-   * neither read nor write. The next program start kills what a previous run left
+   * entry, token) until it and its group are gone: the connection's directory, which sandboxed
+   * work can neither read nor write. The next program start kills what a previous run left
    * ({@link sweepHostLeftovers}).
    */
   recordDir?: string;
@@ -82,8 +114,13 @@ export interface HostProcessRecord {
   pgid: number;
   /** Start time in epoch milliseconds as the process table reports it (whole seconds). */
   startMs: number;
-  /** The entry it runs (its command line contains it). */
+  /** The entry it runs. */
   entry: string;
+  /**
+   * The launch's random token: on the service's command line (the guard's comment) and in the
+   * environment of the service and its descendants ({@link HOST_SERVICE_TOKEN_ENV}).
+   */
+  token: string;
 }
 
 /** Records a running host process (sync: before anything else can end this program). */
@@ -99,6 +136,53 @@ function dropRecord(dir: string, name: string, pid: number): void {
     if (rec.pid === pid) rmSync(file, { force: true });
   } catch {
     // already gone, or not ours to judge: the next start's sweep reads it
+  }
+}
+
+/** One process as the sweep sees it: its pid and what `ps` shows of it (arguments, environment). */
+export interface SweepProcess {
+  pid: number;
+  /** The command line, and its environment where the system shows it (`ps -E`). */
+  text: string;
+}
+
+/**
+ * This user's processes with their command lines and, where the system shows it, their
+ * environment (`ps -E`; macOS shows no other process's environment, so there only the command
+ * line counts). Throws when `ps` fails.
+ */
+export function readSweepProcesses(): SweepProcess[] {
+  const out = execFileSync(
+    "/bin/ps",
+    ["-wwE", "-U", String(process.getuid?.() ?? 0), "-o", "pid=,command="],
+    {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 10_000,
+      maxBuffer: 64 * 1024 * 1024,
+      env: { LC_ALL: "C" },
+    },
+  );
+  const rows: SweepProcess[] = [];
+  for (const line of out.split("\n")) {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (m) rows.push({ pid: Number(m[1]), text: m[2] as string });
+  }
+  return rows;
+}
+
+/** When the system booted (epoch milliseconds, `kern.boottime`), or undefined when unreadable. */
+export function bootTimeMs(): number | undefined {
+  try {
+    const out = execFileSync("/usr/sbin/sysctl", ["-n", "kern.boottime"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 5_000,
+    });
+    const m = /sec\s*=\s*(\d+)/.exec(out);
+    return m ? Number(m[1]) * 1000 : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -130,44 +214,23 @@ function processRow(pid: number): ProcessRow | undefined {
 }
 
 /**
- * Whether a recorded host process's group still runs and is provably the one recorded. If the
- * recorded leader still runs, it must have the recorded start time, process group and entry (a
- * reused pid is not ours). If the leader is gone, its group may still hold members (descendants
- * that ignored SIGTERM). A process group id is not reused while the group has members, and no live
- * process may lead it (pid = pgid: a new group of that id), and every member must have started no
- * earlier than the recorded leader (a descendant cannot be older than its ancestor).
- */
-export function recordedGroupIsOurs(
-  rec: HostProcessRecord,
-  table: readonly ProcessRow[],
-  command: (pid: number) => string | undefined,
-): boolean {
-  const leader = table.find((r) => r.pid === rec.pid);
-  if (leader)
-    return (
-      leader.pgid === rec.pgid &&
-      Math.abs(leader.startMs - rec.startMs) <= START_SLACK_MS &&
-      (command(rec.pid) ?? "").includes(rec.entry)
-    );
-  if (table.some((r) => r.pid === rec.pgid)) return false;
-  const members = table.filter((r) => r.pgid === rec.pgid);
-  return members.length > 0 && members.every((m) => m.startMs >= rec.startMs - START_SLACK_MS);
-}
-
-/**
- * Kills every host process group a previous run of this program recorded in `dir` that still runs
- * and is provably the recorded one ({@link recordedGroupIsOurs}): the whole group with SIGKILL,
- * whether or not its leader is still alive. Then it drops the records. Called when the program
- * starts, before any service is launched. No host service runs while its connection's program does
- * not: the lifeline guard ends them when the program dies, and this catches any that outlived it
- * anyway. Returns the process groups it killed.
+ * Kills the processes a previous run of this program left, and only those: a process is killed
+ * only when what `ps` shows of it carries a recorded launch's token, i.e. its command line (the
+ * service process: the guard's comment) or its environment where the system shows it (its
+ * descendants inherit {@link HOST_SERVICE_TOKEN_ENV}). A process whose token cannot be read is
+ * never killed: a reused pid or process group of an unrelated process cannot carry a 128-bit
+ * random token. A record from before the last boot is dropped without killing anything (no
+ * process of that run can still exist). If `ps` fails, the sweep logs, kills nothing and keeps the
+ * records for the next start. Called when the program starts, before any service is launched; the
+ * lifeline guard is the first defense, this the backstop. Returns the pids it killed.
  */
 export function sweepHostLeftovers(
   dir: string,
   o: {
-    table?: () => ProcessRow[];
-    command?: (pid: number) => string | undefined;
+    processes?: () => SweepProcess[];
+    bootMs?: () => number | undefined;
     kill?: typeof process.kill;
+    warn?: (line: string) => void;
   } = {},
 ): number[] {
   let entries: string[];
@@ -176,41 +239,56 @@ export function sweepHostLeftovers(
   } catch {
     return [];
   }
-  const records = entries.filter(
-    (e) => e.endsWith(".json") && DEVICE_SERVICE_ID_RE.test(e.slice(0, -5)),
-  );
-  if (records.length === 0) return [];
-  const table = (o.table ?? (() => readProcessTable()))();
-  const command = o.command ?? ((pid: number) => psLookup(pid)?.command);
-  const kill = o.kill ?? process.kill;
-  const killed: number[] = [];
-  for (const entry of records) {
-    const file = join(dir, entry);
+  const files = entries
+    .filter((e) => e.endsWith(".json") && DEVICE_SERVICE_ID_RE.test(e.slice(0, -5)))
+    .map((e) => join(dir, e));
+  if (files.length === 0) return [];
+  const boot = (o.bootMs ?? bootTimeMs)();
+  const tokens: string[] = [];
+  for (const file of files) {
     let rec: Partial<HostProcessRecord> | undefined;
     try {
       rec = JSON.parse(readFileSync(file, "utf8")) as Partial<HostProcessRecord>;
     } catch {
       rec = undefined;
     }
-    if (
-      rec &&
-      [rec.pid, rec.pgid, rec.startMs].every(
-        (n) => typeof n === "number" && Number.isSafeInteger(n),
-      ) &&
-      (rec.pid as number) > 1 &&
-      (rec.pgid as number) > 1 &&
-      typeof rec.entry === "string" &&
-      recordedGroupIsOurs(rec as HostProcessRecord, table, command)
-    ) {
-      try {
-        kill(-(rec.pgid as number), "SIGKILL");
-        killed.push(rec.pgid as number);
-      } catch {
-        // gone meanwhile
-      }
-    }
-    rmSync(file, { force: true });
+    const valid =
+      rec !== undefined &&
+      typeof rec.token === "string" &&
+      TOKEN_RE.test(rec.token) &&
+      typeof rec.startMs === "number" &&
+      Number.isSafeInteger(rec.startMs);
+    // a run from before the last boot left nothing running
+    if (valid && (boot === undefined || (rec?.startMs as number) >= boot - START_SLACK_MS))
+      tokens.push(rec?.token as string);
   }
+  if (tokens.length === 0) {
+    for (const file of files) rmSync(file, { force: true });
+    return [];
+  }
+  let processes: SweepProcess[];
+  try {
+    processes = (o.processes ?? readSweepProcesses)();
+  } catch (error) {
+    // nothing is killed on a guess; the records stay for the next start
+    o.warn?.(
+      `Cannot read the process table to stop host services left by a previous run: ${(error as Error).message}`,
+    );
+    return [];
+  }
+  const kill = o.kill ?? process.kill;
+  const killed: number[] = [];
+  for (const p of processes) {
+    if (p.pid <= 1 || p.pid === process.pid) continue;
+    if (!tokens.some((t) => p.text.includes(t))) continue;
+    try {
+      kill(p.pid, "SIGKILL");
+      killed.push(p.pid);
+    } catch {
+      // gone meanwhile
+    }
+  }
+  for (const file of files) rmSync(file, { force: true });
   return killed;
 }
 
@@ -231,8 +309,9 @@ export function sweepHostLeftovers(
  * Lifetime: no host service outlives this program. The child gets a lifeline (fd 3, a pipe only
  * this program writes) watched by a guard loaded before its entry ({@link lifelineImport}): when
  * this program dies, even by SIGKILL, the pipe closes and the guard ends the group. Each running
- * process is also recorded (pid, group, start time, entry) in the connection's directory. The next
- * program start kills any recorded group still running ({@link sweepHostLeftovers}).
+ * process is also recorded (pid, group, start time, entry, launch token) in the connection's
+ * directory. The next program start kills what still carries a recorded token
+ * ({@link sweepHostLeftovers}).
  */
 export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLauncher {
   const groupGraceMs = o.groupGraceMs ?? HOST_GROUP_GRACE_MS;
@@ -247,10 +326,13 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
       const [command, ...args] = req.argv;
       if (command === undefined) throw new Error(`The host service ${req.name} has no command`);
       const entry = args[0];
+      // proves at the next start that a process left running belongs to this launch
+      const token = randomBytes(16).toString("hex");
       // the guard runs first: a node option, set here, never from the request
-      const child = spawn(command, [lifelineImport(o.lifelineGraceMs ?? groupGraceMs), ...args], {
+      const guard = lifelineImport(o.lifelineGraceMs ?? groupGraceMs, token);
+      const child = spawn(command, [guard, ...args], {
         cwd: req.cwd,
-        env: { ...login, ...req.env },
+        env: { ...login, ...req.env, [HOST_SERVICE_TOKEN_ENV]: token },
         stdio: ["ignore", "pipe", "pipe", "pipe"],
         detached: true,
       });
@@ -315,6 +397,7 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
             pgid: child.pid,
             startMs: row?.startMs ?? Math.floor(Date.now() / 1000) * 1000,
             entry,
+            token,
           });
         } catch (error) {
           // a process that cannot be recorded is not left running

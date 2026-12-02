@@ -405,11 +405,11 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   // this program left running (it died without stopping them) is killed now, before anything starts
   const hostRecordDir = join(stateDir, HOST_RECORD_DIR);
   if (hostServices) {
-    const killed = sweepHostLeftovers(hostRecordDir);
+    const log = o.log ?? ((line: string) => console.error(line));
+    // a failure to read the process table is logged and never blocks the start
+    const killed = sweepHostLeftovers(hostRecordDir, { warn: log });
     if (killed.length > 0)
-      (o.log ?? ((line: string) => console.error(line)))(
-        `Stopped ${killed.length} host service process(es) left by a previous run`,
-      );
+      log(`Stopped ${killed.length} host service process(es) left by a previous run`);
   }
   const hostLauncher = hostServiceLauncher({
     loginEnv: loginEnvironment(),

@@ -21,8 +21,8 @@ import { HOST_CONSENT_FILE, HostConsentStore } from "../src/services/host-consen
 import {
   hostServiceLauncher,
   parseEnvZero,
+  REAPER_SOURCE,
   readProcessTable,
-  recordedGroupIsOurs,
   recordHostProcess,
   sweepHostLeftovers,
 } from "../src/services/host-launcher.js";
@@ -518,20 +518,22 @@ it("leftover host processes from a killed run are stopped at start", async () =>
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const entry = join(dir, "main.cjs");
   await writeFile(entry, "setInterval(() => {}, 1000);\n");
-  // a host process whose program died without stopping it (no lifeline: it would stay)
-  const leftover = spawn(process.execPath, [entry], { detached: true, stdio: "ignore" });
+  // a host process whose program died without stopping it (no lifeline: it would stay); its
+  // command line carries its launch token, as the guard's comment does
+  const token = TOKEN_A;
+  const leftover = spawn(process.execPath, [entry, token], { detached: true, stdio: "ignore" });
   const gone = new Promise((resolve) => leftover.once("exit", resolve));
   cleanups.push(async () => leftover.kill("SIGKILL"));
   const pid = leftover.pid as number;
   const records = join(dir, "run");
-  recordHostProcess(records, KEY, { pid, pgid: pid, startMs: startOf(pid), entry });
-  // a record whose pid now names another process (this one, started at another time) is dropped,
-  // never killed
+  recordHostProcess(records, KEY, { pid, pgid: pid, startMs: startOf(pid), entry, token });
+  // a record naming this live process by pid, with another token: never killed
   recordHostProcess(records, "ext.other", {
     pid: process.pid,
     pgid: process.pid,
-    startMs: 0,
+    startMs: startOf(process.pid),
     entry,
+    token: TOKEN_B,
   });
   expect(sweepHostLeftovers(records)).toEqual([pid]);
   await gone;
@@ -633,6 +635,9 @@ it("the per-connection consent file is outside every sandbox write root the devi
   expect(ceiling.restrictedDeniedReadRoots.some((d) => inside(consentFile, d))).toBe(true);
 });
 
+const TOKEN_A = "a".repeat(32);
+const TOKEN_B = "b".repeat(32);
+
 /** The start time of `pid` as the process table reports it. */
 const startOf = (pid: number) =>
   (readProcessTable(pid).find((r) => r.pid === pid) as { startMs: number }).startMs;
@@ -661,9 +666,10 @@ async function stubbornService() {
     'process.on("SIGTERM", () => {}); process.stdout.write("ready " + process.pid + "\\n"); setInterval(() => {}, 1000);\n',
   );
   const entry = join(dir, "main.cjs");
+  // the child gets main's first argument (a token, in the sweep test) on its command line
   await writeFile(
     entry,
-    'require("node:child_process").spawn(process.execPath, [require("node:path").join(__dirname, "gc.cjs")], { stdio: ["ignore", "inherit", "inherit"] }); setInterval(() => {}, 1000);\n',
+    'require("node:child_process").spawn(process.execPath, [require("node:path").join(__dirname, "gc.cjs"), ...process.argv.slice(2)], { stdio: ["ignore", "inherit", "inherit"] }); setInterval(() => {}, 1000);\n',
   );
   return { dir, entry };
 }
@@ -734,10 +740,12 @@ it("explicit stop kills a SIGTERM-ignoring grandchild after the leader exits", a
   await untilGone(gc);
 });
 
-it("the start sweep kills a leftover group whose leader is gone", async () => {
+it("the start sweep kills a leftover process carrying the token after its leader is gone", async () => {
   const { dir, entry } = await stubbornService();
-  // a host service of a run that died, started without a lifeline; then its leader dies too
-  const leader = spawn(process.execPath, [entry], {
+  // a host service of a run that died, started without a lifeline; then its leader dies too. Its
+  // child shows the token (macOS shows no other process's environment, so on the command line)
+  const token = TOKEN_A;
+  const leader = spawn(process.execPath, [entry, token], {
     detached: true,
     stdio: ["ignore", "pipe", "ignore"],
   });
@@ -749,37 +757,115 @@ it("the start sweep kills a leftover group whose leader is gone", async () => {
     } catch {}
   });
   const records = join(dir, "run");
-  recordHostProcess(records, KEY, { pid, pgid: pid, startMs: startOf(pid), entry });
+  recordHostProcess(records, KEY, { pid, pgid: pid, startMs: startOf(pid), entry, token });
   const exited = new Promise((resolve) => leader.once("exit", resolve));
   process.kill(pid, "SIGKILL");
   await exited;
-  expect(sweepHostLeftovers(records)).toEqual([pid]);
+  expect(sweepHostLeftovers(records)).toEqual([gc]);
   await untilGone(gc);
   expect(readdirSync(records)).toEqual([]);
 });
 
-it("the sweep never kills a group it cannot prove is the recorded one", () => {
-  const rec = { pid: 500, pgid: 500, startMs: 10_000, entry: "/x/main.cjs" };
-  const row = (pid: number, pgid: number, startMs: number) => ({ pid, ppid: 1, pgid, startMs });
-  const cmd = () => "node /x/main.cjs";
-  // the leader alive and recorded: ours
-  expect(recordedGroupIsOurs(rec, [row(500, 500, 10_000)], cmd)).toBe(true);
-  // the pid reused by a later process: not ours
-  expect(recordedGroupIsOurs(rec, [row(500, 500, 99_000)], cmd)).toBe(false);
-  expect(recordedGroupIsOurs(rec, [row(500, 500, 10_000)], () => "node /y.cjs")).toBe(false);
-  // the leader gone, a descendant left in the group: ours
-  expect(recordedGroupIsOurs(rec, [row(501, 500, 11_000)], cmd)).toBe(true);
-  // a member older than the recorded leader cannot descend from it
-  expect(recordedGroupIsOurs(rec, [row(501, 500, 1_000)], cmd)).toBe(false);
-  // nothing of the group left
-  expect(recordedGroupIsOurs(rec, [row(600, 600, 11_000)], cmd)).toBe(false);
-  // the sweep sends nothing for a record it cannot prove
+/** A record directory holding one record of `token`, started `startMs`. */
+async function recordsOf(token: string, startMs = Date.now()) {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "cap-rec-")));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  recordHostProcess(dir, KEY, { pid: 500, pgid: 500, startMs, entry: "/x/main.cjs", token });
+  return dir;
+}
+const recordingKill = (sent: number[]) =>
+  ((pid: number) => {
+    sent.push(pid);
+    return true;
+  }) as unknown as typeof process.kill;
+
+it("the sweep leaves a reused pgid without the token alone", async () => {
+  const dir = await recordsOf(TOKEN_A);
+  const sent: number[] = [];
+  const killed = sweepHostLeftovers(dir, {
+    bootMs: () => 0,
+    processes: () => [
+      // the recorded pid and group id, now another process: no token, never touched
+      { pid: 500, text: "/usr/bin/other --serve" },
+      { pid: 501, text: "/usr/bin/other-child" },
+      // another launch's token is not this record's
+      { pid: 502, text: `node x //${TOKEN_B}` },
+      // the record's token on a command line, or in an environment ps shows
+      { pid: 503, text: `node --import=data:text/javascript,...%2F%2F${TOKEN_A} /x/main.cjs` },
+      { pid: 504, text: `claude --resume HOME=/h CAPYBARA_HOST_SERVICE_TOKEN=${TOKEN_A}` },
+    ],
+    kill: recordingKill(sent),
+  });
+  expect(killed).toEqual([503, 504]);
+  expect(sent).toEqual([503, 504]);
+  expect(readdirSync(dir)).toEqual([]);
+});
+
+it("the sweep drops records from before the last boot", async () => {
+  const dir = await recordsOf(TOKEN_A, 1_000_000);
+  const sent: number[] = [];
+  let listed = false;
+  expect(
+    sweepHostLeftovers(dir, {
+      bootMs: () => 2_000_000_000,
+      processes: () => {
+        listed = true;
+        return [{ pid: 503, text: `node //${TOKEN_A}` }];
+      },
+      kill: recordingKill(sent),
+    }),
+  ).toEqual([]);
+  // nothing of that run can exist: no process is even looked at, and the record goes
+  expect(listed).toBe(false);
+  expect(sent).toEqual([]);
+  expect(readdirSync(dir)).toEqual([]);
+});
+
+it("a ps failure does not block start", async () => {
+  const dir = await recordsOf(TOKEN_A);
+  const warnings: string[] = [];
   const sent: number[] = [];
   expect(
-    sweepHostLeftovers("/nonexistent-dir-for-sure", {
-      table: () => [],
-      kill: ((p: number) => sent.push(p)) as unknown as typeof process.kill,
+    sweepHostLeftovers(dir, {
+      bootMs: () => 0,
+      processes: () => {
+        throw new Error("ps: operation not permitted");
+      },
+      kill: recordingKill(sent),
+      warn: (l) => warnings.push(l),
     }),
   ).toEqual([]);
   expect(sent).toEqual([]);
+  expect(warnings.join("\n")).toMatch(/Cannot read the process table.*operation not permitted/);
+  // kept for the next start
+  expect(readdirSync(dir)).toEqual([`${KEY}.json`]);
+});
+
+it("the lifeline reaper kills only the members it saw, as they were", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "cap-reap-")));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  const entry = join(dir, "idle.cjs");
+  await writeFile(entry, "setInterval(() => {}, 1000);\n");
+  const victim = spawn(process.execPath, [entry], { detached: true, stdio: "ignore" });
+  const bystander = spawn(process.execPath, [entry], { detached: true, stdio: "ignore" });
+  cleanups.push(async () => {
+    victim.kill("SIGKILL");
+    bystander.kill("SIGKILL");
+  });
+  // the snapshot as the guard takes it: `ps -axo pid=,pgid=,lstart=` lines
+  const { execFileSync } = await import("node:child_process");
+  const table = execFileSync("/bin/ps", ["-axo", "pid=,pgid=,lstart="], {
+    encoding: "utf8",
+    env: { LC_ALL: "C", TZ: "UTC0" },
+  }).split("\n");
+  const of = (pid: number) => table.find((l) => l.trim().split(/\s+/)[0] === String(pid)) as string;
+  // the bystander's pid with another start time: a reused pid, never signalled
+  const reused = of(bystander.pid as number).replace(/\d{4}\s*$/, "1999");
+  const snapshot = [of(victim.pid as number), reused].join("\n");
+  const victimGone = new Promise((resolve) => victim.once("exit", resolve));
+  const reaper = spawn(process.execPath, ["-e", REAPER_SOURCE, snapshot, "0"], { stdio: "ignore" });
+  await new Promise((resolve) => reaper.once("exit", resolve));
+  await victimGone;
+  // still running, not even a zombie (the process table leaves those out)
+  expect(readProcessTable(bystander.pid as number)).toHaveLength(1);
 });
