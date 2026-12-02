@@ -155,7 +155,8 @@ states, the check), and the routes and pages in two batches:
 2. The other tables: the ones read by cursor today (accounts, agents, connectors, trajectories,
    eval runs), and the platform's orgs list and an org's members, which load whole today but grow
    without bound (an enterprise org has thousands of members), so they move to §2.3 with a search
-   field; then the client-paged ones (§2.4).
+   field; then the client-paged ones (§2.4), among them the admin component tables (技能, 连接器模板,
+   主题: one shared `ComponentsTable`, paged per owner tab).
 
 ## 6. Decisions (maintainer, 2026-12-02)
 
