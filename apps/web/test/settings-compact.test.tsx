@@ -108,32 +108,40 @@ describe("org settings tables at 390", () => {
     expect(part("trailing")).toContain(en.tokens.noExpiry);
   });
 
-  it("audit: the action leads, the actor and the time under it", async () => {
+  it("audit: the action leads, the actor under it, the target as meta, the time at the end", async () => {
     resetNavigation("/settings/audit");
+    window.history.replaceState(null, "", "/settings/audit");
     stubApi({
-      [`GET ${O}/audit?limit=20`]: () =>
+      [`GET ${O}/audit`]: () =>
         json(200, {
-          events: [
+          items: [
             {
               id: "9",
               at: T,
-              actor: { id: "a1", name: "Grant", email: null },
+              actor: { id: "a1", name: "Grant", email: null, avatarUrl: null },
               viaToken: false,
               viaAgent: false,
               action: "org.created",
               target: "x",
+              targetLabel: "Acme",
+              targetDeleted: false,
             },
           ],
-          next: null,
+          page: 1,
+          size: 20,
+          total: 1,
+          totalCapped: false,
+          asOf: "9",
+          newer: 0,
         }),
+      [`GET ${O}/audit/actors`]: () => json(200, { accounts: [], tokens: [], truncated: false }),
     });
     await renderRouteWithCache("/settings/audit", lastStubRoutes(), { me: admin });
-    await screen.findByText("Grant");
+    await screen.findAllByText("Grant");
     expect(part("title").join()).toContain(en.admin.audit.actions.orgCreated);
-    // the subtitle follows the shared column order: time, then actor
-    const subtitle = part("subtitle").join();
-    expect(subtitle).toMatch(/^2026-.+ · G?Grant$/);
-    expect(subtitle.indexOf("2026")).toBeLessThan(subtitle.indexOf("Grant"));
+    expect(part("subtitle").join()).toMatch(/^G?Grant$/);
+    expect(part("meta").join()).toContain("Acme");
+    expect(part("trailing").join()).toMatch(/^2026-/);
   });
 
   it("automations: the task leads, its owner under it, the state at the end", async () => {
@@ -214,55 +222,75 @@ describe("org settings tables at 390", () => {
     const EVENT = (id: string, name: string) => ({
       id,
       at: T,
-      actor: { id: "a1", name, email: null },
+      actor: { id: "a1", name, email: null, avatarUrl: null },
       viaToken: false,
       viaAgent: false,
       action: "org.created",
       target: "x",
+      targetLabel: null,
+      targetDeleted: false,
     });
+    const PAGE = (items: ReturnType<typeof EVENT>[], page: number) => ({
+      items,
+      page,
+      size: 20,
+      total: 21,
+      totalCapped: false,
+      asOf: "29",
+      newer: 0,
+    });
+    const FIRST = PAGE(
+      Array.from({ length: 20 }, (_, i) => EVENT(String(29 - i), "First")),
+      1,
+    );
+    const ACTORS = { accounts: [], tokens: [], truncated: false };
+    const SECOND = `${O}/audit?page=2&size=20&asOf=29`;
 
-    it("reads the next page as the end comes into view and stops at the end of the list", async () => {
+    it("reads the next page under the snapshot as the end comes into view and stops at the end of the list", async () => {
       resetNavigation("/settings/audit");
+      window.history.replaceState(null, "", "/settings/audit");
       const browser = stubApi({
-        [`GET ${O}/audit?limit=20&after=9`]: () =>
-          json(200, { events: [EVENT("8", "Second")], next: null }),
+        [`GET ${SECOND}`]: () => json(200, PAGE([EVENT("9", "Second")], 2)),
       });
       await renderRouteWithCache(
         "/settings/audit",
         {
-          [`GET ${O}/audit?limit=20`]: () =>
-            json(200, { events: [EVENT("9", "First")], next: "9" }),
+          [`GET ${O}/audit`]: () => json(200, FIRST),
+          [`GET ${O}/audit/actors`]: () => json(200, ACTORS),
         },
         { me: admin },
       );
-      expect(await screen.findByText("Second")).toBeTruthy();
-      expect(browser.map((c) => c.url)).toEqual([`${O}/audit?limit=20&after=9`]);
+      expect((await screen.findAllByText("Second")).length).toBeGreaterThan(0);
+      expect(browser.map((c) => c.url)).toEqual([SECOND]);
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      // appended: the address stays on page 1
+      expect(window.location.search).toBe("");
     });
 
     it("a failed read shows the error with Retry, and Retry reads the page again", async () => {
       resetNavigation("/settings/audit");
+      window.history.replaceState(null, "", "/settings/audit");
       let attempts = 0;
       const browser = stubApi({
-        [`GET ${O}/audit?limit=20&after=9`]: () => {
+        [`GET ${SECOND}`]: () => {
           attempts += 1;
           return attempts === 1
             ? json(403, { error: { code: "forbidden", message: "no" } })
-            : json(200, { events: [EVENT("8", "Second")], next: null });
+            : json(200, PAGE([EVENT("9", "Second")], 2));
         },
       });
       await renderRouteWithCache(
         "/settings/audit",
         {
-          [`GET ${O}/audit?limit=20`]: () =>
-            json(200, { events: [EVENT("9", "First")], next: "9" }),
+          [`GET ${O}/audit`]: () => json(200, FIRST),
+          [`GET ${O}/audit/actors`]: () => json(200, ACTORS),
         },
         { me: admin },
       );
       const retry = await screen.findByRole("button", { name: "Retry" });
       expect(screen.queryByText("Second")).toBeNull();
       await userEvent.setup().click(retry);
-      expect(await screen.findByText("Second")).toBeTruthy();
+      expect((await screen.findAllByText("Second")).length).toBeGreaterThan(0);
       expect(browser).toHaveLength(2);
     });
   });

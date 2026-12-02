@@ -97,7 +97,17 @@ function shellRoutes(readiness: typeof READY, extra: Parameters<typeof serverRou
     // reads before its redirect)
     [`GET ${O}/network-allowances`]: () => json(200, { allowances: [] }),
     [`GET ${O}/automations?all=true`]: () => json(200, { automations: [] }),
-    [`GET ${O}/audit?limit=20`]: () => json(200, { events: [], next: null }),
+    [`GET ${O}/audit`]: () =>
+      json(200, {
+        items: [],
+        page: 1,
+        size: 20,
+        total: 0,
+        totalCapped: false,
+        asOf: "0",
+        newer: 0,
+      }),
+    [`GET ${O}/audit/actors`]: () => json(200, { accounts: [], tokens: [], truncated: false }),
     [`GET ${O}/automations/event-sources`]: () => json(200, { sources: [] }),
     // and the admin console's /admin/extensions (the deployment's extensions)
     "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),

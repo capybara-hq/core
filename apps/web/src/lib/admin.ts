@@ -1,5 +1,6 @@
 import type { ExtensionStatus } from "./admin-extensions";
 import { apiFetch } from "./api";
+import { auditSearchOf, type PlatformAuditFilters } from "./audit-filters";
 import type { LocalizedName } from "./catalog";
 import type { CompactionSettings, CompactionSettingsPatch } from "./compaction";
 import type { PlatformBudgets } from "./model-budgets";
@@ -9,6 +10,7 @@ import type {
   DevicesNetworkView,
   DevicesOutsideSandboxView,
 } from "./org-settings";
+import type { PagedArgs } from "./paged-url";
 import type { DeviceProjectReach, PermissionProfile } from "./permissions";
 import { DEFAULT_PLATFORM_NAME } from "./platform-icons";
 import type { PlatformRetention } from "./retention";
@@ -241,11 +243,13 @@ export interface AdminUsageWeek {
 }
 
 /**
- * One audit event (`GET /admin/audit`: the platform's events; `GET /orgs/:orgId/audit`: an org's):
- * who (null: the kernel), whether through a personal token or their agent, the action and its
- * target. Never the event's detail.
+ * One audit event (`GET /admin/audit`: the platform's events or an org's; `GET /orgs/:orgId/audit`:
+ * an org's): who (null: the kernel), whether through a token or their agent, the action and its
+ * target, with the target's name when the kernel knows it (table pagination spec §3.1). Never the
+ * event's detail.
  */
 export interface AuditEvent {
+  /** The event id (also the snapshot key `asOf`). */
   id: string;
   at: string;
   actor: { id: string; name: string | null; email: string | null; avatarUrl: string | null } | null;
@@ -253,12 +257,30 @@ export interface AuditEvent {
   viaAgent: boolean;
   action: string;
   target: string | null;
+  /** The target's name when the kernel knows the kind of object; null otherwise. */
+  targetLabel: string | null;
+  /** The target is an object of a known kind that no longer exists. */
+  targetDeleted: boolean;
 }
 
-/** A page of audit events, newest first; `next` is the `after` of the next page. */
+/** A page of audit events, newest first, on a snapshot (table pagination spec §2.3). */
 export interface AuditPage {
-  events: AuditEvent[];
-  next: string | null;
+  items: AuditEvent[];
+  page: number;
+  size: number;
+  total: number;
+  totalCapped: boolean;
+  asOf: string;
+  newer: number;
+}
+
+/** Who acted in an audit log (the 操作者 filter's options), at most 200 accounts and tokens each. */
+export interface AuditActors {
+  accounts: { id: string; name: string | null; email: string | null; avatarUrl: string | null }[];
+  /** The access tokens that acted (`actor=token:<id>`); `accountId` null for a service token. */
+  tokens: { id: string; name: string; accountId: string | null }[];
+  /** More accounts or tokens acted than listed. */
+  truncated: boolean;
 }
 
 export interface AdminAccount {
@@ -608,12 +630,16 @@ export const getAdminUsage = (tz: string) =>
   apiFetch<AdminUsageWeek>(`/api/v1/admin/overview/usage?tz=${encodeURIComponent(tz)}`);
 
 /**
- * A page of the platform audit log: the newest (`after` omitted) or the one after a cursor. The
- * overview and `/admin/audit` share the first page (limit 20; the overview shows the first 10).
+ * A page of the platform audit log (`orgId` "": the platform's own events, else that org's) under
+ * the filters; a time preset becomes `from` as the read runs (`auditSearchOf`).
  */
-export const listPlatformAudit = (after?: string) =>
-  apiFetch<AuditPage>(
-    `/api/v1/admin/audit?limit=20${after === undefined ? "" : `&after=${encodeURIComponent(after)}`}`,
+export const listPlatformAudit = (args: PagedArgs<PlatformAuditFilters>) =>
+  apiFetch<AuditPage>(`/api/v1/admin/audit?${auditSearchOf(args, Date.now())}`);
+
+/** Who acted in the platform's log (`orgId` "") or in an org's (the 操作者 filter). */
+export const listPlatformAuditActors = (orgId: string) =>
+  apiFetch<AuditActors>(
+    `/api/v1/admin/audit/actors${orgId === "" ? "" : `?orgId=${encodeURIComponent(orgId)}`}`,
   );
 
 /** 账号分页（按 id 升序）：`next` 为下一页游标，没有更多时为 null。 */

@@ -202,3 +202,105 @@ export const AUDIT_ACTION_KEYS: Readonly<Record<string, string>> = {
 /** The `admin.audit.actions` key of `action`, or null when it has no label. */
 export const auditActionKey = (action: string): string | null =>
   Object.hasOwn(AUDIT_ACTION_KEYS, action) ? (AUDIT_ACTION_KEYS[action] as string) : null;
+
+/** Which log an action is written to: the platform's (no org), an org's, or either. */
+export type AuditActionScope = "platform" | "org" | "both";
+
+/**
+ * The areas whose every action is written to one log (from the kernel's `audit()` calls: with no
+ * `orgId`, the platform's; with the org's id, the org's). An area not listed mixes both and its
+ * actions are in {@link AUDIT_ACTION_SCOPES}.
+ */
+const AREA_SCOPES: Readonly<Record<string, AuditActionScope>> = {
+  // super admin and deployment work: written with no org
+  auth: "platform",
+  bootstrap: "platform",
+  identity: "platform",
+  login_sources: "platform",
+  marketplace: "platform",
+  model_price: "platform",
+  outbox: "platform",
+  platform: "platform",
+  push: "platform",
+  // work inside an org
+  agent: "org",
+  agent_template: "org",
+  approval: "org",
+  automation: "org",
+  background_task: "org",
+  browser: "org",
+  channel: "org",
+  connector: "org",
+  conversation: "org",
+  device: "org",
+  eval: "org",
+  extension_point: "org",
+  git: "org",
+  hook: "org",
+  org: "org",
+  permission: "org",
+  share: "org",
+  subagent: "org",
+  tool: "org",
+  tool_grant: "org",
+  trajectory: "org",
+};
+
+/** The actions of the mixed areas: platform-only and org-only ones; the rest are written to both. */
+export const AUDIT_ACTION_SCOPES: Readonly<Record<string, AuditActionScope>> = {
+  "account.updated": "platform",
+  "account.profile_updated": "platform",
+  "account.initial_password_shown": "org",
+  "catalog.imported": "platform",
+  "catalog.shown_changed": "platform",
+  "catalog.request_cancelled": "org",
+  "catalog.request_closed": "org",
+  "catalog.request_decided": "org",
+  "catalog.request_import_prepared": "org",
+  "catalog.requested": "org",
+  "catalog.shareable_changed": "org",
+  "component.scope_changed": "platform",
+  "component.shown_changed": "platform",
+  "component.version_uploaded": "platform",
+  "component.org_switched": "org",
+  "component.promoted": "org",
+  "deployment.settings.updated": "platform",
+  "deployment.setup_completed": "org",
+  "extension.installed": "platform",
+  "extension.uninstalled": "platform",
+  "extension.enabled": "platform",
+  "extension.disabled": "platform",
+  "extension.install_source_changed": "platform",
+  "extension.package_uploaded": "platform",
+  "extension.permissions_approved": "platform",
+  "extension.permissions_restored": "platform",
+  "extension.permission_denied": "platform",
+  "extension.deployment_config_updated": "platform",
+  "extension.config_cleared": "platform",
+  "extension.org_override_reset": "org",
+  "extension.org_override_saved": "org",
+  "extension.org_override_taken": "org",
+  "extension.tool_switched": "org",
+  "model.disabled_set": "platform",
+  "plugin.platform_updated": "platform",
+  "plugin.platform_update_failed": "platform",
+  "plugin.org_installed": "org",
+  "plugin.org_uninstalled": "org",
+  "plugin.org_install_failed": "org",
+  "plugin.scope_sync_failed": "org",
+  "skill.share_requested": "platform",
+  "skill.created": "org",
+  "skill.deleted": "org",
+  "skill.change_decided": "org",
+  "skill.change_requested": "org",
+  "skill.version_created": "org",
+  "skill.version_reverted": "org",
+};
+
+/** The log `action` is written to (an unknown one: either). */
+export function auditActionScope(action: string): AuditActionScope {
+  if (Object.hasOwn(AUDIT_ACTION_SCOPES, action))
+    return AUDIT_ACTION_SCOPES[action] as AuditActionScope;
+  const area = action.split(".")[0] ?? action;
+  return Object.hasOwn(AREA_SCOPES, area) ? (AREA_SCOPES[area] as AuditActionScope) : "both";
+}

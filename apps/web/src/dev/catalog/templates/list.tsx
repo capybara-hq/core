@@ -6,11 +6,13 @@ import {
   Icon,
   Input,
   ListPage,
+  Select,
   Sparkline,
   Stack,
   StatusMark,
   Text,
 } from "@capybara-hq/design";
+import { SELECT_GROUPS_FIXTURE } from "@capybara-hq/design/fixtures";
 import { useState } from "react";
 import { AGENT_MENU, AGENTS, type AgentRow, LIST_FACETS, LIST_KPIS, rateTone } from "../fixtures";
 import { FixtureShell } from "../frame";
@@ -98,7 +100,10 @@ function ListBody() {
   const [source, setSource] = useState("all");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(12);
+  const [pageSize, setPageSize] = useState(20);
+  const [time, setTime] = useState("7d");
+  const [action, setAction] = useState("plugin");
+  const active = (time !== "all" ? 1 : 0) + (action !== "" ? 1 : 0);
   const [sort, setSort] = useState<{ key: string; dir: "asc" | "desc" }>({
     key: "updated",
     dir: "desc",
@@ -118,6 +123,40 @@ function ListBody() {
       }}
       rail={<Facets />}
       scope={{ label: "来源", value: source, options: SOURCES, onChange: setSource }}
+      // several field filters in one row after the scope (spec §5.1 "Filters"): unlabelled
+      // selects whose values name themselves, a grouped one, and 清除筛选
+      filters={
+        <>
+          <Select
+            aria-label="时间"
+            value={time}
+            onChange={(e) => setTime(e.target.value)}
+            options={[
+              { value: "24h", label: "最近 24 小时" },
+              { value: "7d", label: "最近 7 天" },
+              { value: "all", label: "全部时间" },
+            ]}
+          />
+          <Select
+            aria-label="操作"
+            value={action}
+            onChange={(e) => setAction(e.target.value)}
+            options={SELECT_GROUPS_FIXTURE.options}
+          />
+          {active > 0 ? (
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setTime("all");
+                setAction("");
+              }}
+            >
+              清除筛选
+            </Button>
+          ) : null}
+        </>
+      }
+      filterCount={active}
     >
       <DataTable<AgentRow>
         label="智能体"
@@ -150,13 +189,12 @@ function ListBody() {
             </Button>
           </Stack>
         }
-        pagination={{
+        paging={{
           page,
-          pageSize,
-          total: 18,
-          pageSizes: [12, 24, 48],
+          size: pageSize,
+          total: 128,
           onPage: setPage,
-          onPageSize: setPageSize,
+          onSize: setPageSize,
         }}
       />
     </ListPage>

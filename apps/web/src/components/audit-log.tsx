@@ -1,16 +1,39 @@
 "use client";
 
-import { CellTitle, type Column, DateTime, PersonName, Text } from "@capybara-hq/design";
-import { useTranslations } from "next-intl";
-import type { AuditEvent, AuditPage } from "../lib/admin";
+import {
+  Button,
+  CellTitle,
+  type Column,
+  DataTable,
+  DateTime,
+  Input,
+  PersonName,
+  Select,
+  type SelectEntry,
+  Stack,
+  Text,
+  useTimeZone,
+} from "@capybara-hq/design";
+import { useLocale, useTranslations } from "next-intl";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import type { AuditActors, AuditEvent } from "../lib/admin";
 import { auditActionKey } from "../lib/audit-actions";
-import type { CursorSlice } from "./cursor-pages";
+import {
+  AUDIT_RANGES,
+  type AuditFilters,
+  auditActionAreas,
+  auditFilterCount,
+} from "../lib/audit-filters";
+import { addDays, dayIn, startOfDay } from "../lib/automation-calendar";
+import type { PagedQuery } from "../lib/query/paged";
 
 /**
  * An audit table's columns, shared by the admin overview, `/admin/audit` and the org's
- * `/settings/audit` (admin overview spec §6.4): Time, Actor (the name, System for the kernel, with
- * "Through an agent" / "Personal token" under it), Action (its label, or the raw action in mono
- * when it has none) and Target (mono).
+ * `/settings/audit` (admin overview spec §6.4; table pagination spec §3.1): Time, Actor (the name,
+ * System for the kernel, with "Through an agent" / "Personal token" under it), Action (its label,
+ * or the raw action in mono when it has none) and Target (the object's name with its id on hover,
+ * the id in mono when the kernel cannot name it, 已删除 under a deleted object). Below 600 the
+ * action leads, the actor under it, the target as meta and the time at the end.
  */
 export function useAuditColumns(): Column<AuditEvent>[] {
   const t = useTranslations("admin.audit");
@@ -20,11 +43,13 @@ export function useAuditColumns(): Column<AuditEvent>[] {
       header: t("columns.time"),
       tone: "muted",
       fit: true,
+      compact: "trailing",
       cell: (e) => <DateTime value={e.at} />,
     },
     {
       key: "actor",
       header: t("columns.actor"),
+      compact: "subtitle",
       cell: (e) => {
         const name =
           e.actor === null ? t("system") : (e.actor.name ?? e.actor.email ?? t("deletedAccount"));
@@ -48,6 +73,7 @@ export function useAuditColumns(): Column<AuditEvent>[] {
     {
       key: "action",
       header: t("columns.action"),
+      compact: "title",
       cell: (e) => {
         const key = auditActionKey(e.action);
         return key === null ? (
@@ -60,14 +86,363 @@ export function useAuditColumns(): Column<AuditEvent>[] {
     {
       key: "target",
       header: t("columns.target"),
-      tone: "muted",
-      cell: (e) => <Text variant="body">{e.target ?? "—"}</Text>,
+      compact: "meta",
+      cell: (e) => {
+        if (e.target === null) {
+          return (
+            <Text variant="body" tone="muted">
+              —
+            </Text>
+          );
+        }
+        if (e.targetDeleted) {
+          return <CellTitle title={e.targetLabel ?? e.target} description={t("targetDeleted")} />;
+        }
+        return e.targetLabel === null ? (
+          <Text variant="body" tone="muted">
+            {e.target}
+          </Text>
+        ) : (
+          <Text variant="prose" title={e.target}>
+            {e.targetLabel}
+          </Text>
+        );
+      },
     },
   ];
 }
 
-/** An audit page's rows and cursor, for `useCursorPages`. */
-export const auditSlice = (p: AuditPage): CursorSlice<AuditEvent> => ({
-  rows: p.events,
-  next: p.next,
-});
+/** The value of the 操作者 list's last, disabled line saying the kernel cut the list. */
+const ACTORS_CUT = "(truncated)";
+
+/** The search box's debounce (a browser timer; no server state involved). */
+const SEARCH_DEBOUNCE_MS = 300;
+
+/** The zone the custom range's days are read in: the reader's (the process's before hydration). */
+const zoneOr = (tz: string | undefined): string =>
+  tz ?? new Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/** The audit filters' controls and what the page and the table need from them. */
+export interface AuditFilterBar {
+  /** The controls for ListPage `filters` (a fragment: each control is one item of its row). */
+  controls: ReactNode;
+  /** How many filters are set, the search aside (the compact 筛选 button's count). */
+  count: number;
+  /** The page head's 对象 search, written to the address after typing stops. */
+  search: { label: string; value: string; onChange(v: string): void };
+  /** The filters set, named ("操作者：Grant · 时间：最近 7 天"): the no-results state's text. */
+  summary: string;
+  /** Clears every filter, the search too. */
+  clear(): void;
+}
+
+/**
+ * The audit logs' filter bar A (table pagination spec §3; maintainer pick 2026-12-02): unlabelled
+ * selects whose values name themselves, each with its accessible name: the time (presets, all time,
+ * 自定义 with two date fields after it), the actor (系统, the accounts with their avatars, the
+ * tokens), the action (all, then one group per area, each led by its whole-area choice), the org
+ * on the platform page (`orgs` given: 仅平台 is the platform's own log), then 清除筛选 while any
+ * filter or the search is set. The 对象 search is the page head's.
+ */
+export function useAuditFilterBar<F extends AuditFilters & { orgId?: string }>({
+  filters,
+  setFilters,
+  blank,
+  actors,
+  orgs,
+}: {
+  filters: F;
+  setFilters(next: F): void;
+  blank: F;
+  actors: AuditActors | undefined;
+  /** The orgs of the platform page's 组织 filter; absent on an org's own page. */
+  orgs?: { id: string; name: string }[];
+}): AuditFilterBar {
+  const t = useTranslations("admin.audit");
+  const tf = useTranslations("admin.audit.filters");
+  const locale = useLocale();
+  const tz = zoneOr(useTimeZone());
+
+  // The search box: typed here, written to the address after typing stops; an address change
+  // (clear, Back) is followed.
+  const [text, setText] = useState(filters.q);
+  const [seenQ, setSeenQ] = useState(filters.q);
+  if (seenQ !== filters.q) {
+    setSeenQ(filters.q);
+    setText(filters.q);
+  }
+  const latest = useRef(filters);
+  latest.current = filters;
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const onSearch = (v: string) => {
+    setText(v);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      const q = v.trim();
+      if (q !== latest.current.q) setFilters({ ...latest.current, q });
+    }, SEARCH_DEBOUNCE_MS);
+  };
+  const set = (patch: Partial<AuditFilters> & { orgId?: string }) => {
+    clearTimeout(timer.current);
+    setFilters({ ...filters, q: text.trim(), ...patch });
+  };
+  const clear = () => {
+    clearTimeout(timer.current);
+    setText("");
+    setFilters(blank);
+  };
+
+  /** An option for a value the lists do not hold (a shared link), so select and filter agree. */
+  const keep = (entries: SelectEntry[], value: string): SelectEntry[] => {
+    const known = entries.some((e) =>
+      "group" in e ? e.options.some((o) => o.value === value) : e.value === value,
+    );
+    return known || value === "" ? entries : [...entries, { value, label: value }];
+  };
+  const labelOf = (entries: SelectEntry[], value: string): string => {
+    for (const e of entries) {
+      if ("group" in e) {
+        const o = e.options.find((x) => x.value === value);
+        if (o) return o.label;
+      } else if (e.value === value) return e.label;
+    }
+    return value;
+  };
+
+  const rangeLabel = (r: string): string =>
+    r === "" ? tf("ranges.all") : r === "custom" ? tf("ranges.custom") : tf(`ranges.last${r}`);
+  const timeOptions = AUDIT_RANGES.map((r) => ({ value: r, label: rangeLabel(r) }));
+
+  const accounts = actors?.accounts ?? [];
+  const tokens = actors?.tokens ?? [];
+  const actorOptions = keep(
+    [
+      { value: "", label: tf("allActors") },
+      { value: "system", label: t("system") },
+      ...(accounts.length > 0
+        ? [
+            {
+              group: tf("accounts"),
+              options: accounts.map((a) => ({
+                value: a.id,
+                label: a.name ?? a.email ?? t("deletedAccount"),
+                person: { avatarUrl: a.avatarUrl },
+              })),
+            },
+          ]
+        : []),
+      ...(tokens.length > 0
+        ? [
+            {
+              group: tf("tokens"),
+              options: tokens.map((k) => ({ value: `token:${k.id}`, label: k.name })),
+            },
+          ]
+        : []),
+    ],
+    filters.actor,
+  ).concat(
+    // the kernel lists at most 200 accounts and 200 tokens: the cut is said, never picked
+    actors?.truncated === true
+      ? [{ value: ACTORS_CUT, label: tf("actorsTruncated"), disabled: true }]
+      : [],
+  );
+
+  const collator = new Intl.Collator(locale === "zh" ? "zh-CN" : "en");
+  // the actions the log shown can hold: an org's (the org page, or the platform page with an org
+  // picked) or the platform's own
+  const log = orgs === undefined || (filters.orgId ?? "") !== "" ? "org" : "platform";
+  const areas = auditActionAreas(log)
+    .map((a) => ({ ...a, title: tf(`areas.${a.area}`) }))
+    .sort((a, b) => collator.compare(a.title, b.title));
+  const actionOptions = keep(
+    [
+      { value: "", label: tf("allActions") },
+      ...areas.map((a) => ({
+        group: a.title,
+        options: [
+          { value: a.prefix, label: tf("areaAll", { area: a.title }) },
+          ...a.actions.map((x) => ({ value: x.action, label: t(`actions.${x.key}`) })),
+        ],
+      })),
+    ],
+    filters.action,
+  );
+
+  const orgOptions =
+    orgs === undefined
+      ? null
+      : keep(
+          [
+            { value: "", label: tf("platformOnly") },
+            ...orgs.map((o) => ({ value: o.id, label: o.name })),
+          ],
+          filters.orgId ?? "",
+        );
+
+  // The custom range's days (the address holds the instants of their local midnights).
+  const dayOf = (iso: string, back = 0): string => {
+    const ms = Date.parse(iso);
+    return iso === "" || Number.isNaN(ms) ? "" : dayIn(ms - back, tz);
+  };
+  const fromDay = dayOf(filters.from);
+  const toDay = dayOf(filters.to, 1);
+  const custom = filters.range === "custom";
+
+  const count = auditFilterCount(filters);
+  const any = count > 0 || filters.q !== "" || text.trim() !== "";
+  const controls = (
+    <>
+      <Select
+        aria-label={tf("time")}
+        value={filters.range}
+        onChange={(e) => set({ range: e.target.value, from: "", to: "" })}
+        options={timeOptions}
+      />
+      {custom ? (
+        <>
+          <Input
+            type="date"
+            aria-label={tf("from")}
+            value={fromDay}
+            max={toDay || undefined}
+            onChange={(e) => {
+              const v = e.target.value;
+              set({ from: v === "" ? "" : new Date(startOfDay(v, tz)).toISOString() });
+            }}
+          />
+          <Input
+            type="date"
+            aria-label={tf("to")}
+            value={toDay}
+            min={fromDay || undefined}
+            onChange={(e) => {
+              const v = e.target.value;
+              // `to` is exclusive: the midnight after the last day picked
+              set({ to: v === "" ? "" : new Date(startOfDay(addDays(v, 1), tz)).toISOString() });
+            }}
+          />
+        </>
+      ) : null}
+      <Select
+        aria-label={tf("actor")}
+        value={filters.actor}
+        onChange={(e) => set({ actor: e.target.value })}
+        options={actorOptions}
+      />
+      <Select
+        aria-label={tf("action")}
+        value={filters.action}
+        onChange={(e) => set({ action: e.target.value })}
+        options={actionOptions}
+      />
+      {orgOptions !== null ? (
+        <Select
+          aria-label={tf("org")}
+          value={filters.orgId ?? ""}
+          onChange={(e) => set({ orgId: e.target.value })}
+          options={orgOptions}
+        />
+      ) : null}
+      {any ? (
+        <Button variant="ghost" onClick={clear}>
+          {tf("clear")}
+        </Button>
+      ) : null}
+    </>
+  );
+
+  const item = (name: string, value: string) => tf("item", { name, value });
+  const summary = [
+    ...(filters.range !== ""
+      ? [
+          item(
+            tf("time"),
+            custom
+              ? tf("customRange", { from: fromDay || "…", to: toDay || "…" })
+              : rangeLabel(filters.range),
+          ),
+        ]
+      : []),
+    ...(filters.actor !== "" ? [item(tf("actor"), labelOf(actorOptions, filters.actor))] : []),
+    ...(filters.action !== "" ? [item(tf("action"), labelOf(actionOptions, filters.action))] : []),
+    ...(orgOptions !== null && (filters.orgId ?? "") !== ""
+      ? [item(tf("org"), labelOf(orgOptions, filters.orgId ?? ""))]
+      : []),
+    ...(filters.q !== "" ? [item(t("columns.target"), filters.q)] : []),
+  ].join(" · ");
+
+  return {
+    controls,
+    count,
+    search: { label: tf("search"), value: text, onChange: onSearch },
+    summary,
+    clear,
+  };
+}
+
+/** The head's count chip: the total, or 「10,000+」 over the count's cap; none before an answer. */
+export function useAuditCount(): (
+  answer: { total: number; totalCapped: boolean } | undefined,
+) => string | undefined {
+  const locale = useLocale();
+  const n = new Intl.NumberFormat(locale === "zh" ? "zh-CN" : "en");
+  return (answer) =>
+    answer === undefined
+      ? undefined
+      : answer.totalCapped
+        ? `${n.format(answer.total)}+`
+        : n.format(answer.total);
+}
+
+/**
+ * An audit log's table read page by page (table pagination spec §2.2): Pagination from 600, the
+ * rows' end below; the quiet line 「有 N 条新记录 · 刷新」 above it while rows arrived since the
+ * snapshot; with a filter set, an empty answer is the no-results state naming the filters.
+ */
+export function AuditTable<F extends AuditFilters>({
+  label,
+  query: p,
+  columns,
+  bar,
+  empty,
+}: {
+  label: string;
+  query: PagedQuery<AuditEvent, F>;
+  columns: Column<AuditEvent>[];
+  bar: AuditFilterBar;
+  empty: { title: string; hint?: string };
+}) {
+  const t = useTranslations("admin.audit");
+  const locale = useLocale();
+  const n = new Intl.NumberFormat(locale === "zh" ? "zh-CN" : "en");
+  const table = (
+    <DataTable<AuditEvent>
+      label={label}
+      columns={columns}
+      rows={p.rows}
+      rowKey={(e) => e.id}
+      state="ready"
+      empty={empty}
+      {...(p.filtered ? { noResults: { description: bar.summary, onClear: bar.clear } } : {})}
+      paging={p.paging}
+    />
+  );
+  if (p.newer <= 0) return table;
+  // the kernel stops counting at 1,000
+  const count = p.newer >= 1000 ? `${n.format(1000)}+` : n.format(p.newer);
+  return (
+    <Stack gap={8}>
+      <Stack direction="row" gap={8} align="center">
+        <Text variant="small" tone="muted">
+          {t("newer", { count })}
+        </Text>
+        <Button variant="ghost" density="dense" onClick={p.refreshNewer}>
+          {t("refresh")}
+        </Button>
+      </Stack>
+      {table}
+    </Stack>
+  );
+}

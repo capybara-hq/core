@@ -1,3 +1,4 @@
+import type { AuditFilters } from "../audit-filters";
 import { listPluginInstalls } from "../catalog";
 import { listExtensionPointDefaults } from "../extensions";
 import { listInvitations } from "../members";
@@ -5,7 +6,8 @@ import { getModelsCatalog, listOrgPurposes, listPurposeAvailability } from "../m
 import { listOrgNetworkAllowances } from "../org-network";
 import { getOrgSecurity } from "../org-security";
 import { getOrgSettings } from "../org-settings";
-import { listOrgAudit, listServiceTokens } from "../orgs";
+import { listOrgAudit, listOrgAuditActors, listServiceTokens } from "../orgs";
+import type { PagedArgs } from "../paged-url";
 import { getOrgFilePreviewers } from "../previewers";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
@@ -75,13 +77,22 @@ export const serviceTokensQuery = (orgId: string) =>
   });
 
 /**
- * A page of the org's audit log (org admins, `/settings/audit`): the newest (`after` omitted) or
- * the one after a cursor. Other members and agents write it, so it is `live`.
+ * A page of the org's audit log under its filters (org admins, `/settings/audit`; table
+ * pagination spec §2.3, read by `usePagedQuery`). Other members and agents write it, so it is
+ * `live`.
  */
-export const orgAuditQuery = (orgId: string, after?: string) =>
+export const orgAuditQuery = (orgId: string, args: PagedArgs<AuditFilters>) =>
   defineQuery({
-    key: keys.org(orgId).orgAudit(after),
-    fn: () => listOrgAudit(orgId, after),
+    key: keys.org(orgId).orgAudit(args),
+    fn: () => listOrgAudit(orgId, args),
+    freshness: "live",
+  });
+
+/** Who acted in the org's audit log: the 操作者 filter's options. */
+export const orgAuditActorsQuery = (orgId: string) =>
+  defineQuery({
+    key: keys.org(orgId).orgAuditActors(),
+    fn: () => listOrgAuditActors(orgId),
     freshness: "live",
   });
 

@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
-import { AUDIT_ACTION_KEYS } from "../src/lib/audit-actions";
+import { AUDIT_ACTION_KEYS, AUDIT_ACTION_SCOPES, auditActionScope } from "../src/lib/audit-actions";
+import { auditActionAreas } from "../src/lib/audit-filters";
 
 // Every audit action the kernel writes has a label: the action literals in the kernel's sources
 // (`action: "x.y"`, passed to its audit writers) are all keys of AUDIT_ACTION_KEYS, and each key
@@ -57,5 +58,29 @@ describe("audit action labels", () => {
       );
       expect(missing).toEqual([]);
     }
+  });
+
+  it("every action-level scope names a labelled action (no stale entry)", () => {
+    expect(Object.keys(AUDIT_ACTION_SCOPES).filter((a) => !(a in AUDIT_ACTION_KEYS))).toEqual([]);
+  });
+
+  it("each log lists only the areas and actions written to it", () => {
+    expect(auditActionScope("deployment.settings.updated")).toBe("platform");
+    expect(auditActionScope("org.member.added")).toBe("org");
+    expect(auditActionScope("catalog.scope_changed")).toBe("both");
+    const org = auditActionAreas("org");
+    const platform = auditActionAreas("platform");
+    const areas = (l: typeof org) => l.map((a) => a.area);
+    // platform-only areas are not offered on an org's log, org-only ones not on the platform's
+    expect(areas(org)).not.toContain("marketplace");
+    expect(areas(org)).not.toContain("login_sources");
+    expect(areas(platform)).not.toContain("connector");
+    expect(areas(platform)).toContain("marketplace");
+    // a mixed area keeps only its actions of the log
+    const plugin = (l: typeof org) =>
+      l.find((a) => a.area === "plugin")?.actions.map((x) => x.action);
+    expect(plugin(org)).not.toContain("plugin.platform_updated");
+    expect(plugin(platform)).toContain("plugin.platform_updated");
+    expect(plugin(platform)).not.toContain("plugin.org_installed");
   });
 });

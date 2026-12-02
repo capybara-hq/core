@@ -358,7 +358,7 @@ const ROUTES: Routes = {
     }),
   "GET /api/v1/admin/audit": () =>
     json(200, {
-      events: [
+      items: [
         {
           id: "5",
           at: T,
@@ -367,9 +367,16 @@ const ROUTES: Routes = {
           viaAgent: false,
           action: "marketplace.added",
           target: "official",
+          targetLabel: null,
+          targetDeleted: false,
         },
       ],
-      next: null,
+      page: 1,
+      size: 20,
+      total: 1,
+      totalCapped: false,
+      asOf: "5",
+      newer: 0,
     }),
   "GET /api/v1/admin/accounts": () =>
     json(200, { accounts: [ACCOUNT("a1", "Grant"), ACCOUNT("a2", "Alice")], next: "a2" }),

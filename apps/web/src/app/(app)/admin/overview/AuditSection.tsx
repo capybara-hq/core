@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useAuditColumns } from "../../../../components/audit-log";
 import type { AuditEvent } from "../../../../lib/admin";
-import { platformAuditQuery } from "../../../../lib/query/admin";
+import { platformAuditFirstPage, platformAuditQuery } from "../../../../lib/query/admin";
 import { retryOnMountOf } from "../../../../lib/query/client";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 
@@ -15,13 +15,14 @@ const OVERVIEW_ROWS = 10;
 /**
  * 最近的平台操作 (spec §6.4): the newest ten platform-level audit events in an unframed table, and
  * 查看全部 to `/admin/audit`. Its own read (the layout prefetched it on a first load), its own
- * loading and error state.
+ * loading and error state. It reads page 1 of `/admin/audit` unfiltered (20 events, the same
+ * cache entry) and shows the first ten.
  */
 export function AuditSection() {
   const t = useTranslations("admin.overview.audit");
   const ta = useTranslations("admin.audit");
   const errorMessage = useErrorMessage();
-  const q = platformAuditQuery();
+  const q = platformAuditQuery(platformAuditFirstPage());
   const read = useQuery({ ...q, retryOnMount: retryOnMountOf(q.queryKey) });
   const columns = useAuditColumns();
   const actions = (
@@ -50,7 +51,7 @@ export function AuditSection() {
       />
     );
   }
-  const rows = read.data.events.slice(0, OVERVIEW_ROWS);
+  const rows = read.data.items.slice(0, OVERVIEW_ROWS);
   return (
     <OverviewSection title={t("title")} actions={actions} state="ready">
       {rows.length === 0 ? (

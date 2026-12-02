@@ -131,9 +131,12 @@ Each line is the rule you must not miss; the skill has the rest.
   [tools/checks/README.md](tools/checks/README.md)); form sections stand in two columns only
   when the page has three or more, which the template decides from its count (no page prop;
   sections are siblings, `assertSectionGroups` throws in dev and tests otherwise)
-  (`pnpm check:web-ui`); the new conversation is the workspace home at `/` (the setup layout while
-  the org is not ready; `/chat` redirects there permanently with its query, maintainer decision
-  2026-11-07), a conversation is `/chat/<id>`. [writing-web-ui](.agents/skills/writing-web-ui/SKILL.md)
+  (`pnpm check:web-ui`); a DataTable that reads more than one page passes `paging` (Pagination
+  from 600 up, infinite scroll below), never load-more, and its page and filters live in the URL;
+  object lists and feeds keep load-more (`web-ui-load-more`, `web-ui-table-load-more`); the new
+  conversation is the workspace home at `/` (the setup layout while the org is not ready; `/chat`
+  redirects there permanently with its query, maintainer decision 2026-11-07), a conversation is
+  `/chat/<id>`. [writing-web-ui](.agents/skills/writing-web-ui/SKILL.md)
 - **Mobile and shells:** layout follows size classes by window width only (compact < 600, medium
   600–840, expanded ≥ 841), adapted in design templates and the shell, never in pages
   (`design-breakpoint`); control sizes take the mobile sizes at compact whatever the pointer, or
