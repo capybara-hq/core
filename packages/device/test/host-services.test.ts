@@ -1,18 +1,38 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Writable } from "node:stream";
 import {
+  DEVICE_SERVICE_INSTALL_ENV,
+  DEVICE_SERVICE_INSTALL_KEY_FILE,
   DEVICE_SERVICE_SOCKET_ENV,
   DEVICE_SERVICE_STATE_ENV,
+  DEVICE_SERVICE_WORKSPACE_ENV,
   deviceServiceFilesDigest,
 } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
 import { connectionDir } from "../src/connections.js";
+import { checkRoots, readStrictOwnerCeilingSync } from "../src/exec/operation-types.js";
+import { deviceSandboxHome, osRoots } from "../src/exec/shared.js";
+import { psLookup } from "../src/pid.js";
 import { HOST_CONSENT_FILE, HostConsentStore } from "../src/services/host-consent.js";
-import { hostServiceLauncher, parseEnvZero } from "../src/services/host-launcher.js";
+import {
+  hostServiceLauncher,
+  parseEnvZero,
+  recordHostProcess,
+  sweepHostLeftovers,
+} from "../src/services/host-launcher.js";
+import { defaultInstallCacheRoot, type InstallCache } from "../src/services/install-cache.js";
 import { serveServiceOp } from "../src/services/ops.js";
-import { type ServiceLauncher, ServiceSupervisor } from "../src/services/supervisor.js";
+import {
+  type ServiceLauncher,
+  ServiceSupervisor,
+  serviceInstallRoot,
+  serviceRoot,
+} from "../src/services/supervisor.js";
 import { DEFAULT_POLICY, writeCredential, writePolicy } from "../src/state.js";
 import { bytes, echoLauncher, text } from "./service-fixture.js";
 
@@ -32,6 +52,7 @@ async function fixture(
     watch?: boolean;
     /** Another connection's directory to read the consent from. */
     consentDir?: string;
+    installCache?: InstallCache;
   } = {},
 ) {
   const root = o.root ?? (await realpath(await mkdtemp(join(tmpdir(), "cap-host-"))));
@@ -51,6 +72,7 @@ async function fixture(
     launcher: () => sandboxed.launcher,
     hostLauncher: () => o.hostLauncher ?? host.launcher,
     hostConsent: consent,
+    ...(o.installCache && { installCache: o.installCache }),
     ...(o.pollMs !== undefined && { hostConsentPollMs: o.pollMs }),
     ...(o.watch !== undefined && { hostConsentWatch: o.watch }),
     socketAliasRoot: join(root, "a"),
@@ -290,7 +312,7 @@ process.on("SIGTERM", () => process.exit(0));
   const seen = JSON.parse(
     text(await supervisor.request(KEY, bytes("env"), { timeoutMs: 5000, signal: signal() })),
   );
-  const stateDir = join(deviceDir, "svc", KEY);
+  const stateDir = join(deviceDir, "svc-host", KEY);
   expect(seen).toEqual({
     PATH: loginPath,
     HOME: home,
@@ -412,4 +434,203 @@ it("consent for one connection does not allow another", async () => {
     ok: false,
     error: { kind: "consent_needed", key: KEY, digest },
   });
+});
+
+it("a host ensure with NODE_OPTIONS in env is refused or ignored", async () => {
+  const { supervisor, host, consent } = await fixture();
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  consent.allow(KEY);
+  // allowed files, but env that would make node load other code: refused before anything runs
+  const ensure = hostEnsure();
+  for (const env of [
+    { NODE_OPTIONS: "--import=data:text/javascript,process.exit(7)" },
+    { DYLD_INSERT_LIBRARIES: "/tmp/x.dylib" },
+    { PATH: "/tmp/evil" },
+    { HARMLESS: "1" },
+  ])
+    expect(
+      await serveServiceOp(supervisor, { ...ensure, spec: { ...ensure.spec, env } }, signal()),
+    ).toMatchObject({ ok: false, error: { kind: "invalid" } });
+  expect(host.calls).toHaveLength(0);
+  // without env it starts, and its launch carries only what the device sets
+  await serveServiceOp(supervisor, ensure, signal());
+  expect(Object.keys(host.calls[0]?.env ?? {}).sort()).toEqual(
+    [
+      DEVICE_SERVICE_INSTALL_ENV,
+      DEVICE_SERVICE_SOCKET_ENV,
+      DEVICE_SERVICE_STATE_ENV,
+      DEVICE_SERVICE_WORKSPACE_ENV,
+    ].sort(),
+  );
+});
+
+it("a host service never reads the shared install cache", async () => {
+  const acquired: string[] = [];
+  const cacheRoot = await realpath(await mkdtemp(join(tmpdir(), "cap-cache-")));
+  cleanups.push(() => rm(cacheRoot, { recursive: true, force: true }));
+  const cache = {
+    root: cacheRoot,
+    async acquire(name: string) {
+      acquired.push(name);
+      throw new Error("the cache must not be used here");
+    },
+  } as unknown as InstallCache;
+  const { deviceDir, supervisor, host, sandboxed, consent } = await fixture({
+    installCache: cache,
+  });
+  const f = { "main.js": "// agents", [DEVICE_SERVICE_INSTALL_KEY_FILE]: "chromium-1255\n" };
+  await serveServiceOp(supervisor, hostEnsure(f), signal());
+  consent.allow(KEY);
+  expect(await serveServiceOp(supervisor, hostEnsure(f), signal())).toMatchObject({
+    ok: true,
+    result: { state: "running", stateDir: join(deviceDir, "svc-host", KEY) },
+  });
+  expect(acquired).toEqual([]);
+  // its own install and state roots, which no sandboxed launch is given
+  const call = host.calls[0];
+  expect(call?.env[DEVICE_SERVICE_INSTALL_ENV]).toBe(join(deviceDir, "svc-host-install", KEY));
+  expect(call?.env[DEVICE_SERVICE_STATE_ENV]).toBe(join(deviceDir, "svc-host", KEY));
+  // a sandboxed service naming the same key does go to the cache (and never gets the host roots)
+  await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      spec: {
+        name: "browser.browser",
+        entry: "main.js",
+        args: [],
+        files: Object.fromEntries(Object.entries(f).map(([k, v]) => [k, b64(v)])),
+      },
+    },
+    signal(),
+  );
+  expect(acquired).toEqual(["browser.browser"]);
+  const roots = [
+    ...(sandboxed.calls[0]?.writeRoots ?? []),
+    ...(sandboxed.calls[0]?.readRoots ?? []),
+  ];
+  expect(roots.some((r) => r.includes("svc-host"))).toBe(false);
+});
+
+it("leftover host processes from a killed run are stopped at start", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "cap-left-")));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  const entry = join(dir, "main.cjs");
+  await writeFile(entry, "setInterval(() => {}, 1000);\n");
+  // a host process whose program died without stopping it (no lifeline: it would stay)
+  const leftover = spawn(process.execPath, [entry], { detached: true, stdio: "ignore" });
+  const gone = new Promise((resolve) => leftover.once("exit", resolve));
+  cleanups.push(async () => leftover.kill("SIGKILL"));
+  const pid = leftover.pid as number;
+  const records = join(dir, "run");
+  recordHostProcess(records, KEY, {
+    pid,
+    startedAt: (psLookup(pid) as { started: Date }).started.toISOString(),
+    entry,
+  });
+  // a record whose pid now names another process (this one, started at another time) is dropped,
+  // never killed
+  recordHostProcess(records, "ext.other", {
+    pid: process.pid,
+    startedAt: new Date(0).toISOString(),
+    entry,
+  });
+  expect(sweepHostLeftovers(records)).toEqual([pid]);
+  await gone;
+  expect(readdirSync(records)).toEqual([]);
+});
+
+it("a host child exits when its parent's lifeline closes", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "cap-life-")));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  const entry = join(dir, "main.cjs");
+  // a service that never ends on its own
+  await writeFile(entry, "setInterval(() => {}, 1000);\n");
+  let child: ChildProcess | undefined;
+  const records = join(dir, "run");
+  const launcher = hostServiceLauncher({
+    loginEnv: async () => ({ PATH: process.env.PATH ?? "/usr/bin:/bin" }),
+    recordDir: records,
+    onSpawn: (c) => {
+      child = c;
+    },
+  });
+  const proc = await launcher.launch(
+    {
+      name: KEY,
+      argv: [process.execPath, entry],
+      cwd: dir,
+      env: {},
+      stateDir: dir,
+      writeRoots: [],
+      readRoots: [],
+      unixSockets: [],
+      tmpDir: dir,
+    },
+    signal(),
+  );
+  cleanups.push(() => proc.stop(0));
+  // recorded while it runs
+  expect(JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8"))).toMatchObject({
+    pid: child?.pid,
+    entry,
+  });
+  // this program dies: the kernel closes the lifeline's write end, as destroying it does here
+  ((child as ChildProcess).stdio[3] as Writable).destroy();
+  expect(await proc.exited).toEqual({ code: null });
+  expect(readdirSync(records)).toEqual([]);
+});
+
+it("the per-connection consent file is outside every sandbox write root the device computes", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "cap-reach-")));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  const home = join(dir, "home");
+  const stateRoot = join(home, ".config", "capybara-device");
+  const stateDir = connectionDir(stateRoot, "dev-a");
+  const workDir = join(home, "capybara-device", "dev-a");
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  await mkdir(workDir, { recursive: true });
+  writeCredential(stateDir, {
+    url: "https://a.test",
+    connectUrl: "wss://a.test/device/connect",
+    credential: "cap_dev_a",
+    orgId: "org-1",
+    deviceId: "dev-a",
+    dir: workDir,
+    mode: "os",
+    reconnectGraceSeconds: 90,
+    maxFrameBytes: 16_777_216,
+  });
+  // the widest owner ceiling: machine reach, outside the sandbox on, the open network
+  writePolicy(stateDir, {
+    ...DEFAULT_POLICY,
+    ownerCeiling: { outsideSandbox: true, network: "open", projectReach: "machine" },
+  });
+  const consentFile = new HostConsentStore(stateDir).file;
+  const ceiling = readStrictOwnerCeilingSync({
+    stateDir,
+    stateRoot,
+    deviceId: "dev-a",
+    dir: workDir,
+    home,
+    connections: () => ({ readable: [{ deviceId: "dev-a", workDir }], unreadable: [] }),
+    macTempBases: [join(dir, "usertemp")],
+  });
+  const inside = (path: string, root: string) => path === root || path.startsWith(`${root}/`);
+  // every write root the device hands a sandboxed command or service
+  const roots = osRoots(workDir);
+  const writeRoots = [
+    roots.workspace,
+    roots.tmp,
+    deviceSandboxHome(workDir),
+    join(roots.workspace, "downloads"),
+    join(serviceRoot(workDir), "browser.browser"),
+    join(serviceInstallRoot(workDir), "browser.browser"),
+    defaultInstallCacheRoot(home),
+  ];
+  for (const root of writeRoots) expect(inside(consentFile, root)).toBe(false);
+  // and a write root that would contain it (the connection, the machine directory, the home under
+  // machine reach) keeps it denied: refused as a root, or denied inside one (read and write)
+  for (const root of [stateDir, stateRoot]) expect(() => checkRoots([], [root], ceiling)).toThrow();
+  expect(ceiling.restrictedDeniedReadRoots.some((d) => inside(consentFile, d))).toBe(true);
 });

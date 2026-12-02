@@ -74,6 +74,20 @@ const LEGACY_PRUNED_MARKER = ".ids-v1";
 export const serviceRoot = (deviceDir: string) => join(deviceDir, "svc");
 
 /**
+ * The device's host service state root: `<device dir>/svc-host`, one directory per host service.
+ * Apart from {@link serviceRoot}, so a sandboxed service of the same id (whose state directory is
+ * its write root) never writes what a host service reads; no sandboxed launch is ever given it.
+ */
+export const serviceHostRoot = (deviceDir: string) => join(deviceDir, "svc-host");
+
+/**
+ * The device's host service install root: `<device dir>/svc-host-install` (and its `.<id>`
+ * records). Written only by this program and host launches: a host service never uses the
+ * machine-wide install cache or the sandboxed install root, which sandboxed services fill.
+ */
+export const serviceHostInstallRoot = (deviceDir: string) => join(deviceDir, "svc-host-install");
+
+/**
  * The device's service code root: `<device dir>/svc-files`, one directory per service holding
  * exactly the spec's files and their digest (controller ruling R30). Only this program writes
  * there; a service reads its code from it and can never change it, so a start on stored files
@@ -106,8 +120,10 @@ export function servicePaths(
   deviceDir: string,
   name: string,
   aliasRoot: string,
+  /** A host service: its state directory is under {@link serviceHostRoot}. */
+  host = false,
 ): { stateDir: string; socket: string; alias?: string } {
-  const stateDir = join(serviceRoot(deviceDir), name);
+  const stateDir = join(host ? serviceHostRoot(deviceDir) : serviceRoot(deviceDir), name);
   const direct = join(stateDir, SOCKET_NAME);
   if (Buffer.byteLength(direct) <= MAX_SERVICE_SOCKET_PATH_BYTES)
     return { stateDir, socket: direct };
@@ -266,6 +282,8 @@ interface Running {
   filesDigest: string | undefined;
   startedAt: string;
   socket: string;
+  /** Its state directory (where its socket file lives). */
+  stateDir: string;
   /** The connections this program opened to the service; ended when it exits. */
   conns: Set<Socket>;
   /** Resolves when the process is gone and the record is cleared. */
@@ -484,15 +502,16 @@ export class ServiceSupervisor {
   /**
    * The service's status with its state directory (`<device dir>/svc/<name>`) and code directory
    * (`<device dir>/svc-files/<name>`), known before its first start and the same for every start
-   * of the name on this device.
+   * of the name on this device. A running host service reports its own state directory
+   * (`<device dir>/svc-host/<name>`).
    */
   status(name: string): DeviceServiceStatus {
     if (!DEVICE_SERVICE_ID_RE.test(name))
       throw new ServiceSpecError(`Invalid device service id: ${name}`);
-    const stateDir = join(serviceRoot(this.o.deviceDir), name);
+    const r = this.running.get(name);
+    const stateDir = r?.stateDir ?? join(serviceRoot(this.o.deviceDir), name);
     // the entry runs from the read-only code directory (R30), which the kernel reviews (R31)
     const codeDir = join(serviceCodeRoot(this.o.deviceDir), name);
-    const r = this.running.get(name);
     // a running one names the files it runs, so the kernel can review a start on new ones
     return r
       ? {
@@ -612,6 +631,12 @@ export class ServiceSupervisor {
       throw new ServiceSpecError(
         `The host service ${spec.name}'s filesDigest ${filesDigest} is not the digest of its files (${sent})`,
       );
+    // only the files are consented: env could make them load other code (NODE_OPTIONS, NODE_PATH,
+    // DYLD_*, PATH, HOME), so a host service takes none from the request
+    if (spec.env !== undefined && Object.keys(spec.env).length > 0)
+      throw new ServiceSpecError(
+        `A host service takes no env from the request (got ${Object.keys(spec.env).sort().join(", ")}); it runs with the owner's login environment`,
+      );
     const digest = sent ?? filesDigest;
     if (digest === undefined)
       throw new ServiceFilesNeededError(spec.name, "no files and no digest");
@@ -694,7 +719,7 @@ export class ServiceSupervisor {
    */
   private async settleExiting(name: string): Promise<void> {
     const r = this.running.get(name);
-    if (!r || (await isSocket(join(serviceRoot(this.o.deviceDir), name, SOCKET_NAME)))) return;
+    if (!r || (await isSocket(join(r.stateDir, SOCKET_NAME)))) return;
     const graceMs = this.o.exitingGraceMs ?? SERVICE_EXITING_GRACE_MS;
     let timer: NodeJS.Timeout | undefined;
     const exited = await Promise.race([
@@ -1039,10 +1064,10 @@ export class ServiceSupervisor {
           : "Device services need a macOS host device in this version of capybara-device",
       );
     await this.pruneLegacy();
-    const paths = servicePaths(this.o.deviceDir, spec.name, this.aliasRoot);
+    const paths = servicePaths(this.o.deviceDir, spec.name, this.aliasRoot, host);
     // every directory and file written here is checked component by component and never through
     // a link: the state directory is the service's own write root, the workspace the agent's
-    const stateDir = await realDirectory(this.o.deviceDir, ["svc", spec.name]);
+    const stateDir = await realDirectory(this.o.deviceDir, [host ? "svc-host" : "svc", spec.name]);
     const downloads = await realDirectory(this.o.workspace, ["downloads"]);
     const tmpDir = await realDirectory(stateDir, [TMP_NAME]);
     // the code lives apart from the state: `<device dir>/svc-files/<name>`, written only here
@@ -1076,13 +1101,16 @@ export class ServiceSupervisor {
     // what the service installed once (a browser): read only once it sealed it, emptied when
     // its files change; a restart on stored code keeps it as it is. A service that names its
     // install key gets it from the machine-wide cache instead, keyed by that
-    const installKey = this.o.installCache
-      ? await readSmallFile(join(codeDir, DEVICE_SERVICE_INSTALL_KEY_FILE))
-      : undefined;
+    // a host service never uses the machine-wide cache: sandboxed services of every connection of
+    // the deployment fill and seal it
+    const installKey =
+      this.o.installCache && !host
+        ? await readSmallFile(join(codeDir, DEVICE_SERVICE_INSTALL_KEY_FILE))
+        : undefined;
     let lease: InstallLease | undefined;
     let install: { dir: string; sealed: boolean };
     let installRoot: string;
-    if (this.o.installCache && validInstallKey(installKey)) {
+    if (this.o.installCache && !host && validInstallKey(installKey)) {
       try {
         lease = await this.o.installCache.acquire(
           spec.name,
@@ -1113,13 +1141,17 @@ export class ServiceSupervisor {
           : (filesDigest ?? (spec.files ? deviceServiceFilesDigest(spec.files) : null)),
       );
     } else {
+      // a host service's own install root, which no sandboxed launch is ever given
       install = await this.installDir(
         spec.name,
         o.storedCode
           ? null
           : (filesDigest ?? (spec.files ? deviceServiceFilesDigest(spec.files) : null)),
+        host ? "svc-host-install" : "svc-install",
       );
-      installRoot = serviceInstallRoot(this.o.deviceDir);
+      installRoot = host
+        ? serviceHostInstallRoot(this.o.deviceDir)
+        : serviceInstallRoot(this.o.deviceDir);
     }
     try {
       return await this.launchWith(spec, network, key, signal, {
@@ -1173,7 +1205,9 @@ export class ServiceSupervisor {
     await removeEntry(join(stateDir, SOCKET_NAME));
     if (paths.alias) await this.makeAlias(paths.alias, stateDir);
     const env: Record<string, string> = {
-      ...spec.env,
+      // a host service takes no env from the request (refused at the ensure): only the files are
+      // consented, and env could make them load other code
+      ...(spec.host === true ? {} : spec.env),
       [DEVICE_SERVICE_SOCKET_ENV]: paths.socket,
       [DEVICE_SERVICE_STATE_ENV]: stateDir,
       [DEVICE_SERVICE_INSTALL_ENV]: install.dir,
@@ -1184,7 +1218,10 @@ export class ServiceSupervisor {
     // the workspace is writable by concurrent sandboxed operations: downloads may have been
     // swapped for a link since it was checked, so the grant takes the resolved paths, each still
     // strictly inside its parent (the workspace, the device's service root)
-    const realState = await resolvedInside(stateDir, serviceRoot(this.o.deviceDir));
+    const realState = await resolvedInside(
+      stateDir,
+      spec.host === true ? serviceHostRoot(this.o.deviceDir) : serviceRoot(this.o.deviceDir),
+    );
     const realDownloads = await resolvedInside(downloads, this.o.workspace);
     const realCode = await resolvedInside(codeDir, serviceCodeRoot(this.o.deviceDir));
     const realInstall = await resolvedInside(install.dir, o.installRoot);
@@ -1225,6 +1262,7 @@ export class ServiceSupervisor {
           : (filesDigest ?? (spec.files ? deviceServiceFilesDigest(spec.files) : undefined))),
       startedAt: this.now().toISOString(),
       socket: paths.socket,
+      stateDir,
       conns: new Set(),
       gone: proc.exited.then(
         () => {},
@@ -1272,8 +1310,9 @@ export class ServiceSupervisor {
   private async installDir(
     name: string,
     digest: string | null,
+    rootName: "svc-install" | "svc-host-install",
   ): Promise<{ dir: string; sealed: boolean }> {
-    const root = await realDirectory(this.o.deviceDir, ["svc-install"]);
+    const root = await realDirectory(this.o.deviceDir, [rootName]);
     const dir = await realDirectory(root, [name]);
     const sealed = await isRegularFile(join(dir, DEVICE_SERVICE_INSTALL_SEAL));
     const record = join(root, `.${name}`);
