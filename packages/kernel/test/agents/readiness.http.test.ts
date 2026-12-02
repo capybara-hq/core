@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { DeviceProviderSelection } from "../../src/devices/device-provider-selection.js";
 import type { AccountsService } from "../../src/identity/accounts.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
@@ -20,7 +21,7 @@ import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
-import { enableExtensions, startKernel, type TestKernel } from "../helpers/runs.js";
+import { enableExtensions, startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
 
 // `GET /api/v1/orgs/:orgId/readiness` (acceptance round 2, finding 2): whether the org can run
 // (extension state first, then the model lists of the providers past that gate, as the agent form
@@ -317,6 +318,15 @@ describe("org readiness", () => {
         const otherOrg = await createOrg(req, "Beta");
         await enableExtensions(raw, orgId, local);
         await enableExtensions(raw, otherOrg, local);
+        const providers = k.app.get(DeviceProviderSelection);
+        await waitFor(
+          async () =>
+            withOrgScope(orgId, async () =>
+              (await providers.onInOrg(orgId)).find((provider) => provider.plugin === local),
+            ),
+          15_000,
+          "the optional dial-in provider to serve the org",
+        );
         expect((await readiness(req, orgId)).optional.sandbox).toBe(false);
 
         const peer = await accounts.createLocal({

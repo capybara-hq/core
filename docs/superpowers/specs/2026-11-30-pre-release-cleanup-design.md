@@ -37,21 +37,27 @@ the inventory finds affected rows, let the work that uses those permissions fini
 stop before shutting down the old replicas and device clients. Permission publication accepts v3
 and fails closed with an unsupported-version error for older projections.
 
-Slice 5 ships `0209_normalize_conversation_history.sql` with the reader removal. Apply it
+Slice 5 ships `0210_normalize_conversation_history.sql` with the reader removal. Apply it
 before the strict readers start, with the older replicas and device clients stopped. The
 migration changes stored history once. Subsequent writes and reads use the current schema.
 
 | Stored form | Migration decision |
 | --- | --- |
 | `permission_context` v1 and old scope fields | Materialize the existing reader's normalized payload. Set v1 to v2 with `sandbox: null`. For the old `scope.location` form, map `local` to `operation` and `cloud` to `instance`, preserve an explicit boundary as the reader does, and remove the filesystem read roots. Strip `sandbox.location` as the existing reader does. Preserve every canonical value used in rendering and hashing. |
+| Recorded sandbox digest | When an old `sandbox.location` contributed to a recorded model call's digest, replace only a digest that equals the old object's digest at the call's verified request boundary. Use the normalized object's digest. Preserve unmatched digests and all other request metadata. |
 | `permission_reviewed.permissionScope` and `approval_requested.command.permissionScope` | Remove `readDirectories` at those exact payload paths, preserving the remaining audit and display fields. |
 | Pre-0195 compact runs and old sub-agent depths | Set `runs.compact_origin = 'manual'` only for compact runs with null origin. Preserve the existing manual `run_started` event convention and untouched ordinary and idle runs. Backfill a missing child depth from its recorded parent chain. |
 | Unmarked `device_paths` | Select conversations with any unmarked shape, including roots-only, tier/isolation, auto/sandbox mode and the old string `network: "none"`. Even roots-only payloads render a different system line than managed paths. The current structured `{ kind: "none" }` network in permission context remains valid. |
 | Incompatible payloads or inconsistent ancestry | Select a conversation containing a `permission_context`, `permission_reviewed`, `approval_requested` or marked `device_paths` that fails the current schema after the applicable rewrite. Select a child when its recorded parent chain cannot establish a depth that preserves the old reader's request. |
 
+Saved eval cases store independent event copies. Convert compatible copies with the same rules
+using each case's own request range, even when the source conversation is gone. Keep incompatible
+copies unchanged for inspection. The strict reader reports `eval.snapshot_invalid` when
+replaying an incompatible copy.
+
 The maintainer selected deletion of the incompatible conversations identified by the read-only
 inventory in [PR #1180](https://github.com/capybara-hq/core/pull/1180). The inventory found
-36 direct matches in production and 24 in local dev, before expanding to descendants. In 0209,
+36 direct matches in production and 24 in local dev, before expanding to descendants. In 0210,
 use the same classification predicates as the inventory and recursively include descendants
 of each match. Delete the resulting conversation metadata and dependent rows, including
 events, runs, inbox items, pending messages and approvals. Use foreign-key cascades where
@@ -63,13 +69,23 @@ Files and blobs stay under their current reference and sweep paths. The migratio
 conversation metadata and its reference edges only. It issues no object-store deletes and
 leaves account-owned file rows and objects shared with surviving records available.
 
-With writers stopped and before applying 0209, export the transcripts for that same deletion
+With writers stopped and before applying 0210, export the transcripts for that same deletion
 set, including descendants, using read-only queries. Keep the exports outside the repository
-under `/var/backups/capybara/0209-history/` on the production host and
-`${HOME}/Library/Application Support/Capybara/ops-backups/0209-history/` on the local dev
-host. Store the transcript and its conversation identifiers in operator-only files. Confirm
-operators can retrieve the export and that it covers the deletion set before migrating.
-Publish the criteria and actual export locations in the release notes.
+under `/var/backups/capybara/0210-history/` on the production host and
+`${HOME}/Library/Application Support/Capybara/ops-backups/0210-history/` on the local dev
+host. Store the transcripts and manifest in operator-only files. After verification the exporter
+records the exact conversation IDs and manifest location in `capybara._history_export_0210`, in
+a separate write transaction. 0210 compares the SQL deletion set against that receipt and aborts
+on any difference. An empty deletion set can proceed without a receipt. It also aborts when a
+selected history owns unsettled sandbox operations or pending conversation deletion notices.
+
+Before stopping writers, soft-delete eligible candidate chats through the ordinary deletion
+path and wait for their device notices to drain. For a child-only deletion, preserve its parent
+and clear the affected device service state as described in the
+[upgrade guide](../../deploy/upgrade.md#conversation-history-cutover-0210). Take a full PostgreSQL
+dump after stopping writers and before applying 0210. Rollback restores that dump and the
+previous images, since 0210 also rewrites retained history. Confirm operators can retrieve the
+export and publish the criteria and actual export locations in the release notes.
 
 Verify each mechanical rewrite using synthetic histories and model requests generated by the
 reader on pre-change `origin/main`. Compare the serialized model requests byte for byte before
@@ -78,7 +94,7 @@ deleted and that unaffected conversations still open and continue.
 
 ## One contract migration
 
-Use `packages/kernel/src/migrations/0210_pre_release_cleanup.sql` (next free number after the
+Use `packages/kernel/src/migrations/0211_pre_release_cleanup.sql` (next free number after the
 slice 5 history migration). Ship it after the code slices have removed the dedicated rc
 readers and writers. Verify the in-place upgrade against populated test stores, and separately
 test clean installation with disposable test stores. The SQL contract deletes legacy SID tasks
@@ -100,8 +116,8 @@ conversation history outside the deletion set.
 2. Correct the deployment configuration using the slice 2 pre-release findings.
 3. Export and verify the selected transcripts as described above.
 4. Run the new version's normal migration chain on the existing database through
-   `0208_convert_stored_permission_settings.sql`, `0209_normalize_conversation_history.sql`
-   and `0210_pre_release_cleanup.sql`. The migrations preserve stored permission restrictions,
+   `0208_convert_stored_permission_settings.sql`, `0210_normalize_conversation_history.sql`
+   and `0211_pre_release_cleanup.sql`. The migrations preserve stored permission restrictions,
    convert retained history, and delete the selected conversation metadata and other obsolete rc
    rows.
 5. Recreate devices on their intended providers and pair the local devices again. Check

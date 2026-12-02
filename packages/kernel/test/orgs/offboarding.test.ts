@@ -13,6 +13,7 @@ import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import type { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_BUS } from "../../src/infra/tokens.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
@@ -543,12 +544,13 @@ describe("修复轮 1：离职中止此人在该组织进行中的运行", () =>
       },
     ]);
     const job = { conversationId: f.conversationId, runId: f.runId };
-    await k.app.get(Offboarding).stopRun(job);
+    const stopRun = () => withOrgScope(f.orgId, () => k.app.get(Offboarding).stopRun(job));
+    await stopRun();
     expect(await runStatus(f.runId)).toBe("aborted");
     expect(await status("approvals", f.roleApprovalId)).toBe("cancelled");
     expect(await runStatus(f.otherRunId)).toBe("waiting");
     // stopping a finished run is a no-op
-    await k.app.get(Offboarding).stopRun(job);
+    await stopRun();
     const ev = await db
       .selectFrom("conversation_events")
       .select("type")

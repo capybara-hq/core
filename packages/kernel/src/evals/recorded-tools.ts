@@ -1,11 +1,14 @@
 import type { AppendEvent, EventLog } from "../conversations/event-log.js";
-import { type ReviewRecord, ReviewRecordSchema } from "../conversations/events.js";
+import {
+  ManagedDevicePathsV1Schema,
+  type ReviewRecord,
+  ReviewRecordSchema,
+} from "../conversations/events.js";
 import { ApiError } from "../errors.js";
 import type { ReadMedia } from "../runtime/context/build.js";
 import {
   type DevicePathsPayload,
   devicePathsChangeFromPayload,
-  devicePathsLevel,
 } from "../runtime/context/device-paths.js";
 import { assistantIdemKey } from "../runtime/model-call.js";
 import { MATCH_IGNORED_FIELDS } from "../tools/builtin-names.js";
@@ -36,13 +39,12 @@ export interface RecordedCall {
   /** 原 `tool_call_started` 的定义指纹（没有开始事件的调用为空串）。 */
   specHash: string;
   /**
-   * The payload (roots, and the sandbox level when recorded) of the latest `device_paths` event
+   * The payload of the latest `device_paths` event
    * the original run had logged by this call's step (environments spec §13.1, ruling R22): set on
    * every recorded call from the step where an event was logged onward. A replay that matches the
    * call writes the event when the eval conversation's latest one differs, so a candidate whose
-   * first sandbox call lands in another step still gets the line, once. A managed v1 payload
-   * (`permissionContextVersion: 1`) is kept whole (permission context replay spec B4); older ones
-   * keep their roots-and-level shape and change semantics.
+   * first sandbox call lands in another step still gets the line, once. The managed payload is
+   * copied whole (permission context replay spec B4).
    */
   devicePaths?: DevicePathsPayload;
   /**
@@ -117,11 +119,13 @@ export function recordedCalls(s: CaseSnapshot): RecordedCall[] {
     for (; next < own.length && (own[next] as { seq: number }).seq < end; next++) {
       const e = own[next] as { seq: number; type: string; payload: unknown };
       if (e.type === "device_paths" && e.seq > a) {
-        const p = e.payload as DevicePathsPayload;
-        current =
-          p.permissionContextVersion === 1
-            ? structuredClone(p)
-            : { roots: p.roots, ...devicePathsLevel(p) };
+        const parsed = ManagedDevicePathsV1Schema.safeParse(e.payload);
+        if (!parsed.success)
+          throw new ApiError(
+            "eval.snapshot_invalid",
+            `Invalid recorded device_paths at seq ${e.seq}`,
+          );
+        current = parsed.data;
       }
     }
     if (current !== undefined) pathsOf.set(a, current);

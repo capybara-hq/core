@@ -92,12 +92,12 @@ see `.agents/skills/writing-web-ui`). Design basis: overall design §6 principle
   escalation clause (`sandbox: "escalated"`) only where escalation is available (operation boundary,
   `outsideSandbox`, interactive). A supported context without a block (the producer before it records one) keeps the
   profile-level policy line. `sandbox` in the metadata is the canonical hash of the located context's block, absent
-  when it has none. Stored v1 rows are never rewritten: every reader (recorder prior,
-  `assertRecordedPermissionEvents`, rendering, replay, the full-run feeder) reads them through
-  `RecordedPermissionContextSchema` / `readRecordedPermissionContext` as v2 with `sandbox: null` (same bytes, same
-  hash as that form), so a v1-era run replays with zero drift and an identical v1 prior appends nothing.
-  `permissionContextHistory` refuses a present marker or version its strict schema rejects
-  (`RecordedPermissionContextError`) in live build and replay alike; in a case snapshot that is
+  when it has none. Migration 0210 materializes the former reader's rewrites in PostgreSQL.
+  The migration updates a stored sandbox digest only when it matches the old location-bearing
+  object at the call's actual context locator. The recorder, request builder and replay validate
+  the current schemas directly.
+  `permissionContextHistory` rejects an invalid permission context or device-path event
+  (`RecordedPermissionContextError`), including one covered by a summary. In a case snapshot that is
   `eval.snapshot_invalid` (422), never a provider error. `permission_profile_changed` (after
   `subagent_changed`): a request's recorded metadata cannot be reproduced from its own bounded range
   (`min(toSeq, callSeq - 1)`); a normal profile change is recorded input, zero drift.
@@ -112,19 +112,13 @@ see `.agents/skills/writing-web-ui`). Design basis: overall design §6 principle
   `run.permission_context_*` run error, never a provider error or fallback. Compaction, title, review and
   extraction calls get no permission context. **Live producers are on** (the paired activation, device
   protocol 4): `RunSteps` always wires the recorder (`PermissionContextRecorder`) and `BuiltinTools` the managed
-  device writer (`ManagedDeviceContextRecorder`, required: there is no legacy `device_paths` writer and no
-  activation seam any more; events of the earlier writer already in logs still render). Every agent run now
-  records a context before its first request (a conversation without a usable device records it as
-  `unavailable` / `unsupported`, which the model sees), and again whenever it changes (a device's first
-  provisioning moves `unprobed` to `supported`, a profile change): all logged, so zero drift without a new
-  `DriftReason`. **The log, never the live gate, decides rendering**: request building and replay read only the
-  recorded events, so a log written with the gate off (no `permission_context`, no `model_call.request.
-  permissionContext`, old-mode `device_paths` lines with `mode`) rebuilds byte for byte on an activated kernel.
-  Cases in `reconstruct.test.ts` ("the device's permission context"): a provisioned device and a profile change
-  between runs, and a log written before the activation (made with the request boundary removed from
-  `RunSteps.deps`, `beforeActivation`). Activated cases that run builtins bind a cloud device on device-fake,
-  which reports permission support v2 and serves the managed operation route
-  (`bindFreshCloudDevice`: unprobed until its first provisioning, then `supported`).
+  device writer (`ManagedDeviceContextRecorder`). An agent run records a context before its
+  first request, including when its device is unavailable or unsupported, and again whenever its
+  facts change. Request building uses only those recorded facts. `reconstruct.test.ts` covers a
+  provisioned device and a profile change between runs. Builtin integration cases bind a cloud
+  device on device-fake with permission support v2 (`bindFreshCloudDevice`).
+  Before changing a released reader, retain the exact before/after request in a migration test.
+  Migration 0210's fixture covers its former reader's normalization and the summary boundary.
   **The 9.6 group** (run sequentially, 2 workers, before and after any change to request building, the
   recorder or the managed device writer): `evals/reconstruct.test.ts`, `evals/run-replay.test.ts`,
   `evals/recorded-permission-context.test.ts`, `runtime/permission-context*.test.ts` (including the

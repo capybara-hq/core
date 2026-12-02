@@ -309,12 +309,7 @@ describe("sparse coordinate table (spec B4)", () => {
 
 describe("recorded-only feeder (spec B4)", () => {
   it("a recording without markers installs no feeder at all", () => {
-    const s = recording([
-      user("Go"),
-      started,
-      { type: "device_paths", payload: { roots: { workspace: "/w", skills: "/s", tmp: "/t" } } },
-      { call: { step: 1, attempt: 1 } },
-    ]);
+    const s = recording([user("Go"), started, { call: { step: 1, attempt: 1 } }]);
     expect(recordedPermissionContext(s, seeded(s), GEN)).toBeUndefined();
     expect(recordedRunPermissionDrift(s)).toEqual([]);
   });
@@ -628,14 +623,8 @@ describe("recorded reviews and managed device paths", () => {
     expect(thrown).toMatchObject({ code: "eval.snapshot_invalid" });
   });
 
-  it("keeps a managed device_paths payload whole; a legacy one keeps its roots-and-level shape", () => {
+  it("copies the managed device_paths payload", () => {
     expect(recordedCalls(recording())[0]?.devicePaths).toEqual(managed);
-    const legacy = { roots: managed.roots, tier: "dev", isolation: "sandbox", extra: 1 };
-    expect(recordedCalls(recording({ paths: legacy }))[0]?.devicePaths).toEqual({
-      roots: managed.roots,
-      tier: "dev",
-      isolation: "sandbox",
-    });
   });
 
   /** An in-memory log with what RecordedToolPipeline reads and writes. */
@@ -693,20 +682,20 @@ describe("recorded reviews and managed device paths", () => {
     ]);
   });
 
-  it("inserts the whole managed payload, even after a legacy event with the same roots", async () => {
+  it("inserts the whole managed payload, after a working directory change", async () => {
     const s = recording();
     const assistant = {
       step: 1,
       content: [{ type: "tool_call", id: "n1", name: "Read", input: { path: "/w/a" } }],
     };
-    const legacy = fakeLog(assistant, { roots: managed.roots });
+    const previous = fakeLog(assistant, { ...managed, workingRoot: "/previous" });
     await new RecordedToolPipeline({
-      eventLog: legacy.log as never,
+      eventLog: previous.log as never,
       recordings: recordedCalls(s),
       beforeStep: async () => "continue",
     }).runStep(ctx);
-    expect(legacy.written[0]).toMatchObject({ type: "device_paths", payload: managed });
-    expect(legacy.written[0]?.idemKey).toMatch(/^device_paths:permission-v1:[a-f0-9]{64}:4$/);
+    expect(previous.written[0]).toMatchObject({ type: "device_paths", payload: managed });
+    expect(previous.written[0]?.idemKey).toMatch(/^device_paths:permission-v1:[a-f0-9]{64}:4$/);
     // the same managed payload already latest: nothing more
     const same = fakeLog(assistant, managed);
     await new RecordedToolPipeline({

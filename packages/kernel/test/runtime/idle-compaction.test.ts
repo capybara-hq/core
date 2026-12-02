@@ -23,6 +23,7 @@ import {
 import { IdleReturn } from "../../src/runtime/idle-return.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
+import { RunsProcessor } from "../../src/runtime/run-processors.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -320,6 +321,46 @@ const ofRun = (events: ConversationEvent[], runId: string) =>
   events.filter((e) => e.runId === runId);
 
 describe("the idle compaction job", () => {
+  it("fails a compact run with no origin before logging its start or building a summary", async () => {
+    const { orgId, conv } = await arm();
+    const worker = k.app.get(RunsProcessor).worker;
+    await worker.pause();
+    let compactId: string;
+    try {
+      const result = await owner({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/conversations/${conv}/compact`,
+        payload: {},
+      });
+      expect(result.statusCode, result.body).toBe(202);
+      const compact = await db
+        .selectFrom("runs")
+        .select(["id", "compact_origin"])
+        .where("conversation_id", "=", conv)
+        .where("compact", "=", true)
+        .executeTakeFirstOrThrow();
+      expect(compact.compact_origin).toBe("manual");
+      compactId = compact.id;
+      await db
+        .updateTable("runs")
+        .set({ compact_origin: null })
+        .where("id", "=", compactId)
+        .execute();
+    } finally {
+      await worker.resume();
+    }
+    await waitForTerminal(db, conv, 2);
+    const events = ofRun(await eventsOf(db, conv), compactId);
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: "run_failed",
+        payload: expect.objectContaining({
+          error: { code: "run.internal", message: expect.any(String) },
+        }),
+      }),
+    ]);
+  });
+
   it("fires through the outbox and the maintenance processor: an idle compact run summarizes in context from the cache, as the owner", async () => {
     const { orgId, conv, data } = await arm({});
     holdMaintenance = false;

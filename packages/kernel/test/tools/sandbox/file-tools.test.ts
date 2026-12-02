@@ -506,14 +506,22 @@ describe("a bound conversation works in its project's root", () => {
     expect(r.payload.content).not.toContain(`/workspace/${dir}-later`);
   });
 
-  it("a free conversation with a stale recorded workspace runs where the instance is", async () => {
-    const conv = await createConv(owner, orgId, agentId);
-    await k.app.get(EventLog).append(conv, [
+  const appendStalePaths = async (conv: string) =>
+    k.app.get(EventLog).append(conv, [
       {
         type: "device_paths",
-        payload: { roots: { workspace: "/stale", skills: "/skills", tmp: "/tmp" } },
-      } as never,
+        payload: {
+          permissionContextVersion: 1,
+          deviceId: await deviceOf(conv),
+          roots: { workspace: "/stale", skills: "/skills", tmp: "/tmp" },
+          workingRoot: "/stale",
+        },
+      },
     ]);
+
+  it("a free conversation with a stale recorded workspace runs where the instance is", async () => {
+    const conv = await createConv(owner, orgId, agentId);
+    await appendStalePaths(conv);
     const r = await call(conv, "Bash", { command: "pwd", description: "Where" }, 1);
     expect(r.payload.isError, r.payload.content).toBe(false);
     expect(r.payload.content).toMatch(/^\/workspace\n/m);
@@ -526,12 +534,7 @@ describe("a bound conversation works in its project's root", () => {
 
   it("a free conversation's ask records the root it judged; the approved call still runs where the instance is", async () => {
     const conv = await createConv(owner, orgId, agentId);
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "device_paths",
-        payload: { roots: { workspace: "/stale", skills: "/skills", tmp: "/tmp" } },
-      } as never,
-    ]);
+    await appendStalePaths(conv);
     const line = { command: "pwd && sudo -n true", description: "Where" };
     await postMessage(owner, orgId, conv, `tool:Bash:${JSON.stringify(line)}`);
     const ask = await waitFor(

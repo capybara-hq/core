@@ -745,9 +745,9 @@ export class RunWorker {
       const otherAgent = started.payload.template.source === "agent";
       const parentConversationId =
         row?.parentConversationId ?? started.payload.parent.conversationId;
-      // a sub-agent conversation is at depth 1 at least: one written before depths were recorded
-      // (default 0) was a child of a root
-      const depth = Math.max(conv.subagent_depth, 1) - 1;
+      if (conv.subagent_depth < 1)
+        throw new Error(`Invalid depth for sub-agent conversation ${conversationId}`);
+      const depth = conv.subagent_depth - 1;
       const rootConversationId =
         depth === 0
           ? parentConversationId
@@ -1141,8 +1141,8 @@ export class RunWorker {
   ): Promise<ExecResult> {
     const runId = run.id;
     const conversationId = conv.id;
-    // a compact run from before 0195 (no origin) is a person's
-    const origin: CompactOrigin = run.compact_origin ?? "manual";
+    const origin = run.compact_origin;
+    if (origin === null) throw new Error(`Missing origin for compact run ${runId}`);
     const existingStart = await this.eventLog.findByIdem(conversationId, `run_started:${runId}`);
     if (run.status === "queued" || startedAt === null) {
       if (!existingStart) {
