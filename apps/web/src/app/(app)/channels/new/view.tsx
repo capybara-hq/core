@@ -47,8 +47,9 @@ import NotFound from "../../not-found";
 /**
  * `/channels/new`：新建渠道连接（FormPage）：选插件（该组织已启用、提供 `channel@1` 的）→
  * 按插件的连接 schema 填写配置 → 绑定 agent → 未绑定策略。保存时内核先向平台校验凭据。With no
- * channel extension enabled there is nothing to create: the page is only the empty state pointing
- * at the extension settings, never a form. A create form: the primary waits until it is valid.
+ * channel extension enabled there is nothing to create: the page is only the empty state, never a
+ * form, pointing at 扩展 when a channel extension is off, else saying the platform has no channel
+ * plugin (a super admin gets the plugin market, an org admin is told to ask one). A create form: the primary waits until it is valid.
  * The plugins and the agents come from the query cache (the layout prefetched them on a first
  * load), the preset (`?agentId=&returnTo=`, from an agent page) from `page.tsx`; a plugin's schema
  * is read when it is picked.
@@ -57,12 +58,20 @@ export default function NewChannelView({ preset }: { preset: ChannelPreset }) {
   const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <NewChannel orgId={ws.orgId} preset={preset} />;
+  return <NewChannel orgId={ws.orgId} preset={preset} superAdmin={ws.me.account.isSuperAdmin} />;
 }
 
 type ChannelPreset = { agentId: string; returnTo: string | undefined };
 
-function NewChannel({ orgId, preset }: { orgId: string; preset: ChannelPreset }) {
+function NewChannel({
+  orgId,
+  preset,
+  superAdmin,
+}: {
+  orgId: string;
+  preset: ChannelPreset;
+  superAdmin: boolean;
+}) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("channels");
@@ -118,13 +127,43 @@ function NewChannel({ orgId, preset }: { orgId: string; preset: ChannelPreset })
       </FormPage>
     );
   }
+  const channels = extensions.data.extensions.filter((p) => provides(p, "channel"));
+  const enabled = channels.filter((p) => p.enabled);
+  if (enabled.length === 0) {
+    // Nothing to create: say what is missing and who acts (#1226). A channel extension the org
+    // has but keeps off is switched on in 扩展; none at all means the platform has no channel
+    // plugin yet, which only a super admin can import (from the plugin market).
+    const empty =
+      channels.length > 0
+        ? {
+            text: t("form.noExtensions"),
+            action: {
+              label: t("form.openExtensions"),
+              variant: "primary" as const,
+              href: "/extensions",
+            },
+          }
+        : superAdmin
+          ? {
+              text: t("form.noChannelPluginSuperAdmin"),
+              action: {
+                label: t("form.openMarket"),
+                variant: "primary" as const,
+                href: "/admin/plugins/market",
+              },
+            }
+          : { text: t("form.noChannelPluginAskSuperAdmin") };
+    return (
+      <OverviewPage header={header}>
+        <EmptyState {...empty} />
+      </OverviewPage>
+    );
+  }
   return (
     <NewChannelForm
       orgId={orgId}
       preset={preset}
-      plugins={extensions.data.extensions
-        .filter((p) => p.enabled && provides(p, "channel"))
-        .map((p) => ({ name: p.plugin, displayName: p.displayName ?? null }))}
+      plugins={enabled.map((p) => ({ name: p.plugin, displayName: p.displayName ?? null }))}
       agents={agents.data.agents}
     />
   );
@@ -258,21 +297,6 @@ function NewChannelForm({
     path: [...scope, pw("channels", "/channels"), pw("new")],
     title: t("form.title"),
   };
-  if (plugins.length === 0) {
-    return (
-      <OverviewPage header={header}>
-        <EmptyState
-          text={t("form.noExtensions")}
-          action={{
-            label: t("form.openExtensions"),
-            variant: "primary",
-            href: "/extensions",
-          }}
-        />
-      </OverviewPage>
-    );
-  }
-
   return (
     <FormPage
       create
