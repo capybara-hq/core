@@ -5477,6 +5477,7 @@
       "disabled": "Disabled"
     },
     "source": {
+      "preinstalled": "Preinstalled",
       "manual": "Manual install",
       "official": "Capybara",
       "removed": "Removed marketplace"

@@ -325,12 +325,17 @@ export function ScopeBadge({ item }: { item: Pick<CatalogItem, "scope" | "disabl
   );
 }
 
-/** An item's source label: manual import, the official marketplace, or the custom marketplace's name ("Removed marketplace" once it is gone). */
+/**
+ * An item's source label: preinstalled by the deployment's bootstrap manifests (its latest version
+ * came from the bootstrap step), manual import, the official marketplace, or the custom
+ * marketplace's name ("Removed marketplace" once it is gone).
+ */
 export function useSourceLabel(
   sources: Marketplace[],
-): (item: Pick<CatalogItem, "marketplaceId">) => string {
+): (item: Pick<CatalogItem, "marketplaceId" | "source">) => string {
   const t = useTranslations("catalog.source");
   return (item) => {
+    if (item.source === "bootstrap") return t("preinstalled");
     if (item.marketplaceId === null) return t("manual");
     if (item.marketplaceId === "official") return t("official");
     return sources.find((s) => s.id === item.marketplaceId)?.name ?? t("removed");

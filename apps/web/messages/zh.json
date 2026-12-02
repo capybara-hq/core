@@ -5465,6 +5465,7 @@
       "disabled": "已停用"
     },
     "source": {
+      "preinstalled": "部署预装",
       "manual": "手动安装",
       "official": "Capybara",
       "removed": "已删除的市场"

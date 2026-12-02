@@ -3207,6 +3207,15 @@ describe("/admin/plugins and marketplace entries", () => {
               latestMarketplaceVersion: null,
               newerInMarketplace: false,
             }),
+            // installed by the bootstrap step: its own source, never "manual" (core#1226)
+            item({
+              id: "b",
+              name: "preinstalled-store",
+              source: "bootstrap",
+              marketplaceId: null,
+              latestMarketplaceVersion: null,
+              newerInMarketplace: false,
+            }),
           ],
           nextOffset: null,
         }),
@@ -3225,6 +3234,10 @@ describe("/admin/plugins and marketplace entries", () => {
     expect(within(row("manual-skill")).getByText(new RegExp(t.source.manual))).toBeTruthy();
     expect(within(row("manual-skill")).queryByText(update)).toBeNull();
     expect(within(row("manual-skill")).getByText(t.admin.state.running)).toBeTruthy();
+    expect(
+      within(row("preinstalled-store")).getByText(new RegExp(t.source.preinstalled)),
+    ).toBeTruthy();
+    expect(within(row("preinstalled-store")).queryByText(new RegExp(t.source.manual))).toBeNull();
     // The search narrows by name
     await userEvent.setup().type(screen.getByRole("searchbox", { name: t.admin.search }), "manual");
     expect(within(list).queryByText(/cat-a/)).toBeNull();
