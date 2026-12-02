@@ -78,7 +78,7 @@ values 400 `validation_failed`), the filters, and `asOf`, and answers:
 
 ### 2.4 Pages that load whole
 
-A table that loads its whole list (members of a small org, tokens, automations) pages on the client
+A table that loads its whole list (an account's tokens, automations, a plugin's versions) pages on the client
 once it holds more than one page: the same Pagination, from the same DataTable prop, with no server
 change. A route that may return more than 1,000 rows moves to §2.3 instead of loading whole.
 
@@ -152,8 +152,10 @@ states, the check), and the routes and pages in two batches:
 
 1. Kernel paged-route shape (§2.3) and audit filters + names; the audit pages (platform and org)
    with filters and pagination.
-2. The other server-paged tables (accounts, agents, connectors, trajectories, eval runs) and the
-   client-paged ones (§2.4).
+2. The other tables: the ones read by cursor today (accounts, agents, connectors, trajectories,
+   eval runs), and the platform's orgs list and an org's members, which load whole today but grow
+   without bound (an enterprise org has thousands of members), so they move to §2.3 with a search
+   field; then the client-paged ones (§2.4).
 
 ## 6. Decisions (maintainer, 2026-12-02)
 
