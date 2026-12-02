@@ -141,6 +141,7 @@ import {
   orgFilePreviewersQuery,
   orgNetworkAllowancesQuery,
   orgPurposesQuery,
+  orgSecurityQuery,
   orgSettingsQuery,
   pluginInstallsQuery,
   serviceTokensQuery,
@@ -248,7 +249,10 @@ async function prefetchNewConversation(
   // the projects of the device the composer starts on (its device picker binds one)
   const devices = qc.getQueryData<DeviceList>(devicesQuery(orgId).queryKey);
   const deviceId = devices === undefined ? undefined : chosenDeviceId(devices);
-  if (deviceId === undefined) return;
+  if (deviceId === undefined) {
+    await qc.prefetchQuery({ ...q(orgSettingsQuery(orgId)), retry: false });
+    return;
+  }
   await qc.prefetchQuery({ ...q(deviceProjectsQuery(orgId, deviceId)), retry: false });
   // The initial project is free mode, exactly as the composer starts; no device is provisioned.
   await qc.prefetchQuery({ ...q(permissionPreviewQuery(orgId, deviceId)), retry: false });
@@ -1430,6 +1434,11 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
             q(agentsQuery(orgId)),
             q(membersQuery(orgId)),
           ],
+  },
+  {
+    pattern: "/settings/security",
+    queries: ({ orgId, me }) =>
+      orgId === null || !atLeast(me, "admin") ? [] : [q(orgSecurityQuery(orgId))],
   },
   {
     pattern: "/settings/sandbox",

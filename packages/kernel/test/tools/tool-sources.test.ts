@@ -12,6 +12,7 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { EvalResultView, EvalRunView } from "../../src/evals/runs.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
@@ -105,7 +106,8 @@ beforeEach(async () => {
   agentId = (res.json() as { agent: { id: string } }).agent.id;
 });
 
-const listed = (source: ConversationSource) => k.app.get(ToolRegistry).forAgent(orgId, { source });
+const listed = (source: ConversationSource) =>
+  withOrgScope(orgId, () => k.app.get(ToolRegistry).forAgent(orgId, { source }));
 
 /** The `tool_result` of the run's `web-only` call. */
 async function callIn(conv: string, req: Req): Promise<{ content: string; isError: boolean }> {

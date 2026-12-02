@@ -148,6 +148,11 @@
       "display_name_too_long": "名称太长：最多 64 个字符。"
     },
     "org": {
+      "security_ceiling_not_allowed": "组织安全设置超出平台上限。",
+      "security_widening_not_allowed": "请在网页上打开组织安全设置，放宽这些设置。",
+      "security_revision_conflict": "安全设置已更改，请重新加载后保存。",
+      "security_confirmation_required": "拒绝这些工具前，请检查受影响的智能体。",
+      "permission_profile_not_allowed": "此权限配置在本组织不可用。",
       "not_found": "组织不存在或你已不是成员。",
       "sandbox_egress_not_allowed": {
         "default": "扩大组织的云设备网络需要由人在组织设置里操作。",
@@ -657,6 +662,7 @@
       "offer_unavailable": "现在无法接受这项工作：来源、条目或智能体已不再对你可用，或你用于接受它的自动化已暂停。"
     },
     "deployment": {
+      "security_widen_not_allowed": "超级管理员可以在网页管理台放宽平台安全上限。",
       "setting_readonly": "这项设置由部署的启动配置（环境变量、配置文件或 Nacos）设定，只能在那里修改。",
       "outside_sandbox_not_allowed": "通过 API 令牌或平台工具只能关闭平台的沙箱外运行；要重新允许，请超级管理员在管理后台设置。",
       "network_not_allowed": "平台的默认网络不能比上限更宽，通过 API 令牌或平台工具只能收窄网络；要放开，请超级管理员在管理后台设置。",
@@ -2736,8 +2742,8 @@
         "name": "工具",
         "policy": "默认策略"
       },
-      "hintManage": "每个工具右侧是它的默认策略和启用开关。将指针停在工具名上可查看完整名称和说明。",
-      "hintRead": "每个工具右侧是它的默认策略。将指针停在工具名上可查看完整名称和说明。",
+      "hintManage": "用开关启用或停用工具。将鼠标悬停在工具名上可查看完整名称和说明。",
+      "hintRead": "将鼠标悬停在工具名上可查看完整名称和说明。",
       "search": "搜索工具",
       "noMatch": "没有匹配的工具",
       "groups": {
@@ -2974,6 +2980,7 @@
   },
   "connections": {
     "nav": {
+      "security": "安全",
       "groupPersonal": "个人",
       "groupCapabilities": "能力",
       "groupOrg": "组织",
@@ -5002,6 +5009,14 @@
       "internalEndpoints": "内部端点"
     },
     "settings": {
+      "allowedProfiles": {
+        "title": "允许的权限配置",
+        "description": "设置组织可向成员开放的权限配置。"
+      },
+      "projectReach": {
+        "title": "设备项目范围上限",
+        "description": "设置组织可为设备开放的最大项目范围。"
+      },
       "title": "部署设置",
       "save": "保存",
       "saved": "部署设置已保存",
@@ -7437,6 +7452,48 @@
     "limit": "主导航里最多放 3 个插件页面。",
     "save": "保存",
     "saved": "导航已保存。"
+  },
+  "orgSecurity": {
+    "title": "组织安全",
+    "tools": "工具",
+    "source": "来源",
+    "policy": "策略",
+    "unattendedPolicy": "无人值守策略",
+    "toolPolicy": "{tool} — {policy}",
+    "allow": "允许",
+    "ask": "要求人工单次批准",
+    "deny": "拒绝",
+    "builtin": "内置",
+    "connector": "连接器",
+    "extension": "扩展",
+    "operation": "平台操作",
+    "unavailable": "不可用",
+    "toolHelp": "允许仍须通过其他权限检查。无人值守运行还会应用更严格的规则。",
+    "empty": "此页没有工具",
+    "previous": "上一页",
+    "next": "下一页",
+    "profiles": "权限配置",
+    "profileHelp": "选择成员可以使用的权限配置。请求批准始终可用。",
+    "inherit": "跟随平台",
+    "reach": "设备项目范围",
+    "workspace": "工作区",
+    "paths": "已批准的路径",
+    "machine": "整台设备",
+    "reachHelp": "组织可以收紧平台上限。",
+    "effectiveReach": "生效范围：{reach}。平台上限：{platform}。",
+    "network": "设备与网络设置",
+    "git": "禁止无人值守 Git 推送",
+    "gitHelp": "每行输入一个所有者/仓库。使用 * 禁止推送到所有仓库。",
+    "gitInvalid": "每行输入有效的仓库或 *。",
+    "save": "保存",
+    "discard": "放弃",
+    "saved": "安全设置已保存",
+    "saveError": "无法保存安全设置。",
+    "stale": "安全设置已更改，请重新加载后保存。",
+    "reload": "重新加载设置",
+    "affected": "检查受影响的智能体",
+    "affectedList": "{names} 正在使用 {tool}。",
+    "confirm": "拒绝这些工具"
   },
   "automationSettings": {
     "title": "自动化",

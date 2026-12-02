@@ -72,7 +72,7 @@ import {
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import type { OrgRole } from "../orgs/roles.js";
+import { type OrgRole, roleAtLeast } from "../orgs/roles.js";
 import { UNKNOWN_RESULT_TEXT } from "../runtime/context/pairing.js";
 import {
   type AuditEntry,
@@ -188,6 +188,10 @@ import {
   tooManyNote,
   withNetworkNotes,
 } from "./network-asks.js";
+import {
+  type OrgToolPolicyRevision as OrgAskRevision,
+  readOrgToolPolicy,
+} from "./org-tool-policies.js";
 import { OrgToolSwitches, toolTurnedOffReason } from "./org-tool-switches.js";
 import { renderResult, resolveOutputRefs, spillIfLarge, ToolOutputs } from "./outputs.js";
 import { createDecidePolicy, type GrantKind } from "./policy.js";
@@ -435,11 +439,21 @@ export interface AskRequest {
   approverRole: OrgRole | null;
   /** Which rule asked (display only, written to `approval_requested.policy`). */
   policy: ApprovalPolicySource;
+  /** Organization policy rows that require a once-only human approval, regardless of source. */
+  orgAskRevisions?: readonly OrgAskRevision[];
 }
+
+const sameOrgAsk = (
+  a: readonly OrgAskRevision[] | undefined,
+  b: readonly OrgAskRevision[] | undefined,
+): boolean => canonicalJson(a ?? []) === canonicalJson(b ?? []);
+
+class OrgToolPolicyChanged extends Error {}
+class OrgToolDenied extends Error {}
 
 /**
  * Which rule made a call need approval: role escalation, the agent's tool policy, the connector's
- * policy, a fixed ask (R3, `requiresUserInteraction`), the org's `sandboxToolPolicy`, or the tool's
+ * policy, a fixed ask (R3, `requiresUserInteraction`), an organization ceiling, or the tool's
  * own default.
  */
 export type ApprovalPolicySource =
@@ -1501,7 +1515,8 @@ export class ToolPipeline {
      */
     @Optional()
     @Inject(ConversationApprovalProfile)
-    private readonly approvalProfile?: Pick<ConversationApprovalProfile, "resolve">,
+    private readonly approvalProfile?: Pick<ConversationApprovalProfile, "resolve"> &
+      Partial<Pick<ConversationApprovalProfile, "canAdmitRecorded">>,
     /** The review model's judgment of an ask under Approve for me (R3); absent: every ask asks. */
     @Optional()
     @Inject(ToolAskReview)
@@ -1583,10 +1598,7 @@ export class ToolPipeline {
     };
     const decide = hooks?.decidePolicy;
     // the default policy reads live, on the context's handle
-    this.decide =
-      decide ??
-      ((tool, def, c) =>
-        createDecidePolicy(kdb.db, log.debug && { debug: log.debug.bind(log) })(tool, def, c));
+    this.decide = decide ?? ((tool, def, c) => createDecidePolicy(kdb.db)(tool, def, c));
   }
 
   /**
@@ -2035,9 +2047,23 @@ export class ToolPipeline {
     // 批准的是旧定义（等待期间工具定义变了）：原批准不适用于当前定义，策略仍需审批时按新定义重新审批。
     // An approval binds the exact input it showed (Platform tool spec §6.3): an approved record
     // whose stored input differs from the call's is not used.
+    const liveAsk = typeof decision === "object" && "ask" in decision ? decision.ask : undefined;
+    const orgAskChanged =
+      approval !== null &&
+      (!sameOrgAsk(approval.orgAskRevisions, liveAsk?.orgAskRevisions) ||
+        (liveAsk?.orgAskRevisions !== undefined &&
+          (approval.toolKey !== policyKey ||
+            approval.specHash !== tool.specHash ||
+            approval.requestedFor !== liveAsk.requestedFor ||
+            approval.approverRole !== liveAsk.approverRole ||
+            canonicalJson(approval.input) !== canonicalJson(call.input ?? {}))));
+    const supersedesOrgAsk = orgAskChanged ? approval?.id : undefined;
+    if (orgAskChanged || approval?.status === "superseded") approval = null;
     const approvedHere =
       approval?.status === "approved" &&
       approval.specHash === tool.specHash &&
+      (liveAsk?.orgAskRevisions === undefined ||
+        (approval.scope === "once" && approval.decidedBy !== null)) &&
       canonicalJson(approval.input) === canonicalJson(call.input ?? {});
     const stale = approval?.status === "approved" && !approvedHere;
     // the profile step (profiles govern every approval, R1-R3): an ask addressed to the person
@@ -2072,12 +2098,18 @@ export class ToolPipeline {
         approverRole: decision.ask.approverRole,
         policy: decision.ask.policy,
         ...(callPolicy?.summary !== undefined && { summary: callPolicy.summary }),
-        ...(callPolicy !== null && !callPolicy.remember && { scopes: ["once"] }),
-        // the referenced file the approval binds by its sha256
-        ...((callPolicy?.file !== undefined || reviewUnsure) && {
+        ...(supersedesOrgAsk !== undefined && { supersedesOrgAsk }),
+        ...((decision.ask.orgAskRevisions !== undefined ||
+          (callPolicy !== null && !callPolicy.remember)) && { scopes: ["once"] }),
+        ...((callPolicy?.file !== undefined ||
+          reviewUnsure ||
+          decision.ask.orgAskRevisions !== undefined) && {
           detail: {
             ...(callPolicy?.file !== undefined && { file: callPolicy.file }),
             ...(reviewUnsure && { reviewUnsure: true as const }),
+            ...(decision.ask.orgAskRevisions !== undefined && {
+              orgAskRevisions: decision.ask.orgAskRevisions,
+            }),
           },
         }),
       });
@@ -2198,6 +2230,28 @@ export class ToolPipeline {
       }
     }
 
+    const admit = <T>(commit: () => Promise<T>): Promise<T> =>
+      this.withOrgToolAdmission(
+        ctx,
+        tool,
+        policyKey,
+        call.input,
+        approvedHere ? approval : null,
+        auto,
+        commit,
+      );
+    const admissionError = (error: unknown): OrgToolDenied | OrgToolPolicyChanged => {
+      if (error instanceof OrgToolDenied || error instanceof OrgToolPolicyChanged) return error;
+      throw error;
+    };
+    const changedPolicy = (error: unknown): Promise<WaitingFor | undefined> => {
+      if (error instanceof OrgToolDenied)
+        return fail(deniedText(tool.key, callPolicy?.key), outKey);
+      if (error instanceof OrgToolPolicyChanged)
+        return this.runCall(ctx, call, resolved, attempt, resume, carried, rerun);
+      throw error;
+    };
+
     // `Agent` (sub-agents spec §7.1, agent map spec §4.1): no tool_call_started; one transaction
     // makes the dispatch durable (its marker is the subagent_dispatches row) and writes the call's
     // immediate result, while the sub-agent runs in the background
@@ -2210,12 +2264,16 @@ export class ToolPipeline {
           outKey,
         );
       }
-      const r = await dispatcher.dispatch({
-        ctx,
-        callId: call.id,
-        input: parsed.data,
-        call: { toolKey: outKey, authorization, startedAt: Date.now() },
-      });
+      const r = await dispatcher
+        .dispatch({
+          ctx,
+          callId: call.id,
+          input: parsed.data,
+          call: { toolKey: outKey, authorization, startedAt: Date.now() },
+          admit,
+        })
+        .catch(admissionError);
+      if (r instanceof Error) return changedPolicy(r);
       if (r.kind === "refused") return fail(r.content, outKey);
       if (hooks && hookBase) {
         fireObserve(
@@ -2245,20 +2303,26 @@ export class ToolPipeline {
       messenger
     ) {
       const t0 = Date.now();
-      let r: MessageOutcome;
+      let r: MessageOutcome | OrgToolDenied | OrgToolPolicyChanged;
       if (tool.key === SEND_MESSAGE) {
         const parsed = SendMessageInput.safeParse(input);
         if (!parsed.success) {
           return fail("Invalid SendMessage call: pass to and message.", outKey);
         }
-        r = await messenger.toChild(ctx, call.id, parsed.data.to, parsed.data.message, {
-          authorization,
-        });
+        r = await messenger
+          .toChild(ctx, call.id, parsed.data.to, parsed.data.message, {
+            authorization,
+            admit,
+          })
+          .catch(admissionError);
       } else {
         const parsed = HandbackInput.safeParse(input);
         if (!parsed.success) return fail("Invalid SubagentHandback call: pass message.", outKey);
-        r = await messenger.toParent(ctx, "report", parsed.data.message, call.id);
+        r = await messenger
+          .toParent(ctx, "report", parsed.data.message, call.id, admit)
+          .catch(admissionError);
       }
+      if (r instanceof Error) return changedPolicy(r);
       if (r.isError) return fail(r.content, outKey);
       const durationMs = Date.now() - t0;
       if (r.logged !== true) {
@@ -2289,28 +2353,36 @@ export class ToolPipeline {
       return fail("This site approval is no longer valid. The action did not run.", outKey);
     }
 
-    await this.deps.eventLog.append(ctx.conversationId, [
-      {
-        type: "tool_call_started",
-        runId: ctx.runId,
-        idemKey: idem.started(ctx.runId, call.id, attempt),
-        payload: {
-          step: ctx.step,
-          callId: call.id,
-          toolKey: tool.key,
-          specHash: tool.specHash,
-          ...(this.operationScoped(tool, input)
-            ? {
-                permissionInput: {
-                  callInputHash: permissionScopeHash(call.input),
-                  resolvedInputHash: permissionScopeHash(input),
-                  ...(isEscalatedCall(tool.key, input) ? { sandbox: "escalated" as const } : {}),
-                },
-              }
-            : {}),
-        },
-      },
-    ]);
+    try {
+      await admit(() =>
+        this.deps.eventLog.append(ctx.conversationId, [
+          {
+            type: "tool_call_started",
+            runId: ctx.runId,
+            idemKey: idem.started(ctx.runId, call.id, attempt),
+            payload: {
+              step: ctx.step,
+              callId: call.id,
+              toolKey: tool.key,
+              specHash: tool.specHash,
+              ...(this.operationScoped(tool, input)
+                ? {
+                    permissionInput: {
+                      callInputHash: permissionScopeHash(call.input),
+                      resolvedInputHash: permissionScopeHash(input),
+                      ...(isEscalatedCall(tool.key, input)
+                        ? { sandbox: "escalated" as const }
+                        : {}),
+                    },
+                  }
+                : {}),
+            },
+          },
+        ]),
+      );
+    } catch (error) {
+      return changedPolicy(error);
+    }
     const t0 = Date.now();
     let outcome = await this.execute(
       tool,
@@ -2712,6 +2784,77 @@ export class ToolPipeline {
     return undefined;
   }
 
+  /** Take the organization authority before the transaction's durable start. */
+  private withOrgToolAdmission<T>(
+    ctx: ToolStepContext,
+    tool: ResolvedTool,
+    policyKey: string,
+    input: unknown,
+    approval: ApprovalRecord | null,
+    automatic: Extract<ProfileStepOutcome, { kind: "allow" }>["decision"] | undefined,
+    commit: () => Promise<T>,
+  ): Promise<T> {
+    const locks = this.permissionLocks;
+    if (locks === undefined) return commit();
+    return withTransactionFencePrelude(async () => {
+      await locks.acquire({ orgId: ctx.orgId }, { kind: "admit" });
+      const db = this.deps.db;
+      const unattended = unattendedRules(ctx.unattended);
+      const current = await readOrgToolPolicy(db, ctx.orgId, tool.key, policyKey, unattended);
+      if (current.policy === "deny") throw new OrgToolDenied();
+      if (automatic !== undefined && !(await this.canAdmitRecordedProfile(ctx, automatic)))
+        throw new OrgToolPolicyChanged();
+      if (current.policy !== "ask") return;
+      if (
+        approval?.status !== "approved" ||
+        approval.toolKey !== policyKey ||
+        approval.specHash !== tool.specHash ||
+        approval.scope !== "once" ||
+        approval.decidedBy === null ||
+        !sameOrgAsk(approval.orgAskRevisions, current.revisions) ||
+        canonicalJson(approval.input) !== canonicalJson(input ?? {})
+      )
+        throw new OrgToolPolicyChanged();
+      const member = await db
+        .selectFrom("memberships")
+        .select("role")
+        .where("org_id", "=", ctx.orgId)
+        .where("account_id", "=", approval.decidedBy)
+        .executeTakeFirst();
+      if (
+        !member ||
+        (approval.requestedFor === null
+          ? approval.approverRole === null ||
+            approval.decidedBy === ctx.accountId ||
+            !roleAtLeast(member.role, approval.approverRole)
+          : approval.decidedBy !== approval.requestedFor)
+      )
+        throw new OrgToolDenied();
+    }, commit);
+  }
+
+  private async canAdmitRecordedProfile(
+    ctx: ToolStepContext,
+    decision: Extract<ProfileStepOutcome, { kind: "allow" }>["decision"],
+  ): Promise<boolean> {
+    const profiles = this.approvalProfile;
+    if (profiles?.canAdmitRecorded === undefined) return true;
+    try {
+      return await profiles.canAdmitRecorded({
+        orgId: ctx.orgId,
+        rootConversationId: ctx.parent?.rootConversationId ?? ctx.conversationId,
+        profile: decision.source === "full-access" ? "full-access" : "approve-for-me",
+        revision: decision.revision,
+      });
+    } catch (error) {
+      this.deps.log.warn("cannot check a recorded profile decision; asking the person", {
+        conversationId: ctx.conversationId,
+        error,
+      });
+      return false;
+    }
+  }
+
   /**
    * The profile step (profiles govern every approval, R1-R3) of an ask `decide` returned for a call
    * no approval governs yet. It applies only to an ask addressed to the person (no role, the root
@@ -2719,8 +2862,8 @@ export class ToolPipeline {
    * itself require the person's interaction (D3); a call's secret fields are asked afterwards in a
    * secure input request whatever it decides (R4). Request approval asks; Auto allows; Approve for
    * me asks the review model, whose unsure answer asks the person. An `allow` or `deny` is recorded
-   * once (`tool_ask_decided` and its audit row); a resumed call reads that record before the profile
-   * and never calls the review model again. Anything that cannot be read asks the person (fail closed).
+   * once (`tool_ask_decided` and its audit row). A resumed call reuses an eligible allow or the
+   * recorded deny. If the ceiling invalidates an allow, the person decides instead.
    */
   private async profileStep(
     ctx: ToolStepContext,
@@ -2734,17 +2877,22 @@ export class ToolPipeline {
     const profiles = this.approvalProfile;
     const reviewer = this.toolReview;
     if (profiles === undefined || reviewer === undefined) return asks;
+    if (ask.orgAskRevisions !== undefined) return asks;
     if (ask.approverRole !== null || ask.requestedFor === null) return asks;
     if (ctx.unattended != null) return asks;
     // a change of what the person consents to: they answer it themself, never their profile
     if (callPolicy?.personDecides === true) return asks;
     if (tool.spec.annotations?.requiresUserInteraction === true) return asks;
-    // a decision already recorded for this call governs it whatever the profile reads now (R2: a
-    // resumed call reuses it; a profile change never revokes started work)
+    // Reuse the decision if its profile is still eligible. A ceiling change leaves started work alone.
     const bindingHash = askBindingHash(ask.toolKey, ask.specHash, call.input);
     const idemKey = `tool_ask_decided:${ctx.runId}:${call.id}:${bindingHash}`;
     const recorded = await this.deps.eventLog.findByIdem(ctx.conversationId, idemKey);
-    if (recorded?.type === "tool_ask_decided") return askDecisionOf(recorded);
+    if (recorded?.type === "tool_ask_decided") {
+      const outcome = askDecisionOf(recorded);
+      if (outcome.kind === "allow" && !(await this.canAdmitRecordedProfile(ctx, outcome.decision)))
+        return asks;
+      return outcome;
+    }
     const rootConversationId = ctx.parent?.rootConversationId ?? ctx.conversationId;
     let resolved: Awaited<ReturnType<ConversationApprovalProfile["resolve"]>>;
     try {

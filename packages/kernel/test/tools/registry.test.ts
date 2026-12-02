@@ -8,6 +8,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { parseOrgSettings } from "../../src/orgs/settings.service.js";
 import { toolSearchTool } from "../../src/tools/builtins/tool-search.js";
@@ -22,7 +23,7 @@ import {
 import { memState } from "../fixtures/plugins/mem-connector/index.js";
 import { truncateTables } from "../helpers/db.js";
 import { asUser, cookieJar } from "../helpers/http.js";
-import { accountsFor, orgSettingsFor } from "../helpers/identity.js";
+import { accountsFor } from "../helpers/identity.js";
 import {
   enableConnectorExtensions,
   enableExtensions,
@@ -202,7 +203,9 @@ describe("ToolRegistry", () => {
     const connectorId = await installConnector("docs");
     const def = { disabledTools: [] };
     await enablePlugin("mem-connector", false);
-    const before = await registry.forAgent(orgId, { ...def, source: "web" });
+    const before = await withOrgScope(orgId, () =>
+      registry.forAgent(orgId, { ...def, source: "web" }),
+    );
     expect(before.tools.map((t) => t.key)).toEqual([
       "AskUserQuestion",
       "mcp__docs__drop",
@@ -213,7 +216,9 @@ describe("ToolRegistry", () => {
     expect(before.unavailable).toEqual([]);
 
     await enablePlugin("mem-connector", true);
-    const after = await registry.forAgent(orgId, { ...def, source: "web" });
+    const after = await withOrgScope(orgId, () =>
+      registry.forAgent(orgId, { ...def, source: "web" }),
+    );
     expect(after.unavailable).toEqual([]);
     expect(after.tools.map((t) => t.key)).toEqual([
       "AskUserQuestion",
@@ -248,14 +253,16 @@ describe("ToolRegistry", () => {
     expect(byKey.AskUserQuestion?.specHash).toBe(specHash(askUser.spec));
 
     // turned off: a builtin, one extension tool, one connector tool
-    const off = await registry.forAgent(orgId, {
-      source: "web",
-      disabledTools: [
-        ASK_OFF,
-        { kind: "plugin", plugin: "mem-connector", tools: ["wipe", "ask"] },
-        { kind: "connector", connectorId, tools: ["drop"] },
-      ],
-    });
+    const off = await withOrgScope(orgId, () =>
+      registry.forAgent(orgId, {
+        source: "web",
+        disabledTools: [
+          ASK_OFF,
+          { kind: "plugin", plugin: "mem-connector", tools: ["wipe", "ask"] },
+          { kind: "connector", connectorId, tools: ["drop"] },
+        ],
+      }),
+    );
     expect(off.tools.map((t) => t.key)).toEqual([
       "plugin__mem-connector__echo",
       "mcp__docs__read",
@@ -286,10 +293,12 @@ describe("ToolRegistry", () => {
 
     // only enabled tools; disabled / pending ones never reach `unavailable` (no reminder every
     // step), but `hidden`, for the facts when the model names one (spec 6.3)
-    const all = await registry.forAgent(orgId, {
-      source: "web",
-      disabledTools: [ASK_OFF, MEM_OFF],
-    });
+    const all = await withOrgScope(orgId, () =>
+      registry.forAgent(orgId, {
+        source: "web",
+        disabledTools: [ASK_OFF, MEM_OFF],
+      }),
+    );
     expect(all.tools.map((t) => t.key)).toEqual(["mcp__docs__read"]);
     expect(all.tools[0]?.defaultPolicy).toBe("deny");
     expect(all.unavailable).toEqual([]);
@@ -299,10 +308,12 @@ describe("ToolRegistry", () => {
     ]);
 
     // a tool the agent turned off is not explained: it is its own choice
-    const own = await registry.forAgent(orgId, {
-      source: "web",
-      disabledTools: [ASK_OFF, MEM_OFF, { kind: "connector", connectorId, tools: ["drop"] }],
-    });
+    const own = await withOrgScope(orgId, () =>
+      registry.forAgent(orgId, {
+        source: "web",
+        disabledTools: [ASK_OFF, MEM_OFF, { kind: "connector", connectorId, tools: ["drop"] }],
+      }),
+    );
     expect(own.hidden).toEqual([{ ref: "mcp__docs__write", reason: "Tool is disabled" }]);
 
     // a disabled connector goes as a whole
@@ -311,10 +322,12 @@ describe("ToolRegistry", () => {
       .set({ status: "disabled" })
       .where("id", "=", connectorId)
       .execute();
-    const disabled = await registry.forAgent(orgId, {
-      source: "web",
-      disabledTools: [ASK_OFF, MEM_OFF],
-    });
+    const disabled = await withOrgScope(orgId, () =>
+      registry.forAgent(orgId, {
+        source: "web",
+        disabledTools: [ASK_OFF, MEM_OFF],
+      }),
+    );
     expect(disabled.tools).toEqual([]);
     expect(disabled.unavailable).toEqual([]);
     expect(disabled.hidden).toEqual([{ ref: "mcp__docs__*", reason: "App docs is disabled" }]);
@@ -325,10 +338,12 @@ describe("ToolRegistry", () => {
       url: `/api/v1/orgs/${orgId}/connectors/${connectorId}`,
     });
     expect(del.statusCode).toBe(204);
-    const deleted = await registry.forAgent(orgId, {
-      source: "web",
-      disabledTools: [ASK_OFF, MEM_OFF],
-    });
+    const deleted = await withOrgScope(orgId, () =>
+      registry.forAgent(orgId, {
+        source: "web",
+        disabledTools: [ASK_OFF, MEM_OFF],
+      }),
+    );
     expect(deleted.tools).toEqual([]);
     expect(deleted.hidden).toEqual([]);
 
@@ -336,10 +351,12 @@ describe("ToolRegistry", () => {
     const other = await req({ method: "POST", url: "/api/v1/orgs", payload: { name: "Other" } });
     const otherId = (other.json() as { org: { id: string } }).org.id;
     await installConnector("docs2");
-    const cross = await registry.forAgent(otherId, {
-      source: "web",
-      disabledTools: [ASK_OFF, MEM_OFF],
-    });
+    const cross = await withOrgScope(otherId, () =>
+      registry.forAgent(otherId, {
+        source: "web",
+        disabledTools: [ASK_OFF, MEM_OFF],
+      }),
+    );
     expect(cross.tools).toEqual([]);
   });
 
@@ -347,7 +364,9 @@ describe("ToolRegistry", () => {
     const def = { disabledTools: [ASK_OFF] };
     await enablePlugin("orglevels", true);
     // following the platform, which leaves the required overridable apiKey empty
-    const following = await registry.forAgent(orgId, { ...def, source: "web" });
+    const following = await withOrgScope(orgId, () =>
+      registry.forAgent(orgId, { ...def, source: "web" }),
+    );
     expect(following.tools).toEqual([]);
     expect(following.unavailable).toEqual([]);
     expect(following.hidden).toEqual([
@@ -364,7 +383,9 @@ describe("ToolRegistry", () => {
       payload: { values: { baseUrl: "https://org.example", apiKey: "ok-Qw72org" } },
     });
     expect(saved.statusCode, saved.body).toBe(200);
-    const copied = await registry.forAgent(orgId, { ...def, source: "web" });
+    const copied = await withOrgScope(orgId, () =>
+      registry.forAgent(orgId, { ...def, source: "web" }),
+    );
     expect(copied.unavailable).toEqual([]);
     expect(copied.tools.map((t) => t.key)).toEqual(["plugin__orglevels__echo"]);
   });
@@ -381,10 +402,17 @@ describe("ToolRegistry", () => {
     const otherId = (other.json() as { org: { id: string } }).org.id;
     await enableExtensions(raw, otherId, "mem-connector");
     await db
-      .insertInto("org_tool_switches")
-      .values({ org_id: orgId, plugin: "mem-connector", tool: "echo", enabled: false })
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: orgId,
+        tool_key: "plugin__mem-connector__echo",
+        policy: "deny",
+        unattended_policy: "allow",
+      })
       .execute();
-    const here = await registry.forAgent(orgId, { ...def, source: "web" });
+    const here = await withOrgScope(orgId, () =>
+      registry.forAgent(orgId, { ...def, source: "web" }),
+    );
     expect(here.tools.map((t) => t.key)).toEqual(["plugin__mem-connector__wipe"]);
     expect(here.unavailable).toEqual([]);
     expect(here.hidden).toEqual([
@@ -393,7 +421,9 @@ describe("ToolRegistry", () => {
         reason: "Tool plugin__mem-connector__echo is turned off in this organization",
       },
     ]);
-    const there = await registry.forAgent(otherId, { ...def, source: "web" });
+    const there = await withOrgScope(otherId, () =>
+      registry.forAgent(otherId, { ...def, source: "web" }),
+    );
     expect(there.tools.map((t) => t.key)).toEqual([
       "plugin__mem-connector__echo",
       "plugin__mem-connector__wipe",
@@ -402,14 +432,16 @@ describe("ToolRegistry", () => {
 
   it("overlapping entries in disabledTools are harmless", async () => {
     const connectorId = await installConnector("docs");
-    const r = await registry.forAgent(orgId, {
-      source: "web",
-      disabledTools: [
-        MEM_OFF,
-        { kind: "connector", connectorId, tools: ["read"] },
-        { kind: "connector", connectorId, tools: ["read", "drop"] },
-      ],
-    });
+    const r = await withOrgScope(orgId, () =>
+      registry.forAgent(orgId, {
+        source: "web",
+        disabledTools: [
+          MEM_OFF,
+          { kind: "connector", connectorId, tools: ["read"] },
+          { kind: "connector", connectorId, tools: ["read", "drop"] },
+        ],
+      }),
+    );
     expect(r.tools.map((t) => t.key)).toEqual(["AskUserQuestion", "mcp__docs__write"]);
     expect(r.unavailable).toEqual([]);
   });
@@ -447,11 +479,10 @@ describe("组织设置与 ToolSearch 启用条件", () => {
   it("defaults ToolSearch to on and validates, authorizes, and audits settings updates", async () => {
     const got = await req({ method: "GET", url: settingsUrl() });
     expect(got.statusCode, got.body).toBe(200);
-    expect(got.json()).toEqual({
+    expect(got.json()).toMatchObject({
       settings: {
         toolSearch: "on",
         locale: "en",
-        sandboxToolPolicy: "allow",
         platformTool: "on",
         automations: AUTOMATION_DEFAULTS,
       },
@@ -511,10 +542,10 @@ describe("组织设置与 ToolSearch 启用条件", () => {
     const off = await req({ method: "PATCH", url: settingsUrl(), payload: { toolSearch: "off" } });
     expect(off.statusCode, off.body).toBe(200);
     expect(off.json()).toMatchObject({
-      settings: { toolSearch: "off", locale: "en", sandboxToolPolicy: "allow", platformTool: "on" },
+      settings: { toolSearch: "off", locale: "en", platformTool: "on" },
     });
     expect((await req({ method: "GET", url: settingsUrl() })).json()).toMatchObject({
-      settings: { toolSearch: "off", locale: "en", sandboxToolPolicy: "allow", platformTool: "on" },
+      settings: { toolSearch: "off", locale: "en", platformTool: "on" },
     });
     const audits = await db
       .selectFrom("audit_events")
@@ -526,14 +557,12 @@ describe("组织设置与 ToolSearch 启用条件", () => {
       before: {
         toolSearch: "on",
         locale: "en",
-        sandboxToolPolicy: "allow",
         platformTool: "on",
         automations: AUTOMATION_DEFAULTS,
       },
       after: {
         toolSearch: "off",
         locale: "en",
-        sandboxToolPolicy: "allow",
         platformTool: "on",
         automations: AUTOMATION_DEFAULTS,
       },
@@ -545,7 +574,6 @@ describe("组织设置与 ToolSearch 启用条件", () => {
     expect((await req({ method: "GET", url: settingsUrl() })).json().settings).toEqual({
       toolSearch: "on",
       locale: "en",
-      sandboxToolPolicy: "allow",
       platformTool: "on",
       automations: AUTOMATION_DEFAULTS,
     });
@@ -558,7 +586,6 @@ describe("组织设置与 ToolSearch 启用条件", () => {
     expect(row.settings).toEqual({
       toolSearch: "off",
       locale: "en",
-      sandboxToolPolicy: "allow",
       platformTool: "on",
       automations: AUTOMATION_DEFAULTS,
       future: 1,
@@ -662,7 +689,7 @@ describe("组织设置与 ToolSearch 启用条件", () => {
     };
     const r = searchRegistry();
     // 4 个工具，未超过阈值
-    const below = await r.forAgent(orgId, { ...def, source: "web" });
+    const below = await withOrgScope(orgId, () => r.forAgent(orgId, { ...def, source: "web" }));
     expect(below.toolSearch).toBe(false);
     expect(below.tools.map((t) => t.key)).toEqual([
       "AskUserQuestion",
@@ -673,7 +700,7 @@ describe("组织设置与 ToolSearch 启用条件", () => {
     expect(below.unavailable).toEqual([]);
 
     thresholds.searchThresholdTools = 3;
-    const byCount = await r.forAgent(orgId, { ...def, source: "web" });
+    const byCount = await withOrgScope(orgId, () => r.forAgent(orgId, { ...def, source: "web" }));
     expect(byCount.toolSearch).toBe(true);
     expect(byCount.tools.map((t) => t.key)).toEqual([
       "AskUserQuestion",
@@ -688,7 +715,9 @@ describe("组织设置与 ToolSearch 启用条件", () => {
     });
 
     thresholds = { searchThresholdTools: 30, searchThresholdTokens: 10 };
-    expect((await r.forAgent(orgId, { ...def, source: "web" })).toolSearch).toBe(true);
+    expect(
+      (await withOrgScope(orgId, () => r.forAgent(orgId, { ...def, source: "web" }))).toolSearch,
+    ).toBe(true);
 
     const patched = await req({
       method: "PATCH",
@@ -696,12 +725,15 @@ describe("组织设置与 ToolSearch 启用条件", () => {
       payload: { toolSearch: "off" },
     });
     expect(patched.statusCode).toBe(200);
-    const off = await r.forAgent(orgId, { ...def, source: "web" });
+    const off = await withOrgScope(orgId, () => r.forAgent(orgId, { ...def, source: "web" }));
     expect(off.toolSearch).toBe(false);
     expect(off.tools.map((t) => t.key)).not.toContain("ToolSearch");
     expect(off.tools).toHaveLength(4);
 
     // 没有 config 的注册表（旧调用方）从不启用
-    expect((await registry.forAgent(orgId, { ...def, source: "web" })).toolSearch).toBe(false);
+    expect(
+      (await withOrgScope(orgId, () => registry.forAgent(orgId, { ...def, source: "web" })))
+        .toolSearch,
+    ).toBe(false);
   });
 });

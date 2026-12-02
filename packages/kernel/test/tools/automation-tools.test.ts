@@ -16,6 +16,7 @@ import { UNATTENDED_FIXED_ASK_ERROR } from "../../src/automations/unattended.js"
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { AUTOMATION_TOOL_NAMES } from "../../src/tools/builtin-names.js";
 import {
@@ -558,9 +559,9 @@ describe("automation tools (spec §11)", () => {
 
   it("an unattended run cannot create a task", async () => {
     const conv = await createConv(alice, orgId, agentId);
-    const { tools } = await k.app
-      .get(ToolRegistry)
-      .forAgent(orgId, { ...definition, source: "web" });
+    const { tools } = await withOrgScope(orgId, () =>
+      k.app.get(ToolRegistry).forAgent(orgId, { ...definition, source: "web" }),
+    );
     const create = tools.find((t) => t.key === "AutomationCreate") as ResolvedTool;
     const update = tools.find((t) => t.key === "AutomationUpdate") as ResolvedTool;
     expect(create).toBeDefined();
@@ -586,7 +587,6 @@ describe("automation tools (spec §11)", () => {
           taskRunId: randomUUID(),
           trial: false,
           unattendedAsk,
-          forbiddenTools: [],
         },
       }),
     });
@@ -739,12 +739,16 @@ describe("automation tools (spec §11)", () => {
   });
 
   it("the tools are hidden while the org has automations turned off", async () => {
-    const before = await k.app.get(ToolRegistry).forAgent(orgId, { ...definition, source: "web" });
+    const before = await withOrgScope(orgId, () =>
+      k.app.get(ToolRegistry).forAgent(orgId, { ...definition, source: "web" }),
+    );
     expect(before.tools.map((t) => t.key)).toEqual(
       expect.arrayContaining([...AUTOMATION_TOOL_NAMES]),
     );
     await k.app.get(OrgSettingsService).update(orgId, { automations: { enabled: false } }, ownerId);
-    const after = await k.app.get(ToolRegistry).forAgent(orgId, { ...definition, source: "web" });
+    const after = await withOrgScope(orgId, () =>
+      k.app.get(ToolRegistry).forAgent(orgId, { ...definition, source: "web" }),
+    );
     for (const n of AUTOMATION_TOOL_NAMES) expect(after.tools.map((t) => t.key)).not.toContain(n);
     expect(after.unavailable).toEqual([]);
   });

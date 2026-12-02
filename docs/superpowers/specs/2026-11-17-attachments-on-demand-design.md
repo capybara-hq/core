@@ -9,7 +9,7 @@
   attachment type, not only for the new ones; clicking an image zooms **in the page** instead of
   opening a new tab; the user bubble keeps image thumbnails and file chips with no extra mark;
   `application/zip` stays in the default accept list; `FetchAttachment` does **not** follow the
-  org's `sandboxToolPolicy: ask`; the object store's `uri?` is added to the SDK.
+  organization-fixed ask; the object store's `uri?` is added to the SDK.
 - Revised 2026-11-17 after the maintainer's review: a text attachment is inlined only while it is
   small and is otherwise a reference like any other file (the truncated inline of a large text file
   is gone); the model-capability rows are spelled out, because the deployment runs many model
@@ -234,7 +234,7 @@ the kernel's degradation ladder reports the model error as it does for any other
 - Policy: `defaultPolicy: "allow"`, and **not** in `SANDBOX_ASK_TOOL_NAMES`
   (`tools/builtin-names.ts:78`) (maintainer, 2026-11-17) — it copies the user's own attachment into
   the workspace and executes nothing; `Bash` and the write tools keep the org's
-  `sandboxToolPolicy` gate.
+  organization security ceiling.
 - Multi-replica: no new state. Two calls for different files write different paths; the same file
   twice is the same bytes. The copy runs under the device lease like any sandbox call, and a lost
   lease aborts it like any other.

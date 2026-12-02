@@ -23,6 +23,7 @@ export const ORG_SETTINGS_HREFS = [
   "/settings/shares",
   "/settings/audit",
   "/settings/sandbox",
+  "/settings/security",
   "/settings/automations",
 ] as const;
 
@@ -78,7 +79,10 @@ export function useOrgSettingsNav(): NavGroup[] {
         { id: "sandbox", label: t("sandbox"), href: "/settings/sandbox" },
         // automations.manage: admins (every task of the org and the §9 settings)
         ...(admin
-          ? [{ id: "automations", label: t("automations"), href: "/settings/automations" }]
+          ? [
+              { id: "security", label: t("security"), href: "/settings/security" },
+              { id: "automations", label: t("automations"), href: "/settings/automations" },
+            ]
           : []),
       ],
     },

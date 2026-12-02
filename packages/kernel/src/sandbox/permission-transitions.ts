@@ -22,7 +22,7 @@ export type PermissionTransition = {
   revision: number;
   scopeRevision: string | null;
   actorAccountId: string | null;
-  reason: "user" | "authority-changed";
+  reason: "user" | "authority-changed" | "platform-profile-ceiling" | "org-profile-ceiling";
 };
 /** Canonical lower write: never takes descendant authority or imports the tools domain. */
 @Injectable()

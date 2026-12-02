@@ -13,6 +13,7 @@ import type { Queue } from "bullmq";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import {
   CONNECTOR_TOOLS_JOB,
@@ -176,9 +177,9 @@ async function deliver(): Promise<void> {
 
 /** The connector tool keys an agent of the org is offered. */
 async function agentKeys(): Promise<string[]> {
-  const { tools } = await k.app
-    .get(ToolRegistry)
-    .forAgent(orgId, { disabledTools: [], source: "web" });
+  const { tools } = await withOrgScope(orgId, () =>
+    k.app.get(ToolRegistry).forAgent(orgId, { disabledTools: [], source: "web" }),
+  );
   return tools.map((t) => t.key).filter((key) => key.startsWith("mcp__"));
 }
 
@@ -364,9 +365,9 @@ describe("agents get no tools from a needs_config connector", () => {
     await k.app.get(Credentials).clearConnector(orgId, id);
     expect(await setupOf(id)).toBe("needs_config");
     expect(await agentKeys()).toEqual([]);
-    const { hidden } = await k.app
-      .get(ToolRegistry)
-      .forAgent(orgId, { disabledTools: [], source: "web" });
+    const { hidden } = await withOrgScope(orgId, () =>
+      k.app.get(ToolRegistry).forAgent(orgId, { disabledTools: [], source: "web" }),
+    );
     expect(hidden).toContainEqual({
       ref: "mcp__docs__*",
       reason: expect.stringContaining("organization admin"),

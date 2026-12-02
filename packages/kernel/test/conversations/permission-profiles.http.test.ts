@@ -226,6 +226,115 @@ async function providerAllowsNoOutside(deviceId: string): Promise<void> {
 }
 
 describe("Conversation permission profiles", () => {
+  it("marks an operation provider without reach enforcement unavailable at a narrower ceiling", async () => {
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const deviceId = await localDevice(orgId);
+    const db = kernelDb(raw);
+    await db
+      .insertInto("device_instances")
+      .values({
+        device_id: deviceId,
+        org_id: orgId,
+        provider: "@permission-test",
+        status: "running",
+        handle: JSON.stringify({ id: "test-instance", roots: DEFAULT_SANDBOX_ROOTS }),
+      })
+      .execute();
+    await seedInstalledEvidence(k, raw, {
+      orgId,
+      deviceId,
+      provider: "@permission-test",
+      version: KERNEL_VERSION,
+    });
+    await db
+      .updateTable("orgs")
+      .set({ settings: JSON.stringify({ projectReach: "workspace" }) })
+      .where("id", "=", orgId)
+      .execute();
+    const view = await req({
+      method: "GET",
+      url: `/api/v1/orgs/${orgId}/conversation-permission-preview?deviceId=${deviceId}`,
+    });
+    expect(view.statusCode).toBe(200);
+    expect(view.json()).toMatchObject({
+      availability: {
+        state: "unsupported",
+        reason: expect.stringContaining("cannot prove the current project reach"),
+      },
+      outsideSandboxCeiling: false,
+    });
+  });
+
+  it("resets a selected profile and consent in the organization settings transaction", async () => {
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const agentId = await createAgent(req, orgId);
+    const conv = await createConv(req, orgId, agentId);
+    const permissions = `/api/v1/orgs/${orgId}/conversations/${conv.id}/permissions`;
+    const selected = await req({
+      method: "PATCH",
+      url: permissions,
+      payload: { profile: "full-access", expectedRevision: 0 },
+    });
+    expect(selected.statusCode).toBe(200);
+
+    const security = `/api/v1/orgs/${orgId}/settings/security`;
+    const current = await req({ method: "GET", url: security });
+    expect(current.statusCode).toBe(200);
+    const saved = await req({
+      method: "PATCH",
+      url: security,
+      payload: { expectedRevision: current.json().revision, allowedProfiles: ["request-approval"] },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const permission = await req({ method: "GET", url: permissions });
+    expect(permission.json()).toMatchObject({
+      profile: "request-approval",
+      revision: 2,
+      consentScope: null,
+    });
+    const event = await kernelDb(raw)
+      .selectFrom("conversation_events")
+      .select("payload")
+      .where("conversation_id", "=", conv.id)
+      .where("type", "=", "permission_profile_changed")
+      .orderBy("seq", "desc")
+      .executeTakeFirstOrThrow();
+    expect(event.payload).toMatchObject({
+      oldProfile: "full-access",
+      newProfile: "request-approval",
+      reason: "org-profile-ceiling",
+    });
+  });
+
+  it("uses the live profile ceiling for a new conversation with no device", async () => {
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const agentId = await createAgent(req, orgId);
+    const db = kernelDb(raw);
+    await db
+      .updateTable("orgs")
+      .set({ settings: JSON.stringify({ allowedProfiles: ["request-approval"] }) })
+      .where("id", "=", orgId)
+      .execute();
+    const conv = await createConv(req, orgId, agentId);
+    const url = `/api/v1/orgs/${orgId}/conversations/${conv.id}/permissions`;
+    const view = await req({ method: "GET", url });
+    expect(view.statusCode).toBe(200);
+    expect(view.json()).toMatchObject({
+      profile: "request-approval",
+      allowedProfiles: ["request-approval"],
+    });
+    const denied = await req({
+      method: "PATCH",
+      url,
+      payload: { profile: "full-access", expectedRevision: 0 },
+    });
+    expect(denied.statusCode).toBe(400);
+    expect(denied.json()).toMatchObject({ error: { code: "org.permission_profile_not_allowed" } });
+  });
+
   it.each(["null-to-device", "device-switch", "project-switch"] as const)(
     "rejects a %s committed after the initial read without changing permission state",
     async (change) => {

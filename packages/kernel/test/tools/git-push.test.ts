@@ -422,9 +422,13 @@ describe("unattended runs", () => {
     taskRunId,
     trial: false,
     unattendedAsk: "fail",
-    forbiddenTools: [],
     ...over,
   });
+
+  const denyPush = async (target: string) => {
+    await db.deleteFrom("org_git_push_denials").where("org_id", "=", seed.orgId).execute();
+    await db.insertInto("org_git_push_denials").values({ org_id: seed.orgId, target }).execute();
+  };
 
   const addGrant = (toolKey: string) =>
     store.addGrant(db, taskId, { toolKey, specHash: "git", connectorId: null });
@@ -460,9 +464,11 @@ describe("unattended runs", () => {
     expect((await push({ runId: run, repo: "acme/other", unattended: u() })).reason).toBe(
       "task_grant",
     );
-    expect(
-      await push({ runId: run, unattended: u({ forbiddenTools: ["git:push"] }) }),
-    ).toMatchObject({ decision: "deny", reason: "forbidden" });
+    await denyPush("*");
+    expect(await push({ runId: run, unattended: u() })).toMatchObject({
+      decision: "deny",
+      reason: "forbidden",
+    });
     await setOrgDefault(personal, "deny");
     expect(await push({ runId: run, unattended: u() })).toMatchObject({
       decision: "deny",
@@ -472,14 +478,9 @@ describe("unattended runs", () => {
 
   it("a forbidden git:push denies before every allow in an unattended run, never in an attended one", async () => {
     const run = await taskRun(false);
-    // entries compare normalized: `git:push:Acme/App` forbids acme/app
-    for (const forbiddenTools of [
-      ["git:push"],
-      ["git:push:Acme/App.git"],
-      ["Git:Push"],
-      ["GIT:PUSH:Acme/App"],
-    ]) {
-      const ban = u({ forbiddenTools });
+    for (const target of ["*", "acme/app"]) {
+      await denyPush(target);
+      const ban = u();
       // the org's allow
       await setOrgDefault(personal, "allow");
       expect(await push({ runId: run, unattended: ban })).toMatchObject({
@@ -504,7 +505,7 @@ describe("unattended runs", () => {
         await push({
           runId: run,
           repo: "acme/other",
-          unattended: u({ forbiddenTools: ["git:push:acme/app"] }),
+          unattended: u(),
         })
       ).reason,
     ).toBe("unattended");
@@ -518,9 +519,11 @@ describe("unattended runs", () => {
     const a = await ask({ runId: run });
     await approvals.decide(seed.orgId, a.id, seed.accountId, { decision: "approve" });
     expect((await push({ runId: run, unattended: u() })).reason).toBe("run_grant");
-    expect(
-      await push({ runId: run, unattended: u({ forbiddenTools: ["git:push"] }) }),
-    ).toMatchObject({ decision: "deny", reason: "forbidden" });
+    await denyPush("*");
+    expect(await push({ runId: run, unattended: u() })).toMatchObject({
+      decision: "deny",
+      reason: "forbidden",
+    });
   });
 
   it("a trial run asks; its 「这次允许」 becomes the task's git:push:<repo> grant", async () => {

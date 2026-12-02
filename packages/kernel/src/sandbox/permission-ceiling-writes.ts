@@ -1,11 +1,23 @@
-import type { SandboxBrowseScope, SandboxOperationScope } from "@capybara-hq/plugin-sdk";
+import {
+  type DeviceProjectReach,
+  narrowerProjectReach,
+  type PermissionProfile,
+  type SandboxBrowseScope,
+  type SandboxOperationScope,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Selectable } from "kysely";
 import type { KernelSchemaDb, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import {
+  effectiveAllowedProfiles,
+  effectiveProjectReach,
+  orgDeviceSandboxOf,
+} from "./device-sandbox-settings.js";
 import { oweLoopbackRefreshes } from "./loopback-grant-records.js";
 import { coversHost } from "./modes.js";
 import {
@@ -80,6 +92,7 @@ export class PermissionCeilingWrites {
           row: Selectable<SandboxOperationIntentsTable>,
         ) => boolean) = true,
     invalidateFullConsent = false,
+    refreshStartedServices = false,
   ): Promise<void> {
     const id =
       level === "platform"
@@ -126,6 +139,7 @@ export class PermissionCeilingWrites {
           }),
         },
         `c${level}-${id}-${epoch}`,
+        refreshStartedServices,
       );
     if (!revoke) return;
     // Acknowledged background starts stay revocable by every actual revoking writer (deletion is
@@ -176,16 +190,86 @@ export class PermissionCeilingWrites {
       });
     }
   }
+  /** Full access consent only grows where the org inherits the widened platform reach. */
+  @Transactional({ propagation: "mandatory" })
+  async invalidateProjectReachWideningLocked(
+    before: DeviceProjectReach,
+    after: DeviceProjectReach,
+  ): Promise<void> {
+    if (narrowerProjectReach(before, after) === after) return;
+    this.locks.assertHeld("platform", "platform", true);
+    // org-filter: deployment-wide: the platform reach ceiling applies to devices of every org.
+    await asPlatform("invalidate consent for wider project reach", async () => {
+      const rows = await this.db
+        .selectFrom("devices as d")
+        .innerJoin("orgs as o", "o.id", "d.org_id")
+        .select(["d.id", "o.settings"])
+        .where("o.deleted_at", "is", null)
+        .where("d.deleted_at", "is", null)
+        .execute();
+      await this.invalidateDeviceConsentUnderPlatform(
+        rows
+          .filter(({ settings }) => {
+            const reach = orgDeviceSandboxOf(settings).projectReach;
+            return effectiveProjectReach(before, reach) !== effectiveProjectReach(after, reach);
+          })
+          .map(({ id }) => id),
+      );
+    });
+  }
+
+  /** Selected profiles removed by an org or platform ceiling reset before the writer commits. */
+  @Transactional({ propagation: "mandatory" })
+  async reconcileAllowedProfilesLocked(
+    subject: AuthoritySubject,
+    level: "platform" | "org",
+    platformAllowed: readonly PermissionProfile[],
+  ): Promise<void> {
+    this.locks.assertHeld(level, level === "platform" ? "platform" : required(subject.orgId), true);
+    const reconcile = async () => {
+      let rootsQuery = this.db
+        .selectFrom("conversations")
+        .selectAll()
+        .where("parent_conversation_id", "is", null)
+        .where("permission_profile", "!=", "request-approval");
+      if (level === "org") rootsQuery = rootsQuery.where("org_id", "=", required(subject.orgId));
+      const roots = await rootsQuery.orderBy("org_id").orderBy("id").forUpdate().execute();
+      if (roots.length === 0) return;
+      const orgs = await this.db
+        .selectFrom("orgs")
+        .select(["id", "settings"])
+        .where("id", "in", [...new Set(roots.map(({ org_id }) => org_id))])
+        .where("deleted_at", "is", null)
+        .execute();
+      const profiles = new Map(
+        orgs.map(({ id, settings }) => [
+          id,
+          effectiveAllowedProfiles(platformAllowed, orgDeviceSandboxOf(settings).allowedProfiles),
+        ]),
+      );
+      for (const root of roots) {
+        const allowed = profiles.get(root.org_id);
+        if (allowed && !allowed.includes(root.permission_profile))
+          await this.resetRoot(root, subject, level, "request-approval");
+      }
+    };
+    if (level === "platform")
+      // org-filter: deployment-wide: only the platform writer can change every org's allowed profiles.
+      await asPlatform("reconcile permission profiles across orgs", reconcile);
+    else await reconcile();
+  }
+
   private async resetRoot(
     root: Selectable<import("../db/kernel-schema.js").ConversationsTable>,
     subject: AuthoritySubject,
     level: "platform" | "org" | "device" | "root",
+    profile: PermissionProfile = "approve-for-me",
   ): Promise<void> {
     const revision = root.permission_revision + 1;
     await this.db
       .updateTable("conversations")
       .set({
-        permission_profile: "approve-for-me",
+        permission_profile: profile,
         permission_consent: null,
         permission_revision: revision,
       })
@@ -197,12 +281,17 @@ export class PermissionCeilingWrites {
         orgId: root.org_id,
         rootConversationId: root.id,
         deviceId: root.device_id,
-        oldProfile: "full-access",
-        newProfile: "approve-for-me",
+        oldProfile: root.permission_profile,
+        newProfile: profile,
         revision,
         scopeRevision: null,
         actorAccountId: null,
-        reason: "authority-changed",
+        reason:
+          profile === "request-approval"
+            ? level === "platform"
+              ? "platform-profile-ceiling"
+              : "org-profile-ceiling"
+            : "authority-changed",
       },
       { subject, level },
     );
@@ -271,4 +360,13 @@ export function hostsNarrowed(
       !orgHosts.some((pattern) => coversHost(pattern.toLowerCase(), host.toLowerCase())) &&
       !(row.granted_hosts.includes(host) && grantable(host)),
   );
+}
+
+/** A scope admitted under a wider reach must drain before narrower work is dispatched. */
+export function reachNarrowed(
+  scope: SandboxOperationScope | SandboxBrowseScope,
+  next: DeviceProjectReach,
+): boolean {
+  const previous = scope.projectReach?.ceiling ?? "machine";
+  return previous !== next && narrowerProjectReach(previous, next) === next;
 }

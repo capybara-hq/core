@@ -5,6 +5,7 @@ import { setApiTransport } from "../../src/lib/api";
 import type { Me } from "../../src/lib/session";
 import { type Call, json, stubApi } from "./api";
 import { router } from "./navigation";
+import { orgSettingsReply } from "./org-settings";
 import { READY } from "./readiness";
 import { ME, pageElement, renderPage } from "./render";
 
@@ -58,7 +59,10 @@ export function sessionRoutes(me: Me = ME, readiness: OrgReadiness = READY): Rou
   return {
     "GET /api/v1/me": () => json(200, me),
     ...(me.currentOrgId !== null
-      ? { [`GET /api/v1/orgs/${me.currentOrgId}/readiness`]: () => json(200, readiness) }
+      ? {
+          [`GET /api/v1/orgs/${me.currentOrgId}/readiness`]: () => json(200, readiness),
+          [`GET /api/v1/orgs/${me.currentOrgId}/settings`]: () => json(200, orgSettingsReply()),
+        }
       : {}),
   };
 }

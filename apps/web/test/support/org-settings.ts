@@ -11,11 +11,15 @@ export const ORG_SETTINGS: OrgSettingsResponse = {
   settings: {
     toolSearch: "on",
     locale: "en",
-    sandboxToolPolicy: "allow",
     platformTool: "on",
     automations: AUTOMATION_SETTINGS_DEFAULTS,
   },
   deployment: {
+    allowedProfiles: {
+      value: ["request-approval", "approve-for-me", "full-access"],
+      source: "default",
+    },
+    projectReach: { ceiling: "machine", source: { ceiling: "default" } },
     outsideSandbox: { permission: "allowed", source: "default" },
     deviceNetwork: {
       default: "open",

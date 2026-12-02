@@ -87,7 +87,7 @@ const ROUTES: Routes = {
     json(
       200,
       orgSettingsReply({
-        settings: { toolSearch: "off", locale: "en", sandboxToolPolicy: "ask" },
+        settings: { toolSearch: "off", locale: "en", outsideSandbox: "off" },
         deployment: {
           outsideSandbox: { permission: "allowed", source: "default" },
           deviceNetwork: {
@@ -200,7 +200,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     cleanup();
     await renderRouteWithCache("/settings/sandbox", ROUTES);
     expect(
-      screen.getByRole("radio", { name: new RegExp(`^${en.orgSettings.sandbox.ask}`) }),
+      screen.getByRole("radio", { name: new RegExp(`^${en.orgSettings.outsideSandbox.off}`) }),
     ).toHaveProperty("checked", true);
     expect(screen.getByText(en.orgSettings.limits.title)).toBeTruthy();
     await settle();
@@ -209,7 +209,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
 
   it.each([
     ["/settings/organization", en.orgSettings.toolSearch.offHint],
-    ["/settings/sandbox", en.orgSettings.sandbox.askHint],
+    ["/settings/sandbox", en.orgSettings.outsideSandbox.offHint],
   ])("%s: an empty cache shows the template's loading state, then the data", async (path, text) => {
     const { release } = await renderHeld(path, `GET ${O}/settings`);
     await expectLoading("SettingsPage", text);
@@ -227,12 +227,12 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       `GET ${O}/settings`,
       { radios: 1, kv: 0, items: 0, switches: 5, groups: 0, hints: 1 },
     ],
-    // the tool policy, outside-sandbox and the device network's ceiling and default radios, the
+    // the outside-sandbox and device network ceiling and default radios, and the
     // resources' key-value
     [
       "/settings/sandbox",
       `GET ${O}/settings`,
-      { radios: 4, kv: 1, items: 0, switches: 0, groups: 0, hints: 0 },
+      { radios: 3, kv: 1, items: 0, switches: 0, groups: 0, hints: 0 },
     ],
     // the purposes tab: the kernel's ten purposes, each its own section over its model select
     [
@@ -372,11 +372,11 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     const { client } = await renderRouteWithCache("/settings/sandbox", ROUTES);
     const user = userEvent.setup();
     const tools = (
-      await screen.findByRole("heading", { name: en.orgSettings.sandbox.title })
+      await screen.findByRole("heading", { name: en.orgSettings.outsideSandbox.title })
     ).closest("section") as HTMLElement;
     await user.click(
       within(tools).getByRole("radio", {
-        name: new RegExp(`^${en.orgSettings.sandbox.allow}`),
+        name: new RegExp(`^${en.orgSettings.outsideSandbox.allowed}`),
       }),
     );
     const row = screen.getByRole("region", { name: "Pending changes" });
@@ -384,7 +384,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(await screen.findByText(en.sandboxSettings.saved)).toBeTruthy();
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([`PATCH ${O}/settings`]);
     const cached = client.getQueryData<OrgSettingsResponse>(["org", "o1", "orgSettings"]);
-    expect(cached?.settings).toMatchObject({ sandboxToolPolicy: "allow" });
+    expect(cached?.settings).toMatchObject({ outsideSandbox: "allowed" });
     expect(cached?.sandboxLimits).toEqual({ cpu: 3, memoryMb: 8192, source: "override" });
     expect(cached?.effectiveNetwork).toEqual({ mode: "allowlist", hosts: ["example.com"] });
     expect(cached?.fileLibraryBytes).toBe(1536);

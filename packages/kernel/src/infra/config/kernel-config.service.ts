@@ -47,6 +47,8 @@ const HOT_APPLIERS: Record<string, (k: { log: KernelLogger }, value: unknown) =>
   // The device sandbox settings reader reads these at every device use and settings read; a
   // change is published first (`PERMISSION_CONFIG_PATHS`).
   "devices.outsideSandbox": () => {},
+  "devices.allowedProfiles": () => {},
+  "devices.projectReach.ceiling": () => {},
   "devices.network.default": () => {},
   "devices.network.ceiling": () => {},
   // The default device provider is read live at every default device creation and settings read.
@@ -97,6 +99,8 @@ const HOT_APPLIERS: Record<string, (k: { log: KernelLogger }, value: unknown) =>
  */
 const PERMISSION_CONFIG_PATHS: readonly string[] = [
   "devices.outsideSandbox",
+  "devices.allowedProfiles",
+  "devices.projectReach.ceiling",
   "devices.network.default",
   "devices.network.ceiling",
 ];

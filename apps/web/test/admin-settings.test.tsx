@@ -227,6 +227,41 @@ describe("Device network on /admin/settings", () => {
   });
 });
 
+describe("Permission profile and reach ceilings on /admin/settings", () => {
+  it("saves the allowed profile subset and device reach together", async () => {
+    const profiles = ["request-approval", "approve-for-me", "full-access"];
+    const answer = {
+      ...SETTINGS,
+      devicesAllowedProfiles: { value: profiles, source: "default" },
+      devicesProjectReach: { ceiling: "machine", source: { ceiling: "default" } },
+    };
+    const calls = stubApi({
+      ...routeMap(),
+      "GET /api/v1/admin/settings": () => json(200, answer),
+      "PUT /api/v1/admin/settings": () => json(200, answer),
+    });
+    await renderRouteWithCache("/admin/settings", lastStubRoutes());
+    const allowedSection = await sectionOf(en.admin.settings.allowedProfiles.title);
+    const projectReachSection = await sectionOf(en.admin.settings.projectReach.title);
+    const required = within(allowedSection).getByRole("switch", {
+      name: en.chat.permission.profile.requestApproval,
+    });
+    expect(required).toHaveProperty("disabled", true);
+    const user = userEvent.setup();
+    await user.click(
+      within(allowedSection).getByRole("switch", {
+        name: en.chat.permission.profile.fullAccess,
+      }),
+    );
+    await user.click(radioIn(projectReachSection, en.orgSecurity.workspace));
+    await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
+    expect(bodyOf(calls.find((c) => c.method === "PUT"))).toMatchObject({
+      devicesAllowedProfiles: { value: ["request-approval", "approve-for-me"] },
+      devicesProjectReach: { ceiling: "workspace" },
+    });
+  });
+});
+
 describe("External sharing on /admin/settings", () => {
   const S = en.admin.settings.sharing;
   type Src = "env" | "file" | "nacos" | "db" | "default";

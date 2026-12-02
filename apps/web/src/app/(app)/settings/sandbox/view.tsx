@@ -28,7 +28,6 @@ import {
   type DeviceNetworkMode,
   deviceNetworkToSave,
   narrowerNetwork,
-  type OrgSettings,
   type OrgSettingsPatch,
   type OrgSettingsResponse,
   parseHostList,
@@ -83,7 +82,6 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
   const qc = useQueryClient();
   const read = usePageQuery(orgSettingsQuery(orgId));
   const [draft, setDraft] = useState<{
-    sandboxToolPolicy?: OrgSettings["sandboxToolPolicy"];
     outsideSandbox?: "allowed" | "off";
     networkDefault?: DeviceNetworkMode;
     networkCeiling?: DeviceNetworkMode;
@@ -132,16 +130,8 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
         header={header}
         nav={nav}
         activeNav="sandbox"
-        // The static sections: the tool policy (two cards, and the read-only note for a member),
-        // running outside the sandbox (two cards), the device network (two card groups and the
-        // host list) and the resources (three rows and the same note).
         loading={{
           sections: [
-            {
-              fields: [{ control: "radio-cards", options: 2, help: !manage }],
-              title: t("sandbox.title"),
-              description: t("sandbox.description"),
-            },
             {
               fields: [{ control: "radio-cards", options: 2 }],
               title: t("outsideSandbox.title"),
@@ -167,7 +157,6 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
     );
   }
   const { settings: saved, deployment, effectiveNetwork, sandboxLimits } = read.data;
-  const sandboxPolicy = draft.sandboxToolPolicy ?? saved.sandboxToolPolicy;
   // Running outside the sandbox: the platform's off wins; the org may narrow it, never widen it
   const platformOff = deployment.outsideSandbox.permission === "off";
   const savedOutside: "allowed" | "off" = platformOff
@@ -215,7 +204,6 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
   const patch: OrgSettingsPatch = {
     ...(outsideChanged ? { outsideSandbox } : {}),
     ...(networkChanged ? { deviceNetwork: networkValue } : {}),
-    ...(sandboxPolicy !== saved.sandboxToolPolicy ? { sandboxToolPolicy: sandboxPolicy } : {}),
   };
   const unsaved = Object.keys(patch).length;
   const dirty = unsaved > 0;
@@ -284,36 +272,6 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
           }
         : {})}
     >
-      <FormSection
-        id="sandbox-tools"
-        title={t("sandbox.title")}
-        description={t("sandbox.description")}
-      >
-        <Stack gap={8}>
-          <RadioGroup
-            label={t("sandbox.title")}
-            variant="card"
-            value={sandboxPolicy}
-            disabled={!manage}
-            onChange={(v) =>
-              setDraft((d) => ({
-                ...d,
-                sandboxToolPolicy: v as OrgSettings["sandboxToolPolicy"],
-              }))
-            }
-            options={(["allow", "ask"] as const).map((v) => ({
-              value: v,
-              label: t(`sandbox.${v}`),
-              description: t(`sandbox.${v}Hint`),
-            }))}
-          />
-          {!manage && (
-            <Text variant="small" tone="muted">
-              {t("readonly")}
-            </Text>
-          )}
-        </Stack>
-      </FormSection>
       <FormSection
         id="outside-sandbox"
         title={t("outsideSandbox.title")}

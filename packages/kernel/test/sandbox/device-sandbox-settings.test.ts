@@ -7,8 +7,10 @@ import { createDb } from "../../src/db/pool.js";
 import {
   applyDevicesNetworkPatch,
   applyDevicesOutsideSandboxPatch,
+  DEVICES_ALLOWED_PROFILES_SETTING,
   DEVICES_NETWORK_SETTING,
   DEVICES_OUTSIDE_SANDBOX_SETTING,
+  DEVICES_PROJECT_REACH_SETTING,
   orgDeviceSandboxOf,
   parseStoredDevicesNetwork,
   parseStoredDevicesOutsideSandbox,
@@ -75,11 +77,11 @@ const store = (key: string, value: unknown) =>
 
 describe("readDeviceSandboxSettings (config > db > default)", () => {
   it("no row and no startup config: allowed, open, open", async () => {
-    expect(await readDeviceSandboxSettings(db, configOf())).toEqual({
+    expect(await readDeviceSandboxSettings(db, configOf())).toMatchObject({
       outsideSandbox: "allowed",
       network: { default: "open", ceiling: "open" },
     });
-    expect(await readDeviceSandboxSettingsView(db, configOf())).toEqual({
+    expect(await readDeviceSandboxSettingsView(db, configOf())).toMatchObject({
       outsideSandbox: { permission: "allowed", source: "default" },
       network: {
         default: "open",
@@ -89,10 +91,33 @@ describe("readDeviceSandboxSettings (config > db > default)", () => {
     });
   });
 
+  it("reads profile and project reach ceilings, failing closed on malformed values", async () => {
+    const read = () => readDeviceSandboxSettingsView(db, configOf());
+    expect(await read()).toMatchObject({
+      allowedProfiles: {
+        value: ["request-approval", "approve-for-me", "full-access"],
+        source: "default",
+      },
+      projectReach: { ceiling: "machine", source: { ceiling: "default" } },
+    });
+    await store(DEVICES_ALLOWED_PROFILES_SETTING, { value: ["request-approval", "full-access"] });
+    await store(DEVICES_PROJECT_REACH_SETTING, { ceiling: "paths" });
+    expect(await read()).toMatchObject({
+      allowedProfiles: { value: ["request-approval", "full-access"], source: "db" },
+      projectReach: { ceiling: "paths", source: { ceiling: "db" } },
+    });
+    await store(DEVICES_ALLOWED_PROFILES_SETTING, { value: ["full-access"] });
+    await store(DEVICES_PROJECT_REACH_SETTING, { ceiling: "unknown" });
+    expect(await read()).toMatchObject({
+      allowedProfiles: { value: ["request-approval"], source: "db" },
+      projectReach: { ceiling: "workspace", source: { ceiling: "db" } },
+    });
+  });
+
   it("the stored choices apply when the startup config is silent", async () => {
     await store(DEVICES_OUTSIDE_SANDBOX_SETTING, { permission: "off" });
     await store(DEVICES_NETWORK_SETTING, { ceiling: "allowlist" });
-    expect(await readDeviceSandboxSettingsView(db, configOf())).toEqual({
+    expect(await readDeviceSandboxSettingsView(db, configOf())).toMatchObject({
       outsideSandbox: { permission: "off", source: "db" },
       network: {
         // the default never exceeds the ceiling
@@ -111,7 +136,7 @@ describe("readDeviceSandboxSettings (config > db > default)", () => {
         db,
         configOf({ outsideSandbox: "off", network: { ceiling: "open" } }, source),
       );
-      expect(view).toEqual({
+      expect(view).toMatchObject({
         outsideSandbox: { permission: "off", source },
         network: {
           default: "allowlist",
@@ -127,7 +152,7 @@ describe("readDeviceSandboxSettings (config > db > default)", () => {
     const log = { warn: (_m: string, f?: Record<string, unknown>) => warns.push(f ?? {}) };
     await store(DEVICES_OUTSIDE_SANDBOX_SETTING, { permission: "maybe" });
     await store(DEVICES_NETWORK_SETTING, { ceiling: "public" });
-    expect(await readDeviceSandboxSettings(db, configOf(), log)).toEqual({
+    expect(await readDeviceSandboxSettings(db, configOf(), log)).toMatchObject({
       outsideSandbox: "off",
       network: { default: "allowlist", ceiling: "allowlist" },
     });
@@ -142,10 +167,10 @@ it("ignores retired platform keys when current choices are absent or conflict", 
   await store("devicesFullAccess", { permission: "off" });
   await store("devicesAutoMode", { mode: "off" });
   const defaults = { outsideSandbox: "allowed", network: { default: "open", ceiling: "open" } };
-  expect(await readDeviceSandboxSettings(db, configOf())).toEqual(defaults);
+  expect(await readDeviceSandboxSettings(db, configOf())).toMatchObject(defaults);
   await store(DEVICES_OUTSIDE_SANDBOX_SETTING, { permission: "allowed" });
   await store(DEVICES_NETWORK_SETTING, { ceiling: "open" });
-  expect(await readDeviceSandboxSettings(db, configOf())).toEqual(defaults);
+  expect(await readDeviceSandboxSettings(db, configOf())).toMatchObject(defaults);
 });
 
 describe("pure parsers and patches", () => {

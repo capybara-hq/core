@@ -263,7 +263,7 @@ end. Preserve the original terminal event and the requester's wake rule when a r
 ### 4.5 Policy and hooks
 
 - `TaskOutput` and `TaskStop` are builtins with `defaultPolicy: "allow"`.
-- `Bash` keeps its policy. `sandboxToolPolicy: "ask"` asks for a background launch the same way as
+- `Bash` keeps its policy. An organization-fixed `ask` requires human approval for a background launch the same way as
   for a foreground one.
 - Hooks fire on the three calls as on any tool call.
 - Replays include both tools in the recorded tool set, so that no `tools_changed` or

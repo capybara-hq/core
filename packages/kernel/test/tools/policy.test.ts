@@ -308,7 +308,7 @@ describe("createDecidePolicy（执行时实时读取，R5）", () => {
     });
   });
 
-  it("which policy asked: org (sandboxToolPolicy) and fixed (requiresUserInteraction, R3)", async () => {
+  it("the live org ceiling binds a fixed ask independently of the declaration", async () => {
     const policy = createDecidePolicy(db);
     const bashSpec = { name: "Bash", description: "d", inputSchema: { type: "object" } };
     const bash: ResolvedTool = {
@@ -319,12 +319,21 @@ describe("createDecidePolicy（执行时实时读取，R5）", () => {
       defaultPolicy: "allow",
     };
     expect(await policy(bash, agentDef, ctx)).toBe("allow");
-    await sql`UPDATE capybara.orgs SET settings = '{"sandboxToolPolicy":"ask"}'::jsonb
-      WHERE id = ${seed.orgId}`.execute(raw);
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: seed.orgId,
+        tool_key: "Bash",
+        policy: "ask",
+        unattended_policy: "allow",
+      })
+      .execute();
     expect(await policy(bash, agentDef, ctx)).toMatchObject({ ask: { policy: "org" } });
-    // a tool that asks by its own default stays "default" under the org setting
     expect(await policy({ ...bash, defaultPolicy: "ask" }, agentDef, ctx)).toMatchObject({
-      ask: { policy: "default" },
+      ask: {
+        policy: "org",
+        orgAskRevisions: [{ toolKey: "Bash", rowRevision: expect.any(String) }],
+      },
     });
     const confirm = pluginTool({
       name: "confirm",

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   DeviceAccessError,
+  type DeviceProjectReach,
   type DeviceProvider,
   type DeviceServiceSpec,
 } from "@capybara-hq/plugin-sdk";
@@ -144,6 +145,7 @@ let services: DeviceServices;
 let locks: LockService;
 /** Whether the stubbed device's ceilings allow running outside the sandbox. */
 let loopbackAdmitted: boolean;
+let reach: DeviceProjectReach | undefined;
 
 afterAll(async () => {
   redis?.disconnect();
@@ -183,16 +185,20 @@ beforeEach(async () => {
   const kdb = Object.create(KernelDb.prototype, { db: { value: db } }) as KernelDb;
   locks = new LockService(redis, createLogger("error"));
   loopbackAdmitted = true;
+  reach = undefined;
   const facts = {
+    projectReachAuthority: async () =>
+      reach === undefined ? undefined : { ceiling: reach, instanceGeneration: "73" },
     deviceSandboxFacts: async () => ({
       box: {
+        projectReach: reach,
         outsideSandbox: loopbackAdmitted,
         loopbackPorts: loopbackAdmitted,
         layer: { outsideSandbox: loopbackAdmitted ? null : "org" },
       },
       support: null,
     }),
-  } as unknown as Pick<PermissionFacts, "deviceSandboxFacts">;
+  } as unknown as Pick<PermissionFacts, "deviceSandboxFacts" | "projectReachAuthority">;
   services = new DeviceServices(svc, new LoopbackLivePorts(kdb), locks, facts);
 });
 
@@ -210,6 +216,26 @@ describe("device services", () => {
     await services.ensure(use(), spec(), signal());
     const answer = await services.request(use(), "fake-ext.echo", text("ping"), 5_000, signal());
     expect(new TextDecoder().decode(answer)).toBe("ping");
+  });
+
+  it("requires the narrowed generation authority before requesting a running service", async () => {
+    await services.ensure(use(), spec(), signal());
+    reach = "workspace";
+    const ensure = provider.ensureService?.bind(provider);
+    if (!ensure) throw new Error("Expected fake service support");
+    const observed = vi.fn(ensure);
+    provider.ensureService = observed;
+    const answer = await services.request(use(), "fake-ext.echo", text("guarded"), 5_000, signal());
+    expect(new TextDecoder().decode(answer)).toBe("guarded");
+    expect(observed).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ name: "fake-ext.echo" }),
+      expect.any(AbortSignal),
+      expect.objectContaining({
+        ifRunning: true,
+        projectReach: { ceiling: "workspace", instanceGeneration: "73" },
+      }),
+    );
   });
 
   it("files are written into the service state dir, not the project root", async () => {

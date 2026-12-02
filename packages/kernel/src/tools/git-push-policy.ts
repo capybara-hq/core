@@ -1,16 +1,12 @@
 import { sql } from "kysely";
-import {
-  GIT_PUSH_GRANT,
-  gitPushForbidden,
-  gitPushGrantKey,
-  normalizeGitRepo,
-} from "../automations/grant-rules.js";
+import { GIT_PUSH_GRANT, gitPushGrantKey, normalizeGitRepo } from "../automations/grant-rules.js";
 import { type UnattendedRun, unattendedRules, unattendedRunOf } from "../automations/unattended.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import type { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { budgetRunOf } from "../runtime/subagents/limits.js";
 import { gitPushPolicyName, personalAuth } from "./connector-account-policies.js";
 import { type GitRunState, gitRepoKey } from "./git-asks.js";
+import { isOrgGitPushDenied } from "./org-tool-policies.js";
 import { connectorPolicy } from "./policy.js";
 import type { ToolPolicy } from "./registry.js";
 
@@ -19,7 +15,7 @@ import type { ToolPolicy } from "./registry.js";
  * follows the connector's virtual tool `git_push`. Read from PG on every push (no in-process
  * state), so a decision on one replica holds on every other.
  *
- * Storage (no new table): the org's default is `connectors.git_push_policy` (default `ask`); a
+ * The connector declaration is `connectors.git_push_policy` (default `ask`); a
  * member's standing allow (or deny) for one repository is their `connector_tool_account_policies`
  * row `git_push:<host>/<owner>/<repo>` (a personal connector only: an org connector's push acts as the
  * org); a run grant is an approved `once` git ask of the run tree; an automation's grants are
@@ -48,10 +44,7 @@ export type GitPushReason =
   | "org_deny"
   /** The member denied pushes to the repository for themselves. */
   | "member_deny"
-  /**
-   * The org forbids `git:push` (or the repository's key) in scheduled runs, or its forbidden list
-   * cannot be read (fails closed).
-   */
+  /** The organization denies this repository or all pushes in unattended runs. */
   | "forbidden"
   /** An unattended run in `fail` mode without a task grant: no one can be asked. */
   | "unattended"
@@ -157,11 +150,7 @@ export async function decideGitPush(
       ? input.unattended
       : await unattendedRunOf(db, config, input.orgId, input.runId);
   const rules = unattendedRules(unattended) ? unattended : null;
-  // fail closed: an unreadable list forbids every push of an unattended run
-  if (
-    rules !== null &&
-    (rules.forbiddenToolsUnreadable === true || gitPushForbidden(rules.forbiddenTools, key))
-  ) {
+  if (rules !== null && (await isOrgGitPushDenied(db, input.orgId, repo))) {
     return { decision: "deny", reason: "forbidden", repo };
   }
   if (base.policy === "allow") return { decision: "allow", reason: base.reason, repo };

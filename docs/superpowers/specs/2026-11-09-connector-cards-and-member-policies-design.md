@@ -55,18 +55,17 @@ of the connector's tools agents may call with their connection without asking.
 
 For a tool of a personal-credential connector, highest first (`tools/policy.ts` `connectorPolicy`):
 
-1. the org switched the tool off -> the tool is unavailable (as before);
-   the org's default is `deny` -> denied **(designer's call: an org admin's deny was absolute
-   before and stays a lock)**;
+1. the organization tool ceiling applies first. Deny refuses the call. Ask requires one-time
+   human approval after all lower checks. An unavailable tool stays unavailable;
 2. the member's own 禁止 -> denied: a floor no agent can lift;
 3. the agent's setting for the tool (its tools page, `definition.toolPolicies`) -> that;
 4. the member's own 允许 / 询问 -> that;
-5. the org default `connector_tools.default_policy`: the annotation default unless an org admin
-   changed it. `readOnlyHint: true` allows; write and delete tools (`readOnlyHint` false or absent,
+5. the declaration or template baseline supplies the default. `readOnlyHint: true` allows; write and delete tools (`readOnlyHint` false or absent,
    `destructiveHint` true) and tools with no annotations ask.
 
 After this, as before: fixed asks (R3, `requiresUserInteraction`) make it at least ask, a `requiredRole`
-escalates, and a remembered grant may let an ask through (never a deny).
+escalates, and a remembered grant may let an ordinary ask through. Organization-fixed asks and
+denials follow the [organization security policy](2026-12-01-org-security-ceilings-design.md).
 
 - "The member" is the acting account of the call, `ctx.accountId`: the same account whose personal
   credential the pipeline injects. A sub-agent acts for its tree's account; a channel-triggered run

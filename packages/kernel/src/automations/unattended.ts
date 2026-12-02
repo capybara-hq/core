@@ -151,16 +151,13 @@ export const networkGrantKey = (host: string) => `network:${host}`;
 /**
  * What the tool policy knows of the automation run a kernel run serves (`PolicyContext`): the
  * task (its grants), the task run (its `missing_grants`), whether it is a trial run (attended), and
- * the org's `unattendedAsk` and `forbiddenTools`, read live.
+ * the org’s unattended approval mode, read live.
  */
 export interface UnattendedRun {
   taskId: string;
   taskRunId: string;
   trial: boolean;
   unattendedAsk: "fail" | "wait";
-  forbiddenTools: string[];
-  /** The org's stored `forbiddenTools` cannot be read: every tool call of the run is refused. */
-  forbiddenToolsUnreadable?: boolean;
 }
 
 /** An unattended run that is not a trial run: the §7 rules apply. */
@@ -246,8 +243,6 @@ export async function unattendedRunOf(
   return {
     ...run,
     unattendedAsk: own?.unattended_ask ?? s.unattendedAsk,
-    forbiddenTools: s.forbiddenTools,
-    forbiddenToolsUnreadable: s.forbiddenToolsUnreadable,
   };
 }
 

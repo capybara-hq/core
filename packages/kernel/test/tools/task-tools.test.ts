@@ -242,19 +242,23 @@ describe("offered with Bash", () => {
   it("a definition naming only Bash gets TaskOutput, TaskStop and TaskList; their policies validate", async () => {
     const c = await conversation();
     const registry = k.app.get(ToolRegistry);
-    const got = await registry.forAgent(c.orgId, {
-      source: "web",
-      disabledTools: builtinsOff("Bash"),
-    });
+    const got = await withOrgScope(c.orgId, () =>
+      registry.forAgent(c.orgId, {
+        source: "web",
+        disabledTools: builtinsOff("Bash"),
+      }),
+    );
     expect(got.tools.map((t) => t.key)).toEqual(["Bash", "TaskOutput", "TaskStop", "TaskList"]);
     // an explicit ref changes nothing
-    const both = await registry.forAgent(c.orgId, {
-      source: "web",
-      disabledTools: onlyBuiltins([
-        { kind: "builtin", name: "TaskStop" },
-        { kind: "builtin", name: "Bash" },
-      ]),
-    });
+    const both = await withOrgScope(c.orgId, () =>
+      registry.forAgent(c.orgId, {
+        source: "web",
+        disabledTools: onlyBuiltins([
+          { kind: "builtin", name: "TaskStop" },
+          { kind: "builtin", name: "Bash" },
+        ]),
+      }),
+    );
     expect(both.tools.map((t) => t.key).sort()).toEqual([
       "Bash",
       "TaskList",
@@ -263,10 +267,12 @@ describe("offered with Bash", () => {
     ]);
     expect(both.unavailable).toEqual([]);
     // without Bash they are not offered
-    const none = await registry.forAgent(c.orgId, {
-      source: "web",
-      disabledTools: builtinsOff("Read"),
-    });
+    const none = await withOrgScope(c.orgId, () =>
+      registry.forAgent(c.orgId, {
+        source: "web",
+        disabledTools: builtinsOff("Read"),
+      }),
+    );
     expect(none.tools.map((t) => t.key)).toEqual(["Read"]);
 
     // through the agents API: a policy for TaskStop with only Bash referenced is accepted

@@ -212,13 +212,16 @@ describe("automation reads for the web", () => {
   });
 
   it("grantable tools: every tool of the agent, each grantable or why not", async () => {
-    let res = await owner({
-      method: "PATCH",
-      url: `/api/v1/orgs/${orgId}/settings`,
-      payload: { automations: { forbiddenTools: ["CurrentTime"] } },
-    });
-    expect(res.statusCode, res.body).toBe(200);
-    res = await alice({ method: "GET", url: `${base()}/grantable-tools?agentId=${agentId}` });
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: orgId,
+        tool_key: "CurrentTime",
+        policy: "allow",
+        unattended_policy: "deny",
+      })
+      .execute();
+    let res = await alice({ method: "GET", url: `${base()}/grantable-tools?agentId=${agentId}` });
     expect(res.statusCode, res.body).toBe(200);
     const items = (
       res.json() as { items: { key: string; grantable: boolean; reason: string | null }[] }

@@ -406,11 +406,15 @@ describe("watched input waits", () => {
   it("the tool switched off in the org wakes the wait without calling the watcher", async () => {
     const { conv, q } = await parked("toff1");
     await waitFor(async () => (await polls("toff1")) >= 1, 10_000, "a poll");
-    const url = `/api/v1/orgs/${orgId}/extensions/fake-watch/tools/wait`;
-    const preview = await owner({ method: "PUT", url, payload: { enabled: false } });
-    const confirm = (preview.json() as { confirm: string }).confirm;
-    const applied = await owner({ method: "PUT", url, payload: { enabled: false, confirm } });
-    expect(applied.statusCode, applied.body).toBe(200);
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: orgId,
+        tool_key: WAIT,
+        policy: "deny",
+        unattended_policy: "allow",
+      })
+      .execute();
     const before = await polls("toff1");
     const r = await resultOf(conv);
     expect(r.isError).toBe(true);

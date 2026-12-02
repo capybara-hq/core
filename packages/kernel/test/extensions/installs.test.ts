@@ -26,6 +26,7 @@ import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { ReplicaStatusStore } from "../../src/extensions/sources.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { StorageService } from "../../src/storage/storage.service.js";
@@ -518,7 +519,11 @@ describe("启动时加载安装记录", () => {
     const orgId = await createOrgWithProviders(k, admin);
     const quiet = { disabledTools: builtinsOff() };
     expect(
-      (await k.app.get(ToolRegistry).forAgent(orgId, { ...quiet, source: "web" })).tools,
+      (
+        await withOrgScope(orgId, () =>
+          k.app.get(ToolRegistry).forAgent(orgId, { ...quiet, source: "web" }),
+        )
+      ).tools,
     ).toEqual([]);
     const put = await admin({
       method: "PUT",
@@ -526,8 +531,11 @@ describe("启动时加载安装记录", () => {
       payload: { enabled: true },
     });
     expect(put.statusCode, put.body).toBe(200);
-    const tools = (await k.app.get(ToolRegistry).forAgent(orgId, { ...quiet, source: "web" }))
-      .tools;
+    const tools = (
+      await withOrgScope(orgId, () =>
+        k.app.get(ToolRegistry).forAgent(orgId, { ...quiet, source: "web" }),
+      )
+    ).tools;
     expect(tools.map((t) => t.key)).toEqual([
       "plugin__fake-tools-ui__write",
       "plugin__fake-tools-ui__web-only",
@@ -934,7 +942,9 @@ describe("引导插件（取代内置插件）", () => {
     expect(put.statusCode).toBe(409);
     expect(put.json().error.code).toBe("extension.required");
     const tools = (
-      await k.app.get(ToolRegistry).forAgent(orgId, { source: "web", disabledTools: builtinsOff() })
+      await withOrgScope(orgId, () =>
+        k.app.get(ToolRegistry).forAgent(orgId, { source: "web", disabledTools: builtinsOff() }),
+      )
     ).tools;
     expect(tools.map((t) => t.key)).toEqual([
       "plugin__fake-tools-ui__write",

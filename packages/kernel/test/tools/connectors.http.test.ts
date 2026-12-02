@@ -581,7 +581,7 @@ describe("连接器 HTTP", () => {
     expect(errCode(res)).toBe("validation_failed");
   });
 
-  it("PATCH：改名、停用连接器、工具启停与默认策略、批量把无注解工具改为允许", async () => {
+  it("PATCH retains connector and tool availability but refuses retired default policy edits", async () => {
     const req = await session("owner");
     const orgId = await createOrg(req);
     const { connector: app } = await createConnector(req, orgId);
@@ -591,8 +591,7 @@ describe("连接器 HTTP", () => {
       payload: {
         name: "Docs 2",
         status: "disabled",
-        tools: { search: { status: "disabled" }, delete_doc: { defaultPolicy: "deny" } },
-        allowUnannotated: true,
+        tools: { search: { status: "disabled" } },
       },
     });
     expect(res.statusCode, res.body).toBe(200);
@@ -600,8 +599,19 @@ describe("连接器 HTTP", () => {
     expect(updated).toMatchObject({ name: "Docs 2", status: "disabled", slug: "docs" });
     const byName = Object.fromEntries(updated.tools.map((t) => [t.name, t]));
     expect(byName.search?.status).toBe("disabled");
-    expect(byName.delete_doc?.defaultPolicy).toBe("deny");
-    expect(byName.create_doc?.defaultPolicy).toBe("allow");
+    expect(byName.delete_doc?.defaultPolicy).toBe("ask");
+    expect(byName.create_doc?.defaultPolicy).toBe("ask");
+    for (const payload of [
+      { tools: { delete_doc: { defaultPolicy: "deny" } } },
+      { allowUnannotated: true },
+    ]) {
+      const response = await req({
+        method: "PATCH",
+        url: `/api/v1/orgs/${orgId}/connectors/${app.id}`,
+        payload,
+      });
+      expect(response.statusCode).toBe(400);
+    }
 
     const unknownTool = await req({
       method: "PATCH",
@@ -1039,9 +1049,18 @@ describe("a member's own tool policies (the card's 权限, decision 2026-11-09)"
     const off = await req({
       method: "PATCH",
       url: `/api/v1/orgs/${orgId}/connectors/${app.id}`,
-      payload: { tools: { create_doc: { status: "disabled" }, search: { defaultPolicy: "deny" } } },
+      payload: { tools: { create_doc: { status: "disabled" } } },
     });
     expect(off.statusCode, off.body).toBe(200);
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: orgId,
+        tool_key: "mcp__docs__search",
+        policy: "deny",
+        unattended_policy: "allow",
+      })
+      .execute();
     expect((await read(a.req)).map((t) => t.locked)).toEqual(["disabled", null, "org_deny"]);
     // unknown tool, and a body that is not a policy
     const unknown = await a.req({ method: "PUT", url, payload: { tools: { nope: "allow" } } });

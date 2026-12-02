@@ -580,7 +580,9 @@ describe("org plugin uninstall", () => {
     });
     expect(done.statusCode, done.body).toBe(200);
     const { tools, hidden } = await withOrgScope(env.orgId, () =>
-      env.k.app.get(ToolRegistry).forAgent(env.orgId, { source: "web", disabledTools: [] }),
+      withOrgScope(env.orgId, () =>
+        env.k.app.get(ToolRegistry).forAgent(env.orgId, { source: "web", disabledTools: [] }),
+      ),
     );
     expect(tools.map((t) => t.key).filter((k) => k.startsWith(`mcp__${slug}__`))).toEqual([]);
     expect(hidden).toContainEqual({

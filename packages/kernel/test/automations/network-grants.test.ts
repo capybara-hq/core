@@ -97,7 +97,6 @@ describe("planNetworkAsk with task grants", () => {
     taskRunId: "tr",
     trial: false,
     unattendedAsk: "fail",
-    forbiddenTools: [],
   };
 
   it("a task-granted host the device still refused: the ignored note, no ask, no missing grant", () => {
@@ -385,7 +384,6 @@ async function curlStep(
             taskRunId: run.taskRunId,
             trial,
             unattendedAsk: "fail",
-            forbiddenTools: [],
           },
         }),
     );

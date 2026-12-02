@@ -232,6 +232,7 @@ export const APP_PAGES: readonly string[] = [
   "/settings/navigation",
   "/settings/organization",
   "/settings/sandbox",
+  "/settings/security",
   "/settings/automations",
   "/settings/shares",
   "/settings/tokens",

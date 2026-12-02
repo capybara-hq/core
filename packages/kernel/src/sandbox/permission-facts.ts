@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import {
   DEFAULT_SANDBOX_ROOTS,
+  type DeviceProjectReach,
+  instanceSupported,
   type PermissionProfile,
+  type ProjectReachAuthority,
+  parseProjectReachAuthority,
   rootsOf,
   type SandboxHandle,
   validateAllowHost,
@@ -13,7 +17,7 @@ import type { PermissionRoot } from "../conversations/permission-profile-store.j
 import { DeviceAccess } from "../devices/access.js";
 import { deviceNotFound, projectsUnsupported } from "../devices/errors.js";
 import { type DeviceProjectScope, projectNotFound, tooBroad } from "../devices/project-rules.js";
-import { aboveHome, type WorkingProject } from "../devices/working-root.js";
+import { aboveHome, canonicalRoot, type WorkingProject } from "../devices/working-root.js";
 import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -33,7 +37,11 @@ import {
   providerLayerOf,
   reachWithin,
 } from "./device-sandbox.js";
-import { readDeviceSandboxSettings } from "./device-sandbox-settings.js";
+import {
+  DEFAULT_ALLOWED_PROFILES,
+  effectiveAllowedProfiles,
+  readDeviceSandboxSettings,
+} from "./device-sandbox-settings.js";
 import {
   appliedOf,
   appliedWider,
@@ -50,12 +58,13 @@ import {
   type PermissionAvailability,
   permissionAvailabilityFor,
 } from "./permission-availability.js";
+import { reachNarrowed } from "./permission-ceiling-writes.js";
 import type { AppliedEnvironment, AppliedOuterNetwork } from "./permission-context-types.js";
 import { readCurrentReport } from "./permission-runtime-reports.js";
-import { DeviceProviders } from "./providers.js";
+import { DeviceProviders, servesDialIn } from "./providers.js";
 import { homeOf } from "./review/rules.js";
 
-type Scope = DeviceProjectScope;
+type Scope = DeviceProjectScope & { projectReach?: DeviceProjectReach };
 /**
  * What decides the working root of a call (project root spec §4.3), read the same way for a
  * sandbox tool and for the command review, so both decide the same root.
@@ -183,6 +192,7 @@ export class PermissionFacts {
       egress: limits.egress,
     };
     const orgLayer = {
+      ...(org.projectReach !== undefined && { projectReach: org.projectReach }),
       ...(org.outsideSandbox !== undefined && { outsideSandbox: org.outsideSandbox }),
       ...(org.deviceNetwork !== undefined && { deviceNetwork: org.deviceNetwork }),
     };
@@ -215,6 +225,7 @@ export class PermissionFacts {
       /** Where its provider applies new limits (`limitsApplyAt`; absent: at its instance). */
       limitsApplyAt: row ? this.providers.forDevice(row.provider)?.impl.limitsApplyAt : undefined,
       reach: {
+        ...(box.projectReach !== undefined && { projectReach: box.projectReach }),
         outsideSandbox: box.outsideSandbox,
         networkCeiling: box.networkCeiling,
         networkMode: box.networkMode,
@@ -242,6 +253,7 @@ export class PermissionFacts {
       egress: limits.egress,
     };
     const orgLayer = {
+      ...(org.projectReach !== undefined && { projectReach: org.projectReach }),
       ...(org.outsideSandbox !== undefined && { outsideSandbox: org.outsideSandbox }),
       ...(org.deviceNetwork !== undefined && { deviceNetwork: org.deviceNetwork }),
     };
@@ -256,6 +268,76 @@ export class PermissionFacts {
       },
     );
     return hostGrantCeiling(box, platform, orgLayer);
+  }
+
+  /**
+   * The provider's own generation binds a restricted ceiling on dial-in work. The provider
+   * negotiates the wire feature against its live owner report and refuses before forwarding if
+   * the connected program cannot enforce it. Instance-confined providers need no wire grant.
+   */
+  async projectReachAuthority(
+    orgId: string,
+    deviceId: string,
+    ceiling: DeviceProjectReach | undefined,
+    held?: SandboxHandle,
+  ): Promise<ProjectReachAuthority | undefined> {
+    if (ceiling === undefined || ceiling === "machine") return undefined;
+    const row = await this.db
+      .selectFrom("devices as d")
+      .leftJoin("device_instances as i", (join) =>
+        join.onRef("i.device_id", "=", "d.id").onRef("i.org_id", "=", "d.org_id"),
+      )
+      .select(["d.provider", "i.handle", "i.created_at"])
+      .where("d.org_id", "=", orgId)
+      .where("d.id", "=", deviceId)
+      .where("d.deleted_at", "is", null)
+      .executeTakeFirst();
+    if (!row) throw deviceNotFound();
+    if (row.created_at && row.provider) {
+      const owed = await this.db
+        .selectFrom("sandbox_operation_intents")
+        .select("scope")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("provider", "=", row.provider)
+        .where("instance_generation", "=", String(row.created_at.getTime()))
+        .where("state", "=", "revoked")
+        .where("outcome_unknown", "=", true)
+        .where("revoke_acknowledged", "=", false)
+        .execute();
+      if (owed.some(({ scope }) => reachNarrowed(scope, ceiling)))
+        throw new ApiError(
+          "device.unavailable",
+          "The device is still revoking work from its previous project reach. Try again when revocation completes.",
+        );
+    }
+    const entry = this.providers.forDevice(row.provider);
+    if (!entry || !servesDialIn(entry)) {
+      const support = entry
+        ? (await readCurrentReport(this.db.db, deviceId, entry.plugin, entry.version)).support
+        : null;
+      if (support && instanceSupported(support)) return undefined;
+      throw new ApiError(
+        "device.unavailable",
+        "The device provider cannot prove the current project reach. Choose a device that supports the ceiling.",
+      );
+    }
+
+    const h = held ?? row.handle;
+    const generation = h && "generation" in h ? h.generation : undefined;
+    if (generation === undefined)
+      throw new ApiError(
+        "device.unavailable",
+        "The device instance must bind before it can enforce project reach.",
+      );
+    try {
+      return parseProjectReachAuthority({ ceiling, instanceGeneration: generation });
+    } catch {
+      throw new ApiError(
+        "device.unavailable",
+        "The device has no valid generation for project reach.",
+      );
+    }
   }
 
   /** Stored binding only; projectScope supplies the live owner and deletion checks. */
@@ -449,8 +531,12 @@ export class PermissionFacts {
       .where("e.deleted_at", "is", null)
       .executeTakeFirst();
     if (row === undefined) throw deviceNotFound();
-    const { mode } = await this.devicePolicy({ orgId, deviceId });
-    const home = storedReport(row.report)?.home ?? null;
+    const [{ mode }, sandbox] = await Promise.all([
+      this.devicePolicy({ orgId, deviceId }),
+      this.deviceSandbox(orgId, deviceId),
+    ]);
+    const home =
+      sandbox.projectReach === "workspace" ? null : (storedReport(row.report)?.home ?? null);
     const impl = this.providers.forDevice(row.provider)?.impl;
     const handle = row.handle as SandboxHandle | null;
     return {
@@ -458,6 +544,7 @@ export class PermissionFacts {
       workspace: handle === null ? DEFAULT_SANDBOX_ROOTS.workspace : rootsOf(handle).workspace,
       home,
       supported: typeof impl?.list === "function",
+      ...(sandbox.projectReach !== undefined && { projectReach: sandbox.projectReach }),
     };
   }
 
@@ -474,6 +561,15 @@ export class PermissionFacts {
     // a home reported after the project was added can put it above the home: the working root
     // would fall back for it, so it is not bound (the add rule, project root §4.3)
     if (aboveHome(row.path, scope.home)) throw tooBroad(row.name);
+    if (scope.projectReach === "workspace") {
+      const path = canonicalRoot(row.path),
+        workspace = canonicalRoot(scope.workspace);
+      if (path !== workspace && !path.startsWith(workspace === "/" ? "/" : `${workspace}/`))
+        throw new ApiError(
+          "device.project_outside_mode",
+          "The project's path is outside the device workspace.",
+        );
+    }
     return { name: row.name, path: row.path };
   }
 
@@ -490,7 +586,15 @@ export class PermissionFacts {
 
   async scope(orgId: string, deviceId: string, projectPath: string | null, project: string | null) {
     const { sandbox } = await this.readDevice(orgId, deviceId);
-    const availability = await this.availability(orgId, deviceId);
+    let availability = await this.availability(orgId, deviceId);
+    if (sandbox.projectReach !== undefined && availability.state === "supported") {
+      try {
+        await this.projectReachAuthority(orgId, deviceId, sandbox.projectReach);
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.code !== "device.unavailable") throw error;
+        availability = { state: "unsupported", reason: error.message, cause: { kind: "runtime" } };
+      }
+    }
     // A ceiling restored to the same values is still a new authorization decision. Reads do
     // not initialize epoch rows; absent rows denote the pre-change revision zero.
     const epochRows = await this.db
@@ -548,8 +652,23 @@ export class PermissionFacts {
         ? null
         : await this.resolveProjectForBinding(orgId, deviceId, accountId, project);
     const scope = await this.scope(orgId, deviceId, binding?.path ?? null, project ?? null);
-    return { ...scope, availability: deviceWorkAvailability(scope.availability) };
+    return {
+      ...scope,
+      allowedProfiles: await this.allowedProfiles(orgId),
+      availability: deviceWorkAvailability(scope.availability),
+    };
   }
+  async allowedProfiles(orgId: string): Promise<PermissionProfile[]> {
+    const [platform, org] = await Promise.all([
+      readDeviceSandboxSettings(this.db.db, this.config),
+      readOrgSettings(this.db.db, orgId),
+    ]);
+    return effectiveAllowedProfiles(
+      platform.allowedProfiles ?? DEFAULT_ALLOWED_PROFILES,
+      org.allowedProfiles,
+    );
+  }
+
   async view(orgId: string, accountId: string, row: PermissionRoot) {
     return (await this.viewWithAccess(orgId, accountId, row)).view;
   }
@@ -568,6 +687,7 @@ export class PermissionFacts {
    * recorded permission context needs the distinction; the view itself stays unchanged.
    */
   async viewWithAccess(orgId: string, accountId: string, row: PermissionRoot) {
+    const allowedProfiles = await this.allowedProfiles(orgId);
     let preview: Awaited<ReturnType<PermissionFacts["scope"]>> | null = null;
     let unavailableReason = "Choose a device to run device operations";
     let access: "no-device" | "device" | "actor-device-access" | "provider-unavailable" =
@@ -591,18 +711,23 @@ export class PermissionFacts {
     // Auto holds whatever the device supports (device tools refuse at admission instead) and
     // without a device (no consent row, ruling R8); with a device it needs that device to be
     // reachable and its consent to still cover the device's ceilings
-    const profile: PermissionProfile =
+    const selected: PermissionProfile =
       row.permission_profile === "full-access" &&
       row.device_id !== null &&
       (!preview || !consentHolds(consent, row.device_id, preview))
         ? "approve-for-me"
         : row.permission_profile;
+    const profile =
+      allowedProfiles.includes(row.permission_profile) && allowedProfiles.includes(selected)
+        ? selected
+        : "request-approval";
     return {
       access,
       /** Whether the device's scope was read (a usable device): its availability is a verdict. */
       previewed: preview !== null,
       view: {
         profile,
+        allowedProfiles,
         revision: row.permission_revision,
         rootConversationId: row.id,
         deviceId: row.device_id,

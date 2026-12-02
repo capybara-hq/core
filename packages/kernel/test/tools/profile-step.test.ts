@@ -13,6 +13,7 @@ import {
   vi,
 } from "vitest";
 import { z } from "zod";
+import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -574,7 +575,15 @@ describe("what the profile never decides", () => {
     expect(await decisionsOf(failed)).toEqual([]);
 
     // the org's forbidden tools: denied
-    await setAutomationSettings({ forbiddenTools: [ASK] });
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: orgId,
+        tool_key: ASK,
+        policy: "allow",
+        unattended_policy: "deny",
+      })
+      .execute();
     const forbidden = await runTask(agentId, "p-task forbidden");
     await settled(forbidden);
     expect((await resultsOf(forbidden))[0]?.payload).toMatchObject({
@@ -584,12 +593,227 @@ describe("what the profile never decides", () => {
     expect(await decisionsOf(forbidden)).toEqual([]);
 
     // wait mode: the creator's approval
+    await db
+      .deleteFrom("org_tool_policies")
+      .where("org_id", "=", orgId)
+      .where("tool_key", "=", ASK)
+      .execute();
     await setAutomationSettings({ unattendedAsk: "wait" });
     const waiting = await runTask(agentId, "p-task wait");
     const ask = await pendingApproval(waiting);
     expect(ask).toMatchObject({ requested_for: ownerId, approver_role: null });
     expect(await decisionsOf(waiting)).toEqual([]);
     expect(reviewSpy).not.toHaveBeenCalled();
+  });
+
+  it("Full access and a remembered grant cannot approve a fixed organization ask", async () => {
+    const agentId = await createAgent();
+    script("org-ask", ASK, { note: "fixed" });
+    const before = await start(agentId, "org-ask", "request-approval");
+    const first = await pendingApproval(before);
+    expect((await decide(first.id, { decision: "approve", scope: "always" })).statusCode).toBe(200);
+    await settled(before);
+
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: orgId,
+        tool_key: ASK,
+        policy: "ask",
+        unattended_policy: "allow",
+      })
+      .execute();
+    const conv = await start(agentId, "org-ask", "full-access");
+    const ask = await pendingApproval(conv);
+    expect(ask.scopes).toEqual(["once"]);
+    expect(await decisionsOf(conv)).toEqual([]);
+    expect((await decide(ask.id, { decision: "approve", scope: "always" })).statusCode).toBe(409);
+    expect((await decide(ask.id, { decision: "approve", scope: "once" })).statusCode).toBe(200);
+    await settled(conv);
+    expect((await resultsOf(conv))[0]?.payload.isError).toBe(false);
+  });
+
+  it("recreating one organization rule supersedes its approval and leaves unrelated edits harmless", async () => {
+    const agentId = await createAgent();
+    const row = {
+      org_id: orgId,
+      tool_key: ASK,
+      policy: "ask",
+      unattended_policy: "allow",
+    } as const;
+    await db.insertInto("org_tool_policies").values(row).execute();
+    script("org-revision", ASK, { note: "same input" });
+    const conv = await start(agentId, "org-revision", "full-access");
+    const first = await pendingApproval(conv);
+    await db
+      .deleteFrom("org_tool_policies")
+      .where("org_id", "=", orgId)
+      .where("tool_key", "=", ASK)
+      .execute();
+    await db.insertInto("org_tool_policies").values(row).execute();
+    expect((await decide(first.id, { decision: "approve" })).statusCode).toBe(200);
+    const second = await pendingApproval(conv);
+    expect(second.id).not.toBe(first.id);
+    expect(second.attempt).toBe(first.attempt + 1);
+    expect((await approvalsOf(conv)).find(({ id }) => id === first.id)?.status).toBe("superseded");
+    expect(await startedOf(conv)).toEqual([]);
+
+    await db
+      .insertInto("org_tool_policies")
+      .values({ ...row, tool_key: "CurrentTime" })
+      .execute();
+    expect((await decide(second.id, { decision: "approve" })).statusCode).toBe(200);
+    await settled(conv);
+    expect((await approvalsOf(conv)).length).toBe(2);
+    expect((await resultsOf(conv))[0]?.payload.isError).toBe(false);
+  });
+
+  it("a deny committed between policy resolution and durable start prevents the call", async () => {
+    const agentId = await createAgent();
+    const key = `Platform:${NOTE_OP}`;
+    script("org-durable", "Platform", {
+      action: "call",
+      operation: NOTE_OP,
+      params: { text: "Do not run" },
+    });
+    const log = k.app.get(EventLog);
+    const append = log.append.bind(log);
+    let entered = false;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const spy = vi.spyOn(log, "append").mockImplementation(async (conversationId, events) => {
+      if (events.some((event) => event.type === "tool_call_started")) {
+        entered = true;
+        await held;
+      }
+      return append(conversationId, events);
+    });
+    try {
+      const conv = await start(agentId, "org-durable", "full-access");
+      await waitFor(async () => (entered ? true : undefined), 30_000, "the durable start boundary");
+      const url = `/api/v1/orgs/${orgId}/settings/security`;
+      const before = await owner({ method: "GET", url });
+      expect(before.statusCode, before.body).toBe(200);
+      const { revision } = before.json() as { revision: string };
+      const changed = await owner({
+        method: "PATCH",
+        url,
+        payload: {
+          expectedRevision: revision,
+          tools: [{ toolKey: key, policy: "deny", unattendedPolicy: "allow" }],
+        },
+      });
+      expect(changed.statusCode, changed.body).toBe(200);
+      release();
+      await settled(conv);
+      expect(await startedOf(conv)).toEqual([]);
+      expect((await resultsOf(conv))[0]?.payload).toMatchObject({ isError: true });
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+  });
+
+  it("an organization ask with role escalation still requires an eligible human", async () => {
+    const agentId = await createAgent();
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: orgId,
+        tool_key: ASK,
+        policy: "ask",
+        unattended_policy: "allow",
+      })
+      .execute();
+    script("org-role", ASK, { note: "qualified approver" });
+    const conv = await createConv(member, orgId, agentId);
+    escalated.add(conv);
+    await setProfile(conv, "full-access", 1);
+    await postMessage(member, orgId, conv, "org-role");
+    const ask = await pendingApproval(conv);
+    expect(ask).toMatchObject({ approver_role: "admin", requested_for: null, scopes: ["once"] });
+    expect((await decide(ask.id, { decision: "approve" }, member)).statusCode).toBe(404);
+    expect(await startedOf(conv)).toEqual([]);
+    expect((await decide(ask.id, { decision: "approve" })).statusCode).toBe(200);
+    await settled(conv);
+    expect((await resultsOf(conv))[0]?.payload.isError).toBe(false);
+    expect(await decisionsOf(conv)).toEqual([]);
+  });
+
+  it("a newly denied operation cannot run on secure input resumption", async () => {
+    const agentId = await createAgent();
+    const key = `Platform:${SECRET_OP}`;
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: orgId,
+        tool_key: key,
+        policy: "ask",
+        unattended_policy: "allow",
+      })
+      .execute();
+    script("org-secure-input", "Platform", {
+      action: "call",
+      operation: SECRET_OP,
+      params: { values: {}, askPerson: ["apiKey"] },
+    });
+    const conv = await start(agentId, "org-secure-input", "full-access");
+    const ask = await pendingApproval(conv);
+    expect(ask.kind).toBe("tool");
+    expect((await decide(ask.id, { decision: "approve" })).statusCode).toBe(200);
+    const secure = await pendingApproval(conv);
+    expect(secure.kind).toBe("secure_input");
+    await db
+      .updateTable("org_tool_policies")
+      .set({ policy: "deny" })
+      .where("org_id", "=", orgId)
+      .where("tool_key", "=", key)
+      .execute();
+    const result = await decide(secure.id, {
+      decision: "approve",
+      inputs: { apiKey: "probe-test-value" },
+    });
+    expect(result.statusCode, result.body).toBe(200);
+    await settled(conv);
+    expect(await startedOf(conv)).toEqual([]);
+    expect((await resultsOf(conv))[0]?.payload).toMatchObject({ isError: true });
+  });
+
+  it("a ceiling reset invalidates an unstarted automatic allow even after the profile is offered again", async () => {
+    const agentId = await createAgent();
+    script("profile-ceiling-resume", "Platform", {
+      action: "call",
+      operation: SECRET_OP,
+      params: { values: {}, askPerson: ["apiKey"] },
+    });
+    const conv = await start(agentId, "profile-ceiling-resume", "full-access");
+    const secure = await pendingApproval(conv);
+    expect(secure.kind).toBe("secure_input");
+    expect((await decisionsOf(conv))[0]?.payload.decisionSource).toBe("full-access");
+    const url = `/api/v1/orgs/${orgId}/settings/security`;
+    for (const allowedProfiles of [["request-approval"], null]) {
+      const before = await owner({ method: "GET", url });
+      const { revision } = before.json() as { revision: string };
+      const result = await owner({
+        method: "PATCH",
+        url,
+        payload: { expectedRevision: revision, allowedProfiles },
+      });
+      expect(result.statusCode, result.body).toBe(200);
+    }
+
+    expect(
+      (await decide(secure.id, { decision: "approve", inputs: { apiKey: "probe-next-value" } }))
+        .statusCode,
+    ).toBe(200);
+    const consent = await pendingApproval(conv);
+    expect(consent.kind).toBe("tool");
+    expect(await startedOf(conv)).toEqual([]);
+    expect((await decide(consent.id, { decision: "approve" })).statusCode).toBe(200);
+    await settled(conv);
+    expect((await resultsOf(conv))[0]?.payload.isError).toBe(false);
   });
 
   it("Auto with a remembered grant runs under the grant, without a recorded decision", async () => {

@@ -6,8 +6,15 @@ import {
   requireUser,
 } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
-import { ZBody } from "../infra/validation/zod-params.js";
+import { ZBody, ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "./org.guard.js";
+import {
+  type OrgSecurityPatch,
+  OrgSecurityPatchSchema,
+  type OrgSecurityQuery,
+  OrgSecurityQuerySchema,
+  OrgSecuritySettingsService,
+} from "./security-settings.service.js";
 import {
   type OrgSettingsPatch,
   OrgSettingsPatchSchema,
@@ -54,5 +61,36 @@ export class OrgSettingsController {
       effectiveNetwork: this.settings.effectiveNetwork(settings),
       sandboxLimits: await this.settings.sandboxLimits(org.orgId),
     };
+  }
+}
+
+class OrgSecurityQueryDto extends createZodDto(OrgSecurityQuerySchema, "OrgSecurityQuery") {}
+class OrgSecurityPatchDto extends createZodDto(OrgSecurityPatchSchema, "OrgSecurityPatch") {}
+
+/** Organization security ceilings require the organization admin role even for reads. */
+@Controller("api/v1/orgs/:orgId/settings/security")
+export class OrgSecuritySettingsController {
+  constructor(
+    @Inject(OrgSecuritySettingsService) private readonly security: OrgSecuritySettingsService,
+  ) {}
+
+  @Get()
+  @OrgAction("org.update")
+  get(@CurrentOrg() org: OrgContext, @ZQuery(OrgSecurityQueryDto) query: OrgSecurityQuery) {
+    return this.security.view(org.orgId, query);
+  }
+
+  @Patch()
+  @OrgAction("org.update")
+  update(
+    @CurrentPrincipal() principal: Principal,
+    @CurrentOrg() org: OrgContext,
+    @ZBody(OrgSecurityPatchDto) body: OrgSecurityPatch,
+  ) {
+    const user = requireUser(principal);
+    const token = patTokenId(user);
+    return this.security.update(org.orgId, body, user.account.id, {
+      ...(token !== undefined && { token, onlyNarrows: true }),
+    });
   }
 }

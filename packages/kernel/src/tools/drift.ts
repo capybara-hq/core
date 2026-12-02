@@ -424,10 +424,21 @@ export class ToolDrift {
         pending_spec: null,
         pending_spec_hash: null,
         pending_source: null,
-        ...((c.policy_source === "derived" || c.source !== r.source) && {
-          default_policy: policyFromAnnotations(r.spec.annotations),
-          policy_source: "derived" as const,
-        }),
+        ...(c.policy_source === "admin"
+          ? {
+              declaration_policy:
+                app.template_tool_policies?.[r.name] ?? policyFromAnnotations(r.spec.annotations),
+            }
+          : c.policy_source === "derived" || c.source !== r.source
+            ? {
+                default_policy:
+                  app.template_tool_policies?.[r.name] ?? policyFromAnnotations(r.spec.annotations),
+                policy_source:
+                  app.template_tool_policies?.[r.name] === undefined
+                    ? ("derived" as const)
+                    : ("template" as const),
+              }
+            : {}),
       };
       // 复核过的工具：新定义（含不合规的）只进 pending，`spec` 始终是上次复核通过的定义（复核对比的基准）；
       // 不合规的新定义只能停用（approve 会因不合规被拒，reject 清掉）

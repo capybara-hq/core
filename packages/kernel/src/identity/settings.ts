@@ -1,4 +1,4 @@
-import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
+import { EXTENSION_NAME_RE, narrowerProjectReach } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { z } from "zod";
 import {
@@ -30,30 +30,36 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import {
+  type AllowedProfilesView,
   applyDevicesNetworkPatch,
   applyDevicesOutsideSandboxPatch,
   configuredDeviceSandbox,
+  DEVICES_ALLOWED_PROFILES_PATCH,
+  DEVICES_ALLOWED_PROFILES_SETTING,
   DEVICES_NETWORK_PATCH,
   DEVICES_NETWORK_SETTING,
   DEVICES_OUTSIDE_SANDBOX_PATCH,
   DEVICES_OUTSIDE_SANDBOX_SETTING,
+  DEVICES_PROJECT_REACH_PATCH,
+  DEVICES_PROJECT_REACH_SETTING,
   type DeviceSandboxSettingsView,
   type DevicesNetworkPatch,
-  type DevicesNetworkStored,
   type DevicesNetworkView,
   type DevicesOutsideSandboxPatch,
-  type DevicesOutsideSandboxStored,
   type DevicesOutsideSandboxView,
   orgDeviceSandboxOf,
+  type ProjectReachView,
   readDeviceSandboxSettingsView,
   readStoredDeviceSandbox,
   resolveDeviceSandboxSettings,
+  type StoredDeviceSandbox,
 } from "../sandbox/device-sandbox-settings.js";
 import {
   devicesFollowingDefault,
   needsFullCeiling,
   needsOpenNetwork,
   PermissionCeilingWrites,
+  reachNarrowed,
 } from "../sandbox/permission-ceiling-writes.js";
 import {
   EXTERNAL_SHARING_SETTING,
@@ -353,6 +359,8 @@ export type DeploymentSettingsView = DeploymentSettings & {
   devicesOutsideSandbox: DevicesOutsideSandboxView;
   /** The sandbox network's default and ceiling (the default never above the ceiling). */
   devicesNetwork: DevicesNetworkView;
+  devicesAllowedProfiles: AllowedProfilesView;
+  devicesProjectReach: ProjectReachView;
   /** The device provider that makes a person's default device (null: none) and its source. */
   devicesDefaultProvider: DevicesDefaultProviderView;
   attribution: PlatformAttributionView;
@@ -468,6 +476,8 @@ export const DEPLOYMENT_SETTINGS_PATCH = z
      * startup config is read-only (409 `deployment.setting_readonly`).
      */
     devicesNetwork: DEVICES_NETWORK_PATCH.optional(),
+    devicesAllowedProfiles: DEVICES_ALLOWED_PROFILES_PATCH.optional(),
+    devicesProjectReach: DEVICES_PROJECT_REACH_PATCH.optional(),
     /**
      * The platform's default device provider (the `device-provider@1` extension that makes a
      * person's default device): `provider` replaced, null clears it (back to none). A value set in
@@ -745,6 +755,8 @@ export class SettingsService {
       ...settings,
       devicesOutsideSandbox: deviceSandbox.outsideSandbox,
       devicesNetwork: deviceSandbox.network,
+      devicesAllowedProfiles: deviceSandbox.allowedProfiles,
+      devicesProjectReach: deviceSandbox.projectReach,
       devicesDefaultProvider,
       attribution: this.attributionView(attribution),
       externalSharing,
@@ -793,15 +805,27 @@ export class SettingsService {
     patch: {
       devicesOutsideSandbox?: DevicesOutsideSandboxPatch | undefined;
       devicesNetwork?: DevicesNetworkPatch | undefined;
+      devicesAllowedProfiles?: z.infer<typeof DEVICES_ALLOWED_PROFILES_PATCH> | undefined;
+      devicesProjectReach?: z.infer<typeof DEVICES_PROJECT_REACH_PATCH> | undefined;
     },
     opts: { onlyNarrows?: boolean } = {},
   ): Promise<{
-    next: { outsideSandbox: DevicesOutsideSandboxStored; network: DevicesNetworkStored };
+    next: StoredDeviceSandbox;
     before: DeviceSandboxSettingsView;
     after: DeviceSandboxSettingsView;
   }> {
     const configured = configuredDeviceSandbox(this.config);
     const readonly = [
+      [
+        "devicesAllowedProfiles.value",
+        patch.devicesAllowedProfiles !== undefined,
+        configured.sources.allowedProfiles,
+      ],
+      [
+        "devicesProjectReach.ceiling",
+        patch.devicesProjectReach !== undefined,
+        configured.sources.projectReach,
+      ],
       [
         "devicesOutsideSandbox.permission",
         patch.devicesOutsideSandbox !== undefined,
@@ -828,6 +852,14 @@ export class SettingsService {
     }
     const stored = await readStoredDeviceSandbox(this.db.db, this.log);
     const next = {
+      allowedProfiles:
+        patch.devicesAllowedProfiles === undefined
+          ? stored.allowedProfiles
+          : (patch.devicesAllowedProfiles.value ?? undefined),
+      projectReach:
+        patch.devicesProjectReach === undefined
+          ? stored.projectReach
+          : (patch.devicesProjectReach.ceiling ?? undefined),
       outsideSandbox:
         patch.devicesOutsideSandbox === undefined
           ? stored.outsideSandbox
@@ -847,6 +879,17 @@ export class SettingsService {
         "default",
       );
     if (opts.onlyNarrows) {
+      if (
+        after.allowedProfiles.value.some(
+          (profile) => !before.allowedProfiles.value.includes(profile),
+        ) ||
+        narrowerProjectReach(before.projectReach.ceiling, after.projectReach.ceiling) !==
+          after.projectReach.ceiling
+      )
+        throw new ApiError(
+          "deployment.security_widen_not_allowed",
+          "A super admin can widen device security settings in the web admin settings at /admin/settings.",
+        );
       if (
         patch.devicesOutsideSandbox !== undefined &&
         before.outsideSandbox.permission === "off" &&
@@ -1065,7 +1108,12 @@ export class SettingsService {
   @Transactional({ propagation: "mandatory" })
   private async lockFor(patch: DeploymentSettingsPatch, actorAccountId: string): Promise<void> {
     await this.adminLock.lockAndAuthorize(actorAccountId);
-    if (patch.devicesOutsideSandbox !== undefined || patch.devicesNetwork !== undefined)
+    if (
+      patch.devicesOutsideSandbox !== undefined ||
+      patch.devicesNetwork !== undefined ||
+      patch.devicesAllowedProfiles !== undefined ||
+      patch.devicesProjectReach !== undefined
+    )
       await this.ceilings.lock({}, "platform");
   }
 
@@ -1171,9 +1219,18 @@ export class SettingsService {
       | { before: DeviceSandboxSettingsView; after: DeviceSandboxSettingsView }
       | undefined;
     const writes: [string, unknown][] = Object.entries(next);
-    if (patch.devicesOutsideSandbox !== undefined || patch.devicesNetwork !== undefined) {
+    if (
+      patch.devicesOutsideSandbox !== undefined ||
+      patch.devicesNetwork !== undefined ||
+      patch.devicesAllowedProfiles !== undefined ||
+      patch.devicesProjectReach !== undefined
+    ) {
       const r = await this.checkDeviceSandbox(patch, opts);
       deviceSandboxChange = { before: r.before, after: r.after };
+      if (patch.devicesAllowedProfiles !== undefined)
+        writes.push([DEVICES_ALLOWED_PROFILES_SETTING, { value: r.next.allowedProfiles }]);
+      if (patch.devicesProjectReach !== undefined)
+        writes.push([DEVICES_PROJECT_REACH_SETTING, { ceiling: r.next.projectReach }]);
       if (patch.devicesOutsideSandbox !== undefined)
         writes.push([DEVICES_OUTSIDE_SANDBOX_SETTING, r.next.outsideSandbox]);
       if (patch.devicesNetwork !== undefined)
@@ -1189,7 +1246,12 @@ export class SettingsService {
       const networkChanged =
         r.before.network.default !== r.after.network.default ||
         r.before.network.ceiling !== r.after.network.ceiling;
-      if (outsideChanged || networkChanged) {
+      const reachChanged = r.before.projectReach.ceiling !== r.after.projectReach.ceiling;
+      const reachTightened =
+        reachChanged &&
+        narrowerProjectReach(r.before.projectReach.ceiling, r.after.projectReach.ceiling) ===
+          r.after.projectReach.ceiling;
+      if (outsideChanged || networkChanged || reachChanged) {
         // a network ceiling narrowed to the allowlist takes running open-network work
         const networkNarrowed =
           r.before.network.ceiling === "open" && r.after.network.ceiling === "allowlist";
@@ -1201,7 +1263,7 @@ export class SettingsService {
           r.after.network.default === "allowlist"
             ? await this.devicesFollowingPlatformDefault()
             : null;
-        const narrows = outsideOff || networkNarrowed || following !== null;
+        const narrows = outsideOff || networkNarrowed || following !== null || reachTightened;
         await this.ceilings.publishLocked(
           {},
           "platform",
@@ -1210,12 +1272,19 @@ export class SettingsService {
             : (scope, row) =>
                 (needsOpenNetwork(scope) &&
                   (networkNarrowed || following?.has(row.device_id) === true)) ||
-                (outsideOff && needsFullCeiling(scope)),
+                (outsideOff && needsFullCeiling(scope)) ||
+                (reachTightened && reachNarrowed(scope, r.after.projectReach.ceiling)),
           // only a widening resets Full consent: a narrowing keeps what it covered
           (r.before.outsideSandbox.permission === "off" &&
             r.after.outsideSandbox.permission === "allowed") ||
             widened(r.before.network, r.after.network),
+          reachTightened,
         );
+        if (reachChanged && !reachTightened)
+          await this.ceilings.invalidateProjectReachWideningLocked(
+            r.before.projectReach.ceiling,
+            r.after.projectReach.ceiling,
+          );
       }
     }
     // the platform's attribution defaults: a field set in the startup config is read-only
@@ -1263,6 +1332,16 @@ export class SettingsService {
             .doUpdateSet({ value: json, updated_by: actorAccountId, updated_at: new Date() }),
         )
         .execute();
+    }
+    if (deviceSandboxChange !== undefined) {
+      const profiles = deviceSandboxChange.after.allowedProfiles.value;
+      if (
+        !profiles.includes("approve-for-me") ||
+        deviceSandboxChange.before.allowedProfiles.value.some(
+          (profile) => !profiles.includes(profile),
+        )
+      )
+        await this.ceilings.reconcileAllowedProfilesLocked({}, "platform", profiles);
     }
     await audit(this.db.db, {
       actorAccountId,

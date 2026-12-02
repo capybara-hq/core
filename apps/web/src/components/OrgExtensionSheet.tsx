@@ -16,7 +16,6 @@ import { Link } from "../i18n/navigation";
 import { type OrgExtension, provides } from "../lib/extensions";
 import { FormError } from "./form-error";
 import { OrgOverrideSection } from "./OrgOverrideSection";
-import { OrgToolSwitches } from "./OrgToolSwitches";
 import { PermissionReview } from "./PermissionReview";
 import { PermissionSummary } from "./PermissionSummary";
 
@@ -180,9 +179,6 @@ export function OrgExtensionSheet({
           <Subsection title={t("appearanceTitle")} variant="divided">
             {appearance}
           </Subsection>
-        )}
-        {plugin.enabled && !unavailable && (
-          <OrgToolSwitches orgId={orgId} plugin={plugin.plugin} canEdit={canEdit} />
         )}
         {canEdit && plugin.permissions.length > 0 && (
           <Subsection title={t("permissions")} variant="divided">

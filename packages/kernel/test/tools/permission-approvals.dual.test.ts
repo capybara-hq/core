@@ -10,6 +10,7 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { currentStore, TransactionHost } from "../../src/infra/database/transaction-host.js";
 import {
   OUTBOX_DISPATCH_FAILS,
@@ -1000,7 +1001,11 @@ it("two replicas racing one Full access auto-grant record it exactly once", asyn
   const facts = await a.app
     .get(SandboxOperationAuthority)
     .previewCall(use, { runId: f.runId, callId: f.callId }, new AbortController().signal);
-  const [tool] = (await a.app.get(ToolRegistry).forAgent(f.orgId, f.ctx.agent as never)).tools;
+  const [tool] = (
+    await withOrgScope(f.orgId, () =>
+      a.app.get(ToolRegistry).forAgent(f.orgId, f.ctx.agent as never),
+    )
+  ).tools;
   if (!tool) throw new Error("no Write tool");
   const input = { file_path: "/outside/reports/report.txt" };
   const built = buildPermissionCandidate(

@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   KERNEL_PURPOSES,
   ModelPurposesService,
@@ -762,9 +763,9 @@ describe("purpose availability for a member", () => {
   it("GenerateImage lists only the counts the org's image model accepts", async () => {
     withStorage();
     const listed = async () => {
-      const { tools } = await k.app
-        .get(ToolRegistry)
-        .forAgent(orgId, { disabledTools: [], source: "web" });
+      const { tools } = await withOrgScope(orgId, () =>
+        k.app.get(ToolRegistry).forAgent(orgId, { disabledTools: [], source: "web" }),
+      );
       const spec = tools.find((t) => t.key === "GenerateImage")?.spec;
       if (spec === undefined) throw new Error("GenerateImage is not listed");
       // biome-ignore lint/suspicious/noExplicitAny: schema properties are probed by name

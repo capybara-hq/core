@@ -948,7 +948,7 @@ describe("连接器详情（DetailPage）", () => {
     });
     const { container } = await renderDetail({ locale });
     expect(container.querySelector('[data-template="DetailPage"]')).not.toBeNull();
-    const policy = await screen.findByRole("combobox", { name: policyOf("delete_item", locale) });
+    expect(screen.queryByRole("combobox", { name: policyOf("delete_item", locale) })).toBeNull();
     const tabs = screen.getByRole("tablist", { name: m.connectors.detail.tabsLabel });
     expect(
       within(tabs)
@@ -961,12 +961,8 @@ describe("连接器详情（DetailPage）", () => {
       m.connectors.detail.tabs.settings,
     ]);
     const user = userEvent.setup();
-    await pickOption(policy, "deny", user);
-    expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({
-      tools: { delete_item: { defaultPolicy: "deny" } },
-    });
     await user.click(screen.getByRole("switch", { name: enableOf("delete_item", locale) }));
-    expect(bodyOf(calls.filter((c) => c.method === "PATCH")[1])).toEqual({
+    expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({
       tools: { delete_item: { status: "disabled" } },
     });
     // the facts are the column's first block (no right pane): connector, endpoint, auth,
@@ -1114,7 +1110,7 @@ describe("连接器详情（DetailPage）", () => {
     },
   );
 
-  it("普通成员：工具策略只读，没有删除", async () => {
+  it("a member can read tool status and cannot change it or delete the connector", async () => {
     stubApi({
       "GET /api/v1/orgs/o1/connectors/app1": () =>
         json(200, {
@@ -1127,9 +1123,7 @@ describe("连接器详情（DetailPage）", () => {
         }),
     });
     await renderDetail({ me: MEMBER });
-    // the policy is text, the switch is not drawn; an off tool says so in its note
-    expect(await screen.findByText(en.connectors.policy.allow)).toBeTruthy();
-    expect(screen.getByText(en.connectors.policy.ask)).toBeTruthy();
+    expect(await screen.findByText("search")).toBeTruthy();
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.queryByRole("button", { name: en.connectors.detail.refresh })).toBeNull();

@@ -750,7 +750,7 @@ export const PLATFORM_EXCLUSIONS: readonly {
     route: "GET /api/v1/orgs/:orgId/tools/extensions",
     category: "internal",
     reason:
-      "Display list of the agent form's tools picker; extensions.tools gives an agent the same facts",
+      "Display list for the agent form's extension tool picker; org-security.get provides the policy catalog",
   },
   {
     route: "GET /api/v1/oauth/callback",

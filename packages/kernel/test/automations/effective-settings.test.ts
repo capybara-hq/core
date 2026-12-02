@@ -32,7 +32,6 @@ describe("automation settings", () => {
       maxEventRunsPerSubjectPerHour: 12,
       directedDefault: "auto",
       eventSourcesOff: [],
-      forbiddenTools: [],
     });
   });
 
@@ -80,7 +79,6 @@ describe("automation settings", () => {
         enabled: "yes",
         maxTasksPerOrg: -3,
         unattendedAsk: "x",
-        forbiddenTools: 7,
         maxRunsPerHour: 10,
       },
     }).automations;
@@ -88,22 +86,8 @@ describe("automation settings", () => {
       enabled: true,
       maxTasksPerOrg: 200,
       unattendedAsk: "fail",
-      forbiddenTools: [],
       maxRunsPerHour: 10,
     });
     expect(parseOrgSettings({ automations: "junk" }).automations.minIntervalMinutes).toBe(60);
-  });
-
-  it("an invalid forbiddenTools entry is dropped, the valid ones stay (fail-safe)", () => {
-    const org = parseOrgSettings({
-      automations: { forbiddenTools: ["Bash", 7, "", "x".repeat(201), null, "WebFetch"] },
-    }).automations;
-    expect(org.forbiddenTools).toEqual(["Bash", "WebFetch"]);
-  });
-
-  it("a stored forbiddenTools list past 500 is truncated, not reset", () => {
-    const keys = Array.from({ length: 600 }, (_, i) => `Tool${i}`);
-    const org = parseOrgSettings({ automations: { forbiddenTools: keys } }).automations;
-    expect(org.forbiddenTools).toEqual(keys.slice(0, 500));
   });
 });

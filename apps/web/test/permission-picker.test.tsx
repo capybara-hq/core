@@ -24,6 +24,7 @@ import {
   snapshotDefaults,
 } from "./support/conversation";
 import { resetNavigation, router } from "./support/navigation";
+import { orgSettingsReply } from "./support/org-settings";
 import { renderRouteWithCache } from "./support/query";
 import { ME, pageElement, renderPage, testQueryClient } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
@@ -98,19 +99,21 @@ function mount(
   opts: { locale?: "zh" | "en"; me?: typeof ME } = {},
 ) {
   const calls = stubApi(
-    where.deviceId === undefined || preview === null
-      ? {}
-      : {
-          [previewUrl(where.deviceId, where.project)]: () =>
-            json(
-              200,
-              permissionPreview({
-                deviceId: where.deviceId as string,
-                project: where.project ?? null,
-                ...preview,
-              }),
-            ),
-        },
+    where.deviceId === undefined
+      ? { "GET /api/v1/orgs/o1/settings": () => json(200, orgSettingsReply()) }
+      : preview === null
+        ? {}
+        : {
+            [previewUrl(where.deviceId, where.project)]: () =>
+              json(
+                200,
+                permissionPreview({
+                  deviceId: where.deviceId as string,
+                  project: where.project ?? null,
+                  ...preview,
+                }),
+              ),
+          },
   );
   const client = testQueryClient();
   const r = renderPage(<Harness {...where} />, { client, locale: opts.locale ?? "en", ...opts });
@@ -135,6 +138,21 @@ const rows = (menu: HTMLElement) =>
 const full = (menu: HTMLElement) => within(menu).getByRole("menuitemradio", { name: /^Auto/ });
 
 describe("the permission choice in the composer", () => {
+  it("uses the current platform and organization profile subset without a device", async () => {
+    stubApi({
+      "GET /api/v1/orgs/o1/settings": () =>
+        json(200, {
+          settings: { allowedProfiles: ["request-approval", "full-access"] },
+          deployment: { allowedProfiles: { value: ["request-approval", "approve-for-me"] } },
+        }),
+    });
+    renderPage(<Harness />);
+    await waitFor(() => expect(selection()).toEqual({ profile: "request-approval" }));
+    const menu = await openMenu(userEvent.setup());
+    expect(rows(menu)).toHaveLength(1);
+    expect(rows(menu)[0]?.textContent).toContain("Request approval");
+  });
+
   it("Request / Approve / Full use one neutral treatment in the mode menu before send", async () => {
     const user = userEvent.setup();
     mount({ deviceId: "d1" });
@@ -259,7 +277,7 @@ describe("unavailable choices and their reasons", () => {
     expect(dialog.textContent).not.toContain("Commands still run in the sandbox");
     await user.click(within(dialog).getByRole("button", { name: "Use Auto" }));
     expect(selection()).toEqual({ profile: "full-access" });
-    expect(calls).toEqual([]);
+    expect(calls.map(({ url }) => url)).toEqual(["/api/v1/orgs/o1/settings"]);
   });
 
   it.each([
@@ -522,14 +540,12 @@ describe("Auto consent", () => {
     async (_name, preview) => {
       const user = userEvent.setup();
       mount({ deviceId: "d1", deviceLabel: "云设备" }, preview as never, { locale: "zh" });
-      await waitFor(async () => {
-        await user.click(screen.getByRole("button", { name: /^权限: / }));
-        const f = within(screen.getByRole("menu")).getByRole("menuitemradio", {
-          name: /^自动模式/,
-        });
-        expect(f.getAttribute("aria-disabled")).toBeNull();
-        await user.click(f);
+      await user.click(screen.getByRole("button", { name: /^权限: / }));
+      const fullOption = within(screen.getByRole("menu")).getByRole("menuitemradio", {
+        name: /^自动模式/,
       });
+      await waitFor(() => expect(fullOption.getAttribute("aria-disabled")).toBeNull());
+      await user.click(fullOption);
       const dialog = screen.getByRole("dialog");
       expect(within(dialog).getByText("在 云设备 上使用自动模式？")).toBeTruthy();
       expect(dialog.textContent).toContain(
@@ -754,6 +770,13 @@ const homeRoutes = () => ({
   "GET /api/v1/orgs/o1/agents": () => json(200, AGENTS),
   "GET /api/v1/orgs/o1/models": () => json(200, MODELS),
   "GET /api/v1/orgs/o1/files/limits": () => json(200, LIMITS),
+  "GET /api/v1/orgs/o1/settings": () =>
+    json(200, {
+      settings: {},
+      deployment: {
+        allowedProfiles: { value: ["request-approval", "approve-for-me", "full-access"] },
+      },
+    }),
   "GET /api/v1/orgs/o1/devices": () => json(200, DEVICES),
   ...noProjects(),
 });
@@ -784,6 +807,25 @@ describe("where the choice shows (editable in a new conversation and an owner's 
     expect(options.getAttribute("aria-label")).not.toContain("Approve for me");
     // the selected device's preview was prefetched: no browser read
     expect(browser).toEqual([]);
+  });
+
+  it("only offers the authoritative profile subset in an existing conversation", async () => {
+    resetNavigation("/chat/c1");
+    await renderRouteWithCache(
+      "/chat/c1",
+      chatRoutes(
+        "c1",
+        {},
+        permissionsView({
+          profile: "request-approval",
+          allowedProfiles: ["request-approval", "full-access"],
+          revision: 3,
+        }),
+      ),
+    );
+    const menu = await openMenu(userEvent.setup());
+    expect(rows(menu)).toHaveLength(2);
+    expect(within(menu).queryByRole("menuitemradio", { name: /^Approve for me/ })).toBeNull();
   });
 
   it("the owner of an interactive root edits the profile from the hydrated read", async () => {

@@ -13,6 +13,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OrgLock } from "../../src/orgs/org-lock.js";
 import { KyselyCheckpointSaver } from "../../src/runtime/checkpointer.js";
@@ -420,7 +421,9 @@ describe("execution claim ownership across replicas", () => {
     ).rejects.toThrow("execution revoked");
     expect((await saver.getTuple(config))?.checkpoint.id).toBe(checkpoint.id);
     const tool = (
-      await k.app.get(ToolRegistry).forAgent(toolContext.orgId, { source: "web" })
+      await withOrgScope(toolContext.orgId, () =>
+        k.app.get(ToolRegistry).forAgent(toolContext.orgId, { source: "web" }),
+      )
     ).tools.find((t) => t.key === "plugin__tools-count__count");
     expect(tool).toBeDefined();
     if (!tool) throw new Error("missing counter tool");

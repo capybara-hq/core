@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { SandboxScopeDeniedError, validateAllowHost } from "@capybara-hq/plugin-sdk";
+import {
+  narrowerProjectReach,
+  SandboxScopeDeniedError,
+  validateAllowHost,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { z } from "zod";
 import type { KernelConfig } from "../config/schema.js";
@@ -12,8 +16,10 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { hostGrantable, hostGrantCeiling } from "./device-sandbox.js";
 import {
+  AllowedProfilesSchema,
   type ConfiguredDeviceSandbox,
   orgDeviceSandboxOf,
+  ProjectReachSchema,
   readStoredDeviceSandbox,
   resolveDeviceSandboxSettings,
 } from "./device-sandbox-settings.js";
@@ -24,6 +30,7 @@ import {
   needsFullCeiling,
   needsOpenNetwork,
   PermissionCeilingWrites,
+  reachNarrowed,
 } from "./permission-ceiling-writes.js";
 
 /** Whether a field comes from the startup config (with its value) or the deployment setting. */
@@ -50,6 +57,8 @@ const ProjectionSchema = z
   .object({
     version: z.literal(3),
     outsideSandbox: PermissionSource,
+    allowedProfiles: AllowedProfilesSchema.optional(),
+    projectReach: ProjectReachSchema.optional(),
     network: z.object({ default: NetworkSource, ceiling: NetworkSource }).strict(),
     egress: z.enum(["none", "allowlist"]),
     orgHosts: z.enum(["extend", "within"]),
@@ -70,6 +79,8 @@ export function parsePermissionConfigProjection(input: unknown): PermissionConfi
   return bounded({
     version: 3,
     outsideSandbox: parsed.outsideSandbox,
+    ...(parsed.allowedProfiles !== undefined && { allowedProfiles: parsed.allowedProfiles }),
+    ...(parsed.projectReach !== undefined && { projectReach: parsed.projectReach }),
     network: { default: parsed.network.default, ceiling: parsed.network.ceiling },
     egress: parsed.egress,
     orgHosts: parsed.orgHosts,
@@ -85,6 +96,12 @@ export function permissionConfigProjection(config: KernelConfig): PermissionConf
   return parsePermissionConfigProjection({
     version: 3,
     outsideSandbox: source(config.devices.outsideSandbox),
+    ...(config.devices.allowedProfiles !== undefined && {
+      allowedProfiles: config.devices.allowedProfiles,
+    }),
+    ...(config.devices.projectReach?.ceiling !== undefined && {
+      projectReach: config.devices.projectReach.ceiling,
+    }),
     network: {
       default: source(config.devices.network.default),
       ceiling: source(config.devices.network.ceiling),
@@ -102,10 +119,14 @@ const configuredView = (projection: PermissionConfigProjection): ConfiguredDevic
   const fileSource = (s: { kind: string }) => (s.kind === "configured" ? "file" : undefined);
   return {
     outsideSandbox: configuredOf(projection.outsideSandbox),
+    allowedProfiles: projection.allowedProfiles,
+    projectReach: projection.projectReach,
     networkDefault: configuredOf(projection.network.default),
     networkCeiling: configuredOf(projection.network.ceiling),
     sources: {
       outsideSandbox: fileSource(projection.outsideSandbox),
+      allowedProfiles: projection.allowedProfiles === undefined ? undefined : "file",
+      projectReach: projection.projectReach === undefined ? undefined : "file",
       networkDefault: fileSource(projection.network.default),
       networkCeiling: fileSource(projection.network.ceiling),
     },
@@ -292,6 +313,10 @@ export class PermissionConfigPublication {
         resolveDeviceSandboxSettings(configuredView(projection), storedChoice);
       const beforeView = effective(before),
         nextView = effective(next);
+      const beforeReach = beforeView.projectReach.ceiling;
+      const nextReach = nextView.projectReach.ceiling;
+      const reachTightened =
+        beforeReach !== nextReach && narrowerProjectReach(beforeReach, nextReach) === nextReach;
       const beforeMode = beforeView.outsideSandbox.permission,
         nextMode = nextView.outsideSandbox.permission;
       // a network opened anywhere is a widening: consent given under the narrower network resets
@@ -350,6 +375,7 @@ export class PermissionConfigPublication {
         {},
         "platform",
         (scope, row) => {
+          if (reachTightened && reachNarrowed(scope, nextReach)) return true;
           if (
             needsOpenNetwork(scope) &&
             (networkNarrowed || following?.has(row.device_id) === true)
@@ -367,7 +393,16 @@ export class PermissionConfigPublication {
         },
         // only a widening resets Full consent: a narrowing keeps what the consent covered
         (beforeMode === "off" && nextMode === "allowed") || networkWidened || hostsWidened,
+        reachTightened,
       );
+      if (beforeReach !== nextReach && !reachTightened)
+        await this.ceilings.invalidateProjectReachWideningLocked(beforeReach, nextReach);
+      const profiles = nextView.allowedProfiles.value;
+      if (
+        !profiles.includes("approve-for-me") ||
+        beforeView.allowedProfiles.value.some((profile) => !profiles.includes(profile))
+      )
+        await this.ceilings.reconcileAllowedProfilesLocked({}, "platform", profiles);
       return "activated";
     });
   }

@@ -1,6 +1,7 @@
 import { apiFetch } from "./api";
 
 /** The existing conversation permission HTTP contract, mirrored without kernel or SDK imports. */
+export type DeviceProjectReach = "machine" | "paths" | "workspace";
 export type PermissionProfile = "request-approval" | "approve-for-me" | "full-access";
 export interface PermissionSelection {
   profile: PermissionProfile;
@@ -51,6 +52,7 @@ export interface ConsentReach {
 }
 
 export interface PermissionPreview {
+  allowedProfiles?: PermissionProfile[];
   deviceId: string;
   project: string | null;
   scopeRevision: string;
@@ -61,6 +63,7 @@ export interface PermissionPreview {
 
 /** An owner read; a child's view names the root whose profile it inherits. */
 export interface ConversationPermissions {
+  allowedProfiles?: PermissionProfile[];
   profile: PermissionProfile;
   revision: number;
   rootConversationId: string;

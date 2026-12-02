@@ -10,6 +10,7 @@ import { AutomationsService } from "../../src/automations/automations.service.js
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { InboxService } from "../../src/inbox/inbox.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { giveUploadAvatar, UPLOAD_AVATAR_URL } from "../helpers/avatar.js";
 import { truncateTables } from "../helpers/db.js";
@@ -207,9 +208,9 @@ describe("automation_attention inbox items", () => {
       attention: { reason: "missing_grants", missing: ["AskUserQuestion"] },
     });
     // the task page says so too
-    expect(await svc.grants(orgId, { accountId: aliceId }, task.id)).toMatchObject([
-      { toolKey: "AskUserQuestion", stale: true },
-    ]);
+    expect(
+      await withOrgScope(orgId, () => svc.grants(orgId, { accountId: aliceId }, task.id)),
+    ).toMatchObject([{ toolKey: "AskUserQuestion", stale: true }]);
   });
 
   it("unreadable agent tools leave the task page up, staleness unknown", async () => {
@@ -219,9 +220,9 @@ describe("automation_attention inbox items", () => {
       .spyOn(k.app.get(ToolRegistry), "forAgent")
       .mockRejectedValue(new Error("registry down"));
     try {
-      expect(await svc.grants(orgId, { accountId: aliceId }, task.id)).toMatchObject([
-        { toolKey: "AskUserQuestion", stale: null },
-      ]);
+      expect(
+        await withOrgScope(orgId, () => svc.grants(orgId, { accountId: aliceId }, task.id)),
+      ).toMatchObject([{ toolKey: "AskUserQuestion", stale: null }]);
     } finally {
       stub.mockRestore();
     }
@@ -230,7 +231,9 @@ describe("automation_attention inbox items", () => {
   it("a tool above the creator's role is marked needsRole", async () => {
     const task = await mkTask();
     const registry = k.app.get(ToolRegistry);
-    const real = await registry.forAgent(orgId, { source: "web", disabledTools: [] });
+    const real = await withOrgScope(orgId, () =>
+      registry.forAgent(orgId, { source: "web", disabledTools: [] }),
+    );
     const stub = vi.spyOn(registry, "forAgent").mockResolvedValue({
       ...real,
       tools: [

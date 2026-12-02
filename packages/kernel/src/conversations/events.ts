@@ -35,6 +35,7 @@ import {
   TOOL_VIEW_LINE_MAX_CHARS,
   TOOL_VIEW_PATH_MAX_CHARS,
 } from "../tools/view.js";
+import { AllowedProfilesSchema } from "./permission-profiles.schemas.js";
 
 /** Code-point ordering is independent of the host locale and UTF-16 surrogate ordering. */
 export function permissionCodePointCompare(a: string, b: string): number {
@@ -160,6 +161,7 @@ export const PermissionContextSandboxSchema = z
       })
       .strict(),
     outsideSandbox: z.boolean(),
+    projectReach: z.enum(["workspace", "paths"]).optional(),
     outerNetwork: z.discriminatedUnion("kind", [
       z.object({ kind: z.literal("host-environment") }).strict(),
       z.object({ kind: z.literal("none") }).strict(),
@@ -190,6 +192,7 @@ export const PermissionContextV2Schema = z
     rootConversationId: PermissionId,
     profileRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
     selectedProfile: PermissionProfileSchema.nullable(),
+    allowedProfiles: AllowedProfilesSchema.optional(),
     effectiveProfile: PermissionProfileSchema.nullable(),
     execution: z.enum(["interactive", "scheduled"]),
     inherited: z.boolean(),
@@ -405,7 +408,7 @@ export const GIT_ASK_MAX_REFS = 20;
 export const GIT_REF_MAX_CHARS = 255;
 /**
  * The longest `<owner>/<repo>` a git push ask carries (GitHub allows 39 + 100 characters): the
- * grant key `git:push:<owner>/<repo>` must fit an org's `forbiddenTools` entry (200 characters).
+ * grant key `git:push:<owner>/<repo>` retains its 200-character bound.
  */
 export const GIT_REPO_MAX_CHARS = 191;
 /** The longest deny reason (characters): the decision route's limit and `approval_decided.reason`'s. */
@@ -1003,7 +1006,9 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       oldProfile: z.enum(["request-approval", "approve-for-me", "full-access"]),
       newProfile: z.enum(["request-approval", "approve-for-me", "full-access"]),
       actorAccountId: z.string().nullable(),
-      reason: z.enum(["user", "authority-changed"]).optional(),
+      reason: z
+        .enum(["user", "authority-changed", "platform-profile-ceiling", "org-profile-ceiling"])
+        .optional(),
       deviceId: z.string().nullable(),
       scopeRevision: z.string().nullable(),
       revision: z.number().int().nonnegative(),
