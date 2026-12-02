@@ -15,6 +15,7 @@ import {
 } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ModelPurposesService } from "../../src/models/purposes.js";
 import { estimateTokens } from "../../src/runtime/context/tokens.js";
 import {
@@ -183,26 +184,28 @@ const answer = (decision: "allow" | "ask" | "deny", reason = "Scripted decision.
 
 let callSeq = 0;
 const call = (over: Partial<ToolReviewInput> = {}): Promise<ToolReviewVerdict> =>
-  review.review({
-    orgId,
-    rootConversationId: conv,
-    conversationId: conv,
-    runId,
-    step: 2,
-    callId: `call-${++callSeq}`,
-    accountId: ownerId,
-    signal: new AbortController().signal,
-    toolKey: "Platform",
-    title: "Create a channel connection",
-    summary: { zh: "创建渠道连接 Ops", en: "Create the channel connection Ops" },
-    input: {
-      operation: "channels.create",
-      params: { name: "Ops", botToken: SECRET_VALUE, signingSecret: SECRET_VALUE },
-    },
-    inputSchema: INPUT_SCHEMA,
-    hookFacts: { accountId: ownerId, agentId, agentVersion: 1, conversationKind: "chat" },
-    ...over,
-  });
+  withOrgScope(over.orgId ?? orgId, () =>
+    review.review({
+      orgId,
+      rootConversationId: conv,
+      conversationId: conv,
+      runId,
+      step: 2,
+      callId: `call-${++callSeq}`,
+      accountId: ownerId,
+      signal: new AbortController().signal,
+      toolKey: "Platform",
+      title: "Create a channel connection",
+      summary: { zh: "创建渠道连接 Ops", en: "Create the channel connection Ops" },
+      input: {
+        operation: "channels.create",
+        params: { name: "Ops", botToken: SECRET_VALUE, signingSecret: SECRET_VALUE },
+      },
+      inputSchema: INPUT_SCHEMA,
+      hookFacts: { accountId: ownerId, agentId, agentVersion: 1, conversationKind: "chat" },
+      ...over,
+    }),
+  );
 
 const reviewChats = () => chatSpy.mock.calls.filter((c) => c[1] === "review");
 /** The request as the review sent it (the spy sees it before the model and params are added). */
@@ -365,23 +368,25 @@ describe("ToolAskReview", () => {
       input: { command },
       inputSchema: { type: "object", properties: { command: { type: "string" } } },
     });
-    await k.app.get(CommandReviewService).review({
-      orgId,
-      conversationId: conv,
-      runId,
-      accountId: ownerId,
-      agentId,
-      agentVersion: 1,
-      conversationKind: "chat",
-      toolKey: "Bash",
-      input: { command },
-      mode: "auto",
-      workspace: "/home/dev/workspace",
-      attended: true,
-      step: 2,
-      callId,
-      signal: new AbortController().signal,
-    });
+    await withOrgScope(orgId, () =>
+      k.app.get(CommandReviewService).review({
+        orgId,
+        conversationId: conv,
+        runId,
+        accountId: ownerId,
+        agentId,
+        agentVersion: 1,
+        conversationKind: "chat",
+        toolKey: "Bash",
+        input: { command },
+        mode: "auto",
+        workspace: "/home/dev/workspace",
+        attended: true,
+        step: 2,
+        callId,
+        signal: new AbortController().signal,
+      }),
+    );
     const keys = (await reviewUsage()).map((u) => u.idem_key).sort();
     expect(keys).toEqual([
       `usage_review:${runId}:${callId}`,

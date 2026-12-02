@@ -711,15 +711,16 @@ export class EventLog {
         ).account_id;
         accountId = conversationAccount;
       } else {
-        if (!actors.has(sourceRunId)) {
-          // Device review can surface its usage on the root log while a child owns the run.
-          const owningConversation =
-            event.payload.purpose === "review" &&
-            claim?.runId === sourceRunId &&
-            claim.rootId === conversationId &&
-            claim.orgId === conv.org_id
-              ? claim.conversationId
-              : conversationId;
+        // Device review can surface its usage on the root log while a child owns the run.
+        const owningConversation =
+          event.payload.purpose === "review" &&
+          claim?.runId === sourceRunId &&
+          claim.rootId === conversationId &&
+          claim.orgId === conv.org_id
+            ? claim.conversationId
+            : conversationId;
+        const principalKey = `${owningConversation}/${sourceRunId}`;
+        if (!actors.has(principalKey)) {
           const run = await t
             .selectFrom("runs")
             .select(["id", "trigger_account_id", "budget_run_id", "compact_origin"])
@@ -727,7 +728,7 @@ export class EventLog {
             .where("conversation_id", "=", owningConversation)
             .executeTakeFirst();
           actors.set(
-            sourceRunId,
+            principalKey,
             run && {
               accountId:
                 (await runPrincipalAccount(
@@ -738,7 +739,7 @@ export class EventLog {
             },
           );
         }
-        const actor = actors.get(sourceRunId);
+        const actor = actors.get(principalKey);
         if (!actor) continue;
         accountId = actor.accountId;
       }
