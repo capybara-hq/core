@@ -7,19 +7,25 @@
 export const under = (pathname: string, prefix: string) =>
   pathname === prefix || pathname.startsWith(`${prefix}/`);
 
+/** The one org settings page that is no setup route: an automation runs an agent. */
+export const SETUP_WAITING_SETTINGS = "/settings/automations";
+
 /**
  * Where a route stands while the org is not ready (web-order spec §3.8): `outside` keeps its own
  * frame (the admin console); `home` is the setup home (`/`, the workspace's home; the old
- * `/chat` redirects there); `step` renders inside the setup frame (the pages a step needs, personal
- * settings); anything else `redirect`s home.
+ * `/chat` redirects there); `step` renders inside the setup frame (the pages a step needs, the org
+ * and personal settings); anything else `redirect`s home. Automations are the one settings page
+ * left out: a task runs an agent, so the page waits until the org has one (the settings nav shows
+ * it disabled with the reason, `useOrgSettingsNav`).
  */
 export function setupRouteOf(pathname: string): "outside" | "home" | "step" | "redirect" {
   if (under(pathname, "/admin")) return "outside";
   if (pathname === "/") return "home";
+  if (under(pathname, SETUP_WAITING_SETTINGS)) return "redirect";
   if (
-    under(pathname, "/settings/models") ||
-    pathname === "/settings/members" ||
-    pathname === "/settings/sandbox" ||
+    // renaming the org, its appearance, tokens and the audit log are fine before the first agent
+    // (#1226)
+    under(pathname, "/settings") ||
     under(pathname, "/connectors") ||
     under(pathname, "/skills") ||
     under(pathname, "/devices") ||

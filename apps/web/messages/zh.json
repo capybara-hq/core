@@ -2989,6 +2989,7 @@
       "preferences": "偏好设置",
       "appearance": "外观",
       "automations": "自动化",
+      "automationsNeedAgent": "组织有了智能体后可用",
       "audit": "审计日志",
       "shares": "分享",
       "myShares": "我的分享",

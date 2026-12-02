@@ -3001,6 +3001,7 @@
       "preferences": "Preferences",
       "appearance": "Appearance",
       "automations": "Automations",
+      "automationsNeedAgent": "Available once the org has an agent",
       "audit": "Audit log",
       "shares": "Shares",
       "myShares": "My shares",

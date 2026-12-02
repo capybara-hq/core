@@ -1,12 +1,18 @@
 "use client";
 
+import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useContext } from "react";
+import { setupReady } from "../lib/agents";
 import { myRole, roleAtLeast } from "../lib/members";
 import { canUpdateOrg } from "../lib/org-settings";
+import { readinessQuery } from "../lib/query/shell";
 import { SessionContext } from "./shell/session";
 
-type NavGroup = { group: string; items: { id: string; label: string; href: string }[] };
+type NavGroup = {
+  group: string;
+  items: { id: string; label: string; href: string; disabled?: string }[];
+};
 
 /**
  * Every page of the organization settings' second-level navigation, whoever sees it (the path
@@ -43,12 +49,18 @@ export const ACCOUNT_HREFS = [
  * [Sandbox, Automations] (plugins and extensions are the workspace's Plugins and Extensions
  * pages). Members see General, Appearance, Members and Sandbox (read-only); the rest is for
  * admins; guests never open these pages. This only hides items, the kernel decides. Groups without items are dropped.
+ * While the org is not ready (no model or no agent) every page opens in the setup frame except
+ * Automations, which waits for an agent: it stays listed, disabled with that reason (#1226).
  */
 export function useOrgSettingsNav(): NavGroup[] {
   const t = useTranslations("connections.nav");
   const session = useContext(SessionContext);
   const admin = session !== null && canUpdateOrg(session.me);
   const member = session !== null && roleAtLeast(myRole(session.me), "member");
+  // the org's readiness from the cache (the layout prefetched it; `useWorkspace` reads the same)
+  const orgId = session?.me.currentOrgId ?? null;
+  const readiness = useQuery({ ...readinessQuery(orgId ?? ""), enabled: orgId !== null }).data;
+  const inSetup = readiness !== undefined && !setupReady(readiness);
   const groups: NavGroup[] = [
     {
       group: t("groupOrg"),
@@ -78,7 +90,14 @@ export function useOrgSettingsNav(): NavGroup[] {
         { id: "sandbox", label: t("sandbox"), href: "/settings/sandbox" },
         // automations.manage: admins (every task of the org and the §9 settings)
         ...(admin
-          ? [{ id: "automations", label: t("automations"), href: "/settings/automations" }]
+          ? [
+              {
+                id: "automations",
+                label: t("automations"),
+                href: "/settings/automations",
+                ...(inSetup ? { disabled: t("automationsNeedAgent") } : {}),
+              },
+            ]
           : []),
       ],
     },

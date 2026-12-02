@@ -109,7 +109,7 @@ describe("setup layout scope", () => {
 
   it("a workspace route that is not a step never shows its page or the shell while not ready", () => {
     // The layout redirects it to / on the server (app-layout.test); the frame never navigates.
-    resetNavigation("/settings/organization");
+    resetNavigation("/settings/automations");
     renderFrame();
     expect(screen.queryByText("page body")).toBeNull();
     expect(setupPage()).not.toBeNull();
@@ -173,6 +173,12 @@ describe("setup layout scope", () => {
       "/plugins/x/enable",
       "/account/connections",
       "/settings/sandbox",
+      "/settings/organization",
+      "/settings/appearance",
+      "/settings/navigation",
+      "/settings/tokens",
+      "/settings/shares",
+      "/settings/audit",
       "/connectors",
       "/connectors/install",
       "/connectors/c1",
@@ -182,7 +188,7 @@ describe("setup layout scope", () => {
       "/devices/d1",
     ])
       expect(setupRouteOf(p), p).toBe("step");
-    for (const p of ["/agents", "/skillsx", "/chat/c1", "/settings/organization"])
+    for (const p of ["/agents", "/skillsx", "/chat/c1", "/settings/automations", "/settingsx"])
       expect(setupRouteOf(p), p).toBe("redirect");
     expect(setupRouteOf("/admin")).toBe("outside");
     expect(setupRouteOf("/admin/extensions")).toBe("outside");
@@ -623,7 +629,7 @@ describe("the checklist by role", () => {
     // which Next's router re-applied forever (a blank page navigating to / in a loop)
     resetNavigation("/channels/new");
     const view = renderFrame();
-    pathname.current = "/settings/organization";
+    pathname.current = "/settings/automations";
     view.update(shellOf(ME, { readiness: NOT_READY }));
     expect(router.replace).toHaveBeenCalledWith("/");
     expect(router.refresh).not.toHaveBeenCalled();

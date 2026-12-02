@@ -42,7 +42,7 @@ import NotFound from "../../not-found";
  * changed pages in primary. From the query cache (the layout prefetched both reads on a first load).
  */
 export default function NavigationSettingsView() {
-  const ws = useWorkspace({ min: "admin" });
+  const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <NavigationSettings orgId={ws.orgId} />;

@@ -93,6 +93,12 @@ function shellRoutes(readiness: typeof READY, extra: Parameters<typeof serverRou
     [`GET ${O}/files/limits`]: () => json(200, { available: false }),
     // and the setup step /settings/models (the purposes)
     [`GET ${O}/model-purposes`]: () => json(200, { purposes: [] }),
+    // and the org settings (#1226: /settings/organization, /settings/audit; /settings/automations
+    // reads before its redirect)
+    [`GET ${O}/network-allowances`]: () => json(200, { allowances: [] }),
+    [`GET ${O}/automations?all=true`]: () => json(200, { automations: [] }),
+    [`GET ${O}/audit?limit=20`]: () => json(200, { events: [], next: null }),
+    [`GET ${O}/automations/event-sources`]: () => json(200, { sources: [] }),
     // and the admin console's /admin/extensions (the deployment's extensions)
     "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
     ...extra,
@@ -112,6 +118,9 @@ describe("the (app) layout's setup redirect", () => {
   it("a route that is no setup route goes to / while the org is not ready", async () => {
     shellRoutes(NOT_READY);
     await expect(layoutAt("/agents?tab=mine")).rejects.toThrow("REDIRECT /");
+    // automations wait for an agent (#1226: the settings nav shows them disabled)
+    shellRoutes(NOT_READY);
+    await expect(layoutAt("/settings/automations")).rejects.toThrow("REDIRECT /");
   });
 
   it("setup routes (home, steps) and the admin console render; a ready org renders anything", async () => {
@@ -121,6 +130,9 @@ describe("the (app) layout's setup redirect", () => {
       "/settings/models",
       "/agents/new",
       "/settings/sandbox",
+      // the org settings render in the setup frame too (#1226)
+      "/settings/organization",
+      "/settings/audit",
       "/connectors",
       "/connectors/install",
       "/connectors/c1",
