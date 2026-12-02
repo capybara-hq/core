@@ -31,6 +31,7 @@ import type {
 } from "./conversations";
 import { refId, TOKEN_MARKER } from "./conversations";
 import type { OrgRole } from "./members";
+import { type BudgetFailure, isBudgetError } from "./model-budgets";
 import { parsePartialJson } from "./partial-json";
 import type { PersonRef } from "./people";
 import { PersonWaits } from "./person-waits";
@@ -301,7 +302,11 @@ export type DividerData =
   /** A manual compaction found nothing to summarize (`compaction_skipped`). */
   | { divider: "compact-skipped" }
   /** A manual compaction failed: its `compaction_failed` reason, or its run's failure. */
-  | { divider: "compact-failed"; reason: string }
+  | {
+      divider: "compact-failed";
+      reason: string;
+      budgetError?: { code: string; budget?: BudgetFailure };
+    }
   /** A manual compact run was stopped. */
   | { divider: "compact-stopped" }
   | { divider: "fallback"; from: ModelRef | null; to: ModelRef | null }
@@ -349,6 +354,7 @@ export type RunEnd =
   | { status: "stopped"; byAccountId: string | null }
   | {
       status: "failed";
+      budget?: BudgetFailure;
       code: string;
       /** The kernel's raw message (English; the row keeps it behind 原始错误). */
       message: string;
@@ -2450,6 +2456,7 @@ export function buildEventTimeline(
               key,
               divider: "compact-failed",
               reason: firstLine(message),
+              ...(isBudgetError(code) && { budgetError: e.payload.error }),
             });
           }
           break;
@@ -2461,6 +2468,7 @@ export function buildEventTimeline(
           key,
           ...runData(e),
           status: "failed",
+          ...(e.payload.error.budget && { budget: e.payload.error.budget }),
           code,
           message,
           hook:

@@ -32,6 +32,7 @@ import {
   LoginMethodsSection,
 } from "../../../../components/LoginMethodsSection";
 import { NoAccess } from "../../../../components/NoAccess";
+import { BudgetFields } from "../../../../components/settings/BudgetFields";
 import { CompactionSection } from "../../../../components/settings/CompactionSection";
 import { PromptCacheSection } from "../../../../components/settings/PromptCacheSection";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
@@ -63,6 +64,12 @@ import {
 } from "../../../../lib/compaction";
 import { componentName, type PlatformComponent } from "../../../../lib/components";
 import { extensionLabel, labelLocale } from "../../../../lib/extension-label";
+import {
+  type BudgetDraft,
+  draftOf,
+  platformBudgetKeys,
+  readBudgets,
+} from "../../../../lib/model-budgets";
 import {
   type DeviceNetworkMode,
   type DevicesNetworkView,
@@ -140,6 +147,7 @@ function AdminSettingsRead() {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
   const t = useTranslations("admin.settings");
+  const tb = useTranslations("modelBudgets");
   const tc = useTranslations("common");
   const read = usePageQuery(deploymentSettingsQuery());
   const ta = useTranslations("appearance.platform");
@@ -178,6 +186,16 @@ function AdminSettingsRead() {
           loading={LOGIN_METHODS_LOADING}
         />
         {section("currency", "currency", [{ help: true }])}
+        <FormSection
+          id="model-budgets"
+          title={tb("title")}
+          description={tb("description")}
+          loading={{
+            fields: Array.from({ length: platformBudgetKeys.length * 3 }, () => ({
+              control: "input" as const,
+            })),
+          }}
+        />
         {section("customConnectors", "customConnectors", RADIOS)}
         {section("customSkills", "customSkills", RADIOS)}
         <FormSection
@@ -282,6 +300,7 @@ function AdminSettings({
   saved: DeploymentSettings;
 }) {
   const t = useTranslations("admin.settings");
+  const tb = useTranslations("modelBudgets");
   const ta = useTranslations("appearance");
   const tps = useTranslations("promptSuggestions");
   const locale = useLocale();
@@ -310,6 +329,7 @@ function AdminSettings({
       // the platform's compaction defaults are what an org that follows the platform shows, and
       // the prompt suggestion switch locks the org's (both ride on every org's settings)
       if (
+        patch.modelBudgets !== undefined ||
         patch.compaction !== undefined ||
         patch.promptCache !== undefined ||
         patch.promptSuggestions !== undefined
@@ -321,6 +341,9 @@ function AdminSettings({
     onSuccess: (r) => qc.setQueryData(deploymentSettingsQuery().queryKey, r),
   });
   const [draft, setDraft] = useState<Partial<Simple>>({});
+  const [budgetDraft, setBudgetDraft] = useState<
+    Partial<Record<(typeof platformBudgetKeys)[number], BudgetDraft>>
+  >({});
   const [themeDraft, setThemeDraft] = useState<string | null | undefined>(undefined);
   const [clientDraft, setClientDraft] = useState<ClientExtensionsSetting | undefined>(undefined);
   const [attributionDraft, setAttributionDraft] = useState<AttributionDraft>({});
@@ -354,7 +377,10 @@ function AdminSettings({
   const value = <K extends keyof Simple>(k: K): Simple[K] | undefined => draft[k] ?? saved[k];
   const currency = value("priceCurrency") ?? "";
   const currencyValid = isCurrencyCode(currency);
+  const budget = readBudgets(platformBudgetKeys, saved.modelBudgets, budgetDraft, currency);
   const patch: DeploymentSettingsPatch = {};
+  if (budget.changed)
+    patch.modelBudgets = Object.keys(budget.budgets).length ? budget.budgets : null;
   for (const k of ["orgCreation", "priceCurrency", "customConnectors", "customSkills"] as const) {
     const v = draft[k];
     if (v !== undefined && v !== saved[k]) Object.assign(patch, { [k]: v });
@@ -418,6 +444,7 @@ function AdminSettings({
       await update.mutateAsync(patch);
       setDraft({});
       setThemeDraft(undefined);
+      setBudgetDraft({});
       setClientDraft(undefined);
       setAttributionDraft({});
       setOutsideDraft(undefined);
@@ -462,14 +489,15 @@ function AdminSettings({
       header={header}
       actionRow={{
         unsaved,
-        ...(currencyValid && sharing.errors === 0
+        ...(currencyValid && budget.valid && sharing.errors === 0
           ? {}
-          : { errors: (currencyValid ? 0 : 1) + sharing.errors }),
+          : { errors: (currencyValid ? 0 : 1) + sharing.errors + (budget.valid ? 0 : 1) }),
         cancel: {
           label: tc("cancel"),
           onSelect: () => {
             setDraft({});
             setThemeDraft(undefined);
+            setBudgetDraft({});
             setClientDraft(undefined);
             setAttributionDraft({});
             setOutsideDraft(undefined);
@@ -486,7 +514,7 @@ function AdminSettings({
           label: t("save"),
           onSelect: () => void save(),
           loading: pending,
-          disabled: !currencyValid || sharing.errors > 0 || unsaved === 0,
+          disabled: !budget.valid || !currencyValid || sharing.errors > 0 || unsaved === 0,
         },
       }}
     >
@@ -527,6 +555,17 @@ function AdminSettings({
             }
           />
         </Field>
+      </FormSection>
+      <FormSection id="model-budgets" title={tb("title")} description={tb("description")}>
+        {platformBudgetKeys.map((key) => (
+          <BudgetFields
+            key={key}
+            title={tb(key)}
+            currency={currency}
+            draft={budgetDraft[key] ?? draftOf(saved.modelBudgets?.[key])}
+            onChange={(next) => setBudgetDraft((old) => ({ ...old, [key]: next }))}
+          />
+        ))}
       </FormSection>
       {policy("customConnectors")}
       {policy("customSkills")}

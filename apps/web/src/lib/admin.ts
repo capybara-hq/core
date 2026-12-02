@@ -2,6 +2,7 @@ import type { ExtensionStatus } from "./admin-extensions";
 import { apiFetch } from "./api";
 import type { LocalizedName } from "./catalog";
 import type { CompactionSettings, CompactionSettingsPatch } from "./compaction";
+import type { PlatformBudgets } from "./model-budgets";
 import type {
   DeviceNetworkMode,
   DeviceSandboxSource,
@@ -306,6 +307,7 @@ export type CustomPolicy = "allow" | "deny";
 
 /** 部署设置（`GET /admin/settings`）。 */
 export interface DeploymentSettings {
+  modelBudgets?: PlatformBudgets;
   orgCreation: "anyone" | "super_admin";
   runConcurrencyOverrides: Record<string, number>;
   priceCurrency: string;
@@ -465,6 +467,7 @@ export const CLIENT_EXTENSIONS_DEFAULT: ClientExtensionsSetting = { enabled: tru
 export type DeploymentSettingsPatch = Partial<
   Omit<
     DeploymentSettings,
+    | "modelBudgets"
     | "runConcurrencyOverrides"
     | "sandboxLimitOverrides"
     | "subagentLimitOverrides"
@@ -482,6 +485,7 @@ export type DeploymentSettingsPatch = Partial<
     | "promptSuggestions"
   >
 > & {
+  modelBudgets?: PlatformBudgets | null;
   /** `allow` / `deny`; null clears the stored choice (back to deny). */
   externalSharing?: "allow" | "deny" | null;
   /** 1..365 days; null clears the stored choice (back to 30). */

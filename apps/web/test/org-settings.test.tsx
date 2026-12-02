@@ -49,7 +49,7 @@ it("requires the current settings contract on GET and PATCH", () => {
     effectiveNetwork: OrgEffectiveNetwork;
   };
   expectTypeOf<Pick<Read, keyof SandboxSettings>>().toEqualTypeOf<SandboxSettings>();
-  expectTypeOf<Update>().toEqualTypeOf<Omit<Read, "fileLibraryBytes">>();
+  expectTypeOf<Update>().toEqualTypeOf<Omit<Read, "fileLibraryBytes" | "modelBudgetUsage">>();
 });
 
 describe("组织设置（SettingsPage）", () => {
@@ -300,5 +300,46 @@ describe("External sharing switch", () => {
     const sw = await screen.findByRole("switch", { name: en.orgSettings.externalSharing.label });
     expect(sw.getAttribute("aria-checked")).toBe("true");
     expect(sw).toHaveProperty("disabled", true);
+  });
+});
+
+it("clears organization overrides, shows settled usage and distinguishes an inherited cap from zero", async () => {
+  const reply = orgSettingsReply({
+    settings: { modelBudgets: { org: { tokens: 12 } }, memberRunConcurrency: 0 },
+    deployment: { memberRunConcurrency: 5 },
+    effectiveModelBudgets: { org: { tokens: 12 }, member: {} },
+    modelBudgetUsage: {
+      priceCurrency: "EUR",
+      periodStart: "2026-12-01T00:00:00Z",
+      resetAt: "2027-01-01T00:00:00Z",
+      coverageStart: "2026-12-02T00:00:00Z",
+      org: {
+        tokens: "900",
+        amounts: { EUR: "1.000000000000000001" },
+        unpricedTokens: "5",
+        historicalUnknownTokens: "9",
+      },
+      member: null,
+    },
+  });
+  const calls = stubApi({
+    [`GET ${SETTINGS}`]: () => json(200, reply),
+    [`GET ${CONTRIBUTIONS}`]: () => json(200, { items: [] }),
+    [`GET ${NETWORK}`]: () => json(200, { allowances: [] }),
+    [`PATCH ${SETTINGS}`]: () => json(200, ORG_SETTINGS),
+  });
+  await renderRouteWithCache("/settings/organization", lastStubRoutes());
+  expect(await screen.findByText("Priced usage · 1.000000000000000001 EUR")).toBeTruthy();
+  expect(screen.getByText(/5 unpriced tokens and 9 tokens/)).toBeTruthy();
+  expect(screen.getByText("Tokens · 12")).toBeTruthy();
+  const user = userEvent.setup();
+  await user.clear(screen.getByRole("textbox", { name: "Organization budget · Token limit" }));
+  const cap = screen.getByRole("textbox", { name: en.modelBudgets.concurrency });
+  expect(cap).toHaveProperty("value", "0");
+  await user.clear(cap);
+  await user.click(screen.getByRole("button", { name: en.orgSettings.save }));
+  expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({
+    modelBudgets: null,
+    memberRunConcurrency: null,
   });
 });

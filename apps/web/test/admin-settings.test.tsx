@@ -338,3 +338,25 @@ describe("External sharing on /admin/settings", () => {
     expect(within(section).getByText(/sharing\.external/)).toBeTruthy();
   });
 });
+
+it("saves a zero token ceiling and exact default-currency spend", async () => {
+  const calls = routes();
+  await renderRouteWithCache("/admin/settings", lastStubRoutes());
+  const user = userEvent.setup();
+  await user.type(
+    await screen.findByRole("textbox", { name: "Maximum organization budget · Token limit" }),
+    "0",
+  );
+  const amount = "98765432101234567890.123456789012345678";
+  await user.type(
+    screen.getByRole("textbox", { name: "Default member budget · Spend limit" }),
+    amount,
+  );
+  await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
+  expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
+    modelBudgets: {
+      orgCeiling: { tokens: 0 },
+      memberDefault: { spend: { amount, currency: "USD" } },
+    },
+  });
+});

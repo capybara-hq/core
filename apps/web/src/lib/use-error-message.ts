@@ -1,8 +1,10 @@
 "use client";
 
+import { formatDateTime, useTimeZone } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { useCallback } from "react";
 import { ApiClientError } from "./api";
+import { budgetFailure, isBudgetError } from "./model-budgets";
 
 /**
  * 把 API 错误翻译成界面文案：以错误码为 key 查 `errors.*`（如 `auth.invalid_credentials`
@@ -13,10 +15,22 @@ import { ApiClientError } from "./api";
  */
 export function useErrorMessage(): (error: unknown) => string {
   const t = useTranslations("errors");
+  const zone = useTimeZone();
   return useCallback(
     (error: unknown) => {
       const code = error instanceof ApiClientError ? error.code : "unknown";
       if (!t.has(code)) return t("unknown");
+      if (isBudgetError(code) && error instanceof ApiClientError) {
+        const d = budgetFailure(error.rawDetails[0]);
+        return [
+          t(code),
+          d.scope && t(`budgetContext.${d.scope}`),
+          d.constraint && t(`budgetContext.${d.constraint}`),
+          d.resetAt && t("budgetContext.reset", { at: formatDateTime(d.resetAt, "full", zone) }),
+        ]
+          .filter(Boolean)
+          .join(" ");
+      }
       const copy: unknown = t.raw(code);
       if (typeof copy === "string") {
         return code === "handoff.account_mismatch" && error instanceof ApiClientError
@@ -33,7 +47,7 @@ export function useErrorMessage(): (error: unknown) => string {
       }
       return t("unknown");
     },
-    [t],
+    [t, zone],
   );
 }
 

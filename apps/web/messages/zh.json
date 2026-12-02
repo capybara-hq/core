@@ -551,7 +551,10 @@
       "auth": "模型供应商认证失败。",
       "invalid_request": "模型供应商拒绝了请求。",
       "context_overflow": "超出模型的上下文长度。",
-      "aborted": "模型请求被中止。"
+      "aborted": "模型请求被中止。",
+      "budget_exceeded": "本月模型预算已用尽。请等待重置，或联系管理员调整额度。",
+      "budget_currency_mismatch": "预算币种冲突。请联系管理员统一预算和定价币种。",
+      "budget_unavailable": "暂时无法核实模型用量。请稍后重试或联系管理员。"
     },
     "payload_too_large": "内容超过大小上限。",
     "theme": {
@@ -695,6 +698,13 @@
       "scheme_not_allowed": "这个平台还没有允许该应用打开浏览器授权，请联系平台管理员。",
       "invalid": "这个授权链接已经失效或用过了。回到应用里重新点「连接」。",
       "account_mismatch": "这个链接属于 {login}。请用该账号登录，或回到应用重新发起。"
+    },
+    "budgetContext": {
+      "org": "组织预算。",
+      "member": "成员预算。",
+      "tokens": "令牌额度。",
+      "spend": "金额额度。",
+      "reset": "重置时间：{at}。"
     }
   },
   "agents": {
@@ -7762,6 +7772,41 @@
       "confirmHint": "来自{source}的事件在收件箱中等你接受或拒绝。",
       "off": "从不",
       "offHint": "不运行任何内容；{source}会显示未被接受。"
+    }
+  },
+  "modelBudgets": {
+    "title": "每月模型预算",
+    "description": "留空表示继承，零表示额度为零。未填写币种时，金额使用定价币种。",
+    "orgDefault": "组织默认预算",
+    "orgCeiling": "组织预算上限",
+    "memberDefault": "成员默认预算",
+    "memberCeiling": "成员预算上限",
+    "org": "组织预算",
+    "member": "成员预算",
+    "editMember": "{name} 的模型预算",
+    "tokens": "令牌额度",
+    "amount": "金额额度",
+    "currency": "币种",
+    "field": "{group} · {field}",
+    "concurrency": "每位成员的并发运行数",
+    "capHelp": "留空使用平台设置（{value}）。零表示不限制成员并发数。",
+    "unlimited": "无限制",
+    "effectiveOrg": "组织实际额度",
+    "effectiveMember": "成员实际额度",
+    "effectiveTokens": "令牌 · {value}",
+    "effectiveSpend": "金额 · {value}",
+    "conflict": "预算币种冲突。请统一币种后再使用模型。",
+    "usage": "本月已结算用量",
+    "usedTokens": "已用令牌 · {value}",
+    "priced": "已定价用量 · {amount} {currency}",
+    "period": "结算周期",
+    "coverage": "费用统计开始时间",
+    "incomplete": "未计入费用：{unpriced} 个未定价令牌，{unknown} 个历史价格未知的令牌",
+    "save": "保存预算",
+    "invalid": {
+      "tokens": "请输入非负整数。",
+      "amount": "请输入非负金额（整数最多 30 位，小数最多 18 位），或清空币种。",
+      "currency": "请输入三位字母币种代码。"
     }
   }
 }

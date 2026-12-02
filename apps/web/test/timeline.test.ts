@@ -1309,6 +1309,17 @@ describe("run rows (spec §6.16.23)", () => {
     });
   });
 
+  it("keeps structured budget failures and the original message in the run row", () => {
+    const detail = { scope: "org", constraint: "spend", resetAt: "2027-01-01T00:00:00Z" } as const;
+    const error = {
+      code: "model.budget_exceeded",
+      message: "Monthly budget exceeded.",
+      budget: detail,
+    };
+    const row = buildTimeline([ev(1, "run_failed", { error }, "r1")], [], new Map(), "en")[0];
+    expect(row).toMatchObject({ kind: "run", status: "failed", ...error });
+  });
+
   it("a run still going has no row", () => {
     const events = [
       user(1, "hi"),

@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { listMembers } from "../members";
+import { getMemberBudget, listMembers } from "../members";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
 
@@ -29,3 +29,10 @@ function isMembersKey(key: readonly unknown[]): boolean {
   const members = keys.org(orgId).members();
   return members.length === key.length && members.every((part, i) => key[i] === part);
 }
+
+export const memberBudgetQuery = (orgId: string, accountId: string) =>
+  defineQuery({
+    key: keys.org(orgId).memberBudget(accountId),
+    fn: () => getMemberBudget(orgId, accountId),
+    freshness: "orgConfig",
+  });
