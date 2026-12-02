@@ -12,7 +12,7 @@ This is the proposed order. The current draft contains design and plan only.
 
 ## PR order and rollout
 
-1. **Price snapshots.** Standalone and first. Ship the write-side snapshot, historical conversion,
+1. **Price snapshots.** Standalone and first. Ship the nullable column, write-side snapshot,
    readers and reporting UI together. Confirm all reporting replicas are upgraded before relying
    on stable deployment-wide reports.
 2. **Opt-in budgets and optional member concurrency.** Depends on PR 1. Roll the usage counters
@@ -37,15 +37,16 @@ Do not reserve numbers for this plan. Keep applied migrations immutable.
 
 ## PR 1. Price snapshots
 
-- [ ] Add one conversion migration and a fixture seeded through the pre-change schema. Cover
-  historic chat and auxiliary usage events, classified/unclassified cache writes, embedding,
-  image, unpriced/zero rates, missing model fields and malformed safe-token shapes. Assert the
-  migration marks each old usage shape `historical_unknown` and preserves existing event
-  payload fields, sequence, usage identities and report state. Measure locks and WAL.
-- [ ] Add a nullable column on `model_usage` and the optional `usage` payload field
-  `priceSnapshot`. Capture the price and currency in the application usage-write transaction
-  for both sources, including `conversations/event-log.ts`, `models/embeddings.ts` and
-  `models/images.ts`. Verify the older shape can still be written during overlap and reads
+- [ ] Add a migration containing only the nullable snapshot column on `model_usage`.
+  Seed the pre-change schema with chat and auxiliary usage events, classified/unclassified
+  cache writes, embedding, image, missing model fields and malformed safe-token shapes.
+  Assert the migration preserves existing event payloads, sequences, usage identities and
+  report state, and leaves existing snapshots absent. Verify upgraded readers classify
+  these records as `historical_unknown`.
+- [ ] Add the optional `usage` payload field `priceSnapshot`. Capture the price and currency
+  in both application usage-write paths, including `conversations/event-log.ts`,
+  `models/embeddings.ts` and `models/images.ts`. Test new writes with zero or missing rates.
+  Verify the older shape can still be written during overlap and reads
   as historical unknown with no later price lookup. Check idempotent writes, replay imports
   carrying a snapshot and replay seeds excluded from billing while visible in trajectories.
   Keep both writes independent of `conversation_events.org_id` and exercise tenant scope.

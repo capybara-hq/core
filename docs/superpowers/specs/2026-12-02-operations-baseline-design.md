@@ -50,15 +50,11 @@ usage as a replay seed so it remains visible in the replay trajectory and exclud
 deployment billing totals. A later price edit, replacement, currency change or deletion
 affects future usage writes only.
 
-One SQL migration adds the nullable `model_usage` column and marks existing usage records in
-both sources as `historical_unknown`. For conversation events it adds only the optional
-pricing metadata to `usage` payloads, preserving all other fields, sequence, idempotency and
-model-visible history. Convert only records lacking a snapshot. Historical rates cannot
-be reconstructed. During a rolling deployment,
-writes by old replicas omit the field or column value. Readers interpret an absent snapshot
-as the same `historical_unknown` state, including after the rollout. A new write without a
-configured rate records `unpriced`. Keep existing safe token parsing for incomplete records
-and verify the conversion's lock and WAL impact.
+The SQL migration only adds the nullable snapshot column to `model_usage`. Existing rows
+have a null snapshot and existing conversation event payloads stay byte-for-byte unchanged.
+During a rolling deployment, writes by old replicas also lack snapshots. Readers treat a null
+column or an absent payload field as `historical_unknown`. A new write without a configured
+rate records `unpriced`. Keep existing safe token parsing for incomplete records.
 
 Reports expose unknown coverage alongside the known subtotal. Aggregate and format by
 snapshot currency, using independent subtotals across a currency change and no FX
@@ -277,8 +273,9 @@ Native gateway routes, plugin dispatch and health endpoints retain their existin
   optional atomic org/member leases and purge work.
 - **Migrations**, “applied files are immutable” and new org tables shipping dark `org_scope`
   policies apply to the new usage counter and tenant deletion tables. The pricing migration
-  adds optional `usage` payload metadata and a nullable `model_usage` column.
-  Allocate the next free number at merge and test every old stored shape converted.
+  only adds a nullable `model_usage` column. Application writers add the optional `usage`
+  payload metadata on new writes. Allocate the next free migration number at merge and
+  test historical and mixed-version reads against the expanded schema.
 - **Platform tool**, “add a route = a Platform operation built from the route's exported schemas”
   applies to every new route. Human-sensitive writes use the same service and policy checks
   with a web handoff where required. Keep `platform-parity.test.ts` in each affected PR.
