@@ -635,12 +635,3 @@ describe("org settings audit", () => {
     expect(row.settings).toMatchObject({ outsideSandbox: "off", futureKey: { enabled: true } });
   });
 });
-
-describe("retired settings writes", () => {
-  it("rejects legacy policy fields in the ordinary settings schema", () => {
-    expect(OrgSettingsPatchSchema.safeParse({ sandboxToolPolicy: "ask" }).success).toBe(false);
-    expect(
-      OrgSettingsPatchSchema.safeParse({ automations: { forbiddenTools: ["Bash"] } }).success,
-    ).toBe(false);
-  });
-});

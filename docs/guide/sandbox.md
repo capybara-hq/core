@@ -272,8 +272,8 @@ addresses but not data sent to a reachable host, so what a command can send is w
 read (the project, the workspace, the readable tool directories; never the protected paths or the
 device's tokens). Attachments, the files of the device's other conversations and any data the agent
 can read may flow out. For orgs that handle sensitive data, admins should set
-`deviceNetwork.ceiling: allowlist`, turn `outsideSandbox` off, and / or change `sandboxToolPolicy` to
-`ask` in org settings (write, execute and deliver need approval).
+`deviceNetwork.ceiling: allowlist`, turn `outsideSandbox` off, or set fixed asks for tools such as
+`Bash`, `Write`, `Edit` and `Deliver` under **Settings → Security**.
 Delivered files appear in the "Artifacts" tab on the right of the conversation page. For the
 lifetime and resource settings see `sandbox.*` and `devices.*` in `docs/config.md`; to write sandbox
 extensions, see [.agents/skills/writing-device-providers](../../.agents/skills/writing-device-providers/SKILL.md).

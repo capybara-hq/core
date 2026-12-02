@@ -1032,7 +1032,6 @@ export class ToolRegistry {
         "spec_hash",
         "status",
         "default_policy",
-        "declaration_policy",
         "source",
         "missing_since",
       ])
@@ -1056,7 +1055,7 @@ export class ToolRegistry {
           spec: t.spec as ToolSpec,
           specHash: t.spec_hash,
           status: t.status,
-          defaultPolicy: t.declaration_policy ?? t.default_policy,
+          defaultPolicy: t.default_policy,
           source: t.source,
           gone: t.missing_since !== null,
         })),

@@ -176,7 +176,7 @@ export function createDecidePolicy(db: KernelSchemaDb): DecidePolicy {
       if (app.status !== "active") return { unavailable: `App ${app.slug} is disabled` };
       const row = await db
         .selectFrom("connector_tools")
-        .select(["default_policy", "declaration_policy", "spec_hash", "status", "missing_since"])
+        .select(["default_policy", "spec_hash", "status", "missing_since"])
         .where("connector_id", "=", tool.source.connectorId)
         .where("name", "=", tool.source.name)
         .executeTakeFirst();
@@ -185,7 +185,7 @@ export function createDecidePolicy(db: KernelSchemaDb): DecidePolicy {
       }
       if (row.status === "disabled") return { unavailable: "Tool is disabled" };
       if (row.status !== "enabled") return { unavailable: "Tool is pending review" };
-      connectorDefault = row.declaration_policy ?? row.default_policy;
+      connectorDefault = row.default_policy;
       hashCurrent = row.spec_hash === tool.specHash;
       // The call is made with the acting account's own connection (the credential the pipeline
       // injects for `ctx.accountId`): that account's settings apply, never another's

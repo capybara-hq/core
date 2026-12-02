@@ -48,8 +48,11 @@
    and old route/Platform operation removals ship together. Include the reach and profile control
    wiring and the relevant `AGENTS.md` changes. There is no intermediate main revision lacking
    unattended denials.
-5. In the next release, land the contract migration after the old readers and writers have drained.
-   Drop the old-write triggers and functions, obsolete JSON keys, switch table and connector override data.
+5. Land the contract migration after the old readers and writers have drained. The rc.157
+   production upgrade completed that step on 2026-12-02, with migration 0212 applied and all three
+   replicas on device-local rc.19. Drop the old-write triggers and functions, retired JSON settings,
+   extension switch table and connector override data. Test against a populated expansion database
+   and compare the new tool and Git rule rows before and after contract.
 
 ## Task 1. Expand and copy the org security settings
 
@@ -69,7 +72,7 @@
 
 ## Task 2. Switch all admission paths and remove superseded routes in the expansion PR
 
-- [ ] Check org policy first in `tools/policy.ts`. Carry the set of contributing
+- [ ] Check org policy in `tools/policy.ts` after connector availability and before grants. Carry the set of contributing
       `(tool_key, row_revision)` pairs into `tools/pipeline.ts` and the approval service.
       Recheck before the final durable start, including Agent dispatch, fixed role escalation,
       queued/resumed work and secure input. Assert that profiles, grants and stale attempts cannot
@@ -77,13 +80,13 @@
 - [ ] Replace grant and unattended checks in `automations/{unattended,grant-rules,automations.service,fire}.ts`
       and `tools/{approvals.service,git-push-policy}.ts`. Use the dedicated Git denial table for
       grant issuance, reuse and push admission. Verify the same old payload is processed by either
-      replica and existing `forbiddenTools` restrictions apply across the expansion.
+      replica and the existing unattended restrictions apply across the expansion.
 - [ ] Remove the superseded automation, connector and extension policy routes and Platform
       mirrors when switching readers. Update registry and ToolSearch, preserve independent
       availability and audit/affected-agent review, and test stale tool maps against live denial.
 - [ ] Test builtin, connector, extension and sub-agent calls, attended trials and unattended fail/wait.
-      After expansion, execute old-shape writes that change `forbiddenTools`, `sandboxToolPolicy`
-      or another migrated automation policy field, write `org_tool_switches`, or set or clear a
+      After expansion, try changing the retired org JSON policy fields or extension tool switches,
+      or setting or clearing a
       connector admin policy. Assert each fails with `security policy moved; retry after the upgrade`
       and leaves the copied rules intact. Assert an unrelated update still succeeds. Test concurrent
       narrowing before durable admission and contract against the populated new tables.
@@ -107,11 +110,11 @@
 - [ ] Implement the consolidated security controller and shared DTOs, then `org-security.get` and `org-security.update` using the same service. Reuse org guards, the org authority/authorization recheck, audit and source/read-only behavior from other sandbox settings. Add project reach and the platform profile ceiling to existing super admin settings and adapt member permission and org settings responses. Prove interactive, PAT and Platform behavior, including refusal of a widening that arrives after a concurrent policy change and handoff links where needed.
 - [ ] Add `apps/web/src/app/(app)/settings/security/{page,view}.tsx`, query definitions and cache invalidations. Use the form page and design components. Add separate Git repository-target controls, filter profile selectors with the authorized subset, distinguish fixed ask from deny in both languages, and remove the superseded editors while preserving other connector/extension/automation settings. Test localized controls, paging and dormant rules, stale revision and organization changes, inaccessible routes and profile pickers. Run `check:web-ui`, `check:i18n`, Platform parity and changed web tests.
 - [ ] Amend the existing specs and the actual Sandboxes, Extensions and Platform tool rules in `AGENTS.md` listed in the spec when their behavior lands. Add changesets for the kernel, SDK, device and any other published package changed. For a new static check establish the failing fixture first, register it in `tools/checks/README.md` and shrink exception lists only.
-- [ ] Rehearse replicated expand/contract with active queues and gateway connections. Verify both
-      cohorts start with copied denials. An old-representation write must fail, and the new security
-      page must save immediately to the new tables. Exercise widening and narrowing during overlap
-      and verify old replicas retain the copied policy until they drain. Verify capability absence
-      alone leaves devices available at the default. In the next release, run contract and assert
-      the triggers and retired data are gone and the new tables are unaffected.
+- [x] The rc.157 production rollout served as the expansion rollout. The init migration applied
+      0212, and Compose recreated the replicas. The 0212 fixture covers copied denials, fences and
+      new-table writes with populated settings.
+- [ ] Test contract against a populated 0212 database. Assert the fences and retired data are gone,
+      active automation settings and connector baselines remain, and the new policy tables are
+      untouched.
 
 - [ ] From each implementation worktree run `pnpm verify --fast` followed by `pnpm exec vitest run <changed test files>` (including scoped race, replay and migration tests as applicable). Record the exact failing command and output, fix root causes, and retain the existing CI gate for container suites. Open draft issue-linked PRs with the verified behavior and any verification limits. Conventional Commits, no main pushes and no merge.

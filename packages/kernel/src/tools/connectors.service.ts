@@ -1108,12 +1108,11 @@ export class ConnectorsService {
       .where("id", "=", connectorId)
       .where("org_id", "=", orgId)
       .execute();
-    // Tools at a default the org did not set (template or derived): a tool the new template names
-    // takes its policy (`template`); an unnamed `template` one returns to the derived policy;
-    // unnamed derived ones and the org's own (`admin`) stay
+    // A named tool takes its template policy. A tool removed from the template returns to its
+    // derived policy. Tools already using an unnamed derived policy stay as they are.
     const atDefault = await t
       .selectFrom("connector_tools")
-      .select(["name", "spec", "default_policy", "declaration_policy", "policy_source"])
+      .select(["name", "spec", "default_policy", "policy_source"])
       .where("connector_id", "=", connectorId)
       .forUpdate()
       .execute();
@@ -1126,15 +1125,11 @@ export class ConnectorsService {
         : policyFromAnnotations((tool.spec as ToolSpec).annotations);
       await t
         .updateTable("connector_tools")
-        .set(
-          tool.policy_source === "admin"
-            ? { declaration_policy: next }
-            : { default_policy: next, policy_source: named ? "template" : "derived" },
-        )
+        .set({ default_policy: next, policy_source: named ? "template" : "derived" })
         .where("connector_id", "=", connectorId)
         .where("name", "=", tool.name)
         .execute();
-      const previous = tool.declaration_policy ?? tool.default_policy;
+      const previous = tool.default_policy;
       if (next !== previous) {
         policyChanges[tool.name] = { from: previous, to: next };
       }
@@ -1430,7 +1425,6 @@ export class ConnectorsService {
         "spec_hash",
         "status",
         "default_policy",
-        "declaration_policy",
         "source",
         "policy_source",
         "missing_since",
@@ -1459,16 +1453,11 @@ export class ConnectorsService {
           annotations: spec.annotations ?? null,
           connectorData: spec.connectorData ?? null,
           status: t.status,
-          defaultPolicy: t.declaration_policy ?? t.default_policy,
+          defaultPolicy: t.default_policy,
           specHash: t.spec_hash,
           issue: toolIssue(r.slug, next ?? spec),
           source: t.source,
-          policySource:
-            t.policy_source === "admin"
-              ? Object.hasOwn(r.template_tool_policies ?? {}, t.name)
-                ? "template"
-                : "derived"
-              : t.policy_source,
+          policySource: t.policy_source,
           missing: t.missing_since !== null,
           reviewedAt: t.reviewed_at,
           pending:
@@ -2371,17 +2360,13 @@ export class ConnectorsService {
                 spec_hash: tool.pending_spec_hash,
                 source: nextSource,
               }),
-              ...(tool.policy_source === "admin"
-                ? { declaration_policy: declaration }
-                : rederive
-                  ? {
-                      default_policy: declaration,
-                      policy_source:
-                        app.template_tool_policies?.[name] === undefined
-                          ? ("derived" as const)
-                          : ("template" as const),
-                    }
-                  : {}),
+              ...(rederive && {
+                default_policy: declaration,
+                policy_source:
+                  app.template_tool_policies?.[name] === undefined
+                    ? ("derived" as const)
+                    : ("template" as const),
+              }),
             }
           : { status: "disabled" as const }),
         pending_spec: null,
