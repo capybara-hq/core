@@ -222,6 +222,7 @@ export class ConversationFiles {
   }
 
   /** The tool call of each delivery logged in the conversation, by artifact (= file) id. */
+  // org-filter: callers verify access to conversationId in orgId before calling
   private async callIds(conversationId: string): Promise<Map<string, string>> {
     const rows = await this.db
       .selectFrom("conversation_events")

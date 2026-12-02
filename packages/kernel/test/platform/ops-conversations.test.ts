@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AgentsService } from "../../src/agents/agents.service.js";
 import { ConversationsService } from "../../src/conversations/conversations.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
 import { availability } from "../../src/platform/availability.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
@@ -48,22 +49,25 @@ const facts = (role: ActorFacts["role"]): ActorFacts => ({
 });
 const run = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
+  return withOrgScope(ctx.orgId, () => o.run(o.input.parse(input), ctx)).catch((e: unknown) => {
     throw toToolError(e, (code) => nextStepFor(o.errors, code, "member"));
   });
 };
 const precheck = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  if (o.precheck === undefined) throw new Error(`${id} has no precheck`);
-  return o.precheck(o.input.parse(input), ctx);
+  const check = o.precheck;
+  if (check === undefined) throw new Error(`${id} has no precheck`);
+  return withOrgScope(ctx.orgId, () => check(o.input.parse(input), ctx));
 };
 const summarize = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.summary?.(o.input.parse(input), ctx);
+  return withOrgScope(ctx.orgId, () => o.summary?.(o.input.parse(input), ctx));
 };
 const classOf = async (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.confirmFor === undefined ? o.confirm : o.confirmFor(o.input.parse(input), ctx);
+  return withOrgScope(ctx.orgId, () =>
+    o.confirmFor === undefined ? o.confirm : o.confirmFor(o.input.parse(input), ctx),
+  );
 };
 
 async function agentOf(owner: string) {
@@ -85,6 +89,11 @@ async function agentOf(owner: string) {
   return r.agent.id;
 }
 
+const createConversation = (accountId: string, agentId: string) =>
+  withOrgScope(env.orgId, () =>
+    conversations.create(env.orgId, accountId, agentId, {}, { source: "web" }),
+  );
+
 const ctxOf = (accountId: string, agentId: string, conversationId: string = randomUUID()) =>
   ({
     orgId: env.orgId,
@@ -98,9 +107,9 @@ const ctxOf = (accountId: string, agentId: string, conversationId: string = rand
 describe("reads", () => {
   it("lists only my conversations as compact rows, and gets one", async () => {
     const agent = await agentOf(env.memId);
-    const mine = await conversations.create(env.orgId, env.memId, agent, {}, { source: "web" });
+    const mine = await createConversation(env.memId, agent);
     const otherAgent = await agentOf(env.bossId);
-    await conversations.create(env.orgId, env.bossId, otherAgent, {}, { source: "web" });
+    await createConversation(env.bossId, otherAgent);
     const c = ctxOf(env.memId, agent);
     const out = (await run("conversations.list", {}, c)) as {
       conversations: {
@@ -133,7 +142,7 @@ describe("reads", () => {
 
   it("someone else's conversation is not found, with the next step", async () => {
     const agent = await agentOf(env.bossId);
-    const theirs = await conversations.create(env.orgId, env.bossId, agent, {}, { source: "web" });
+    const theirs = await createConversation(env.bossId, agent);
     await expect(
       run("conversations.get", { conversationId: theirs.id }, ctxOf(env.memId, agent)),
     ).rejects.toThrow(/conversations\.list/);
@@ -141,8 +150,10 @@ describe("reads", () => {
 
   it("reads the events of a conversation and refuses after together with before", async () => {
     const agent = await agentOf(env.memId);
-    const conv = await conversations.create(env.orgId, env.memId, agent, {}, { source: "web" });
-    await conversations.postUserMessage(env.orgId, conv.id, env.memId, { text: "hello there" });
+    const conv = await createConversation(env.memId, agent);
+    await withOrgScope(env.orgId, () =>
+      conversations.postUserMessage(env.orgId, conv.id, env.memId, { text: "hello there" }),
+    );
     const c = ctxOf(env.memId, agent);
     const out = (await run("conversations.events", { conversationId: conv.id }, c)) as {
       events: { type: string }[];
@@ -163,7 +174,7 @@ describe("reads", () => {
 describe("personal writes", () => {
   it("rename keeps the title, names the target in the card and may be remembered", async () => {
     const agent = await agentOf(env.memId);
-    const conv = await conversations.create(env.orgId, env.memId, agent, {}, { source: "web" });
+    const conv = await createConversation(env.memId, agent);
     const c = ctxOf(env.memId, agent);
     const input = { conversationId: conv.id, title: "Q3 report" };
     expect(await precheck("conversations.rename", input, c)).toEqual({ ok: true });
@@ -173,12 +184,14 @@ describe("personal writes", () => {
       en: `Rename conversation "${conv.id}" to "Q3 report"`,
     });
     await run("conversations.rename", input, c);
-    expect((await conversations.get(env.orgId, conv.id, env.memId)).title).toBe("Q3 report");
+    expect(
+      (await withOrgScope(env.orgId, () => conversations.get(env.orgId, conv.id, env.memId))).title,
+    ).toBe("Q3 report");
   });
 
   it("archive and unarchive move the conversation out of and back into the list", async () => {
     const agent = await agentOf(env.memId);
-    const conv = await conversations.create(env.orgId, env.memId, agent, {}, { source: "web" });
+    const conv = await createConversation(env.memId, agent);
     const c = ctxOf(env.memId, agent);
     await run("conversations.archive", { conversationId: conv.id }, c);
     const listed = async (archived?: "1") =>
@@ -198,7 +211,7 @@ describe("personal writes", () => {
 
   it("a write on someone else's conversation is denied before the card", async () => {
     const agent = await agentOf(env.bossId);
-    const theirs = await conversations.create(env.orgId, env.bossId, agent, {}, { source: "web" });
+    const theirs = await createConversation(env.bossId, agent);
     const r = await precheck(
       "conversations.rename",
       { conversationId: theirs.id, title: "mine now" },
@@ -217,8 +230,10 @@ describe("personal writes", () => {
 describe("delete", () => {
   it("is never remembered, names the target, and hides the conversation", async () => {
     const agent = await agentOf(env.memId);
-    const conv = await conversations.create(env.orgId, env.memId, agent, {}, { source: "web" });
-    await conversations.rename(env.orgId, conv.id, env.memId, "Old chat");
+    const conv = await createConversation(env.memId, agent);
+    await withOrgScope(env.orgId, () =>
+      conversations.rename(env.orgId, conv.id, env.memId, "Old chat"),
+    );
     const c = ctxOf(env.memId, agent);
     const input = { conversationId: conv.id };
     expect(await classOf("conversations.delete", input, c)).toBe("personal");
@@ -238,7 +253,7 @@ describe("delete", () => {
 
   it("refuses the run's root conversation also from a sub-agent's run", async () => {
     const agent = await agentOf(env.memId);
-    const conv = await conversations.create(env.orgId, env.memId, agent, {}, { source: "web" });
+    const conv = await createConversation(env.memId, agent);
     const child = randomUUID();
     await env.db
       .insertInto("conversations")
@@ -268,7 +283,7 @@ describe("delete", () => {
 
   it("refuses the conversation the run is in, and someone else's", async () => {
     const agent = await agentOf(env.memId);
-    const conv = await conversations.create(env.orgId, env.memId, agent, {}, { source: "web" });
+    const conv = await createConversation(env.memId, agent);
     const here = ctxOf(env.memId, agent, conv.id);
     expect(await precheck("conversations.delete", { conversationId: conv.id }, here)).toMatchObject(
       {
@@ -286,7 +301,7 @@ describe("delete", () => {
 describe("conversation detail reads and abort", () => {
   it("reads usage, sub-agents, the agent tree, files and the device of my conversation", async () => {
     const agent = await agentOf(env.memId);
-    const conv = await conversations.create(env.orgId, env.memId, agent, {}, { source: "web" });
+    const conv = await createConversation(env.memId, agent);
     const c = ctxOf(env.memId, agent);
     const input = { conversationId: conv.id };
     expect(await run("conversations.usage", input, c)).toEqual({
@@ -304,7 +319,7 @@ describe("conversation detail reads and abort", () => {
 
   it("someone else's conversation is not found for each detail read", async () => {
     const agent = await agentOf(env.bossId);
-    const theirs = await conversations.create(env.orgId, env.bossId, agent, {}, { source: "web" });
+    const theirs = await createConversation(env.bossId, agent);
     const c = ctxOf(env.memId, agent);
     for (const id of [
       "conversations.usage",
@@ -321,8 +336,10 @@ describe("conversation detail reads and abort", () => {
 
   it("abort asks every time, names the target, and reports no active run", async () => {
     const agent = await agentOf(env.memId);
-    const conv = await conversations.create(env.orgId, env.memId, agent, {}, { source: "web" });
-    await conversations.rename(env.orgId, conv.id, env.memId, "Busy chat");
+    const conv = await createConversation(env.memId, agent);
+    await withOrgScope(env.orgId, () =>
+      conversations.rename(env.orgId, conv.id, env.memId, "Busy chat"),
+    );
     const c = ctxOf(env.memId, agent);
     const input = { conversationId: conv.id };
     expect(await classOf("conversations.abort", input, c)).toBe("personal");

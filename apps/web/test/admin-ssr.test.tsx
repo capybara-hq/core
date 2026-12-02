@@ -303,16 +303,30 @@ const ROUTES: Routes = {
       from: "2026-11-03T16:00:00.000Z",
       to: "2026-11-10T16:00:00.000Z",
       tz: "Asia/Shanghai",
-      currency: "USD",
       days: ["04", "05", "06", "07", "08", "09", "10"].map((d, i) => ({
         date: `2026-11-${d}`,
         runs: 10 + i,
         tokens: { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, embedding: 0 },
-        cost: 0.25,
+        images: 0,
+        cost: { amounts: { USD: "0.25" }, unpricedTokens: 0, historicalUnknownTokens: 0 },
       })),
-      costPartial: false,
-      orgs: [{ orgId: "o1", name: "Acme", runs: 91, tokens: 8400, cost: 1.75 }],
-      otherOrgs: { count: 0, runs: 0, tokens: 0, cost: null },
+      cost: { amounts: { USD: "1.75" }, unpricedTokens: 0, historicalUnknownTokens: 0 },
+      orgs: [
+        {
+          orgId: "o1",
+          name: "Acme",
+          runs: 91,
+          tokens: 8400,
+          cost: { amounts: { USD: "1.75" }, unpricedTokens: 0, historicalUnknownTokens: 0 },
+        },
+      ],
+      otherOrgs: {
+        count: 0,
+        runs: 0,
+        tokens: 0,
+        images: 0,
+        cost: { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 0 },
+      },
     }),
   "GET /api/v1/admin/overview/health": () =>
     json(200, {
@@ -592,16 +606,16 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     await release();
   });
 
-  it("/admin/settings: the loading sections are the page's own (seven card radios, the currency)", async () => {
+  it("/admin/settings: the loading sections mirror the settings controls", async () => {
     const { release } = await renderHeld("/admin/settings", "GET /api/v1/admin/settings");
     await expectLoading("FormPage", en.admin.settings.orgCreation.anyone);
-    // three policies, running outside the sandbox, the device network's ceiling and default and
+    // three policies, running outside the sandbox, the project reach setting, the device network and
     // the appearance theme cards, then the plugin UI code switch row
-    expect(document.querySelectorAll('[data-part="loading-radios"]')).toHaveLength(7);
+    expect(document.querySelectorAll('[data-part="loading-radios"]')).toHaveLength(8);
     // ... plus the login methods (rows), the prompt suggestion switch, the compaction section (a
     // switch and four numbers, no card radios), the prompt cache switch and the sharing section (a
     // switch, a number and a list)
-    expect(document.querySelectorAll(".cb-form-section")).toHaveLength(13);
+    expect(document.querySelectorAll(".cb-form-section")).toHaveLength(15);
     await release();
   });
 
@@ -623,13 +637,13 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     },
   );
 
-  it("/admin/models: the loading providers grid announces once", async () => {
+  it("/admin/models: the loading service list announces once", async () => {
     const { release } = await renderHeld("/admin/models", "GET /api/v1/admin/models");
     await vi.waitFor(() => {
       if (document.querySelector("[aria-busy='true']") === null) throw new Error("not loading");
     });
-    const grid = document.querySelector('[data-columns="list-detail"]') as HTMLElement;
-    expect(grid.querySelectorAll('[data-part="table"]')).toHaveLength(2);
+    expect(document.querySelectorAll('[data-part="form-section"]')).toHaveLength(1);
+    expect(document.querySelector('[data-part="table"]')).toBeNull();
     expect(document.querySelectorAll("[role='status'][aria-busy='true']")).toHaveLength(1);
     expect(screen.getAllByText("Loading")).toHaveLength(1);
     await release();

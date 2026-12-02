@@ -220,8 +220,9 @@ export class CatalogScopeService {
    * permission set with snapshot source `web` (`permissionsHash` is the item view's, the extension
    * review digest; a changed set -> 409 `extension.approval_stale`); an extension that was never
    * deployed (no install record) is installed and enabled first (the package is in the package
-   * store from the import). Nothing waiting (a covered snapshot a person approved already, an item
-   * without an extension) -> 409 `extension.not_pending`. The item's scope sync is owed by the
+   * store from the import). Nothing waiting (a covered snapshot, whether a person approved it or
+   * the bootstrap step wrote it for the pinned version; an item without an extension) -> 409
+   * `extension.not_pending`. The item's scope sync is owed by the
    * approval of an enabled extension, or by the enable.
    */
   async confirmPermissions(
@@ -233,7 +234,7 @@ export class CatalogScopeService {
     if (!UUID_RE.test(itemId)) throw notFound();
     const item = await this.db
       .selectFrom("catalog_items")
-      .select(["id", "name", "latest_version", "builtin", "owner_org_id", "scope"])
+      .select(["id", "name", "latest_version", "owner_org_id", "scope"])
       .where("id", "=", itemId)
       .where("deleted_at", "is", null)
       .executeTakeFirst();
@@ -283,7 +284,7 @@ export class CatalogScopeService {
         actor,
         item.name,
         { sha256: current.sha256, reviewHash: permissionsHash },
-        { ...opts, confirmBootstrap: item.builtin },
+        opts,
       );
     } catch (e) {
       // Already approved but not enabled yet: carry on to the enable; else nothing to confirm

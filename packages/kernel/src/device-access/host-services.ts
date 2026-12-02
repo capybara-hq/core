@@ -20,6 +20,7 @@ import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
@@ -355,7 +356,8 @@ export class HostServiceAccess {
     if (data.extension !== undefined) q = q.where("h.extension", "=", data.extension);
     if (data.orgId !== undefined) q = q.where("h.org_id", "=", data.orgId);
     if (data.deviceId !== undefined) q = q.where("h.device_id", "=", data.deviceId);
-    // every org when the extension was disabled on the deployment (no orgId)
+    // every org when the extension was disabled on the deployment (no orgId): the job then runs
+    // as the platform (runJob) and delivers each stop in its own org below
     const rows = await q.execute();
     const failed: unknown[] = [];
     for (const r of rows) {
@@ -363,10 +365,13 @@ export class HostServiceAccess {
       const use = useOf(r.org_id, r.owner_account_id, r.device_id, null);
       let err: unknown;
       try {
-        err = await this.locks.run(
-          placementLockKey(r.device_id, r.extension, r.service),
-          { ttlMs: PLACEMENT_LOCK_TTL_MS, waitMs: PLACEMENT_LOCK_WAIT_MS },
-          () => this.deliverOne(r, use),
+        // each stop in its device's org (a deployment-wide job reads every org's owed stops)
+        err = await withOrgScope(r.org_id, () =>
+          this.locks.run(
+            placementLockKey(r.device_id, r.extension, r.service),
+            { ttlMs: PLACEMENT_LOCK_TTL_MS, waitMs: PLACEMENT_LOCK_WAIT_MS },
+            () => this.deliverOne(r, use),
+          ),
         );
       } catch (e) {
         // a placement busy past the wait (a long start) stays owed; the others go on

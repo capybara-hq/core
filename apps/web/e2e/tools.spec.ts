@@ -59,7 +59,7 @@ test("MCP 连接器 → agent 引用 → destructive 工具触发审批 → 批�
   expect(mcpUrl, "global-setup 应写入 CAPYBARA_E2E_MCP_URL").toBeTruthy();
   await signIn(page);
 
-  // 1. 安装连接器（MCP，无需认证）→ 详情页的工具页签列出 destructive 工具，默认策略为「需审批」
+  // 1. Install the unauthenticated MCP connector and check that the destructive tool is enabled.
   // Skills · Connectors is one entry (option B); its head's Connectors tab opens /connectors
   await (await mainNavLink(page, zh.nav.skillsConnectors)).click();
   await expect(page).toHaveURL(/\/skills$/);
@@ -68,10 +68,11 @@ test("MCP 连接器 → agent 引用 → destructive 工具触发审批 → 批�
   await page.getByRole("link", { name: zh.connectors.new }).click();
   await expect(page).toHaveURL(/\/connectors\/install$/);
   await installMcp(page, "Fixture", "fixture", mcpUrl as string);
-  const policy = page.getByRole("combobox", {
-    name: designZh("toolPolicy.policyOf").replace("{tool}", "delete_item"),
-  });
-  await expect(policy).toHaveAttribute("value", "ask");
+  await expect(
+    page.getByRole("switch", {
+      name: designZh("toolPolicy.enableOf").replace("{tool}", "delete_item"),
+    }),
+  ).toBeChecked();
 
   // 2. 新建 agent，在 agent 页面的「工具」分组里引用该连接器的全部工具
   await newAgent(page, "Tool agent");

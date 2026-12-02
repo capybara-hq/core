@@ -9,7 +9,7 @@ import {
 import { getQueueToken } from "@nestjs/bullmq";
 import type { Queue } from "bullmq";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AutomationRunTracker } from "../../src/automations/run-tracker.js";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { EventLog } from "../../src/conversations/event-log.js";
@@ -18,6 +18,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { PushFanout } from "../../src/push/fanout.js";
@@ -88,7 +89,8 @@ async function delivered(eventId: string, n: number) {
 }
 
 const fanout = () => k.app.get(PushFanout, { strict: false });
-const inTx = <T>(fn: () => Promise<T>) => k.app.get(TransactionHost).run(fn);
+const inTx = <T>(fn: () => Promise<T>) =>
+  withOrgScope(orgId, () => k.app.get(TransactionHost).run(fn));
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -381,8 +383,20 @@ describe("recipients when the fanout runs", () => {
     const runId = await seedRun(conv, ids.admin1 as string);
     const approvalId = await seedApproval(conv, runId, { approverRole: "admin" });
     const data = await seedEvent(conv, "approval_requested", { approvalId }, runId);
-    // the org's owner and the other admin; not admin1 (the initiator), member1 or other
-    expect(await fanout().run(data)).toBe(2);
+    // The org's owner and the other admin receive it, excluding the initiator and non-admins.
+    const outbox = k.app.get(OutboxService);
+    const addMany = outbox.addMany.bind(outbox);
+    const scopes: ReturnType<typeof currentScope>[] = [];
+    const spy = vi.spyOn(outbox, "addMany").mockImplementation((jobs) => {
+      scopes.push(currentScope());
+      return addMany(jobs);
+    });
+    try {
+      expect(await fanout().run(data)).toBe(2);
+      expect(scopes).toEqual([{ kind: "org", orgId }]);
+    } finally {
+      spy.mockRestore();
+    }
     const got = await delivered(data.eventId, 2);
     expect([...got.keys()].sort()).toEqual([ids["reg-owner"], ids["reg-admin2"]].sort());
     expect(got.get(ids["reg-owner"] as string)).toMatchObject({
@@ -673,7 +687,9 @@ describe("automation runs", () => {
     "a %s run owes push-fanout-automation-<taskRunId> to the task's owner",
     async (outcome, body) => {
       const t = await taskRun(`Nightly ${outcome}`);
-      await k.app.get(AutomationRunTracker, { strict: false }).onRunFinished(t.runId, outcome);
+      await withOrgScope(orgId, () =>
+        k.app.get(AutomationRunTracker, { strict: false }).onRunFinished(t.runId, outcome),
+      );
       const eventId = automationRunEventId(t.taskRunId);
       const got = await delivered(eventId, 1);
       expect(got.get(ids["reg-member1"] as string)).toEqual({

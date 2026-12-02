@@ -106,13 +106,14 @@ describe("plugin scope data layer: loaders call the kernel routes with the given
     ]);
   });
 
-  it("org extension put may answer the switch preview", async () => {
-    stubApi({
+  it("org extension put sends the switch alone and answers the extension", async () => {
+    const calls = stubApi({
       [`PUT /api/v1/orgs/${ORG}/extensions/x`]: () =>
-        json(200, { preview: { installId: "i" }, confirm: "c" }),
+        json(200, { extension: { plugin: "x", enabled: false } }),
     });
     const r = await putOrgExtension(ORG, "x", { enabled: false });
-    expect("preview" in r && r.confirm).toBe("c");
+    expect(r.extension).toMatchObject({ plugin: "x", enabled: false });
+    expect(calls.map((c) => bodyOf(c))).toEqual([{ enabled: false }]);
   });
 });
 

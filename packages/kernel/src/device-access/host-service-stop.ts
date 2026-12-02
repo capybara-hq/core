@@ -1,5 +1,6 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 
@@ -53,13 +54,25 @@ export async function oweHostServicesStop(
   outbox: Pick<OutboxService, "add">,
   data: { extension: string; orgId?: string },
 ): Promise<void> {
-  let q = db
-    .updateTable("device_host_services")
-    .set({ stop_owed_at: sql<Date>`now()` as unknown as Date })
-    // always bumped: an earlier mark an ensure is clearing after its own stop never hides this one
-    .where("extension", "=", data.extension);
-  if (data.orgId !== undefined) q = q.where("org_id", "=", data.orgId);
-  // every org when the extension is disabled on the deployment (no orgId)
-  await q.execute();
+  const { extension, orgId } = data;
+  // always bumped: an earlier mark an ensure is clearing after its own stop never hides this one
+  const owed = { stop_owed_at: sql<Date>`now()` as unknown as Date };
+  if (orgId !== undefined)
+    await db
+      .updateTable("device_host_services")
+      .set(owed)
+      .where("org_id", "=", orgId)
+      .where("extension", "=", extension)
+      .execute();
+  else
+    await asPlatform("owe host service stops for a deployment extension change", async () => {
+      // org-filter: deployment-wide: an extension disabled on the deployment stops its host
+      // services in every organization
+      await db
+        .updateTable("device_host_services")
+        .set(owed)
+        .where("extension", "=", extension)
+        .execute();
+    });
   await oweHostServicesDelivery(outbox, data);
 }

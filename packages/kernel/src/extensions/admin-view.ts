@@ -196,14 +196,13 @@ export class ExtensionAdmin {
    *   recomputed now -> `extension.approval_stale`; a config-declared extension's `sha256` must be
    *   null (otherwise `validation_failed`);
    * - the snapshot already covers the current permission set (nothing to approve, F-N) ->
-   *   `extension.not_pending`, except with `confirmBootstrap` when the snapshot is the bootstrap
-   *   step's (the catalog's confirm re-writes it with source web).
+   *   `extension.not_pending` (a snapshot the bootstrap step wrote included: the pin is consent).
    */
   async approve(
     actor: string,
     name: string,
     body: ApproveBody,
-    opts: { actorTokenId?: string; confirmBootstrap?: boolean } = {},
+    opts: { actorTokenId?: string } = {},
   ): Promise<AdminExtensionView> {
     const s = (await this.subjects(name))[0];
     if (!s)
@@ -226,14 +225,7 @@ export class ExtensionAdmin {
     if (s.install !== null && body.sha256 !== s.install.sha256) throw stale();
     if (body.reviewHash !== reviewHash(s.set, s.warnings)) throw stale();
 
-    await this.writeApproval(
-      actor,
-      name,
-      s,
-      opts.actorTokenId,
-      stale,
-      opts.confirmBootstrap === true,
-    );
+    await this.writeApproval(actor, name, s, opts.actorTokenId, stale);
 
     try {
       await this.bus.publish(PLUGINS_CHANGED_TOPIC, { plugin: name });
@@ -256,7 +248,6 @@ export class ExtensionAdmin {
     s: Subject,
     actorTokenId: string | undefined,
     stale: () => ApiError,
-    confirmBootstrap: boolean,
   ): Promise<void> {
     const db = this.db;
     await this.adminLock.lockAndAuthorize(actor);
@@ -276,7 +267,7 @@ export class ExtensionAdmin {
     }
     const snapRow = await db
       .selectFrom("extension_permission_snapshots")
-      .select(["version", "permissions", "source"])
+      .select(["version", "permissions"])
       .where("plugin", "=", name)
       .forUpdate()
       .executeTakeFirst();
@@ -284,9 +275,7 @@ export class ExtensionAdmin {
       version: snapRow.version,
       permissions: snapRow.permissions as PermissionSet,
     };
-    // `confirmBootstrap` (the catalog's confirm): a snapshot the bootstrap step wrote was never
-    // confirmed by a person, so a covered one is still taken over
-    if (snapshotCovers(snap, s.set) && !(confirmBootstrap && snapRow?.source === "bootstrap")) {
+    if (snapshotCovers(snap, s.set)) {
       throw new ApiError(
         "extension.not_pending",
         `Extension ${name} ${s.version} has no new permissions awaiting approval`,

@@ -8,6 +8,7 @@ import { z } from "zod";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { FILE_CHANGED_TEXT, FileRefSchema } from "../../src/platform/file-ref.js";
 import { defineOperation, type PlatformOperation } from "../../src/platform/operation.js";
@@ -34,7 +35,7 @@ import { TOOL_REVIEW_SYSTEM_PROMPT } from "../../src/tools/tool-review.js";
 import { scriptRules } from "../fixtures/plugins/model-script/index.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
-import { migrateLegacyFiles } from "../helpers/library-files.js";
+import { blobKeyOf, seedAttachedFile } from "../helpers/library-files.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
   createConv,
@@ -406,33 +407,14 @@ async function unattendedCall(
   return eventsOf(db, done.conversation_id as string);
 }
 
-/** A ready `chat` attachment of `conv`; returns its id and object key. */
+/** A ready library file attached to the conversation. */
 async function attachment(conv: string, bytes: Uint8Array) {
-  const id = randomUUID();
-  const objectKey = `attachments/${id}`;
-  await k.app.get(StorageService).kernel(orgId).put(objectKey, bytes, {
+  const id = await seedAttachedFile(k.app, orgId, conv, ownerId, {
+    name: "notes.txt",
     contentType: "text/plain",
-    size: bytes.byteLength,
+    bytes,
   });
-  await db
-    .insertInto("attachments")
-    .values({
-      id,
-      org_id: orgId,
-      conversation_id: conv,
-      account_id: ownerId,
-      name: "notes.txt",
-      content_type: "text/plain",
-      size: bytes.byteLength,
-      object_key: objectKey,
-      status: "ready",
-      etag: null,
-      purpose: "chat",
-    })
-    .execute();
-  // written as before the file library, then migrated by 0190
-  await migrateLegacyFiles(db);
-  return { id, objectKey };
+  return { id, objectKey: await blobKeyOf(db, id) };
 }
 
 describe("secure input under each profile", () => {
@@ -586,7 +568,7 @@ describe("secure input outcomes", () => {
     const si = await pending(convId, "secure_input");
     await sql`UPDATE capybara.approvals SET expires_at = now(), created_at = now() - interval '24 hours'
       WHERE id = ${si.id}`.execute(db);
-    await k.app.get(Waits).expire("approval", si.id);
+    await withOrgScope(orgId, () => k.app.get(Waits).expire("approval", si.id));
     await settled(convId);
     const result = await lastResult(convId);
     expect(result).toMatchObject({ isError: true, content: secureInputExpiredText(si.id, 24) });
@@ -720,7 +702,7 @@ describe("leaked values", () => {
     const { convId, si } = await leakedRequest("sk-leak-expire-Bt63Wn18");
     await sql`UPDATE capybara.approvals SET expires_at = now(), created_at = now() - interval '24 hours'
       WHERE id = ${si.id}`.execute(db);
-    await k.app.get(Waits).expire("approval", si.id);
+    await withOrgScope(orgId, () => k.app.get(Waits).expire("approval", si.id));
     await waitForTerminal(db, convId, 2, 30_000);
     expect(await lastResult(convId)).toMatchObject({
       isError: true,

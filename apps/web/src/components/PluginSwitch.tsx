@@ -36,6 +36,25 @@ import { useOrgThemeName, useThemeImpactGroup } from "./ThemeImpact";
 export type PluginStateLabel = { label: string; tone: "ok" | "warn" | "muted" };
 
 /**
+ * How something that is on in the org reads: one vocabulary for plugins, their components and
+ * extensions, so the same state reads the same on every page (#1226). `platform` (on, set by the
+ * platform) when the platform keeps it on and the org cannot switch it off (a builtin plugin and
+ * its extensions, a required extension, a component the platform turned on for every org);
+ * `platformDefault` (on by default for all orgs) when the platform turns it on for every org and
+ * an org admin may switch it off (scope `all`); else `on`.
+ */
+export type OnState = "platform" | "platformDefault" | "on";
+
+export const onStateOf = (x: { locked: boolean; platformDefault: boolean }): OnState =>
+  x.locked ? "platform" : x.platformDefault ? "platformDefault" : "on";
+
+/** The label of an {@link OnState} (always tone `ok`). */
+export function useOnStateLabel(): (s: OnState) => PluginStateLabel {
+  const t = useTranslations("plugins.state");
+  return (s) => ({ label: t(s), tone: "ok" });
+}
+
+/**
  * The state copy of a plugin from the org's view: a pending request first (已申请，等待处理),
  * then the state; `on` for an `all` or builtin plugin reads 已启用 · 平台统一. An extension the
  * deployment lacks is said instead of off (it cannot be switched on); one that cannot run reads
@@ -45,12 +64,9 @@ export type PluginStateLabel = { label: string; tone: "ok" | "warn" | "muted" };
 export function usePluginState(): (item: OrgCatalogItem) => PluginStateLabel {
   const t = useTranslations("plugins.state");
   const tx = useTranslations("extensions");
-  const onLabel = (i: OrgCatalogItem): PluginStateLabel => {
-    if (i.builtin) return { label: t("platform"), tone: "ok" };
-    return i.scope === "all"
-      ? { label: t("platformDefault"), tone: "ok" }
-      : { label: t("on"), tone: "ok" };
-  };
+  const onStateLabel = useOnStateLabel();
+  const onLabel = (i: OrgCatalogItem): PluginStateLabel =>
+    onStateLabel(onStateOf({ locked: i.builtin, platformDefault: i.scope === "all" }));
   return (i) => {
     if (i.request !== null) return { label: t("requested"), tone: "muted" };
     switch (i.state) {
@@ -406,12 +422,12 @@ export function usePluginActions({ orgId, admin }: { orgId: string; admin: boole
 }
 
 /**
- * The switch-off confirmation (spec §5 rule 8): what switching the plugin off removes (the
+ * The switch-off confirmation of a plugin, its uninstall (spec §5 rule 8): one sentence that its
+ * components go offline and their config is kept, then what switching it off removes (the
  * components it created and nothing else uses), what is disabled with it, what it keeps and why,
- * and the agents that use its components (they lose them); with nothing to lose, one sentence.
- * A dependency install (`plugin`) is named by its plugin, from the org's installs (its id until
- * they are read). Shared by the plugins page and the extensions page (an extension's switch is
- * its plugin's).
+ * and the agents that use its components (they lose them). A dependency install (`plugin`) is
+ * named by its plugin, from the org's installs (its id until they are read). The Plugins page's
+ * only: an extension's own switch stops the extension alone (extension switch spec 2026-12-02).
  */
 export function SwitchOffDialog({
   orgId,
@@ -448,7 +464,7 @@ export function SwitchOffDialog({
   const removed = preview.components.filter((c) => c.created && c.kind !== "connector");
   const disabled = preview.kept.filter((c) => c.reason === "disabled_with_plugin");
   const kept = preview.kept.filter((c) => c.reason !== "disabled_with_plugin");
-  // Nothing the switch takes away or changes: one sentence instead of empty groups
+  // Nothing the switch takes away or changes: the intro alone, no empty groups
   const nothingToLose =
     skills === 0 &&
     removed.length === 0 &&
@@ -478,7 +494,7 @@ export function SwitchOffDialog({
     >
       <Stack gap={16}>
         {notice !== undefined && <FormError message={notice} />}
-        {nothingToLose && <Text variant="prose">{t("plain")}</Text>}
+        <Text variant="prose">{t("intro")}</Text>
         {skills > 0 && (
           <Text variant="prose" tone="warn">
             {t("skills", { n: skills })}

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import { skillsQuery } from "../src/lib/query/skills";
 import { bodyOf, json, lastStubRoutes, noContent, stubApi as stubApiOnly } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
@@ -26,6 +27,7 @@ vi.mock("next/navigation", () => ({
 const stubApi = (routes: Parameters<typeof stubApiOnly>[0]) =>
   stubApiOnly({
     "GET /api/v1/orgs/o1/components": () => json(200, { components: [] }),
+    [`GET ${CATALOG}`]: () => json(200, { items: [] }),
     ...routes,
   });
 
@@ -44,6 +46,7 @@ const msgs = { zh, en } as const;
 const LOCALES = ["zh", "en"] as const;
 const T = "2026-10-20T08:00:00.000Z";
 const BASE = "/api/v1/orgs/o1/skills";
+const CATALOG = "/api/v1/orgs/o1/catalog";
 const S3_URL = "https://s3.example.test/bucket";
 
 const MEMBER = {
@@ -153,37 +156,101 @@ describe("技能库列表（ListPage）", () => {
     // 打开一行 → 详情页
   });
 
-  it("the plugin filter is a scope Segmented up to 5 options and shows skills as cards", async () => {
+  it.each(LOCALES)(
+    "filters cards by localized plugin name and falls back to the plugin id (%s)",
+    async (locale) => {
+      const m = msgs[locale];
+      const displayName = { zh: "超能力技能", en: "Superpowers Toolkit" };
+      stubApi({
+        [`GET ${CATALOG}`]: () => json(200, { items: [{ name: "superpowers", displayName }] }),
+        [`GET ${BASE}`]: () =>
+          json(200, {
+            skills: [
+              skill("s1", "pdf-tools"),
+              skill("s2", "brainstorming", { plugin: "superpowers" }),
+              skill("s3", "writing-plans", { plugin: "superpowers" }),
+              skill("s4", "lint", { plugin: "dev" }),
+            ],
+          }),
+      });
+      const { container } = await renderSkills({ locale });
+      const list = screen.getByRole("list", { name: m.skills.listLabel });
+      expect(list.getAttribute("data-part")).toBe("card-grid");
+      expect(container.querySelectorAll('[data-part="object-card"]')).toHaveLength(4);
+      expect(container.querySelector('[data-part="object-card-avatar"]')).not.toBeNull();
+      expect(container.querySelector('[data-part="object-card-foot"]')).not.toBeNull();
+      const filter = screen.getByRole("radiogroup", { name: m.skills.filters.plugin });
+      expect(screen.queryByRole("combobox", { name: m.skills.filters.plugin })).toBeNull();
+      const options = within(filter).getAllByRole("radio");
+      expect(options.map((option) => option.textContent)).toEqual([
+        locale === "zh" ? "全部" : "All",
+        "dev",
+        displayName[locale],
+        locale === "zh" ? "本组织" : "This organization",
+      ]);
+      const user = userEvent.setup();
+      await user.click(within(filter).getByRole("radio", { name: displayName[locale] }));
+      expect(
+        within(list)
+          .getAllByRole("listitem")
+          .map((r) => r.textContent),
+      ).toEqual([
+        expect.stringContaining("brainstorming"),
+        expect.stringContaining("writing-plans"),
+      ]);
+      await user.click(within(filter).getByRole("radio", { name: m.skills.filters.noPlugin }));
+      expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+      expect(within(list).getByText("pdf-tools")).toBeTruthy();
+    },
+  );
+
+  it("keeps a selected plugin filter and shows its empty state after a refresh", async () => {
     stubApi({
       [`GET ${BASE}`]: () =>
-        json(200, {
-          skills: [
-            skill("s1", "pdf-tools"),
-            skill("s2", "brainstorming", { plugin: "superpowers" }),
-            skill("s3", "writing-plans", { plugin: "superpowers" }),
-            skill("s4", "lint", { plugin: "dev" }),
-          ],
-        }),
+        json(200, { skills: [skill("s1", "brainstorming", { plugin: "superpowers" })] }),
     });
-    const { container } = await renderSkills({ locale: "zh" });
-    const list = await screen.findByRole("list", { name: zh.skills.listLabel });
-    expect(list.getAttribute("data-part")).toBe("card-grid");
-    expect(container.querySelectorAll('[data-part="object-card"]')).toHaveLength(4);
-    expect(container.querySelector('[data-part="object-card-avatar"]')).not.toBeNull();
-    expect(container.querySelector('[data-part="object-card-foot"]')).not.toBeNull();
-    const filter = screen.getByRole("radiogroup", { name: zh.skills.filters.plugin });
-    expect(screen.queryByRole("combobox", { name: zh.skills.filters.plugin })).toBeNull();
+    const { client } = await renderSkills({ locale: "zh" });
+    const filter = () => within(screen.getByRole("radiogroup", { name: zh.skills.filters.plugin }));
     const user = userEvent.setup();
-    await user.click(within(filter).getByRole("radio", { name: "superpowers" }));
-    expect(
-      within(list)
-        .getAllByRole("listitem")
-        .map((r) => r.textContent),
-    ).toEqual([expect.stringContaining("brainstorming"), expect.stringContaining("writing-plans")]);
-    await user.click(within(filter).getByRole("radio", { name: zh.skills.filters.noPlugin }));
-    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
-    expect(within(list).getByText("pdf-tools")).toBeTruthy();
+    await user.click(filter().getByRole("radio", { name: "superpowers" }));
+    act(() => client.setQueryData(skillsQuery("o1").queryKey, { skills: [] }));
+    const empty = (await screen.findByText("这个插件没有技能。")).closest(
+      '[data-part="empty-state"]',
+    ) as HTMLElement;
+    expect(within(empty).queryByRole("button", { name: zh.skills.upload.open })).toBeNull();
+    expect(filter().getByRole("radio", { name: "superpowers", checked: true })).toBeTruthy();
+    await user.click(filter().getByRole("radio", { name: "全部" }));
+    expect(screen.getByText(zh.skills.empty)).toBeTruthy();
   });
+
+  it.each([
+    ["admin", ME],
+    ["member", MEMBER],
+  ] as const)(
+    "shows the organization empty state and respects upload permissions for role %s",
+    async (role, me) => {
+      stubApi({
+        [`GET ${BASE}`]: () =>
+          json(200, { skills: [skill("s1", "brainstorming", { plugin: "superpowers" })] }),
+      });
+      await renderSkills({ locale: "zh", me });
+      const user = userEvent.setup();
+      const filter = within(screen.getByRole("radiogroup", { name: zh.skills.filters.plugin }));
+      await user.click(filter.getByRole("radio", { name: zh.skills.filters.noPlugin }));
+      const empty = screen
+        .getByText("本组织还没有上传技能。")
+        .closest('[data-part="empty-state"]') as HTMLElement;
+      const upload = within(empty).queryByRole("button", { name: zh.skills.upload.open });
+      if (role === "admin") {
+        expect(upload).not.toBeNull();
+        await user.click(upload as HTMLElement);
+        expect(screen.getByRole("dialog", { name: zh.skills.upload.title })).toBeTruthy();
+      } else {
+        expect(upload).toBeNull();
+        expect(screen.queryByRole("button", { name: zh.skills.upload.open })).toBeNull();
+      }
+    },
+  );
 
   it("with 6 plugins the filter is one searchable Select", async () => {
     const names = ["a", "b", "c", "d", "e", "f"];
@@ -897,6 +964,7 @@ describe("the skills pages render on the server (web-SSR spec §6)", () => {
     [`GET ${BASE}`]: () => json(200, { skills: [skill("s1", "pdf-tools")] }),
     [`GET ${BASE}/s1`]: () => json(200, detail),
     "GET /api/v1/orgs/o1/components": () => json(200, { components: [] }),
+    [`GET ${CATALOG}`]: () => json(200, { items: [] }),
   };
   const template = (name: string) => document.querySelector(`[data-template="${name}"]`);
 
@@ -967,9 +1035,9 @@ describe("the skills pages render on the server (web-SSR spec §6)", () => {
   });
 
   it.each(["/skills", "/skills/s1"])(
-    "%s: a guest gets no access and nothing is read; no org renders nothing; setup goes home",
+    "%s: keeps membership gates and lets organization admins enter during setup",
     async (path) => {
-      const guest = await renderRouteWithCache(path, routes, { me: GUEST });
+      const guest = await renderRouteWithCache(path, routes, { me: GUEST, readiness: NOT_READY });
       expect(new Set(guest.calls.map((c) => c.url))).toEqual(
         new Set(["/api/v1/me", "/api/v1/orgs/o1/readiness"]),
       );
@@ -981,7 +1049,8 @@ describe("the skills pages render on the server (web-SSR spec §6)", () => {
       cleanup();
       expectNoFirstPaintFetch();
       await renderRouteWithCache(path, routes, { readiness: NOT_READY });
-      await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/"));
+      expect(template(path === "/skills" ? "ListPage" : "DetailPage")).not.toBeNull();
+      expect(router.replace).not.toHaveBeenCalled();
     },
   );
 });

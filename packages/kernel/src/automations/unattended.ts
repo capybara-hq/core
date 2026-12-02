@@ -48,6 +48,7 @@ export async function automationRunAt(
   conversationId: string,
   seq: number | string,
 ): Promise<AutomationLineage> {
+  // org-filter: caller holds the conversation row lock in its org
   const ev = await t
     .selectFrom("conversation_events")
     .select(["type", "payload"])
@@ -151,16 +152,13 @@ export const networkGrantKey = (host: string) => `network:${host}`;
 /**
  * What the tool policy knows of the automation run a kernel run serves (`PolicyContext`): the
  * task (its grants), the task run (its `missing_grants`), whether it is a trial run (attended), and
- * the org's `unattendedAsk` and `forbiddenTools`, read live.
+ * the org’s unattended approval mode, read live.
  */
 export interface UnattendedRun {
   taskId: string;
   taskRunId: string;
   trial: boolean;
   unattendedAsk: "fail" | "wait";
-  forbiddenTools: string[];
-  /** The org's stored `forbiddenTools` cannot be read: every tool call of the run is refused. */
-  forbiddenToolsUnreadable?: boolean;
 }
 
 /** An unattended run that is not a trial run: the §7 rules apply. */
@@ -180,6 +178,7 @@ export const unattendedFails = (u: UnattendedRun | null | undefined): boolean =>
  * task posted into) does not make it attended: the task's grants are the creator's, and only the
  * creator is the one asked.
  */
+// org-filter: runId is the claimed run's id; events are correlated by r.conversation_id
 async function personJoined(db: KernelSchemaDb, runId: string): Promise<boolean> {
   const row = await db
     .selectFrom("runs as r")
@@ -246,8 +245,6 @@ export async function unattendedRunOf(
   return {
     ...run,
     unattendedAsk: own?.unattended_ask ?? s.unattendedAsk,
-    forbiddenTools: s.forbiddenTools,
-    forbiddenToolsUnreadable: s.forbiddenToolsUnreadable,
   };
 }
 

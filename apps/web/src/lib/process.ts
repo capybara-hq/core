@@ -1,20 +1,23 @@
-import type { ModelRef } from "./conversations";
+import type { ModelRef, ToolView } from "./conversations";
+import { reportThreadOrder } from "./thread-order";
 import type { DividerData, TimelineEntry, TimelineSubagent, TimelineTool } from "./timeline";
 
 /**
  * Process blocks (conversation process blocks spec §1–§5): a pure pass after the timeline
  * ({@link groupProcess}) that folds a run's thinking, narration and tool calls into one `process`
- * entry per stretch of the run and routes the cards by class, so the thread reads as block →
- * blocking cards → pending actions → files and output cards → thread message.
+ * entry per stretch of the run and routes the other entries by class ({@link classOf}), so the
+ * thread reads in log order: block → blocking cards → what the run did not wait for → next block or
+ * message.
  *
  * - A block opens at the first thinking, narration, tool group, process card, network fact or
  *   single synchronous sub-agent (a `subagents` entry with one row that is not in the background,
  *   spec §10.3). Its key is its first entry's step (`p<runId>:<step>`), the same for a streaming
  *   draft and the step once logged, so the block keeps its key while its first step lands.
  * - It closes at a user message, an answer (prose that is not narration), a system message
- *   (including sub-agent deliveries and background task notices), a sub-agent group of two or
- *   more rows or a background one, or the run's `run` entry. Fallback and compaction dividers
- *   inside an open block are `note` steps. Later steps open a new block.
+ *   (including sub-agent deliveries and background task notices), an `event` entry (files with
+ *   generating image slots, an output card, a handoff, a reveal: what the run does not wait for),
+ *   a sub-agent group of two or more rows or a background one, or the run's `run` entry. Fallback
+ *   and compaction dividers inside an open block are `note` steps. Later steps open a new block.
  * - Every block of a run takes the run's end (`finished`, `stopped`, `failed`) from its `run` row;
  *   the run's last block also its working time. While the run goes, its latest block carries the
  *   run's working clock (`clock`, from the caller's `runStats`), so the head counts from the run's
@@ -24,10 +27,9 @@ import type { DividerData, TimelineEntry, TimelineSubagent, TimelineTool } from 
  *   approval or question is a `decided` step at its place in the rail, a connect once its run
  *   ended (until then it still offers Connect), a device code once its call ended (the code was
  *   used or expired), a sub-agent's wait once it ended (`ended`, set by the timeline).
- * - Handoffs and reveals of a turn (up to the next message that starts a run, so across the blocks
- *   a sub-agent group or a queued message splits) merge into one `pending` entry, after the
- *   blocking cards of the turn's last block. Output cards and files follow each block in log
- *   order. Deliveries and background notices end the block.
+ * - An `event` entry ends the block at its place (the block keeps its live or waiting state while
+ *   the run goes on) and stands after the block's blocking cards; adjacent handoffs and reveals
+ *   (no step between them) merge into one `pending` entry there. The next step opens a new block.
  * - A run that finishes (`ok`) with no answer after its last narration draws that narration again
  *   as its answer prose, right before its `run` row (it stays a narration step in the block too).
  * - `pinned` cards: the latest per (plugin, view) of a run, in first-seen order, sit on the run's
@@ -92,6 +94,87 @@ export type ThreadEntry =
   | ProcessEntry
   | PendingEntry;
 
+/**
+ * How the thread places an entry (spec §4), decided by one property: does the run wait for it?
+ * - `rail`: a step of the work (thinking, narration, tool calls, process cards, network facts, a
+ *   synchronous sub-agent, fallback and compaction notes): inside the open block.
+ * - `waits`: the run waits for a person (approval, question, connect, device code, sub-agent
+ *   wait): right after its block, folding into the rail once decided. The run takes no step
+ *   meanwhile, so log order holds.
+ * - `event`: the run goes on without waiting (files, output cards, handoffs, reveals): it ends the
+ *   block at its place, so a step logged after it is never drawn above it.
+ * - `state`: a summary that is not time-ordered (pinned cards): pinned under the head, or after
+ *   the block when the run stopped or failed.
+ * - `message`: a thread message or notice (person, answer, system, run end, sub-agent group):
+ *   ends the block and stands at its place.
+ */
+export type EntryClass = "rail" | "waits" | "event" | "state" | "message";
+
+/** A card's class by its `placement`: a third-party card is time-ordered by default. */
+export const CARD_CLASS: Record<Entry<"card">["placement"], EntryClass> = {
+  output: "event",
+  pinned: "state",
+  process: "rail",
+};
+
+/**
+ * The class of what each `tool_result.view` kind produces in the thread: `rail` when it only
+ * shapes its call's row, `event` when it adds an entry the run does not wait for. The inventory
+ * `check:web-ui` holds against the kernel's `ToolViewSchema` (`web-thread-classes`): a new view
+ * kind needs its class here.
+ */
+export const TOOL_VIEW_CLASS: Record<ToolView["kind"], "rail" | "event"> = {
+  command: "rail",
+  edit: "rail",
+  read: "rail",
+  guard: "rail",
+  not_loaded: "rail",
+  launch_unconfirmed: "rail",
+  reveal: "event",
+  handoff: "event",
+};
+
+/** The class of a timeline entry (see {@link EntryClass}). */
+export function classOf(e: TimelineEntry): EntryClass {
+  switch (e.kind) {
+    case "thinking":
+    case "tools":
+    case "network-facts":
+      return "rail";
+    case "prose":
+      return e.narration ? "rail" : "message";
+    case "subagents": {
+      const only = e.rows.length === 1 ? e.rows[0] : undefined;
+      return only !== undefined && only.row.background === false ? "rail" : "message";
+    }
+    case "divider":
+      return e.divider === "fallback" || e.divider === "compacted" ? "rail" : "message";
+    case "card":
+      return CARD_CLASS[e.placement];
+    case "approval":
+    case "question":
+    case "connect":
+    case "device-code":
+    case "subagent-wait":
+      return "waits";
+    case "files":
+    case "handoff":
+    case "reveal":
+      return "event";
+    case "background":
+    case "delivery":
+    case "run":
+    case "user":
+    case "task":
+    case "skill-report":
+      return "message";
+    default: {
+      const never: never = e;
+      return never;
+    }
+  }
+}
+
 /** The going run's working clock, as `runStats` reads it from the log. */
 export type RunClockState = { runId: string | null; workedMs: number; resumedAt: number | null };
 
@@ -101,8 +184,6 @@ type Blocking = Folded;
 interface OpenBlock {
   block: ProcessEntry;
   blocking: Blocking[];
-  /** Output cards and files, in log order. */
-  outputs: ThreadEntry[];
 }
 
 /** The run an entry names, or null. */
@@ -167,6 +248,9 @@ const ENDS_TAIL: ReadonlySet<ThreadEntry["kind"]> = new Set([
   "subagents",
   "background",
   "delivery",
+  "files",
+  "card",
+  "pending",
 ]);
 
 const isLive = (status: TimelineTool["row"]["status"]) =>
@@ -205,17 +289,11 @@ export function groupProcess(
     open: OpenBlock | null;
     /** Blocks since the last run row: the next run row settles those of its run (or of none). */
     unsettled: ProcessEntry[];
-    /** A run is going (a block opened since the last run row): a message now is taken in by it. */
-    inRun: boolean;
-    /** The turn's handoffs and reveals, and where their pending entry goes in `out`. */
-    turn: { items: Entry<"handoff" | "reveal">[]; slot: number | null };
     /** The latest narration with no answer after it (the run's answer if it finishes so). */
     unanswered: Entry<"prose"> | null;
   } = {
     open: null,
     unsettled: [],
-    inRun: false,
-    turn: { items: [], slot: null },
     unanswered: null,
   };
   /** Run → its pinned cards by (plugin, view) and the block that shows them. */
@@ -237,7 +315,6 @@ export function groupProcess(
   };
   const ensure = (first: TimelineEntry): OpenBlock => {
     if (s.open === null) {
-      s.inRun = true;
       s.open = {
         block: {
           kind: "process",
@@ -252,28 +329,15 @@ export function groupProcess(
           taskLists: { cards: [], latest: null },
         },
         blocking: [],
-        outputs: [],
       };
     }
     noteRun(s.open.block, first);
     return s.open;
   };
   const addStep = (e: TimelineEntry, step: ProcessStep) => ensure(e).block.steps.push(step);
-  /** Places the turn's pending entry (after the blocking cards of its last block) and ends it. */
-  const endTurn = () => {
-    const { items, slot } = s.turn;
-    s.turn = { items: [], slot: null };
-    if (items.length === 0) return;
-    const entry: PendingEntry = {
-      kind: "pending",
-      key: `pending:${items[0]?.key ?? ""}`,
-      items,
-    };
-    out.splice(slot ?? out.length, 0, entry);
-  };
   /**
    * Closes the open block: `ended` when its stretch is over, `live` when the run still goes on past
-   * it (a streaming answer, a message not taken in yet, the end of the timeline). A notice
+   * it (a streaming answer, a pending message, an `event` entry, or the end of the timeline). A notice
    * ends the stretch while preserving any ongoing wait.
    */
   const close = (how: "ended" | "live" | "notice") => {
@@ -289,15 +353,27 @@ export function groupProcess(
         !finishedTasks.has(t.background.taskId),
     ).length;
     out.push(b, ...o.blocking);
-    s.turn.slot = out.length;
-    out.push(...o.outputs);
     s.unsettled.push(b);
   };
-  /** Outside the block when one is open (after it, by class), else at its place. */
-  const outside = (e: ThreadEntry, bucket: "blocking" | "outputs") => {
+  /** A blocking card: after the open block, else at its place. */
+  const outside = (e: Blocking) => {
     if (s.open === null) out.push(e);
-    else if (bucket === "blocking") s.open.blocking.push(e as Blocking);
-    else s.open.outputs.push(e);
+    else s.open.blocking.push(e);
+  };
+  /**
+   * What the run does not wait for ends the block at its place (spec §4); adjacent handoffs and
+   * reveals share one pending entry. A burst's outputs stay together: the timeline puts them after
+   * their group, before the next step's entries.
+   */
+  const event = (e: Entry<"files" | "card" | "handoff" | "reveal">) => {
+    close("live");
+    if (e.kind !== "handoff" && e.kind !== "reveal") {
+      out.push(e);
+      return;
+    }
+    const last = out.at(-1);
+    if (last?.kind === "pending") last.items.push(e);
+    else out.push({ kind: "pending", key: `pending:${e.key}`, items: [e] });
   };
   /** Each block's own task-list cards, in log order (spread over the run's blocks after the pass). */
   const ownLists = new Map<ProcessEntry, Entry<"card">[]>();
@@ -371,7 +447,7 @@ export function groupProcess(
       case "card":
         if (e.placement === "process") addStep(e, e);
         else if (e.placement === "pinned") pin(e);
-        else outside(e, "outputs");
+        else event(e);
         break;
       case "approval":
       case "question":
@@ -380,16 +456,12 @@ export function groupProcess(
       case "subagent-wait":
         if (s.open !== null && folds(e, s.open.block))
           addStep(e, { kind: "decided", key: e.key, entry: e });
-        else outside(e, "blocking");
+        else outside(e);
         break;
       case "handoff":
       case "reveal":
-        // with no block open, the pending entry stands where the first of them does
-        if (s.open === null && s.turn.slot === null) s.turn.slot = out.length;
-        s.turn.items.push(e);
-        break;
       case "files":
-        outside(e, "outputs");
+        event(e);
         break;
       case "background":
       case "delivery":
@@ -404,7 +476,6 @@ export function groupProcess(
         // every block of the run takes its end; the last one also its working time
         const mine = s.unsettled.filter((b) => b.runId === null || b.runId === e.runId);
         s.unsettled = [];
-        s.inRun = false;
         for (const b of mine) {
           b.runId ??= e.runId;
           b.state = e.status === "ok" ? "finished" : e.status;
@@ -426,8 +497,6 @@ export function groupProcess(
       }
       case "user":
         close(e.pending === true ? "live" : "ended");
-        // a message taken in by the going run (queued, or not yet) stays in the turn
-        if (!s.inRun) endTurn();
         out.push(e);
         break;
       case "task":
@@ -442,7 +511,6 @@ export function groupProcess(
     }
   }
   close("live");
-  endTurn();
 
   // The model plans the next step (spec §1.3, the planning row): the latest block ends in the
   // capybara while it is the run's live tail. At the start of a stretch, a block of its own
@@ -525,6 +593,7 @@ export function groupProcess(
       e.pinned = [];
     }
   }
+  reportThreadOrder(result);
   return result;
 }
 

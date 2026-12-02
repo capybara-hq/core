@@ -15,6 +15,7 @@ import {
   USAGE_SUBSCRIBERS_TTL_MS,
   UsageSubscribers,
 } from "../../src/extensions/usage-subscribers.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { KERNEL_BUS } from "../../src/infra/tokens.js";
 import type { KernelOverride } from "../../src/overrides.js";
@@ -166,7 +167,9 @@ async function writeUsage(k: TestKernel, conv: string, key: string): Promise<Con
       cacheWriteTokens: 0,
     },
   };
-  const { written } = await k.app.get(StepLog).appendReported(conv, [event]);
+  const { written } = await withOrgScope(orgId, () =>
+    k.app.get(StepLog).appendReported(conv, [event]),
+  );
   const [e] = written;
   if (!e) throw new Error("usage not appended");
   return e;
@@ -331,7 +334,9 @@ describe("a subscriber is enabled", () => {
     expect(res.statusCode, res.body).toBe(200);
     const c = embedConsumer().ctx;
     if (!c) throw new Error("embed-consumer is not set up");
-    await c.models.embed({ orgId, purpose: PURPOSE, input: ["t1", "t2"] });
+    await withOrgScope(orgId, () =>
+      c.models.embed({ orgId, purpose: PURPOSE, input: ["t1", "t2"] }),
+    );
     const row = await db
       .selectFrom("model_usage")
       .select(["id", "reported_at"])

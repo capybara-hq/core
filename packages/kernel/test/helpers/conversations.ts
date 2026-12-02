@@ -20,6 +20,7 @@ import type { LogContentBlock } from "../../src/conversations/events.js";
 import { ConversationQueue } from "../../src/conversations/queue.service.js";
 import { ApiError, errorBody } from "../../src/errors.js";
 import type { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
@@ -129,7 +130,8 @@ export function conversationsFor(
   return new ConversationsService(
     {
       initialize: refuse("permission initialization"),
-      lockInitial: refuse("permission initialization"),
+      lockInitial: async () => {},
+      defaultProfile: async () => "approve-for-me",
     },
     h.db,
     d.eventLog,
@@ -197,7 +199,9 @@ export async function seedQueued(
     json: () => JSON.parse(JSON.stringify(value)),
   });
   try {
-    const out = await app.get(ConversationQueue).add(orgId, conversationId, accountId, input);
+    const out = await withOrgScope(orgId, () =>
+      app.get(ConversationQueue).add(orgId, conversationId, accountId, input),
+    );
     return answer(out.created ? 201 : 200, {
       item: out.item,
       ...(out.event !== undefined && { event: out.event }),

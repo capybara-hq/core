@@ -757,10 +757,13 @@ export type ItemConfirmations = ReadonlyMap<
 
 /**
  * Per item id: is its extension waiting for a person's confirmation (pending) and the permission
- * digest to confirm. Pending when the extension is not installed on the deployment, when the
- * installed version's permission set is not covered by the stored snapshot, or (a builtin item)
- * when the snapshot is the bootstrap step's, never confirmed by a person. Items whose latest
- * version has no extension are never pending.
+ * digest to confirm. Pending when the extension is not installed on the deployment, or when the
+ * installed version's permission set is not covered by the stored snapshot. A snapshot the
+ * bootstrap step wrote is consent like any other: the super admin's bootstrap manifests pin that
+ * version, so it covers exactly the pinned version's permissions (audited
+ * `extension.permissions_approved`, source `bootstrap`), and a version off the pin asking for more
+ * is pending as for any install (core#1226). Items whose latest version has no extension are never
+ * pending.
  */
 export async function itemConfirmations(
   admin: ExtensionAdmin,
@@ -792,10 +795,7 @@ export async function itemConfirmations(
       out.set(item.id, { pending: true, permissionsHash: await admin.packageReviewHash(sha) });
       continue;
     }
-    const pending =
-      v.snapshot === null ||
-      blockingKeys(v.added).length > 0 ||
-      (item.builtin && v.snapshot.source === "bootstrap");
+    const pending = v.snapshot === null || blockingKeys(v.added).length > 0;
     out.set(item.id, {
       pending,
       permissionsHash: pending && v.error === undefined ? v.reviewHash : null,

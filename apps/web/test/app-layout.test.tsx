@@ -74,9 +74,18 @@ function shellRoutes(readiness: typeof READY, extra: Parameters<typeof serverRou
     // what the setup step /agents/new prefetches (the agent form's reads)
     [`GET ${O}/models`]: () => json(200, { providers: [] }),
     [`GET ${O}/models/catalog`]: () => json(200, { providers: [] }),
+    [`GET ${O}/catalog`]: () => json(200, { items: [] }),
     [`GET ${O}/extensions`]: () => json(200, { extensions: [] }),
     [`GET ${O}/connectors`]: () => json(200, { connectors: [] }),
+    [`GET ${O}/components?kind=connector_template`]: () => json(200, { components: [] }),
+    [`GET ${O}/connectors/kinds`]: () => json(200, { kinds: [] }),
+    [`GET ${O}/connectors/c1`]: () => json(404, { error: { code: "not_found" } }),
+    [`GET ${O}/settings`]: () => json(200, { settings: {} }),
+    [`GET ${O}/devices`]: () => json(200, { devices: [] }),
+    [`GET ${O}/devices/d1`]: () => json(404, { error: { code: "not_found" } }),
+    [`GET ${O}/devices/d1/projects`]: () => json(200, { projects: [] }),
     [`GET ${O}/skills`]: () => json(200, { skills: [] }),
+    [`GET ${O}/skills/s1`]: () => json(404, { error: { code: "not_found" } }),
     [`GET ${O}/agent-templates`]: () => json(200, { templates: [] }),
     [`GET ${O}/agents`]: () => json(200, { agents: [] }),
     [`GET ${O}/members`]: () => json(200, { members: [] }),
@@ -84,6 +93,12 @@ function shellRoutes(readiness: typeof READY, extra: Parameters<typeof serverRou
     [`GET ${O}/files/limits`]: () => json(200, { available: false }),
     // and the setup step /settings/models (the purposes)
     [`GET ${O}/model-purposes`]: () => json(200, { purposes: [] }),
+    // and the org settings (#1226: /settings/organization, /settings/audit; /settings/automations
+    // reads before its redirect)
+    [`GET ${O}/network-allowances`]: () => json(200, { allowances: [] }),
+    [`GET ${O}/automations?all=true`]: () => json(200, { automations: [] }),
+    [`GET ${O}/audit?limit=20`]: () => json(200, { events: [], next: null }),
+    [`GET ${O}/automations/event-sources`]: () => json(200, { sources: [] }),
     // and the admin console's /admin/extensions (the deployment's extensions)
     "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
     ...extra,
@@ -102,12 +117,31 @@ afterEach(() => vi.unstubAllGlobals());
 describe("the (app) layout's setup redirect", () => {
   it("a route that is no setup route goes to / while the org is not ready", async () => {
     shellRoutes(NOT_READY);
-    await expect(layoutAt("/connectors?tab=mine")).rejects.toThrow("REDIRECT /");
+    await expect(layoutAt("/agents?tab=mine")).rejects.toThrow("REDIRECT /");
+    // automations wait for an agent (#1226: the settings nav shows them disabled)
+    shellRoutes(NOT_READY);
+    await expect(layoutAt("/settings/automations")).rejects.toThrow("REDIRECT /");
   });
 
   it("setup routes (home, steps) and the admin console render; a ready org renders anything", async () => {
     // `/` is the setup home; the old `/chat` is redirected to it by next.config before the layout
-    for (const path of ["/", "/settings/models", "/agents/new", "/admin/extensions"]) {
+    for (const path of [
+      "/",
+      "/settings/models",
+      "/agents/new",
+      "/settings/sandbox",
+      // the org settings render in the setup frame too (#1226)
+      "/settings/organization",
+      "/settings/audit",
+      "/connectors",
+      "/connectors/install",
+      "/connectors/c1",
+      "/skills",
+      "/skills/s1",
+      "/devices",
+      "/devices/d1",
+      "/admin/extensions",
+    ]) {
       shellRoutes(NOT_READY);
       await expect(layoutAt(path), path).resolves.toBeTruthy();
     }

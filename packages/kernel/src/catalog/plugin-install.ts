@@ -1242,7 +1242,10 @@ export class PluginInstaller {
    * transaction (`put` joins it): "enabled before" is decided under the org row lock (already
    * enabled: `put` writes nothing, the config is untouched, the component is recorded as not
    * created), and the ledger row is written before the COMMIT, so no concurrent uninstall fits
-   * between enabling and recording. Used by the install and the upgrade.
+   * between enabling and recording. Used only by a fresh install (and a dependency the install or a
+   * platform update adds): a platform update of an installed plugin and switching an installed
+   * plugin on again never call it, so an extension the org switched off stays off (extension switch
+   * spec 2026-12-02 §3.2).
    */
   @Transactional()
   async enableExtension(
@@ -2334,8 +2337,8 @@ export class PluginInstaller {
    * connector from the template yet (one a switch-off kept is reused, left as it is). Created like
    * an install's ({@link planConnector}, `createDeferredIn`: no outbound call, `needs_config` when
    * it needs an org credential or OAuth client) and recorded on the install. Returns its id, or
-   * undefined when none was created. `actor` null: the kernel itself (the startup reconciliation,
-   * `TemplateConnectorReconciler`), which checks the template is on and holds the org lock.
+   * undefined when none was created. `actor` null: the kernel itself (`TemplateConnectorEnsurer`),
+   * which checks the template is on and holds the org lock.
    */
   @Transactional({ propagation: "mandatory" })
   async createSwitchedOnTemplateConnectorIn(

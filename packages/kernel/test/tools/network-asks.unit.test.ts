@@ -51,7 +51,6 @@ const unattended = (mode: "fail" | "wait", trial = false): UnattendedRun => ({
   taskRunId: "tr",
   trial,
   unattendedAsk: mode,
-  forbiddenTools: [],
 });
 
 describe("note texts (spec §6.6, §8.3)", () => {

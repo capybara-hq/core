@@ -247,6 +247,7 @@ describe("ctx.models.embed", () => {
       provider: "model-embed-probe",
       model: "probe-embed",
       input_tokens: 10,
+      price_snapshot: { version: 1, status: "unpriced", currency: "USD" },
     });
     // usage-b subscribes to usage.report and is enabled in the org: delivered once, then marked
     await waitFor(async () => (await seenB(row?.id as string)) === 1, 15_000, "delivery");

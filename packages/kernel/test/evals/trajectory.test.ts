@@ -6,7 +6,7 @@ import type {
   EventPayload,
 } from "../../src/conversations/events.js";
 import { buildTrajectory } from "../../src/evals/trajectory.js";
-import { costOf, type ModelPrice, type PriceTable, priceKey } from "../../src/models/prices.js";
+import { costOf, type ModelPrice } from "../../src/models/prices.js";
 
 const T0 = Date.parse("2026-10-22T08:00:00.000Z");
 const at = (ms: number) => new Date(T0 + ms);
@@ -65,8 +65,41 @@ const PRICE_M2: ModelPrice = {
   cacheReadPerMTok: null,
   cacheWritePerMTok: null,
 };
-const table = (...ps: ModelPrice[]): PriceTable =>
-  new Map(ps.map((p) => [priceKey(p.provider, p.model), p]));
+function pricedTrajectory(events: ConversationEvent[], ...prices: ModelPrice[]) {
+  return buildTrajectory(
+    events.map((event) => {
+      if (event.type !== "usage") return event;
+      const price = prices.find(
+        (p) => p.provider === event.payload.provider && p.model === event.payload.model,
+      );
+      return price === undefined
+        ? event
+        : {
+            ...event,
+            payload: {
+              ...event.payload,
+              priceSnapshot: {
+                version: 1,
+                status: "priced",
+                currency: "USD",
+                inputPerMTok: String(price.inputPerMTok),
+                outputPerMTok: String(price.outputPerMTok),
+                cacheReadPerMTok:
+                  price.cacheReadPerMTok === null ? null : String(price.cacheReadPerMTok),
+                cacheWritePerMTok:
+                  price.cacheWritePerMTok === null ? null : String(price.cacheWritePerMTok),
+                cacheWritePerMTokByTtl: Object.fromEntries(
+                  Object.entries(price.cacheWritePerMTokByTtl ?? {}).map(([ttl, rate]) => [
+                    ttl,
+                    String(rate),
+                  ]),
+                ),
+              },
+            },
+          };
+    }),
+  );
+}
 
 const U0 = usage(1000, 200, 500, 100);
 const U1 = usage(2000, 50, 0, 0);
@@ -248,7 +281,7 @@ describe("costOf", () => {
 
 describe("buildTrajectory", () => {
   it("失败尝试 + 兜底成功、需审批的工具、AskUserQuestion：延迟、审批链与成本", () => {
-    const runs = buildTrajectory(scenario(), table(PRICE_M1, PRICE_M2));
+    const runs = pricedTrajectory(scenario(), PRICE_M1, PRICE_M2);
     expect(runs).toHaveLength(1);
     const run = runs[0];
     if (!run) throw new Error("no run");
@@ -290,7 +323,7 @@ describe("buildTrajectory", () => {
       usage: U0,
     });
     expect(ok?.request.maxOutputTokens).toBe(1024);
-    expect(ok?.cost).toBeCloseTo(costOf(U0, PRICE_M2) ?? Number.NaN, 12);
+    expect(ok?.cost?.amounts.USD).toBe("0.0026");
     expect(s0.text).toBe("Let me check.");
     expect(s0.stopReason).toBe("tool_use");
 
@@ -336,8 +369,40 @@ describe("buildTrajectory", () => {
     expect(run.totals.modelCalls).toBe(3);
     expect(run.totals.toolCalls).toBe(2);
     expect(run.totals.durationMs).toBe(5690);
-    const expected = (costOf(U0, PRICE_M2) ?? 0) + (costOf(U1, PRICE_M1) ?? 0);
-    expect(run.totals.cost).toBeCloseTo(expected, 12);
+    expect(run.totals.cost.amounts.USD).toBe("0.00935");
+  });
+
+  it("projects incomplete historical usage safely and keeps image output separate", () => {
+    const { e, events } = log();
+    e(10, "r1", {
+      type: "run_started",
+      payload: {
+        agentVersion: 1,
+        model: { provider: "p", model: "m1" },
+        triggerAccountId: "acc-1",
+      },
+    });
+    e(20, "r1", {
+      type: "usage",
+      payload: {
+        step: 0,
+        purpose: "image",
+        inputTokens: 6.5,
+        cacheReadTokens: "bad",
+        outputImages: 2,
+      },
+    } as unknown as ConversationEventBody);
+    const [run] = buildTrajectory(events);
+    expect(run?.totals).toMatchObject({
+      usage: {
+        inputTokens: 7,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        outputImages: 2,
+      },
+      cost: { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 7 },
+    });
   });
 
   it("prices a trajectory's recorded write tiers", () => {
@@ -347,24 +412,43 @@ describe("buildTrajectory", () => {
         : e,
     );
     const price = { ...PRICE_M2, cacheWritePerMTokByTtl: { 3600: 8 } };
-    const [run] = buildTrajectory(events, table(PRICE_M1, price));
-    expect(run?.steps[0]?.modelCalls[1]?.cost).toBeCloseTo(
-      (1000 + 200 * 5 + 500 + 100 * 8) / 1e6,
-      12,
-    );
+    const [run] = pricedTrajectory(events, PRICE_M1, price);
+    expect(run?.steps[0]?.modelCalls[1]?.cost?.amounts.USD).toBe("0.0033");
     expect(run?.steps[0]?.modelCalls[1]?.usage?.cacheWriteByTtl).toEqual([
       { ttl: 3600, tokens: 100 },
     ]);
   });
 
-  it("没有价格：每次调用与合计的 cost 都是 null；部分有价也算不出合计", () => {
-    const none = buildTrajectory(scenario(), new Map());
-    const run = none[0];
-    expect(run?.totals.cost).toBeNull();
-    for (const s of run?.steps ?? []) for (const c of s.modelCalls) expect(c.cost).toBeNull();
-    const partial = buildTrajectory(scenario(), table(PRICE_M1))[0];
-    expect(partial?.steps[1]?.modelCalls[0]?.cost).not.toBeNull();
-    expect(partial?.totals.cost).toBeNull();
+  it("shows the known subtotal and preserves distinct coverage counts in trajectories", () => {
+    const events = scenario().map(
+      (event): ConversationEvent =>
+        event.type === "usage" && event.payload.model === "m1"
+          ? {
+              ...event,
+              payload: {
+                ...event.payload,
+                priceSnapshot: { version: 1, currency: "USD", status: "unpriced" },
+              },
+            }
+          : event,
+    );
+    const [unknown] = buildTrajectory(events);
+    expect(unknown?.totals.cost).toEqual({
+      amounts: {},
+      unpricedTokens: 2050,
+      historicalUnknownTokens: 1800,
+    });
+    const [run] = pricedTrajectory(events, PRICE_M1);
+    expect(run?.steps[0]?.modelCalls[1]?.cost).toEqual({
+      amounts: {},
+      unpricedTokens: 0,
+      historicalUnknownTokens: 1800,
+    });
+    expect(run?.totals.cost).toEqual({
+      amounts: { USD: "0.00675" },
+      unpricedTokens: 0,
+      historicalUnknownTokens: 1800,
+    });
   });
 
   it("拒绝的审批、超时的提问、失败与进行中的运行", () => {
@@ -474,7 +558,7 @@ describe("buildTrajectory", () => {
     // 从未开始的运行（排队时被中止）不出现
     e(120, "r3", { type: "run_aborted", payload: { byAccountId: "b", reason: "user" } });
 
-    const runs = buildTrajectory(events, table(PRICE_M1));
+    const runs = pricedTrajectory(events, PRICE_M1);
     expect(runs.map((r) => r.runId)).toEqual(["r1", "r2"]);
     const [r1, r2] = runs;
     expect(r1?.end).toEqual({ kind: "failed", detail: "model.overloaded" });
@@ -501,7 +585,7 @@ describe("buildTrajectory", () => {
     expect(r2?.totals.durationMs).toBeNull();
     expect(r2?.steps[0]?.modelCalls[0]).toMatchObject({ outcome: "pending", latencyMs: null });
     // 没有成功调用：合计成本为 0（没有需要定价的用量）
-    expect(r2?.totals.cost).toBe(0);
+    expect(r2?.totals.cost).toEqual({ amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 0 });
   });
 
   it("a question skipped by a message: outcome skipped, the message's seq, the author", () => {
@@ -559,7 +643,7 @@ describe("buildTrajectory", () => {
         skippedBySeq: messageSeq,
       },
     });
-    const [r1] = buildTrajectory(events, table(PRICE_M1));
+    const [r1] = pricedTrajectory(events, PRICE_M1);
     expect(r1?.steps[0]?.toolCalls[0]?.question).toEqual({
       questionId: "qy",
       askedAt: iso(40),
@@ -591,7 +675,7 @@ describe("buildTrajectory", () => {
       payload: { step: 0, content: [{ type: "text", text: "par" }], stopReason: "aborted" },
     });
     e(30, "r1", { type: "run_aborted", payload: { byAccountId: "a", reason: "user" } });
-    const [run] = buildTrajectory(events, new Map());
+    const [run] = buildTrajectory(events);
     expect(run?.end).toEqual({ kind: "aborted", detail: "user" });
     expect(run?.steps[0]?.modelCalls[0]?.outcome).toBe("failed");
     expect(run?.steps[0]?.text).toBe("par");
@@ -629,11 +713,11 @@ describe("buildTrajectory", () => {
     });
     e(400, "r1", { type: "usage", payload: { step: 0, provider: "p", model: "m1", ...U1 } });
     e(410, "r1", { type: "run_finished", payload: { reason: "completed", consumedUpToSeq: 0 } });
-    const [run] = buildTrajectory(events, table(PRICE_M1));
+    const [run] = pricedTrajectory(events, PRICE_M1);
     const [first, second] = run?.steps[0]?.modelCalls ?? [];
     expect(first?.outcome).toBe("failed");
     expect(second).toMatchObject({ outcome: "ok", latencyMs: 300, usage: U1 });
-    expect(second?.cost).toBe(costOf(U1, PRICE_M1));
+    expect(second?.cost?.amounts.USD).toBe("0.00675");
     expect(run?.steps[0]?.text).toBe("new");
     expect(run?.totals.usage).toEqual(U1);
   });
@@ -710,7 +794,7 @@ describe("buildTrajectory: hook denials", () => {
       type: "run_failed",
       payload: { error: { code: "run.hook_denied", message: "blocked" } },
     });
-    const [run] = buildTrajectory(events, table());
+    const [run] = buildTrajectory(events);
     const [s1, s2] = run?.steps ?? [];
     expect(s1?.toolCalls[0]?.hookDenied).toEqual({
       plugin: "guard",
@@ -774,16 +858,12 @@ describe("buildTrajectory: hook denials", () => {
       payload: { step: 2, provider: "p", model: "m1", ...U1, purpose: "compaction" },
     });
     e(50, "r1", { type: "run_finished", payload: { reason: "completed", consumedUpToSeq: 1 } });
-    const [run] = buildTrajectory(events, table(PRICE_M1));
+    const [run] = pricedTrajectory(events, PRICE_M1);
     expect(run?.steps.map((s) => s.step)).toEqual([1]);
     expect(run?.steps[0]?.modelCalls[0]?.usage).toEqual(U1);
     expect(run?.totals.modelCalls).toBe(1);
     expect(run?.totals.usage).toEqual(usage(5000, 300, 500, 100));
-    const price = PRICE_M1;
-    expect(run?.totals.cost).toBeCloseTo(
-      (costOf(U0, price) as number) + 2 * (costOf(U1, price) as number),
-      10,
-    );
+    expect(run?.totals.cost.amounts.USD).toBe("0.020025");
   });
 
   it("a compact run has no step: its chunked compaction usages sum into the run's totals", () => {
@@ -828,16 +908,13 @@ describe("buildTrajectory: hook denials", () => {
       payload: { coversUpToSeq: 0, text: "summary", savedTokens: 5000, step: 0 },
     });
     e(400, "r9", { type: "run_finished", payload: { reason: "completed", consumedUpToSeq: 0 } });
-    const [run] = buildTrajectory(events, table(PRICE_M1));
+    const [run] = pricedTrajectory(events, PRICE_M1);
     // no model step to pair: the usage lands in the totals only
     expect(run?.steps).toEqual([]);
     expect(run?.totals.modelCalls).toBe(0);
     expect(run?.totals.toolCalls).toBe(0);
     expect(run?.totals.usage).toEqual(usage(3000, 250, 500, 100));
-    expect(run?.totals.cost).toBeCloseTo(
-      (costOf(U0, PRICE_M1) as number) + (costOf(U1, PRICE_M1) as number),
-      10,
-    );
+    expect(run?.totals.cost.amounts.USD).toBe("0.013275");
     expect(run?.end).toEqual({ kind: "finished", detail: "completed" });
   });
 
@@ -929,7 +1006,7 @@ describe("buildTrajectory: hook denials", () => {
         triggerAccountId: "acc-1",
       },
     });
-    const runs = buildTrajectory(events, table());
+    const runs = buildTrajectory(events);
     expect(runs.map((r) => r.skillFork)).toEqual([
       {
         invokedSeq: s1,

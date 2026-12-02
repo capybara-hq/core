@@ -44,6 +44,7 @@ import {
   type IssueText,
   type ItemDraft,
   type ItemSecretNode,
+  isEditedPath,
   itemText,
   itemTitle,
   mapIssues,
@@ -62,6 +63,8 @@ import {
 } from "./model";
 
 export type { ConfigSecretEntry, FieldMeta, NodeProblem };
+
+const EMPTY_EDITED: ReadonlySet<string> = new Set();
 
 /** What the form reports on every change (and once on mount). */
 export interface ConfigFormState {
@@ -142,6 +145,25 @@ export function ConfigForm({
     });
   }, [result, entries, draft, baseline]);
 
+  // Paths edited since the current `issues` array arrived; a new `issues` reference
+  // (e.g. from a failed save) resets the set so fresh server issues show again.
+  const issuesRef = useRef(issues);
+  issuesRef.current = issues;
+  const [editedState, setEditedState] = useState<{
+    issues: readonly ConfigIssue[];
+    ids: ReadonlySet<string>;
+  }>({ issues, ids: EMPTY_EDITED });
+  const edited = editedState.issues === issues ? editedState.ids : EMPTY_EDITED;
+  const markEdited = useCallback((segs: readonly Segment[]) => {
+    const id = nodeId(segs);
+    setEditedState((prev) => {
+      const base = prev.issues === issuesRef.current ? prev.ids : EMPTY_EDITED;
+      if (base.has(id))
+        return prev.issues === issuesRef.current ? prev : { issues: issuesRef.current, ids: base };
+      return { issues: issuesRef.current, ids: new Set(base).add(id) };
+    });
+  }, []);
+
   // Server issues in the page's words: the kernel's generated English never reaches the form.
   const issueWords = (x: IssueText): string =>
     x.limit !== undefined ? t(`errors.${x.key}`, { limit: x.limit }) : t(`errors.${x.key}`);
@@ -151,13 +173,18 @@ export function ConfigForm({
     () => mapIssues(tree, result.value, issues, (x) => issueWordsRef.current(x)),
     [tree, result, issues],
   );
+  const messages = new Map<string, string>();
+  for (const [id, message] of mapped.byNode) {
+    if (!isEditedPath(id, edited)) messages.set(id, message);
+  }
   const ctx: Ctx = {
     meta,
     disabled,
     value: result.value,
-    messages: new Map(mapped.byNode),
+    messages,
     fresh: fresh.current,
     touch,
+    markEdited,
   };
   // Client problems: type and limit problems at once, missing values (an empty field, a list
   // without its items) once the person edited.
@@ -196,7 +223,17 @@ interface Ctx {
   fresh: Set<string>;
   /** A field was left (or picked): its missing-value message may show. */
   touch(segs: readonly Segment[]): void;
+  /** Marks `segs` edited since the current server issues arrived. */
+  markEdited(segs: readonly Segment[]): void;
 }
+
+/** Marks `segs` edited (clearing stale server issues on it) before updating the draft. */
+const edit =
+  (set: SetDraft, ctx: Ctx, segs: readonly Segment[]): SetDraft =>
+  (u) => {
+    ctx.markEdited(segs);
+    set(u);
+  };
 
 /**
  * Sets a node's draft: a draft, or an update of the latest one. Every level composes updates
@@ -415,6 +452,7 @@ function NodeField({
 
 function ScalarField({ node, draft, set, segs, ctx }: NodeProps & { node: ScalarNode }) {
   const t = useTranslations("configForm");
+  const update = edit(set, ctx, segs);
   const off = isLocked(node, ctx);
   const help = useHelp(node, segs, ctx);
   const error = ctx.messages.get(nodeId(segs));
@@ -429,7 +467,7 @@ function ScalarField({ node, draft, set, segs, ctx }: NodeProps & { node: Scalar
             label={node.label}
             value={text}
             disabled={off}
-            onChange={(v) => set({ t: "text", text: v })}
+            onChange={(v) => update({ t: "text", text: v })}
             options={options.map((o) => ({
               value: o.token,
               label: o.label,
@@ -445,7 +483,7 @@ function ScalarField({ node, draft, set, segs, ctx }: NodeProps & { node: Scalar
           value={text}
           disabled={off}
           onChange={(e) => {
-            set({ t: "text", text: e.target.value });
+            update({ t: "text", text: e.target.value });
             ctx.touch(segs);
           }}
           options={[
@@ -466,7 +504,7 @@ function ScalarField({ node, draft, set, segs, ctx }: NodeProps & { node: Scalar
             label={node.label}
             checked={bool === true}
             disabled={off}
-            onChange={(v) => set({ t: "bool", value: v })}
+            onChange={(v) => update({ t: "bool", value: v })}
           />
           {error !== undefined ? (
             <Text variant="small" tone="fail" icon="circle-alert">
@@ -488,7 +526,7 @@ function ScalarField({ node, draft, set, segs, ctx }: NodeProps & { node: Scalar
         { value: "off", label: t("tristate.off") },
       ];
       const pick = (x: string) =>
-        set({ t: "bool", value: x === "default" ? undefined : x === "on" });
+        update({ t: "bool", value: x === "default" ? undefined : x === "on" });
       return (
         <NodeField node={node} segs={segs} ctx={ctx}>
           {off ? (
@@ -505,7 +543,7 @@ function ScalarField({ node, draft, set, segs, ctx }: NodeProps & { node: Scalar
           label={node.label}
           checked={bool === true}
           disabled={off}
-          onChange={(v) => set({ t: "bool", value: v })}
+          onChange={(v) => update({ t: "bool", value: v })}
         />
       </NodeField>
     );
@@ -518,7 +556,7 @@ function ScalarField({ node, draft, set, segs, ctx }: NodeProps & { node: Scalar
           value={text}
           disabled={off}
           {...(node.placeholder !== undefined && { placeholder: node.placeholder })}
-          onChange={(e) => set({ t: "text", text: e.target.value })}
+          onChange={(e) => update({ t: "text", text: e.target.value })}
           onBlur={() => ctx.touch(segs)}
         />
       </NodeField>
@@ -535,7 +573,7 @@ function ScalarField({ node, draft, set, segs, ctx }: NodeProps & { node: Scalar
         disabled={off}
         {...(node.placeholder !== undefined && { placeholder: node.placeholder })}
         {...(node.unit !== undefined && { suffix: node.unit })}
-        onChange={(e) => set({ t: "text", text: e.target.value })}
+        onChange={(e) => update({ t: "text", text: e.target.value })}
         onBlur={() => ctx.touch(segs)}
       />
     </NodeField>
@@ -544,6 +582,7 @@ function ScalarField({ node, draft, set, segs, ctx }: NodeProps & { node: Scalar
 
 function JsonField({ node, draft, set, segs, ctx }: NodeProps) {
   const t = useTranslations("configForm");
+  const update = edit(set, ctx, segs);
   return (
     <NodeField
       node={node}
@@ -556,7 +595,7 @@ function JsonField({ node, draft, set, segs, ctx }: NodeProps) {
         rows={4}
         value={draft.t === "text" ? draft.text : ""}
         disabled={isLocked(node, ctx)}
-        onChange={(e) => set({ t: "text", text: e.target.value })}
+        onChange={(e) => update({ t: "text", text: e.target.value })}
         onBlur={() => ctx.touch(segs)}
       />
     </NodeField>
@@ -565,6 +604,7 @@ function JsonField({ node, draft, set, segs, ctx }: NodeProps) {
 
 function LinesField({ node, draft, set, segs, ctx }: NodeProps & { node: ArrayNode }) {
   const t = useTranslations("configForm");
+  const update = edit(set, ctx, segs);
   return (
     <NodeField node={node} segs={segs} ctx={ctx} help={t("linesHint")}>
       <Textarea
@@ -572,7 +612,7 @@ function LinesField({ node, draft, set, segs, ctx }: NodeProps & { node: ArrayNo
         value={draft.t === "text" ? draft.text : ""}
         disabled={isLocked(node, ctx)}
         {...(node.placeholder !== undefined && { placeholder: node.placeholder })}
-        onChange={(e) => set({ t: "text", text: e.target.value })}
+        onChange={(e) => update({ t: "text", text: e.target.value })}
         onBlur={() => ctx.touch(segs)}
       />
     </NodeField>
@@ -618,6 +658,7 @@ function Group({
 
 function RecordField({ node, draft, set, segs, ctx }: NodeProps & { node: RecordNode }) {
   const t = useTranslations("configForm");
+  const update = edit(set, ctx, segs);
   return (
     <Group node={node} segs={segs} ctx={ctx}>
       <KeyValueEditor
@@ -626,7 +667,7 @@ function RecordField({ node, draft, set, segs, ctx }: NodeProps & { node: Record
         valueLabel={t("value")}
         value={draft.t === "record" ? draft.rows : []}
         disabled={isLocked(node, ctx)}
-        onChange={(rows) => set({ t: "record", rows })}
+        onChange={(rows) => update({ t: "record", rows })}
       />
     </Group>
   );
@@ -712,12 +753,13 @@ function ArrayField({ node, draft, set, segs, ctx }: NodeProps & { node: ArrayNo
           const preset = node.presets.find((p) => p.id === presetId);
           const added = { key: newItemKey(), draft: newItemDraft(node, preset?.values) };
           ctx.fresh.add(added.key);
-          set((prev) => ({ t: "array", items: [...itemsOf(prev), added] }));
+          edit(set, ctx, segs)((prev) => ({ t: "array", items: [...itemsOf(prev), added] }));
         }}
         onRemove={(key) => {
           let removed: ItemDraft | undefined;
           let at = 0;
-          set((prev) => {
+          const update = edit(set, ctx, segs);
+          update((prev) => {
             const list = itemsOf(prev);
             at = list.findIndex((x) => x.key === key);
             removed = list[at];
@@ -725,7 +767,7 @@ function ArrayField({ node, draft, set, segs, ctx }: NodeProps & { node: ArrayNo
           });
           // Put the item back into the latest list (edits made since stay).
           return () =>
-            set((prev) => {
+            update((prev) => {
               const list = itemsOf(prev);
               if (removed === undefined || list.some((x) => x.key === key)) return prev;
               const next = [...list];
@@ -735,7 +777,7 @@ function ArrayField({ node, draft, set, segs, ctx }: NodeProps & { node: ArrayNo
         }}
         {...(node.reorder && {
           onMove: (key: string, to: number) =>
-            set((prev) => ({ t: "array", items: moved(itemsOf(prev), key, to) })),
+            edit(set, ctx, segs)((prev) => ({ t: "array", items: moved(itemsOf(prev), key, to) })),
         })}
         {...(!rows && {
           onToggle: (key: string) =>
@@ -829,13 +871,14 @@ function ItemRow({
   );
 }
 
-function RowCheckbox({ node, draft, set, ctx }: NodeProps & { node: ScalarNode }) {
+function RowCheckbox({ node, draft, set, segs, ctx }: NodeProps & { node: ScalarNode }) {
+  const update = edit(set, ctx, segs);
   return (
     <Checkbox
       label={node.label}
       checked={draft.t === "bool" && draft.value === true}
       disabled={isLocked(node, ctx)}
-      onChange={(v) => set({ t: "bool", value: v })}
+      onChange={(v) => update({ t: "bool", value: v })}
     />
   );
 }
@@ -884,7 +927,7 @@ function SecretControl({
       <Field {...common}>
         <Input
           type="password"
-          autoComplete="off"
+          autoComplete="new-password"
           value=""
           placeholder={existing ? t("secretSet") : ""}
           disabled
@@ -978,6 +1021,7 @@ function SecretControl({
 
 function SecretField({ node, draft, set, segs, ctx }: NodeProps & { node: SecretNode }) {
   const t = useTranslations("configForm");
+  const update = edit(set, ctx, segs);
   const help = useHelp(node, segs, ctx);
   const d =
     draft.t === "secret"
@@ -993,7 +1037,7 @@ function SecretField({ node, draft, set, segs, ctx }: NodeProps & { node: Secret
         value={d.rows}
         maskValues
         disabled={ctx.disabled}
-        onChange={(rows) => set({ ...d, op: "set", rows })}
+        onChange={(rows) => update({ ...d, op: "set", rows })}
       />
     ) : undefined;
   return (
@@ -1008,7 +1052,7 @@ function SecretField({ node, draft, set, segs, ctx }: NodeProps & { node: Secret
       disabled={ctx.disabled}
       op={d.op}
       text={d.text}
-      onChange={(op, text) => set({ ...d, op, text, rows: op === "set" ? d.rows : [] })}
+      onChange={(op, text) => update({ ...d, op, text, rows: op === "set" ? d.rows : [] })}
       {...(editor !== undefined && { editor })}
     />
   );
@@ -1022,6 +1066,7 @@ function ItemSecretField({
   ctx,
   itemFields = {},
 }: NodeProps & { node: ItemSecretNode }) {
+  const update = edit(set, ctx, segs);
   const d =
     draft.t === "itemSecret"
       ? draft
@@ -1042,7 +1087,7 @@ function ItemSecretField({
       disabled={ctx.disabled || (name?.t === "text" && name.text === "" && !existing)}
       op={d.op}
       text={d.text}
-      onChange={(op, text) => set({ ...d, op, text })}
+      onChange={(op, text) => update({ ...d, op, text })}
     />
   );
 }

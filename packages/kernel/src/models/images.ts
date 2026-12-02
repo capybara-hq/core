@@ -28,6 +28,7 @@ import { isExtensionEnabled } from "../extensions/enabled.js";
 import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
@@ -46,6 +47,7 @@ import {
 import { UsageReportJobs } from "../runtime/usage-report-jobs.js";
 import type { DeclaredModelPurposes } from "./embeddings.js";
 import { imageInputCaps } from "./image-usable.js";
+import { readPriceSnapshot } from "./price-snapshot.js";
 import { ModelPurposesService } from "./purposes.js";
 
 /** Standard padded base64 (the check `validateImageGenerateResult` applies to results). */
@@ -152,6 +154,18 @@ export class ModelImages {
     hooks: HookRunner | undefined,
   ): Promise<ExtensionImageGenerateResult> {
     checkExtensionRequest(request);
+    return withOrgScope(request.orgId, () =>
+      this.generateInOrg(plugin, declared, request, signal, hooks),
+    );
+  }
+
+  private async generateInOrg(
+    plugin: string,
+    declared: DeclaredModelPurposes,
+    request: ExtensionImageGenerateRequest,
+    signal: AbortSignal,
+    hooks: HookRunner | undefined,
+  ): Promise<ExtensionImageGenerateResult> {
     // a copy, read once: what the hooks see is what is sent, whatever the extension does with its
     // own request object meanwhile
     const { orgId, purpose } = request;
@@ -249,10 +263,12 @@ export class ModelImages {
     ref: { provider: string; model: string },
     res: ImageGenerateResult,
   ): Promise<void> {
+    const priceSnapshot = await readPriceSnapshot(this.kdb.db, ref);
     const row = await this.kdb.db
       .insertInto("model_usage")
       .values({
         org_id: orgId,
+        price_snapshot: JSON.stringify(priceSnapshot),
         extension: plugin,
         purpose,
         kind: "image_generation",

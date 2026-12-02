@@ -8,6 +8,7 @@ import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.
 import { createLogger } from "../../src/log.js";
 import { describeOperationPayload } from "../../src/sandbox/operation-payloads.js";
 import { truncateTables } from "../helpers/db.js";
+import { orgKernelTransaction } from "../helpers/identity.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { permissionFixture } from "../helpers/permission-policy.js";
 import { startKernel, type TestKernel } from "../helpers/runs.js";
@@ -50,7 +51,6 @@ const fixture = (
 ) => permissionFixture(k, raw, toolKey, input, staged);
 
 import { PermissionProfileStore } from "../../src/conversations/permission-profile-store.js";
-import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import { PermissionCallGrants } from "../../src/sandbox/permission-call-grants.js";
@@ -259,11 +259,14 @@ it("independent classifier receives the same normalized object and refuses repla
 
 it("exact binding is required for expansion and exact evidence retries are immutable", async () => {
   const f = await fixture();
-  const tx = k.app.get(TransactionHost),
-    grants = k.app.get(PermissionCallGrants);
+  const grants = k.app.get(PermissionCallGrants);
   let binding!: import("../../src/sandbox/permission-call-types.js").PermissionCallBinding;
-  await tx.run(async () => {
-    const subject = { orgId: f.orgId, deviceId: f.deviceId, rootConversationId: f.conversationId };
+  await orgKernelTransaction(k, f.orgId, async () => {
+    const subject = {
+      orgId: f.orgId,
+      deviceId: f.deviceId,
+      rootConversationId: f.conversationId,
+    };
     await k.app.get(PermissionAuthorityLock).acquire(subject, { kind: "admit" });
     const root = await k.app
       .get(PermissionProfileStore)
@@ -363,14 +366,14 @@ it("exact binding is required for expansion and exact evidence retries are immut
     expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toHaveLength(0);
   });
   expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toHaveLength(1);
-  await tx.run(async () => {
+  await orgKernelTransaction(k, f.orgId, async () => {
     const subject = { orgId: f.orgId, deviceId: f.deviceId, rootConversationId: f.conversationId };
     await k.app.get(PermissionAuthorityLock).acquire(subject, { kind: "write", level: "device" });
     const epochs = k.app.get(PermissionAuthorityEpochStore),
       current = await epochs.readLocked({ orgId: f.orgId, deviceId: f.deviceId });
     await epochs.bumpLocked("device", f.deviceId, current.device!);
   });
-  await tx.run(async () => {
+  await orgKernelTransaction(k, f.orgId, async () => {
     await k.app
       .get(PermissionAuthorityLock)
       .acquire(
@@ -788,9 +791,8 @@ describe("per-call hosts within the device sandbox's host ceiling", () => {
     await sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({
       deviceNetwork: { ceiling: "allowlist" },
     })}::jsonb WHERE id = ${f.orgId}`.execute(raw);
-    const tx = k.app.get(TransactionHost),
-      grants = k.app.get(PermissionCallGrants);
-    await tx.run(async () => {
+    const grants = k.app.get(PermissionCallGrants);
+    await orgKernelTransaction(k, f.orgId, async () => {
       const subject = {
         orgId: f.orgId,
         deviceId: f.deviceId,

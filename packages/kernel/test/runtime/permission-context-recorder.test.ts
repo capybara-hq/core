@@ -3,11 +3,13 @@ import { SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { newTaskId } from "../../src/background/launch.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   runOutsideTransaction,
   TransactionHost,
@@ -36,6 +38,7 @@ import { PermissionTransitions } from "../../src/sandbox/permission-transitions.
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
+import { seedAcknowledgedTask } from "../helpers/background-reservation.js";
 import { truncateTables } from "../helpers/db.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { gate, startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
@@ -172,7 +175,8 @@ const must = <T>(value: T | undefined): T => {
   if (value === undefined) throw new Error("expected a recorded permission context");
   return value;
 };
-const record = (f: ContextFixture) => recordUnder(k, f.claim, inputOf(f));
+const record = (f: ContextFixture) =>
+  withOrgScope(f.orgId, () => recordUnder(k, f.claim, inputOf(f)));
 const runErrorCode = async (p: Promise<unknown>) => {
   const error = await p.then(
     () => undefined,
@@ -182,7 +186,11 @@ const runErrorCode = async (p: Promise<unknown>) => {
   return (error as RunError).code;
 };
 const scopeRevisionOf = async (f: ContextFixture) =>
-  (await k.app.get(PermissionFacts).scope(f.orgId, f.deviceId, null, null)).scopeRevision;
+  (
+    await withOrgScope(f.orgId, () =>
+      k.app.get(PermissionFacts).scope(f.orgId, f.deviceId, null, null),
+    )
+  ).scopeRevision;
 
 describe("recorded permission context recorder", () => {
   it("records the supported restricted base authority under a real claim once, then dedupes", async () => {
@@ -227,15 +235,17 @@ describe("recorded permission context recorder", () => {
     expect(first?.idemKey).toBe(permissionContextIdemKey(must(first).payload, 0));
     expect(notify).toHaveBeenCalledWith(f.rootId, first?.seq);
     // the base rights equal what admission resolves for a new operation of this run
-    const admitted = await k.app.get(SandboxOperationAuthority).resolve(
-      {
-        orgId: f.orgId,
-        deviceId: f.deviceId,
-        holderConversationId: f.rootId,
-        actor: { accountId: f.accountId, conversationId: f.rootId, runId: f.runId },
-      },
-      "exec",
-      signal(),
+    const admitted = await withOrgScope(f.orgId, () =>
+      k.app.get(SandboxOperationAuthority).resolve(
+        {
+          orgId: f.orgId,
+          deviceId: f.deviceId,
+          holderConversationId: f.rootId,
+          actor: { accountId: f.accountId, conversationId: f.rootId, runId: f.runId },
+        },
+        "exec",
+        signal(),
+      ),
     );
     expect(admitted.filesystem).toEqual({
       kind: "scoped",
@@ -251,24 +261,22 @@ describe("recorded permission context recorder", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  // deployments hold v1 rows: the recorder reads them as v2 with a null sandbox, never rewrites them
-  it("a stored v1 prior runs fine: the next record appends v2 with its sandbox block", async () => {
+  it("after a prior with a null sandbox, the next record appends the sandbox block", async () => {
     const f = await seedContext(k, raw);
     await record(f);
     const [first] = await contexts(raw, f.rootId);
-    const { sandbox: _sandbox, ...v1 } = { ...must(first).payload, version: 1 };
+    const withoutSandbox = { ...must(first).payload, sandbox: null };
     await f.db
       .updateTable("conversation_events")
-      .set({ payload: JSON.stringify(v1) })
+      .set({ payload: JSON.stringify(withoutSandbox) })
       .where("conversation_id", "=", f.rootId)
       .where("seq", "=", must(first).seq as never)
       .execute();
-    // the producer always records the device sandbox block, which the v1 prior lacks: one v2
-    // context is appended (never a rewrite of the v1 row), then identical facts dedupe
+    // The new facts append once, and identical facts deduplicate on the next record.
     await record(f);
     let events = await contexts(raw, f.rootId);
     expect(events).toHaveLength(2);
-    expect(events[0]?.payload).toEqual(v1);
+    expect(events[0]?.payload).toEqual(withoutSandbox);
     expect(events[1]?.payload).toMatchObject({
       version: 2,
       sandbox: { boundary: "operation" },
@@ -286,15 +294,19 @@ describe("recorded permission context recorder", () => {
     const f = await seedContext(k, raw);
     const profiles = k.app.get(PermissionProfilesService);
     await record(f);
-    await profiles.set(f.orgId, f.rootId, f.accountId, {
-      profile: "approve-for-me",
-      expectedRevision: 0,
-    });
+    await withOrgScope(f.orgId, () =>
+      profiles.set(f.orgId, f.rootId, f.accountId, {
+        profile: "approve-for-me",
+        expectedRevision: 0,
+      }),
+    );
     await record(f);
-    await profiles.set(f.orgId, f.rootId, f.accountId, {
-      profile: "request-approval",
-      expectedRevision: 1,
-    });
+    await withOrgScope(f.orgId, () =>
+      profiles.set(f.orgId, f.rootId, f.accountId, {
+        profile: "request-approval",
+        expectedRevision: 1,
+      }),
+    );
     await record(f);
     let events = await contexts(raw, f.rootId);
     expect(events.map((e) => [e.payload.selectedProfile, e.payload.profileRevision])).toEqual([
@@ -324,34 +336,33 @@ describe("recorded permission context recorder", () => {
   it("a profile change records a new context without touching an admitted task's starting grant or claiming it stopped", async () => {
     const f = await seedContext(k, raw);
     await record(f);
-    const taskId = randomUUID();
+    const taskId = newTaskId();
+    await seedAcknowledgedTask(raw, {
+      id: taskId,
+      orgId: f.orgId,
+      conversationId: f.rootId,
+      triggerAccountId: f.accountId,
+      deviceId: f.deviceId,
+      runId: f.runId,
+      workingRoot: "/work",
+    });
     await f.db
-      .insertInto("background_tasks")
-      .values({
-        id: taskId,
-        org_id: f.orgId,
-        conversation_id: f.rootId,
-        sandbox_conversation_id: f.rootId,
-        run_id: f.runId,
-        call_id: randomUUID(),
-        trigger_account_id: f.accountId,
-        description: "tests",
-        command: "pnpm test",
-        output_path: "/tmp/out",
-        deadline_at: new Date(Date.now() + 3_600_000),
-        device_id: f.deviceId,
+      .updateTable("background_tasks")
+      .set({
         profile_revision: 0,
-        working_root: "/work",
         network_authority: JSON.stringify({ hosts: [], source: { kind: "base" } }),
-      } as never)
+      })
+      .where("id", "=", taskId)
       .execute();
     const task = () =>
       f.db.selectFrom("background_tasks").selectAll().where("id", "=", taskId).executeTakeFirst();
     const before = await task();
-    await k.app.get(PermissionProfilesService).set(f.orgId, f.rootId, f.accountId, {
-      profile: "approve-for-me",
-      expectedRevision: 0,
-    });
+    await withOrgScope(f.orgId, () =>
+      k.app.get(PermissionProfilesService).set(f.orgId, f.rootId, f.accountId, {
+        profile: "approve-for-me",
+        expectedRevision: 0,
+      }),
+    );
     await record(f);
     const events = await contexts(raw, f.rootId);
     expect(events.map((e) => e.payload.effectiveProfile)).toEqual([
@@ -360,7 +371,7 @@ describe("recorded permission context recorder", () => {
     ]);
     // the started task keeps its starting grant, revision and state; nothing says it stopped
     expect(await task()).toEqual(before);
-    expect(before?.status).toBe("running");
+    expect(before).toMatchObject({ status: "running", launch_state: "acknowledged" });
     const text = permissionContextText(events[1]?.payload as never);
     expect(text).toContain("Work already started keeps its starting permissions.");
     expect(text).not.toMatch(/\bstopped\b/);
@@ -391,9 +402,9 @@ describe("recorded permission context recorder", () => {
       PERMISSION_CONTEXT_RUN_ERRORS.invalid.code,
     );
     const other = await seedContext(k, raw);
-    expect(await runErrorCode(recordUnder(k, other.claim, inputOf(f)))).toBe(
-      PERMISSION_CONTEXT_RUN_ERRORS.invalid.code,
-    );
+    expect(
+      await runErrorCode(withOrgScope(f.orgId, () => recordUnder(k, other.claim, inputOf(f)))),
+    ).toBe(PERMISSION_CONTEXT_RUN_ERRORS.invalid.code);
     expect(
       await runErrorCode(
         k.app.get(TransactionHost).run(() =>
@@ -408,7 +419,9 @@ describe("recorded permission context recorder", () => {
     // the claim identity without its fence (left through runOutsideTransaction) after the claim was
     // replaced: refused before any lock (the fence is required), nothing written
     const replaced = await seedContext(k, raw);
-    await k.app.get(RunExecution).claim(replaced.rootId, replaced.runId, randomUUID());
+    await withOrgScope(replaced.orgId, () =>
+      k.app.get(RunExecution).claim(replaced.rootId, replaced.runId, randomUUID()),
+    );
     expect(
       await runErrorCode(
         k.app.get(RunExecution).withClaim(
@@ -449,12 +462,14 @@ describe("recorded permission context recorder", () => {
     const childRun = await startRun(k, raw, child, tree.accountId);
     expect(
       await runErrorCode(
-        recordUnder(k, childRun.claim, {
-          orgId: tree.orgId,
-          conversationId: child,
-          runId: childRun.runId,
-          accountId: tree.accountId,
-        }),
+        withOrgScope(tree.orgId, () =>
+          recordUnder(k, childRun.claim, {
+            orgId: tree.orgId,
+            conversationId: child,
+            runId: childRun.runId,
+            accountId: tree.accountId,
+          }),
+        ),
       ),
     ).toBe(PERMISSION_CONTEXT_RUN_ERRORS.invalid.code);
     expect(await contexts(raw, child)).toEqual([]);
@@ -484,7 +499,9 @@ describe("recorded permission context recorder", () => {
 
   it("a replaced claim, an ended or deleted run and an abort append nothing and keep their identity", async () => {
     const f = await seedContext(k, raw);
-    const replaced = await k.app.get(RunExecution).claim(f.rootId, f.runId, randomUUID());
+    const replaced = await withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).claim(f.rootId, f.runId, randomUUID()),
+    );
     expect(replaced).not.toBeNull();
     await expect(record(f)).rejects.toBeInstanceOf(ExecutionRevoked);
     // the claim fence passes (same execution id) but the run ended: the recorder's own comparison
@@ -502,7 +519,9 @@ describe("recorded permission context recorder", () => {
     const controller = new AbortController();
     const reason = new Error("stopped");
     controller.abort(reason);
-    await expect(recordUnder(k, i.claim, inputOf(i), controller.signal)).rejects.toBe(reason);
+    await expect(
+      withOrgScope(i.orgId, () => recordUnder(k, i.claim, inputOf(i), controller.signal)),
+    ).rejects.toBe(reason);
     for (const x of [f, g, h, i]) expect(await contexts(raw, x.rootId)).toEqual([]);
   });
 
@@ -634,10 +653,12 @@ describe("recorded permission context recorder", () => {
           await held.promise;
           return original(...args);
         });
-        const writer = profiles.set(f.orgId, f.rootId, f.accountId, {
-          profile: "approve-for-me",
-          expectedRevision: 0,
-        });
+        const writer = withOrgScope(f.orgId, () =>
+          profiles.set(f.orgId, f.rootId, f.accountId, {
+            profile: "approve-for-me",
+            expectedRevision: 0,
+          }),
+        );
         await entered.promise;
         const recorder = record(f);
         await waiting();
@@ -656,10 +677,12 @@ describe("recorded permission context recorder", () => {
         });
         const recorder = record(f);
         await entered.promise;
-        const writer = profiles.set(f.orgId, f.rootId, f.accountId, {
-          profile: "approve-for-me",
-          expectedRevision: 0,
-        });
+        const writer = withOrgScope(f.orgId, () =>
+          profiles.set(f.orgId, f.rootId, f.accountId, {
+            profile: "approve-for-me",
+            expectedRevision: 0,
+          }),
+        );
         await waiting();
         held.open();
         await Promise.all([writer, recorder]);
@@ -1056,9 +1079,8 @@ describe("permission context projection", () => {
     await record(f);
     const payload = must((await contexts(raw, f.rootId))[0]).payload;
     expect(payload.availability.state).toBe(state);
-    const admission = await k.app
-      .get(SandboxOperationAuthority)
-      .resolve(
+    const admission = await withOrgScope(f.orgId, () =>
+      k.app.get(SandboxOperationAuthority).resolve(
         {
           orgId: f.orgId,
           deviceId: f.deviceId,
@@ -1067,11 +1089,11 @@ describe("permission context projection", () => {
         },
         "exec",
         signal(),
-      )
-      .then(
-        () => ({ admitted: true as const }),
-        (e: unknown) => ({ refused: e instanceof Error ? e.message : String(e) }),
-      );
+      ),
+    ).then(
+      () => ({ admitted: true as const }),
+      (e: unknown) => ({ refused: e instanceof Error ? e.message : String(e) }),
+    );
     if (payload.availability.state === "supported") expect(admission).toEqual({ admitted: true });
     else expect(admission).toEqual({ refused: payload.availability.reason });
   });
@@ -1098,15 +1120,17 @@ describe("permission context projection", () => {
     expect(await runErrorCode(record(f))).toBe(PERMISSION_CONTEXT_RUN_ERRORS.actor.code);
     expect(await contexts(raw, f.rootId)).toEqual([]);
     await expect(
-      k.app.get(SandboxOperationAuthority).resolve(
-        {
-          orgId: f.orgId,
-          deviceId: f.deviceId,
-          holderConversationId: f.rootId,
-          actor: { accountId: f.accountId, conversationId: f.rootId, runId: f.runId },
-        },
-        "exec",
-        signal(),
+      withOrgScope(f.orgId, () =>
+        k.app.get(SandboxOperationAuthority).resolve(
+          {
+            orgId: f.orgId,
+            deviceId: f.deviceId,
+            holderConversationId: f.rootId,
+            actor: { accountId: f.accountId, conversationId: f.rootId, runId: f.runId },
+          },
+          "exec",
+          signal(),
+        ),
       ),
     ).rejects.toMatchObject({ code: "conversation.not_found" });
   });
@@ -1134,15 +1158,17 @@ describe("permission context projection", () => {
     // admission then waits for its shared authority locks
     const admission = host
       .run(() =>
-        k.app.get(SandboxOperationAuthority).resolve(
-          {
-            orgId: f.orgId,
-            deviceId: f.deviceId,
-            holderConversationId: f.rootId,
-            actor: { accountId: f.accountId, conversationId: f.rootId, runId: f.runId },
-          },
-          "exec",
-          signal(),
+        withOrgScope(f.orgId, () =>
+          k.app.get(SandboxOperationAuthority).resolve(
+            {
+              orgId: f.orgId,
+              deviceId: f.deviceId,
+              holderConversationId: f.rootId,
+              actor: { accountId: f.accountId, conversationId: f.rootId, runId: f.runId },
+            },
+            "exec",
+            signal(),
+          ),
         ),
       )
       .then(
@@ -1214,7 +1240,7 @@ describe("permission context projection", () => {
       runId: run.runId,
       accountId: f.accountId,
     };
-    await recordUnder(k, run.claim, input);
+    await withOrgScope(f.orgId, () => recordUnder(k, run.claim, input));
     const [event] = await contexts(raw, child);
     expect(event?.runId).toBe(run.runId);
     expect(event?.payload).toMatchObject({
@@ -1233,15 +1259,17 @@ describe("permission context projection", () => {
       },
     });
     // the same hosts admission grants this run, and nothing in the root's own log
-    const admitted = await k.app.get(SandboxOperationAuthority).resolve(
-      {
-        orgId: f.orgId,
-        deviceId: f.deviceId,
-        holderConversationId: child,
-        actor: { accountId: f.accountId, conversationId: child, runId: run.runId },
-      },
-      "exec",
-      signal(),
+    const admitted = await withOrgScope(f.orgId, () =>
+      k.app.get(SandboxOperationAuthority).resolve(
+        {
+          orgId: f.orgId,
+          deviceId: f.deviceId,
+          holderConversationId: child,
+          actor: { accountId: f.accountId, conversationId: child, runId: run.runId },
+        },
+        "exec",
+        signal(),
+      ),
     );
     expect(admitted.network).toEqual({ kind: "allowlist", hosts: ["api.example.com"] });
     expect(await contexts(raw, f.rootId)).toEqual([]);
@@ -1266,16 +1294,20 @@ describe("permission context projection", () => {
       const device = await readDevice(orgId, deviceId);
       return { ...device, hostCeiling: { kind: "hosts", hosts: ["api.example.com"] } };
     });
-    await recordUnder(k, run.claim, { ...inputOf(f), runId: run.runId });
-    const admitted = await k.app.get(SandboxOperationAuthority).resolve(
-      {
-        orgId: f.orgId,
-        deviceId: f.deviceId,
-        holderConversationId: f.rootId,
-        actor: { accountId: f.accountId, conversationId: f.rootId, runId: run.runId },
-      },
-      "exec",
-      signal(),
+    await withOrgScope(f.orgId, () =>
+      recordUnder(k, run.claim, { ...inputOf(f), runId: run.runId }),
+    );
+    const admitted = await withOrgScope(f.orgId, () =>
+      k.app.get(SandboxOperationAuthority).resolve(
+        {
+          orgId: f.orgId,
+          deviceId: f.deviceId,
+          holderConversationId: f.rootId,
+          actor: { accountId: f.accountId, conversationId: f.rootId, runId: run.runId },
+        },
+        "exec",
+        signal(),
+      ),
     );
     const [event] = await contexts(raw, f.rootId);
     expect(event?.payload.execution).toBe("scheduled");

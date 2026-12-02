@@ -73,16 +73,18 @@ test("reduced motion: the collapse is instant", async ({ page }) => {
 test("rail: icons only; 会话 opens the conversations sheet; Esc closes it and returns focus", async ({
   page,
 }) => {
-  await open(page);
-  const b = block(page, "sidebar-rail-medium");
+  await page.setViewportSize({ width: 840, height: 900 });
+  await openInteractive(page, "/dev/ui/templates/list");
+  const rail = page.locator('[data-part="sidebar"][data-mode="rail"]');
   // Icons only: no visible labels in the rail.
-  await expect(b.locator('[data-part="nav-item"] .cb-sidebar-label')).toHaveCount(0);
-  const conversations = b.getByRole("button", { name: "会话" });
+  await expect(rail.locator('[data-part="nav-item"] .cb-sidebar-label')).toHaveCount(0);
+  const conversations = rail.getByRole("button", { name: "会话" });
   const sheet = page.locator('[data-part="conversations-sheet"]');
   await expect(sheet).toHaveCount(0);
   await conversations.click();
   await expect(sheet).toHaveCount(1);
   await expect(sheet.getByRole("region", { name: "会话" })).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "关闭导航" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
   await expect(conversations).toBeFocused();
@@ -212,8 +214,7 @@ test.describe("viewport widths (full shell)", () => {
   for (const width of [1440, 1279, 840, 599, 390]) {
     test(`no horizontal page scroll at ${width}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
-      await page.goto("/dev/ui/templates/list");
-      await page.waitForLoadState("networkidle");
+      await openInteractive(page, "/dev/ui/templates/list");
       const { scroll, inner } = await page.evaluate(() => ({
         scroll: document.documentElement.scrollWidth,
         inner: window.innerWidth,
@@ -232,8 +233,7 @@ test.describe("viewport widths (full shell)", () => {
   });
   test("599: no sidebar; the floating row leads the page", async ({ page }) => {
     await page.setViewportSize({ width: 599, height: 900 });
-    await page.goto("/dev/ui/templates/list");
-    await page.waitForLoadState("networkidle");
+    await openInteractive(page, "/dev/ui/templates/list");
     await expect(page.locator('[data-part="sidebar"]')).toHaveCount(0);
     await expect(page.getByRole("button", { name: "打开导航" })).toHaveCount(0);
     await expect(page.locator('[data-part="floating-bar"]')).toBeVisible();

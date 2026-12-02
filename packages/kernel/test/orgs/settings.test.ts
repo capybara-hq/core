@@ -182,13 +182,10 @@ describe("org outsideSandbox", () => {
     expect(parseOrgSettings({ outsideSandbox: "maybe" }).outsideSandbox).toBe("off");
     expect(parseOrgSettings({ outsideSandbox: null }).outsideSandbox).toBe("off");
     expect(parseOrgSettings({}).outsideSandbox).toBeUndefined();
-    // old stored keys the publication conversion has not reached yet are read too and the
-    // narrower wins (fail closed)
-    expect(parseOrgSettings({ fullAccess: "allowed" }).outsideSandbox).toBe("allowed");
+    expect(parseOrgSettings({ fullAccess: "allowed" }).outsideSandbox).toBeUndefined();
     expect(parseOrgSettings({ autoMode: "off", outsideSandbox: "allowed" }).outsideSandbox).toBe(
-      "off",
+      "allowed",
     );
-    expect(parseOrgSettings({ fullAccess: "maybe" }).outsideSandbox).toBe("off");
   });
 
   it("the Platform tool / an API token may turn it off, never allow it", async () => {
@@ -538,6 +535,11 @@ describe("org deviceNetwork", () => {
     const s = settingsWith();
     expect(await s.deployment()).toEqual({
       outsideSandbox: { permission: "off", source: "db" },
+      allowedProfiles: {
+        value: ["request-approval", "approve-for-me", "full-access"],
+        source: "default",
+      },
+      projectReach: { ceiling: "machine", source: { ceiling: "default" } },
       deviceNetwork: {
         default: "allowlist",
         ceiling: "open",
@@ -631,84 +633,5 @@ describe("org settings audit", () => {
       .where("id", "=", orgId)
       .executeTakeFirstOrThrow();
     expect(row.settings).toMatchObject({ outsideSandbox: "off", futureKey: { enabled: true } });
-  });
-});
-
-describe("org security settings read narrow", () => {
-  const storedSettings = async () =>
-    (
-      await db
-        .selectFrom("orgs")
-        .select("settings")
-        .where("id", "=", orgId)
-        .executeTakeFirstOrThrow()
-    ).settings as Record<string, unknown>;
-  const store = (settings: unknown) =>
-    db
-      .updateTable("orgs")
-      .set({ settings: JSON.stringify(settings) })
-      .where("id", "=", orgId)
-      .execute();
-
-  it("an unreadable sandboxToolPolicy reads as ask", async () => {
-    await store({ sandboxToolPolicy: "deny" });
-    expect((await settingsWith().get(orgId)).sandboxToolPolicy).toBe("ask");
-  });
-
-  it("a write that does not save forbiddenTools keeps an unreadable list unreadable", async () => {
-    await store({ automations: { forbiddenTools: "Bash", maxRunsPerHour: 7 } });
-    const s = settingsWith();
-    await s.update(orgId, { locale: "zh" }, accountId);
-    await s.update(orgId, { automations: { enabled: false } }, accountId);
-    expect((await storedSettings()).automations).toMatchObject({
-      enabled: false,
-      maxRunsPerHour: 7,
-      forbiddenTools: "Bash",
-    });
-    // a group that is not an object: written with a null list, still unreadable
-    await store({ automations: "junk" });
-    await s.update(orgId, { locale: "zh" }, accountId);
-    expect((await storedSettings()).automations).toMatchObject({ forbiddenTools: null });
-    // saving the list fixes it, even when it saves what the list read as ([])
-    await s.update(orgId, { automations: { forbiddenTools: [] } }, accountId);
-    expect((await storedSettings()).automations).toMatchObject({ forbiddenTools: [] });
-  });
-
-  it("saving sandboxToolPolicy as what it read as repairs the stored value", async () => {
-    await store({ sandboxToolPolicy: "deny" });
-    await settingsWith().update(orgId, { sandboxToolPolicy: "ask" }, accountId);
-    expect((await storedSettings()).sandboxToolPolicy).toBe("ask");
-  });
-
-  it("the responses flag an unreadable list; the flag is never stored; a repair is audited", async () => {
-    await store({ automations: { forbiddenTools: 7 } });
-    const s = settingsWith();
-    expect((await s.get(orgId)).automations).toMatchObject({
-      forbiddenTools: [],
-      forbiddenToolsUnreadable: true,
-    });
-    // a write that keeps it unreadable says so too, and stores no flag
-    const kept = await s.update(orgId, { locale: "zh" }, accountId);
-    expect(kept.automations.forbiddenToolsUnreadable).toBe(true);
-    expect((await storedSettings()).automations).not.toHaveProperty("forbiddenToolsUnreadable");
-    const fixed = await s.update(orgId, { automations: { forbiddenTools: [] } }, accountId);
-    expect(fixed.automations).not.toHaveProperty("forbiddenToolsUnreadable");
-    expect((await s.get(orgId)).automations).not.toHaveProperty("forbiddenToolsUnreadable");
-    const details = (
-      await db
-        .selectFrom("audit_events")
-        .select("detail")
-        .where("action", "=", "org.settings_updated")
-        .execute()
-    ).map((r) => (r.detail as { repaired?: boolean }).repaired);
-    // the locale write repaired nothing; the list save did
-    expect(details).toHaveLength(2);
-    expect(details.filter((r) => r !== undefined)).toEqual([true]);
-  });
-
-  it("a write still validates forbiddenTools", () => {
-    expect(
-      OrgSettingsPatchSchema.safeParse({ automations: { forbiddenTools: "Bash" } }).success,
-    ).toBe(false);
   });
 });

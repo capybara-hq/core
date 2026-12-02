@@ -9,10 +9,12 @@ import {
 import { describe, expect, it } from "vitest";
 import {
   DEVICE_PROTOCOL_VERSION,
+  type DeviceProjectReach,
   DeviceProtocolError,
   isDeviceBootId,
   MAX_DEVICE_SHARED_PROJECT_ROOTS,
   MAX_NETWORK_BLOCKED_HOSTS,
+  negotiateDeviceProjectReach,
   parseDeviceFrame,
   parseOpResult,
   parseOwnerCeilingReport,
@@ -294,6 +296,25 @@ describe("device protocol value guards", () => {
       expect(parseHello({ ...hello, features: ["loopbackPorts", "bogus"] }).features).toEqual([
         "loopbackPorts",
       ]);
+    });
+
+    it("keeps the projectReach capability without changing the protocol major", () => {
+      expect(parseHello({ ...hello, features: ["projectReach", "bogus"] }).features).toEqual([
+        "projectReach",
+      ]);
+      expect(DEVICE_PROTOCOL_VERSION).toBe(6);
+    });
+
+    it("preserves the applied generation and ceiling on a successful reply", () => {
+      const body = {
+        ok: true,
+        result: null,
+        projectReach: { ceiling: "workspace", instanceGeneration: "1" },
+      };
+      expect(parseDeviceFrame(body, "res")).toEqual(body);
+      expect(parseDeviceFrame({ ok: true, result: null }, "res")).not.toHaveProperty(
+        "projectReach",
+      );
     });
 
     it("drops unreadable features and policy summaries", () => {
@@ -602,5 +623,36 @@ describe("project reach and project refusals", () => {
 
   it("the protocol version is the one this phase speaks", () => {
     expect(DEVICE_PROTOCOL_VERSION).toBe(6);
+  });
+});
+
+describe("project reach negotiation for a bound device", () => {
+  it.each([
+    ["machine", "machine", "owner"],
+    ["paths", "paths", "owner"],
+    ["paths", "machine", "owner"],
+    ["workspace", "paths", "owner"],
+    ["machine", "paths", "unavailable"],
+    ["paths", "workspace", "unavailable"],
+  ] satisfies [DeviceProjectReach, DeviceProjectReach, string][])(
+    "handles an owner choosing %s under a %s ceiling on older programs",
+    (projectReach, ceiling, kind) => {
+      const chosen = negotiateDeviceProjectReach({ ownerCeiling: { projectReach } }, ceiling, "42");
+      expect(chosen).toEqual(
+        kind === "owner" ? { kind } : { kind, reason: "Upgrade the device program." },
+      );
+    },
+  );
+
+  it("returns a generation-bound grant for capable programs even if the owner is already narrower", () => {
+    const device = {
+      features: ["projectReach"] as const,
+      ownerCeiling: { projectReach: "workspace" as const },
+    };
+    expect(negotiateDeviceProjectReach(device, "machine", "42")).toEqual({ kind: "owner" });
+    expect(negotiateDeviceProjectReach(device, "paths", "42")).toEqual({
+      kind: "enforce",
+      authority: { ceiling: "paths", instanceGeneration: "42" },
+    });
   });
 });

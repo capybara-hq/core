@@ -7,6 +7,7 @@ import {
 import type { Kysely } from "kysely";
 import type { PermissionContextV2 } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { PermissionContextRecorder } from "../../src/runtime/permission-context.service.js";
 import { type ExecutionClaim, RunExecution } from "../../src/runtime/run-execution.js";
@@ -16,6 +17,7 @@ import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { PermissionRuntimeReports } from "../../src/sandbox/permission-runtime-reports.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { KERNEL_VERSION } from "../../src/version.js";
+import { startClaimedRun } from "../helpers/managed-calls.js";
 import type { TestKernel } from "../helpers/runs.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
 
@@ -173,16 +175,15 @@ export async function toCloudDevice(
     .updateTable("devices")
     .set({
       provider: CLOUD_PROVIDER,
-      outer_network: JSON.stringify({ kind: "allowlist", hosts: [] }),
       network_mode: "allowlist",
       network_hosts: "[]",
       ...(opts.sandboxMode && { mode: "sandbox" as const }),
     })
     .where("id", "=", f.deviceId)
     .execute();
-  const policy = await k.app
-    .get(PermissionFacts)
-    .devicePolicy({ orgId: f.orgId, deviceId: f.deviceId });
+  const policy = await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionFacts).devicePolicy({ orgId: f.orgId, deviceId: f.deviceId }),
+  );
   const desired: AppliedLimits = {
     mode: policy.mode,
     network: { kind: policy.network.kind, hosts: [...policy.network.hosts] },
@@ -196,14 +197,16 @@ export async function toCloudDevice(
     .where("device_id", "=", f.deviceId)
     .execute();
   if (opts.evidence)
-    await k.app.get(TransactionHost).run(async () => {
-      await k.app
-        .get(PermissionAuthorityLock)
-        .acquire({ orgId: f.orgId, deviceId: f.deviceId }, { kind: "write", level: "device" });
-      await k.app
-        .get(PermissionRuntimeReports)
-        .recordSupport(f.deviceId, CLOUD_PROVIDER, CLOUD_VERSION, REPORTS[opts.report ?? "both"]);
-    });
+    await withOrgScope(f.orgId, () =>
+      k.app.get(TransactionHost).run(async () => {
+        await k.app
+          .get(PermissionAuthorityLock)
+          .acquire({ orgId: f.orgId, deviceId: f.deviceId }, { kind: "write", level: "device" });
+        await k.app
+          .get(PermissionRuntimeReports)
+          .recordSupport(f.deviceId, CLOUD_PROVIDER, CLOUD_VERSION, REPORTS[opts.report ?? "both"]);
+      }),
+    );
   return { spy, desired };
 }
 
@@ -287,19 +290,21 @@ export async function seedContext(k: TestKernel, raw: Kysely<unknown>, seed: Con
       .execute();
     // the provider's support is recorded with the kernel-built identity, as for every provider
     if (seed.report !== null)
-      await k.app.get(TransactionHost).run(async () => {
-        await k.app
-          .get(PermissionAuthorityLock)
-          .acquire({ orgId: s.orgId, deviceId }, { kind: "write", level: "device" });
-        await k.app
-          .get(PermissionRuntimeReports)
-          .recordSupport(
-            deviceId,
-            CONTEXT_PROVIDER,
-            KERNEL_VERSION,
-            REPORTS[seed.report ?? "both"],
-          );
-      });
+      await withOrgScope(s.orgId, () =>
+        k.app.get(TransactionHost).run(async () => {
+          await k.app
+            .get(PermissionAuthorityLock)
+            .acquire({ orgId: s.orgId, deviceId }, { kind: "write", level: "device" });
+          await k.app
+            .get(PermissionRuntimeReports)
+            .recordSupport(
+              deviceId,
+              CONTEXT_PROVIDER,
+              KERNEL_VERSION,
+              REPORTS[seed.report ?? "both"],
+            );
+        }),
+      );
   }
   let taskId: string | null = null;
   if (seed.scheduledRoot) taskId = await seedTask(db, s);
@@ -313,7 +318,9 @@ export async function seedContext(k: TestKernel, raw: Kysely<unknown>, seed: Con
     .where("id", "=", s.conversationId)
     .execute();
   if (seed.profile === "full-access" && seed.device !== false) {
-    const preview = await k.app.get(PermissionFacts).scope(s.orgId, deviceId, null, null);
+    const preview = await withOrgScope(s.orgId, () =>
+      k.app.get(PermissionFacts).scope(s.orgId, deviceId, null, null),
+    );
     await db
       .updateTable("conversations")
       .set({
@@ -325,7 +332,7 @@ export async function seedContext(k: TestKernel, raw: Kysely<unknown>, seed: Con
       .where("id", "=", s.conversationId)
       .execute();
   }
-  const run = await startRun(k, raw, s.conversationId, s.accountId);
+  const run = await startClaimedRun(k, raw, s.conversationId, s.accountId);
   return {
     ...s,
     rootId: s.conversationId,
@@ -382,33 +389,7 @@ export async function seedTaskRun(db: Db, orgId: string, taskId: string): Promis
   return id;
 }
 
-/** A running run of `conversationId` claimed through the real `RunExecution.claim`. */
-export async function startRun(
-  k: TestKernel,
-  raw: Kysely<unknown>,
-  conversationId: string,
-  accountId: string,
-  automationRunId: string | null = null,
-) {
-  // biome-ignore lint/suspicious/noExplicitAny: the test pool carries no schema types
-  const db = kernelDb(raw as Kysely<any>);
-  const runId = randomUUID();
-  await db
-    .insertInto("runs")
-    .values({
-      id: runId,
-      conversation_id: conversationId,
-      trigger_account_id: accountId,
-      status: "running",
-      agent_version: 1,
-      trigger_seq: 0,
-      automation_run_id: automationRunId,
-    })
-    .execute();
-  const claim = await k.app.get(RunExecution).claim(conversationId, runId, randomUUID());
-  if (!claim) throw new Error("the run could not be claimed");
-  return { runId, claim };
-}
+export { startClaimedRun as startRun };
 
 export const inputOf = (f: {
   orgId: string;

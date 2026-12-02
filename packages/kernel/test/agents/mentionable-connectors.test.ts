@@ -8,6 +8,7 @@ import {
 } from "@capybara-hq/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { CONNECTOR_TOOLS_QUEUE } from "../../src/tools/connector-tools-jobs.js";
 import {
@@ -262,11 +263,13 @@ describe("mentionable connectors", () => {
   it("service token refused", async () => {
     await connector();
     const a = await agent();
-    const { token } = await apiTokensFor(k.app.get(KernelDb).pool).createService(orgId, {
-      name: "bot",
-      role: "admin",
-      createdBy: ownerId,
-    });
+    const { token } = await withOrgScope(orgId, () =>
+      apiTokensFor(k.app.get(KernelDb).pool).createService(orgId, {
+        name: "bot",
+        role: "admin",
+        createdBy: ownerId,
+      }),
+    );
     const res = await k.http.inject({
       method: "GET",
       url: url(a),

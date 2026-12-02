@@ -23,6 +23,7 @@ import {
   dialogFooterTreeFindings,
   filtersScopeTreeFindings,
   loadMoreTreeFindings,
+  resolveWebModule,
   SIZE_BRANCH_ALLOWED,
   type SizeBranchAllowed,
   sizeBranchTreeFindings,
@@ -781,6 +782,7 @@ const QUERY_RULES = {
   freshness: "web-query-freshness",
   pageRead: "web-query-page-read",
   routeTable: "web-query-route-table",
+  routeClientImport: "web-query-route-client-import",
 } as const;
 const QUERY_SPEC = "docs/superpowers/specs/2026-11-03-web-query-cache-design.md §8";
 const QUERY_EXEMPT = /\/\/\s*query-exempt:(.*)$/;
@@ -1089,12 +1091,31 @@ function queryFindings(
   return out;
 }
 
+/** Value imports of a client module become client references when the server prefetches a route. */
+function routeTableClientImportFindings(p: ParsedFile, webSrcDir: string): Finding[] {
+  const out: Finding[] = [];
+  for (const st of (p.program.body as Node[] | undefined) ?? []) {
+    if (st.type !== "ImportDeclaration" || st.importKind === "type") continue;
+    const specifiers = st.specifiers as Node[];
+    if (specifiers.length > 0 && specifiers.every((sp) => sp.importKind === "type")) continue;
+    const spec = String((st.source as Node).value);
+    const target = resolveWebModule(spec, p.file, webSrcDir);
+    if (target === undefined) continue;
+    const imported = parseFile(target);
+    if (!isParseError(imported) && isUseClient(imported)) {
+      out.push({
+        file: p.file,
+        line: p.lineOf(st.start),
+        rule: QUERY_RULES.routeClientImport,
+        message: `${spec} starts with "use client": the route table runs on the server. Move query definitions into a shared module and keep hooks in a client module.`,
+      });
+    }
+  }
+  return out;
+}
+
 /** The `pattern` / `none` of every entry of `lib/query/routes.ts`, read from the source. */
-function routeEntries(webSrcDir: string): Map<string, { none: Node | undefined }> | undefined {
-  const file = join(webSrcDir, ROUTES_FILE);
-  if (!existsSync(file)) return undefined;
-  const p = parseFile(file);
-  if (isParseError(p)) return undefined;
+function routeEntries(p: ParsedFile): Map<string, { none: Node | undefined }> {
   const entries = new Map<string, { none: Node | undefined }>();
   walk(p.program, (n) => {
     if (n.type !== "ObjectExpression") return;
@@ -1109,9 +1130,12 @@ function routeEntries(webSrcDir: string): Map<string, { none: Node | undefined }
 
 /** web-query-route-table: every page has a ROUTES entry, and an entry without queries says why. */
 function routeTableFindings(webSrcDir: string): Finding[] {
-  const entries = routeEntries(webSrcDir);
-  if (entries === undefined) return [];
-  const out: Finding[] = [];
+  const routesFile = join(webSrcDir, ROUTES_FILE);
+  if (!existsSync(routesFile)) return [];
+  const p = parseFile(routesFile);
+  if (isParseError(p)) return [];
+  const entries = routeEntries(p);
+  const out = routeTableClientImportFindings(p, webSrcDir);
   for (const { file, isTest } of listSourceFiles(webSrcDir)) {
     const segs = relative(webSrcDir, file).split(sep);
     if (isTest || segs[0] !== "app" || (segs[1] !== "(app)" && segs[1] !== "(auth)")) continue;
@@ -1293,24 +1317,10 @@ const OLDER_KERNEL_RULE = "web-ui-older-kernel";
 const OLDER_KERNEL_RE = /older kernel|older logs|旧内核/i;
 
 /**
- * Files whose older-kernel lines wait for another branch, with the reason (a path relative to
- * `apps/web/src`).
- */
-export const OLDER_KERNEL_PENDING: readonly { file: string; reason: string }[] = [
-  {
-    file: "lib/org-settings.ts",
-    reason:
-      "the sandbox settings fields are being reworked on the devices branch (design review 2026-11-16)",
-  },
-];
-
-/**
  * The web is released with the kernel (no compatibility before 0.1.0): a branch, type or comment that
  * handles "an older kernel" (or its "older logs") is dead code. A text scan, comments included.
  */
-function olderKernelFindings(file: string, webSrcDir: string): Finding[] {
-  const rel = relative(webSrcDir, file).split(sep).join("/");
-  if (OLDER_KERNEL_PENDING.some((p) => p.file === rel)) return [];
+function olderKernelFindings(file: string): Finding[] {
   const out: Finding[] = [];
   readFileSync(file, "utf8")
     .split("\n")
@@ -1378,7 +1388,7 @@ export function checkWebUi(
   const readers = kernelReaders(webSrcDir);
   for (const { file, isTest } of listSourceFiles(webSrcDir)) {
     findings.push(...checkWebFile(file, isTest, webSrcDir, readers));
-    findings.push(...olderKernelFindings(file, webSrcDir));
+    findings.push(...olderKernelFindings(file));
   }
   findings.push(...routeTableFindings(webSrcDir));
   for (const css of listCssFiles(webSrcDir)) {

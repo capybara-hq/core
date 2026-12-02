@@ -15,6 +15,7 @@ import { GracefulShutdownModule } from "../lifecycle/graceful-shutdown.module.js
 import { GracefulShutdown } from "../lifecycle/graceful-shutdown.service.js";
 import { KERNEL_LOGGER, KERNEL_POOL } from "../tokens.js";
 import { KernelDb } from "./kernel-db.js";
+import { unscopedQueryCheck } from "./org-scope.js";
 import { TransactionHost } from "./transaction-host.js";
 import { XactLock } from "./xact-lock.js";
 
@@ -74,7 +75,7 @@ export class DatabaseModule {
                 connectTimeoutMs: db.connectTimeoutMs,
                 idleTimeoutMs: db.idleTimeoutMs,
                 onClientError: (err) => log.warn("pg client error", { err }),
-                rls: db.rls,
+                rls: db.rls === "off" && unscopedQueryCheck() ? "scoped" : db.rls,
               },
             );
           },

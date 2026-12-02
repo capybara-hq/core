@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ConversationLeakCheck } from "../../src/conversations/leak-check.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -89,15 +90,18 @@ async function event(conversationId: string, seq: number, type: string, payload:
     .execute();
 }
 
+const leaked = (conversationId: string, values: Record<string, string>) =>
+  withOrgScope(orgId, () => check.leaked(conversationId, values));
+
 describe("ConversationLeakCheck", () => {
   it("finds a value in a user message", async () => {
     const c = await conv();
     await event(c, 1, "user_message", {
       content: [{ type: "text", text: "my key is sk-live-12345678" }],
     });
-    expect(
-      await check.leaked(c, { apiKey: "sk-live-12345678", other: "never-seen-value" }),
-    ).toEqual(["apiKey"]);
+    expect(await leaked(c, { apiKey: "sk-live-12345678", other: "never-seen-value" })).toEqual([
+      "apiKey",
+    ]);
   });
 
   it("finds a value in a sub-agent's tool result, asked from the root or from a sibling", async () => {
@@ -106,8 +110,8 @@ describe("ConversationLeakCheck", () => {
     const b = await conv(root);
     const deep = await conv(a);
     await event(deep, 1, "tool_result", { output: "token=sk-deep-98765432" });
-    expect(await check.leaked(root, { k: "sk-deep-98765432" })).toEqual(["k"]);
-    expect(await check.leaked(b, { k: "sk-deep-98765432" })).toEqual(["k"]);
+    expect(await leaked(root, { k: "sk-deep-98765432" })).toEqual(["k"]);
+    expect(await leaked(b, { k: "sk-deep-98765432" })).toEqual(["k"]);
   });
 
   it("finds a value inside a longer token in an assistant message", async () => {
@@ -115,22 +119,22 @@ describe("ConversationLeakCheck", () => {
     await event(c, 1, "assistant_message", {
       content: [{ type: "text", text: "xxabcd1234efghyy" }],
     });
-    expect(await check.leaked(c, { k: "abcd1234efgh" })).toEqual(["k"]);
+    expect(await leaked(c, { k: "abcd1234efgh" })).toEqual(["k"]);
   });
 
   it("finds a value containing quotes and backslashes (stored JSON-escaped)", async () => {
     const c = await conv();
     const value = 'pa"ss\\word\nline';
     await event(c, 1, "tool_result", { output: `value ${value} end` });
-    expect(await check.leaked(c, { k: value })).toEqual(["k"]);
+    expect(await leaked(c, { k: value })).toEqual(["k"]);
   });
 
   it("finds a value with non-ASCII and control characters (stored JSON-escaped)", async () => {
     const c = await conv();
     const value = "密码-ü-\t-12345";
     await event(c, 1, "user_message", { content: [{ type: "text", text: `key ${value} end` }] });
-    expect(await check.leaked(c, { k: value })).toEqual(["k"]);
-    expect(await check.leaked(c, { k: "密码-ü-\t-54321" })).toEqual([]);
+    expect(await leaked(c, { k: value })).toEqual(["k"]);
+    expect(await leaked(c, { k: "密码-ü-\t-54321" })).toEqual([]);
   });
 
   it("does not match a value that is only in another conversation", async () => {
@@ -139,13 +143,13 @@ describe("ConversationLeakCheck", () => {
     await event(other, 1, "user_message", {
       content: [{ type: "text", text: "sk-other-12345678" }],
     });
-    expect(await check.leaked(a, { k: "sk-other-12345678" })).toEqual([]);
+    expect(await leaked(a, { k: "sk-other-12345678" })).toEqual([]);
   });
 
   it("never matches a value shorter than 8 characters", async () => {
     const c = await conv();
     await event(c, 1, "user_message", { content: [{ type: "text", text: "pw=1234567 end" }] });
-    expect(await check.leaked(c, { k: "1234567" })).toEqual([]);
+    expect(await leaked(c, { k: "1234567" })).toEqual([]);
   });
 
   it("logs no value", async () => {
@@ -153,7 +157,7 @@ describe("ConversationLeakCheck", () => {
     const secret = "sk-logcheck-ZZ-424242";
     await event(c, 1, "user_message", { content: [{ type: "text", text: secret }] });
     lines.length = 0;
-    expect(await check.leaked(c, { k: secret, m: "never-present-value" })).toEqual(["k"]);
+    expect(await leaked(c, { k: secret, m: "never-present-value" })).toEqual(["k"]);
     expect(lines.join("\n")).not.toContain(secret);
     expect(lines.join("\n")).not.toContain("never-present-value");
   });
@@ -165,7 +169,7 @@ describe("ConversationLeakCheck", () => {
         jsonb_build_object('type', 'tool_result', 'output', repeat('lorem ipsum ', 80) || g)
       FROM generate_series(1, 5000) g`.execute(raw);
     const t0 = performance.now();
-    await check.leaked(c, { a: "not-in-the-log-1", b: "not-in-the-log-2" });
+    await leaked(c, { a: "not-in-the-log-1", b: "not-in-the-log-2" });
     console.log(`leak-check 5000 events, 2 values: ${(performance.now() - t0).toFixed(1)} ms`);
   });
 });

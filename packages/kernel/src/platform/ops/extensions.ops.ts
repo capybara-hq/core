@@ -1,20 +1,19 @@
-import { EXTENSION_POINTS, parseExtensionPoint, ToolError } from "@capybara-hq/plugin-sdk";
+import { EXTENSION_POINTS, parseExtensionPoint } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 import { z } from "zod";
 import {
   OrgExtensionParams,
   OrgExtensionPut,
-  OrgExtensionToolParams,
   OrgOverridesPut,
   OrgOverridesTake,
-  OrgToolSwitchPut,
 } from "../../catalog/org-extension.schemas.js";
-import { OrgExtensionSwitch } from "../../catalog/org-extension-switch.js";
 import { ApiError } from "../../errors.js";
 import { ExtensionDisplayNames } from "../../extensions/display-name.js";
 import {
+  listedInOrg,
   OrgExtensionConfigs,
   type OrgExtensionView,
+  pluginNotInstalledError,
   providesOf,
 } from "../../extensions/org-config.js";
 import { OrgOverrides, type OrgOverrideView } from "../../extensions/org-overrides.js";
@@ -25,7 +24,6 @@ import {
 } from "../../extensions/point-defaults.schemas.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { can } from "../../orgs/roles.js";
-import { OrgToolSwitches } from "../../tools/org-tool-switches.js";
 import { resolveNext } from "../errors.js";
 import { defineOperation } from "../operation.js";
 import { type PersonFieldTarget, personFieldParams, secretFieldsOf } from "../person-fields.js";
@@ -40,16 +38,7 @@ import { roleFor, unavailableFields } from "./unavailable.js";
 const NoInput = z.object({}).strict();
 
 const Extension = OrgExtensionParams.shape.extension;
-const Tool = OrgExtensionToolParams.shape.tool;
-const SwitchConfirm = OrgToolSwitchPut.shape.confirm.unwrap();
 const Force = OrgExtensionPut.shape.force;
-
-/**
- * Why `extensions.set-enabled` does not switch an extension that ships in one catalog plugin: that
- * switch is the plugin's (with its uninstall preview), `plugins.set-enabled`.
- */
-const viaPlugin = (extension: string, itemId: string): string =>
-  `Extension ${extension} ships in a catalog plugin, whose switch it is: switch the plugin with plugins.set-enabled (itemId ${itemId}; switching off takes the confirm value of plugins.disable-preview).`;
 
 /** The next step of an extension that needs its org config. */
 const NEEDS_ORG_CONFIG = {
@@ -120,16 +109,14 @@ export class ExtensionsOperations implements OnModuleInit {
     @Inject(OrgExtensionConfigs) private readonly configs: OrgExtensionConfigs,
     @Inject(ExtensionDisplayNames) private readonly displayNames: ExtensionDisplayNames,
     @Inject(KernelDb) private readonly kdb: KernelDb,
-    @Inject(OrgToolSwitches) private readonly switches: OrgToolSwitches,
     @Inject(ExtensionPointDefaults) private readonly pointDefaults: ExtensionPointDefaults,
     @Inject(OrgOverrides) private readonly overrides: OrgOverrides,
-    @Inject(OrgExtensionSwitch) private readonly extSwitch: OrgExtensionSwitch,
   ) {}
 
   /**
-   * Why `extensions.set-enabled` refuses the switch before writing, or null: an extension of one
-   * catalog plugin is switched through its plugin; a required or builtin one cannot go off. The
-   * write itself repeats every rule ({@link OrgExtensionSwitch.put}).
+   * Why `extensions.set-enabled` refuses the switch before writing, or null: switching on needs the
+   * extension's plugin installed in the org; a required or builtin one cannot go off. The write
+   * itself repeats every rule ({@link OrgExtensionConfigs.put}).
    */
   private async switchRefusal(
     orgId: string,
@@ -137,9 +124,10 @@ export class ExtensionsOperations implements OnModuleInit {
     enabled: boolean,
   ): Promise<{ code: string; message: string } | null> {
     const v = await this.viewOf(orgId, extension);
-    const plan = await this.configs.switchPlan(extension, enabled);
-    if (plan.kind === "item") {
-      return { code: "extension.switch_via_plugin", message: viaPlugin(extension, plan.itemId) };
+    const plan = await this.configs.switchPlan(orgId, extension, enabled);
+    if (plan.kind === "not_installed") {
+      const e = await pluginNotInstalledError(this.kdb.db, extension, plan.itemId);
+      return { code: e.code, message: `${e.message} (plugins.set-enabled, itemId ${plan.itemId})` };
     }
     if (!enabled && v.required) {
       return {
@@ -178,7 +166,7 @@ export class ExtensionsOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.list",
         description:
-          "List the extensions installed on the platform as this org sees them, one compact row each: the state here (on, off, needs_config: its config for this org is not valid, unavailable: it cannot run on the platform), why an unavailable one cannot be used (reason) and your next step (next), whether it is available on the platform, the extension points it provides and the plugin that brings it. State only: an org admin reads the config with extensions.org-config and sets the org's copy with extensions.save-org-config. Pages by 50: pass the returned next as params.cursor.",
+          "List this org's extensions, as its Extensions page does (an extension whose plugin is not installed in the org is left out until plugins.set-enabled installs it), one compact row each: the state here (on, off, needs_config: its config for this org is not valid, unavailable: it cannot run on the platform), why an unavailable one cannot be used (reason) and your next step (next), whether it is available on the platform, the extension points it provides and the plugin that brings it. State only: an org admin reads the config with extensions.org-config and sets the org's copy with extensions.save-org-config. Pages by 50: pass the returned next as params.cursor.",
         input: z.object({ cursor: Cursor.optional() }).strict(),
         example: {},
         authz: { orgAction: "org.extensions.read" },
@@ -192,7 +180,7 @@ export class ExtensionsOperations implements OnModuleInit {
           ]);
           const names = await this.displayNames.many(views.map((v) => v.plugin));
           return pageOf(
-            views.map((v) => {
+            views.filter(listedInOrg).map((v) => {
               const name = localized(names.get(v.plugin), v.plugin).en;
               return {
                 id: v.plugin,
@@ -216,13 +204,11 @@ export class ExtensionsOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.set-enabled",
         description:
-          "Switch an extension that is not a catalog plugin's on or off in this org (org admins): one declared in the deployment config, or one several catalog plugins bring. An extension shipped in one catalog plugin is switched with plugins.set-enabled; extensions.list shows its catalogItemId. Switching on never waits for config: an extension with no valid config for the org is switched on anyway and the result's configNeeded says how to fill in the org's copy (extensions.save-org-config). Switching off is refused while other enabled extensions depend on it, unless force is true (they lose what they depend on).",
+          "Start or stop one extension in this org (org admins). It switches the extension only: its plugin stays installed and its config is kept, and switching it on again needs no install. The extension's plugin must be installed in the org (plugins.set-enabled installs and uninstalls plugins; extensions.list shows the catalogItemId). Switching on never waits for config: an extension with no valid config for the org is switched on anyway and the result's configNeeded says how to fill in the org's copy (extensions.save-org-config). Switching off is refused while other enabled extensions depend on it, unless force is true (they lose what they depend on).",
         input: z.object({ extension: Extension, enabled: z.boolean(), force: Force }).strict(),
         example: { extension: "web-search-tavily", enabled: true },
         authz: { orgAction: "org.extensions.manage" },
         mirrors: ["PUT /api/v1/orgs/:orgId/extensions/:extension"],
-        // the confirm of a catalog plugin's switch-off: that switch is plugins.set-enabled's
-        omits: ["confirm"],
         confirm: "org",
         errors: [
           {
@@ -230,8 +216,8 @@ export class ExtensionsOperations implements OnModuleInit {
             next: "The extension is not running or not visible to this org; check the name with extensions.list.",
           },
           {
-            code: "extension.switch_via_plugin",
-            next: "Switch its plugin with plugins.set-enabled (the itemId is extensions.list's catalogItemId).",
+            code: "extension.plugin_not_installed",
+            next: "Its plugin is not installed in this org: install it with plugins.set-enabled (the itemId is in the message and extensions.list's catalogItemId), which starts the extension too.",
           },
           {
             code: "extension.required",
@@ -288,19 +274,14 @@ export class ExtensionsOperations implements OnModuleInit {
             : { zh: `在本组织停用扩展「${x.zh}」`, en: `Disable extension "${x.en}" in the org` };
         },
         run: async (input, ctx) => {
-          const refusal = await this.switchRefusal(ctx.orgId, input.extension, input.enabled);
-          if (refusal?.code === "extension.switch_via_plugin") throw new ToolError(refusal.message);
-          const r = await this.extSwitch.put(
+          const v = await this.configs.put(
             ctx.orgId,
-            ctx.actorAccountId,
             input.extension,
             { enabled: input.enabled, ...(input.force === true && { force: true }) },
+            ctx.actorAccountId,
             undefined,
-            viaAgent("extensions.set-enabled", ctx),
+            { auditDetail: { reason: "org_switch", ...viaAgent("extensions.set-enabled", ctx) } },
           );
-          // unreachable: only a catalog plugin's switch-off answers a preview, refused above
-          if (r.kind === "preview") throw new Error("extensions.set-enabled: unexpected preview");
-          const v = r.view;
           return {
             extension: v.plugin,
             state: stateOf(v),
@@ -309,136 +290,6 @@ export class ExtensionsOperations implements OnModuleInit {
             ...(v.enabled && v.needsConfig && { configNeeded: CONFIG_NEEDED }),
           };
         },
-      }),
-      defineOperation({
-        id: "extensions.tools",
-        description:
-          "List the tools an extension registers, each with this org's switch (on unless an org admin turned it off).",
-        input: z.object({ extension: Extension }).strict(),
-        example: { extension: "todo" },
-        authz: { orgAction: "org.extensions.read" },
-        mirrors: ["GET /api/v1/orgs/:orgId/extensions/:extension/tools"],
-        confirm: "read",
-        errors: [
-          {
-            code: "extension.not_found",
-            next: "The extension is not running or not visible to this org; check the name with extensions.list.",
-          },
-        ],
-        run: async (input, ctx) => ({
-          tools: await this.switches.list(ctx.orgId, input.extension),
-        }),
-      }),
-      defineOperation({
-        id: "extensions.tool-disable-preview",
-        description:
-          "Preview turning one extension tool off in this org (org admins): the org's agents that have it (every agent that does not turn it off), and the confirm value extensions.set-tool-enabled needs. Show the preview to the person before turning it off.",
-        input: z.object({ extension: Extension, tool: Tool }).strict(),
-        example: { extension: "todo", tool: "add_item" },
-        // the web previews through the switch route itself (no confirm); writes nothing here
-        authz: { orgAction: "org.extensions.manage" },
-        mirrors: [],
-        confirm: "read",
-        errors: [
-          {
-            code: "extension.not_found",
-            next: "The extension is not running or not visible to this org; check the name with extensions.list.",
-          },
-          { code: "extension.tool_not_found", next: "Check the tool names with extensions.tools." },
-        ],
-        run: async (input, ctx) => {
-          const p = await this.switches.previewOff(ctx.orgId, input.extension, input.tool);
-          return p === null
-            ? { preview: null, next: "The tool is off in this org already." }
-            : { affectedAgents: p.affectedAgents, confirm: p.confirm };
-        },
-      }),
-      defineOperation({
-        id: "extensions.set-tool-enabled",
-        description:
-          "Turn one extension tool on or off in this org (org admins). Turning on applies at once; turning off needs confirm: the value extensions.tool-disable-preview returned with the preview the person saw.",
-        input: z.discriminatedUnion("enabled", [
-          z.object({ extension: Extension, tool: Tool, enabled: z.literal(true) }).strict(),
-          z
-            .object({
-              extension: Extension,
-              tool: Tool,
-              enabled: z.literal(false),
-              confirm: SwitchConfirm,
-            })
-            .strict(),
-        ]),
-        example: { extension: "todo", tool: "add_item", enabled: true },
-        authz: { orgAction: "org.extensions.manage" },
-        mirrors: ["PUT /api/v1/orgs/:orgId/extensions/:extension/tools/:tool"],
-        confirm: "org",
-        errors: [
-          {
-            code: "extension.not_found",
-            next: "The extension is not running or not visible to this org; check the name with extensions.list.",
-          },
-          { code: "extension.tool_not_found", next: "Check the tool names with extensions.tools." },
-          {
-            code: "plugin.switch_stale",
-            next: "What turning it off affects changed: call extensions.tool-disable-preview again, show it, and call again with the new confirm value.",
-          },
-        ],
-        precheck: async (i, ctx) => {
-          if (i.enabled) {
-            let tools: { tool: string }[] = [];
-            const r = await precheckBy(async () => {
-              tools = await this.switches.list(ctx.orgId, i.extension);
-            });
-            if (!r.ok) return r;
-            return tools.some((t) => t.tool === i.tool)
-              ? { ok: true }
-              : {
-                  ok: false,
-                  code: "extension.tool_not_found",
-                  message: `Extension ${i.extension} does not register a tool named ${i.tool}`,
-                };
-          }
-          let confirm: string | null = null;
-          const r = await precheckBy(async () => {
-            confirm =
-              (await this.switches.previewOff(ctx.orgId, i.extension, i.tool))?.confirm ?? null;
-          });
-          if (!r.ok) return r;
-          return confirm === null || confirm === i.confirm
-            ? { ok: true }
-            : {
-                ok: false,
-                code: "plugin.switch_stale",
-                message: "What turning this tool off affects has changed since the preview",
-              };
-        },
-        summary: async (i, ctx) => {
-          const x = await this.nameOf(i.extension);
-          if (i.enabled) {
-            return {
-              zh: `在本组织开启扩展「${x.zh}」的工具 ${named(i.tool)}`,
-              en: `Turn on tool ${named(i.tool)} of extension "${x.en}" in the org`,
-            };
-          }
-          const p = await this.switches.previewOff(ctx.orgId, i.extension, i.tool);
-          const n = p?.affectedAgents.length ?? 0;
-          return {
-            zh: `在本组织关闭扩展「${x.zh}」的工具 ${named(i.tool)}：${n} 个智能体选用了它`,
-            en: `Turn off tool ${named(i.tool)} of extension "${x.en}" in the org: ${n} agents selected it`,
-          };
-        },
-        run: async (input, ctx) =>
-          this.switches.set(
-            ctx.orgId,
-            input.extension,
-            input.tool,
-            input.enabled,
-            {
-              accountId: ctx.actorAccountId,
-              auditDetail: viaAgent("extensions.set-tool-enabled", ctx),
-            },
-            input.enabled ? undefined : input.confirm,
-          ),
       }),
       defineOperation({
         id: "extensions.org-config",

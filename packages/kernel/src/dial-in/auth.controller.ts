@@ -8,6 +8,7 @@ import {
   requireUser,
   SessionOnly,
 } from "../identity/principal.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { CredentialThrottler } from "../infra/throttler/credential-throttler.js";
 import { Throttled } from "../infra/throttler/throttler.guard.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
@@ -106,7 +107,9 @@ export class DialInAuthController {
     @Res({ passthrough: true }) reply: FastifyReply,
   ): Promise<{ providers: DialInProviderChoice[] }> {
     const p = requireUser(principal);
-    return this.counted(req, reply, () => this.auth.providers(p, query));
+    return this.counted(req, reply, () =>
+      withOrgScope(query.orgId, () => this.auth.providers(p, query)),
+    );
   }
 
   @Post("confirm")
@@ -119,7 +122,9 @@ export class DialInAuthController {
     @Res({ passthrough: true }) reply: FastifyReply,
   ): Promise<{ deviceId: string }> {
     const p = requireUser(principal);
-    return this.counted(req, reply, () => this.auth.confirm(p, body));
+    return this.counted(req, reply, () =>
+      withOrgScope(body.orgId, () => this.auth.confirm(p, body)),
+    );
   }
 
   @Post("deny")

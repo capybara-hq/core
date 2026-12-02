@@ -22,8 +22,9 @@ and drift review checks.
 
 An org admin's template switch commits and owes the existing template connector ensure job
 when the provider is absent or disabled. Validate the template and surface other failures
-through the existing errors. The worker and later reconciliation check availability and the
-switch again under the org lock. They only create missing connectors the org has never had.
+through the existing errors. The queued ensure and the cursor-based sweep check availability and the switch under the org
+lock. The sweep retries eligible templates when a connector kind becomes available after the
+queued ensure ends. Both only create missing connectors the org has never had.
 The explicit Create connector action remains available for a previously deleted connector.
 This retains the deliberate deletion rule for reinstall and ensure.
 

@@ -384,6 +384,7 @@ describe("staged device parts (W3-M)", () => {
     expect(await features(staged())).toEqual([
       "networkReport",
       "projects",
+      "projectReach",
       "loopbackPorts",
       "hostServices",
     ]);

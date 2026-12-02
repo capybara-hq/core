@@ -15,6 +15,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AgentsService } from "../../src/agents/agents.service.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
@@ -102,7 +103,7 @@ let orgId: string;
 beforeEach(async () => {
   await truncateTables(
     db,
-    "capybara.skill_change_requests, capybara.devices, capybara.sandboxes, capybara.skill_versions, capybara.skills, capybara.attachments, capybara.approvals, capybara.runs, capybara.conversation_events, capybara.conversations, capybara.agent_versions, capybara.agent_members, capybara.agents, capybara.audit_events, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
+    "capybara.skill_change_requests, capybara.devices, capybara.skill_versions, capybara.skills, capybara.attachments, capybara.approvals, capybara.runs, capybara.conversation_events, capybara.conversations, capybara.agent_versions, capybara.agent_members, capybara.agents, capybara.audit_events, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
   );
   const accounts = accountsFor(db);
   ownerId = (await accounts.createLocal({ login: "owner", password: PW, displayName: "O" })).id;
@@ -129,18 +130,25 @@ const ctxOf = (accountId: string): OperationContext => ({
 });
 const run = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
+  return withOrgScope(ctx.orgId, () => o.run(o.input.parse(input), ctx)).catch((e: unknown) => {
     throw toToolError(e, (code) => nextStepFor(o.errors, code, "member"));
   });
 };
 const precheck = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  if (o.precheck === undefined) throw new Error(`${id} has no precheck`);
-  return o.precheck(o.input.parse(input), ctx);
+  const check = o.precheck;
+  if (check === undefined) throw new Error(`${id} has no precheck`);
+  return withOrgScope(ctx.orgId, () => check(o.input.parse(input), ctx));
+};
+const summarize = (id: string, input: unknown, ctx: OperationContext) => {
+  const o = op(id);
+  return withOrgScope(ctx.orgId, () => o.summary?.(o.input.parse(input), ctx));
 };
 const classOf = async (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.confirmFor === undefined ? o.confirm : o.confirmFor(o.input.parse(input), ctx);
+  return withOrgScope(ctx.orgId, () =>
+    o.confirmFor === undefined ? o.confirm : o.confirmFor(o.input.parse(input), ctx),
+  );
 };
 const audits = (action: string) =>
   db.selectFrom("audit_events").selectAll().where("action", "=", action).execute();
@@ -173,7 +181,9 @@ async function writeSkill(agentId: string, accountId: string, name: string) {
     orgId,
     agentId,
   );
-  return k.app.get(AgentSkillsService).register({ orgId, agentId, accountId, conversationId }, zip);
+  return withOrgScope(orgId, () =>
+    k.app.get(AgentSkillsService).register({ orgId, agentId, accountId, conversationId }, zip),
+  );
 }
 
 describe("devices", () => {
@@ -274,10 +284,7 @@ describe("devices", () => {
   it("creates and renames with a card naming the objects, lists and reads, and audits the agent", async () => {
     const ctx = ctxOf(ownerId);
     expect(await classOf("devices.create", { name: "Analysis" }, ctx)).toBe("personal");
-    const s = await op("devices.create").summary?.(
-      op("devices.create").input.parse({ name: "Analysis" }),
-      ctx,
-    );
+    const s = await summarize("devices.create", { name: "Analysis" }, ctx);
     expect(s?.en).toContain("Analysis");
     expect(await precheck("devices.create", { name: "Analysis" }, ctx)).toEqual({ ok: true });
     // a provider not on in the org is refused before the card
@@ -387,10 +394,7 @@ describe("devices", () => {
       run("devices.list-project-files", { deviceId, name: "app", path: "../x" }, ctx),
     ).rejects.toThrow(/project root/);
     expect(await classOf("devices.add-project", { deviceId, path: "app" }, ctx)).toBe("personal");
-    const s = await op("devices.add-project").summary?.(
-      op("devices.add-project").input.parse({ deviceId, path: "app", name: "App" }),
-      ctx,
-    );
+    const s = await summarize("devices.add-project", { deviceId, path: "app", name: "App" }, ctx);
     expect(s?.en).toContain("Add project app");
     expect(await precheck("devices.add-project", { deviceId, path: "app" }, ctx)).toMatchObject({
       ok: false,
@@ -427,12 +431,12 @@ describe("devices: delete and reset files", () => {
     for (const id of ["devices.delete", "devices.reset-files"]) {
       expect(await classOf(id, input, ctx)).toBe("personal");
       expect(op(id).rememberable).toBe(false);
-      const sum = await op(id).summary?.(op(id).input.parse(input), ctx);
+      const sum = await summarize(id, input, ctx);
       expect(sum?.en).toContain('"Scratch"');
       expect(sum?.en).toContain("cannot be recovered");
       expect(sum?.zh).toContain("无法恢复");
     }
-    const del = await op("devices.delete").summary?.(op("devices.delete").input.parse(input), ctx);
+    const del = await summarize("devices.delete", input, ctx);
     expect(del?.en).toContain("0 conversations using it lose their sandbox");
     expect(del?.zh).toContain("0 个对话将失去沙箱");
     const other = ctxOf(memberId);
@@ -535,10 +539,7 @@ describe("agent skills", () => {
     const input = { agentId, skillId };
     expect(await classOf("agents.delete-skill", input, ctx)).toBe("personal");
     expect(op("agents.delete-skill").rememberable).toBe(false);
-    const s = await op("agents.delete-skill").summary?.(
-      op("agents.delete-skill").input.parse(input),
-      ctx,
-    );
+    const s = await summarize("agents.delete-skill", input, ctx);
     expect(s?.en).toBe('Delete skill "notes" of agent "Writer"');
     expect(await precheck("agents.delete-skill", input, ctx)).toEqual({ ok: true });
     await run("agents.delete-skill", input, ctx);

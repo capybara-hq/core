@@ -1,4 +1,9 @@
-import type { SandboxExecutionRef, SandboxHandle, SandboxLimits } from "@capybara-hq/plugin-sdk";
+import type {
+  ProjectReachAuthority,
+  SandboxExecutionRef,
+  SandboxHandle,
+  SandboxLimits,
+} from "@capybara-hq/plugin-sdk";
 import type {
   BindInstanceRequest,
   DeviceExecGrants,
@@ -279,10 +284,13 @@ export async function serveOperationV3(
             }
           : { truncated: "truncated" in result && result.truncated }),
       };
+    const projectReach = (a.scope as { projectReach?: ProjectReachAuthority } | undefined)
+      ?.projectReach;
     return {
       type: "res",
       id: request.id,
       ok: true,
+      ...(projectReach !== undefined && { projectReach }),
       result: proto.parseOperationResult(
         parsed.op,
         result,

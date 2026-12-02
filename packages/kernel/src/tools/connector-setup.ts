@@ -1,4 +1,6 @@
-import type { ConnectorAuth, Credentials } from "./credentials.js";
+import { type Expression, type SqlBool, sql } from "kysely";
+import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { type ConnectorAuth, type Credentials, connectorCredentialExists } from "./credentials.js";
 
 /**
  * The org-level input a connector's auth needs (plugin pages spec §5.2.1): `client`, the OAuth
@@ -26,6 +28,24 @@ export function setupNeed(auth: ConnectorAuth): SetupNeed | undefined {
     return "credential";
   }
   return undefined;
+}
+
+/** The SQL form of {@link setupNeed} for existence queries over the connector table. */
+export function connectorReady(
+  db: KernelSchemaDb,
+  orgId: string,
+  id: Expression<string>,
+  auth: Expression<unknown>,
+): Expression<SqlBool> {
+  const type = sql`${auth}->>'type'`;
+  return sql<SqlBool>`case
+    when ${type} = 'oauth_client'
+      or (${type} = 'oauth_code' and ${auth}->>'client' = 'manual')
+      then ${connectorCredentialExists(db, orgId, id, "client")}
+    when ${type} not in ('none', 'oauth_code') and ${auth}->>'ownership' = 'org'
+      then ${connectorCredentialExists(db, orgId, id, "org")}
+    else true
+  end`;
 }
 
 /**

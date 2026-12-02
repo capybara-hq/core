@@ -6,6 +6,7 @@ import {
   type ExecResult,
   type SandboxOperationScope,
   SandboxPermissionUnsupportedError,
+  SandboxScopeDeniedError,
 } from "@capybara-hq/plugin-sdk";
 import {
   checkRoots,
@@ -105,6 +106,7 @@ export function macServiceLauncher(o: MacServiceLauncherOptions): ServiceLaunche
           "The instance is not bound yet; the deployment binds it before starting services",
         );
       const ceiling = await o.readOwnerCeiling();
+      req.reach?.checkGeneration();
       // the service's roots are the device's own (its state directory, the workspace downloads,
       // the Node runtime's directory), outside any project reach by design, so they are held to
       // the owner's denies as preparation roots are: none may be or pass through a link into a
@@ -154,7 +156,16 @@ export function macServiceLauncher(o: MacServiceLauncherOptions): ServiceLaunche
         pythonPath: o.pythonPath,
         runtimeHash,
         service: { tmpDir: req.tmpDir, unixSockets: req.unixSockets },
-        beforeLaunch: async () => signal.throwIfAborted(),
+        beforeLaunch: async () => {
+          if (req.reach) {
+            if ((await o.readOwnerCeiling()).revision !== ceiling.revision)
+              throw new SandboxScopeDeniedError(
+                "The owner ceiling changed; refresh the service before launching",
+              );
+            req.reach.checkGeneration();
+          }
+          signal.throwIfAborted();
+        },
         onLaunch: async () => {},
         onOutput: (bytes) => {
           tail = (tail + bytes.toString("utf8")).slice(-OUTPUT_TAIL);

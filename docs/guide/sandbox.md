@@ -93,8 +93,7 @@ Who sets the sandbox (each layer can only narrow the one above):
   default, or `off`), `devices.network.default` and `devices.network.ceiling` (`open` by default,
   or `allowlist`), the host list `sandbox.limits.allowHosts` and the kill switch
   `sandbox.limits.egress: none`. They can be set in the startup config (environment, file or Nacos,
-  which wins) or in the admin console. The old keys `devices.autoMode` and `devices.fullAccess` are
-  refused at startup with a conversion message (see [Upgrading](../deploy/upgrade.md)).
+  which wins) or in the admin console.
 - **Org admin**: the org settings `outsideSandbox` (follow the platform, or off) and
   `deviceNetwork` (`default`, `ceiling`, and the host list as a delta over the platform's:
   `base`, `extraHosts`, `excludedHosts`). Only a person widens them in the web, never an API token
@@ -273,8 +272,8 @@ addresses but not data sent to a reachable host, so what a command can send is w
 read (the project, the workspace, the readable tool directories; never the protected paths or the
 device's tokens). Attachments, the files of the device's other conversations and any data the agent
 can read may flow out. For orgs that handle sensitive data, admins should set
-`deviceNetwork.ceiling: allowlist`, turn `outsideSandbox` off, and / or change `sandboxToolPolicy` to
-`ask` in org settings (write, execute and deliver need approval).
+`deviceNetwork.ceiling: allowlist`, turn `outsideSandbox` off, or set fixed asks for tools such as
+`Bash`, `Write`, `Edit` and `Deliver` under **Settings → Security**.
 Delivered files appear in the "Artifacts" tab on the right of the conversation page. For the
 lifetime and resource settings see `sandbox.*` and `devices.*` in `docs/config.md`; to write sandbox
 extensions, see [.agents/skills/writing-device-providers](../../.agents/skills/writing-device-providers/SKILL.md).

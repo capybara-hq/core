@@ -100,7 +100,11 @@ Each line is the rule you must not miss; the skill has the rest.
   RLS policy (`org_scope` through `rls_admits(org_id)`; RLS stays disabled until phase 5) in the same
   migration (`check:org-filter`).
   [writing-migrations](.agents/skills/writing-migrations/SKILL.md)
-- **Config:** env prefix `CAPYBARA_`, nesting with `__`, env wins; extension deployment config may
+- **Config:** env prefix `CAPYBARA_`, nesting with `__`, env wins. Database URLs are secret and
+  non-hot. `db.url` is the runtime connection, `db.migrationUrl` is passed only to the one-shot
+  core migrator, and `db.extensionsUrl` is the shared extension login. Serving and administrative
+  processes with split roles verify the migration journal read-only before using the runtime URL.
+  Extension deployment config may
   also live in PG (env > file / Nacos > PG > default); invalid extension config never fails startup.
   Deployment fields are org-overridable by default; `platformOnly(schema)` (`x-platform-only`) marks
   a field or the whole schema platform-only (hidden from orgs); there is no `config.org`: orgs
@@ -160,7 +164,7 @@ Each line is the rule you must not miss; the skill has the rest.
   stay); an overridable URL is fetched through `configUrlFetch` / `ctx.net` (`plugin-org-url-net`),
   and an extension whose entries are not org-bound marks its config platform-only
   (`plugin-config-unbound`); an org whose effective config is invalid gets no call
-  (`needsConfig`); org admins may switch off single extension tools. A setup check
+  (`needsConfig`); the org tool policy applies to builtin, connector and extension tools and sub-agent dispatch. A setup check
   (`ctx.setup.check`, declared in `permissions.setupChecks`) never writes and never returns a secret; it never gets an OAuth
   client secret or a member's token.
   [writing-extensions](.agents/skills/writing-extensions/SKILL.md)
@@ -199,7 +203,9 @@ Each line is the rule you must not miss; the skill has the rest.
   extensions or browser client code as platform plugins. Install, upgrade and enable collect no input: every connector template that is on becomes a
   connector in the org, one that needs an org credential or OAuth client waits as `needs_config`
   (待配置) until an admin configures it on the connectors page; a `needs_config` connector is never
-  called. A platform item's skills, agent templates and connector templates are platform components, one version per
+  called. An org's plugin switch installs and uninstalls (the only org switch that uninstalls); a
+  component's switch, the extension's included, starts or stops that component only and keeps the
+  plugin installed. A platform item's skills, agent templates and connector templates are platform components, one version per
   deployment, never copied into orgs; an org-owned item reaches another org only through the share
   gate (`owner_org_id IS NULL OR shareable`). An agent template describes a whole agent: any member
   creates a private copy from it (a missing connector becomes a pending entry, a setup request goes
@@ -215,6 +221,8 @@ Each line is the rule you must not miss; the skill has the rest.
   confirm, review or decide on the web returns a handoff link card or states `noHandoff`
   (`platform-op-handoff`); an operation that changes a person's own consent declares `personOnly`
   (always the person's ask, refused unattended).
+  Platform and token writes may only narrow org tool policy, profile availability and project
+  reach. Widening requires the interactive web route and a handoff to its settings page.
   [writing-kernel-api](.agents/skills/writing-kernel-api/SKILL.md)
 - **Tools, sub-agents, web tools, skills:** English descriptions and actionable errors; tool keys
   contain no dots. [writing-tools](.agents/skills/writing-tools/SKILL.md)
@@ -226,7 +234,9 @@ Each line is the rule you must not miss; the skill has the rest.
   carry `{ orgId, config }`. Extensions embed through `ctx.models.embed` (needs
   `permissions.models`, an org where the extension is enabled; recorded in `model_usage`,
   delivered by `usage.report` with purpose `embedding`; `generateImage` likewise, purpose
-  `image`). [writing-model-providers](.agents/skills/writing-model-providers/SKILL.md)
+  `image`). Capture the price and currency when writing `model_usage` or a conversation
+  `usage` event. Historical reports use these snapshots. Missing snapshots mean unknown cost.
+  [writing-model-providers](.agents/skills/writing-model-providers/SKILL.md)
 - **Sandboxes:** work happens in devices (one instance + a file system kept until the device is
   deleted); a device is made on a chosen device provider (`device-provider@1`) and stays bound to
   it for life, with no demotion: a provider that is not loaded or not on in the org makes the device
@@ -237,8 +247,11 @@ Each line is the rule you must not miss; the skill has the rest.
   provider enforces allowlists; private ranges, metadata and host services stay closed, except a loopback port granted to a device
   service for one conversation (`loopback-port`, decided like an outside-sandbox escalation and
   bounded by the device's outside-sandbox setting); minimal
-  environment. A profile chooses who approves every approval addressed to the person (person,
-  review model, nobody); another role's approval and secure input are never decided by it;
+  environment. The org can narrow the platform's allowed permission profiles and project reach.
+  Restricted project reach also closes outside-sandbox and dependent loopback access. A profile
+  chooses who approves ordinary approvals addressed to the person (person, review model, nobody).
+  Fixed org asks require one-time human approval, and the profile never decides another role's
+  approval or secure input;
   running outside the sandbox is a per-call escalation bounded by the device's outside-sandbox
   setting; every command and every write outside the workspace passes the command review, a kernel
   step that fails closed (a host service launch is admitted by the gate and the consent digest

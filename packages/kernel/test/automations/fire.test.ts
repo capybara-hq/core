@@ -22,10 +22,8 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { ConversationQueue } from "../../src/conversations/queue.service.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import {
-  FORBIDDEN_TOOLS_UNREADABLE_ERROR,
-  OrgSettingsService,
-} from "../../src/orgs/settings.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { openBarrier, scriptRules } from "../fixtures/plugins/model-script/index.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -224,7 +222,9 @@ const userMessages = async (conv: string): Promise<UserMessage[]> =>
   (await eventsOf(db, conv)).filter((e): e is UserMessage => e.type === "user_message");
 
 const setAutomations = (patch: Record<string, unknown>) =>
-  k.app.get(OrgSettingsService).update(orgId, { automations: patch }, ownerId);
+  withOrgScope(orgId, () =>
+    k.app.get(OrgSettingsService).update(orgId, { automations: patch }, ownerId),
+  );
 
 /** The latest 5-minute tick at or before `at`. */
 const tickAt = (at: number) => new Date(Math.floor(at / FIVE_MIN) * FIVE_MIN);
@@ -269,14 +269,16 @@ async function liveDmThread(messageId: string): Promise<string> {
 }
 
 const dmTask = (name: string) =>
-  svc().create(orgId, ownerId, {
-    agentId,
-    name,
-    prompt: "dm tick",
-    trigger: { kind: "cron", expr: "0 9 * * *" },
-    mode: "chat",
-    chat: { connectionId: connId, chatId: "dm-u-owner", chatType: "dm" },
-  });
+  withOrgScope(orgId, () =>
+    svc().create(orgId, ownerId, {
+      agentId,
+      name,
+      prompt: "dm tick",
+      trigger: { kind: "cron", expr: "0 9 * * *" },
+      mode: "chat",
+      chat: { connectionId: connId, chatId: "dm-u-owner", chatType: "dm" },
+    }),
+  );
 
 describe("scanning and firing", () => {
   it("new mode creates one conversation per tick", async () => {
@@ -471,9 +473,11 @@ describe("scanning and firing", () => {
         .where("conversation_id", "=", conv)
         .executeTakeFirstOrThrow();
       const queue = k.app.get(ConversationQueue);
-      if (action === "remove") await queue.remove(orgId, conv, ownerId, item.id);
-      if (action === "edit") await queue.edit(orgId, conv, ownerId, item.id, "my own words");
-      if (action === "sendNow") await queue.sendNow(orgId, conv, ownerId, item.id);
+      await withOrgScope(orgId, async () => {
+        if (action === "remove") await queue.remove(orgId, conv, ownerId, item.id);
+        if (action === "edit") await queue.edit(orgId, conv, ownerId, item.id, "my own words");
+        if (action === "sendNow") await queue.sendNow(orgId, conv, ownerId, item.id);
+      });
       expect(await runOf(r1.id)).toMatchObject({
         status: "skipped",
         skipReason: "removed",
@@ -524,23 +528,25 @@ describe("scanning and firing", () => {
     });
     // its queued item was dispatched, then a person's run took the message in with theirs: the
     // message is consumed, and no run carries the task run
-    const [msg] = await k.app.get(EventLog).append(conv, [
-      {
-        type: "user_message",
-        payload: {
-          content: [{ type: "text", text: "absorbed tick" }],
-          authorAccountId: ownerId,
-          schedule: {
-            taskId: t.id,
-            taskRunId: r1.id,
-            scheduledFor: r1.scheduledFor.toISOString(),
-            trial: false,
-            taskName: t.name,
-            localTime: "2026-11-11 09:00 (UTC)",
+    const [msg] = await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "user_message",
+          payload: {
+            content: [{ type: "text", text: "absorbed tick" }],
+            authorAccountId: ownerId,
+            schedule: {
+              taskId: t.id,
+              taskRunId: r1.id,
+              scheduledFor: r1.scheduledFor.toISOString(),
+              trial: false,
+              taskName: t.name,
+              localTime: "2026-11-11 09:00 (UTC)",
+            },
           },
         },
-      },
-    ]);
+      ]),
+    );
     await db
       .updateTable("conversations")
       .set({ consumed_seq: msg?.seq ?? 0 })
@@ -664,7 +670,9 @@ describe("scanning and firing", () => {
       expect(await runOf(r1.id)).toMatchObject({ status: "failed" });
       expect((await runOf(r1.id)).error).toBeTruthy();
       expect(await taskOf(t.id)).toMatchObject({ status: "active", consecutiveFailures: 1 });
-      const [failed] = (await svc().attentionFor(orgId, ownerId)).filter((a) => a.taskId === t.id);
+      const [failed] = (await withOrgScope(orgId, () => svc().attentionFor(orgId, ownerId))).filter(
+        (a) => a.taskId === t.id,
+      );
       expect(failed).toMatchObject({ reason: "failed", error: (await runOf(r1.id)).error });
 
       const r2 = await pendingRun(t, { scheduledFor: new Date(Date.now() - FIVE_MIN) });
@@ -676,12 +684,12 @@ describe("scanning and firing", () => {
       });
       // paused: the pause is the item (once), not the failed run too
       expect(
-        (await svc().attentionFor(orgId, ownerId))
+        (await withOrgScope(orgId, () => svc().attentionFor(orgId, ownerId)))
           .filter((a) => a.taskId === t.id)
           .map((a) => a.reason),
       ).toEqual(["failures"]);
       // a trial run's start failure does not count
-      await svc().resume(orgId, { accountId: ownerId }, t.id);
+      await withOrgScope(orgId, () => svc().resume(orgId, { accountId: ownerId }, t.id));
       const trial = await store.insertRun(db, {
         id: randomUUID(),
         taskId: t.id,
@@ -697,29 +705,11 @@ describe("scanning and firing", () => {
     }
   });
 
-  it("an unreadable forbidden tool list fails the run with an actionable error", async () => {
-    const t = await task();
-    await sql`UPDATE capybara.orgs SET settings = jsonb_set(settings, '{automations}', '{"forbiddenTools": "Bash"}'::jsonb)
-      WHERE id = ${orgId}`.execute(raw);
-    try {
-      const r = await pendingRun(t);
-      await firer().fire(r.id);
-      expect(await runOf(r.id)).toMatchObject({
-        status: "failed",
-        error: FORBIDDEN_TOOLS_UNREADABLE_ERROR,
-      });
-      expect(await conversationsOf(t.id)).toEqual([]);
-      expect(await taskOf(t.id)).toMatchObject({ consecutiveFailures: 1 });
-    } finally {
-      await setAutomations({ forbiddenTools: [] });
-    }
-  });
-
   it("a tick of a task paused before its fire job is skipped; run now still runs", async () => {
     const t = await task();
     const r = await pendingRun(t);
     // the creator paused between the scan and the fire job
-    await svc().pause(orgId, { accountId: ownerId }, t.id);
+    await withOrgScope(orgId, () => svc().pause(orgId, { accountId: ownerId }, t.id));
     await firer().fire(r.id);
     expect(await runOf(r.id)).toMatchObject({
       status: "skipped",
@@ -728,25 +718,33 @@ describe("scanning and firing", () => {
     });
     expect(await taskOf(t.id)).toMatchObject({ status: "paused", pauseReason: "creator" });
     // the creator's "run now" on the paused task runs it
-    const now = await svc().runNow(orgId, ownerId, t.id, { trial: false });
+    const now = await withOrgScope(orgId, () =>
+      svc().runNow(orgId, ownerId, t.id, { trial: false }),
+    );
     expect(now.manual).toBe(true);
     expect((await settled(now.id)).status).toBe("completed");
   });
 
   it("run now does not move next_run_at", async () => {
-    const created = await svc().create(orgId, ownerId, {
-      agentId,
-      name: "Run now",
-      prompt: "run now please",
-      trigger: { kind: "cron", expr: "0 9 * * *" },
-      mode: "new",
-    });
-    const run = await svc().runNow(orgId, ownerId, created.id, { trial: false });
+    const created = await withOrgScope(orgId, () =>
+      svc().create(orgId, ownerId, {
+        agentId,
+        name: "Run now",
+        prompt: "run now please",
+        trigger: { kind: "cron", expr: "0 9 * * *" },
+        mode: "new",
+      }),
+    );
+    const run = await withOrgScope(orgId, () =>
+      svc().runNow(orgId, ownerId, created.id, { trial: false }),
+    );
     expect(run).toMatchObject({ status: "pending", trial: false });
     expect((await settled(run.id)).status).toBe("completed");
     expect((await taskOf(created.id)).nextRunAt?.getTime()).toBe(created.nextRunAt?.getTime());
 
-    const trial = await svc().runNow(orgId, ownerId, created.id, { trial: true });
+    const trial = await withOrgScope(orgId, () =>
+      svc().runNow(orgId, ownerId, created.id, { trial: true }),
+    );
     expect(trial.trial).toBe(true);
     expect((await settled(trial.id)).status).toBe("completed");
     expect((await taskOf(created.id)).nextRunAt?.getTime()).toBe(created.nextRunAt?.getTime());

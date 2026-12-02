@@ -202,7 +202,7 @@ describe("ctx.inbox.post", () => {
       body_localized: body,
     });
     // the push shows the title in each registration's locale
-    expect(await resolveRecipients(db, { kind: "inbox", itemId })).toMatchObject({
+    expect(await resolveRecipients(db, orgId, { kind: "inbox", itemId })).toMatchObject({
       conversationTitle: title,
     });
     // a string title with a bilingual body, and the reverse, each keep their own form
@@ -294,7 +294,7 @@ describe("ctx.inbox.post", () => {
       data: { eventId: `inbox-${itemId}`, source: { kind: "inbox", itemId } },
       org_id: orgId,
     });
-    expect(await resolveRecipients(db, { kind: "inbox", itemId })).toMatchObject({
+    expect(await resolveRecipients(db, orgId, { kind: "inbox", itemId })).toMatchObject({
       orgId,
       accountIds: [memberId],
       category: "inbox",
@@ -306,7 +306,7 @@ describe("ctx.inbox.post", () => {
     });
     await dismiss(member, itemId);
     // a closed item pushes nothing
-    expect(await resolveRecipients(db, { kind: "inbox", itemId })).toBeNull();
+    expect(await resolveRecipients(db, orgId, { kind: "inbox", itemId })).toBeNull();
   });
 
   it("an expired item vanishes: not listed, not clickable, not dismissable", async () => {
@@ -430,7 +430,7 @@ describe("kernel items", () => {
       link: "/automations/a1",
       actions: [],
     });
-    expect(await resolveRecipients(db, { kind: "inbox", itemId })).toMatchObject({
+    expect(await resolveRecipients(db, orgId, { kind: "inbox", itemId })).toMatchObject({
       title: "Capybara",
     });
     await expect(post({ link: "//evil.example" })).rejects.toMatchObject({ code: "invalid_item" });

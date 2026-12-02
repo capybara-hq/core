@@ -21,6 +21,7 @@ import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
+import { asPlatform, currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import {
   DIRECTORY_SYNC_LOCK_TTL_MS,
@@ -158,7 +159,12 @@ async function setupOrg(): Promise<{ orgId: string; book: ReturnType<FakeChannel
   return { orgId, book };
 }
 
-const sync = (orgId: string) => k.app.get(DirectorySync).sync(orgId, "dir-mini");
+const sync = (
+  orgId: string,
+  plugin = "dir-mini",
+  opts?: Parameters<DirectorySync["sync"]>[2],
+  directory = k.app.get(DirectorySync),
+) => withOrgScope(orgId, () => directory.sync(orgId, plugin, opts));
 
 interface MemberRow {
   account_id: string;
@@ -543,7 +549,7 @@ describe("通讯录同步", () => {
         },
       });
       f.book.members = [];
-      expect(await ds.sync(f.orgId, "dir-mini")).toMatchObject({
+      expect(await sync(f.orgId, "dir-mini", undefined, ds)).toMatchObject({
         removed: 0,
         failed: 1,
         partial: false,
@@ -576,7 +582,7 @@ describe("通讯录同步", () => {
     });
     expect(off.statusCode).toBe(200);
     expect(await sync(orgId)).toEqual({ status: "skipped", reason: "not_enabled" });
-    expect(await k.app.get(DirectorySync).sync(orgId, "model-fake")).toEqual({
+    expect(await sync(orgId, "model-fake")).toEqual({
       status: "skipped",
       reason: "plugin_unavailable",
     });
@@ -643,7 +649,7 @@ describe("通讯录同步", () => {
       },
     });
     const ds = directorySyncFor(k, { redis: racing });
-    expect(await ds.sync(orgId, "dir-mini", { trigger: "changed" })).toMatchObject({
+    expect(await sync(orgId, "dir-mini", { trigger: "changed" }, ds)).toMatchObject({
       status: "synced",
       added: 1,
       partial: false,
@@ -664,7 +670,7 @@ describe("通讯录同步", () => {
       book.members = all;
       expect(await sync(orgId)).toMatchObject({ added: 10 });
       book.members = all.slice(0, 4); // 计划移除 6 > max(5, 2)
-      const r = await k.app.get(DirectorySync).sync(orgId, "dir-mini", { trigger: "schedule" });
+      const r = await sync(orgId, "dir-mini", { trigger: "schedule" });
       expect(r).toMatchObject({ removed: 0, partial: true, removalBlocked: true });
       expect((await membersOf(orgId)).filter((m) => m.source === DIR_SOURCE)).toHaveLength(10);
       const b = await blocked(orgId);
@@ -683,13 +689,16 @@ describe("通讯录同步", () => {
         removed: 0,
       });
       // changed 同样受限
-      expect(
-        await k.app.get(DirectorySync).sync(orgId, "dir-mini", { trigger: "changed" }),
-      ).toMatchObject({ removed: 0, removalBlocked: true });
+      expect(await sync(orgId, "dir-mini", { trigger: "changed" })).toMatchObject({
+        removed: 0,
+        removalBlocked: true,
+      });
       // 手动触发：照常移除
-      expect(
-        await k.app.get(DirectorySync).sync(orgId, "dir-mini", { trigger: "manual" }),
-      ).toMatchObject({ removed: 6, partial: false, removalBlocked: false });
+      expect(await sync(orgId, "dir-mini", { trigger: "manual" })).toMatchObject({
+        removed: 6,
+        partial: false,
+        removalBlocked: false,
+      });
     });
 
     it("恰好等于阈值：照常移除", async () => {
@@ -698,9 +707,11 @@ describe("通讯录同步", () => {
       book.members = all;
       expect(await sync(orgId)).toMatchObject({ added: 10 });
       book.members = all.slice(0, 5); // 计划移除 5 = max(5, 2)
-      expect(
-        await k.app.get(DirectorySync).sync(orgId, "dir-mini", { trigger: "schedule" }),
-      ).toMatchObject({ removed: 5, partial: false, removalBlocked: false });
+      expect(await sync(orgId, "dir-mini", { trigger: "schedule" })).toMatchObject({
+        removed: 5,
+        partial: false,
+        removalBlocked: false,
+      });
       expect(await blocked(orgId)).toEqual([]);
     });
 
@@ -709,13 +720,17 @@ describe("通讯录同步", () => {
       book.members = [person("z-1"), person("z-2")];
       expect(await sync(orgId)).toMatchObject({ added: 2 });
       book.members = [person("z-1", { active: false })];
-      expect(
-        await k.app.get(DirectorySync).sync(orgId, "dir-mini", { trigger: "schedule" }),
-      ).toMatchObject({ removed: 0, partial: true, removalBlocked: true });
+      expect(await sync(orgId, "dir-mini", { trigger: "schedule" })).toMatchObject({
+        removed: 0,
+        partial: true,
+        removalBlocked: true,
+      });
       book.members = [];
-      expect(
-        await k.app.get(DirectorySync).sync(orgId, "dir-mini", { trigger: "changed" }),
-      ).toMatchObject({ removed: 0, partial: true, removalBlocked: true });
+      expect(await sync(orgId, "dir-mini", { trigger: "changed" })).toMatchObject({
+        removed: 0,
+        partial: true,
+        removalBlocked: true,
+      });
       const b = await blocked(orgId);
       expect(b).toHaveLength(2);
       expect(b[1]?.detail).toMatchObject({ planned: 2, existing: 2, active: 0 });
@@ -958,7 +973,7 @@ describe("修复波 W1", () => {
     expect(await memberOf(orgId, "u-re")).toBeUndefined();
 
     // 本人离开同样写排除：手动重新加入（清除排除）后离开
-    await k.app.get(DirectorySync).sync(orgId, "dir-mini");
+    await sync(orgId, "dir-mini");
     const inv = await ownerReq({
       method: "POST",
       url: `/api/v1/orgs/${orgId}/invitations`,
@@ -996,7 +1011,7 @@ describe("修复波 W1", () => {
         },
       },
     });
-    const r = await ds.sync(orgId, "dir-mini", { trigger: "manual" });
+    const r = await sync(orgId, "dir-mini", { trigger: "manual" }, ds);
     expect(r).toMatchObject({ status: "synced", removed: 0, partial: true });
     expect(calls).toBe(2);
     expect(await memberOf(orgId, "rc-2")).toMatchObject({ source: DIR_SOURCE });
@@ -1021,7 +1036,7 @@ describe("修复波 W1", () => {
         get: async (o: string, p: string) => {
           calls++;
           if (calls === 2) {
-            midSync = await k.app.get(DirectorySync).sync(o, p, { trigger: "changed" });
+            midSync = await sync(o, p, { trigger: "changed" });
           }
           return k.app.get(OrgExtensionConfigs).get(o, p);
         },
@@ -1029,7 +1044,7 @@ describe("修复波 W1", () => {
       // 补跑任务投到真实的维护队列，由内核的 worker 执行（不在这里注册处理函数）
       queue: { add: (name, data, o) => queue.add(name, data, o) },
     });
-    const r = await ds.sync(orgId, "dir-mini", { trigger: "changed" });
+    const r = await sync(orgId, "dir-mini", { trigger: "changed" }, ds);
     expect(midSync).toEqual({ status: "skipped", reason: "locked" });
     expect(r).toMatchObject({ status: "synced", removed: 0, partial: true });
     expect(await memberOf(orgId, "dc-2")).toMatchObject({ source: DIR_SOURCE });
@@ -1076,7 +1091,7 @@ describe("修复波 W1", () => {
         },
       },
     });
-    expect(await ds.sync(orgId, "dir-mini", { trigger: "manual" })).toMatchObject({
+    expect(await sync(orgId, "dir-mini", { trigger: "manual" }, ds)).toMatchObject({
       removed: 0,
       partial: true,
     });
@@ -1100,7 +1115,7 @@ describe("Ruling A28：directory.configured", () => {
     await enableOpt(orgId);
     const targets = await k.app.get(DirectorySync).scan();
     expect(targets.filter((t) => t.orgId === orgId)).toEqual([]);
-    expect(await k.app.get(DirectorySync).sync(orgId, "dir-opt")).toEqual({
+    expect(await sync(orgId, "dir-opt")).toEqual({
       status: "skipped",
       reason: "not_configured",
     });
@@ -1151,7 +1166,8 @@ describe("effective config per org", () => {
     expect(await memberOf(a.orgId, "tb-1")).toBeUndefined();
     expect(await memberOf(b.orgId, "ta-1")).toBeUndefined();
     // the listMembers calls themselves: each gets its org's effective config
-    const seen: { orgId: string; config: unknown; argOrgId: unknown }[] = [];
+    const seen: { scope: ReturnType<typeof currentScope>; config: unknown; argOrgId: unknown }[] =
+      [];
     const entry = k.app
       .get(ExtensionRegistry)
       .list("directory")
@@ -1162,20 +1178,34 @@ describe("effective config per org", () => {
     const original = impl.listMembers;
     for (const o of [a, b]) {
       impl.listMembers = async (args) => {
-        seen.push({ orgId: o.orgId, config: args.config, argOrgId: args.orgId });
+        seen.push({ scope: currentScope(), config: args.config, argOrgId: args.orgId });
         expect(args).not.toHaveProperty("orgConfig");
         return original.call(impl, args);
       };
       try {
-        await sync(o.orgId);
+        await asPlatform("simulate the maintenance queue dispatch", () =>
+          k.app.get(DirectorySync).runSyncJob({
+            orgId: o.orgId,
+            plugin: "dir-mini",
+            trigger: "schedule",
+          }),
+        );
       } finally {
         impl.listMembers = original;
       }
     }
     // each call also names its org (`orgId`), for configUrlFetch / ctx.net
     expect(seen).toEqual([
-      { orgId: a.orgId, config: { directoryUrl: a.book.url }, argOrgId: a.orgId },
-      { orgId: b.orgId, config: { directoryUrl: b.book.url }, argOrgId: b.orgId },
+      {
+        scope: { kind: "org", orgId: a.orgId },
+        config: { directoryUrl: a.book.url },
+        argOrgId: a.orgId,
+      },
+      {
+        scope: { kind: "org", orgId: b.orgId },
+        config: { directoryUrl: b.book.url },
+        argOrgId: b.orgId,
+      },
     ]);
   });
 
@@ -1205,9 +1235,11 @@ describe("effective config per org", () => {
     const internal = (url: string) => url.replace(`127.0.0.1:${port}`, `${INTERNAL}:${port}`);
     await setDirectoryUrl(allowed.orgId, "dir-mini", internal(allowed.book.url));
     await setDirectoryUrl(other.orgId, "dir-mini", internal(other.book.url));
-    await k.app
-      .get(OrgNetworkAllowances)
-      .add(allowed.orgId, `http://${INTERNAL}:${port}`, { accountId: owner.id });
+    await withOrgScope(allowed.orgId, () =>
+      k.app
+        .get(OrgNetworkAllowances)
+        .add(allowed.orgId, `http://${INTERNAL}:${port}`, { accountId: owner.id }),
+    );
 
     expect(await sync(allowed.orgId)).toMatchObject({ status: "synced", added: 1, partial: false });
     expect(allowed.book.starts()).toBe(1);
@@ -1234,11 +1266,13 @@ describe("the extension's state cannot be read (a transient failure)", () => {
         },
       },
     });
-    expect(await failing.sync(orgId, "dir-mini")).toEqual({
+    expect(await sync(orgId, "dir-mini", undefined, failing)).toEqual({
       status: "skipped",
       reason: "state_unreadable",
     });
-    const err = await failing.request(orgId, "dir-mini", owner.id).catch((e: unknown) => e);
+    const err = await withOrgScope(orgId, () => failing.request(orgId, "dir-mini", owner.id)).catch(
+      (e: unknown) => e,
+    );
     expect(err).toBeInstanceOf(ApiError);
     expect([(err as ApiError).status, (err as ApiError).code]).toEqual([
       503,

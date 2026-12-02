@@ -222,7 +222,7 @@ export interface PreviewConnectorInput {
 export interface UpdateConnectorInput {
   name?: string;
   status?: "active" | "disabled";
-  tools?: Record<string, { status?: "enabled" | "disabled"; defaultPolicy?: ToolPolicy }>;
+  tools?: Record<string, { status?: "enabled" | "disabled" }>;
   /** The connector's own description; null clears it. */
   description?: string | null;
   /**

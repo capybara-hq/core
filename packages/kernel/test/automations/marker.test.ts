@@ -19,6 +19,7 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { reconstructRequest } from "../../src/evals/reconstruct.js";
 import { takeSnapshot, toEvents } from "../../src/evals/snapshot.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { buildModelRequest } from "../../src/runtime/context/build.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
@@ -174,16 +175,18 @@ async function marker(trial = false): Promise<ScheduleMarker> {
 
 /** Creates a conversation with a marked first message, as a `new`-mode fire does. */
 async function fireNew(m: ScheduleMarker, text: string, timeZoneOverride = "Asia/Tokyo") {
-  return k.app
-    .get(ConversationsService)
-    .createWithMessage(
-      orgId,
-      ownerId,
-      agentId,
-      { text, clientMessageId: m.taskRunId },
-      {},
-      { schedule: m, timeZoneOverride, source: "web" },
-    );
+  return withOrgScope(orgId, () =>
+    k.app
+      .get(ConversationsService)
+      .createWithMessage(
+        orgId,
+        ownerId,
+        agentId,
+        { text, clientMessageId: m.taskRunId },
+        {},
+        { schedule: m, timeZoneOverride, source: "web" },
+      ),
+  );
 }
 
 type RunRow = { id: string; trigger_seq: string; automation_run_id: string | null };
@@ -214,12 +217,14 @@ async function finishTaskOf(conv: string, runId: string): Promise<void> {
     triggerAccountId: ownerId,
     startedAt,
   });
-  const task = await bg.get(id);
+  const task = await withOrgScope(orgId, () => bg.get(id));
   if (!task) throw new Error("task row missing");
   expect(
-    await k.app
-      .get(BackgroundTaskFinisher)
-      .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+    await withOrgScope(orgId, () =>
+      k.app
+        .get(BackgroundTaskFinisher)
+        .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+    ),
   ).toBe(true);
 }
 
@@ -343,15 +348,17 @@ describe("the schedule marker", () => {
   it("a queued marked item dispatches with its marker", async () => {
     const conv = await createConv(owner, orgId, agentId);
     const m = await marker();
-    const out = await k.app
-      .get(ConversationQueue)
-      .add(
-        orgId,
-        conv,
-        ownerId,
-        { text: "queued digest", clientMessageId: `automation-${m.taskRunId}` },
-        { schedule: m, timeZoneOverride: "Asia/Tokyo" },
-      );
+    const out = await withOrgScope(orgId, () =>
+      k.app
+        .get(ConversationQueue)
+        .add(
+          orgId,
+          conv,
+          ownerId,
+          { text: "queued digest", clientMessageId: `automation-${m.taskRunId}` },
+          { schedule: m, timeZoneOverride: "Asia/Tokyo" },
+        ),
+    );
     expect(out.created).toBe(true);
     await waitForTerminal(db, conv, 1, 30_000);
     const msg = (await eventsOf(db, conv)).find((e) => e.type === "user_message");
@@ -377,29 +384,33 @@ describe("the schedule marker", () => {
       .where("id", "=", conv)
       .execute();
     const m = await marker();
-    const out = await k.app
-      .get(ConversationQueue)
-      .add(
-        orgId,
-        conv,
-        ownerId,
-        { text: "queued digest", clientMessageId: `automation-${m.taskRunId}` },
-        { schedule: m, timeZoneOverride: "Asia/Tokyo" },
-      );
+    const out = await withOrgScope(orgId, () =>
+      k.app
+        .get(ConversationQueue)
+        .add(
+          orgId,
+          conv,
+          ownerId,
+          { text: "queued digest", clientMessageId: `automation-${m.taskRunId}` },
+          { schedule: m, timeZoneOverride: "Asia/Tokyo" },
+        ),
+    );
     expect(out.item).not.toBeNull();
     return { conv, m, itemId: out.item?.id as string };
   }
 
   it("editing a queued scheduled item makes it the person's message", async () => {
     const { conv, itemId } = await pausedWithMarkedItem();
-    await k.app.get(ConversationQueue).edit(orgId, conv, ownerId, itemId, "my own words");
+    await withOrgScope(orgId, () =>
+      k.app.get(ConversationQueue).edit(orgId, conv, ownerId, itemId, "my own words"),
+    );
     const row = await db
       .selectFrom("conversation_queue")
       .select("schedule")
       .where("id", "=", itemId)
       .executeTakeFirstOrThrow();
     expect(row.schedule).toBeNull();
-    await k.app.get(ConversationQueue).resume(orgId, conv, ownerId);
+    await withOrgScope(orgId, () => k.app.get(ConversationQueue).resume(orgId, conv, ownerId));
     await waitForTerminal(db, conv, 1, 30_000);
     const msg = (await eventsOf(db, conv)).find((e) => e.type === "user_message");
     expect(msg?.payload).not.toHaveProperty("schedule");
@@ -409,7 +420,9 @@ describe("the schedule marker", () => {
 
   it("sending a queued scheduled item now makes it the person's message", async () => {
     const { conv, itemId } = await pausedWithMarkedItem();
-    const event = await k.app.get(ConversationQueue).sendNow(orgId, conv, ownerId, itemId);
+    const event = await withOrgScope(orgId, () =>
+      k.app.get(ConversationQueue).sendNow(orgId, conv, ownerId, itemId),
+    );
     expect(event.payload).not.toHaveProperty("schedule");
     await waitForTerminal(db, conv, 1, 30_000);
     const [run] = await runRows(conv);

@@ -368,3 +368,13 @@ describe("the compact detail title (spec §5.2 Classes)", () => {
     expect(base?.["white-space"]).toBe("nowrap");
   });
 });
+
+it("keeps an inline header control in the compact actions row", () => {
+  renderAtClass(
+    390,
+    head({ actions: [], controls: <button type="button">Enable provider</button> }),
+  );
+  const control = screen.getByRole("button", { name: "Enable provider" });
+  expect(control.closest('[data-part="page-header-controls"]')).not.toBeNull();
+  expect(control.closest('[data-part="page-header-actions"]')).not.toBeNull();
+});

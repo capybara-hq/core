@@ -94,6 +94,7 @@ export function Input({
       <input
         {...rest}
         {...scroll}
+        autoComplete={rest.autoComplete ?? (rest.type === "password" ? "new-password" : undefined)}
         data-part="input-control"
         aria-invalid={invalid ? true : rest["aria-invalid"]}
       />

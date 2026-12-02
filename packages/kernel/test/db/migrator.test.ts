@@ -6,7 +6,7 @@ import { startTestPostgres } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import pgLib from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { migrate } from "../../src/db/migrator.js";
+import { migrate, verifyMigrations } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;
@@ -44,6 +44,27 @@ afterAll(async () => {
   await Promise.all(dbs.map((d) => d.destroy()));
   await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true })));
   await pg?.stop();
+});
+
+describe("read-only migration readiness", () => {
+  it("rejects missing migrations and lets an older replica check its applied files", async () => {
+    const schema = schemaName();
+    const oldDir = await fixture({ "0001_a.sql": "create table a (id int);" });
+    const newDir = await fixture({
+      "0001_a.sql": "create table a (id int);",
+      "0002_b.sql": "create table b (id int);",
+    });
+    const d = db();
+    await expect(verifyMigrations(d, { schema, dir: oldDir })).rejects.toThrow("capybara migrate");
+    expect(await tableExists(d, schema, "_migrations")).toBe(false);
+    await migrate(pg.url, { schema, dir: oldDir });
+    await expect(verifyMigrations(d, { schema, dir: newDir })).rejects.toThrow("0002_b.sql");
+    expect(await tableExists(d, schema, "b")).toBe(false);
+    await migrate(pg.url, { schema, dir: newDir });
+    await expect(verifyMigrations(d, { schema, dir: oldDir })).resolves.toBeUndefined();
+    await writeFile(join(oldDir, "0001_a.sql"), "create table a (id text);");
+    await expect(verifyMigrations(d, { schema, dir: oldDir })).rejects.toThrow("checksum mismatch");
+  });
 });
 
 describe("migrate", () => {

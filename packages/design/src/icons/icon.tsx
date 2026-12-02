@@ -1,12 +1,12 @@
 import { createElement, type JSX } from "react";
 import { ICON_NODES, type IconName } from "./paths";
 
-export type IconSize = 16 | 14 | 12;
+export type IconSize = 20 | 16 | 14 | 12;
 
 const camel = (k: string) => k.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
 
 /**
- * A line icon from the one site-wide set (24 grid, stroke 1.5; spec §4.2.3). Decorative by
+ * A line icon from the one site-wide set (24 grid, spec §4.2.3). Decorative by
  * default (`aria-hidden`); with `label` it is an image with that accessible name.
  */
 export function Icon({
@@ -28,7 +28,7 @@ export function Icon({
       height={size}
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.5}
+      strokeWidth={size === 20 ? 1.2 : 1.5}
       strokeLinecap="round"
       strokeLinejoin="round"
       focusable="false"

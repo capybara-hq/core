@@ -12,6 +12,7 @@ import {
 } from "../extensions/org-config.js";
 import { type ListErrorKind, ProviderRegistry } from "../runtime/providers.js";
 import { AgentsService } from "./agents.service.js";
+import { OnboardingChecklist, type OnboardingStatus } from "./onboarding-checklist.js";
 
 /**
  * A model provider an org admin can make usable on `/settings/models`, and what it waits for:
@@ -22,6 +23,12 @@ import { AgentsService } from "./agents.service.js";
 export interface OrgFixableProvider {
   provider: string;
   reason: "not_enabled" | "needs_config";
+  /**
+   * The provider waits for the org's own config (an API key the platform left empty), whether or
+   * not it is on: false means the platform configured a connection the org only switches on. The
+   * setup home says "the platform provides models" only then (#1226).
+   */
+  needsOrgConfig: boolean;
 }
 
 /**
@@ -41,7 +48,7 @@ export type UnusableProvider = {
 } & ({ reason: "list_failed"; errorKind: ListErrorKind } | { reason: "no_chat_models" });
 
 /** What `GET /orgs/:orgId/readiness` and the `agents.readiness` operation answer. */
-export interface OrgReadiness {
+export interface OrgReadiness extends OnboardingStatus {
   /**
    * `ready`: the org has a chat model an agent can pick (the agent form's list:
    * `GET /orgs/:orgId/models?kind=chat`); `no_models`: providers are on with a valid config but
@@ -99,12 +106,14 @@ export class ReadinessService {
     @Inject(OrgExtensionConfigs) private readonly configs: OrgExtensionConfigs,
     @Inject(AgentsService) private readonly agents: AgentsService,
     @Inject(ExtensionDisplayNames) private readonly displayNames: ExtensionDisplayNames,
+    @Inject(OnboardingChecklist) private readonly checklist: OnboardingChecklist,
   ) {}
 
   async get(orgId: string, viewer: string | null): Promise<OrgReadiness> {
-    const [gate, visible] = await Promise.all([
+    const [gate, visible, checklist] = await Promise.all([
       this.registry.hasProvider(orgId),
       this.agents.listVisible(orgId, viewer),
+      this.checklist.get(orgId, viewer),
     ]);
     const usability = gate ? await this.registry.chatUsability(orgId) : [];
     if (usability.some((u) => u.state === "usable")) {
@@ -113,6 +122,7 @@ export class ReadinessService {
         orgFixableProviders: [],
         unusableProviders: [],
         agents: visible.length,
+        ...checklist,
       };
     }
     const views = await this.configs.list(orgId);
@@ -123,6 +133,7 @@ export class ReadinessService {
         orgFixableProviders: fixable,
         unusableProviders: await this.unusable(usability, views),
         agents: visible.length,
+        ...checklist,
       };
     }
     return {
@@ -130,7 +141,12 @@ export class ReadinessService {
       orgFixableProviders: fixable,
       unusableProviders: [],
       agents: visible.length,
+      ...checklist,
     };
+  }
+
+  dismissChecklist(orgId: string, viewer: string): Promise<void> {
+    return this.checklist.dismiss(orgId, viewer);
   }
 
   private async unusable(
@@ -159,7 +175,7 @@ function orgFixableOf(views: OrgExtensionView[]): OrgFixableProvider[] {
   for (const v of views) {
     if (!isModelProvider(v)) continue;
     const reason = fixOf(v);
-    if (reason !== null) out.push({ provider: v.plugin, reason });
+    if (reason !== null) out.push({ provider: v.plugin, reason, needsOrgConfig: v.needsConfig });
   }
   return out;
 }

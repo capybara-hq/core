@@ -1,6 +1,7 @@
 import { apiFetch } from "./api";
 import type { AutomationsSettings } from "./automations";
 import type { CompactionSettings, CompactionSettingsPatch } from "./compaction";
+import type { DeviceProjectReach, PermissionProfile } from "./permissions";
 import type { UiArrangementEntry } from "./ui";
 
 /** A device sandbox network: the open public internet (private networks blocked) or an allowlist. */
@@ -63,10 +64,9 @@ export const narrowerNetwork = (a: DeviceNetworkMode, b: DeviceNetworkMode): Dev
   a === "allowlist" || b === "allowlist" ? "allowlist" : "open";
 
 /**
- * 组织设置（`packages/kernel/src/orgs/settings.controller.ts`）：成员可读，管理员可改。
- * - `toolSearch`：工具很多时改用目录 + `ToolSearch` 按需加载（默认 on）；
- * - `locale`：组织默认语言（默认 en），机器人在 IM 里说的固定话术按它选择；
- * - `sandboxToolPolicy`：沙箱工具的默认策略（默认 allow；ask 时除只读工具外都要审批）；
+ * Members read organization settings and admins change them (`orgs/settings.controller.ts`).
+ * - `toolSearch`: load tools on demand through the catalog and `ToolSearch` (default on).
+ * - `locale`: the org's default language for IM messages (default en).
  * - `outsideSandbox`: whether a call on the org's devices may be granted running outside the
  *   sandbox; absent follows the platform;
  * - `deviceNetwork`: the org's device network (default, ceiling and hosts as a delta over the
@@ -76,8 +76,6 @@ export const narrowerNetwork = (a: DeviceNetworkMode, b: DeviceNetworkMode): Dev
 export interface OrgSettings {
   toolSearch: "on" | "off";
   locale: "zh" | "en";
-  /** 旧内核没有这个字段：缺省按 allow。 */
-  sandboxToolPolicy?: "allow" | "ask";
   /** The org's outside-sandbox ceiling; absent = follow the platform. */
   outsideSandbox?: "allowed" | "off";
   /** The org's device network; absent = follow the platform. */
@@ -85,6 +83,8 @@ export interface OrgSettings {
   /** The org's default device provider (an extension name); absent = follow the platform. */
   deviceDefaultProvider?: string;
   platformTool: "on" | "read-only" | "off";
+  allowedProfiles?: PermissionProfile[];
+  projectReach?: DeviceProjectReach;
   /** The org's default time zone (IANA) for senders without one of their own; absent = UTC. */
   timeZone?: string;
   /**
@@ -135,6 +135,8 @@ export interface OrgThemeSetting {
 
 /** The deployment defaults the settings page shows for "follow the platform". */
 export interface OrgSettingsDeployment {
+  allowedProfiles?: { value: PermissionProfile[]; source: DeviceSandboxSource };
+  projectReach?: { ceiling: DeviceProjectReach; source: { ceiling: DeviceSandboxSource } };
   /** The platform's outside-sandbox ceiling and where it comes from. */
   outsideSandbox: DevicesOutsideSandboxView;
   /**
@@ -173,7 +175,7 @@ export interface OrgSettingsDeployment {
   promptSuggestions?: "on" | "off";
 }
 
-/** 组织实际生效的沙箱 cpu / 内存（只读：超级管理员在部署设置里按组织覆盖；旧内核不返回）。 */
+/** Effective sandbox resources, read-only outside deployment settings. */
 export interface OrgSandboxLimits {
   cpu: number;
   memoryMb: number;
@@ -182,12 +184,11 @@ export interface OrgSandboxLimits {
 
 export interface OrgSettingsResponse {
   settings: OrgSettings;
-  deployment?: OrgSettingsDeployment;
-  sandboxLimits?: OrgSandboxLimits;
+  deployment: OrgSettingsDeployment;
+  sandboxLimits: OrgSandboxLimits;
   /** The org's ready file library blobs, returned by GET for org admins. */
   fileLibraryBytes?: number;
-  /** The org's effective device network (the kernel always sends it; optional for the cache merge). */
-  effectiveNetwork?: OrgEffectiveNetwork;
+  effectiveNetwork: OrgEffectiveNetwork;
 }
 
 /** The PATCH body: `deviceNetwork: null` follows the platform again. */
@@ -195,6 +196,8 @@ export type OrgSettingsPatch = Partial<
   Omit<
     OrgSettings,
     | "outsideSandbox"
+    | "allowedProfiles"
+    | "projectReach"
     | "deviceNetwork"
     | "deviceDefaultProvider"
     | "timeZone"
@@ -209,8 +212,7 @@ export type OrgSettingsPatch = Partial<
   /** Replaces the stored value whole; null clears it (every page follows its suggestion). */
   navigation?: NavigationSetting | null;
   /** The automation fields to change; the rest keep their value. */
-  /** `forbiddenToolsUnreadable` is in responses only. */
-  automations?: Partial<Omit<AutomationsSettings, "forbiddenToolsUnreadable">>;
+  automations?: Partial<AutomationsSettings>;
   /** null clears the theme setting (follow the platform, allowed). */
   theme?: OrgThemeSetting | null;
   /** null clears it (follow the platform). */
@@ -236,7 +238,7 @@ const path = (orgId: string) => `/api/v1/orgs/${encodeURIComponent(orgId)}/setti
 export const getOrgSettings = (orgId: string) => apiFetch<OrgSettingsResponse>(path(orgId));
 
 export const updateOrgSettings = (orgId: string, patch: OrgSettingsPatch) =>
-  apiFetch<OrgSettingsResponse>(path(orgId), {
+  apiFetch<Omit<OrgSettingsResponse, "fileLibraryBytes">>(path(orgId), {
     method: "PATCH",
     body: JSON.stringify(patch),
   });

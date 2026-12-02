@@ -5,8 +5,10 @@ import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
+import type { OrgSettingsResponse } from "../src/lib/org-settings";
 import { bodyOf, json, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
+import { orgSettingsReply } from "./support/org-settings";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
@@ -82,23 +84,26 @@ const IDENTITY = {
 
 const ROUTES: Routes = {
   [`GET ${O}/settings`]: () =>
-    json(200, {
-      settings: { toolSearch: "off", locale: "en", sandboxToolPolicy: "ask" },
-      deployment: {
-        outsideSandbox: { permission: "allowed", source: "default" },
-        deviceNetwork: {
-          default: "open",
-          ceiling: "open",
-          sources: { default: "default", ceiling: "default" },
-          allowHosts: [],
-          orgHosts: "extend",
-          off: false,
+    json(
+      200,
+      orgSettingsReply({
+        settings: { toolSearch: "off", locale: "en", outsideSandbox: "off" },
+        deployment: {
+          outsideSandbox: { permission: "allowed", source: "default" },
+          deviceNetwork: {
+            default: "open",
+            ceiling: "open",
+            sources: { default: "default", ceiling: "default" },
+            allowHosts: [],
+            orgHosts: "extend",
+            off: false,
+          },
         },
-      },
-      sandboxLimits: { cpu: 2, memoryMb: 4096, source: "deployment" },
-      fileLibraryBytes: 1536,
-      effectiveNetwork: { mode: "open", hosts: [] },
-    }),
+        sandboxLimits: { cpu: 2, memoryMb: 4096, source: "deployment" },
+        fileLibraryBytes: 1536,
+        effectiveNetwork: { mode: "open", hosts: [] },
+      }),
+    ),
   [`GET ${O}/ui/contributions`]: () => json(200, { items: [] }),
   [`GET ${O}/network-allowances`]: () => json(200, { allowances: [] }),
   [`GET ${O}/members`]: () => json(200, { members: MEMBERS }),
@@ -195,7 +200,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     cleanup();
     await renderRouteWithCache("/settings/sandbox", ROUTES);
     expect(
-      screen.getByRole("radio", { name: new RegExp(`^${en.orgSettings.sandbox.ask}`) }),
+      screen.getByRole("radio", { name: new RegExp(`^${en.orgSettings.outsideSandbox.off}`) }),
     ).toHaveProperty("checked", true);
     expect(screen.getByText(en.orgSettings.limits.title)).toBeTruthy();
     await settle();
@@ -204,7 +209,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
 
   it.each([
     ["/settings/organization", en.orgSettings.toolSearch.offHint],
-    ["/settings/sandbox", en.orgSettings.sandbox.askHint],
+    ["/settings/sandbox", en.orgSettings.outsideSandbox.offHint],
   ])("%s: an empty cache shows the template's loading state, then the data", async (path, text) => {
     const { release } = await renderHeld(path, `GET ${O}/settings`);
     await expectLoading("SettingsPage", text);
@@ -222,12 +227,12 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       `GET ${O}/settings`,
       { radios: 1, kv: 0, items: 0, switches: 5, groups: 0, hints: 1 },
     ],
-    // the tool policy, outside-sandbox and the device network's ceiling and default radios, the
+    // the outside-sandbox and device network ceiling and default radios, and the
     // resources' key-value
     [
       "/settings/sandbox",
       `GET ${O}/settings`,
-      { radios: 4, kv: 1, items: 0, switches: 0, groups: 0, hints: 0 },
+      { radios: 3, kv: 1, items: 0, switches: 0, groups: 0, hints: 0 },
     ],
     // the purposes tab: the kernel's ten purposes, each its own section over its model select
     [
@@ -355,32 +360,34 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     const calls = stubApi({
       ...ROUTES,
       [`PATCH ${O}/settings`]: (c) =>
-        json(200, {
-          settings: { toolSearch: "off", locale: "en", ...(bodyOf(c) as object) },
-        }),
+        json(
+          200,
+          orgSettingsReply({
+            settings: { toolSearch: "off", locale: "en", ...(bodyOf(c) as object) },
+            sandboxLimits: { cpu: 3, memoryMb: 8192, source: "override" },
+            effectiveNetwork: { mode: "allowlist", hosts: ["example.com"] },
+          }),
+        ),
     });
     const { client } = await renderRouteWithCache("/settings/sandbox", ROUTES);
     const user = userEvent.setup();
     const tools = (
-      await screen.findByRole("heading", { name: en.orgSettings.sandbox.title })
+      await screen.findByRole("heading", { name: en.orgSettings.outsideSandbox.title })
     ).closest("section") as HTMLElement;
     await user.click(
       within(tools).getByRole("radio", {
-        name: new RegExp(`^${en.orgSettings.sandbox.allow}`),
+        name: new RegExp(`^${en.orgSettings.outsideSandbox.allowed}`),
       }),
     );
     const row = screen.getByRole("region", { name: "Pending changes" });
     await user.click(within(row).getByRole("button", { name: en.orgSettings.save }));
     expect(await screen.findByText(en.sandboxSettings.saved)).toBeTruthy();
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([`PATCH ${O}/settings`]);
-    const cached = client.getQueryData<{ settings: object; sandboxLimits?: object }>([
-      "org",
-      "o1",
-      "orgSettings",
-    ]);
-    expect(cached?.settings).toMatchObject({ sandboxToolPolicy: "allow" });
-    // the read-only parts the answer left out stay
-    expect(cached?.sandboxLimits).toEqual({ cpu: 2, memoryMb: 4096, source: "deployment" });
+    const cached = client.getQueryData<OrgSettingsResponse>(["org", "o1", "orgSettings"]);
+    expect(cached?.settings).toMatchObject({ outsideSandbox: "allowed" });
+    expect(cached?.sandboxLimits).toEqual({ cpu: 3, memoryMb: 8192, source: "override" });
+    expect(cached?.effectiveNetwork).toEqual({ mode: "allowlist", hosts: ["example.com"] });
+    expect(cached?.fileLibraryBytes).toBe(1536);
   });
 
   it("/settings/members: a first render from the hydrated cache makes no browser read (members and, for an admin, the invitations)", async () => {
@@ -451,7 +458,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     ["/settings/models", `GET ${O}/model-purposes`, en.models.org.noProviders],
     ["/settings/models", `GET ${O}/models`, en.models.org.noProviders],
     ["/settings/models", `GET ${O}/models/catalog`, en.models.org.noProviders],
-    ["/settings/models?tab=purposes", `GET ${O}/models/catalog`, en.models.org.description],
+    ["/settings/models?tab=purposes", `GET ${O}/models/catalog`, en.models.org.pageDescription],
   ])(
     "%s: an empty cache shows the template's loading state, then the data (held: %s)",
     async (path, held, text) => {
@@ -476,7 +483,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     });
     expect(document.querySelectorAll(".cb-form-section")).toHaveLength(10);
     // the tab's description is real while the purposes load
-    expect(screen.getByText(en.models.org.description)).toBeTruthy();
+    expect(screen.getByText(en.models.org.pageDescription)).toBeTruthy();
     await release();
   });
 
@@ -552,11 +559,13 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     // the models and purposes are cached (as after a visit to /settings/models)
     client.setQueryData(["org", "o1", "models"], { providers: [] });
     client.setQueryData(["org", "o1", "orgPurposes"], { purposes: [] });
-    await userEvent
-      .setup()
-      .click(
-        screen.getByRole("switch", { name: en.extensions.enableLabel.replace("{plugin}", "Todo") }),
-      );
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("switch", { name: en.extensions.enableLabel.replace("{plugin}", "Todo") }),
+    );
+    // switching off asks first (extension switch spec 2026-12-02 §3.4)
+    const ask = await screen.findByRole("dialog");
+    await user.click(within(ask).getByRole("button", { name: en.extensions.switchOff.confirm }));
     await vi.waitFor(() => expect(screen.getByText(en.extensions.disabled)).toBeTruthy());
     // the list is not read again (the answer is the extension); the shown readiness,
     // previewers and default providers are, and the cached models and purposes are stale
@@ -574,15 +583,34 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
 
 /** The pages that read through the query cache: path, the role they need, whether a setup step. */
 const ROUTE_GATES: [string, "member" | "admin", boolean][] = [
-  ["/settings/organization", "member", false],
-  ["/settings/sandbox", "member", false],
+  // the org settings render in the setup frame (#1226)
+  ["/settings/organization", "member", true],
+  ["/settings/sandbox", "member", true],
   ["/settings/members", "member", true],
   ["/settings/models", "admin", true],
   // a setup step since the 2026-11-07 acceptance: connecting a channel needs its extension on
   ["/extensions", "member", true],
-  ["/settings/tokens", "admin", false],
-  ["/settings/audit", "admin", false],
+  ["/settings/tokens", "admin", true],
+  ["/settings/audit", "admin", true],
 ];
+
+describe("the org settings in the setup frame (#1226)", () => {
+  it("open in the setup frame with their sub-nav; automations are disabled with the reason", async () => {
+    await renderRouteWithCache("/settings/audit", ROUTES, { readiness: NOT_READY });
+    await settle();
+    expect(router.replace).not.toHaveBeenCalled();
+    const nav = screen.getByRole("navigation", { name: "Settings navigation" });
+    expect(within(nav).getByRole("link", { name: en.connections.nav.general })).toBeTruthy();
+    expect(
+      within(nav).getByRole("link", { name: en.connections.nav.security }).getAttribute("href"),
+    ).toBe("/settings/security");
+    const automations = within(nav).getByRole("link", {
+      name: `${en.connections.nav.automations}, ${en.connections.nav.automationsNeedAgent}`,
+    });
+    expect(automations.getAttribute("aria-disabled")).toBe("true");
+    expect(automations.hasAttribute("href")).toBe(false);
+  });
+});
 
 describe("the gates", () => {
   it.each(ROUTE_GATES)(

@@ -23,6 +23,7 @@ import { Menu, type MenuItem } from "../overlays/index";
 import { LinkPendingMark, useDesignLink, useDesignT } from "../provider";
 import { SIZES } from "../tokens";
 import { DragFill } from "./drag-fill";
+import { OnboardingChecklistPopover, type OnboardingChecklistProps } from "./onboarding-checklist";
 import { type PreferenceBarProps, ThemeToggle } from "./preference-bar";
 import { Conversations, type SidebarConversations, useRoving } from "./sidebar-conversations";
 import { type SizeClass, useSizeClass } from "./size-class";
@@ -66,7 +67,7 @@ export type SidebarOrg = {
 
 /**
  * One step of the guided setup (web-SSR spec §4), drawn as a navigation item of the setup context:
- * `done` (a `check` in `ok`, still a link), `todo` (a `circle`, a link) or `waiting` (a `clock`,
+ * `done` (a `check` in `ok`, still a link), `todo` (an icon, a link) or `waiting` (a `clock`,
  * not a link, with `reason` as its second line). `optional` steps follow the "可以稍后再做" label.
  */
 export type SetupStep = {
@@ -78,6 +79,8 @@ export type SetupStep = {
   /** Why the step waits (shown under the label, and in the rail tooltip). */
   reason?: string;
   optional?: boolean;
+  /** Icon for a to-do step, which defaults to a circle. */
+  icon?: IconName;
 };
 
 /**
@@ -145,6 +148,7 @@ export type SidebarBrandVariant = { collapsed: boolean; panel: "full" | "rail" }
 
 export type SidebarProps = {
   context: SidebarContext;
+  onboardingChecklist?: OnboardingChecklistProps;
   /**
    * Drawn in the brand row instead of the Logo (a plugin's `shell.brand` contribution), called once
    * per drawn panel with that panel's variant (`collapsed` in the rail); the row keeps its size and
@@ -564,6 +568,9 @@ function SidebarPanel({
         </div>
       ) : null}
       {middle}
+      {ctx.kind === "work" && !inDrawer && p.onboardingChecklist ? (
+        <OnboardingChecklistPopover data={p.onboardingChecklist} rail={rail} />
+      ) : null}
       {ctx.kind !== "admin" && ctx.adminHref !== undefined ? (
         <AdminEntry href={ctx.adminHref} rail={rail} />
       ) : null}
@@ -1056,7 +1063,10 @@ function SetupNav({
     const body = (
       <>
         <span className="cb-sidebar-step-mark" data-part="step-mark" data-state={s.state}>
-          <Icon name={STEP_MARK[s.state]} size={16} />
+          <Icon
+            name={s.state === "todo" ? (s.icon ?? STEP_MARK.todo) : STEP_MARK[s.state]}
+            size={16}
+          />
         </span>
         {rail ? null : reason !== null ? (
           <span className="cb-sidebar-step-text">

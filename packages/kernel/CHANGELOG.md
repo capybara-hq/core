@@ -1,5 +1,146 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.130
+
+### Minor Changes
+
+- cab3407: Expand `conversation_events` in migration `0215` with nullable `org_id`, `conversations`
+  `UNIQUE (id, org_id)`, a `NOT VALID` composite foreign key to `conversations(id, org_id)`, and the
+  dark `org_scope` RLS policy (short locks only). Populate `org_id` in event append and full-run
+  replay insert paths, and add the worker-only batched `EventOrgBackfillJob` maintenance job to
+  backfill existing and rolling-window `NULL` rows in committed 5,000-row batches.
+- c3eac84: Prepare separate PostgreSQL owner, runtime and extension logins. Support a migration-only owner URL
+  and read-only migration readiness for serving and administrative commands using split roles.
+
+### Patch Changes
+
+- 423a15a: Remove the retired organization policy storage and its write fences. Keep the active organization
+  tool and Git rules, automation settings, and connector declaration defaults.
+- 762ccd5: Capture model rates and currency when recording usage. Historical reports group cost by recorded currency and show distinct token counts for unpriced and historical usage.
+- 6c9dab8: Preserve the authorized organization scope across conversation stream callbacks and resolve
+  idle compaction and evaluation worker scopes from their persisted runs.
+
+## 0.1.0-rc.129
+
+### Patch Changes
+
+- b45719c: First-start fixes (#1226): the org settings open in the setup frame while the org is not ready
+  (automations stay disabled in the settings nav with the reason); joining from an invite no longer
+  reads the used invitation again (a 409 in the console); /channels/new says the platform has no
+  channel plugin yet and who adds one; the setup home's model step tells the org to add its own API
+  key unless the platform configured a connection (readiness reports `needsOrgConfig` per fixable
+  provider); plugins, components and extensions share one on-state vocabulary; a first visit follows
+  the system color scheme until the visitor picks one.
+- 45b34c4: Apply organization tool policies and platform and organization ceilings for permission profiles and project reach.
+- 8437e50: Pin device-local rc.19, which also fences a negotiated generation when a response frame is malformed.
+
+## 0.1.0-rc.128
+
+### Patch Changes
+
+- 1c57317: A plugin version pinned in the bootstrap manifests is the super admin's consent to its permissions:
+  the preinstalled plugins of a fresh deployment no longer wait in 待确认 or the platform inbox, and
+  existing deployments' items of that kind clear on upgrade. A version off the pin that asks for more
+  still waits for confirmation. The admin plugin list labels bootstrap installs 部署预装 / Preinstalled
+  instead of 手动安装.
+
+## 0.1.0-rc.127
+
+### Patch Changes
+
+- 745a78a: Pin device-local rc.18, which forwards negotiated project reach ceilings and fences a generation whose device acknowledgment is missing or mismatched.
+- 2678a74: Contract the retired pre-release schema with migration 0211. Existing deployments must complete the pre-release cleanup cutover, including the verified 0210 export and a full PostgreSQL backup, before upgrading. See the pre-release cleanup release notes for the in-place upgrade and rollback sequence.
+
+## 0.1.0-rc.126
+
+### Patch Changes
+
+- 40fd88a: Normalize retained conversation history before replay uses only current permission and device-path schemas. Migration 0210 removes incompatible histories and their descendants after the operator exports them. Follow the 0210 maintenance instructions in the upgrade guide before applying the migration.
+- 9292dd0: An org's extension switch now starts or stops the extension only and no longer uninstalls its
+  plugin. Switching on an extension whose plugin is not installed in the org is 409
+  `extension.plugin_not_installed`; the Plugins page installs it. The org's Extensions and Models
+  pages list only the extensions of installed plugins (plus those without a plugin path), switching
+  one off asks for a plain confirmation, and the Models page links to the Plugins page when more model
+  services are offered.
+
+## 0.1.0-rc.125
+
+### Patch Changes
+
+- df1eca8: Count an agent's own skills toward the organization's getting-started checklist.
+
+## 0.1.0-rc.124
+
+### Patch Changes
+
+- 5770323: Remove the release-candidate startup template connector reconciliation, directed event sweep replay, and sandbox tier grant handling. Keep queued connector convergence, transactional directed dispatch, and current automation grant rules.
+  
+  Report refused directed routing to the source plugin through the transactional `offer_declined` notice with reason `undelivered`.
+- d9d7935: Allow plugins to declare localized model purpose descriptions. Serve those descriptions and
+  the kernel's built-in descriptions to model settings, with a fixed introduction on both tabs.
+- 88a420d: Distinguish organization model services that need configuration from failed connections and
+  give each enabled service a detail page with its configuration and model catalog.
+- 816eb71: Pin the preinstalled plugins to the releases with admin-facing localized descriptions
+  (plugins#378), and move the marketplace and device-docker build refs to that plugins commit.
+- 279c500: Scope identity and catalog queries at verified tenant boundaries and explicitly mark
+  deployment-wide operations. Remove the integration scope exceptions covered by the fixes and
+  make direct configuration test calls use their expected tenant or platform scope.
+- a486928: Configure conversation sandboxes by default in Docker Compose and log unconfigured optional preinstalled extensions at info level.
+- f03ceab: Scope automation, directory, channel and device work to its owning organization. Warn when an
+  old maintenance job has no remaining owner, and remove the verified integration scope exceptions.
+- 0768c21: Use verified organization scopes for public shares, OAuth callbacks, extension routes and push
+  fanout. Read deployment health in platform scope and tighten the integration scope ratchet.
+- 3179f31: Resolve the org for queued usage and maintenance work from persisted records. Scope orphan repair
+  and direct runtime test fixtures to their verified orgs, and remove the integration scope
+  exceptions covered by these changes.
+- e01f219: Track optional setup progress and keep a dismissible onboarding checklist in ready workspaces.
+- Updated dependencies [5770323]
+- Updated dependencies [d9d7935]
+- Updated dependencies [cacb766]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.97
+
+## 0.1.0-rc.123
+
+### Patch Changes
+
+- a4bcdc0: Pin device-local rc.16, which drops the retired local device retirement proof.
+
+## 0.1.0-rc.122
+
+### Patch Changes
+
+- 84628a3: Restrict organization plugin uploads to declarative packages. A super admin can import packages with server extensions or browser client code as platform plugins.
+- 1d72888: Remove release-candidate sandbox retirement, cloud snapshots, and device retirement proof.
+  Keep managed task recovery on exact operation references and confirmed instance destruction.
+  
+  Treat `device_instance_destructions` rows created before migration 0206 as unconfirmed. The 0207
+  confirmation migration also leaves every existing row unconfirmed. Revocations supported only
+  by those rows stay unverified and cannot settle until exact provider evidence is available.
+  
+  Stop automatic managed revocation retries after the delivery budget is exhausted. A dead letter
+  preserves the exact revocation for operators, and affected tasks show an unknown end status with
+  a prompt to check the device directly.
+- 6e3f0ce: Check scope on org-owned queries in kernel integration tests. Scope session membership reads, personal tokens, org creation and selection, invitation acceptance and deployment config loading explicitly.
+  
+  Limit deferred queries to their observed test files, prevent additions to the temporary baseline, and report unused entries after the full main run.
+  
+  Carry the org scope through run, title, prompt suggestion and channel delivery jobs, background wake events, and catalog scope sync.
+- b2abd56: Enforce model request policy at the provider boundary, including eval judges and replays. Eval policy hooks receive an organization-scoped request with purpose `eval`.
+- d4253c8: Sweep eligible file blobs without a backfill marker, keep current share references fenced, and
+  remove pre-release file, share, attachment, and org extension config compatibility.
+  
+  Remove the integration scope exception for the retired share cleanup handler.
+- daad799: Use current device sandbox settings in configuration, stored policy, and the org settings API.
+  Reject unknown startup keys through ordinary config validation and retain the validated permission
+  publication barrier and transactional revocation.
+  
+  The database migration preserves restrictions from stored permission settings and inherited
+  device allowlists before the current readers start.
+- be24e4e: Remove the release-candidate permission cutover commands and their kernel entry points.
+- Updated dependencies [1d72888]
+- Updated dependencies [b2abd56]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.96
+
 ## 0.1.0-rc.121
 
 ### Patch Changes

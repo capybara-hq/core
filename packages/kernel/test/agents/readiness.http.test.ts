@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
@@ -6,15 +9,19 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { DeviceProviderSelection } from "../../src/devices/device-provider-selection.js";
 import type { AccountsService } from "../../src/identity/accounts.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
+import { Credentials } from "../../src/tools/credentials.js";
 import { truncateTables } from "../helpers/db.js";
 import { asUser, cookieJar } from "../helpers/http.js";
-import { accountsFor } from "../helpers/identity.js";
+import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
-import { enableExtensions, startKernel, type TestKernel } from "../helpers/runs.js";
+import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
+import { enableExtensions, startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
 
 // `GET /api/v1/orgs/:orgId/readiness` (acceptance round 2, finding 2): whether the org can run
 // (extension state first, then the model lists of the providers past that gate, as the agent form
@@ -27,6 +34,22 @@ const NEEDS_CONFIG = fileURLToPath(
 const ORG_KEY = fileURLToPath(
   new URL("../fixtures/plugins/model-org-key/index.ts", import.meta.url),
 );
+const DEVICE = fileURLToPath(new URL("../fixtures/plugins/device-fake/index.ts", import.meta.url));
+const CONNECTOR = fileURLToPath(
+  new URL("../fixtures/plugins/mem-connector/index.ts", import.meta.url),
+);
+const NO_OPTIONAL_STEPS = {
+  members: false,
+  sandbox: false,
+  connectors: false,
+  channels: false,
+  skills: false,
+  connections: false,
+  device: false,
+};
+const EMPTY_CHECKLIST = { optional: NO_OPTIONAL_STEPS, checklistDismissed: false };
+const errCode = (res: { json(): unknown }) =>
+  (res.json() as { error: { code: string } }).error.code;
 const PW = "correct horse battery";
 
 let pgc: TestContainer;
@@ -51,7 +74,11 @@ afterAll(async () => {
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
-async function boot(extensions: string[], extensionConfig: Record<string, unknown> = {}) {
+async function boot(
+  extensions: string[],
+  extensionConfig: Record<string, unknown> = {},
+  bootstrap?: Awaited<ReturnType<typeof bootstrapFixture>>,
+) {
   await redis.flushdb();
   const k = await startKernel(
     KernelConfigSchema.parse({
@@ -64,7 +91,13 @@ async function boot(extensions: string[], extensionConfig: Record<string, unknow
       extensionPermissions: { autoApprove: true },
       extensionConfig,
     }),
-    { env: {}, logger: createLogger("error", { write: () => {} }) },
+    {
+      env: {},
+      logger: createLogger("error", { write: () => {} }),
+      ...(bootstrap
+        ? { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest }
+        : {}),
+    },
   );
   await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.audit_events");
   return k;
@@ -86,23 +119,434 @@ async function session(k: TestKernel, login: string): Promise<Req> {
 async function ownerOrg(k: TestKernel) {
   const owner = await accounts.createLocal({ login: "owner", password: PW, displayName: "Owner" });
   const req = await session(k, "owner");
-  const res = await req({ method: "POST", url: "/api/v1/orgs", payload: { name: "Acme" } });
+  return { owner, req, orgId: await createOrg(req, "Acme") };
+}
+
+async function createOrg(req: Req, name: string) {
+  const res = await req({ method: "POST", url: "/api/v1/orgs", payload: { name } });
   expect(res.statusCode).toBe(201);
-  return { owner, req, orgId: (res.json() as { org: { id: string } }).org.id };
+  return (res.json() as { org: { id: string } }).org.id;
 }
 
 const readiness = async (req: Req, orgId: string) => {
   const res = await req({ method: "GET", url: `/api/v1/orgs/${orgId}/readiness` });
-  expect(res.statusCode).toBe(200);
+  expect(res.statusCode, res.body).toBe(200);
   return res.json() as {
     modelProvider: string;
-    orgFixableProviders: { provider: string; reason: string }[];
+    orgFixableProviders: { provider: string; reason: string; needsOrgConfig: boolean }[];
     unusableProviders: Record<string, unknown>[];
     agents: number;
+    optional: typeof NO_OPTIONAL_STEPS;
+    checklistDismissed: boolean;
   };
 };
 
 describe("org readiness", () => {
+  it("reads optional checklist steps in the caller's organization and accounts for personal setup", async () => {
+    const root = await mkdtemp(join(tmpdir(), "capybara-readiness-"));
+    const k = await boot([MODEL_FAKE, DEVICE, CONNECTOR], {
+      "model-fake": { models: [{ id: "fake-1" }] },
+      "device-fake": { root },
+    });
+    try {
+      const { owner, req, orgId } = await ownerOrg(k);
+      const otherOrg = await createOrg(req, "Beta");
+      expect(await readiness(req, orgId)).toMatchObject(EMPTY_CHECKLIST);
+      await enableExtensions(raw, orgId, "model-fake", "mem-connector");
+      const agent = await req({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/agents`,
+        payload: {
+          visibility: "org",
+          definition: {
+            name: "Helper",
+            instructions: "Be helpful.",
+            model: { provider: "model-fake", model: "fake-1" },
+          },
+        },
+      });
+      expect(agent.statusCode, agent.body).toBe(201);
+      const agentId = (agent.json() as { agent: { id: string } }).agent.id;
+      const inviteId = randomUUID();
+      await db
+        .insertInto("invitations")
+        .values({
+          id: inviteId,
+          org_id: orgId,
+          token_hash: randomUUID(),
+          role: "member",
+          created_by: owner.id,
+          expires_at: new Date(0),
+        })
+        .execute();
+      const connectorId = randomUUID();
+      await db
+        .insertInto("connectors")
+        .values({
+          id: connectorId,
+          org_id: orgId,
+          slug: "demo",
+          name: "Demo",
+          connector: "mem",
+          auth: JSON.stringify({ type: "oauth_code", ownership: "personal", client: "manual" }),
+          created_by: owner.id,
+        })
+        .execute();
+      await db
+        .insertInto("devices")
+        .values({
+          id: randomUUID(),
+          org_id: orgId,
+          owner_kind: "personal",
+          owner_account_id: owner.id,
+          provider: "device-fake",
+        })
+        .execute();
+      expect(await readiness(req, orgId)).toMatchObject(EMPTY_CHECKLIST);
+      await db
+        .updateTable("invitations")
+        .set({ expires_at: new Date("2100-01-01") })
+        .where("id", "=", inviteId)
+        .execute();
+      expect((await readiness(req, orgId)).optional.members).toBe(true);
+      await db
+        .updateTable("invitations")
+        .set({ revoked_at: new Date() })
+        .where("id", "=", inviteId)
+        .execute();
+      expect((await readiness(req, orgId)).optional.members).toBe(false);
+
+      const peer = await accounts.createLocal({ login: "peer", displayName: "Peer", password: PW });
+      await members.add(orgId, peer.id, "member", owner.id);
+      await enableExtensions(raw, orgId, "device-fake");
+      const creds = k.app.get(Credentials);
+      await withOrgScope(orgId, async () => {
+        await creds.setOAuthClient(orgId, connectorId, {
+          clientId: "test",
+          authMethod: "none",
+          tokenEndpoint: "https://example.com/token",
+        });
+        await creds.setOAuthTokens(
+          orgId,
+          connectorId,
+          { kind: "user", accountId: owner.id },
+          {
+            access_token: "test",
+            expires_at: null,
+            token_type: "Bearer",
+          },
+        );
+      });
+      await db
+        .insertInto("channel_connections")
+        .values({
+          id: randomUUID(),
+          org_id: orgId,
+          plugin: "test-channel",
+          name: "Demo",
+          agent_id: agentId,
+          config: JSON.stringify({}),
+          created_by: owner.id,
+        })
+        .execute();
+      const skillId = randomUUID();
+      await db
+        .insertInto("skills")
+        .values({
+          id: skillId,
+          org_id: orgId,
+          scope: "org",
+          agent_id: null,
+          name: "demo-skill",
+          description: "Demo",
+          current_version: 1,
+          created_by: owner.id,
+        })
+        .execute();
+      await db
+        .insertInto("skill_versions")
+        .values({
+          skill_id: skillId,
+          version: 1,
+          manifest: JSON.stringify({ name: "demo-skill", description: "Demo", files: [] }),
+          object_prefix: `skills/${skillId}/`,
+          created_by: owner.id,
+        })
+        .execute();
+      await db
+        .insertInto("devices")
+        .values({
+          id: randomUUID(),
+          org_id: orgId,
+          owner_kind: "personal",
+          owner_account_id: owner.id,
+          provider: "device-local",
+        })
+        .execute();
+
+      expect((await readiness(req, orgId)).optional).toEqual({
+        members: true,
+        sandbox: true,
+        connectors: true,
+        channels: true,
+        skills: true,
+        connections: true,
+        device: true,
+      });
+      expect(await readiness(req, otherOrg)).toMatchObject(EMPTY_CHECKLIST);
+      const peerReq = await session(k, "peer");
+      expect((await readiness(peerReq, orgId)).optional).toEqual({
+        ...NO_OPTIONAL_STEPS,
+        skills: true,
+      });
+    } finally {
+      await k.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("requires a device for a dial-in provider and counts an on-demand provider without one", async () => {
+    const root = await mkdtemp(join(tmpdir(), "capybara-readiness-sandbox-"));
+    const local = "device-local";
+    const bootstrap = await bootstrapFixture([
+      { bytes: await fakeDialInPkg({ name: local }), required: false },
+    ]);
+    try {
+      const k = await boot([DEVICE], { "device-fake": { root } }, bootstrap);
+      try {
+        const { owner, req, orgId } = await ownerOrg(k);
+        const otherOrg = await createOrg(req, "Beta");
+        await enableExtensions(raw, orgId, local);
+        await enableExtensions(raw, otherOrg, local);
+        const providers = k.app.get(DeviceProviderSelection);
+        await waitFor(
+          async () =>
+            withOrgScope(orgId, async () =>
+              (await providers.onInOrg(orgId)).find((provider) => provider.plugin === local),
+            ),
+          15_000,
+          "the optional dial-in provider to serve the org",
+        );
+        expect((await readiness(req, orgId)).optional.sandbox).toBe(false);
+
+        const peer = await accounts.createLocal({
+          login: "peer",
+          displayName: "Peer",
+          password: PW,
+        });
+        await members.add(orgId, peer.id, "member", owner.id);
+        const id = randomUUID();
+        await db
+          .insertInto("devices")
+          .values({
+            id,
+            org_id: orgId,
+            owner_kind: "personal",
+            owner_account_id: peer.id,
+            provider: local,
+          })
+          .execute();
+        expect((await readiness(req, orgId)).optional.sandbox).toBe(true);
+        expect((await readiness(req, otherOrg)).optional.sandbox).toBe(false);
+
+        await db
+          .updateTable("devices")
+          .set({ deleted_at: new Date() })
+          .where("id", "=", id)
+          .execute();
+        expect((await readiness(req, orgId)).optional.sandbox).toBe(false);
+        await enableExtensions(raw, otherOrg, "device-fake");
+        expect((await readiness(req, otherOrg)).optional.sandbox).toBe(true);
+      } finally {
+        await k.close();
+      }
+    } finally {
+      await bootstrap.cleanup();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("counts an agent skill only while it is live and has its current version", async () => {
+    const k = await boot([MODEL_FAKE], { "model-fake": { models: [{ id: "fake-1" }] } });
+    try {
+      const { owner, req, orgId } = await ownerOrg(k);
+      const otherOrg = await createOrg(req, "Beta");
+      await enableExtensions(raw, orgId, "model-fake");
+      const agent = await req({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/agents`,
+        payload: {
+          visibility: "org",
+          definition: {
+            name: "Helper",
+            instructions: "Be helpful.",
+            model: { provider: "model-fake", model: "fake-1" },
+          },
+        },
+      });
+      expect(agent.statusCode, agent.body).toBe(201);
+      const agentId = (agent.json() as { agent: { id: string } }).agent.id;
+      const skillId = randomUUID();
+      await db
+        .insertInto("skills")
+        .values({
+          id: skillId,
+          org_id: orgId,
+          scope: "agent",
+          agent_id: agentId,
+          name: "agent-skill",
+          description: "An agent's own skill",
+          current_version: 1,
+          created_by: owner.id,
+        })
+        .execute();
+      expect((await readiness(req, orgId)).optional.skills).toBe(false);
+
+      await db
+        .insertInto("skill_versions")
+        .values({
+          skill_id: skillId,
+          version: 1,
+          manifest: JSON.stringify({ name: "agent-skill", description: "Demo", files: [] }),
+          object_prefix: `skills/${skillId}/`,
+          created_by: owner.id,
+        })
+        .execute();
+      expect((await readiness(req, orgId)).optional.skills).toBe(true);
+      expect((await readiness(req, otherOrg)).optional.skills).toBe(false);
+
+      await db
+        .updateTable("skills")
+        .set({ deleted_at: new Date() })
+        .where("id", "=", skillId)
+        .execute();
+      expect((await readiness(req, orgId)).optional.skills).toBe(false);
+    } finally {
+      await k.close();
+    }
+  });
+
+  it("counts a platform skill only while it is effective and excludes builtin skills", async () => {
+    const k = await boot([]);
+    const builtinItem = randomUUID();
+    const optionalItem = randomUUID();
+    const builtinSkill = randomUUID();
+    const optionalSkill = randomUUID();
+    try {
+      const { req, orgId } = await ownerOrg(k);
+      for (const { itemId, skillId, name, builtin } of [
+        { itemId: builtinItem, skillId: builtinSkill, name: "builtin-demo", builtin: true },
+        { itemId: optionalItem, skillId: optionalSkill, name: "optional-demo", builtin: false },
+      ]) {
+        await db
+          .insertInto("catalog_items")
+          .values({
+            id: itemId,
+            name,
+            package_name: `@test/${name}`,
+            publisher: "Test",
+            description: name,
+            latest_version: "1.0.0",
+            builtin,
+          })
+          .execute();
+        await db
+          .insertInto("platform_skills")
+          .values({
+            id: skillId,
+            name,
+            plugin_name: name,
+            catalog_item_id: itemId,
+            description: name,
+            current_version: 1,
+            scope_mode: builtin ? "follow" : "own",
+          })
+          .execute();
+        await db
+          .insertInto("platform_skill_versions")
+          .values({
+            skill_id: skillId,
+            version: 1,
+            manifest: JSON.stringify({ name, description: name, files: [] }),
+            object_prefix: `platform/skills/${skillId}/`,
+          })
+          .execute();
+        expect((await readiness(req, orgId)).optional.skills).toBe(false);
+      }
+      await db
+        .insertInto("component_org_switches")
+        .values({
+          kind: "skill",
+          component_id: optionalSkill,
+          org_id: orgId,
+          enabled: true,
+        })
+        .execute();
+      expect((await readiness(req, orgId)).optional.skills).toBe(true);
+      await db
+        .updateTable("catalog_items")
+        .set({ disabled: true })
+        .where("id", "=", optionalItem)
+        .execute();
+      expect((await readiness(req, orgId)).optional.skills).toBe(false);
+    } finally {
+      await db
+        .deleteFrom("component_org_switches")
+        .where("kind", "=", "skill")
+        .where("component_id", "=", optionalSkill)
+        .execute();
+      await db
+        .deleteFrom("platform_skills")
+        .where("id", "in", [builtinSkill, optionalSkill])
+        .execute();
+      await db.deleteFrom("catalog_items").where("id", "in", [builtinItem, optionalItem]).execute();
+      await k.close();
+    }
+  });
+
+  it("dismisses the checklist idempotently for one account in one organization", async () => {
+    const k = await boot([]);
+    try {
+      const { owner, req, orgId } = await ownerOrg(k);
+      const otherOrg = await createOrg(req, "Beta");
+      const peer = await accounts.createLocal({ login: "peer", displayName: "Peer", password: PW });
+      await members.add(orgId, peer.id, "guest", owner.id);
+      const other = await session(k, "peer");
+      const url = `/api/v1/orgs/${orgId}/readiness`;
+      const dismiss = (caller: Req, id = orgId) =>
+        caller({ method: "POST", url: `/api/v1/orgs/${id}/readiness/dismiss` });
+      const unauthenticated = await k.http.inject({
+        method: "POST",
+        url: `${url}/dismiss`,
+        headers: { "x-capybara-csrf": "1" },
+      });
+      expect(unauthenticated.statusCode).toBe(401);
+      expect(errCode(unauthenticated)).toBe("auth.required");
+      const outsider = await dismiss(other, otherOrg);
+      expect(outsider.statusCode).toBe(404);
+      expect(errCode(outsider)).toBe("org.not_found");
+      const { token } = await apiTokensFor(db).createService(orgId, {
+        name: "ci",
+        role: "admin",
+        createdBy: owner.id,
+      });
+      const headers = { authorization: `Bearer ${token}` };
+      const service = await k.http.inject({ method: "POST", url: `${url}/dismiss`, headers });
+      expect(service.statusCode).toBe(403);
+      expect(errCode(service)).toBe("forbidden");
+      expect((await dismiss(req)).statusCode).toBe(204);
+      expect((await dismiss(req)).statusCode).toBe(204);
+      expect((await readiness(await session(k, "owner"), orgId)).checklistDismissed).toBe(true);
+      expect((await readiness(req, otherOrg)).checklistDismissed).toBe(false);
+      expect((await readiness(other, orgId)).checklistDismissed).toBe(false);
+      const readAsService = await k.http.inject({ method: "GET", url, headers });
+      expect(readAsService.statusCode).toBe(200);
+      expect(readAsService.json()).toMatchObject(EMPTY_CHECKLIST);
+    } finally {
+      await k.close();
+    }
+  });
+
   it("no provider, or one pending deployment configuration: none, only the super admin can help; unauthenticated is 401", async () => {
     const k = await boot([NEEDS_CONFIG]);
     try {
@@ -112,6 +556,7 @@ describe("org readiness", () => {
         orgFixableProviders: [],
         unusableProviders: [],
         agents: 0,
+        ...EMPTY_CHECKLIST,
       });
       const anon = await k.http.inject({
         method: "GET",
@@ -137,17 +582,20 @@ describe("org readiness", () => {
       expect(await readiness(req, orgId)).toEqual({
         modelProvider: "org_fixable",
         orgFixableProviders: [
-          { provider: "model-fake", reason: "not_enabled" },
-          { provider: "model-needs-config", reason: "not_enabled" },
+          { provider: "model-fake", reason: "not_enabled", needsOrgConfig: false },
+          { provider: "model-needs-config", reason: "not_enabled", needsOrgConfig: false },
         ],
         unusableProviders: [],
         agents: 0,
+        ...EMPTY_CHECKLIST,
       });
       await enableExtensions(raw, orgId, "model-needs-config");
       // on with a valid config, but the agent form would offer nothing: not ready
       expect(await readiness(req, orgId)).toEqual({
         modelProvider: "no_models",
-        orgFixableProviders: [{ provider: "model-fake", reason: "not_enabled" }],
+        orgFixableProviders: [
+          { provider: "model-fake", reason: "not_enabled", needsOrgConfig: false },
+        ],
         unusableProviders: [
           {
             provider: "model-needs-config",
@@ -158,6 +606,7 @@ describe("org readiness", () => {
           },
         ],
         agents: 0,
+        ...EMPTY_CHECKLIST,
       });
       await enableExtensions(raw, orgId, "model-fake");
       expect(await readiness(req, orgId)).toEqual({
@@ -165,6 +614,7 @@ describe("org readiness", () => {
         orgFixableProviders: [],
         unusableProviders: [],
         agents: 0,
+        ...EMPTY_CHECKLIST,
       });
       const definition = {
         name: "Helper",
@@ -231,6 +681,7 @@ describe("org readiness", () => {
         orgFixableProviders: [],
         unusableProviders: [],
         agents: 0,
+        ...EMPTY_CHECKLIST,
       });
       const list = await req({ method: "GET", url: `/api/v1/orgs/${orgId}/extensions` });
       const plugins = (list.json() as { extensions: { plugin: string }[] }).extensions.map(
@@ -263,9 +714,12 @@ describe("org readiness", () => {
       expect(off.statusCode, off.body).toBe(200);
       expect(await readiness(req, orgId)).toEqual({
         modelProvider: "org_fixable",
-        orgFixableProviders: [{ provider: "model-fake", reason: "not_enabled" }],
+        orgFixableProviders: [
+          { provider: "model-fake", reason: "not_enabled", needsOrgConfig: false },
+        ],
         unusableProviders: [],
         agents: 0,
+        ...EMPTY_CHECKLIST,
       });
       await on();
       expect(await readiness(req, orgId)).toEqual({
@@ -273,6 +727,7 @@ describe("org readiness", () => {
         orgFixableProviders: [],
         unusableProviders: [],
         agents: 0,
+        ...EMPTY_CHECKLIST,
       });
     } finally {
       await k.close();
@@ -287,16 +742,23 @@ describe("org readiness", () => {
       // off and keyless: switching it on is the org admin's, the key follows on the same page
       expect(await readiness(req, orgId)).toEqual({
         modelProvider: "org_fixable",
-        orgFixableProviders: [{ provider: "model-org-key", reason: "not_enabled" }],
+        // the platform left the key empty: the org brings its own (#1226)
+        orgFixableProviders: [
+          { provider: "model-org-key", reason: "not_enabled", needsOrgConfig: true },
+        ],
         unusableProviders: [],
         agents: 0,
+        ...EMPTY_CHECKLIST,
       });
       await enableExtensions(raw, orgId, "model-org-key");
       expect(await readiness(req, orgId)).toEqual({
         modelProvider: "org_fixable",
-        orgFixableProviders: [{ provider: "model-org-key", reason: "needs_config" }],
+        orgFixableProviders: [
+          { provider: "model-org-key", reason: "needs_config", needsOrgConfig: true },
+        ],
         unusableProviders: [],
         agents: 0,
+        ...EMPTY_CHECKLIST,
       });
       const res = await req({
         method: "PUT",
@@ -309,6 +771,7 @@ describe("org readiness", () => {
         orgFixableProviders: [],
         unusableProviders: [],
         agents: 0,
+        ...EMPTY_CHECKLIST,
       });
     } finally {
       await k.close();
@@ -333,6 +796,7 @@ describe("org readiness", () => {
           },
         ],
         agents: 0,
+        ...EMPTY_CHECKLIST,
       });
       // the same answer while the failure marker skips the vendor
       expect((await readiness(req, orgId)).unusableProviders).toMatchObject([
@@ -353,6 +817,7 @@ describe("org readiness", () => {
         orgFixableProviders: [],
         unusableProviders: [],
         agents: 0,
+        ...EMPTY_CHECKLIST,
       });
     } finally {
       await k.close();

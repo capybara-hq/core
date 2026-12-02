@@ -7,7 +7,8 @@ import type { NativeHandlers } from "@capybara-hq/design";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { flushSync } from "react-dom";
-import { renderToString } from "react-dom/server";
+import { hydrateRoot } from "react-dom/client";
+import { renderToStaticMarkup, renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   shellCapability,
@@ -316,7 +317,8 @@ describe("the root layout", () => {
       getTranslations: async () => (k: string) => k,
     }));
     const { default: RootLayout } = await import("../src/app/layout");
-    const { ShellEnvironmentScript } = await import("@capybara-hq/design/shell-environment");
+    const { ShellEnvironmentHead } = await import("../src/components/ShellEnvironmentHead");
+    const { SHELL_ENVIRONMENT_SCRIPT } = await import("@capybara-hq/design/shell-environment");
     const html = (await RootLayout({ children: null })) as React.ReactElement<{
       children: React.ReactElement[];
     }>;
@@ -327,8 +329,58 @@ describe("the root layout", () => {
     const first = ([] as React.ReactNode[]).concat(head.props.children)[0] as React.ReactElement<{
       nonce?: string;
     }>;
-    expect(first.type).toBe(ShellEnvironmentScript);
+    expect(first.type).toBe(ShellEnvironmentHead);
     expect(first.props.nonce).toBe("n0nce");
+
+    // SSR emits the inline no-flash <script> with the request nonce (and no nonce attr when empty)
+    const ssr = renderToStaticMarkup(first);
+    expect(ssr).toContain('<script nonce="n0nce">');
+    expect(ssr).toContain(SHELL_ENVIRONMENT_SCRIPT.slice(0, 40));
+    // and the first visit's scheme script with the same nonce (#1226)
+    expect(ssr.match(/<script nonce="n0nce">/g)).toHaveLength(2);
+    expect(ssr).toContain("prefers-color-scheme: light");
+    expect(renderToStaticMarkup(<ShellEnvironmentHead nonce="" />)).not.toContain("nonce");
+  });
+
+  it("omits the inline <script> on client-only mounts (e.g. Next __next_error__ 404/error CSR) without console errors", async () => {
+    const { ShellEnvironmentHead } = await import("../src/components/ShellEnvironmentHead");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    install(fakeShell().shell);
+    try {
+      const { container } = render(<ShellEnvironmentHead nonce="n0nce" />);
+      expect(container.querySelector("script")).toBeNull();
+      expect(error).not.toHaveBeenCalled();
+      expect(document.documentElement.dataset.shell).toBe("desktop");
+      expect(document.documentElement.style.getPropertyValue("--cb-shell-inset-top")).toBe("28px");
+    } finally {
+      document.documentElement.removeAttribute("data-shell");
+      document.documentElement.removeAttribute("data-shell-platform");
+      document.documentElement.style.removeProperty("--cb-shell-inset-top");
+      document.documentElement.style.removeProperty("--cb-shell-inset-right");
+      document.documentElement.style.removeProperty("--cb-shell-inset-bottom");
+      document.documentElement.style.removeProperty("--cb-shell-inset-left");
+    }
+  });
+
+  it("hydrates the SSR inline <script> without mismatch or console errors", async () => {
+    const { ShellEnvironmentHead } = await import("../src/components/ShellEnvironmentHead");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const host = document.createElement("div");
+    host.innerHTML = renderToString(<ShellEnvironmentHead nonce="n0nce" />);
+    expect(host.querySelector("script")?.getAttribute("nonce")).toBe("n0nce");
+    document.body.appendChild(host);
+    let root: ReturnType<typeof hydrateRoot> | undefined;
+    try {
+      act(() => {
+        root = hydrateRoot(host, <ShellEnvironmentHead nonce="n0nce" />);
+      });
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      act(() => {
+        root?.unmount();
+      });
+      host.remove();
+    }
   });
 });
 

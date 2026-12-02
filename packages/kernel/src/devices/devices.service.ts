@@ -31,7 +31,6 @@ import {
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { OrgRole } from "../orgs/roles.js";
-import type { DeviceModeLevel } from "../runtime/context/device-paths.js";
 import { DeviceReports } from "../sandbox/device-reports.js";
 import type {
   DeviceSandbox,
@@ -41,7 +40,12 @@ import type {
 import { deviceSideLayer, hostGrantable } from "../sandbox/device-sandbox.js";
 import { oweDeviceDestroy, SandboxJobs } from "../sandbox/jobs.js";
 import { revokeLoopbackGrantsOfDevice } from "../sandbox/loopback-grant-records.js";
-import { coversHost, type DeviceLimits, type DeviceNetwork } from "../sandbox/modes.js";
+import {
+  coversHost,
+  type DeviceLimits,
+  type DeviceNetwork,
+  type SandboxMode,
+} from "../sandbox/modes.js";
 import { assertAuthorityWriteHeld } from "../sandbox/permission-authority-lock.js";
 import {
   hostsNarrowed,
@@ -56,6 +60,14 @@ import { DeviceProviderSelection } from "./device-provider-selection.js";
 import { deviceNotFound } from "./errors.js";
 
 /** A device as its owner sees it (`GET /orgs/:orgId/devices`). */
+/** The effective mode and network of a device, with its provider's boundary. */
+export interface DeviceModeLevel {
+  mode: SandboxMode;
+  allowedMode: SandboxMode;
+  network: DeviceNetwork;
+  local: boolean;
+}
+
 export interface DeviceView {
   id: string;
   /** null for the default device (shown as the localized "Personal"). */

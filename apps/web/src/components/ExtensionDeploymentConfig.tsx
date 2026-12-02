@@ -22,7 +22,7 @@ import { useAppMutation } from "../lib/query/mutation";
 import { useErrorMessage } from "../lib/use-error-message";
 import { ConfigForm, type ConfigFormState, type ConfigSecretEntry } from "./config-form/ConfigForm";
 import { deploymentBody, deploymentForm, reloads } from "./config-form/deployment";
-import { buildTree, fromDraft, isMissingIssue, toDraft } from "./config-form/model";
+import { buildTree, fromDraft, nonMissingIssues, toDraft } from "./config-form/model";
 import { ExtensionOrgCopies } from "./ExtensionOrgCopies";
 import { FormError } from "./form-error";
 
@@ -109,6 +109,13 @@ export function useDeploymentConfig({
     const secretSet = (p: string) => form.meta[p]?.secretSet === true;
     return fromDraft(tree, toDraft(tree, form.value), { secretSet });
   }, [tree, form]);
+  // The view's missing values are the notice's, never red errors (once the person edits, the
+  // form's own checks say what is still missing); other issues show on their fields.
+  const viewIssues = useMemo(
+    () =>
+      usable && view.validated && form !== null ? nonMissingIssues(view.issues, form.value) : [],
+    [usable, view, form],
+  );
   // The form's own state belongs to one opening (`formKey`): a new one starts over.
   const [own, setOwn] = useState<{
     key: string;
@@ -166,11 +173,6 @@ export function useDeploymentConfig({
         .map((p) => p.label),
     ),
   ];
-  // The view's missing values are the notice's, never red errors (once the person edits, the
-  // form's own checks say what is still missing); other issues show on their fields.
-  const viewIssues = view.validated
-    ? view.issues.filter((i) => !isMissingIssue(i, form.value))
-    : [];
   const readonly = Object.values(form.meta).some((m) => m.readonly !== undefined);
   // Something saved here (values or secrets): only that can be cleared, never the startup config.
   const stored = view.fields.some((f) => f.source === "db");

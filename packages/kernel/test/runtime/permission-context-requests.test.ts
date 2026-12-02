@@ -7,8 +7,11 @@ import type { ConversationEvent, EventPayload } from "../../src/conversations/ev
 import { TITLE_PROMPT } from "../../src/conversations/titles.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { devicePathsText } from "../../src/runtime/context/device-paths.js";
-import { permissionContextText } from "../../src/runtime/context/permission-profile.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import {
+  managedDevicePathsText,
+  permissionContextText,
+} from "../../src/runtime/context/permission-profile.js";
 import { PermissionContextRecorder } from "../../src/runtime/permission-context.service.js";
 import { PERMISSION_CONTEXT_RUN_ERRORS } from "../../src/runtime/permission-context-errors.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
@@ -213,25 +216,23 @@ describe("recorded permission context at actual agent requests", () => {
     expect(sent[1]?.messages.slice(0, 1)).toEqual(sent[0]?.messages.slice(0, 1));
   });
 
-  it("an old-mode device line in the prefix stays and the appended v1 context supersedes it", async () => {
+  it("renders stored managed paths before the permission context of the next request", async () => {
     const conv = await createConv(owner, orgId, agentId);
-    const legacy = {
-      roots: { workspace: "/home/user/work", skills: "/home/user/.skills", tmp: "/tmp" },
-      mode: "auto" as const,
-      allowedMode: "auto" as const,
-      network: { kind: "allowlist" as const, hosts: ["example.com"] },
-      local: true,
+    const paths = {
+      permissionContextVersion: 1 as const,
+      deviceId: "00000000-0000-4000-8000-000000000001",
+      roots: { workspace: "/workspace", skills: "/skills", tmp: "/tmp" },
+      workingRoot: "/workspace",
     };
-    await k.app.get(EventLog).append(conv, [{ type: "device_paths", payload: legacy as never }]);
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [{ type: "device_paths", payload: paths }]),
+    );
     await postMessage(owner, orgId, conv, "echo:hello");
     await waitForTerminal(db, conv);
     const [context] = await ofType(conv, "permission_context");
-    const body = JSON.stringify(sent[0]);
-    const old = JSON.stringify(devicePathsText(legacy as never)).slice(1, -1);
-    const current = JSON.stringify(permissionContextText(context?.payload as never)).slice(1, -1);
-    expect(body.indexOf(old)).toBeGreaterThanOrEqual(0);
-    expect(body.indexOf(current)).toBeGreaterThan(body.indexOf(old));
-    expect(current).toContain("supersedes earlier device-mode descriptions");
+    const texts = sent[0]?.messages.filter((m) => m.role === "system").map((m) => m.content);
+    expect(texts?.at(0)).toBe(managedDevicePathsText(paths));
+    expect(texts?.at(-1)).toBe(permissionContextText(context?.payload as never));
   });
 
   it("a revoked execution reaches the worker unchanged: no request, no stale terminal event", async () => {

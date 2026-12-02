@@ -150,7 +150,6 @@ describe("org settings tables at 390", () => {
         catchUpWindowMinutes: 60,
         unattendedAsk: "fail",
         pauseAfterFailures: 5,
-        forbiddenTools: [],
       },
     };
     stubApi({

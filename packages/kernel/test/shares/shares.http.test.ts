@@ -9,10 +9,10 @@ import {
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { EventLog } from "../../src/conversations/event-log.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { BlobSweepJob } from "../../src/files/blob-sweep.job.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
 import type { OperationContext } from "../../src/platform/operation.js";
@@ -20,7 +20,6 @@ import { PlatformOperations } from "../../src/platform/registry.js";
 import { ShareLiveness } from "../../src/shares/liveness.js";
 import { revokeSharesIn } from "../../src/shares/revoke.js";
 import { SHARE_CODE_RE } from "../../src/shares/share-code.js";
-import { ShareObjects } from "../../src/shares/share-objects.js";
 import { SharesService } from "../../src/shares/shares.service.js";
 import { RETAIN_DAYS, ShareSweepJob } from "../../src/shares/sweep.job.js";
 import { StorageService } from "../../src/storage/storage.service.js";
@@ -31,7 +30,8 @@ import { accountsFor } from "../helpers/identity.js";
 import {
   blobKeyOf,
   markFileDeleted,
-  migrateLegacyFiles,
+  seedAttachedFile,
+  seedDeliveredFile,
   seedLibraryFile,
 } from "../helpers/library-files.js";
 import { testMembers } from "../helpers/members.js";
@@ -142,55 +142,28 @@ async function readObject(key: string): Promise<string | null> {
 }
 
 /** Stores an object and logs its `artifact_created` (as `Deliver` would). */
-async function deliver(name: string, text: string, sourcePath = `/workspace/${name}`, c = conv) {
-  const artifactId = randomUUID();
-  const objectKey = `artifacts/${c}/${artifactId}`;
-  const bytes = Buffer.from(text);
-  await store().put(objectKey, bytes, { contentType: "text/html", size: bytes.byteLength });
-  await k.app.get(EventLog).append(c, [
+function deliver(name: string, text: string, sourcePath = `/workspace/${name}`, c = conv) {
+  return seedDeliveredFile(
+    k.app,
+    orgId,
+    c,
     {
-      type: "artifact_created",
-      payload: {
-        artifactId,
-        name,
-        contentType: "text/html",
-        size: bytes.byteLength,
-        objectKey,
-        sourcePath,
-        callId: `call-${artifactId}`,
-      },
+      name,
+      bytes: Buffer.from(text),
+      contentType: "text/html",
     },
-  ]);
-  // logged the way deliveries were before the file library, then migrated (0190)
-  await migrateLegacyFiles(db);
-  return { artifactId, objectKey };
+    sourcePath,
+  );
 }
 
-/** Stores an object and writes a ready chat attachment row bound to the conversation. */
-async function attach(name: string, text: string): Promise<string> {
-  const id = randomUUID();
-  const objectKey = `attachments/${id}`;
-  const bytes = Buffer.from(text);
-  await store().put(objectKey, bytes, { contentType: "text/plain", size: bytes.byteLength });
-  const etag = (await store().head(objectKey))?.etag ?? null;
-  await db
-    .insertInto("attachments")
-    .values({
-      id,
-      org_id: orgId,
-      conversation_id: conv,
-      account_id: aliceId,
+function attach(name: string, text: string): Promise<string> {
+  return withOrgScope(orgId, () =>
+    seedAttachedFile(k.app, orgId, conv, aliceId, {
       name,
-      content_type: "text/plain",
-      size: bytes.byteLength,
-      object_key: objectKey,
-      status: "ready",
-      purpose: "chat",
-      etag,
-    })
-    .execute();
-  await migrateLegacyFiles(db);
-  return id;
+      bytes: Buffer.from(text),
+      contentType: "text/plain",
+    }),
+  );
 }
 
 async function platformSharing(value: "allow" | "deny", maxDays?: number) {
@@ -247,11 +220,6 @@ const shareRow = (id: string) =>
   db.selectFrom("file_shares").selectAll().where("id", "=", id).executeTakeFirstOrThrow();
 const auditsOf = (action: string) =>
   db.selectFrom("audit_events").selectAll().where("action", "=", action).execute();
-/** Every outbox row owed for a share snapshot (shares on blobs owe none). */
-const owedShareDeletes = () =>
-  db.selectFrom("outbox").selectAll().where("job_name", "=", "share-object-delete").execute();
-/** The object keys under `shares/` (no share writes there any more). */
-const shareKeys = async () => (await store().list("shares/")).items.map((o) => o.key);
 /** The blob a file points at. */
 const blobOf = async (fileId: string) =>
   (
@@ -286,7 +254,6 @@ describe("creating a share", () => {
       newerVersion: false,
     });
     // nothing is copied: the row points at the file's blob
-    expect(await shareKeys()).toEqual([]);
     const row = await shareRow(s.id);
     expect(row).toMatchObject({
       org_id: orgId,
@@ -294,7 +261,6 @@ describe("creating a share", () => {
       conversation_id: conv,
       source_file_id: artifactId,
       blob_id: await blobOf(artifactId),
-      object_key: null,
       generation: 1,
       size: "11",
     });
@@ -309,7 +275,6 @@ describe("creating a share", () => {
     const s = await share(id);
     expect(s).toMatchObject({ fileId: id, sourcePath: null, name: "notes.txt", size: 5 });
     expect((await shareRow(s.id)).blob_id).toBe(await blobOf(id));
-    expect(await shareKeys()).toEqual([]);
   });
 
   it("refuses a member who does not own the conversation, a guest of no session and bad input", async () => {
@@ -393,7 +358,6 @@ describe("creating a share", () => {
     expect((await db.selectFrom("file_shares").select("id").execute()).map((x) => x.id)).toEqual([
       s.id,
     ]);
-    expect(await shareKeys()).toEqual([]);
   });
 
   it("a removed delivered file and an upload whose object changed are unavailable (410)", async () => {
@@ -408,7 +372,7 @@ describe("creating a share", () => {
     expect(errCode(r)).toBe("share.file_unavailable");
 
     const up = await attach("u.txt", "aaaa");
-    await store().put(`attachments/${up}`, Buffer.from("bbbb"), {
+    await store().put(await blobKeyOf(db, up), Buffer.from("bbbb"), {
       contentType: "text/plain",
       size: 4,
     });
@@ -490,8 +454,6 @@ describe("refreshing a share", () => {
       source_file_id: v2.artifactId,
       blob_id: await blobOf(v2.artifactId),
     });
-    expect(await shareKeys()).toEqual([]);
-    expect(await owedShareDeletes()).toEqual([]);
     // the previous version's bytes are its file's, untouched
     expect(await readObject(v1.objectKey)).toBe("one");
     const audits = await auditsOf("share.refreshed");
@@ -546,7 +508,6 @@ describe("revoking a share", () => {
     const row = await shareRow(s.id);
     expect(row).toMatchObject({ revoke_reason: "admin", revoked_by: ownerId });
     expect(row.revoked_at).not.toBeNull();
-    expect(await owedShareDeletes()).toEqual([]);
     r = await del();
     expect(r.statusCode).toBe(204);
     const audits = await auditsOf("share.revoked");
@@ -708,7 +669,7 @@ describe("Platform operations (spec §10)", () => {
   };
   const run = (id: string, input: unknown, ctx: OperationContext) => {
     const o = op(id);
-    return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
+    return withOrgScope(ctx.orgId, () => o.run(o.input.parse(input), ctx)).catch((e: unknown) => {
       throw toToolError(e, (code) => nextStepFor(o.errors, code, "member"));
     });
   };
@@ -743,7 +704,9 @@ describe("Platform operations (spec §10)", () => {
     const s = await share((await deliver("r.html", "one")).artifactId);
     const o = op("conversations.revoke-share");
     expect(o.confirm).toBe("org");
-    const card = await o.summary?.(o.input.parse({ shareId: s.id }), ctxOf(ownerId));
+    const card = await withOrgScope(orgId, () =>
+      o.summary?.(o.input.parse({ shareId: s.id }), ctxOf(ownerId)),
+    );
     expect(card?.en).toBe('Revoke the shared link to "r.html"');
     expect(await run("conversations.revoke-share", { shareId: s.id }, ctxOf(ownerId))).toEqual({
       revoked: true,
@@ -827,7 +790,6 @@ describe("revokes that come with a lifecycle event", () => {
     const row = await shareRow(s.id);
     expect(row).toMatchObject({ revoke_reason: "conversation_deleted", revoked_by: null });
     expect(row.revoked_at).not.toBeNull();
-    expect(await owedShareDeletes()).toEqual([]);
   });
 
   it("removing a member revokes their shares, not another member's", async () => {
@@ -844,7 +806,6 @@ describe("revokes that come with a lifecycle event", () => {
     expect(r.statusCode, r.body).toBe(204);
     expect(await opens(mine.code)).toBe(false);
     expect(await shareRow(mine.id)).toMatchObject({ revoke_reason: "member_offboarded" });
-    expect(await owedShareDeletes()).toEqual([]);
     const offboarded = await db
       .selectFrom("audit_events")
       .select("detail")
@@ -877,12 +838,18 @@ describe("causes the live check covers", () => {
     await orgSharing("off");
     expect(await opens(s.code)).toBe(false);
     // the switch is no lost access: the sweep leaves it alone
-    await k.app.get(ShareSweepJob).runOnce();
+    await runShareSweep();
     expect((await shareRow(s.id)).revoked_at).toBeNull();
     await orgSharing("on");
     expect(await opens(s.code)).toBe(true);
   });
 });
+
+function runShareSweep() {
+  return asPlatform("test the daily share sweep across orgs", () =>
+    k.app.get(ShareSweepJob).runOnce(),
+  );
+}
 
 describe("the daily sweep", () => {
   it("revokes a share whose agent was deleted (creator_lost_access); live shares stay", async () => {
@@ -902,17 +869,16 @@ describe("the daily sweep", () => {
     expect(await opens(lost.code)).toBe(false);
     expect((await shareRow(lost.id)).revoked_at).toBeNull();
 
-    const swept = await k.app.get(ShareSweepJob).runOnce();
+    const swept = await runShareSweep();
     expect(swept.revoked).toBe(1);
     expect(await shareRow(lost.id)).toMatchObject({
       revoke_reason: "creator_lost_access",
       revoked_by: null,
     });
-    expect(await owedShareDeletes()).toEqual([]);
     expect(await opens(live.code)).toBe(true);
     expect((await shareRow(live.id)).revoked_at).toBeNull();
     // a second run finds nothing to do
-    expect((await k.app.get(ShareSweepJob).runOnce()).revoked).toBe(0);
+    expect((await runShareSweep()).revoked).toBe(0);
   });
 });
 
@@ -960,9 +926,7 @@ describe("shares of library files", () => {
       conversation_id: null,
       source_file_id: id,
       blob_id: await blobOf(id),
-      object_key: null,
     });
-    expect(await shareKeys()).toEqual([]);
     const opened = await openContent(s.code, bob);
     expect(opened.statusCode, opened.body).toBe(200);
     expect(opened.body).toBe("library bytes");
@@ -1049,7 +1013,6 @@ describe("shares of library files", () => {
       expect(r.statusCode).toBe(404);
       expect(errCode(r)).toBe("share.not_found");
     }
-    expect(await owedShareDeletes()).toEqual([]);
     // another file's share is untouched
     expect(await opens(otherShare.code)).toBe(true);
     expect((await shareRow(otherShare.id)).revoked_at).toBeNull();
@@ -1142,7 +1105,6 @@ describe("shares of library files", () => {
       blob_id: await blobOf(v2.artifactId),
     });
     expect((await openContent(s.code)).body).toBe("two!");
-    expect(await shareKeys()).toEqual([]);
 
     // an upload has no versions
     const up = await shareFile(await libraryFile("u.txt", "u"));
@@ -1172,53 +1134,51 @@ describe("shares of library files", () => {
       expect(errCode(r)).toBe("member.anonymous_guest");
     }
     await expect(
-      k.app
-        .get(SharesService)
-        .createForFile(orgId, guestId, id, { audience: "internal", expiresInDays: null }),
+      withOrgScope(orgId, () =>
+        k.app
+          .get(SharesService)
+          .createForFile(orgId, guestId, id, { audience: "internal", expiresInDays: null }),
+      ),
     ).rejects.toMatchObject({ code: "member.anonymous_guest" });
     expect(await db.selectFrom("file_shares").select("id").execute()).toEqual([]);
   });
 
-  it("a share migrated from a snapshot (object_key and blob_id both set) serves through its blob", async () => {
-    const { artifactId } = await deliver("m.html", "migrated");
-    // a share written the old way: its own copy under shares/<id>/1, named by object_key
-    const id = randomUUID();
-    const code = "Mig1rated0";
-    const key = `shares/${id}/1`;
-    await store().put(key, Buffer.from("snapshot"), { contentType: "text/html", size: 8 });
+  it("serves a pinned snapshot when its blob retained an original share storage key", async () => {
+    const { artifactId } = await deliver("m.html", "current");
+    const s = await share(artifactId);
+    const key = `shares/${s.id}/1`;
+    const snapshot = randomUUID();
+    const bytes = Buffer.from("snapshot");
+    const head = await store().put(key, bytes, {
+      contentType: "text/html",
+      size: bytes.byteLength,
+    });
     await db
-      .insertInto("file_shares")
+      .insertInto("blobs")
       .values({
-        id,
+        id: snapshot,
         org_id: orgId,
-        code,
-        conversation_id: conv,
-        file_id: artifactId,
-        source_path: "/workspace/m.html",
-        created_by: aliceId,
-        audience: "internal",
-        name: "m.html",
-        content_type: "text/html",
-        size: 8,
         object_key: key,
+        sha256: null,
+        etag: head.etag ?? null,
+        size: bytes.byteLength,
+        status: "ready",
       })
       .execute();
-    await migrateLegacyFiles(db);
-    const row = await shareRow(id);
-    expect(row.blob_id).not.toBeNull();
-    expect(row.object_key).toBe(key);
-    const r = await openContent(code);
-    expect(r.statusCode, r.body).toBe(200);
-    expect(r.body).toBe("snapshot");
+    await db
+      .updateTable("file_shares")
+      .set({ blob_id: snapshot, size: bytes.byteLength })
+      .where("id", "=", s.id)
+      .execute();
 
-    // revoked, then a deletion owed before the deploy arrives: the key is a blob's, so it stays
-    const del = await alice({ method: "DELETE", url: `/api/v1/orgs/${orgId}/shares/${id}` });
-    expect(del.statusCode).toBe(204);
-    await k.app
-      .get(ShareObjects)
-      .deleteObject({ orgId, shareId: id, generation: 1, objectKey: key });
+    const opened = await openContent(s.code);
+    expect(opened.statusCode, opened.body).toBe(200);
+    expect(opened.body).toBe("snapshot");
+
+    const revoked = await alice({ method: "DELETE", url: `/api/v1/orgs/${orgId}/shares/${s.id}` });
+    expect(revoked.statusCode).toBe(204);
+    expect((await shareRow(s.id)).blob_id).toBe(snapshot);
     expect(await readObject(key)).toBe("snapshot");
-    expect((await shareRow(id)).object_key).toBe(key);
   });
 });
 
@@ -1236,7 +1196,7 @@ describe("the daily sweep frees old shares' blobs", () => {
     await sql`UPDATE capybara.file_shares SET revoked_at = now() - interval '1 day',
       revoke_reason = 'creator' WHERE id = ${recent.id}`.execute(raw);
 
-    const swept = await k.app.get(ShareSweepJob).runOnce();
+    const swept = await runShareSweep();
     expect(swept).toEqual({ revoked: 0, freed: 2 });
     expect((await shareRow(oldRevoked.id)).blob_id).toBeNull();
     expect((await shareRow(oldExpired.id)).blob_id).toBeNull();
@@ -1245,6 +1205,6 @@ describe("the daily sweep frees old shares' blobs", () => {
     expect(await opens(live.code)).toBe(true);
     // the bytes are the files': the share sweep deletes nothing
     expect(await readObject(await blobKeyOf(db, oldRevoked.fileId))).toBe("a");
-    expect((await k.app.get(ShareSweepJob).runOnce()).freed).toBe(0);
+    expect((await runShareSweep()).freed).toBe(0);
   });
 });

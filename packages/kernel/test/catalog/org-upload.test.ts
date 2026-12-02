@@ -6,6 +6,7 @@ import { PluginImport } from "../../src/catalog/plugin-import.js";
 import { readPluginPackage } from "../../src/catalog/plugin-package.js";
 import { PlatformPluginUpdater } from "../../src/catalog/plugin-upgrade.js";
 import { blobKey } from "../../src/extensions/blobs.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { usableSkills } from "../../src/skills/usable.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -568,7 +569,9 @@ describe("org plugin upload without an extension", () => {
       })
       .execute();
     await expect(
-      updater.updateAsOwner(orgA, env.bossId, itemId, version, "unused-diff-hash"),
+      withOrgScope(orgA, () =>
+        updater.updateAsOwner(orgA, env.bossId, itemId, version, "unused-diff-hash"),
+      ),
     ).rejects.toMatchObject(error);
     expect(await liveItem(name)).toMatchObject({ latest_version: "1.0.0" });
     expect(

@@ -1,12 +1,13 @@
 import type { ModelUsage } from "@capybara-hq/plugin-sdk";
 import type { ConversationEvent, EventPayload } from "../conversations/events.js";
-import { costOf, type PriceTable, priceKey } from "../models/prices.js";
+import {
+  addUsageCost,
+  emptyUsageCost,
+  snapshotCost,
+  type UsageCost,
+} from "../models/price-snapshot.js";
 
-/**
- * 轨迹读模型（D6、C2）：由会话事件日志推出每次运行的步骤、模型调用与工具调用，纯函数、不读库。
- * 延迟与耗时只由事件的 `created_at` 推出，不加事件字段；成本读时按价格表算，不写日志。
- */
-
+/** Build run, step and tool details from the recorded events, including snapshot cost. */
 /** 一次模型请求（一条 `model_call` 事件）。 */
 export interface TrajectoryModelCall {
   seq: number;
@@ -21,8 +22,8 @@ export interface TrajectoryModelCall {
   /** 该步写了 usage 且本次是最后一次尝试 → ok；运行未结束且该步还没有回复 → pending；其余为 failed。 */
   outcome: "ok" | "failed" | "pending";
   usage: ModelUsage | null;
-  /** 估算成本（币种见响应的 `currency`）；没有用量或没有价格时为 null。 */
-  cost: number | null;
+  /** Cost from this call’s recorded usage. Null if the call has no usage. */
+  cost: UsageCost | null;
   request: EventPayload<"model_call">["request"];
 }
 
@@ -139,8 +140,8 @@ export interface TrajectoryRun {
      * its (possibly chunked) compaction calls, and it has no steps.
      */
     usage: ModelUsage;
-    /** 各次成功调用的成本之和（含压缩调用）；任一成功调用没有价格时为 null（部分求和会误导）。 */
-    cost: number | null;
+    /** Recorded cost by currency, including auxiliary usage. */
+    cost: UsageCost;
     modelCalls: number;
     toolCalls: number;
     /** `endedAt − startedAt`（含等待审批 / 输入的时间）；运行未结束为 null。 */
@@ -166,13 +167,30 @@ const zeroUsage = (): ModelUsage => ({
   cacheWriteTokens: 0,
 });
 
+/** Stored events can predate today's usage validation. */
+function storedCount(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+  return Math.sign(value) * Math.round(Math.abs(value));
+}
+
 const usageOf = (p: EventPayload<"usage">): ModelUsage => ({
-  inputTokens: p.inputTokens,
-  outputTokens: p.outputTokens,
-  cacheReadTokens: p.cacheReadTokens,
-  cacheWriteTokens: p.cacheWriteTokens,
+  inputTokens: storedCount(p.inputTokens),
+  outputTokens: storedCount(p.outputTokens),
+  cacheReadTokens: storedCount(p.cacheReadTokens),
+  cacheWriteTokens: storedCount(p.cacheWriteTokens),
+  ...(p.outputImages !== undefined && { outputImages: storedCount(p.outputImages) }),
   ...(p.cacheWriteByTtl !== undefined && { cacheWriteByTtl: p.cacheWriteByTtl }),
 });
+
+function sumUsage(total: ModelUsage, usage: ModelUsage): void {
+  total.inputTokens += usage.inputTokens;
+  total.outputTokens += usage.outputTokens;
+  total.cacheReadTokens += usage.cacheReadTokens;
+  total.cacheWriteTokens += usage.cacheWriteTokens;
+  if (usage.outputImages !== undefined) {
+    total.outputImages = (total.outputImages ?? 0) + usage.outputImages;
+  }
+}
 
 /** 一次运行的事件，按 seq 升序。 */
 interface RunEvents {
@@ -184,10 +202,7 @@ interface RunEvents {
  * 由会话事件推出各次运行的轨迹，按 `run_started` 的 seq 排序。没有 `run_started` 的运行（排队时就被中止 /
  * 判为孤儿，从未开始）不出现；没有 `runId` 的事件（用户消息等）不属于任何运行。
  */
-export function buildTrajectory(
-  events: readonly ConversationEvent[],
-  prices: PriceTable,
-): TrajectoryRun[] {
+export function buildTrajectory(events: readonly ConversationEvent[]): TrajectoryRun[] {
   const sorted = [...events].sort((a, b) => a.seq - b.seq);
   const byRun = new Map<string, ConversationEvent[]>();
   for (const e of sorted) {
@@ -212,7 +227,7 @@ export function buildTrajectory(
       forks.set(e.seq, e.payload.skill);
     }
   }
-  return runs.map((r) => buildRun(r, prices, forks));
+  return runs.map((r) => buildRun(r, forks));
 }
 
 type ForkInvocation = NonNullable<EventPayload<"user_message">["skill"]>;
@@ -259,7 +274,6 @@ function skillForkOf(
 
 function buildRun(
   { started, events }: RunEvents,
-  prices: PriceTable,
   forks: ReadonlyMap<number, ForkInvocation>,
 ): TrajectoryRun {
   const runId = started.runId ?? "";
@@ -374,7 +388,7 @@ function buildRun(
 
   const totals: TrajectoryRun["totals"] = {
     usage: zeroUsage(),
-    cost: 0,
+    cost: emptyUsageCost(),
     modelCalls: 0,
     toolCalls: 0,
     durationMs: endEvent === undefined ? null : ms(started.createdAt, endEvent.createdAt),
@@ -392,10 +406,7 @@ function buildRun(
         const last = i === calls.length - 1;
         const ok = last && u !== undefined;
         const callUsage = ok ? usageOf(u.payload) : null;
-        const cost =
-          callUsage === null
-            ? null
-            : costOf(callUsage, prices.get(priceKey(c.payload.provider, c.payload.model)));
+        const cost = callUsage === null ? null : snapshotCost(u?.payload.priceSnapshot, callUsage);
         return {
           seq: c.seq,
           step,
@@ -493,11 +504,8 @@ function buildRun(
       for (const c of modelOut) {
         totals.modelCalls++;
         if (c.usage === null) continue;
-        totals.usage.inputTokens += c.usage.inputTokens;
-        totals.usage.outputTokens += c.usage.outputTokens;
-        totals.usage.cacheReadTokens += c.usage.cacheReadTokens;
-        totals.usage.cacheWriteTokens += c.usage.cacheWriteTokens;
-        totals.cost = totals.cost === null || c.cost === null ? null : totals.cost + c.cost;
+        sumUsage(totals.usage, c.usage);
+        if (c.cost !== null) addUsageCost(totals.cost, c.cost);
       }
       totals.toolCalls += toolOut.length;
 
@@ -523,12 +531,8 @@ function buildRun(
 
   for (const c of compactions) {
     const u = usageOf(c.payload);
-    totals.usage.inputTokens += u.inputTokens;
-    totals.usage.outputTokens += u.outputTokens;
-    totals.usage.cacheReadTokens += u.cacheReadTokens;
-    totals.usage.cacheWriteTokens += u.cacheWriteTokens;
-    const cost = costOf(u, prices.get(priceKey(c.payload.provider, c.payload.model)));
-    totals.cost = totals.cost === null || cost === null ? null : totals.cost + cost;
+    sumUsage(totals.usage, u);
+    addUsageCost(totals.cost, snapshotCost(c.payload.priceSnapshot, u));
   }
 
   const skillFork = skillForkOf(events, forks);

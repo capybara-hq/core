@@ -1,10 +1,10 @@
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { setUnscopedQueryCheck } from "../../src/infra/database/org-scope.js";
+import { unscopedQueryCheck, withUnscopedQueryCheck } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { accountsFor } from "../helpers/identity.js";
 import { createOrg, PW, type Req, session, startKernel, type TestKernel } from "../helpers/runs.js";
@@ -22,12 +22,11 @@ let orgId: string;
 /** Org-scoped tables queried with no scope while `fn` ran. */
 async function unscopedDuring(fn: () => Promise<unknown>): Promise<string[]> {
   const hits: string[] = [];
-  setUnscopedQueryCheck((table) => hits.push(table));
-  try {
-    await fn();
-  } finally {
-    setUnscopedQueryCheck(undefined);
-  }
+  const projectCheck = unscopedQueryCheck();
+  await withUnscopedQueryCheck((table, sql, origin) => {
+    hits.push(table);
+    projectCheck?.(table, sql, origin);
+  }, fn);
   return hits;
 }
 
@@ -50,8 +49,6 @@ beforeAll(async () => {
   owner = await session(k, "root");
   orgId = await createOrg(owner, "Scoped");
 });
-
-afterEach(() => setUnscopedQueryCheck(undefined));
 
 afterAll(async () => {
   await k?.close();

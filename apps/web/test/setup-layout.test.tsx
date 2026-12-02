@@ -1,15 +1,19 @@
 import { cleanup, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { setupRouteOf } from "../src/components/shell/setup";
 import { navigateBrowser } from "../src/lib/browser";
+import { agentsQuery } from "../src/lib/query/agents";
+import { orgSettingsQuery } from "../src/lib/query/settings";
 import type { Me } from "../src/lib/session";
-import { bodyOf, noContent, stubApi } from "./support/api";
+import { bodyOf, json, noContent, stubApi } from "./support/api";
 import { pathname, resetNavigation, router } from "./support/navigation";
 import { ME } from "./support/render";
 import {
   NOT_READY,
+  OPTIONAL_PENDING,
   ORG_FIXABLE,
   PROVIDER_ONLY,
   READY,
@@ -105,7 +109,7 @@ describe("setup layout scope", () => {
 
   it("a workspace route that is not a step never shows its page or the shell while not ready", () => {
     // The layout redirects it to / on the server (app-layout.test); the frame never navigates.
-    resetNavigation("/connectors");
+    resetNavigation("/settings/automations");
     renderFrame();
     expect(screen.queryByText("page body")).toBeNull();
     expect(setupPage()).not.toBeNull();
@@ -154,6 +158,7 @@ describe("setup layout scope", () => {
     // redirected there by next.config first, so the frame never sees it)
     expect(setupRouteOf("/")).toBe("home");
     expect(setupRouteOf("/chat")).toBe("redirect");
+    expect(setupRouteOf("/settings/models/model-fake")).toBe("step");
     for (const p of [
       "/settings/models",
       "/settings/members",
@@ -167,9 +172,23 @@ describe("setup layout scope", () => {
       "/plugins/x",
       "/plugins/x/enable",
       "/account/connections",
+      "/settings/sandbox",
+      "/settings/organization",
+      "/settings/appearance",
+      "/settings/navigation",
+      "/settings/tokens",
+      "/settings/shares",
+      "/settings/audit",
+      "/connectors",
+      "/connectors/install",
+      "/connectors/c1",
+      "/skills",
+      "/skills/s1",
+      "/devices",
+      "/devices/d1",
     ])
       expect(setupRouteOf(p), p).toBe("step");
-    for (const p of ["/agents", "/connectors", "/skills", "/chat/c1", "/settings/organization"])
+    for (const p of ["/agents", "/skillsx", "/chat/c1", "/settings/automations", "/settingsx"])
       expect(setupRouteOf(p), p).toBe("redirect");
     expect(setupRouteOf("/admin")).toBe("outside");
     expect(setupRouteOf("/admin/extensions")).toBe("outside");
@@ -224,6 +243,245 @@ describe("one step list: the setup home's card and the sidebar agree", () => {
   }
 });
 
+describe("optional setup steps", () => {
+  it.each([
+    [
+      "admin",
+      [
+        ["members", "邀请成员", "/settings/members", "user"],
+        ["sandbox", "让智能体能动手", "/settings/sandbox", "terminal"],
+        ["connectors", "接入工具和数据", "/connectors", "connector"],
+        ["channels", "连接渠道", "/channels/new", "channel"],
+        ["skills", "添加技能", "/skills", "skills"],
+      ],
+    ],
+    [
+      "member",
+      [
+        ["connections", "连接个人账号", "/account/connections", "lock"],
+        ["device", "连接自己的电脑", "/devices", "cpu"],
+      ],
+    ],
+    ["guest", []],
+  ] as const)("shows the %s steps in order on the home and sidebar", (role, expected) => {
+    renderFrame({ me: memberMe(role) });
+    const list = screen.queryByRole("list", { name: zh.home.setup.later });
+    const links = list === null ? [] : within(list).getAllByRole("link");
+    const sidebar = setupSidebar()?.querySelectorAll(
+      '[data-part="step-item"][data-optional="true"]',
+    );
+    expect(links).toHaveLength(expected.length);
+    expect(sidebar).toHaveLength(expected.length);
+    expect(list === null).toBe(expected.length === 0);
+    expected.forEach(([id, label, href, icon], index) => {
+      const link = links[index] as HTMLElement;
+      const item = sidebar?.[index];
+      expect(link.textContent).toBe(label);
+      expect(link.getAttribute("href")).toBe(href);
+      const row = link.closest("li") as HTMLElement;
+      expect(row.querySelector(`[data-icon="${icon}"]`)).not.toBeNull();
+      expect(within(row).getByText(zh.home.setup.laterHint[id])).toBeTruthy();
+      expect(item?.getAttribute("data-rove")).toBe(id);
+      expect(item?.querySelector(".cb-sidebar-label")?.textContent).toBe(label);
+      expect(item?.getAttribute("href")).toBe(href);
+      expect(item?.querySelector(`[data-icon="${icon}"]`)).not.toBeNull();
+    });
+  });
+});
+
+describe("onboarding progress", () => {
+  const progress = { ...OPTIONAL_PENDING, connections: true, members: true };
+  const active = { ...READY, optional: progress, checklistDismissed: false };
+  const entry = (done: number, total: number) =>
+    screen.getByRole("button", { name: `上手清单 ${done} / ${total}` });
+  const dismissPath = "/api/v1/orgs/o1/readiness/dismiss";
+  const readinessPath = "/api/v1/orgs/o1/readiness";
+
+  it("marks completed optional steps on the setup home and sidebar while keeping their links", () => {
+    renderFrame({ me: memberMe("member"), readiness: { ...NOT_READY, optional: progress } });
+    const list = within(screen.getByRole("list", { name: zh.home.setup.later }));
+    const completed = list.getByRole("link", { name: sl.steps.connections });
+    expect(completed.getAttribute("href")).toBe("/account/connections");
+    const row = completed.closest("li") as HTMLElement;
+    expect(within(row).getByText("已完成")).toBeTruthy();
+    expect(row.querySelector('[data-icon="check"]')).not.toBeNull();
+    expect(list.getByText("去设置")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "可以稍后再做 · 已完成 1 / 2" })).toBeTruthy();
+    expect(screen.getByText("建好智能体后，这份清单会留在侧栏的“上手清单”里。")).toBeTruthy();
+    const sidebarItem = setupSidebar()?.querySelector('[data-rove="connections"]');
+    expect(sidebarItem?.getAttribute("data-state")).toBe("done");
+    expect(sidebarItem?.querySelector('[data-icon="check"]')).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /上手清单/ })).toBeNull();
+  });
+
+  it("carries optional progress into the workspace when the agent is created", () => {
+    const me = memberMe("member");
+    const view = renderFrame({ me, readiness: { ...PROVIDER_ONLY, optional: progress } });
+    expect(setupPage()).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /上手清单/ })).toBeNull();
+    view.update(shellOf(me, { readiness: active }));
+    expect(setupPage()).toBeNull();
+    expect(entry(1, 2)).toBeTruthy();
+  });
+
+  const agentPath = "/api/v1/orgs/o1/agents";
+  const settingsPath = "/api/v1/orgs/o1/settings";
+  const assistant = { id: "alpha", definition: { name: "Alpha" } };
+  const policyRoutes = {
+    [`GET ${agentPath}`]: () => json(200, { agents: [assistant] }),
+    [`GET ${settingsPath}`]: () => json(200, { settings: { platformTool: "on" } }),
+  };
+
+  it.each([
+    ["admin", 5, "邀请成员", "添加技能", "/skills"],
+    ["member", 2, "连接个人账号", "连接自己的电脑", "/devices"],
+  ] as const)(
+    "shows the %s checklist with a status for completed steps",
+    async (role, total, done, todo, href) => {
+      stubApi(policyRoutes);
+      renderFrame({ me: memberMe(role), readiness: active });
+      await userEvent.click(entry(1, total));
+      const dialog = within(screen.getByRole("dialog", { name: "上手清单" }));
+      const completed = within(dialog.getByText(done).closest("li") as HTMLElement);
+      expect(completed.getByText("已完成")).toBeTruthy();
+      expect(completed.queryByRole("link")).toBeNull();
+      const pending = within(dialog.getByText(todo).closest("li") as HTMLElement);
+      expect(pending.getByRole("link", { name: "自己设置" }).getAttribute("href")).toBe(href);
+    },
+  );
+
+  it.each([
+    ["zh", "admin", ["members", "sandbox", "connectors", "channels", "skills"]],
+    ["en", "admin", ["members", "sandbox", "connectors", "channels", "skills"]],
+    ["zh", "member", ["connections", "device"]],
+    ["en", "member", ["connections", "device"]],
+  ] as const)(
+    "shows checklist step paths and self links in %s for %s",
+    async (locale, role, ids) => {
+      const calls = stubApi(policyRoutes);
+      const m = locale === "zh" ? zh : en;
+      const labels = m.shell.onboarding;
+      render(
+        shellOf(memberMe(role), { readiness: { ...active, optional: OPTIONAL_PENDING } }),
+        undefined,
+        { locale },
+      );
+      expect(calls).toEqual([]);
+      await userEvent.click(
+        screen.getByRole("button", { name: `${labels.title} 0 / ${ids.length}` }),
+      );
+      const dialog = within(screen.getByRole("dialog", { name: labels.title }));
+      const links = await dialog.findAllByRole("link", { name: labels.assist });
+      expect(links).toHaveLength(ids.length);
+      ids.forEach((id, i) => {
+        const href = links[i]?.getAttribute("href") ?? "";
+        expect(href).toBe(`/onboarding/${id}`);
+        const row = within(dialog.getByText(m.setupLayout.steps[id]).closest("li") as HTMLElement);
+        expect(row.getByRole("link", { name: labels.self })).toBeTruthy();
+      });
+      expect(calls.every((call) => call.method === "GET")).toBe(true);
+    },
+  );
+
+  it.each([
+    ["the org turns Platform off", "off", {}],
+    ["the org makes Platform read-only", "read-only", {}],
+    ["the org setting is unknown", undefined, {}],
+    [
+      "the default agent excludes Platform",
+      "on",
+      { disabledTools: [{ kind: "builtin", name: "Platform" }] },
+    ],
+    ["the default agent denies Platform", "on", { toolPolicies: { Platform: "deny" } }],
+  ] as const)("only offers self setup when %s", async (_why, platformTool, definition) => {
+    stubApi({
+      [`GET ${settingsPath}`]: () => json(200, { settings: { platformTool } }),
+      [`GET ${agentPath}`]: () =>
+        json(200, {
+          agents: [assistant, { id: "recent", definition: { name: "Recent", ...definition } }],
+        }),
+    });
+    const { client } = render(
+      shellOf(memberMe("member"), {
+        readiness: active,
+        groups: {
+          groups: [
+            {
+              agent: {
+                id: "recent",
+                name: "Recent",
+                profile: { avatar: null, updatedAt: "2026-11-30T00:00:00.000Z" },
+              },
+              latestAt: "2026-11-30T00:00:00.000Z",
+              conversations: [],
+              more: false,
+            },
+          ],
+          next: null,
+        },
+      }),
+    );
+    await userEvent.click(entry(1, 2));
+    await vi.waitFor(() => {
+      expect(client.getQueryState(agentsQuery("o1").queryKey)?.status).toBe("success");
+      expect(client.getQueryState(orgSettingsQuery("o1").queryKey)?.status).toBe("success");
+    });
+    const dialog = within(screen.getByRole("dialog", { name: "上手清单" }));
+    expect(dialog.queryByRole("link", { name: "让智能体帮我" })).toBeNull();
+    expect(dialog.getByRole("link", { name: "自己设置" }).getAttribute("href")).toBe("/devices");
+  });
+
+  it.each([
+    ["all steps are done", "member", { ...active, optional: { ...progress, device: true } }],
+    ["dismissed", "admin", { ...active, checklistDismissed: true }],
+    ["guest", "guest", active],
+  ] as const)("hides the workspace entry when %s", (_why, role, readiness) => {
+    renderFrame({ me: memberMe(role), readiness });
+    expect(workSidebar()).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /上手清单/ })).toBeNull();
+  });
+
+  it("persists dismissal and refreshes the organization readiness", async () => {
+    let dismissed = false;
+    const calls = stubApi({
+      ...policyRoutes,
+      [`POST ${dismissPath}`]: () => {
+        dismissed = true;
+        return noContent();
+      },
+      [`GET ${readinessPath}`]: () => json(200, { ...active, checklistDismissed: dismissed }),
+    });
+    const me = memberMe("member");
+    renderFrame({ me, readiness: active });
+    await userEvent.click(entry(1, 2));
+    await userEvent.click(screen.getByRole("button", { name: "不再显示" }));
+    await vi.waitFor(() => expect(screen.queryByRole("button", { name: /上手清单/ })).toBeNull());
+    expect(
+      calls
+        .filter(({ url }) => url.startsWith(readinessPath))
+        .map(({ method, url }) => `${method} ${url}`),
+    ).toEqual([`POST ${dismissPath}`, `GET ${readinessPath}`]);
+    cleanup();
+    renderFrame({ me, readiness: { ...active, checklistDismissed: dismissed } });
+    expect(screen.queryByRole("button", { name: /上手清单/ })).toBeNull();
+  });
+
+  it("refreshes completion after returning from a checklist destination", async () => {
+    resetNavigation("/devices");
+    const me = memberMe("member");
+    const calls = stubApi({
+      [`GET ${readinessPath}`]: () =>
+        json(200, { ...active, optional: { ...progress, device: true } }),
+    });
+    const view = renderFrame({ me, readiness: active });
+    expect(entry(1, 2)).toBeTruthy();
+    pathname.current = "/";
+    view.update(shellOf(me, { readiness: active }));
+    await vi.waitFor(() => expect(screen.queryByRole("button", { name: /上手清单/ })).toBeNull());
+    expect(calls.filter((c) => c.url === readinessPath)).toHaveLength(1);
+  });
+});
+
 describe("the checklist by role", () => {
   it("a super admin deploys the model service on the admin console's models page", async () => {
     renderFrame();
@@ -236,16 +494,6 @@ describe("the checklist by role", () => {
     expect(within(agent).queryByRole("button")).toBeNull();
     expect(within(agent).getByText(sl.agent.needsModel)).toBeTruthy();
     expect(within(agent).queryByText("待办")).toBeNull();
-    // admins can act on the later items: object rows with an icon, the label and one sentence
-    const later = within(screen.getByRole("list", { name: zh.home.setup.later }));
-    expect(later.getByRole("link", { name: sl.steps.members })).toBeTruthy();
-    expect(later.getByText(zh.home.setup.laterHint.members)).toBeTruthy();
-    expect(later.getByText(zh.home.setup.laterHint.channels)).toBeTruthy();
-    expect(later.getByText(zh.home.setup.laterHint.catalog)).toBeTruthy();
-    expect(later.queryByText("设置 · 成员")).toBeNull();
-    expect(later.getByRole("link", { name: sl.steps.channels }).getAttribute("href")).toBe(
-      "/channels/new",
-    );
     expect(screen.queryByText(sl.waiting)).toBeNull();
   });
 
@@ -267,8 +515,11 @@ describe("the checklist by role", () => {
     renderFrame({
       me: memberMe("admin"),
       readiness: {
+        ...NOT_READY,
         modelProvider: "org_fixable",
-        orgFixableProviders: [{ provider: "anthropic", reason: "needs_config" }],
+        orgFixableProviders: [
+          { provider: "anthropic", reason: "needs_config", needsOrgConfig: true },
+        ],
         unusableProviders: [],
         agents: 0,
       },
@@ -278,6 +529,30 @@ describe("the checklist by role", () => {
       "/settings/models",
     );
     expect(within(model).queryByRole("link", { name: s.model.enableAction })).toBeNull();
+    // the platform left the key empty: never "the platform provides models" (#1226)
+    expect(within(model).getByText(s.model.ownKeyDescription)).toBeTruthy();
+    expect(within(model).queryByText(s.model.enableDescription)).toBeNull();
+  });
+
+  it("every provider the org can switch on needs the org's own key: the copy says to add it, admin and member (#1226)", () => {
+    const ownKey = {
+      ...ORG_FIXABLE,
+      orgFixableProviders: [
+        { provider: "anthropic", reason: "not_enabled" as const, needsOrgConfig: true },
+      ],
+    };
+    renderFrame({ me: memberMe("admin"), readiness: ownKey });
+    let model = step(sl.steps.model);
+    expect(within(model).getByText(s.model.ownKeyDescription)).toBeTruthy();
+    expect(within(model).queryByText(s.model.enableDescription)).toBeNull();
+    expect(
+      within(model).getByRole("link", { name: s.model.enableAction }).getAttribute("href"),
+    ).toBe("/settings/models");
+    cleanup();
+    renderFrame({ me: memberMe("member"), readiness: ownKey });
+    model = step(sl.steps.model);
+    expect(within(model).getByText(s.model.askOrgAdminOwnKey)).toBeTruthy();
+    expect(within(model).queryByText(s.model.askOrgAdmin)).toBeNull();
   });
 
   it("a member waits for an org admin when the org can switch a provider on", () => {
@@ -307,18 +582,13 @@ describe("the checklist by role", () => {
     expect(screen.getByRole("button", { name: sl.refresh })).toBeTruthy();
   });
 
-  it("a member waits: no model action, the waiting line with Refresh, only personal items later", () => {
+  it("a member waits for a model and can refresh readiness", () => {
     renderFrame({ me: memberMe("member") });
     const model = step(sl.steps.model);
     expect(within(model).queryByRole("button")).toBeNull();
     expect(within(model).getByText(sl.model.waitingForAdmin)).toBeTruthy();
     expect(screen.getByText(sl.waiting)).toBeTruthy();
     expect(screen.getByRole("button", { name: sl.refresh })).toBeTruthy();
-    const later = within(screen.getByRole("list", { name: zh.home.setup.later }));
-    expect(later.getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual([
-      "/account/connections",
-    ]);
-    expect(later.getByText(zh.home.setup.laterHint.connections)).toBeTruthy();
   });
 
   it("a member with a model creates the agent; a guest waits for an admin", async () => {
@@ -385,7 +655,7 @@ describe("the checklist by role", () => {
     // which Next's router re-applied forever (a blank page navigating to / in a loop)
     resetNavigation("/channels/new");
     const view = renderFrame();
-    pathname.current = "/connectors";
+    pathname.current = "/settings/automations";
     view.update(shellOf(ME, { readiness: NOT_READY }));
     expect(router.replace).toHaveBeenCalledWith("/");
     expect(router.refresh).not.toHaveBeenCalled();
@@ -402,5 +672,26 @@ describe("the checklist by role", () => {
     cleanup();
     renderFrame({ me: memberMe("admin") });
     expect(setupSidebar()?.querySelector('a[href="/admin"]')).toBeNull();
+  });
+
+  it("completed model step links to the org models page for org admins (even super admins), else /admin/models for super admins, else no link", () => {
+    const cases: readonly [string, Me, string | null][] = [
+      ["super admin + org owner", ME, "/settings/models"],
+      ["super admin + org admin", memberMe("admin", true), "/settings/models"],
+      ["super admin only (not org admin)", memberMe("member", true), "/admin/models"],
+      ["org admin", memberMe("admin"), "/settings/models"],
+      ["member", memberMe("member"), null],
+    ];
+    for (const [label, me, expectedHref] of cases) {
+      renderFrame({ me, readiness: PROVIDER_ONLY });
+      expect(step(sl.steps.model).getAttribute("data-state"), label).toBe("done");
+      const sidebarItem = [
+        ...(setupSidebar()?.querySelectorAll<HTMLElement>('[data-part="step-item"]') ?? []),
+      ].find((el) => el.textContent?.includes(sl.steps.model));
+      expect(sidebarItem, label).toBeDefined();
+      expect(sidebarItem?.getAttribute("data-state"), label).toBe("done");
+      expect(sidebarItem?.getAttribute("href") ?? null, label).toBe(expectedHref);
+      cleanup();
+    }
   });
 });

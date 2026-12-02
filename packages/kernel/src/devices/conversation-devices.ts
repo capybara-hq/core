@@ -6,7 +6,6 @@ import {
   withTransactionFencePrelude,
 } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import type { DeviceModeLevel } from "../runtime/context/device-paths.js";
 import type { SandboxMode } from "../sandbox/modes.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { PermissionFacts, type WorkingFacts } from "../sandbox/permission-facts.js";
@@ -15,7 +14,7 @@ import { homeOf } from "../sandbox/review/rules.js";
 import { sandboxUnavailable } from "../sandbox/sandbox.service.js";
 import { DeviceAccess } from "./access.js";
 import { DeviceProviderSelection } from "./device-provider-selection.js";
-import { DevicesService } from "./devices.service.js";
+import { type DeviceModeLevel, DevicesService } from "./devices.service.js";
 import { deviceNotFound } from "./errors.js";
 import { type WorkingProject, workingRootOf } from "./working-root.js";
 

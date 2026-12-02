@@ -1,6 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import { TEMPLATE_ROUTES } from "../src/dev/catalog/routes";
 import { findSmallTargets, findTallPadding } from "./mobile-sizes";
+import { waitForCatalogReady } from "./reference-page";
 
 /**
  * The geometric half of the compact rule set (mobile layout spec §11.3): every template's catalog
@@ -26,7 +27,7 @@ const MODES = [
 ] as const;
 const HEIGHT = 844;
 
-async function openCompact(page: Page, route: string) {
+async function openCompact(page: Page, route: string, javaScriptEnabled: boolean) {
   await page.context().addCookies([
     {
       name: "cb-theme",
@@ -35,7 +36,7 @@ async function openCompact(page: Page, route: string) {
     },
   ]);
   await page.goto(`/dev/ui/${route}`);
-  await page.waitForLoadState("networkidle");
+  if (javaScriptEnabled) await waitForCatalogReady(page);
   await page.evaluate(() => document.fonts.ready);
 }
 
@@ -63,7 +64,7 @@ for (const javaScriptEnabled of [true, false]) {
 
       for (const route of TEMPLATE_ROUTES) {
         test(route, async ({ page }) => {
-          await openCompact(page, route);
+          await openCompact(page, route, javaScriptEnabled);
 
           // no horizontal page scroll
           const overflow = await page.evaluate(() => ({

@@ -79,6 +79,53 @@ describe("loadConfig", () => {
     );
   });
 
+  describe.each([
+    ["autoMode", "CAPYBARA_DEVICES__AUTO_MODE"],
+    ["fullAccess", "CAPYBARA_DEVICES__FULL_ACCESS"],
+  ] as const)("removed devices.%s", (key, variable) => {
+    const value = "private-config-value";
+    const expectUnknownKey = async (env: NodeJS.ProcessEnv) => {
+      const error = await loadConfig(env).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ConfigError);
+      expect((error as Error).message).toContain(`unknown config key devices.${key}`);
+      expect((error as Error).message).not.toContain(value);
+    };
+
+    it.each([false, true])(
+      "rejects the file key with outsideSandbox present=%s",
+      async (current) => {
+        const file = writeYaml(
+          `devices:\n  ${key}: ${value}\n${current ? "  outsideSandbox: off\n" : ""}`,
+        );
+        await expectUnknownKey(baseEnv({ CAPYBARA_CONFIG_FILE: file }));
+      },
+    );
+
+    it.each([false, true])(
+      "rejects the env key with outsideSandbox present=%s",
+      async (current) => {
+        await expectUnknownKey(
+          baseEnv({
+            [variable]: value,
+            ...(current && { CAPYBARA_DEVICES__OUTSIDE_SANDBOX: "off" }),
+          }),
+        );
+      },
+    );
+  });
+
+  it("ignores unrelated environment variables and reserved prefixes when loading", async () => {
+    const config = await loadConfig(
+      baseEnv({
+        DEVICES__AUTO_MODE: "off",
+        CAPYBARA_TEST_DEVICES__FULL_ACCESS: "off",
+        CAPYBARA_WEB_DEVICES__AUTO_MODE: "off",
+        CAPYBARA_DEVICES__OUTSIDE_SANDBOX: "allowed",
+      }),
+    );
+    expect(config.devices.outsideSandbox).toBe("allowed");
+  });
+
   it("the official marketplace is on by default (spec §5.5)", async () => {
     const config = await loadConfig(baseEnv({}));
     expect(config.marketplaces.official.enabled).toBe(true);

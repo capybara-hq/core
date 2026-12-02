@@ -585,10 +585,10 @@ describe("M6 第三段双副本验收（平台目录）", () => {
     await testMembers(db).add(orgId, ids.boss, "admin", ids.root);
     await testMembers(db).add(orgId, ids.mem, "member", ids.root);
     // Enabled without a plugin install (the row, as an enable before the plugin existed left it):
-    // `PUT extensions/:name {enabled}` is the plugin's switch and would install it
+    // `PUT extensions/:name {enabled}` needs its plugin installed once one brings it
     await db
       .insertInto("extension_org_configs")
-      .values({ plugin: "fake-dep-provider", org_id: orgId, enabled: true, config: null })
+      .values({ plugin: "fake-dep-provider", org_id: orgId, enabled: true })
       .execute();
     // The app's connector template is for the connector extension, which the org has on
     await enableExtensions(raw, orgId, "fake-connector");

@@ -29,11 +29,7 @@ import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useSession } from "../../../../components/shell/session";
 import { timeZoneOptions } from "../../../../lib/account-preferences";
 import { navigateBrowser } from "../../../../lib/browser";
-import {
-  COMPACTION_DEFAULTS,
-  type CompactionSettingsPatch,
-  effectiveCompaction,
-} from "../../../../lib/compaction";
+import { type CompactionSettingsPatch, effectiveCompaction } from "../../../../lib/compaction";
 import { myRole } from "../../../../lib/members";
 import {
   canUpdateOrg,
@@ -62,7 +58,7 @@ import NotFound from "../../not-found";
  * first load); a save writes the answer into the cache (the sandbox page shares it).
  */
 export default function OrganizationSettingsView() {
-  const ws = useWorkspace({ min: "member" });
+  const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <OrganizationSettings orgId={ws.orgId} />;
@@ -97,8 +93,7 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
   const qc = useQueryClient();
   const read = usePageQuery(orgSettingsQuery(orgId));
   const [draft, setDraft] = useState<OrgDraft>({});
-  // The answer is the new settings: it replaces the cached ones (the response may leave out the
-  // read-only parts the sandbox page shows, so the cached ones are kept).
+  // PATCH updates the settings and effective values. The storage count comes from GET.
   const update = useAppMutation({
     fn: (patch: OrgSettingsPatch) => updateOrgSettings(orgId, patch),
     invalidates: () => [],
@@ -209,18 +204,18 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
   const platformTool = draft.platformTool ?? saved.platformTool;
   const timeZone = draft.timeZone ?? saved.timeZone ?? "UTC";
   // External sharing: off unless the org turned it on, and never on while the platform denies it
-  const platformDeniesSharing = read.data.deployment?.externalSharing?.value === "deny";
+  const platformDeniesSharing = read.data.deployment.externalSharing?.value === "deny";
   const savedSharing = saved.externalSharing ?? "off";
   const externalSharing = draft.externalSharing ?? savedSharing;
   // Prompt suggestions: on unless the org turned them off, and never on while the platform has
   // them off (the switch is locked then)
-  const platformSuggestionsOff = read.data.deployment?.promptSuggestions === "off";
+  const platformSuggestionsOff = read.data.deployment.promptSuggestions === "off";
   const savedSuggestions = saved.promptSuggestions ?? "on";
   const promptSuggestions = draft.promptSuggestions ?? savedSuggestions;
   // The org's compaction override: absent follows the platform, null (an explicit choice) too.
   // The draft holds only the fields the admin set, merged over the stored override, so fields
   // left alone keep following the platform; the fields show the values the org actually gets.
-  const platformCompaction = read.data.deployment?.compaction ?? COMPACTION_DEFAULTS;
+  const platformCompaction = read.data.deployment.compaction;
   const compactionDraft = draft.compaction;
   const compactionOverride =
     compactionDraft === undefined
@@ -238,7 +233,7 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
       ? undefined
       : compactionDraft;
   // The prompt cache override, the same way: absent follows the platform; an empty draft is no change.
-  const platformLongTtl = read.data.deployment?.promptCache?.longTtl ?? false;
+  const platformLongTtl = read.data.deployment.promptCache?.longTtl ?? false;
   const cacheDraft = draft.promptCache;
   let cacheOverride = saved.promptCache; // no draft: the stored override
   if (cacheDraft === null)

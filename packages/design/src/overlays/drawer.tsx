@@ -44,7 +44,7 @@ export function picksAway(pick: HTMLElement, e: MouseEvent<HTMLElement>): boolea
 }
 
 /** The in-app address (same origin) a plain click on `e.target` follows, if any. */
-function inAppHref(e: MouseEvent<HTMLElement>): string | null {
+export function inAppHref(e: MouseEvent<HTMLElement>): string | null {
   const a = e.defaultPrevented ? null : sameTabLink(e);
   if (a === null) return null;
   const url = new URL(a.href, window.location.href);

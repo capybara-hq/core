@@ -36,12 +36,6 @@ export {
 } from "./config/load.js";
 export { createNacosSource, type NacosSourceOptions } from "./config/nacos-source.js";
 export {
-  legacyPermissionEnvRenames,
-  migratePermissionConfigText,
-  type PermissionConfigMigration,
-  type PermissionEnvRename,
-} from "./config/permission-migration.js";
-export {
   type FieldMeta,
   type KernelConfig,
   KernelConfigSchema,
@@ -279,7 +273,12 @@ export {
   type ShutdownSignalHandle,
   type ShutdownSignalOptions,
 } from "./infra/lifecycle/shutdown-signals.js";
-export { KERNEL_MIGRATIONS_DIR, KERNEL_SCHEMA, migrateAll } from "./kernel.js";
+export {
+  KERNEL_MIGRATIONS_DIR,
+  KERNEL_SCHEMA,
+  migrateAll,
+  prepareKernelDatabase,
+} from "./kernel.js";
 export {
   createLogger,
   type KernelLogger,

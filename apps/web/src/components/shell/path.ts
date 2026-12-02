@@ -4,7 +4,7 @@ import { useTranslations } from "next-intl";
 import { useContext } from "react";
 import { usePathname } from "../../i18n/navigation";
 import { HOME_PATH } from "../../lib/routes";
-import { ACCOUNT_HOME } from "../settings-nav";
+import { ACCOUNT_HOME, useAccountNav } from "../settings-nav";
 import { SessionContext } from "./session";
 
 /** One segment of the page head's path line (design `PageHeaderProps.path`). */
@@ -43,6 +43,7 @@ export const PATH_WORDS = {
     "import",
   ],
   org: [
+    "root",
     "agents",
     "skills",
     "connectors",
@@ -97,32 +98,41 @@ export function isPathWord(scope: PathScope, word: string): boolean {
  * segments after the scope, route words (from {@link usePathWord}) or object names; segments with
  * an `href` link. The scope links to its root (home, the new conversation, for an org; `/admin` for
  * the admin console; the personal settings' first page for a personal page), each scope named by
- * its `labels` (the admin console's and the personal settings' names, never `/admin` or `~`).
+ * its `labels` (the admin console's, the personal settings' and the workspace fallback names, never
+ * `/admin` or `~`).
  */
 export function buildPagePath(
   scope: PathScope,
   orgSlug: string | undefined,
   rest: PathSegment[],
-  labels: { admin: string; home: string } = { admin: "Admin console", home: "Personal settings" },
+  labels: { admin: string; home: string; org: string } = {
+    admin: "Admin console",
+    home: "Personal settings",
+    org: "Workspace",
+  },
 ): PathSegment[] {
   const first: PathSegment =
     scope === "home"
       ? { label: labels.home, href: ACCOUNT_HOME }
       : scope === "admin"
         ? { label: labels.admin, href: "/admin" }
-        : { label: orgSlug ?? labels.home, href: orgSlug === undefined ? ACCOUNT_HOME : HOME_PATH };
+        : { label: orgSlug ?? labels.org, href: HOME_PATH };
   return [first, ...rest];
 }
 
 /**
  * {@link buildPagePath} for the signed-in account: the current org's slug from the session. Safe
- * outside a session (gates, error pages): the org scope then reads `~`.
+ * outside a session (gates, error pages): the org scope then uses the workspace root label.
  */
 export function usePagePath(scope: PathScope, ...rest: PathSegment[]): PathSegment[] {
   const me = useContext(SessionContext)?.me;
   const t = useTranslations("path");
   const slug = me?.memberships.find((m) => m.orgId === me.currentOrgId)?.slug;
-  return buildPagePath(scope, slug, rest, { admin: t("admin.root"), home: t("home.root") });
+  return buildPagePath(scope, slug, rest, {
+    admin: t("admin.root"),
+    home: t("home.root"),
+    org: t("org.root"),
+  });
 }
 
 /**
@@ -169,6 +179,7 @@ export const APP_PAGES: readonly string[] = [
   "/admin/extensions/[name]",
   "/admin/inbox",
   "/admin/models",
+  "/admin/models/[plugin]",
   "/admin/orgs",
   "/admin/p/[plugin]/[id]",
   "/admin/plugins",
@@ -205,6 +216,7 @@ export const APP_PAGES: readonly string[] = [
   "/extensions",
   "/files",
   "/inbox",
+  "/onboarding/[step]",
   "/p/[plugin]/[id]",
   "/plugins",
   "/plugins/[itemId]",
@@ -216,9 +228,11 @@ export const APP_PAGES: readonly string[] = [
   "/settings/audit",
   "/settings/members",
   "/settings/models",
+  "/settings/models/[plugin]",
   "/settings/navigation",
   "/settings/organization",
   "/settings/sandbox",
+  "/settings/security",
   "/settings/automations",
   "/settings/shares",
   "/settings/tokens",
@@ -267,10 +281,11 @@ export function isAppPage(parts: readonly string[]): boolean {
  * The segments after the scope of a page path (see {@link useRoutePath}): decoded, UUIDs as their
  * first 8 characters, and every segment but the last linked when the path up to it is a page.
  */
-export function routeSegments(pathname: string): { admin: boolean; rest: PathSegment[] } {
+export function routeSegments(pathname: string): { scope: PathScope; rest: PathSegment[] } {
   const parts = pathname.split("/").filter((p) => p !== "");
-  const admin = parts[0] === "admin";
-  const rest = (admin ? parts.slice(1) : parts).map((raw, i, all): PathSegment => {
+  const scope = parts[0] === "admin" ? "admin" : parts[0] === "account" ? "home" : "org";
+  const offset = scope === "org" ? 0 : 1;
+  const rest = parts.slice(offset).map((raw, i, all): PathSegment => {
     let label = raw;
     try {
       label = decodeURIComponent(raw);
@@ -278,24 +293,31 @@ export function routeSegments(pathname: string): { admin: boolean; rest: PathSeg
       // a malformed escape stays as it came
     }
     if (UUID.test(label)) label = label.slice(0, 8);
-    const upTo = [...(admin ? ["admin"] : []), ...all.slice(0, i + 1)];
+    const upTo = parts.slice(0, offset + i + 1);
     return i < all.length - 1 && isAppPage(upTo)
       ? { label, href: `/${upTo.join("/")}` }
       : { label };
   });
-  return { admin, rest };
+  return { scope, rest };
 }
 
 /**
  * The page path of the current route (spec §2.4), for pages that have no head of their own (the
- * error and not-found pages): `<slug> / trajectories / <id>` in the workspace, `/admin / accounts`
- * in the admin console. Every segment but the last links to its route when that route is a page;
- * UUIDs read as their first 8 characters.
+ * error and not-found pages). Personal settings use the labels from their navigation. Every
+ * segment but the last links to its route when that route is a page; UUIDs read as their first
+ * 8 characters.
  */
 export function useRoutePath(): PathSegment[] {
-  const { admin, rest } = routeSegments(usePathname());
-  const scope = admin ? "admin" : "org";
+  const { scope, rest } = routeSegments(usePathname());
   const t = useTranslations(`path.${scope}`) as unknown as (key: string) => string;
-  const named = rest.map((s) => (isPathWord(scope, s.label) ? { ...s, label: t(s.label) } : s));
+  const accountPages = useAccountNav().flatMap((group) => group.items);
+  const named = rest.map((segment, i) => {
+    if (scope === "home") {
+      if (i > 0) return segment;
+      const page = accountPages.find((item) => item.href === `/account/${segment.label}`);
+      return page === undefined ? segment : { ...segment, label: page.label };
+    }
+    return isPathWord(scope, segment.label) ? { ...segment, label: t(segment.label) } : segment;
+  });
   return usePagePath(scope, ...named);
 }

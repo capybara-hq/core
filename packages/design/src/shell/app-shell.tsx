@@ -25,6 +25,7 @@ import { backTarget, FloatingBar, type FloatingLead, routeCommitted } from "./fl
 import { INSET_SETTLE_MS, KEYBOARD_INSET_SETTLED_EVENT } from "./keyboard-settled";
 import { useNativeStrip } from "./native-strip";
 import { type DrawerNavData, NavDrawer } from "./nav-drawer";
+import type { OnboardingChecklistProps } from "./onboarding-checklist";
 import { keyboardInset } from "./pointer";
 import { SetupSteps } from "./setup-steps";
 import { useShellEnvironment } from "./shell-environment";
@@ -37,6 +38,7 @@ import { useHydrated } from "./use-media-query";
 export type AppShellProps = {
   sidebar: Omit<
     SidebarProps,
+    | "onboardingChecklist"
     | "onOpenCommands"
     | "mode"
     | "collapsed"
@@ -49,6 +51,8 @@ export type AppShellProps = {
    * the floating menu button (the badge is `menuBadge`), which opens the drawer.
    */
   drawer?: DrawerNavData;
+  /** The optional workspace checklist in navigation. */
+  onboardingChecklist?: OnboardingChecklistProps;
   /**
    * The page is a chat surface (the home's new conversation, a conversation): on compact its
    * leading floating control is the menu button; every other page is pushed and shows back
@@ -126,6 +130,7 @@ export type AppShellProps = {
 export function AppShell({
   sidebar,
   drawer,
+  onboardingChecklist: checklist,
   chatSurface,
   pathname,
   nativeNav,
@@ -316,9 +321,11 @@ export function AppShell({
   }, [pathname, root]);
 
   // The native strip (mobile app spec §6.1, interaction model §10.2–10.4): native-strip.tsx.
+  const onboardingChecklist = sidebar.context.kind === "work" ? checklist : undefined;
   const stripAccountSheet = useNativeStrip({
     nativeNav,
     drawer,
+    onboardingChecklist,
     pathname,
     surface,
     primary: page.primary,
@@ -539,6 +546,7 @@ export function AppShell({
         ) : null}
         <Sidebar
           {...sidebar}
+          {...(onboardingChecklist ? { onboardingChecklist } : {})}
           {...(nativeNav ? { nativeNav: true } : {})}
           collapsed={collapsed}
           onCollapsedChange={setCollapsed}
@@ -630,6 +638,7 @@ export function AppShell({
           onOpenChange={setDrawerOpen}
           pathname={pathname}
           onNavigate={onNavigate}
+          {...(onboardingChecklist && !nativeNav ? { onboardingChecklist } : {})}
           // The shell's own palette when it has one; the drawer closes first.
           data={searchable ? { ...drawer, onSearch: () => setPaletteOpen(true) } : drawer}
         />

@@ -28,6 +28,7 @@ import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { DevicesModule } from "../../src/devices/devices.module.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
@@ -217,6 +218,13 @@ async function localDevice(orgId: string, name = "Laptop") {
   return id;
 }
 
+const managedPaths = (deviceId: string, workspace: string) => ({
+  permissionContextVersion: 1,
+  deviceId,
+  roots: { ...DEFAULT_SANDBOX_ROOTS, workspace },
+  workingRoot: workspace,
+});
+
 describe("permission reader behavior", () => {
   it("resolves one registry, grant store and authority from an acyclic lower module graph", () => {
     const modules = k.app.get(ModulesContainer);
@@ -270,13 +278,13 @@ describe("permission reader behavior", () => {
           conversation_id: root.id,
           seq: 1,
           type: "device_paths",
-          payload: JSON.stringify({ roots: { workspace: "/root-recorded" } }),
+          payload: JSON.stringify(managedPaths(deviceId, "/root-recorded")),
         },
         {
           conversation_id: child.id,
           seq: 1,
           type: "device_paths",
-          payload: JSON.stringify({ roots: { workspace: "/child-recorded" } }),
+          payload: JSON.stringify(managedPaths(deviceId, "/child-recorded")),
         },
       ])
       .execute();
@@ -310,29 +318,37 @@ describe("permission reader behavior", () => {
         holderConversationId: child.id,
         actor: { accountId: owner.id, conversationId: child.id },
       };
-      const view = await profiles.get(orgId, child.id, owner.id);
+      const view = await withOrgScope(orgId, () => profiles.get(orgId, child.id, owner.id));
       expect(
-        await facts.view(orgId, owner.id, await store.readOwnedRoot(orgId, child.id, owner.id)),
+        await withOrgScope(orgId, async () =>
+          facts.view(orgId, owner.id, await store.readOwnedRoot(orgId, child.id, owner.id)),
+        ),
       ).toEqual(view);
-      expect((await store.readRoot(orgId, child.id)).id).toBe(root.id);
+      expect((await withOrgScope(orgId, () => store.readRoot(orgId, child.id))).id).toBe(root.id);
       // the holder's recorded workspace is the base working root admission and the context use
-      expect(await authority.workingRootFor({ orgId, deviceId, conversationId: child.id })).toBe(
-        "/child-recorded",
-      );
+      expect(
+        await withOrgScope(orgId, () =>
+          authority.workingRootFor({ orgId, deviceId, conversationId: child.id }),
+        ),
+      ).toBe("/child-recorded");
       // B-16: a device without a runtime report or installed binding is never admitted scope (the
       // recorded context says unprobed for the same reason)
       await expect(
-        authority.resolve(ctx, "readFile", new AbortController().signal),
+        withOrgScope(orgId, () => authority.resolve(ctx, "readFile", new AbortController().signal)),
       ).rejects.toMatchObject({ code: "forbidden" });
       await db.deleteFrom("conversation_events").where("conversation_id", "=", child.id).execute();
-      expect(await authority.workingRootFor({ orgId, deviceId, conversationId: child.id })).toBe(
-        "/root-recorded",
-      );
+      expect(
+        await withOrgScope(orgId, () =>
+          authority.workingRootFor({ orgId, deviceId, conversationId: child.id }),
+        ),
+      ).toBe("/root-recorded");
       await expect(
-        authority.resolve(
-          { ...ctx, actor: { ...ctx.actor, conversationId: root.id } },
-          "readFile",
-          new AbortController().signal,
+        withOrgScope(orgId, () =>
+          authority.resolve(
+            { ...ctx, actor: { ...ctx.actor, conversationId: root.id } },
+            "readFile",
+            new AbortController().signal,
+          ),
         ),
       ).rejects.toMatchObject({
         code: "forbidden",
@@ -340,10 +356,12 @@ describe("permission reader behavior", () => {
       });
       const other = await memberSession(orgId, "other", "member");
       await expect(
-        authority.resolve(
-          { ...ctx, actor: { ...ctx.actor, accountId: other.account.id } },
-          "readFile",
-          new AbortController().signal,
+        withOrgScope(orgId, () =>
+          authority.resolve(
+            { ...ctx, actor: { ...ctx.actor, accountId: other.account.id } },
+            "readFile",
+            new AbortController().signal,
+          ),
         ),
       ).rejects.toMatchObject({ code: "conversation.not_found" });
       await db
@@ -352,7 +370,7 @@ describe("permission reader behavior", () => {
         .where("id", "=", deviceId)
         .execute();
       await expect(
-        authority.resolve(ctx, "readFile", new AbortController().signal),
+        withOrgScope(orgId, () => authority.resolve(ctx, "readFile", new AbortController().signal)),
       ).rejects.toMatchObject({
         code: "device.not_found",
         message: "This device does not exist or was deleted.",
@@ -364,20 +382,22 @@ describe("permission reader behavior", () => {
   });
   it("prefers the holder's latest device paths, then the root's, and ignores working directories", async () => {
     const f = await workingFixture();
-    await f.event(f.root.id, 2, "device_paths", { roots: { workspace: "/home/root/work" } });
-    await f.event(f.root.id, 1, "device_paths", { roots: { workspace: "/wrong-old-root" } });
+    await f.event(f.root.id, 2, "device_paths", managedPaths(f.deviceId, "/home/root/work"));
+    await f.event(f.root.id, 1, "device_paths", managedPaths(f.deviceId, "/wrong-old-root"));
     expect((await f.read()).workspace).toBe("/home/root/work");
-    await f.event(f.child.id, 4, "device_paths", { roots: { workspace: "/Users/child/work" } });
-    await f.event(f.child.id, 3, "device_paths", { roots: { workspace: "/wrong-old-child" } });
+    await f.event(f.child.id, 4, "device_paths", managedPaths(f.deviceId, "/Users/child/work"));
+    await f.event(f.child.id, 3, "device_paths", managedPaths(f.deviceId, "/wrong-old-child"));
     await f.event(f.child.id, 5, "working_directory", { path: "/not-a-device-workspace" });
     expect((await f.read()).workspace).toBe("/Users/child/work");
     expect(
-      await k.app.get(PermissionFacts).readWorkingFacts({
-        orgId: f.orgId,
-        rootConversationId: f.root.id,
-        holderConversationId: f.child.id,
-        deviceId: f.deviceId,
-      }),
+      await withOrgScope(f.orgId, () =>
+        k.app.get(PermissionFacts).readWorkingFacts({
+          orgId: f.orgId,
+          rootConversationId: f.root.id,
+          holderConversationId: f.child.id,
+          deviceId: f.deviceId,
+        }),
+      ),
     ).toEqual(await f.read());
   });
   it("reads the recorded roots, else the defaults; the home is the provider's reported one", async () => {
@@ -403,7 +423,7 @@ describe("permission reader behavior", () => {
     });
     await report("/home/owner");
     expect((await f.read()).home).toBe("/home/owner");
-    await f.event(f.root.id, 1, "device_paths", { roots: { workspace: "/home/root/work" } });
+    await f.event(f.root.id, 1, "device_paths", managedPaths(f.deviceId, "/home/root/work"));
     expect((await f.read()).workspace).toBe("/home/root/work");
     // never the project's: a bound project names no home
     await sql`UPDATE capybara.conversations SET project_name = 'project',
@@ -429,7 +449,12 @@ describe("permission reader behavior", () => {
     // no snapshot recorded yet: the binding itself (checked at creation, never changed)
     await f.db.deleteFrom("conversation_events").where("conversation_id", "=", f.root.id).execute();
     expect((await f.read()).project).toEqual({ root: "/project", unavailable: false });
-    expect(await k.app.get(PermissionFacts).workingProject(randomUUID(), f.root.id)).toBeNull();
+    const otherOrg = randomUUID();
+    expect(
+      await withOrgScope(otherOrg, () =>
+        k.app.get(PermissionFacts).workingProject(otherOrg, f.root.id),
+      ),
+    ).toBeNull();
   });
 });
 
@@ -442,7 +467,9 @@ async function workingFixture() {
   const deviceId = await localDevice(orgId);
   const db = kernelDb(raw);
   const read = () =>
-    k.app.get(ConversationDevices).workingFacts(orgId, root.id, child.id, deviceId);
+    withOrgScope(orgId, () =>
+      k.app.get(ConversationDevices).workingFacts(orgId, root.id, child.id, deviceId),
+    );
   const event = async (id: string, seq: number, type: string, payload: object) => {
     await db
       .insertInto("conversation_events")
@@ -458,10 +485,14 @@ it("owner browsing resolves bounded authority without a conversation and denies 
     deviceId = await localDevice(orgId);
   const service = k.app.get(SandboxOperationAuthority);
   const before = await kernelDb(raw).selectFrom("conversations").select("id").execute();
-  const scope = await service.resolveBrowse(
-    { orgId, deviceId, accountId: owner.id },
-    new AbortController().signal,
-  );
+  const browse = (requestOrgId: string, accountId: string) =>
+    withOrgScope(requestOrgId, () =>
+      service.resolveBrowse(
+        { orgId: requestOrgId, deviceId, accountId },
+        new AbortController().signal,
+      ),
+    );
+  const scope = await browse(orgId, owner.id);
   expect(scope.accountId).toBe(owner.id);
   expect(scope.readRoots.length).toBeGreaterThan(0);
   const other = await accounts.createLocal({
@@ -470,16 +501,9 @@ it("owner browsing resolves bounded authority without a conversation and denies 
     displayName: "Other",
   });
   await members.add(orgId, other.id, "member", owner.id);
-  await expect(
-    service.resolveBrowse({ orgId, deviceId, accountId: other.id }, new AbortController().signal),
-  ).rejects.toMatchObject({ code: "device.not_found" });
+  await expect(browse(orgId, other.id)).rejects.toMatchObject({ code: "device.not_found" });
   const otherOrg = await createOrg(req);
-  await expect(
-    service.resolveBrowse(
-      { orgId: otherOrg, deviceId, accountId: owner.id },
-      new AbortController().signal,
-    ),
-  ).rejects.toMatchObject({ code: "device.not_found" });
+  await expect(browse(otherOrg, owner.id)).rejects.toMatchObject({ code: "device.not_found" });
   expect(await kernelDb(raw).selectFrom("conversations").select("id").execute()).toEqual(before);
 });
 
@@ -636,40 +660,42 @@ async function operationFixture(
 it("retains the caller lease and signal, and refreshes scope inside the same held callback", async () => {
   const f = await operationFixture(),
     controller = new AbortController();
-  await k.app.get(RunExecution).withClaim(
-    f.claim,
-    () => true,
-    () =>
-      k.app.get(SandboxService).withOperations(
-        f.ctx,
-        f.invocation,
-        async (h, p, _info, signal) => {
-          expect(await k.app.get(SandboxLeases).tryExclusive(f.deviceId)).toBeNull();
-          await p.stat(h, "/work/a", signal);
-          // a profile writer is its own unfenced transaction (an HTTP request), not this run's
-          await runOutsideTransaction(() =>
-            k.app.get(TransactionHost).run(async () => {
-              await k.app
-                .get(PermissionAuthorityLock)
-                .acquire(
-                  { orgId: f.orgId, deviceId: f.deviceId, rootConversationId: f.root.id },
-                  { kind: "write", level: "root" },
-                );
-              await k.app.get(PermissionAuthorityEpochStore).bumpLocked("root", f.root.id, 0);
-              await k.app
-                .get(KernelDb)
-                .updateTable("conversations")
-                .set({ permission_profile: "request-approval", permission_revision: 1 })
-                .where("id", "=", f.root.id)
-                .execute();
-            }),
-          );
-          await p.stat(h, "/work/b", signal);
-          controller.abort(new Error("caller ended"));
-          expect(signal.aborted).toBe(true);
-        },
-        controller.signal,
-      ),
+  await withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      f.claim,
+      () => true,
+      () =>
+        k.app.get(SandboxService).withOperations(
+          f.ctx,
+          f.invocation,
+          async (h, p, _info, signal) => {
+            expect(await k.app.get(SandboxLeases).tryExclusive(f.deviceId)).toBeNull();
+            await p.stat(h, "/work/a", signal);
+            // a profile writer is its own unfenced transaction (an HTTP request), not this run's
+            await runOutsideTransaction(() =>
+              k.app.get(TransactionHost).run(async () => {
+                await k.app
+                  .get(PermissionAuthorityLock)
+                  .acquire(
+                    { orgId: f.orgId, deviceId: f.deviceId, rootConversationId: f.root.id },
+                    { kind: "write", level: "root" },
+                  );
+                await k.app.get(PermissionAuthorityEpochStore).bumpLocked("root", f.root.id, 0);
+                await k.app
+                  .get(KernelDb)
+                  .updateTable("conversations")
+                  .set({ permission_profile: "request-approval", permission_revision: 1 })
+                  .where("id", "=", f.root.id)
+                  .execute();
+              }),
+            );
+            await p.stat(h, "/work/b", signal);
+            controller.abort(new Error("caller ended"));
+            expect(signal.aborted).toBe(true);
+          },
+          controller.signal,
+        ),
+    ),
   );
   expect(f.scopes.map((s) => s.profile)).toEqual(["approve-for-me", "request-approval"]);
   const jobs = await f.db
@@ -703,14 +729,16 @@ it("revocation before launch acknowledgement keeps the effect cancelled and the 
       release.resolve();
     },
   });
-  const work = k.app
-    .get(SandboxService)
-    .withOperations(
-      f.ctx,
-      f.invocation,
-      (h, p, _i, signal) => p.stat(h, "/work/a", signal),
-      new AbortController().signal,
-    );
+  const work = withOrgScope(f.orgId, () =>
+    k.app
+      .get(SandboxService)
+      .withOperations(
+        f.ctx,
+        f.invocation,
+        (h, p, _i, signal) => p.stat(h, "/work/a", signal),
+        new AbortController().signal,
+      ),
+  );
   const verdict = work.then(
     () => null,
     (error) => error,
@@ -721,11 +749,13 @@ it("revocation before launch acknowledgement keeps the effect cancelled and the 
       throw error ?? new Error("Operation ended before launch readiness");
     }),
   ]);
-  await k.app.get(TransactionHost).run(async () => {
-    const ceiling = k.app.get(PermissionCeilingWrites);
-    await ceiling.lock({ orgId: f.orgId, deviceId: f.deviceId }, "device");
-    await ceiling.publishLocked({ orgId: f.orgId, deviceId: f.deviceId }, "device");
-  });
+  await withOrgScope(f.orgId, () =>
+    k.app.get(TransactionHost).run(async () => {
+      const ceiling = k.app.get(PermissionCeilingWrites);
+      await ceiling.lock({ orgId: f.orgId, deviceId: f.deviceId }, "device");
+      await ceiling.publishLocked({ orgId: f.orgId, deviceId: f.deviceId }, "device");
+    }),
+  );
   const row = await f.db
     .selectFrom("sandbox_operation_intents")
     .selectAll()
@@ -740,7 +770,7 @@ it("revocation before launch acknowledgement keeps the effect cancelled and the 
     k.app.get(BackgroundTaskStopper),
     k.app.get(KernelConfigService),
   );
-  await job.revoke(row.operation_id);
+  await withOrgScope(f.orgId, () => job.revoke(row.operation_id));
   expect(await verdict).toBeInstanceOf(SandboxScopeDeniedError);
   expect(effects).toBe(0);
   expect((await k.app.get(SandboxOperationIntents).read(row.operation_id)).state).toBe("revoked");
@@ -809,39 +839,43 @@ it("operation admission avoids the inherited conversation-row fence while a prof
     admissionAttempt = barrier();
   const authority = k.app.get(PermissionAuthorityLock),
     acquire = authority.acquire.bind(authority);
-  const writer = k.app.get(TransactionHost).run(async () => {
-    await acquire(
-      { orgId: f.orgId, deviceId: f.deviceId, rootConversationId: f.root.id },
-      { kind: "write", level: "root" },
-    );
-    writerReady.resolve();
-    await admissionAttempt.promise;
-    await k.app
-      .get(KernelDb)
-      .updateTable("conversations")
-      .set({ permission_profile: "request-approval", permission_revision: 1 })
-      .where("id", "=", f.root.id)
-      .execute();
-    await k.app.get(PermissionAuthorityEpochStore).bumpLocked("root", f.root.id, 0);
-  });
+  const writer = withOrgScope(f.orgId, () =>
+    k.app.get(TransactionHost).run(async () => {
+      await acquire(
+        { orgId: f.orgId, deviceId: f.deviceId, rootConversationId: f.root.id },
+        { kind: "write", level: "root" },
+      );
+      writerReady.resolve();
+      await admissionAttempt.promise;
+      await k.app
+        .get(KernelDb)
+        .updateTable("conversations")
+        .set({ permission_profile: "request-approval", permission_revision: 1 })
+        .where("id", "=", f.root.id)
+        .execute();
+      await k.app.get(PermissionAuthorityEpochStore).bumpLocked("root", f.root.id, 0);
+    }),
+  );
   await writerReady.promise;
   const spy = vi.spyOn(authority, "acquire").mockImplementation(async (subject, intent) => {
     if (intent.kind === "admit") admissionAttempt.resolve();
     return acquire(subject, intent);
   });
   try {
-    const work = k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () =>
-        k.app
-          .get(SandboxService)
-          .withOperations(
-            f.ctx,
-            f.invocation,
-            (h, p, _i, signal) => p.stat(h, "/work/file", signal),
-            new AbortController().signal,
-          ),
+    const work = withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () =>
+          k.app
+            .get(SandboxService)
+            .withOperations(
+              f.ctx,
+              f.invocation,
+              (h, p, _i, signal) => p.stat(h, "/work/file", signal),
+              new AbortController().signal,
+            ),
+      ),
     );
     await Promise.all([writer, work]);
     expect(f.scopes[0]?.profile).toBe("request-approval");
@@ -859,11 +893,13 @@ it("a stale execution claim cannot dispatch and disconnected revocation remains 
     .where("id", "=", f.claim.runId)
     .execute();
   await expect(
-    service.withOperations(
-      f.ctx,
-      f.invocation,
-      (h, p, _i, signal) => p.stat(h, "/work/file", signal),
-      new AbortController().signal,
+    withOrgScope(f.orgId, () =>
+      service.withOperations(
+        f.ctx,
+        f.invocation,
+        (h, p, _i, signal) => p.stat(h, "/work/file", signal),
+        new AbortController().signal,
+      ),
     ),
   ).rejects.toThrow("no longer current");
   expect(f.scopes).toHaveLength(0);
@@ -874,21 +910,25 @@ it("a stale execution claim cannot dispatch and disconnected revocation remains 
     .execute();
   const intents = k.app.get(SandboxOperationIntents),
     i = { ...f.invocation, ordinal: 0 };
-  const row = await intents.pending(
-    f.ctx,
-    i,
-    { provider: "@permission-test", providerVersion: "test-1", generation: "1700000000000" },
-    "stat",
-    { path: "/work/file" },
-    "old-holder",
-    new AbortController().signal,
+  const row = await withOrgScope(f.orgId, () =>
+    intents.pending(
+      f.ctx,
+      i,
+      { provider: "@permission-test", providerVersion: "test-1", generation: "1700000000000" },
+      "stat",
+      { path: "/work/file" },
+      "old-holder",
+      new AbortController().signal,
+    ),
   );
-  await intents.admit(f.ctx, i);
-  await k.app.get(TransactionHost).run(async () => {
-    const writes = k.app.get(PermissionCeilingWrites);
-    await writes.lock({ orgId: f.orgId, deviceId: f.deviceId }, "device");
-    await writes.publishLocked({ orgId: f.orgId, deviceId: f.deviceId }, "device");
-  });
+  await withOrgScope(f.orgId, () => intents.admit(f.ctx, i));
+  await withOrgScope(f.orgId, () =>
+    k.app.get(TransactionHost).run(async () => {
+      const writes = k.app.get(PermissionCeilingWrites);
+      await writes.lock({ orgId: f.orgId, deviceId: f.deviceId }, "device");
+      await writes.publishLocked({ orgId: f.orgId, deviceId: f.deviceId }, "device");
+    }),
+  );
   k.app.get(DeviceProviders).register({
     plugin: "@permission-test",
     version: "test-1",
@@ -898,15 +938,17 @@ it("a stale execution claim cannot dispatch and disconnected revocation remains 
       },
     } as unknown as DeviceProvider,
   });
-  await new SandboxOperationReconcileJob(
-    intents,
-    k.app.get(KernelDb),
-    k.app.get(DeviceProviders),
-    k.app.get(SandboxService),
-    k.app.get(BackgroundTaskStore),
-    k.app.get(BackgroundTaskStopper),
-    k.app.get(KernelConfigService),
-  ).revoke(row.operation_id);
+  await withOrgScope(f.orgId, () =>
+    new SandboxOperationReconcileJob(
+      intents,
+      k.app.get(KernelDb),
+      k.app.get(DeviceProviders),
+      k.app.get(SandboxService),
+      k.app.get(BackgroundTaskStore),
+      k.app.get(BackgroundTaskStopper),
+      k.app.get(KernelConfigService),
+    ).revoke(row.operation_id),
+  );
   const updated = await intents.read(row.operation_id);
   expect(updated.revoke_acknowledged).toBe(false);
   expect(updated.reconcile_attempt).toBe(1);
@@ -927,14 +969,16 @@ it("an operation pending under one report revision is stale after its provider r
   const intents = k.app.get(SandboxOperationIntents),
     reports = k.app.get(DeviceReports);
   const pend = (ordinal: number) =>
-    intents.pending(
-      f.ctx,
-      { ...f.invocation, ordinal },
-      { provider: "@permission-test", providerVersion: "test-1", generation: "1700000000000" },
-      "stat",
-      { path: "/work/file" },
-      "holder",
-      new AbortController().signal,
+    withOrgScope(f.orgId, () =>
+      intents.pending(
+        f.ctx,
+        { ...f.invocation, ordinal },
+        { provider: "@permission-test", providerVersion: "test-1", generation: "1700000000000" },
+        "stat",
+        { path: "/work/file" },
+        "holder",
+        new AbortController().signal,
+      ),
     );
   // the first report publishes nothing; the same revision told again keeps the pending admission
   expect(await reports.changed("@permission-test", f.deviceId)).toBe("same");
@@ -947,14 +991,17 @@ it("an operation pending under one report revision is stale after its provider r
   });
   await pend(0);
   expect(await reports.changed("@permission-test", f.deviceId)).toBe("same");
-  expect((await intents.admit(f.ctx, { ...f.invocation, ordinal: 0 })).state).toBe("admitted");
+  expect(
+    (await withOrgScope(f.orgId, () => intents.admit(f.ctx, { ...f.invocation, ordinal: 0 })))
+      .state,
+  ).toBe("admitted");
   // asked under r1, the provider reports r2 before it is admitted: stale, never admitted
   await pend(1);
   revision = "r2";
   expect(await reports.changed("@permission-test", f.deviceId)).toBe("bumped");
-  await expect(intents.admit(f.ctx, { ...f.invocation, ordinal: 1 })).rejects.toBeInstanceOf(
-    PermissionAdmissionStale,
-  );
+  await expect(
+    withOrgScope(f.orgId, () => intents.admit(f.ctx, { ...f.invocation, ordinal: 1 })),
+  ).rejects.toBeInstanceOf(PermissionAdmissionStale);
 });
 describe("a provider's ToolError answer (#903)", () => {
   /** A writeFile of the fixture's running call; the provider answers each try with `answers`. */
@@ -971,12 +1018,14 @@ describe("a provider's ToolError answer (#903)", () => {
     });
     const service = k.app.get(SandboxService),
       call = (inv: typeof f.invocation) =>
-        service.withOperations(
-          f.ctx,
-          inv,
-          (h, p, _i, signal) =>
-            p.writeFile(h, "/work/out.txt", new TextEncoder().encode("x"), signal),
-          new AbortController().signal,
+        withOrgScope(f.orgId, () =>
+          service.withOperations(
+            f.ctx,
+            inv,
+            (h, p, _i, signal) =>
+              p.writeFile(h, "/work/out.txt", new TextEncoder().encode("x"), signal),
+            new AbortController().signal,
+          ),
         );
     const state = () =>
       f.db
@@ -1042,11 +1091,13 @@ describe("a provider's ToolError answer (#903)", () => {
     });
     const service = k.app.get(SandboxService),
       call = (inv: typeof f.invocation) =>
-        service.withOperations(
-          f.ctx,
-          inv,
-          (h, p, _i, signal) => p.stat(h, "/work/file", signal),
-          new AbortController().signal,
+        withOrgScope(f.orgId, () =>
+          service.withOperations(
+            f.ctx,
+            inv,
+            (h, p, _i, signal) => p.stat(h, "/work/file", signal),
+            new AbortController().signal,
+          ),
         );
     await expect(call(f.invocation)).rejects.toMatchObject({
       name: "SandboxOperationOutcomeUnknownError",
@@ -1083,11 +1134,13 @@ it("a newly acquired run claim and lease reconcile the same unknown ID without n
   });
   const service = k.app.get(SandboxService),
     call = (inv: typeof f.invocation) =>
-      service.withOperations(
-        f.ctx,
-        inv,
-        (h, p, _i, signal) => p.stat(h, "/work/file", signal),
-        new AbortController().signal,
+      withOrgScope(f.orgId, () =>
+        service.withOperations(
+          f.ctx,
+          inv,
+          (h, p, _i, signal) => p.stat(h, "/work/file", signal),
+          new AbortController().signal,
+        ),
       );
   await expect(call(f.invocation)).rejects.toMatchObject({
     name: "SandboxOperationOutcomeUnknownError",
@@ -1136,27 +1189,29 @@ it("trusted marker read, recheck and write use narrow preparation before the fir
       } as never;
     },
   });
-  await k.app.get(SandboxService).withOperations(
-    f.ctx,
-    {
-      ...f.invocation,
-      beforeUser: async (staging, info, signal) => {
-        await staging.prepare("skills", [info.roots.skills], async (p, sig) => {
-          expect(Object.keys(p).sort()).toEqual(["readFile", "stat", "writeFile"]);
-          const path = `${info.roots.skills}/marker`;
-          await p.readFile(path, { maxBytes: 100, signal: sig });
-          const lease = await k.app.get(SandboxService).pathLease(f.deviceId, path, signal);
-          try {
+  await withOrgScope(f.orgId, async () =>
+    k.app.get(SandboxService).withOperations(
+      f.ctx,
+      {
+        ...f.invocation,
+        beforeUser: async (staging, info, signal) => {
+          await staging.prepare("skills", [info.roots.skills], async (p, sig) => {
+            expect(Object.keys(p).sort()).toEqual(["readFile", "stat", "writeFile"]);
+            const path = `${info.roots.skills}/marker`;
             await p.readFile(path, { maxBytes: 100, signal: sig });
-            await p.writeFile(path, new Uint8Array([1]), sig);
-          } finally {
-            await lease.release();
-          }
-        });
+            const lease = await k.app.get(SandboxService).pathLease(f.deviceId, path, signal);
+            try {
+              await p.readFile(path, { maxBytes: 100, signal: sig });
+              await p.writeFile(path, new Uint8Array([1]), sig);
+            } finally {
+              await lease.release();
+            }
+          });
+        },
       },
-    },
-    (h, p, _i, signal) => p.stat(h, "/work/file", signal),
-    new AbortController().signal,
+      (h, p, _i, signal) => p.stat(h, "/work/file", signal),
+      new AbortController().signal,
+    ),
   );
   expect(sequence).toEqual(["prepare-read", "prepare-read", "prepare-write", "user"]);
   expect(new Set(preparationIds).size).toBe(3);
@@ -1174,11 +1229,13 @@ it("authority is read after waiting for the shared lease and gone after dispatch
       return r;
     });
   const service = k.app.get(SandboxService),
-    work = service.withOperations(
-      f.ctx,
-      f.invocation,
-      (h, p, _i, signal) => p.stat(h, "/work/file", signal),
-      new AbortController().signal,
+    work = withOrgScope(f.orgId, () =>
+      service.withOperations(
+        f.ctx,
+        f.invocation,
+        (h, p, _i, signal) => p.stat(h, "/work/file", signal),
+        new AbortController().signal,
+      ),
     );
   try {
     await blocked.promise;
@@ -1233,11 +1290,13 @@ it("authority is read after waiting for the shared lease and gone after dispatch
     })
     .execute();
   await expect(
-    service.withOperations(
-      f.ctx,
-      next,
-      (h, p, _i, signal) => p.stat(h, "/work/file", signal),
-      new AbortController().signal,
+    withOrgScope(f.orgId, () =>
+      service.withOperations(
+        f.ctx,
+        next,
+        (h, p, _i, signal) => p.stat(h, "/work/file", signal),
+        new AbortController().signal,
+      ),
     ),
   ).rejects.toMatchObject({ name: "SandboxOperationOutcomeUnknownError" });
   expect(calls).toBe(1);
@@ -1248,11 +1307,13 @@ it("expired payloads keep their consumed identity and cannot repeat an effect", 
     service = k.app.get(SandboxService),
     intents = k.app.get(SandboxOperationIntents);
   const read = () =>
-    service.withOperations(
-      f.ctx,
-      f.invocation,
-      (h, p, _i, signal) => p.stat(h, "/work/file", signal),
-      new AbortController().signal,
+    withOrgScope(f.orgId, () =>
+      service.withOperations(
+        f.ctx,
+        f.invocation,
+        (h, p, _i, signal) => p.stat(h, "/work/file", signal),
+        new AbortController().signal,
+      ),
     );
   await read();
   const row = await f.db
@@ -1309,21 +1370,23 @@ it("instance recreation preserves consent for the same roots and resets it befor
       .set({ status: "suspended" })
       .where("device_id", "=", f.deviceId)
       .execute();
-    await k.app.get(SandboxService).withOperations(
-      f.ctx,
-      f.invocation,
-      async (_h, _p, info) => {
-        expect(info.roots.workspace).toBe(workspace);
-        const root = await f.db
-          .selectFrom("conversations")
-          .select(["permission_profile", "permission_revision", "permission_consent"])
-          .where("id", "=", f.root.id)
-          .executeTakeFirstOrThrow();
-        expect(root.permission_profile).toBe(changed ? "approve-for-me" : "full-access");
-        expect(root.permission_revision).toBe(changed ? 5 : 4);
-        if (changed) expect(root.permission_consent).toBeNull();
-      },
-      new AbortController().signal,
+    await withOrgScope(f.orgId, async () =>
+      k.app.get(SandboxService).withOperations(
+        f.ctx,
+        f.invocation,
+        async (_h, _p, info) => {
+          expect(info.roots.workspace).toBe(workspace);
+          const root = await f.db
+            .selectFrom("conversations")
+            .select(["permission_profile", "permission_revision", "permission_consent"])
+            .where("id", "=", f.root.id)
+            .executeTakeFirstOrThrow();
+          expect(root.permission_profile).toBe(changed ? "approve-for-me" : "full-access");
+          expect(root.permission_revision).toBe(changed ? 5 : 4);
+          if (changed) expect(root.permission_consent).toBeNull();
+        },
+        new AbortController().signal,
+      ),
     );
   }
 });
@@ -1349,7 +1412,7 @@ it("the egress kill switch closes every device's sandbox network and moves Full 
   next.sandbox.limits.egress = "none";
   const initial = new Map<string, string>();
   for (const f of [local, cloud]) {
-    const preview = await facts.preview(f.orgId, owner.id, f.deviceId);
+    const preview = await withOrgScope(f.orgId, () => facts.preview(f.orgId, owner.id, f.deviceId));
     initial.set(f.deviceId, preview.scopeRevision);
     await f.db
       .updateTable("conversations")
@@ -1363,23 +1426,27 @@ it("the egress kill switch closes every device's sandbox network and moves Full 
       .where("id", "=", f.root.id)
       .execute();
     const invocation = { ...f.invocation, ordinal: 0 };
-    await intents.pending(
-      f.ctx,
-      invocation,
-      { provider: "@permission-test", providerVersion: "test-1", generation: "1700000000000" },
-      "stat",
-      { path: "/work/file" },
-      "holder",
-      new AbortController().signal,
+    await withOrgScope(f.orgId, () =>
+      intents.pending(
+        f.ctx,
+        invocation,
+        { provider: "@permission-test", providerVersion: "test-1", generation: "1700000000000" },
+        "stat",
+        { path: "/work/file" },
+        "holder",
+        new AbortController().signal,
+      ),
     );
-    await intents.admit(f.ctx, invocation);
+    await withOrgScope(f.orgId, () => intents.admit(f.ctx, invocation));
   }
   await publisher.publish(before, next);
   const spy = vi.spyOn(config, "get").mockReturnValue(next);
   try {
     // the cloud instance's next use applies the narrowed limits and records its evidence again
     // before anything is admitted (B-15): applied limits wider than desired are never admitted
-    const desired = await facts.devicePolicy({ orgId: cloud.orgId, deviceId: cloud.deviceId });
+    const desired = await withOrgScope(cloud.orgId, () =>
+      facts.devicePolicy({ orgId: cloud.orgId, deviceId: cloud.deviceId }),
+    );
     await cloud.db
       .updateTable("device_instances")
       .set({
@@ -1394,7 +1461,9 @@ it("the egress kill switch closes every device's sandbox network and moves Full 
       version: "test-1",
     });
     for (const f of [local, cloud]) {
-      const preview = await facts.preview(f.orgId, owner.id, f.deviceId);
+      const preview = await withOrgScope(f.orgId, () =>
+        facts.preview(f.orgId, owner.id, f.deviceId),
+      );
       // the network ceiling is a crossing ceiling of the consent fingerprint (local and cloud)
       expect(preview.scopeRevision).not.toBe(initial.get(f.deviceId));
       expect(preview.sandbox.networkMode).toBe("none");
@@ -1405,9 +1474,9 @@ it("the egress kill switch closes every device's sandbox network and moves Full 
         .where("run_id", "=", f.claim.runId)
         .executeTakeFirstOrThrow();
       expect(row.state).toBe("admitted");
-      const scope = await k.app
-        .get(SandboxOperationAuthority)
-        .resolve(f.ctx, "exec", new AbortController().signal);
+      const scope = await withOrgScope(f.orgId, () =>
+        k.app.get(SandboxOperationAuthority).resolve(f.ctx, "exec", new AbortController().signal),
+      );
       expect(scope.profile).toBe("approve-for-me");
       expect(scope.filesystem.kind).toBe("scoped");
       expect(scope.network).toEqual({ kind: "none" });
@@ -1446,15 +1515,19 @@ it("first-use forTool binding orders authority before the real run fence against
     }
     return acquire(subject, intent);
   });
-  const profile = k.app
-    .get(PermissionProfilesService)
-    .set(f.orgId, f.root.id, owner.id, { profile: "request-approval", expectedRevision: 0 });
+  const profile = withOrgScope(f.orgId, () =>
+    k.app
+      .get(PermissionProfilesService)
+      .set(f.orgId, f.root.id, owner.id, { profile: "request-approval", expectedRevision: 0 }),
+  );
   try {
     await ready.promise;
-    const binding = k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ConversationDevices).forTool(f.orgId, f.root.id),
+    const binding = withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ConversationDevices).forTool(f.orgId, f.root.id),
+      ),
     );
     const result = await Promise.all([profile, binding]);
     expect(result[1]).toBe(f.deviceId);
@@ -1508,10 +1581,12 @@ it.each(["replaced", "cancelled"] as const)(
     });
     try {
       await expect(
-        k.app.get(RunExecution).withClaim(
-          f.claim,
-          () => live,
-          () => k.app.get(ConversationDevices).forTool(f.orgId, f.root.id),
+        withOrgScope(f.orgId, () =>
+          k.app.get(RunExecution).withClaim(
+            f.claim,
+            () => live,
+            () => k.app.get(ConversationDevices).forTool(f.orgId, f.root.id),
+          ),
         ),
       ).rejects.toMatchObject({ message: "execution revoked" });
       expect(
@@ -1547,14 +1622,16 @@ it("native binary write/read above the old inline cap survives duplicate lookup"
       }) as never,
   });
   const call = () =>
-    k.app.get(SandboxService).withOperations(
-      f.ctx,
-      f.invocation,
-      async (h, p, _info, signal) => {
-        await p.writeFile(h, "/work/file", bytes, signal);
-        return p.readFile(h, "/work/file", { maxBytes: 10 * 1024 * 1024, signal });
-      },
-      new AbortController().signal,
+    withOrgScope(f.orgId, async () =>
+      k.app.get(SandboxService).withOperations(
+        f.ctx,
+        f.invocation,
+        async (h, p, _info, signal) => {
+          await p.writeFile(h, "/work/file", bytes, signal);
+          return p.readFile(h, "/work/file", { maxBytes: 10 * 1024 * 1024, signal });
+        },
+        new AbortController().signal,
+      ),
     );
   for (let n = 0; n < 2; n++) {
     const result = await call();
@@ -1645,15 +1722,17 @@ it("Deliver-sized native data is retained without a whole-payload JSON allocatio
       }) as never,
   });
   const call = () =>
-    k.app
-      .get(SandboxService)
-      .withOperations(
-        f.ctx,
-        f.invocation,
-        (h, p, _info, signal) =>
-          p.readFile(h, "/work/delivery", { maxBytes: bytes.length, signal }),
-        new AbortController().signal,
-      );
+    withOrgScope(f.orgId, () =>
+      k.app
+        .get(SandboxService)
+        .withOperations(
+          f.ctx,
+          f.invocation,
+          (h, p, _info, signal) =>
+            p.readFile(h, "/work/delivery", { maxBytes: bytes.length, signal }),
+          new AbortController().signal,
+        ),
+    );
   for (let n = 0; n < 2; n++) {
     const result = await call();
     expect(result?.data.byteLength).toBe(bytes.length);
@@ -1688,17 +1767,19 @@ it("post-effect storage denial stays unknown, then reconciles oversized exec out
       .spyOn(intents, "complete")
       .mockRejectedValueOnce(new SandboxScopeDeniedError("Injected storage serialization failure"));
   const call = (invocation = f.invocation) =>
-    k.app.get(SandboxService).withOperations(
-      f.ctx,
-      invocation,
-      (h, p, _i, signal) =>
-        p.exec(h, {
-          command: "side effect",
-          timeoutMs: 1000,
-          maxOutputBytes: 3 * 1024 * 1024,
-          signal,
-        }),
-      new AbortController().signal,
+    withOrgScope(f.orgId, () =>
+      k.app.get(SandboxService).withOperations(
+        f.ctx,
+        invocation,
+        (h, p, _i, signal) =>
+          p.exec(h, {
+            command: "side effect",
+            timeoutMs: 1000,
+            maxOutputBytes: 3 * 1024 * 1024,
+            signal,
+          }),
+        new AbortController().signal,
+      ),
     );
   try {
     await expect(call()).rejects.toMatchObject({ name: "SandboxOperationOutcomeUnknownError" });
@@ -1769,7 +1850,9 @@ describe("approval-only profiles: the device sandbox in admission and the record
     f: Awaited<ReturnType<typeof sandboxFixture>>,
     profile: "request-approval" | "approve-for-me" | "full-access",
   ) => {
-    const preview = await k.app.get(PermissionFacts).preview(f.orgId, owner.id, f.deviceId);
+    const preview = await withOrgScope(f.orgId, () =>
+      k.app.get(PermissionFacts).preview(f.orgId, owner.id, f.deviceId),
+    );
     await f.db
       .updateTable("conversations")
       .set({
@@ -1783,23 +1866,25 @@ describe("approval-only profiles: the device sandbox in admission and the record
       .execute();
   };
   const context = (f: Awaited<ReturnType<typeof sandboxFixture>>) =>
-    k.app.get(TransactionHost).run(async () => {
-      await k.app
-        .get(PermissionAuthorityLock)
-        .acquire(
-          { orgId: f.orgId, deviceId: f.deviceId, rootConversationId: f.root.id },
-          { kind: "admit" },
+    withOrgScope(f.orgId, async () =>
+      k.app.get(TransactionHost).run(async () => {
+        await k.app
+          .get(PermissionAuthorityLock)
+          .acquire(
+            { orgId: f.orgId, deviceId: f.deviceId, rootConversationId: f.root.id },
+            { kind: "admit" },
+          );
+        return k.app.get(SandboxOperationAuthority).readContextLocked(
+          {
+            orgId: f.orgId,
+            conversationId: f.root.id,
+            accountId: owner.id,
+            runId: f.claim.runId,
+          },
+          new AbortController().signal,
         );
-      return k.app.get(SandboxOperationAuthority).readContextLocked(
-        {
-          orgId: f.orgId,
-          conversationId: f.root.id,
-          accountId: owner.id,
-          runId: f.claim.runId,
-        },
-        new AbortController().signal,
-      );
-    });
+      }),
+    );
 
   it.each([
     ["request-approval", "open"],
@@ -1814,9 +1899,9 @@ describe("approval-only profiles: the device sandbox in admission and the record
       const f = await sandboxFixture(network);
       await select(f, profile);
       const recorded = await context(f);
-      const scope = await k.app
-        .get(SandboxOperationAuthority)
-        .resolve(f.ctx, "exec", new AbortController().signal);
+      const scope = await withOrgScope(f.orgId, () =>
+        k.app.get(SandboxOperationAuthority).resolve(f.ctx, "exec", new AbortController().signal),
+      );
       expect(recorded.effectiveProfile).toBe(profile);
       expect(scope.profile).toBe(profile);
       // the sandbox is the same under every profile: scoped, with the device's network
@@ -1898,7 +1983,9 @@ describe("approval-only profiles: the device sandbox in admission and the record
       .set({ is_super_admin: true })
       .where("id", "=", owner.id)
       .execute();
-    await k.app.get(SettingsService).update({ devicesNetwork: { ceiling: "allowlist" } }, owner.id);
+    await asPlatform("platform settings update in test", () =>
+      k.app.get(SettingsService).update({ devicesNetwork: { ceiling: "allowlist" } }, owner.id),
+    );
     const state = async (id: string) =>
       (
         await f.db
@@ -1921,7 +2008,9 @@ describe("approval-only profiles: the device sandbox in admission and the record
     ).toBeUndefined();
     // widening the ceiling again resets Full consent with a recorded profile change
     await select(f, "full-access");
-    await k.app.get(SettingsService).update({ devicesNetwork: { ceiling: "open" } }, owner.id);
+    await asPlatform("platform settings update in test", () =>
+      k.app.get(SettingsService).update({ devicesNetwork: { ceiling: "open" } }, owner.id),
+    );
     const root = await f.db
       .selectFrom("conversations")
       .select(["permission_profile", "permission_consent"])
@@ -1982,12 +2071,14 @@ describe("approval-only profiles: the device sandbox in admission and the record
     });
     for (const profile of ["request-approval", "approve-for-me", "full-access"] as const) {
       await select(f as never, profile);
-      const preview = await k.app.get(PermissionFacts).preview(f.orgId, owner.id, f.deviceId);
+      const preview = await withOrgScope(f.orgId, () =>
+        k.app.get(PermissionFacts).preview(f.orgId, owner.id, f.deviceId),
+      );
       expect(preview.availability.state).toBe("supported");
       expect(preview.outsideSandboxCeiling).toBe(false);
-      const scope = await k.app
-        .get(SandboxOperationAuthority)
-        .resolve(f.ctx, "exec", new AbortController().signal);
+      const scope = await withOrgScope(f.orgId, () =>
+        k.app.get(SandboxOperationAuthority).resolve(f.ctx, "exec", new AbortController().signal),
+      );
       expect(scope.profile).toBe(profile);
       expect(scope.filesystem).toMatchObject({ kind: "scoped", writeRoots: ["/", "/work"] });
       expect(Object.keys(scope.filesystem)).not.toContain("readRoots");
@@ -2035,13 +2126,19 @@ describe("approval-only profiles: the device sandbox in admission and the record
       report: stale,
     });
     await select(f as never, "request-approval");
-    const preview = await k.app.get(PermissionFacts).preview(f.orgId, owner.id, f.deviceId);
+    const preview = await withOrgScope(f.orgId, () =>
+      k.app.get(PermissionFacts).preview(f.orgId, owner.id, f.deviceId),
+    );
     expect(preview.availability).toMatchObject({
       state: "unsupported",
       reason: "The instance runs a stale image",
     });
     await expect(
-      k.app.get(SandboxOperationAuthority).resolve(f.ctx, "readFile", new AbortController().signal),
+      withOrgScope(f.orgId, () =>
+        k.app
+          .get(SandboxOperationAuthority)
+          .resolve(f.ctx, "readFile", new AbortController().signal),
+      ),
     ).rejects.toThrow("The instance runs a stale image");
   });
 });

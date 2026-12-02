@@ -12,7 +12,6 @@ import { CatalogImportModule } from "./catalog-import.module.js";
 import { CatalogScopeService } from "./catalog-scope.service.js";
 import { ComponentScopeService } from "./component-scope.service.js";
 import { OrgCatalogService } from "./org-catalog.service.js";
-import { OrgExtensionSwitch } from "./org-extension-switch.js";
 import { OrgPluginUploads } from "./org-plugin-uploads.js";
 import { OwnedItems } from "./owned-items.js";
 import { PlatformImportUpdate } from "./platform-import-update.js";
@@ -22,7 +21,6 @@ import { CatalogRequestsService } from "./requests.service.js";
 import { PLUGIN_SCOPE_QUEUE, PluginScopeSync } from "./scope-sync.js";
 import { TemplateConnectorEnsurer } from "./template-connector-ensure.js";
 import { TemplateConnectorsQueueModule } from "./template-connector-jobs.js";
-import { TemplateConnectorReconciler } from "./template-connector-reconcile.js";
 
 export { CatalogImportModule };
 
@@ -34,13 +32,10 @@ const MAINTENANCE_QUEUE_MODULE = QueueModule.registerQueue(MAINTENANCE_QUEUE_NAM
 /**
  * The plugin catalog (spec §4, §10): {@link CatalogImportModule}, catalog requests, org installs
  * with their dependencies, the platform plugin update (`PlatformPluginUpdater`) and the update to a
- * staged version (`PlatformImportUpdate`), the admin's scope
- * and disable
- * (`CatalogScopeService`), org admins' plugin uploads (`OrgPluginUploads`) and their own plugins (`OwnedItems`), the startup
- * reconciliation of template connectors (`TemplateConnectorReconciler`) and the ensure it shares
- * with the queued job (`TemplateConnectorEnsurer`), and the producer of the plugin scope sync
- * (`PluginScopeSync`; its consumer is the worker role's `PluginScopeWorkersModule`). The catalog's periodic jobs (`CatalogJobs`) are
- * the worker role's (`WorkerModule`).
+ * staged version (`PlatformImportUpdate`), scope and disable controls (`CatalogScopeService`),
+ * org plugin uploads (`OrgPluginUploads`), org-owned plugins (`OwnedItems`), template connector
+ * convergence (`TemplateConnectorEnsurer`), and the plugin scope sync producer
+ * (`PluginScopeSync`). The scope consumer and periodic catalog jobs run in the worker role.
  */
 @Module({
   imports: [
@@ -68,7 +63,6 @@ const MAINTENANCE_QUEUE_MODULE = QueueModule.registerQueue(MAINTENANCE_QUEUE_NAM
     PluginInstaller,
     PlatformPluginUpdater,
     OrgCatalogService,
-    OrgExtensionSwitch,
     PluginScopeSync,
     CatalogScopeService,
     ComponentScopeService,
@@ -76,7 +70,6 @@ const MAINTENANCE_QUEUE_MODULE = QueueModule.registerQueue(MAINTENANCE_QUEUE_NAM
     OwnedItems,
     PlatformImportUpdate,
     TemplateConnectorEnsurer,
-    TemplateConnectorReconciler,
   ],
   exports: [
     PLUGIN_SCOPE_QUEUE_MODULE,
@@ -87,7 +80,6 @@ const MAINTENANCE_QUEUE_MODULE = QueueModule.registerQueue(MAINTENANCE_QUEUE_NAM
     PluginInstaller,
     PlatformPluginUpdater,
     OrgCatalogService,
-    OrgExtensionSwitch,
     PluginScopeSync,
     CatalogScopeService,
     ComponentScopeService,
@@ -95,7 +87,6 @@ const MAINTENANCE_QUEUE_MODULE = QueueModule.registerQueue(MAINTENANCE_QUEUE_NAM
     OwnedItems,
     PlatformImportUpdate,
     TemplateConnectorEnsurer,
-    TemplateConnectorReconciler,
   ],
 })
 export class CatalogModule {}

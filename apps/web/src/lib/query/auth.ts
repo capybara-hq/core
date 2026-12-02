@@ -15,7 +15,7 @@ export const authSourcesQuery = () =>
 
 /**
  * Whether the deployment still needs its first admin. The setup layout asks on the server; the
- * browser reads this only when the kernel did not answer it there (starting, unreachable).
+ * browser reads this when there was no server answer or when the shell rechecks after handoff.
  */
 export const setupStatusQuery = () =>
   defineQuery({

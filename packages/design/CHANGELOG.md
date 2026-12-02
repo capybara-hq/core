@@ -1,5 +1,45 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.61
+
+### Patch Changes
+
+- b45719c: First-start fixes (#1226): the org settings open in the setup frame while the org is not ready
+  (automations stay disabled in the settings nav with the reason); joining from an invite no longer
+  reads the used invitation again (a 409 in the console); /channels/new says the platform has no
+  channel plugin yet and who adds one; the setup home's model step tells the org to add its own API
+  key unless the platform configured a connection (readiness reports `needsOrgConfig` per fixable
+  provider); plugins, components and extensions share one on-state vocabulary; a first visit follows
+  the system color scheme until the visitor picks one.
+- 45b34c4: Apply organization tool policies and platform and organization ceilings for permission profiles and project reach.
+
+## 0.2.0-rc.60
+
+### Patch Changes
+
+- aa7b304: Combine installed and available model services into one admin list, with a detail page for
+  each installed service's connection and model catalog.
+- 167ae4a: Remove extra space below the heading in authentication cards without body content.
+- ef0c3cd: Show role-specific optional setup steps and allow their destination pages during guided setup.
+- 88a420d: Distinguish organization model services that need configuration from failed connections and
+  give each enabled service a detail page with its configuration and model catalog.
+- e01f219: Track optional setup progress and keep a dismissible onboarding checklist in ready workspaces.
+
+## 0.2.0-rc.59
+
+### Patch Changes
+
+- 1d72888: Remove release-candidate sandbox retirement, cloud snapshots, and device retirement proof.
+  Keep managed task recovery on exact operation references and confirmed instance destruction.
+  
+  Treat `device_instance_destructions` rows created before migration 0206 as unconfirmed. The 0207
+  confirmation migration also leaves every existing row unconfirmed. Revocations supported only
+  by those rows stay unverified and cannot settle until exact provider evidence is available.
+  
+  Stop automatic managed revocation retries after the delivery budget is exhausted. A dead letter
+  preserves the exact revocation for operators, and affected tasks show an unknown end status with
+  a prompt to check the device directly.
+
 ## 0.2.0-rc.58
 
 ### Minor Changes

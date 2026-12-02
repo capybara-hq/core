@@ -56,7 +56,6 @@ import {
   TEXT_INLINE_MAX_CHARS,
 } from "../../src/runtime/context/build.js";
 import { CLAUDE_CODE_TOOL_MAP } from "../../src/runtime/context/claude-tools.js";
-import { devicePathsText } from "../../src/runtime/context/device-paths.js";
 import {
   MAX_TRUNCATED_STEPS,
   OUTPUT_TRUNCATED_TEXT,
@@ -68,7 +67,6 @@ import { ProjectKnowledgeService } from "../../src/runtime/project/knowledge.ser
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { RUN_CONTEXT_CLOCK } from "../../src/runtime/run-context.service.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
-import { RunSteps } from "../../src/runtime/run-steps.js";
 import { RUN_HOOKS, type RunHooks } from "../../src/runtime/run-worker.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -87,12 +85,7 @@ import { TOOL_WATCH_TIMINGS } from "../../src/tools/tool-watch-queue.js";
 import { createFakeSandbox } from "../fixtures/plugins/device-fake/index.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
-import {
-  blobKeyOf,
-  markFileDeleted,
-  migrateLegacyFiles,
-  seedLibraryFile,
-} from "../helpers/library-files.js";
+import { blobKeyOf, markFileDeleted, seedLibraryFile } from "../helpers/library-files.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { captureProviderRequests } from "../helpers/provider-capture.js";
 import {
@@ -301,21 +294,6 @@ async function enableProbe(enabled: boolean): Promise<void> {
     payload: { enabled },
   });
   expect(res.statusCode, res.body).toBe(200);
-}
-
-/**
- * Runs `work` with the live permission context producers dormant, as every run before the paired
- * activation was (the request boundary off: no `permission_context`, no request metadata).
- */
-async function beforeActivation<T>(work: () => Promise<T>): Promise<T> {
-  const deps = k.app.get(RunSteps).deps as { permissionContext?: unknown };
-  const live = deps.permissionContext;
-  delete deps.permissionContext;
-  try {
-    return await work();
-  } finally {
-    deps.permissionContext = live;
-  }
 }
 
 const ASK_INPUT = {
@@ -803,34 +781,36 @@ describe("reconstructRequest：基线零漂移", () => {
     await postMessage(owner, orgId, conv, "loop:400");
     await waitForEvent(db, conv, (e) => e.type === "model_call");
     // a child's report lands while the parent's step 1 runs (agent map spec §5.2)
-    const [delivery] = await k.app.get(EventLog).append(conv, [
-      {
-        type: "subagent_delivery",
-        idemKey: `test_delivery:${conv}`,
-        payload: {
-          subagentId: "sa_child",
-          childRunId: randomUUID(),
-          description: "Survey the module",
-          kind: "report",
-          text: "Three call sites.",
-          triggerAccountId: ownerId,
+    const [delivery] = await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "subagent_delivery",
+          idemKey: `test_delivery:${conv}`,
+          payload: {
+            subagentId: "sa_child",
+            childRunId: randomUUID(),
+            description: "Survey the module",
+            kind: "report",
+            text: "Three call sites.",
+            triggerAccountId: ownerId,
+          },
         },
-      },
-      {
-        type: "subagent_delivery",
-        idemKey: `test_delivery_failed:${conv}`,
-        payload: {
-          subagentId: "sa_other",
-          childRunId: randomUUID(),
-          description: "Check the build",
-          kind: "finished",
-          status: "failed",
-          errorCode: "model.unavailable",
-          text: "The model provider is unavailable.",
-          triggerAccountId: ownerId,
+        {
+          type: "subagent_delivery",
+          idemKey: `test_delivery_failed:${conv}`,
+          payload: {
+            subagentId: "sa_other",
+            childRunId: randomUUID(),
+            description: "Check the build",
+            kind: "finished",
+            status: "failed",
+            errorCode: "model.unavailable",
+            text: "The model provider is unavailable.",
+            triggerAccountId: ownerId,
+          },
         },
-      },
-    ]);
+      ]),
+    );
     await waitForTerminal(db, conv, 1, 30_000);
 
     const calls = modelCalls(await eventsOf(db, conv));
@@ -886,28 +866,30 @@ describe("reconstructRequest：基线零漂移", () => {
     });
     const oldRun = randomUUID();
     const newRun = randomUUID();
-    const appended = await k.app.get(EventLog).append(conv, [
-      // written before 2026-11-07: report, subagent_finished and a handed-back finished delivery
-      report("sa_old", oldRun),
-      finished("sa_old", oldRun),
-      {
-        type: "subagent_delivery",
-        idemKey: `test_finished:${oldRun}`,
-        payload: {
-          subagentId: "sa_old",
-          childRunId: oldRun,
-          description: "Survey the module",
-          kind: "finished",
-          status: "completed",
-          text: "",
-          handedBack: true,
-          triggerAccountId: ownerId,
+    const appended = await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        // written before 2026-11-07: report, subagent_finished and a handed-back finished delivery
+        report("sa_old", oldRun),
+        finished("sa_old", oldRun),
+        {
+          type: "subagent_delivery",
+          idemKey: `test_finished:${oldRun}`,
+          payload: {
+            subagentId: "sa_old",
+            childRunId: oldRun,
+            description: "Survey the module",
+            kind: "finished",
+            status: "completed",
+            text: "",
+            handedBack: true,
+            triggerAccountId: ownerId,
+          },
         },
-      },
-      // written now: no finished delivery after a handback that completed
-      report("sa_new", newRun),
-      finished("sa_new", newRun),
-    ]);
+        // written now: no finished delivery after a handback that completed
+        report("sa_new", newRun),
+        finished("sa_new", newRun),
+      ]),
+    );
     await waitForTerminal(db, conv, 1, 30_000);
 
     // the newest absorbable event (subagent_finished is not one)
@@ -1690,13 +1672,15 @@ describe("reconstructRequest：基线零漂移", () => {
     const conv = await createConv(owner, orgId, agentId);
     // written directly: nothing calls context@1 providers here; the runtime only renders the log
     const context = async (key: string, plugin: string, text: string) => {
-      await k.app.get(EventLog).append(conv, [
-        {
-          type: "plugin_context",
-          idemKey: `test_plugin_context:${conv}:${key}`,
-          payload: { plugin, text, hash: createHash("sha256").update(text).digest("hex") },
-        },
-      ]);
+      await withOrgScope(orgId, () =>
+        k.app.get(EventLog).append(conv, [
+          {
+            type: "plugin_context",
+            idemKey: `test_plugin_context:${conv}:${key}`,
+            payload: { plugin, text, hash: createHash("sha256").update(text).digest("hex") },
+          },
+        ]),
+      );
     };
     await context("1", "notes", "- notes v1");
     await context("2", "memory", "- prefers tea");
@@ -1754,11 +1738,13 @@ describe("reconstructRequest：基线零漂移", () => {
       const conv = await createConv(owner, orgId, agentId);
       // written directly, as a bound run start records them: the runtime only renders the log
       const record = async (key: string, payload: EventPayload<"project_root">) => {
-        await k.app
-          .get(EventLog)
-          .append(conv, [
-            { type: "project_root", idemKey: `test_project_root:${conv}:${key}`, payload },
-          ]);
+        await withOrgScope(orgId, () =>
+          k.app
+            .get(EventLog)
+            .append(conv, [
+              { type: "project_root", idemKey: `test_project_root:${conv}:${key}`, payload },
+            ]),
+        );
       };
       const usable: EventPayload<"project_root"> = {
         project: "ledger",
@@ -1827,11 +1813,13 @@ describe("reconstructRequest：基线零漂移", () => {
         skills: [{ name: "close-month", description: "Close the month.", digest: "b".repeat(64) }],
       };
       // written directly, as a bound root's run start records it
-      await k.app
-        .get(EventLog)
-        .append(conv, [
-          { type: "project_root", idemKey: `test_project_root:${conv}:child`, payload: usable },
-        ]);
+      await withOrgScope(orgId, () =>
+        k.app
+          .get(EventLog)
+          .append(conv, [
+            { type: "project_root", idemKey: `test_project_root:${conv}:child`, payload: usable },
+          ]),
+      );
       const dispatch = (prompt: string) =>
         `tool:Agent:${JSON.stringify({ description: "Check", prompt, subagent_type: "general-purpose" })}`;
       await postMessage(owner, orgId, conv, dispatch("echo:child one"));
@@ -1908,9 +1896,9 @@ describe("reconstructRequest：基线零漂移", () => {
             rootConversationId: conv,
             signal: new AbortController().signal,
           };
-          expect(await service.record(input)).toBe(true);
+          expect(await withOrgScope(orgId, () => service.record(input))).toBe(true);
           // a retried run start finds its own copy
-          expect(await service.record(input)).toBe(true);
+          expect(await withOrgScope(orgId, () => service.record(input))).toBe(true);
         } finally {
           await db
             .updateTable("runs")
@@ -1928,11 +1916,13 @@ describe("reconstructRequest：基线零漂移", () => {
       await childRunStart();
       expect(await childCopies()).toHaveLength(1);
       const changed = { ...usable, agentsMd: "# Ledger\n\nA changed rule." };
-      await k.app
-        .get(EventLog)
-        .append(conv, [
-          { type: "project_root", idemKey: `test_project_root:${conv}:child2`, payload: changed },
-        ]);
+      await withOrgScope(orgId, () =>
+        k.app
+          .get(EventLog)
+          .append(conv, [
+            { type: "project_root", idemKey: `test_project_root:${conv}:child2`, payload: changed },
+          ]),
+      );
       const third = await childRunStart();
       const after = await childCopies();
       expect(after).toHaveLength(2);
@@ -2373,36 +2363,22 @@ describe("reconstructRequest：基线零漂移", () => {
     const info = await modelInfo("model-fake", "fake-v");
     const agentId = await createAgent({ provider: "model-fake", model: "fake-v" });
     const conv = await createConv(owner, orgId, agentId);
-    // an upload finalized before the file library: a ready, unsent chat attachment, then the copy
-    const id = randomUUID();
-    const head = await k.app
-      .get(StorageService)
-      .kernel(orgId)
-      .put(`attachments/${id}`, PNG, { contentType: "image/png", size: PNG.length });
-    await db
-      .insertInto("attachments")
-      .values({
-        id,
-        org_id: orgId,
-        account_id: ownerId,
-        name: "migrated.png",
-        content_type: "image/png",
-        size: PNG.length,
-        object_key: `attachments/${id}`,
-        status: "ready",
-        etag: head.etag ?? null,
-        expires_at: sql<Date>`now() + interval '24 hours'`,
-      })
-      .execute();
-    await migrateLegacyFiles(db);
-    expect(await blobKeyOf(db, id)).toBe(`attachments/${id}`);
+    const id = await seedLibraryFile(
+      k.app,
+      orgId,
+      ownerId,
+      { name: "migrated.png", contentType: "image/png", bytes: PNG },
+      { status: "ready", key: (fileId) => `attachments/${fileId}` },
+    );
+    const key = await blobKeyOf(db, id);
+    expect(key).toBe(`attachments/${id}`);
+    const etag = (await k.app.get(StorageService).kernel(orgId).head(key))?.etag;
+    expect(etag).toBeDefined();
     await postWithFiles(conv, "media: look", [id]);
     await waitForTerminal(db, conv, 1, 30_000);
     const snap = await snapshotOf(conv);
     const first = modelCalls(toEvents(snap))[0] as ModelCallEvent;
-    expect(first.payload.request.media).toEqual([
-      { attachmentId: id, outcome: "bytes", etag: head.etag },
-    ]);
+    expect(first.payload.request.media).toEqual([{ attachmentId: id, outcome: "bytes", etag }]);
     await expectZeroDrift(conv, snap);
 
     // the person deletes the file from the library: the bytes stay, the ref no longer resolves
@@ -2470,58 +2446,46 @@ describe("reconstructRequest：基线零漂移", () => {
     const conv = await createConv(owner, orgId, agentId);
     const xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     const xlsxBytes = Buffer.from("PK\u0003\u0004sheet");
-    // bound chat attachments and the user_message old code logged for them
-    const legacy: { id: string; name: string; type: string; bytes: Buffer }[] = [
-      { id: randomUUID(), name: "old.png", type: "image/png", bytes: PNG },
-      { id: randomUUID(), name: "old.xlsx", type: xlsx, bytes: xlsxBytes },
-    ];
-    for (const a of legacy) {
-      const head = await k.app
-        .get(StorageService)
-        .kernel(orgId)
-        .put(`attachments/${a.id}`, a.bytes, { contentType: a.type, size: a.bytes.length });
-      await db
-        .insertInto("attachments")
-        .values({
-          id: a.id,
-          org_id: orgId,
-          account_id: ownerId,
-          conversation_id: conv,
-          name: a.name,
-          content_type: a.type,
-          size: a.bytes.length,
-          object_key: `attachments/${a.id}`,
-          status: "ready",
-          etag: head.etag ?? null,
-        })
-        .execute();
+    // These files already have the library rows written by the copy, with their original keys.
+    const legacy = [
+      { id: randomUUID(), name: "old.png", contentType: "image/png", bytes: PNG },
+      { id: randomUUID(), name: "old.xlsx", contentType: xlsx, bytes: xlsxBytes },
+    ] as const;
+    for (const file of legacy) {
+      await seedLibraryFile(k.app, orgId, ownerId, file, {
+        id: file.id,
+        status: "ready",
+        key: (fileId) => `attachments/${fileId}`,
+      });
     }
-    const [img, sheet] = legacy as [(typeof legacy)[0], (typeof legacy)[0]];
-    const [logged] = await k.app.get(EventLog).append(conv, [
-      {
-        type: "user_message",
-        payload: {
-          content: [
-            { type: "text", text: "echo:before the deploy" },
-            {
-              type: "image",
-              mediaType: "image/png",
-              source: { kind: "ref", attachmentId: img.id },
-              name: img.name,
-              size: img.bytes.length,
-            },
-            {
-              type: "file",
-              mediaType: xlsx,
-              source: { kind: "ref", attachmentId: sheet.id },
-              name: sheet.name,
-              size: sheet.bytes.length,
-            },
-          ],
-          authorAccountId: ownerId,
-        },
-      } as never,
-    ]);
+    const [img, sheet] = legacy;
+    const [logged] = await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "user_message",
+          payload: {
+            content: [
+              { type: "text", text: "echo:before the deploy" },
+              {
+                type: "image",
+                mediaType: "image/png",
+                source: { kind: "ref", attachmentId: img.id },
+                name: img.name,
+                size: img.bytes.length,
+              },
+              {
+                type: "file",
+                mediaType: xlsx,
+                source: { kind: "ref", attachmentId: sheet.id },
+                name: sheet.name,
+                size: sheet.bytes.length,
+              },
+            ],
+            authorAccountId: ownerId,
+          },
+        } as never,
+      ]),
+    );
     // the bytes old code stored: refs keyed `attachmentId` (append writes today's key)
     await sql`UPDATE capybara.conversation_events
       SET payload = replace(payload::text, '"fileId"', '"attachmentId"')::jsonb
@@ -2533,7 +2497,20 @@ describe("reconstructRequest：基线零漂移", () => {
       .where("seq", "=", String(logged?.seq))
       .executeTakeFirstOrThrow();
     expect(JSON.stringify(stored.payload)).not.toContain('"fileId"');
-    await migrateLegacyFiles(db);
+    await withOrgScope(orgId, () =>
+      db
+        .insertInto("conversation_files")
+        .values(
+          legacy.map((file) => ({
+            conversation_id: conv,
+            file_id: file.id,
+            org_id: orgId,
+            role: "attached" as const,
+            first_seq: logged?.seq,
+          })),
+        )
+        .execute(),
+    );
     const refs = await db
       .selectFrom("conversation_files")
       .select(["file_id", "first_seq"])
@@ -2920,11 +2897,13 @@ describe("reconstructRequest：基线零漂移", () => {
       );
       expect(written?.payload.toolMap).toBe(CLAUDE_CODE_TOOL_MAP);
       const conv = await createConv(owner, orgId, agentId);
-      await k.app
-        .get(EventLog)
-        .append(conv, [
-          { type: "skills_catalog", payload: { ...written?.payload, toolMap: OLD_MAP } },
-        ]);
+      await withOrgScope(orgId, () =>
+        k.app
+          .get(EventLog)
+          .append(conv, [
+            { type: "skills_catalog", payload: { ...written?.payload, toolMap: OLD_MAP } },
+          ]),
+      );
       reset();
       await postMessage(owner, orgId, conv, "echo:hello");
       await waitForTerminal(db, conv, 1, 30_000);
@@ -3244,7 +3223,7 @@ describe("reconstructRequest：基线零漂移", () => {
       expect(JSON.stringify(sent.at(-1))).not.toContain("hook_denied");
       const snap = await snapshotOf(conv);
       await expectZeroDrift(conv, snap);
-      const [run] = buildTrajectory(toEvents(snap), new Map());
+      const [run] = buildTrajectory(toEvents(snap));
       expect(run?.steps[0]?.toolCalls[0]?.hookDenied).toEqual({
         plugin: "hooks-probe",
         reason: "nope",
@@ -3331,7 +3310,7 @@ describe("reconstructRequest：基线零漂移", () => {
     expect(last).not.toContain('"hosts"');
     const snap = await snapshotOf(conv);
     await expectZeroDrift(conv, snap);
-    const [run] = buildTrajectory(toEvents(snap), new Map());
+    const [run] = buildTrajectory(toEvents(snap));
     expect(run?.steps[0]?.toolCalls[0]).toMatchObject({
       networkBlocked: [{ host: "files.example.com", port: 443, layer: "device" }],
       approval: { approvalId, decision: "approved", scope: "once" },
@@ -3818,47 +3797,6 @@ describe("reconstructRequest: the device's permission context (permission runtim
     expect(last).not.toContain("Mode: auto.");
     const calls = modelCalls(events);
     expect(calls.at(-1)?.payload.request.permissionContext?.contextSeq).toBe(contexts[2]?.seq);
-    const snap = await snapshotOf(conv);
-    await expectZeroDrift(conv, snap);
-  });
-
-  it("a log written before the activation (old-mode device lines, no permission context) replays byte for byte", async () => {
-    reset();
-    const agentId = await createAgent({ provider: "model-fake", model: "fake-1" });
-    const conv = await createConv(owner, orgId, agentId);
-    // the old-mode lines the legacy route wrote before a device narrowed between runs; written
-    // directly: the activated route never writes them any more
-    const legacy = (mode: "auto" | "sandbox") => ({
-      roots: { workspace: "/workspace", skills: "/skills", tmp: "/tmp" },
-      mode,
-      allowedMode: mode,
-      network: { kind: "allowlist" as const, hosts: ["*.example.com"] },
-    });
-    const line = async (key: string, mode: "auto" | "sandbox") => {
-      await k.app.get(EventLog).append(conv, [
-        {
-          type: "device_paths",
-          idemKey: `test_device_paths:${conv}:${key}`,
-          payload: legacy(mode) as never,
-        },
-      ]);
-    };
-    await beforeActivation(async () => {
-      await line("1", "auto");
-      await postMessage(owner, orgId, conv, "echo:one");
-      await waitForTerminal(db, conv, 1, 30_000);
-      await line("2", "sandbox");
-      await postMessage(owner, orgId, conv, "echo:two");
-      await waitForTerminal(db, conv, 2, 30_000);
-    });
-    const events = await eventsOf(db, conv);
-    expect(events.filter((e) => e.type === "permission_context")).toEqual([]);
-    for (const c of modelCalls(events)) expect(c.payload.request.permissionContext).toBeUndefined();
-    const last = JSON.stringify(sent.at(-1));
-    for (const mode of ["auto", "sandbox"] as const)
-      expect(last).toContain(JSON.stringify(devicePathsText(legacy(mode) as never)).slice(1, -1));
-    expect(last).not.toContain("Permission context for new operations");
-    // the reconstruction runs on the activated kernel: the log, not the live gate, decides
     const snap = await snapshotOf(conv);
     await expectZeroDrift(conv, snap);
   });

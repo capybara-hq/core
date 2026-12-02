@@ -13,6 +13,7 @@ import { PermissionProfilesService } from "../../../src/conversations/permission
 import { type KernelSchemaDb, kernelDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
 import { ConversationDevices } from "../../../src/devices/conversation-devices.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { MANAGED_DEVICE_CONTEXT_STALE_TEXT } from "../../../src/sandbox/managed-device-context.js";
 import { PermissionFacts } from "../../../src/sandbox/permission-facts.js";
 import { CommandReviewService } from "../../../src/sandbox/review/index.js";
@@ -336,26 +337,34 @@ async function fullAccess(convId: string): Promise<void> {
   const deviceId = await deviceOf(convId);
   // the device started first, so its provider's support is known and the confirmation shows the
   // crossings it allows (a consent given before covers none, and its first start would ask again)
-  await k.app.get(SandboxService).ensureRunning(
-    {
-      orgId,
-      deviceId,
-      holderConversationId: convId,
-      actor: { accountId: ownerId, conversationId: convId },
-    },
-    AbortSignal.timeout(30_000),
+  await withOrgScope(orgId, () =>
+    k.app.get(SandboxService).ensureRunning(
+      {
+        orgId,
+        deviceId,
+        holderConversationId: convId,
+        actor: { accountId: ownerId, conversationId: convId },
+      },
+      AbortSignal.timeout(30_000),
+    ),
   );
-  const preview = await k.app.get(PermissionFacts).scope(orgId, deviceId, null, null);
+  const preview = await withOrgScope(orgId, () =>
+    k.app.get(PermissionFacts).scope(orgId, deviceId, null, null),
+  );
   if (!preview.scopeRevision) throw new Error("the device offers no Full access scope");
-  await k.app.get(PermissionProfilesService).set(orgId, convId, ownerId, {
-    profile: "full-access",
-    consentScopeRevision: preview.scopeRevision,
-    expectedRevision: 0,
-  });
+  await withOrgScope(orgId, () =>
+    k.app.get(PermissionProfilesService).set(orgId, convId, ownerId, {
+      profile: "full-access",
+      consentScopeRevision: preview.scopeRevision,
+      expectedRevision: 0,
+    }),
+  );
 }
 
 const appendProjectRoot = (convId: string, payload: Record<string, unknown>) =>
-  k.app.get(EventLog).append(convId, [{ type: "project_root", payload } as never]);
+  withOrgScope(orgId, () =>
+    k.app.get(EventLog).append(convId, [{ type: "project_root", payload } as never]),
+  );
 
 describe("a bound conversation works in its project's root", () => {
   beforeAll(followPlatformMode);
@@ -499,14 +508,26 @@ describe("a bound conversation works in its project's root", () => {
     expect(r.payload.content).not.toContain(`/workspace/${dir}-later`);
   });
 
+  const appendStalePaths = async (conv: string) => {
+    const deviceId = await deviceOf(conv);
+    return withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "device_paths",
+          payload: {
+            permissionContextVersion: 1,
+            deviceId,
+            roots: { workspace: "/stale", skills: "/skills", tmp: "/tmp" },
+            workingRoot: "/stale",
+          },
+        },
+      ]),
+    );
+  };
+
   it("a free conversation with a stale recorded workspace runs where the instance is", async () => {
     const conv = await createConv(owner, orgId, agentId);
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "device_paths",
-        payload: { roots: { workspace: "/stale", skills: "/skills", tmp: "/tmp" } },
-      } as never,
-    ]);
+    await appendStalePaths(conv);
     const r = await call(conv, "Bash", { command: "pwd", description: "Where" }, 1);
     expect(r.payload.isError, r.payload.content).toBe(false);
     expect(r.payload.content).toMatch(/^\/workspace\n/m);
@@ -519,12 +540,7 @@ describe("a bound conversation works in its project's root", () => {
 
   it("a free conversation's ask records the root it judged; the approved call still runs where the instance is", async () => {
     const conv = await createConv(owner, orgId, agentId);
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "device_paths",
-        payload: { roots: { workspace: "/stale", skills: "/skills", tmp: "/tmp" } },
-      } as never,
-    ]);
+    await appendStalePaths(conv);
     const line = { command: "pwd && sudo -n true", description: "Where" };
     await postMessage(owner, orgId, conv, `tool:Bash:${JSON.stringify(line)}`);
     const ask = await waitFor(
@@ -641,27 +657,30 @@ describe("a bound conversation works in its project's root", () => {
 describe("the review's facts name the working root", () => {
   beforeAll(followPlatformMode);
 
-  const facts = (convId: string) => k.app.get(ConversationDevices).reviewFacts(orgId, convId);
+  const facts = (convId: string) =>
+    withOrgScope(orgId, () => k.app.get(ConversationDevices).reviewFacts(orgId, convId));
 
   it("the review judges home-level paths against the home it is given, not the project root", async () => {
     const conv = await createConv(owner, orgId, agentId);
     const review = (command: string, home: string | null, deviceHome?: string) =>
-      k.app.get(CommandReviewService).review({
-        orgId,
-        conversationId: conv,
-        runId: randomUUID(),
-        accountId: ownerId,
-        toolKey: "Bash",
-        input: { command },
-        mode: "auto",
-        workspace: "/opt/app",
-        home,
-        ...(deviceHome !== undefined && { deviceHome }),
-        attended: true,
-        step: 1,
-        callId: `c-${randomUUID()}`,
-        signal: new AbortController().signal,
-      });
+      withOrgScope(orgId, () =>
+        k.app.get(CommandReviewService).review({
+          orgId,
+          conversationId: conv,
+          runId: randomUUID(),
+          accountId: ownerId,
+          toolKey: "Bash",
+          input: { command },
+          mode: "auto",
+          workspace: "/opt/app",
+          home,
+          ...(deviceHome !== undefined && { deviceHome }),
+          attended: true,
+          step: 1,
+          callId: `c-${randomUUID()}`,
+          signal: new AbortController().signal,
+        }),
+      );
     expect(await review("cat /Users/u/.ssh/id_rsa", "/Users/u")).toMatchObject({
       decision: "ask",
       rule: "ask.ssh",
@@ -708,7 +727,11 @@ describe("the review's facts name the working root", () => {
     expect(await facts(conv)).toMatchObject({ workspace: "/workspace", workingRoot: "/srv/app" });
     // a sub-agent's call reads the root conversation's
     expect(
-      (await k.app.get(ConversationDevices).reviewFacts(orgId, conv, randomUUID()))?.workingRoot,
+      (
+        await withOrgScope(orgId, () =>
+          k.app.get(ConversationDevices).reviewFacts(orgId, conv, randomUUID()),
+        )
+      )?.workingRoot,
     ).toBe("/srv/app");
 
     // the latest one says the project is unavailable: the device's workspace again

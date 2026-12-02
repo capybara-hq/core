@@ -257,6 +257,7 @@ type ResolvedArgs =
  * The card a `tool_result` of the conversation recorded for `callId`, or null (the inline-card
  * attestation of {@link UiViewsDeps.recordedCard}). Scans one conversation's tool results.
  */
+// org-filter: callers verified conversationId belongs to the caller's org before loading the card
 export async function recordedCard(
   db: KernelSchemaDb,
   conversationId: string,

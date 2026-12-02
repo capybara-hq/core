@@ -115,27 +115,39 @@ describe("GET /admin/overview/usage", () => {
     expect(res.statusCode, res.body).toBe(200);
     const week = res.json() as AdminUsageWeek;
     expect(Object.keys(week).sort()).toEqual(
-      ["costPartial", "currency", "days", "from", "orgs", "otherOrgs", "to", "tz"].sort(),
+      ["cost", "days", "from", "orgs", "otherOrgs", "to", "tz"].sort(),
     );
     expect(week.tz).toBe("UTC");
-    expect(week.currency).toBe("USD");
     expect(week.days).toHaveLength(7);
     const today = week.days[6];
     expect(today).toMatchObject({ runs: 1, tokens: { input: 100, output: 20, embedding: 0 } });
     // no price for fake/m1: tokens without cost
-    expect(today?.cost).toBeNull();
-    expect(week.costPartial).toBe(true);
+    expect(today?.cost).toEqual({ amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 120 });
+    expect(week.cost.historicalUnknownTokens).toBe(120);
     expect(week.orgs).toEqual([
-      { orgId: expect.any(String), name: "O", runs: 1, tokens: 120, cost: null },
+      {
+        orgId: expect.any(String),
+        name: "O",
+        runs: 1,
+        tokens: 120,
+        images: 0,
+        cost: { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 120 },
+      },
     ]);
-    expect(week.otherOrgs).toEqual({ count: 0, runs: 0, tokens: 0, cost: 0 });
+    expect(week.otherOrgs).toEqual({
+      count: 0,
+      runs: 0,
+      tokens: 0,
+      images: 0,
+      cost: { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 0 },
+    });
 
     // a new run after the first read: the other replica answers from the cache, without it
     await seedRun();
     const other = await usage(rootB, "UTC");
     expect(other.statusCode, other.body).toBe(200);
     expect(other.json()).toEqual(week);
-    const keys = await redis.keys("cache:admin-usage:UTC:*");
+    const keys = await redis.keys("cache:admin-usage-price-coverage:UTC:*");
     expect(keys).toHaveLength(1);
   });
 
@@ -187,7 +199,7 @@ describe("GET /admin/overview/usage", () => {
       release();
       await holder;
     }
-    expect(await redis.keys("cache:admin-usage:Europe/Paris:*")).toEqual([]);
+    expect(await redis.keys("cache:admin-usage-price-coverage:Europe/Paris:*")).toEqual([]);
     expect((await usage(rootA, "Europe/Paris")).statusCode).toBe(200);
   });
 });

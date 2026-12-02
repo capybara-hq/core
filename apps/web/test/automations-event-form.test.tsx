@@ -553,7 +553,6 @@ describe("/settings/automations: event automations", () => {
       coalesceSeconds: 30,
       maxEventRunsPerSubjectPerHour: 12,
       eventSourcesOff: ["old-source"],
-      forbiddenTools: [],
     },
   };
   const routes = {

@@ -232,8 +232,9 @@ after a lost acknowledgement. The task holds no lease slot once it starts.
 
 ### 4.3 Status and cancellation on the worker
 
-The locked background poller reads status and output by exact execution reference and retries
-owed cancellations on the recorded instance. The current operation reconciler handles revoked
+The locked background poller finds work across organizations, then enters each task's organization
+scope. It reads status and output by exact execution reference and retries owed cancellations on the
+recorded instance. The current operation reconciler handles revoked
 starts. A stop, observed exit, or confirmed destruction of the recorded incarnation can settle
 the obligation. A replaced instance, lost supervision or temporary outage cannot establish an
 end. Preserve the original terminal event and the requester's wake rule when a retry settles.
@@ -262,7 +263,7 @@ end. Preserve the original terminal event and the requester's wake rule when a r
 ### 4.5 Policy and hooks
 
 - `TaskOutput` and `TaskStop` are builtins with `defaultPolicy: "allow"`.
-- `Bash` keeps its policy. `sandboxToolPolicy: "ask"` asks for a background launch the same way as
+- `Bash` keeps its policy. An organization-fixed `ask` requires human approval for a background launch the same way as
   for a foreground one.
 - Hooks fire on the three calls as on any tool call.
 - Replays include both tools in the recorded tool set, so that no `tools_changed` or

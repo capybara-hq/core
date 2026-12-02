@@ -10,6 +10,7 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { runModelStep } from "../../src/runtime/model-call.js";
 import { RunExecution } from "../../src/runtime/run-execution.js";
@@ -333,17 +334,19 @@ describe("Platform per-operation policy keys (Platform tool spec §6.2)", () => 
 });
 
 describe("运行时：工具带入请求，不可用工具写提醒（Review Focus 4）", () => {
-  /** 建会话行并写一条用户消息；返回会话 id。 */
+  /** Create a conversation row and write one user message; return the conversation id. */
   async function conversation(agentId: string, text: string): Promise<string> {
     const id = randomUUID();
     await sql`INSERT INTO capybara.conversations (id, org_id, agent_id, account_id)
       VALUES (${id}, ${orgId}, ${agentId}, ${ownerId})`.execute(raw);
-    await k.app.get(EventLog).append(id, [
-      {
-        type: "user_message",
-        payload: { content: [{ type: "text", text }], authorAccountId: ownerId },
-      },
-    ]);
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(id, [
+        {
+          type: "user_message",
+          payload: { content: [{ type: "text", text }], authorAccountId: ownerId },
+        },
+      ]),
+    );
     return id;
   }
 
@@ -351,30 +354,31 @@ describe("运行时：工具带入请求，不可用工具写提醒（Review Foc
    * One model step of a running run claimed for execution, triggered by the owner: on the
    * activated tree the step records the run's permission context for its actor first.
    */
-  const step = async (agent: AgentDefinition, conversationId: string, n: number) => {
-    const { runId, claim } = await startClaimedRun(k, raw, conversationId, ownerId);
-    return k.app.get(RunExecution).withClaim(
-      claim,
-      () => true,
-      () =>
-        runModelStep(k.app.get(RunSteps).deps, {
-          source: "web",
-          orgId,
-          conversationId,
-          runId,
-          accountId: ownerId,
-          step: n,
-          agent,
-          agentVersion: 1,
-          absorbedUpToSeq: 1_000_000,
-          signal: new AbortController().signal,
-          sink: () => {},
-        }),
-    );
-  };
+  const step = async (agent: AgentDefinition, conversationId: string, n: number) =>
+    withOrgScope(orgId, async () => {
+      const { runId, claim } = await startClaimedRun(k, raw, conversationId, ownerId);
+      return k.app.get(RunExecution).withClaim(
+        claim,
+        () => true,
+        () =>
+          runModelStep(k.app.get(RunSteps).deps, {
+            source: "web",
+            orgId,
+            conversationId,
+            runId,
+            accountId: ownerId,
+            step: n,
+            agent,
+            agentVersion: 1,
+            absorbedUpToSeq: 1_000_000,
+            signal: new AbortController().signal,
+            sink: () => {},
+          }),
+      );
+    });
 
   const ofType = async <T extends ConversationEvent["type"]>(id: string, type: T) =>
-    (await k.app.get(EventLog).readAfter(id, 0, 1000)).filter(
+    (await withOrgScope(orgId, () => k.app.get(EventLog).readAfter(id, 0, 1000))).filter(
       (e) => e.type === type,
     ) as (ConversationEvent & {
       payload: EventPayload<T>;
@@ -388,9 +392,11 @@ describe("运行时：工具带入请求，不可用工具写提醒（Review Foc
 
   /** The keys `forAgent` resolves for `agent` now. */
   const keysOf = async (agent: AgentDefinition) =>
-    (await k.app.get(ToolRegistry).forAgent(orgId, { ...agent, source: "web" })).tools.map(
-      (t) => t.key,
-    );
+    (
+      await withOrgScope(orgId, () =>
+        k.app.get(ToolRegistry).forAgent(orgId, { ...agent, source: "web" }),
+      )
+    ).tools.map((t) => t.key);
 
   it("model_call.request.tools records the tools by key with their spec hashes", async () => {
     await installConnector("docs");
@@ -400,9 +406,9 @@ describe("运行时：工具带入请求，不可用工具写提醒（Review Foc
     const r = await step(agent.definition, convId, 1);
     expect(r.aborted).toBe(false);
     const [call] = await ofType(convId, "model_call");
-    const { tools } = await k.app
-      .get(ToolRegistry)
-      .forAgent(orgId, { ...agent.definition, source: "web" });
+    const { tools } = await withOrgScope(orgId, () =>
+      k.app.get(ToolRegistry).forAgent(orgId, { ...agent.definition, source: "web" }),
+    );
     const hash = (key: string) => tools.find((t) => t.key === key)?.specHash;
     expect(call?.payload.request.tools).toEqual([
       { key: "mcp__docs__read", specHash: hash("mcp__docs__read") },
@@ -471,11 +477,18 @@ describe("运行时：工具带入请求，不可用工具写提醒（Review Foc
     const on = await keysOf(agent.definition);
     expect(on).toContain("plugin__tools-probe__echo");
     // the org admin turns the tool off org-wide: no agent gets it, and the model is not told
-    await sql`INSERT INTO capybara.org_tool_switches (org_id, plugin, tool, enabled)
-      VALUES (${orgId}, 'tools-probe', 'echo', false)`.execute(raw);
-    const switched = await k.app
-      .get(ToolRegistry)
-      .forAgent(orgId, { ...agent.definition, source: "web" });
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: orgId,
+        tool_key: "plugin__tools-probe__echo",
+        policy: "deny",
+        unattended_policy: "allow",
+      })
+      .execute();
+    const switched = await withOrgScope(orgId, () =>
+      k.app.get(ToolRegistry).forAgent(orgId, { ...agent.definition, source: "web" }),
+    );
     expect(switched.tools.map((t) => t.key)).not.toContain("plugin__tools-probe__echo");
     expect(switched.unavailable).toEqual([]);
     expect(switched.hidden?.some((h) => h.ref === "plugin__tools-probe__echo")).toBe(true);

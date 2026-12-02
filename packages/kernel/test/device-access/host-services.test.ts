@@ -33,6 +33,7 @@ import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
@@ -117,7 +118,7 @@ beforeAll(async () => {
     ),
     { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest },
   );
-  access = k.app.get(DeviceAccessService);
+  access = scoped(k.app.get(DeviceAccessService));
   ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
     .id;
   orgId = await createOrgWithProviders(k, await session(k, "owner"));
@@ -138,6 +139,21 @@ afterAll(async () => {
   await bootstrap?.cleanup();
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
+
+/** Runs `fn` in the test org's scope, as the kernel's entry points (org guard, run claims) do. */
+const inOrg = <T>(fn: () => T): T => withOrgScope(orgId, fn);
+
+/** `service` with every method called in the test org's scope ({@link inOrg}). */
+function scoped<T extends object>(service: T): T {
+  return new Proxy(service, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function"
+        ? (...args: unknown[]) => inOrg(() => value.apply(target, args))
+        : value;
+    },
+  });
+}
 
 interface Member {
   accountId: string;
@@ -207,21 +223,23 @@ async function machineOf(
   member: Member,
   opts: { outsideSandbox?: boolean; connect?: boolean; wrap?: (h: Handler) => Handler } = {},
 ): Promise<Machine> {
-  const device = await k.app.get(TransactionHost).run(async () => {
-    const { id: deviceId } = await k.app
-      .get(DevicesService)
-      .createDialIn(orgId, member.accountId, "fake-dial-in", `Box ${randomUUID().slice(0, 6)}`);
-    const issued = await k.app.get(DialInMachines).issue({
-      orgId,
-      deviceId,
-      accountId: member.accountId,
-      name: "box",
-      os: "darwin",
-      arch: "arm64",
-      programVersion: "0.1.0",
-    });
-    return { deviceId, credential: issued.credential };
-  });
+  const device = await inOrg(() =>
+    k.app.get(TransactionHost).run(async () => {
+      const { id: deviceId } = await k.app
+        .get(DevicesService)
+        .createDialIn(orgId, member.accountId, "fake-dial-in", `Box ${randomUUID().slice(0, 6)}`);
+      const issued = await k.app.get(DialInMachines).issue({
+        orgId,
+        deviceId,
+        accountId: member.accountId,
+        name: "box",
+        os: "darwin",
+        arch: "arm64",
+        programVersion: "0.1.0",
+      });
+      return { deviceId, credential: issued.credential };
+    }),
+  );
   if (opts.connect !== false) await connect(device, opts.outsideSandbox ?? true, opts.wrap);
   return device;
 }
@@ -488,7 +506,7 @@ describe("host device services", () => {
       },
     });
     setFakeHostConsent(deviceId, KEY, true);
-    const configs = k.app.get(OrgExtensionConfigs);
+    const configs = scoped(k.app.get(OrgExtensionConfigs));
     try {
       const start = access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec());
       await reached;
@@ -517,7 +535,7 @@ describe("host device services", () => {
     const me = await newMember();
     const { deviceId } = await machineOf(me);
     setFakeHostConsent(deviceId, KEY, true);
-    const configs = k.app.get(OrgExtensionConfigs);
+    const configs = scoped(k.app.get(OrgExtensionConfigs));
     // the switch-off's transaction writes the org's row and marks placements (none yet), then
     // stays open (as an uninstall that goes on removing other components does)
     let commit: () => void = () => {};
@@ -528,11 +546,13 @@ describe("host device services", () => {
     const switched = new Promise<void>((r) => {
       written = r;
     });
-    const switchOff = k.app.get(TransactionHost).run(async () => {
-      await configs.put(orgId, EXT, { enabled: false }, ownerId);
-      written();
-      await committing;
-    });
+    const switchOff = inOrg(() =>
+      k.app.get(TransactionHost).run(async () => {
+        await configs.put(orgId, EXT, { enabled: false }, ownerId);
+        written();
+        await committing;
+      }),
+    );
     try {
       await switched;
       // the start reads the committed (still enabled) state at admission, then its recheck after
@@ -610,7 +630,7 @@ describe("host device services", () => {
       ).code,
     ).toBe("host_not_declared");
     // and the kernel's own device service path refuses a host spec before the device
-    const services = k.app.get(DeviceServices);
+    const services = scoped(k.app.get(DeviceServices));
     expect(
       (
         await refusal(
@@ -818,7 +838,7 @@ describe("host device services", () => {
       15_000,
       "away machine released",
     );
-    const configs = k.app.get(OrgExtensionConfigs);
+    const configs = scoped(k.app.get(OrgExtensionConfigs));
     await configs.put(orgId, EXT, { enabled: false }, ownerId);
     try {
       await waitFor(

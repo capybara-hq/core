@@ -82,7 +82,13 @@
     "submit": "完成初始化",
     "alreadyDone": "系统已完成初始化。",
     "goToLogin": "前往登录",
-    "setupTokenHint": "仅当部署配置了初始化令牌时需要。"
+    "setupTokenHint": "仅当部署配置了初始化令牌时需要。",
+    "browserHandoff": {
+      "intro": "这个平台还没完成初始化，请在浏览器中完成设置。",
+      "open": "在浏览器中打开设置",
+      "checkAgain": "我已完成，重新检查",
+      "openFailed": "无法在浏览器中打开设置，请重试。"
+    }
   },
   "home": {
     "createOrg": {
@@ -97,11 +103,18 @@
     "setup": {
       "progress": "已完成 {done} / {total}",
       "later": "可以稍后再做",
+      "laterProgress": "可以稍后再做 · 已完成 {done} / {total}",
+      "laterFollowUp": "建好智能体后，这份清单会留在侧栏的“上手清单”里。",
+      "laterDone": "已完成",
+      "laterAction": "去设置",
       "laterHint": {
-        "channels": "在 IM 里使用智能体。",
-        "members": "让同事加入这个组织。",
-        "catalog": "从平台目录添加技能和连接器。",
-        "connections": "连接你自己的账号，供智能体代你操作。"
+        "members": "让同事加入这个组织，一起使用智能体。",
+        "sandbox": "打开沙箱后，智能体可以执行命令、读写文件。",
+        "connectors": "连接 GitHub、Jira 等服务，让智能体用上真实数据。",
+        "channels": "在飞书、Slack 等 IM 里使用智能体。",
+        "skills": "打开平台提供的技能，或上传你们自己的技能。",
+        "connections": "授权你自己的 GitHub 等账号，智能体代你操作时使用。",
+        "device": "让智能体在你的电脑和浏览器里工作。"
       }
     }
   },
@@ -135,6 +148,11 @@
       "display_name_too_long": "名称太长：最多 64 个字符。"
     },
     "org": {
+      "security_ceiling_not_allowed": "组织安全设置超出平台上限。",
+      "security_widening_not_allowed": "请在网页上打开组织安全设置，放宽这些设置。",
+      "security_revision_conflict": "安全设置已更改，请重新加载后保存。",
+      "security_confirmation_required": "拒绝这些工具前，请检查受影响的智能体。",
+      "permission_profile_not_allowed": "此权限配置在本组织不可用。",
       "not_found": "组织不存在或你已不是成员。",
       "sandbox_egress_not_allowed": {
         "default": "扩大组织的云设备网络需要由人在组织设置里操作。",
@@ -271,6 +289,7 @@
     "extension": {
       "not_found": "扩展未安装。",
       "not_enabled": "该扩展未在本组织启用，请到「设置 → 扩展」中启用。",
+      "plugin_not_installed": "它所属的插件还没有在本组织安装：请先在插件页启用这个插件。",
       "config_invalid": "配置不正确：",
       "dependency_missing": "请先启用它依赖的扩展。",
       "has_dependents": "还有其他已启用的扩展依赖它。",
@@ -643,6 +662,7 @@
       "offer_unavailable": "现在无法接受这项工作：来源、条目或智能体已不再对你可用，或你用于接受它的自动化已暂停。"
     },
     "deployment": {
+      "security_widen_not_allowed": "超级管理员可以在网页管理台放宽平台安全上限。",
       "setting_readonly": "这项设置由部署的启动配置（环境变量、配置文件或 Nacos）设定，只能在那里修改。",
       "outside_sandbox_not_allowed": "通过 API 令牌或平台工具只能关闭平台的沙箱外运行；要重新允许，请超级管理员在管理后台设置。",
       "network_not_allowed": "平台的默认网络不能比上限更宽，通过 API 令牌或平台工具只能收窄网络；要放开，请超级管理员在管理后台设置。",
@@ -1512,9 +1532,10 @@
     "description": "本组织能用的技能。平台统一启用的不能停用；其他平台技能由组织管理员启用或停用。",
     "filters": {
       "plugin": "插件",
-      "allPlugins": "全部插件",
-      "noPlugin": "本组织（不来自插件）",
-      "noMatch": "没有这个插件的技能"
+      "allPlugins": "全部",
+      "noPlugin": "本组织",
+      "noMatch": "这个插件没有技能。",
+      "noOrgSkills": "本组织还没有上传技能。"
     }
   },
   "chat": {
@@ -1725,6 +1746,8 @@
         "waiting": "等待超级管理员配置",
         "enableDescription": "平台提供了模型服务，但本组织还没有可用的。在「设置 → 模型」里启用一个或补全它的配置，智能体才能回答。",
         "askOrgAdmin": "平台提供了模型服务，组织管理员在本组织启用或配置好后就能使用。",
+        "ownKeyDescription": "本组织还没有可用的模型服务，平台也没有替组织配置好的连接。在「设置 → 模型」里启用一个模型服务，并填写本组织自己的 API 密钥，智能体才能回答。",
+        "askOrgAdminOwnKey": "本组织还没有可用的模型服务。组织管理员在「设置 → 模型」里启用一个模型服务并填写本组织的 API 密钥后就能使用。",
         "enableAction": "去启用",
         "noModelsOrgFix": "{problem}。在「设置 → 模型」里填写本组织自己的配置或启用对话模型，智能体才能回答。",
         "noModelsAdminFix": "{problem}。在「管理 → 模型」里检查这个模型服务的配置和密钥，智能体才能回答。",
@@ -1780,9 +1803,9 @@
         "fullAccess": "自动模式"
       },
       "description": {
-        "requestApproval": "每个审批都先问你。",
-        "approveForMe": "审查模型替你判断，拿不准时问你。",
-        "fullAccess": "不再询问，智能体可以自由操作；需要别人批准的、需要你输入密钥的仍会出现。"
+        "requestApproval": "每一步都先问你",
+        "approveForMe": "审查模型替你判断，拿不准再问你",
+        "fullAccess": "不再询问，需要密钥或他人批准时除外"
       },
       "reason": {
         "checking": "正在检查此设备…",
@@ -1813,8 +1836,9 @@
       "changed": "权限已更改。更改只对新的操作生效，已开始的工作保留开始时的权限。",
       "conflict": "权限或其范围已在此期间变化，请查看当前选择后重新选择。",
       "unknownOutcome": "未收到回应，更改可能已保存，也可能未保存。显示的是上次确认的值。",
-      "modeHint": "⇧Tab 切换"
+      "modeSwitch": "切换"
     },
+    "onboardingDraft": "来自上手清单 · 确认后按发送",
     "firstSend": {
       "unconfirmed": "之前的消息没有收到回应，可能已经创建了对话。",
       "conflict": "之前的消息未按原样被接受：设备的权限可能已变化，请检查权限选择。",
@@ -2015,7 +2039,8 @@
     },
     "overview": {
       "about": "说明",
-      "noReport": "设备的提供方没有回应。"
+      "noReport": "设备的提供方没有回应。",
+      "notStarted": "设备还没有启动过，第一次使用时会显示提供方的说明。"
     },
     "files": {
       "title": "文件"
@@ -2173,6 +2198,7 @@
       "import": "上传插件包"
     },
     "org": {
+      "root": "工作区",
       "agents": "智能体",
       "skills": "技能",
       "connectors": "连接器",
@@ -2236,6 +2262,24 @@
     "allConversations": "全部会话"
   },
   "shell": {
+    "onboarding": {
+      "title": "上手清单",
+      "progress": "{done} / {total}",
+      "description": "有空时完成这些设置，可以自己去设置，也可以交给智能体。",
+      "dismiss": "不再显示",
+      "close": "收起",
+      "assist": "让智能体帮我",
+      "self": "自己设置",
+      "draft": {
+        "members": "帮我邀请几位同事加入这个组织。",
+        "sandbox": "我想让你能在电脑上执行命令、处理文件，帮我把需要的设置打开。",
+        "connectors": "我想把平时用的工具接进来，让你能直接用上里面的数据。",
+        "channels": "我想在飞书或 Slack 里直接找你，帮我设置一下。",
+        "skills": "平台上有哪些技能适合我们？帮我挑几个打开。",
+        "connections": "帮我把我自己的 GitHub 等账号连接上。",
+        "device": "我想让你在我的电脑上工作，告诉我怎么连接。"
+      }
+    },
     "noOrg": "选择组织",
     "createOrg": "新建组织…",
     "accountSettings": "个人设置",
@@ -2599,6 +2643,7 @@
   },
   "connectors": {
     "title": "连接器",
+    "description": "本组织能用的连接器。组织管理员添加和配置；需要每人登录的连接器，由成员各自连接。",
     "new": "添加连接器",
     "myConnections": "我的连接",
     "empty": "还没有连接器。",
@@ -2699,8 +2744,8 @@
         "name": "工具",
         "policy": "默认策略"
       },
-      "hintManage": "每个工具右侧是它的默认策略和启用开关。将指针停在工具名上可查看完整名称和说明。",
-      "hintRead": "每个工具右侧是它的默认策略。将指针停在工具名上可查看完整名称和说明。",
+      "hintManage": "用开关启用或停用工具。将鼠标悬停在工具名上可查看完整名称和说明。",
+      "hintRead": "将鼠标悬停在工具名上可查看完整名称和说明。",
       "search": "搜索工具",
       "noMatch": "没有匹配的工具",
       "groups": {
@@ -2937,6 +2982,7 @@
   },
   "connections": {
     "nav": {
+      "security": "安全",
       "groupPersonal": "个人",
       "groupCapabilities": "能力",
       "groupOrg": "组织",
@@ -2952,6 +2998,7 @@
       "preferences": "偏好设置",
       "appearance": "外观",
       "automations": "自动化",
+      "automationsNeedAgent": "组织有了智能体后可用",
       "audit": "审计日志",
       "shares": "分享",
       "myShares": "我的分享",
@@ -3252,6 +3299,9 @@
       "pluginPlaceholder": "选择扩展",
       "noExtensions": "先启用一个渠道扩展。",
       "openExtensions": "打开扩展页",
+      "noChannelPluginSuperAdmin": "平台还没有渠道插件。先从插件市场导入一个渠道插件，再回来连接。",
+      "noChannelPluginAskSuperAdmin": "平台还没有渠道插件。请联系超级管理员从插件市场导入一个。",
+      "openMarket": "打开插件市场",
       "nameLabel": "名称",
       "configSection": "机器人凭据",
       "configHint": "保存时会先向平台校验凭据。",
@@ -3412,6 +3462,12 @@
     "dependencyMissing": "请先启用提供以下扩展点的扩展：",
     "hasDependents": "以下已启用的扩展依赖它，停用后将无法工作：",
     "forceDisable": "仍然停用",
+    "switchOff": {
+      "title": "停用 {name}？",
+      "body": "本组织将不能使用它的能力（模型、工具、渠道等）。插件仍然安装，配置保留，随时可以重新启用。",
+      "confirm": "停用",
+      "cancel": "取消"
+    },
     "permissions": "权限",
     "permissionsLabel": "{plugin} 的权限",
     "sensitive": "敏感",
@@ -3499,7 +3555,7 @@
         "webFetch": "网页读取"
       }
     },
-    "description": "本组织能用的扩展。组织级配置（例如本组织自己的 API Key）在这里填。",
+    "description": "本组织已安装的插件带来的扩展。组织级配置（例如本组织自己的 API Key）在这里填；更多扩展在插件页启用。",
     "platformHint": "平台为所有组织启用 · 组织不能停用",
     "openPlugins": "去插件页查看或申请",
     "needsConfig": "待配置",
@@ -3568,13 +3624,20 @@
       "followingHint": "在这里的修改只对本组织生效，不影响其他组织。",
       "ownConfig": "本组织使用自己的配置",
       "compare": "与平台对比",
-      "usePlatform": "使用平台配置",
-      "resetBody": "将删除本组织自己的配置（包括密钥），之后跟随平台的配置。",
+      "clear": "清空组织配置",
+      "clearTitle": "清空组织配置？",
+      "clearBody": "将删除本组织自己的配置（包括密钥），之后使用平台的配置。",
+      "clearBodyUnconfigured": "将删除本组织自己的配置（包括密钥）。平台还没有配置，清空后这个扩展在本组织会变成待配置，无法使用。",
       "firstEdit": "修改后本组织将使用自己的配置，需要填写自己的密钥。",
       "take": "采用平台值",
-      "platformConfigured": "平台已配置",
-      "orgConfigured": "本组织已配置",
+      "configured": "已配置",
       "unconfigured": "未配置",
+      "notSet": "未设置",
+      "yes": "是",
+      "no": "否",
+      "items": "{count} 项",
+      "itemsWithNames": "{count}：{names}",
+      "fields": "{count} 个字段",
       "compareHint": "逐项列出与平台不同的取值；密钥只显示是否已配置，不做比较。",
       "same": "与平台的取值没有差别。",
       "orgValue": "本组织：{value}",
@@ -3585,7 +3648,7 @@
       "cancel": "取消",
       "saved": "已保存",
       "taken": "已采用平台值",
-      "resetDone": "已改为跟随平台",
+      "resetDone": "已清空组织配置",
       "saveInvalid": "配置不正确，请检查标出的字段。",
       "loadFailed": "无法读取配置。",
       "retry": "重试"
@@ -3743,7 +3806,7 @@
     "confirm": "确认连接",
     "deny": "拒绝",
     "doneTitle": "已连接",
-    "doneHint": "回到终端，这台机器已经可以使用了。",
+    "doneHint": "这台机器已连接，可以回到终端继续了。",
     "openDevice": "查看设备",
     "deniedTitle": "已拒绝",
     "deniedHint": "这台机器不会连接。",
@@ -3793,12 +3856,17 @@
         "question": "提问"
       },
       "metrics": {
+        "costWithCoverage": "{amount}（{coverage}）",
+        "unpricedTokens": "{count, number} 个未定价 token",
+        "historicalUnknownTokens": "{count, number} 个历史价格未知的 token",
+        "unknownCost": "价格不可用",
         "tokens": "总 token",
         "cost": "成本（估算）",
         "calls": "调用次数",
         "duration": "耗时"
       },
       "run": {
+        "images": "图片数",
         "title": "运行 {id}",
         "version": "智能体版本",
         "trigger": "发起人",
@@ -3824,6 +3892,7 @@
         "noText": "（没有文本）"
       },
       "model": {
+        "images": "图片数",
         "title": "模型调用 · {name}",
         "provider": "供应商",
         "model": "模型",
@@ -4237,23 +4306,19 @@
       "models": "模型",
       "purposes": "用途默认"
     },
-    "providers": {
-      "label": "供应商",
-      "provider": "供应商",
-      "count": "模型",
-      "failed": "失败",
-      "option": "{name} · {count} 个模型",
-      "optionFailed": "{name} · 列模型失败"
+    "serviceStatus": {
+      "modelCount": "{count, number} 个模型",
+      "orgConfigured": "组织各自配置",
+      "connectionFailed": "连接失败"
     },
     "admin": {
       "title": "模型",
+      "pageDescription": "模型服务的连接、模型与价格，以及各用途的默认模型。组织管理员可以在组织设置里覆盖用途默认。",
       "providers": {
-        "title": "供应商与模型",
-        "description": "已安装的模型供应商及其模型。价格为每百万 token 的单价，币种 {currency}（在部署设置中修改）；轨迹与评测里的成本都按这里的价格估算。"
+        "description": "已安装的模型供应商及其模型。价格为每百万 token 的单价，币种 {currency}（在部署设置中修改）；新的用量记录会保存当时的价格和币种。"
       },
       "providerError": "供应商 {provider} 列模型失败，其他供应商不受影响。",
       "noProviders": "还没有模型服务。从插件市场安装一个模型服务插件，再在这里配置它。",
-      "noModels": "这个供应商没有模型。",
       "columns": {
         "model": "模型",
         "capabilities": "能力",
@@ -4286,10 +4351,15 @@
         "saved": "已保存「{model}」的价格。",
         "cleared": "已清除「{model}」的价格。"
       },
-      "purposes": {
-        "description": "内核与扩展按用途取模型。这里设部署默认，各组织的管理员可以在组织设置里覆盖。不设模型白名单。"
-      },
       "toMarket": "浏览插件市场",
+      "detail": {
+        "extension": "扩展详情",
+        "configure": "配置连接",
+        "configurePlatform": "配置平台连接",
+        "checkConfig": "检查连接配置",
+        "orgConfigured": "平台没有为 {provider} 配置连接，各组织在本组织设置里填写自己的连接，所以平台这里没有模型可列。想让所有组织共用一套连接，就在这里配置。",
+        "unavailable": "此模型服务尚未就绪，请在扩展详情中查看状态。"
+      },
       "setup": {
         "title": "模型服务",
         "description": "平台上的模型服务插件：在这里配置它的连接，各组织在本组织启用后即可使用。市场里还没安装的模型服务也列在这里。",
@@ -4304,21 +4374,28 @@
       }
     },
     "org": {
+      "detail": {
+        "enable": "在本组织启用",
+        "disabled": "本组织尚未启用 {provider}。",
+        "needsConfig": "补全本组织的配置后才能使用 {provider}。",
+        "checkConfig": "检查配置"
+      },
       "pageTitle": "模型",
-      "description": "内核与扩展按用途取模型。每个用途默认使用超级管理员设的部署默认；你可以为本组织覆盖，或恢复默认。",
+      "pageDescription": "本组织可用的模型，以及各用途使用的模型。用途默认跟随平台，你可以为本组织覆盖或恢复默认。",
       "noProviders": "平台还没有部署模型服务。模型服务由超级管理员在「管理 → 模型」里部署。",
+      "noInstalledProviders": "本组织还没有安装模型服务。在插件页启用一个模型服务插件后，它会出现在这里。",
+      "toPlugins": "去插件页",
       "toAdminModels": "去部署模型服务",
       "providers": {
         "title": "模型服务",
         "description": "本组织的模型来自这里启用的模型服务。平台部署的服务要在本组织启用后才能使用。",
-        "orgFixable": "本组织还没有可用的模型服务。启用下面的一个服务或补全它的配置，智能体才能回答。",
+        "orgFixable": "本组织还没有可用的模型服务。启用一个服务或补全它的配置，智能体才能回答。",
         "enableLabel": "在本组织启用 {plugin}",
         "configure": "配置",
-        "configureLabel": "配置 {plugin}"
+        "configureLabel": "配置 {plugin}",
+        "morePlugins": "在插件页启用更多模型服务"
       }
     },
-    "imageUnmapped": "有可用的图片生成模型，但尚未指定用途。指定后，智能体才能生成图片。",
-    "evalUnmapped": "还没有给评测评委配模型：评测不能开评委。",
     "capability": {
       "tools": "工具",
       "vision": "图片",
@@ -4327,7 +4404,6 @@
       "caching": "缓存"
     },
     "purpose": {
-      "declaredByPlugin": "来自 {plugin}",
       "model": "模型",
       "modelInvalid": "所选模型不可用。",
       "unset": "未设置",
@@ -4338,16 +4414,7 @@
       "paramsAllDefault": "参数 · 全部默认",
       "paramsCustomized": "参数 · {n} 项已自定义",
       "save": "保存",
-      "savedAll": "已保存 {n} 个用途。",
-      "subagentHint": "按此档位派发的子智能体使用它。未设置时，子智能体使用派发它的智能体的模型。",
-      "hint": {
-        "eval": "评测的评委用它比较基线与候选，给出通过 / 不通过。未设置时，评测不能开评委。",
-        "titles": "为新会话生成标题。未设置时，使用会话最近一次运行的模型。",
-        "webFetch": "网页读取工具用它从抓到的网页里提取需要的内容。未设置时，使用调用它的会话最近一次运行的模型（子智能体调用时用子智能体的）。",
-        "review": "命令审查的分类器用它判断命令。未设置时不运行分类器，原本不确定的命令会改为询问。",
-        "vision": "为看不了图片的模型识别图片，经由 Read 工具（粘贴的图片也按其文件 id 读取）。只列出能看图片的模型。未设置时，这些模型无法读取图片。",
-        "compaction": "未设置时由会话自己的模型写摘要。设置后，自动、手动和空闲压缩的摘要都由这个模型按对话记录写成，对话记录会发给这个模型的服务商。建议选上下文窗口大、价格低、摘要质量经过验证的模型。"
-      }
+      "savedAll": "已保存 {n} 个用途。"
     },
     "catalog": {
       "title": "模型",
@@ -4358,10 +4425,6 @@
       "turnAllOff": "全部关闭",
       "turnAllOn": "全部开启",
       "retiring": "即将下线",
-      "following": "跟随平台",
-      "orgConfigured": "本组织配置",
-      "orgsConfigure": "组织各自配置",
-      "configure": "配置",
       "enabled": "启用",
       "none": "这个供应商没有可用的模型。",
       "noMatch": "没有符合的模型。",
@@ -4556,8 +4619,11 @@
         "cost": "估算费用",
         "empty": "近 7 天没有运行。",
         "total": "7 天合计：运行 {runs} · Token {tokens} · 估算费用 {cost}",
-        "totalPartial": "{total}<link></link>",
-        "costPartial": "（部分模型未设置价格，未计入）",
+        "totalPartial": "{total}。{coverage}。<link>模型价格</link>",
+        "costWithCoverage": "{amount}（{coverage}）",
+        "unpricedTokens": "{count, number} 个未定价 token",
+        "historicalUnknownTokens": "{count, number} 个历史价格未知的 token",
+        "images": "生成图片 {count, number} 张",
         "ranking": {
           "title": "组织排行",
           "org": "组织",
@@ -4757,6 +4823,7 @@
         "deviceModeChanged": "修改了设备模式",
         "deviceNetworkAllowed": "允许了网络访问",
         "deviceNetworkChanged": "更改了云端设备的沙箱网络",
+        "deviceServiceLaunchAuthorized": "批准了启动设备服务",
         "deviceServiceStarted": "启动了设备服务",
         "browserView": "打开了设备的实时画面",
         "browserViewClosed": "关闭了设备的实时画面",
@@ -4793,6 +4860,7 @@
         "extensionPointDefaultSet": "设置了扩展点的默认提供方",
         "gitFetch": "从 git 仓库拉取",
         "gitPush": "推送到 git 仓库",
+        "gitPushAdmitted": "批准了 Git 推送",
         "hookDenied": "钩子拒绝了操作",
         "orgCreated": "创建了组织",
         "orgDeleted": "删除了组织",
@@ -4815,6 +4883,7 @@
         "orgPluginConfigUpdated": "修改了插件设置",
         "orgServiceTokenCreated": "创建了服务令牌",
         "orgServiceTokenRevoked": "撤销了服务令牌",
+        "orgSecurityUpdated": "修改了组织安全策略",
         "orgSettingsUpdated": "修改了组织设置",
         "orgUpdated": "修改了组织名称或标识",
         "pluginOrgInstallFailed": "插件安装失败",
@@ -4960,6 +5029,14 @@
       "internalEndpoints": "内部端点"
     },
     "settings": {
+      "allowedProfiles": {
+        "title": "允许的权限配置",
+        "description": "设置组织可向成员开放的权限配置。"
+      },
+      "projectReach": {
+        "title": "设备项目范围上限",
+        "description": "设置组织可为设备开放的最大项目范围。"
+      },
       "title": "部署设置",
       "save": "保存",
       "saved": "部署设置已保存",
@@ -4976,7 +5053,7 @@
       },
       "currency": {
         "title": "价格币种",
-        "description": "模型价格表使用的币种，只用于显示估算成本，不做换算。",
+        "description": "新用量记录使用的价格币种。历史用量保留原有币种。",
         "label": "币种代码",
         "help": "ISO 4217 的三位字母，如 USD、CNY。",
         "invalid": "请输入三位大写字母的币种代码。"
@@ -5423,6 +5500,7 @@
       "disabled": "已停用"
     },
     "source": {
+      "preinstalled": "部署预装",
       "manual": "手动安装",
       "official": "Capybara",
       "removed": "已删除的市场"
@@ -6307,10 +6385,13 @@
     "steps": {
       "model": "配置模型",
       "agent": "新建智能体",
-      "channels": "连接渠道",
       "members": "邀请成员",
-      "catalog": "安装插件",
-      "connections": "我的连接"
+      "sandbox": "让智能体能动手",
+      "connectors": "接入工具和数据",
+      "channels": "连接渠道",
+      "skills": "添加技能",
+      "connections": "连接个人账号",
+      "device": "连接自己的电脑"
     }
   },
   "roles": {
@@ -6440,7 +6521,7 @@
     },
     "switchOff": {
       "title": "停用 {name}",
-      "plain": "本组织不会有任何东西被移除。",
+      "intro": "插件的组件（扩展、技能、模板）将在本组织下线，配置保留；重新启用插件即可恢复。",
       "skills": "它的 {n} 个技能将从所有智能体中移除。",
       "agents": "受影响的智能体",
       "removed": "将移除",
@@ -6828,10 +6909,7 @@
   },
   "orgComponents": {
     "state": {
-      "on": "已启用",
       "off": "未启用",
-      "platform": "已启用 · 平台统一",
-      "platformDefault": "平台默认启用",
       "pluginOff": "插件未启用"
     },
     "origin": {
@@ -7393,6 +7471,48 @@
     "save": "保存",
     "saved": "导航已保存。"
   },
+  "orgSecurity": {
+    "title": "组织安全",
+    "tools": "工具",
+    "source": "来源",
+    "policy": "策略",
+    "unattendedPolicy": "无人值守策略",
+    "toolPolicy": "{tool} — {policy}",
+    "allow": "允许",
+    "ask": "要求人工单次批准",
+    "deny": "拒绝",
+    "builtin": "内置",
+    "connector": "连接器",
+    "extension": "扩展",
+    "operation": "平台操作",
+    "unavailable": "不可用",
+    "toolHelp": "允许仍须通过其他权限检查。无人值守运行还会应用更严格的规则。",
+    "empty": "此页没有工具",
+    "previous": "上一页",
+    "next": "下一页",
+    "profiles": "权限配置",
+    "profileHelp": "选择成员可以使用的权限配置。请求批准始终可用。",
+    "inherit": "跟随平台",
+    "reach": "设备项目范围",
+    "workspace": "工作区",
+    "paths": "已批准的路径",
+    "machine": "整台设备",
+    "reachHelp": "组织可以收紧平台上限。",
+    "effectiveReach": "生效范围：{reach}。平台上限：{platform}。",
+    "network": "设备与网络设置",
+    "git": "禁止无人值守 Git 推送",
+    "gitHelp": "每行输入一个所有者/仓库。使用 * 禁止推送到所有仓库。",
+    "gitInvalid": "每行输入有效的仓库或 *。",
+    "save": "保存",
+    "discard": "放弃",
+    "saved": "安全设置已保存",
+    "saveError": "无法保存安全设置。",
+    "stale": "安全设置已更改，请重新加载后保存。",
+    "reload": "重新加载设置",
+    "affected": "检查受影响的智能体",
+    "affectedList": "{names} 正在使用 {tool}。",
+    "confirm": "拒绝这些工具"
+  },
   "automationSettings": {
     "title": "自动化",
     "readonly": "只有组织管理员可以修改这些设置。",
@@ -7418,11 +7538,6 @@
     "pauseAfterFailures": "连续失败几次后暂停",
     "defaultExpiryDays": "周期任务多少天后结束",
     "defaultExpiryHelp": "用于新建的周期任务和事件自动化。留空表示永不结束。",
-    "forbidden": "禁用的工具",
-    "forbiddenHint": "定时运行中永远不允许使用的工具，也不能被预先批准。",
-    "forbiddenTools": "工具键",
-    "forbiddenHelp": "每行一个工具键，例如 Bash 或 mcp__github__create_issue。",
-    "forbiddenUnreadable": "组织的禁用工具列表无法读取：自动化的无人值守运行会失败，也不能为自动化批准工具。请检查下方的列表并保存来修复。",
     "events": "事件触发的自动化",
     "eventsHint": "由事件触发的自动化的限制，以及哪些事件来源可以触发它们。",
     "maxEventDepth": "事件链最大深度",

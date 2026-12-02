@@ -255,7 +255,7 @@ function SourceForm({ onClose, source }: { onClose(): void; source?: Marketplace
           <Field label={t("token")} help={hasToken ? t("tokenSet") : t("tokenHelp")} optional>
             <Input
               type="password"
-              autoComplete="off"
+              autoComplete="new-password"
               value={token}
               onChange={(e) => setToken(e.target.value)}
             />

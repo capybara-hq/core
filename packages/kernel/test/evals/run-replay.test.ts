@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { getQueueToken } from "@nestjs/bullmq";
+import type { Queue } from "bullmq";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { EventLog } from "../../src/conversations/event-log.js";
 import type {
@@ -16,6 +18,7 @@ import type {
 import { PermissionProfileStore } from "../../src/conversations/permission-profile-store.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { EVAL_QUEUE_NAME, type EvalJobData } from "../../src/evals/jobs.js";
 import { casePlans } from "../../src/evals/plan.js";
 import { REPLAY_NO_RECORDING } from "../../src/evals/recorded-tools.js";
 import type { EvalReplayHooks, RunReplayResult } from "../../src/evals/run-replay.js";
@@ -24,6 +27,7 @@ import type { EvalSetView } from "../../src/evals/sets.service.js";
 import { takeSnapshot } from "../../src/evals/snapshot.js";
 import type { TrajectoryDetail, TrajectoryListItem } from "../../src/evals/trajectory.service.js";
 import { EVAL_REPLAY_HOOKS } from "../../src/evals/worker.js";
+import { currentScope } from "../../src/infra/database/org-scope.js";
 import { permissionContextHistory } from "../../src/runtime/context/permission-profile.js";
 import type { PermissionContextPort } from "../../src/runtime/model-call.js";
 import { PermissionContextRecorder } from "../../src/runtime/permission-context.service.js";
@@ -696,6 +700,98 @@ describe("整轮回放", () => {
       ).items.map((i) => i.conversationId);
     expect(await traj("?kind=eval")).toContain(cand.conversationId);
     expect(await traj("")).not.toContain(cand.conversationId);
+  });
+
+  it("replays in the stored eval run's org when the queued org is stale", async () => {
+    const conv = await createConv(admin, orgId, agentId);
+    await postMessage(admin, orgId, conv, "echo:owner scope");
+    await waitForTerminal(db, conv);
+    const source = await db
+      .selectFrom("runs")
+      .select("id")
+      .where("conversation_id", "=", conv)
+      .executeTakeFirstOrThrow();
+    const setId = await createSet();
+    await addCase(setId, conv, source.id);
+
+    const queue = k.app.get<Queue<EvalJobData>>(getQueueToken(EVAL_QUEUE_NAME));
+    const add = queue.addBulk.bind(queue);
+    const stale = vi
+      .spyOn(queue, "addBulk")
+      .mockImplementation((jobs) =>
+        add(jobs.map((job) => ({ ...job, data: { ...job.data, orgId: "stale-owner" } }))),
+      );
+    let scope: ReturnType<typeof currentScope>;
+    onSeeded = async () => {
+      scope = currentScope();
+    };
+    try {
+      const run = await startRun(setId, {});
+      expect((await finished(run.id)).status).toBe("completed");
+      expect((await results(run.id)).map((result) => result.status)).toEqual(["done"]);
+      expect(stale).toHaveBeenCalledOnce();
+      expect(scope).toEqual({ kind: "org", orgId });
+    } finally {
+      onSeeded = undefined;
+      stale.mockRestore();
+    }
+  });
+
+  it("preserves seed prices and captures new prices for live replay usage", async () => {
+    await db
+      .insertInto("model_prices")
+      .values({
+        provider: "model-fake",
+        model: "fake-1",
+        input_per_mtok: 2,
+        output_per_mtok: 1,
+        cache_read_per_mtok: null,
+        cache_write_per_mtok: null,
+        updated_by: null,
+      })
+      .execute();
+    try {
+      const conv = await createConv(admin, orgId, agentId);
+      await seedRun(conv, "pricing-first", "echo:first", []);
+      await seedRun(conv, "pricing-replay", "echo:second", []);
+      const setId = await createSet();
+      await addCase(setId, conv, "pricing-replay");
+
+      await db.updateTable("model_prices").set({ input_per_mtok: 5 }).execute();
+      const run = await startRun(setId, {});
+      expect((await finished(run.id)).status).toBe("completed");
+      const [result] = await results(run.id);
+      expect(result?.status, JSON.stringify(result?.error)).toBe("done");
+      const replay = (result?.candidate as RunReplayResult | undefined)?.conversationId;
+      if (replay === undefined) throw new Error("Replay result has no conversation");
+      const events = await db
+        .selectFrom("conversation_events")
+        .select(["payload", "run_id"])
+        .where("conversation_id", "=", replay)
+        .where("type", "=", "usage")
+        .orderBy("seq")
+        .execute();
+      expect(events.map((event) => event.payload)).toEqual([
+        expect.objectContaining({
+          priceSnapshot: expect.objectContaining({ inputPerMTok: "2" }),
+        }),
+        expect.objectContaining({
+          priceSnapshot: expect.objectContaining({ inputPerMTok: "2" }),
+        }),
+        expect.objectContaining({ priceSnapshot: expect.objectContaining({ inputPerMTok: "5" }) }),
+      ]);
+      expect(events.slice(0, 2).map((event) => event.run_id)).toEqual([
+        "pricing-first",
+        "pricing-first",
+      ]);
+      expect(events[2]?.run_id).not.toBe("pricing-first");
+    } finally {
+      await db
+        .deleteFrom("model_prices")
+        .where("provider", "=", "model-fake")
+        .where("model", "=", "fake-1")
+        .execute();
+    }
   });
 
   it("a run on a person's model switch replays on that model; a candidate model replacing it reports model_switched", async () => {
@@ -1487,13 +1583,14 @@ describe("整轮回放", () => {
     expect(metaOnly.drift).toEqual(["device_sandbox_changed"]);
     expect((metaOnly.candidate as RunReplayResult).deviceSandboxDrift).toBe(true);
     expect((metaOnly.candidate as RunReplayResult).permissionContextDrift).toBeUndefined();
-    // a v1-era recording (stored rows never rewritten) replays with zero drift
+    // The migration rewrites database history. Imported snapshots must use the current schema.
     const v1 = await tamper("perm-v1", (p) => {
       p.version = 1;
       delete p.sandbox;
     });
-    expect(v1.status, JSON.stringify(v1.error)).toBe("done");
-    expect(v1.drift).toEqual([]);
+    expect(v1.status).toBe("error");
+    expect(v1.error).toMatchObject({ code: "eval.snapshot_invalid" });
+    expect(v1.evalConversationId).toBeNull();
     const corrupt = await tamper("perm-corrupt", (p) => {
       Object.assign(p, { version: 3 });
     });

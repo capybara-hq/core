@@ -3,7 +3,6 @@
 import { SpanWaterfall, Stack, Text, TracePage } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
 import { ErrorFrame } from "../../../../../../components/ErrorFrame";
 import { NoAccess } from "../../../../../../components/NoAccess";
 import { usePagePath, usePathWord } from "../../../../../../components/shell/path";
@@ -79,7 +78,7 @@ function CaseTrajectory({
   const tt = useTranslations("trajectories.detail");
   const runs = detail.trajectory;
   const { spans, sources } = indexTrajectory(runs, useSpanLabels());
-  const metrics = useTrajectoryMetrics(runs, detail.currency);
+  const metrics = useTrajectoryMetrics(runs);
   // The open span is in the URL hash (`#span=<id>`): on compact it is its own screen (spec §5.11).
   const hashSpan = useHashItem("span");
   const selected = hashSpan.id;
@@ -127,7 +126,7 @@ function CaseTrajectory({
                 {tt("selectHint")}
               </Text>
             ) : (
-              <SpanDetail source={source} currency={detail.currency} people={asPeople(people)} />
+              <SpanDetail source={source} people={asPeople(people)} />
             )}
           </Stack>
         </section>

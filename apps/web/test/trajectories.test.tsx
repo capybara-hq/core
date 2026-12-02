@@ -47,6 +47,11 @@ const USAGE = { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 20, cache
 
 /** 一次运行：第 0 步模型失败一次后兜底成功并调用工具（先审批），第 1 步模型回复文本。 */
 function run(over: Partial<TrajectoryRun> = {}, cost: number | null = 0.0032): TrajectoryRun {
+  const costOf = (amount: number | null, tokens = 1120) => ({
+    amounts: amount === null ? {} : { USD: String(amount) },
+    unpricedTokens: 0,
+    historicalUnknownTokens: amount === null ? tokens : 0,
+  });
   return {
     runId: "r1",
     agentVersion: 3,
@@ -91,7 +96,7 @@ function run(over: Partial<TrajectoryRun> = {}, cost: number | null = 0.0032): T
             latencyMs: 1500,
             outcome: "ok",
             usage: USAGE,
-            cost,
+            cost: costOf(cost),
             request: {
               fromSeq: 1,
               toSeq: 2,
@@ -143,7 +148,7 @@ function run(over: Partial<TrajectoryRun> = {}, cost: number | null = 0.0032): T
             latencyMs: 700,
             outcome: "ok",
             usage: USAGE,
-            cost,
+            cost: costOf(cost),
             request: {
               fromSeq: 1,
               toSeq: 8,
@@ -162,7 +167,7 @@ function run(over: Partial<TrajectoryRun> = {}, cost: number | null = 0.0032): T
     ],
     totals: {
       usage: { inputTokens: 2000, outputTokens: 200, cacheReadTokens: 40, cacheWriteTokens: 0 },
-      cost: cost === null ? null : cost * 2,
+      cost: costOf(cost === null ? null : cost * 2, 2240),
       modelCalls: 3,
       toolCalls: 1,
       durationMs: 9000,
@@ -177,6 +182,7 @@ const usd = (v: number, locale: string) =>
     style: "currency",
     currency: "USD",
     maximumFractionDigits: 6,
+    minimumFractionDigits: 0,
   }).format(v);
 
 const detailBody = (
@@ -187,7 +193,6 @@ const detailBody = (
   conversation: { id: "c1", agentId: "ag1", accountId: "a2", title: "Clean up", kind: "chat" },
   runs,
   people,
-  currency: "USD",
   next,
 });
 
@@ -500,7 +505,7 @@ describe("轨迹详情（TracePage）", () => {
     expect(kind?.textContent).toBe("运行");
   });
 
-  it("没有价格时成本显示「—」", async () => {
+  it("labels historical usage without a price", async () => {
     stubApi({ [`GET ${DETAIL}`]: () => json(200, detailBody([run({}, null)])) });
     const { container } = await renderRouteWithCache("/trajectories/c1", {
       ...NO_MEMBERS,
@@ -511,11 +516,43 @@ describe("轨迹详情（TracePage）", () => {
     const metrics = container.querySelector('[data-part="stat-cards"]') as HTMLElement;
     const header = within(metrics).getByText(en.trajectories.detail.metrics.cost)
       .parentElement as HTMLElement;
-    expect(within(header).getByText("—")).toBeTruthy();
+    expect(header.textContent).toContain(
+      "Price unavailable (2,240 tokens with unknown historical prices)",
+    );
     await userEvent.setup().click(within(list).getAllByText("model-fake/fake-1")[0] as HTMLElement);
     const d = screen.getByRole("region", { name: en.trajectories.detail.region });
     const row = within(d).getByText(en.trajectories.detail.model.cost).parentElement as HTMLElement;
-    expect(within(row).getByText("—")).toBeTruthy();
+    expect(row.textContent).toContain(
+      "Price unavailable (1,120 tokens with unknown historical prices)",
+    );
+  });
+
+  it("rounds trajectory cost after adding exact totals for the loaded runs", async () => {
+    const base = run();
+    const totals = {
+      ...base.totals,
+      cost: { amounts: { USD: "0.00000049" }, unpricedTokens: 10, historicalUnknownTokens: 7 },
+    };
+    stubApi({
+      [`GET ${DETAIL}`]: () =>
+        json(
+          200,
+          detailBody([
+            { ...base, totals },
+            { ...base, runId: "r2", totals },
+          ]),
+        ),
+    });
+    const { container } = await renderRouteWithCache("/trajectories/c1", {
+      ...NO_MEMBERS,
+      ...lastStubRoutes(),
+    });
+    const metrics = container.querySelector('[data-part="stat-cards"]') as HTMLElement;
+    expect(
+      within(metrics).getByText(
+        "$0.000001 (20 unpriced tokens · 14 tokens with unknown historical prices)",
+      ),
+    ).toBeTruthy();
   });
 
   it("the run's starter shows as a person with their avatar from the response; a departed one reads Former member", async () => {

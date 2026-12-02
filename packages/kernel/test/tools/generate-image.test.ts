@@ -21,6 +21,7 @@ import { ApiError } from "../../src/errors.js";
 import { RecordedToolPipeline, recordedCalls } from "../../src/evals/recorded-tools.js";
 import type { CaseSnapshot } from "../../src/evals/snapshot.js";
 import { FileDeliveries } from "../../src/files/deliveries.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ModelImages } from "../../src/models/images.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
 import { ProviderListError, ProviderRegistry } from "../../src/runtime/providers.js";
@@ -253,7 +254,7 @@ function direct(
   input: Record<string, unknown>,
   over: Partial<BuiltinCallContext> = {},
 ) {
-  return tool().run(input, {
+  const ctx = {
     orgId,
     accountId: ownerId,
     agentId,
@@ -262,7 +263,8 @@ function direct(
     callId: `call-${randomUUID().slice(0, 8)}`,
     signal: new AbortController().signal,
     ...over,
-  });
+  };
+  return withOrgScope(ctx.orgId, () => tool().run(input, ctx));
 }
 
 const textOf = (r: Awaited<ReturnType<BuiltinTool["run"]>>): string => {
@@ -573,25 +575,27 @@ describe("GenerateImage calls", () => {
     const conv = await createConv(owner, orgId, agentId);
     // what `Deliver` stores: a device file's bytes as a blob, its event and its library file
     const bytes = Buffer.concat([PNG, Buffer.from([1, 2, 3])]);
-    const [delivered] = await storeArtifacts(
-      { deliveries: k.app.get(FileDeliveries), eventLog: k.app.get(EventLog) },
-      {
-        orgId,
-        accountId: ownerId,
-        agentId,
-        conversationId: conv,
-        rootConversationId: conv,
-        callId: "call-deliver",
-        signal: new AbortController().signal,
-      },
-      [
+    const [delivered] = await withOrgScope(orgId, () =>
+      storeArtifacts(
+        { deliveries: k.app.get(FileDeliveries), eventLog: k.app.get(EventLog) },
         {
-          name: "photo.png",
-          contentType: "image/png",
-          data: new Uint8Array(bytes),
-          sourcePath: "/workspace/photo.png",
+          orgId,
+          accountId: ownerId,
+          agentId,
+          conversationId: conv,
+          rootConversationId: conv,
+          callId: "call-deliver",
+          signal: new AbortController().signal,
         },
-      ],
+        [
+          {
+            name: "photo.png",
+            contentType: "image/png",
+            data: new Uint8Array(bytes),
+            sourcePath: "/workspace/photo.png",
+          },
+        ],
+      ),
     );
     const artifactId = delivered?.artifactId as string;
     const seen = providerCalls();
@@ -1057,23 +1061,24 @@ describe("GenerateImage file_path: several paths", () => {
  * one without `file_path` never touches the device and takes neither.
  */
 describe("GenerateImage on the activated permission review", () => {
-  const setProfile = async (conv: string, profile: "request-approval" | "full-access") => {
-    const current = await db
-      .selectFrom("conversations")
-      .select(["permission_revision", "device_id"])
-      .where("id", "=", conv)
-      .executeTakeFirstOrThrow();
-    const consent =
-      profile === "full-access"
-        ? (await k.app.get(PermissionFacts).scope(orgId, current.device_id as string, null, null))
-            .scopeRevision
-        : undefined;
-    await k.app.get(PermissionProfilesService).set(orgId, conv, ownerId, {
-      profile,
-      ...(consent ? { consentScopeRevision: consent } : {}),
-      expectedRevision: current.permission_revision,
+  const setProfile = (conv: string, profile: "request-approval" | "full-access") =>
+    withOrgScope(orgId, async () => {
+      const current = await db
+        .selectFrom("conversations")
+        .select(["permission_revision", "device_id"])
+        .where("id", "=", conv)
+        .executeTakeFirstOrThrow();
+      const consent =
+        profile === "full-access"
+          ? (await k.app.get(PermissionFacts).scope(orgId, current.device_id as string, null, null))
+              .scopeRevision
+          : undefined;
+      await k.app.get(PermissionProfilesService).set(orgId, conv, ownerId, {
+        profile,
+        ...(consent ? { consentScopeRevision: consent } : {}),
+        expectedRevision: current.permission_revision,
+      });
     });
-  };
 
   it("Full access copies an outside file_path with no ask, under its recorded auto-grant", async () => {
     const conv = await createConv(owner, orgId, agentId);
@@ -1102,16 +1107,18 @@ describe("GenerateImage on the activated permission review", () => {
     const seen = providerCalls();
     let n = 1;
     const asMember = async (input: Record<string, unknown>) => {
-      await k.app.get(EventLog).append(conv, [
-        {
-          type: "user_message",
-          payload: {
-            content: [{ type: "text", text: `tool:GenerateImage:${JSON.stringify(input)}` }],
-            authorAccountId: otherId,
+      await withOrgScope(orgId, async () => {
+        await k.app.get(EventLog).append(conv, [
+          {
+            type: "user_message",
+            payload: {
+              content: [{ type: "text", text: `tool:GenerateImage:${JSON.stringify(input)}` }],
+              authorAccountId: otherId,
+            },
           },
-        },
-      ]);
-      await k.app.get(RunQueue).ensureRun(conv);
+        ]);
+        await k.app.get(RunQueue).ensureRun(conv);
+      });
       await waitForTerminal(db, conv, ++n, 30_000);
       return ofType(await eventsOf(db, conv), "tool_result").at(-1) as ToolResultEvent;
     };

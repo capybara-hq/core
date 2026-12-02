@@ -18,19 +18,13 @@ import type { CaseSnapshot } from "../../src/evals/snapshot.js";
 import { COMPACTION_SETTINGS } from "../../src/identity/settings.js";
 import { buildModelRequest } from "../../src/runtime/context/build.js";
 import { compactionPlan } from "../../src/runtime/context/compaction.js";
-import {
-  devicePathsChange,
-  devicePathsChangeFromPayload,
-  devicePathsIdemKey,
-  devicePathsLevel,
-  devicePathsText,
-  type LegacyDevicePathsPayload,
-} from "../../src/runtime/context/device-paths.js";
+import { devicePathsChangeFromPayload } from "../../src/runtime/context/device-paths.js";
 import {
   assertRecordedPermissionEvents,
   canonicalPermissionJson,
   managedDevicePathsHash,
   managedDevicePathsIdemKey,
+  managedDevicePathsText,
   permissionContextAt,
   permissionContextHash,
   permissionContextIdemKey,
@@ -39,7 +33,6 @@ import {
   permissionQuote,
   permissionSandboxHash,
   RecordedPermissionContextError,
-  readRecordedPermissionContext,
 } from "../../src/runtime/context/permission-profile.js";
 import { coversHost } from "../../src/sandbox/modes.js";
 
@@ -190,11 +183,10 @@ describe("recorded permission context", () => {
     }
     expect(thrown).toBeInstanceOf(RecordedPermissionContextError);
   });
-  it("live build keeps an unmarked path whose marker key is explicitly undefined", () => {
-    const legacy = { roots: paths.roots, permissionContextVersion: undefined };
-    expect(build([event("device_paths", legacy, 1)]).request.messages).toEqual([
-      { role: "system", content: devicePathsText({ roots: paths.roots }) },
-    ]);
+  it("live build refuses an unmarked device path", () => {
+    expect(() => build([event("device_paths", { roots: paths.roots }, 1)])).toThrow(
+      RecordedPermissionContextError,
+    );
   });
   it("restores the latest covered permission after paths and before plugins", () => {
     const result = build([
@@ -457,7 +449,7 @@ describe("text without a sandbox block and availability matrix", () => {
       ].join("\n"),
     );
     const unusual = { ...paths, workingRoot: '/a"<>&\u2028\u2029' };
-    expect(devicePathsText(unusual)).toBe(
+    expect(managedDevicePathsText(unusual)).toBe(
       'Device directories: workspace "/workspace", skills "/skills", temporary files "/tmp".\nSelected working directory: "/a\\"\\u003c\\u003e\\u0026\\u2028\\u2029". These paths do not grant access; the current permission context governs new operations.',
     );
   });
@@ -891,9 +883,6 @@ describe("canonical hashes and predecessor identity", () => {
     expect(devicePathsChangeFromPayload({ seq: 2, payload: second }, paths)?.idemKey).toBe(
       managedDevicePathsIdemKey(paths, 2),
     );
-    expect(
-      devicePathsChangeFromPayload({ seq: 1, payload: { roots: paths.roots } }, paths),
-    ).not.toBeNull();
     for (const seq of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN])
       expect(() => permissionContextIdemKey(supported, seq)).toThrow();
   });
@@ -1058,10 +1047,12 @@ describe("ordered history, summaries and original request metadata", () => {
     event("compaction_summary", { coversUpToSeq, text: "Summary" }, seq);
   it.each<[string, ConversationEvent[], number, (payload: Record<string, unknown>) => void]>([
     [
-      "an uncovered legacy path with marker 2",
-      [event("device_paths", { roots: paths.roots }, 1)],
+      "an uncovered path with no marker",
+      [event("device_paths", paths, 1)],
       1,
-      (p) => Object.assign(p, { permissionContextVersion: 2 }),
+      (p) => {
+        delete p.permissionContextVersion;
+      },
     ],
     [
       "an uncovered managed path with marker 2",
@@ -1122,19 +1113,6 @@ describe("ordered history, summaries and original request metadata", () => {
       expect(thrown).toMatchObject({ code: "eval.snapshot_invalid", status: 422 });
     },
   );
-  it("keeps unmarked historical paths replayable with their legacy text", () => {
-    const legacy = {
-      roots: paths.roots,
-      tier: "dev",
-      isolation: "sandbox",
-      network: "none",
-    } as const;
-    const { snap, callSeq } = recording([event("device_paths", legacy, 1)]);
-    const result = reconstructRequest(snap, callSeq, { model });
-    expect(result.drift).toEqual([]);
-    expect(result.meta).not.toHaveProperty("permissionContext");
-    expect(result.request.messages).toEqual([{ role: "system", content: devicePathsText(legacy) }]);
-  });
   it("cannot satisfy metadata from events after min(toSeq, callSeq - 1)", () => {
     for (const futureToSeq of [false, true]) {
       const { snap, callSeq } = recording();
@@ -1146,131 +1124,15 @@ describe("ordered history, summaries and original request metadata", () => {
   });
 });
 
-/** Bytes and keys produced by the base commit (94bc2dddd) helpers; historical logs keep them. */
-const legacyRootsLine =
-  "This device's directories: workspace /workspace, skills /skills (read only), temporary files /tmp. Use these paths in commands and tool calls.";
-const legacyMatrix: [string, Record<string, unknown>, string | null, string][] = [
-  ["roots only", {}, null, "8afd61ecbef8c4de"],
-  [
-    "strict sandbox",
-    { tier: "strict", isolation: "sandbox" },
-    "Sandbox level: strict. Only the organization's allowed domains are reachable; other domains need the user's approval.",
-    "9ec00bbe602a0f98",
-  ],
-  [
-    "strict unattended",
-    { tier: "strict", isolation: "sandbox", unattended: true },
-    "Sandbox level: strict. Only the organization's allowed domains are reachable; approvals are not available in a scheduled run, so other domains stay blocked.",
-    "53e6947b45444f6a",
-  ],
-  [
-    "dev sandbox without local facts",
-    { tier: "dev", isolation: "sandbox" },
-    "Sandbox level: development. Package registries and common developer hosts are reachable; other domains need the user's approval. Local servers and unix sockets work.",
-    "28637d57393a1fe2",
-  ],
-  [
-    "dev local facts",
-    { tier: "dev", isolation: "sandbox", localhost: "off-proxy-detected", unixSockets: "roots" },
-    "Sandbox level: development. Package registries and common developer hosts are reachable; other domains need the user's approval. Local servers are blocked on this machine because a local proxy was detected (the user can allow them on the device); unix sockets work under the device's directories only.",
-    "faa3d716c4d72d02",
-  ],
-  [
-    "open container",
-    { tier: "open", isolation: "sandbox", localhost: "on", unixSockets: "all-masked" },
-    "Sandbox level: open. Any public address is reachable. Local servers work; unix sockets work inside the device's container only.",
-    "411828ad28e6ab81",
-  ],
-  [
-    "open without sandbox",
-    { tier: "open", isolation: "none" },
-    "Sandbox level: open, without a sandbox. Commands run directly on the user's computer as the user, with their files, credentials and network; be careful with anything that deletes files or sends data out.",
-    "6f1093b66c0fb300",
-  ],
-  [
-    "network off",
-    { tier: "dev", isolation: "sandbox", network: "none" },
-    "Sandbox level: development. The network is switched off for this organization: no domain is reachable and approval requests cannot change that.",
-    "ba44d14b22c09651",
-  ],
-  [
-    "tier without isolation",
-    { tier: "strict" },
-    "Sandbox level: strict. Only the organization's allowed domains are reachable; other domains need the user's approval.",
-    "9ec00bbe602a0f98",
-  ],
-  [
-    "auto local",
-    {
-      mode: "auto",
-      allowedMode: "auto",
-      network: { kind: "allowlist", hosts: ["a.example.com"] },
-      local: true,
-    },
-    "Mode: auto. Commands run as the user on this machine, with their files, credentials and network; every command is reviewed and dangerous ones are blocked or need approval.",
-    "cff5540b9e34d187",
-  ],
-  [
-    "sandbox local",
-    {
-      mode: "sandbox",
-      allowedMode: "auto",
-      network: { kind: "allowlist", hosts: [] },
-      local: true,
-    },
-    "Mode: sandbox. Only the workspace, skills and temporary files are writable; the network reaches the allowed hosts.",
-    "b5082f56227562e5",
-  ],
-  [
-    "cloud public",
-    {
-      mode: "sandbox",
-      allowedMode: "sandbox",
-      network: { kind: "open-public", hosts: [] },
-      local: false,
-    },
-    "Mode: sandbox. Commands run in the device's container; outside it only public addresses are reachable (loopback, private and cloud metadata addresses are blocked).",
-    "e843762dbbff2c3c",
-  ],
-  [
-    "cloud allowlist",
-    { mode: "auto", allowedMode: "auto", network: { kind: "allowlist", hosts: ["a.example.com"] } },
-    "Mode: auto. Commands run in the device's container; outside it the network reaches the organization's allowlisted hosts.",
-    "cff5540b9e34d187",
-  ],
-];
-describe("historical device paths keep their exact bytes and keys", () => {
-  it.each(legacyMatrix)("%s renders, keys and compares as before", (_name, level, line, digest) => {
-    const p = { roots: paths.roots, ...level } as LegacyDevicePathsPayload;
-    const text = line === null ? legacyRootsLine : `${legacyRootsLine}\n${line}`;
-    expect(devicePathsText(p)).toBe(text);
-    expect(devicePathsIdemKey(p, 0)).toBe(`device_paths:${digest}:0`);
-    expect(devicePathsIdemKey(p, 7)).toBe(`device_paths:${digest}:7`);
-    const first = devicePathsChange(undefined, p.roots, "run", devicePathsLevel(p));
-    expect(first?.idemKey).toBe(`device_paths:${digest}:0`);
-    expect(devicePathsChangeFromPayload(undefined, p, "run")).toEqual(first);
-    expect(
-      devicePathsChange({ seq: 3, payload: p }, p.roots, undefined, devicePathsLevel(p)),
-    ).toBeNull();
-    expect(devicePathsChangeFromPayload({ seq: 3, payload: p }, p)).toBeNull();
-    expect(ConversationEventSchema.safeParse({ type: "device_paths", payload: p }).success).toBe(
-      true,
-    );
-    const result = build([event("device_paths", p, 1)]);
-    expect(result.request.messages).toEqual([{ role: "system", content: text }]);
-    expect(result.meta).not.toHaveProperty("permissionContext");
-  });
+describe("audit-only permission events", () => {
   it("leaves audit-only profile, review and approval events without text, metadata or drift", () => {
     const audit = [
-      event("device_paths", { roots: paths.roots, tier: "dev", isolation: "sandbox" }, 1),
       event("permission_profile_changed", { selectedProfile: "full-access" }, 2),
       event("permission_reviewed", {}, 3),
       event("approval_requested", {}, 4),
     ];
     const result = build(audit);
-    expect(result.request.messages.map((m) => m.content)).toEqual([
-      devicePathsText({ roots: paths.roots, tier: "dev", isolation: "sandbox" }),
-    ]);
+    expect(result.request.messages).toEqual([]);
     expect(result.meta).not.toHaveProperty("permissionContext");
     expect(result.meta.systemHash).toBe(build([]).meta.systemHash);
   });
@@ -2002,13 +1864,7 @@ describe("permission context v2: the device sandbox and the approver per crossin
   });
 });
 
-// Real deployments hold v1 rows: the log is never rewritten, a reader up-converts them to v2 with
-// `sandbox: null`, and the text, the hash and replay stay those of the up-converted form.
-describe("a stored v1 permission context", () => {
-  const v1 = (p: PermissionContextV2) => {
-    const { sandbox: _sandbox, ...rest } = structuredClone(p);
-    return { ...rest, version: 1 } as unknown as PermissionContextV2;
-  };
+describe("a current permission context without a sandbox block", () => {
   const preBranch = {
     "request-approval": expected,
     "approve-for-me":
@@ -2017,75 +1873,16 @@ describe("a stored v1 permission context", () => {
       'Permission context for new operations: Full access.\nThis context supersedes earlier device-mode descriptions for new operations.\nWorking directory: "/project".\nFilesystem: this device as the existing OS user; no additional OS privileges.\nNetwork: the host environment; restricted-profile host lists do not restrict Full access.\nOuter network boundary: the host environment.\nNo discretionary command approval; explicit policy, device-owner limits and OS permissions still apply.\nChanges apply to new operations. Work already started keeps its starting permissions. Actual owner or organization revocation may still stop affected work.',
   } satisfies Record<PermissionProfile, string>;
   it.each(Object.keys(preBranch) as PermissionProfile[])(
-    "a v2 context without a sandbox block and its v1 form render the pre-branch bytes: %s",
+    "a v2 context without a sandbox block retains its recorded text: %s",
     (profile) => {
       const p = snapshot(profile, "operation");
       expect(permissionContextText(p)).toBe(preBranch[profile]);
-      expect(permissionContextText(v1(p))).toBe(preBranch[profile]);
     },
   );
-  it("reads a payload recorded with a device location as its boundary, without read roots", () => {
-    const stored = {
-      ...v1(supported),
-      scope: {
-        location: "local",
-        workingRoot: "/project",
-        filesystem: {
-          kind: "scoped",
-          readDirectories: ["/project"],
-          writeDirectories: ["/project"],
-        },
-        network: { kind: "none" },
-        outerNetwork: { kind: "host-environment" },
-      },
-    };
-    expect(readRecordedPermissionContext(stored)).toEqual(supported);
-    const cloudBlock = {
-      boundary: "instance",
-      location: "cloud",
-      workingRoot: "/project",
-      network: { kind: "open-public", hostsCount: 0 },
-      outsideSandbox: false,
-      outerNetwork: { kind: "open-public" },
-    };
-    const read = readRecordedPermissionContext({
-      ...supported,
-      scope: {
-        location: "cloud",
-        workingRoot: "/project",
-        filesystem: {
-          kind: "scoped",
-          readDirectories: ["/", "/project"],
-          writeDirectories: ["/", "/project"],
-        },
-        network: { kind: "open-public" },
-        outerNetwork: { kind: "open-public" },
-      },
-      sandbox: cloudBlock,
-    });
-    expect(read.scope?.boundary).toBe("instance");
-    expect(read.sandbox).not.toHaveProperty("location");
-  });
-  it("reads as v2 with a null sandbox and hashes as that form", () => {
-    expect(readRecordedPermissionContext(v1(supported))).toEqual(supported);
-    expect(permissionContextHash(readRecordedPermissionContext(v1(supported)))).toBe(
-      permissionContextHash(supported),
-    );
-    expect(() => readRecordedPermissionContext({ ...v1(supported), version: 3 })).toThrow();
-    // a v1 payload never carried the block: one with the key is no v1 payload
-    expect(() => readRecordedPermissionContext({ ...v1(supported), sandbox: null })).toThrow();
-    // v1's own rules hold: Full access was device + environment
-    const scopedFull = v1({
-      ...supported,
-      selectedProfile: "full-access",
-      effectiveProfile: "full-access",
-    });
-    expect(() => readRecordedPermissionContext(scopedFull)).toThrow();
-  });
   it("renders in live build and after a summary, and a step replay has zero drift", () => {
     const events = [
-      event("permission_context", v1(supported), 1),
-      event("permission_context", v1(snapshot("approve-for-me", "operation")), 2),
+      event("permission_context", supported, 1),
+      event("permission_context", snapshot("approve-for-me", "operation"), 2),
       event("compaction_summary", { coversUpToSeq: 1, text: "Summary" }, 3),
     ];
     expect(() => assertRecordedPermissionEvents(events)).not.toThrow();

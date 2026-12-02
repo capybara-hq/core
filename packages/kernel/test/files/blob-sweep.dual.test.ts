@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   fakeExtensionEntry,
   startTestPostgres,
@@ -19,7 +19,6 @@ import {
   FileLibraryHashJob,
   FileLibraryKickoffJob,
 } from "../../src/files/hash-job.js";
-import { FileLibraryBackfill } from "../../src/files/library-backfill.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { scheduledTick } from "../../src/infra/schedule/cron-tick.js";
@@ -89,7 +88,6 @@ beforeAll(async () => {
   ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
     .id;
   orgId = await createOrgWithProviders(a, await session(a, "owner"));
-  expect(await a.app.get(FileLibraryBackfill).run()).toBe("copied");
 });
 
 afterAll(async () => {
@@ -165,8 +163,35 @@ async function quiet(stop: (k: TestKernel) => void, marker: string): Promise<voi
 }
 
 describe("blob sweep and hashing on two replicas", () => {
-  it("the daily sweep runs once per tick across replicas", async () => {
+  it("sweeps fresh deployments once across replicas and protects a shared blob", async () => {
+    expect(
+      await db
+        .selectFrom("deployment_settings")
+        .select("key")
+        .where("key", "=", "fileLibraryCopySettled")
+        .execute(),
+    ).toEqual([]);
     const ids = await orphans(3, "swept once");
+    const shared = await migrated("share is the only reference");
+    const shareId = randomUUID();
+    await db
+      .insertInto("file_shares")
+      .values({
+        id: shareId,
+        org_id: orgId,
+        code: shareId.replace(/-/g, "").slice(0, 10),
+        file_id: shared.fileId,
+        created_by: ownerId,
+        audience: "internal",
+        name: "snapshot.txt",
+        content_type: "text/plain",
+        size: 27,
+        blob_id: shared.blobId,
+      })
+      .execute();
+    await db.deleteFrom("files").where("id", "=", shared.fileId).execute();
+    await sql`UPDATE capybara.blobs SET created_at = now() - interval '2 days'
+      WHERE id = ${shared.blobId}`.execute(raw);
     await quiet(
       (k) => k.app.get(SchedulerRegistry).deleteCronJob(BLOB_SWEEP_JOB),
       `cron:${BLOB_SWEEP_JOB}:${scheduledTick(BLOB_SWEEP_CRON, Date.now()).tick}`,
@@ -180,6 +205,8 @@ describe("blob sweep and hashing on two replicas", () => {
     }
     expect(await statuses(ids)).toEqual(["deleting", "deleting", "deleting"]);
     expect(await owedDeletes(ids)).toBe(3);
+    expect(await statuses([shared.blobId])).toEqual(["ready"]);
+    expect(await owedDeletes([shared.blobId])).toBe(0);
   });
 
   it("sweeps running on both replicas at once release each blob once", async () => {

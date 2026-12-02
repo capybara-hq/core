@@ -68,15 +68,6 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
-  // `shares/share-objects.ts` SHARE_OBJECT_DELETE_JOB: owed before the file library by a share's
-  // refresh and revoke (`shareObjectDeleteJobId`); no longer owed, handled for rows owed before the
-  // deploy (a key a blob uses is never deleted)
-  "share-object-delete": {
-    queue: "cap-kernel-maintenance",
-    idempotent: "Deletes one object key; deleting a missing object is a no-op",
-    processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: { attempts: 10, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
-  },
   // `files/blob-objects.ts` BLOB_DELETE_JOB: owed with a blob turned `deleting` (an upload dropped
   // before use whose own blob nothing else points at; the blob sweep; a hashing merge's
   // duplicate), under `blobDeleteJobId`
@@ -122,16 +113,18 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
-  // `files/library-backfill.ts` FILE_LIBRARY_BACKFILL_JOB: the one-off catch-up copy, owed by the
-  // kickoff until it settled, under its own name as id
-  "file-library-backfill": {
+  // `conversations/event-org-backfill.ts` EVENT_ORG_BACKFILL_JOB: batched backfill of
+  // `conversation_events.org_id` from `conversations`, owed by the periodic kickoff under
+  // `eventOrgBackfillJobId(null)` and chained per 5,000-row batch under `eventOrgBackfillJobId(last)`
+  "conversation-events-org-backfill": {
     queue: "cap-kernel-maintenance",
     idempotent:
-      "Does nothing once the settled marker exists; the copy itself is idempotent and writes the marker in its own transaction",
+      "Locks up to 5,000 NULL org_id rows after its (conversation_id, seq) cursor with FOR UPDATE SKIP LOCKED and fills each from its conversation's org_id; rows already filled are skipped and the next batch is owed atomically under a deterministic cursor job id",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    // removed either way, so a later kickoff during a rolling deploy can owe the first batch again
     opts: {
       attempts: 5,
-      backoff: { type: "exponential", delay: 30000 },
+      backoff: { type: "exponential", delay: 5_000 },
       removeOnComplete: true,
       removeOnFail: true,
     },

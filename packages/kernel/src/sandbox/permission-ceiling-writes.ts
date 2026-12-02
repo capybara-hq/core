@@ -1,11 +1,25 @@
-import type { SandboxBrowseScope, SandboxOperationScope } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
-import type { Selectable } from "kysely";
+import {
+  type DeviceProjectReach,
+  narrowerProjectReach,
+  type PermissionProfile,
+  type SandboxBrowseScope,
+  type SandboxOperationScope,
+} from "@capybara-hq/plugin-sdk";
+import { Inject, Injectable, Optional } from "@nestjs/common";
+import { type Selectable, sql } from "kysely";
 import type { KernelSchemaDb, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import {
+  effectiveAllowedProfiles,
+  effectiveProjectReach,
+  orgDeviceSandboxOf,
+  readDeviceSandboxSettingsView,
+} from "./device-sandbox-settings.js";
 import { oweLoopbackRefreshes } from "./loopback-grant-records.js";
 import { coversHost } from "./modes.js";
 import {
@@ -31,6 +45,9 @@ export class PermissionCeilingWrites {
     @Inject(PermissionAuthorityLock) private readonly locks: PermissionAuthorityLock,
     @Inject(PermissionAuthorityEpochStore) private readonly epochs: PermissionAuthorityEpochStore,
     @Inject(OutboxService) private readonly outbox: OutboxService,
+    @Optional()
+    @Inject(KernelConfigService)
+    private readonly config?: Pick<KernelConfigService, "get" | "fieldSource">,
   ) {}
   @Transactional({ propagation: "mandatory" })
   async lock(
@@ -41,7 +58,10 @@ export class PermissionCeilingWrites {
   }
   /** The platform writer excludes every descendant; only these environments changed Full reach. */
   @Transactional({ propagation: "mandatory" })
-  async invalidateDeviceConsentUnderPlatform(deviceIds: readonly string[]): Promise<void> {
+  async invalidateDeviceConsentUnderPlatform(
+    deviceIds: readonly string[],
+    platformProfiles?: readonly PermissionProfile[],
+  ): Promise<void> {
     this.locks.assertHeld("platform", "platform", true);
     for (const id of deviceIds)
       await this.db
@@ -66,7 +86,8 @@ export class PermissionCeilingWrites {
         .orderBy("id")
         .forUpdate()
         .execute();
-      for (const root of roots) await this.resetRoot(root, {}, "platform");
+      for (const root of roots)
+        await this.resetRoot(root, {}, "platform", undefined, platformProfiles);
     }
   }
   @Transactional({ propagation: "mandatory" })
@@ -80,6 +101,8 @@ export class PermissionCeilingWrites {
           row: Selectable<SandboxOperationIntentsTable>,
         ) => boolean) = true,
     invalidateFullConsent = false,
+    refreshStartedServices = false,
+    platformProfiles?: readonly PermissionProfile[],
   ): Promise<void> {
     const id =
       level === "platform"
@@ -109,7 +132,7 @@ export class PermissionCeilingWrites {
       if (level === "device") roots = roots.where("device_id", "=", required(subject.deviceId));
       if (level === "root") roots = roots.where("id", "=", required(subject.rootConversationId));
       for (const root of await roots.orderBy("org_id").orderBy("id").forUpdate().execute())
-        await this.resetRoot(root, subject, level);
+        await this.resetRoot(root, subject, level, undefined, platformProfiles);
     }
     // every revoking writer may have narrowed the outside-sandbox ceiling: the refresh of each
     // live loopback grant set under the subject decides, and revokes the grants it now refuses
@@ -126,6 +149,7 @@ export class PermissionCeilingWrites {
           }),
         },
         `c${level}-${id}-${epoch}`,
+        refreshStartedServices,
       );
     if (!revoke) return;
     // Acknowledged background starts stay revocable by every actual revoking writer (deletion is
@@ -176,16 +200,114 @@ export class PermissionCeilingWrites {
       });
     }
   }
+  /** Full access consent only grows where the org inherits the widened platform reach. */
+  @Transactional({ propagation: "mandatory" })
+  async invalidateProjectReachWideningLocked(
+    before: DeviceProjectReach,
+    after: DeviceProjectReach,
+    platformProfiles?: readonly PermissionProfile[],
+  ): Promise<void> {
+    if (narrowerProjectReach(before, after) === after) return;
+    this.locks.assertHeld("platform", "platform", true);
+    // org-filter: deployment-wide: the platform reach ceiling applies to devices of every org.
+    await asPlatform("invalidate consent for wider project reach", async () => {
+      const rows = await this.db
+        .selectFrom("devices as d")
+        .innerJoin("orgs as o", "o.id", "d.org_id")
+        .select(["d.id", "o.settings"])
+        .where("o.deleted_at", "is", null)
+        .where("d.deleted_at", "is", null)
+        .execute();
+      await this.invalidateDeviceConsentUnderPlatform(
+        rows
+          .filter(({ settings }) => {
+            const reach = orgDeviceSandboxOf(settings).projectReach;
+            return effectiveProjectReach(before, reach) !== effectiveProjectReach(after, reach);
+          })
+          .map(({ id }) => id),
+        platformProfiles,
+      );
+    });
+  }
+
+  /** Selected profiles removed by an org or platform ceiling reset before the writer commits. */
+  @Transactional({ propagation: "mandatory" })
+  async reconcileAllowedProfilesLocked(
+    subject: AuthoritySubject,
+    level: "platform" | "org",
+    before: readonly PermissionProfile[],
+    after: readonly PermissionProfile[],
+  ): Promise<void> {
+    this.locks.assertHeld(level, level === "platform" ? "platform" : required(subject.orgId), true);
+    const removed = before.filter((profile) => !after.includes(profile));
+    if (removed.length === 0) return;
+
+    const roots = this.db
+      .selectFrom("conversations")
+      .selectAll()
+      .where("parent_conversation_id", "is", null);
+    const resetRoots = async (query: typeof roots) => {
+      for (const root of await query.orderBy("org_id").orderBy("id").forUpdate().execute())
+        await this.resetRoot(root, subject, level, "request-approval");
+    };
+
+    if (level === "org") {
+      await resetRoots(
+        roots
+          .where("org_id", "=", required(subject.orgId))
+          .where("permission_profile", "in", removed),
+      );
+      return;
+    }
+
+    // org-filter: deployment-wide: only the platform writer can remove profiles across orgs.
+    await asPlatform("reconcile permission profiles across orgs", async () => {
+      const orgs = await this.db
+        .selectFrom("orgs")
+        .select(["id", "settings"])
+        .where("deleted_at", "is", null)
+        .execute();
+      const orgProfiles = orgs.map(({ id, settings }) => ({
+        id,
+        profiles: orgDeviceSandboxOf(settings).allowedProfiles,
+      }));
+      const affected = removed
+        .map((profile) => ({
+          profile,
+          orgIds: orgProfiles
+            .filter(({ profiles }) => profiles === undefined || profiles.includes(profile))
+            .map(({ id }) => id),
+        }))
+        .filter(({ orgIds }) => orgIds.length > 0);
+      if (affected.length === 0) return;
+      await resetRoots(
+        roots.where((eb) =>
+          eb.or(
+            affected.map(({ profile, orgIds }) =>
+              eb.and([
+                eb("permission_profile", "=", profile),
+                eb("org_id", "=", sql<string>`ANY(${orgIds}::text[])`),
+              ]),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
   private async resetRoot(
     root: Selectable<import("../db/kernel-schema.js").ConversationsTable>,
     subject: AuthoritySubject,
     level: "platform" | "org" | "device" | "root",
+    forcedProfile?: PermissionProfile,
+    platformProfiles?: readonly PermissionProfile[],
   ): Promise<void> {
+    const profile = forcedProfile ?? (await this.fallbackProfile(root.org_id, platformProfiles));
     const revision = root.permission_revision + 1;
     await this.db
       .updateTable("conversations")
       .set({
-        permission_profile: "approve-for-me",
+        permission_profile: profile,
         permission_consent: null,
         permission_revision: revision,
       })
@@ -197,15 +319,40 @@ export class PermissionCeilingWrites {
         orgId: root.org_id,
         rootConversationId: root.id,
         deviceId: root.device_id,
-        oldProfile: "full-access",
-        newProfile: "approve-for-me",
+        oldProfile: root.permission_profile,
+        newProfile: profile,
         revision,
         scopeRevision: null,
         actorAccountId: null,
-        reason: "authority-changed",
+        reason:
+          forcedProfile !== undefined
+            ? level === "platform"
+              ? "platform-profile-ceiling"
+              : "org-profile-ceiling"
+            : "authority-changed",
       },
       { subject, level },
     );
+  }
+  private async fallbackProfile(
+    orgId: string,
+    platformProfiles?: readonly PermissionProfile[],
+  ): Promise<PermissionProfile> {
+    if (platformProfiles === undefined) {
+      if (this.config === undefined) throw new Error("Profile changes require the kernel config");
+      platformProfiles = (await readDeviceSandboxSettingsView(this.db.db, this.config))
+        .allowedProfiles.value;
+    }
+    const org = await this.db
+      .selectFrom("orgs")
+      .select("settings")
+      .where("id", "=", orgId)
+      .executeTakeFirst();
+    const profiles = effectiveAllowedProfiles(
+      platformProfiles,
+      orgDeviceSandboxOf(org?.settings).allowedProfiles,
+    );
+    return profiles.includes("approve-for-me") ? "approve-for-me" : "request-approval";
   }
 }
 /**
@@ -235,8 +382,7 @@ export const needsFullCeiling = (scope: SandboxOperationScope | SandboxBrowseSco
   requiresFullExecution(scope);
 
 /**
- * The devices that follow their org's network default (no network choice of their own and no B1
- * allowlist snapshot), with their org, whatever their provider: what narrowing a default
+ * The devices that follow their org's network default (no network choice of their own), with their org, whatever their provider: what narrowing a default
  * (`devices.network.default` or an org's `deviceNetwork.default`, open to allowlist) moves to the
  * allowlist, so their running open-network work is revoked.
  */
@@ -246,16 +392,12 @@ export async function devicesFollowingDefault(
 ): Promise<Map<string, string>> {
   let q = db
     .selectFrom("devices")
-    .select(["id", "org_id", "outer_network"])
+    .select(["id", "org_id"])
     .where("network_mode", "is", null)
     .where("deleted_at", "is", null);
   if (orgId !== undefined) q = q.where("org_id", "=", orgId);
   const rows = await q.execute();
-  return new Map(
-    rows
-      .filter((r) => (r.outer_network as { kind?: unknown } | null)?.kind !== "allowlist")
-      .map((r) => [r.id, r.org_id]),
-  );
+  return new Map(rows.map((r) => [r.id, r.org_id]));
 }
 
 /**
@@ -276,4 +418,13 @@ export function hostsNarrowed(
       !orgHosts.some((pattern) => coversHost(pattern.toLowerCase(), host.toLowerCase())) &&
       !(row.granted_hosts.includes(host) && grantable(host)),
   );
+}
+
+/** A scope admitted under a wider reach must drain before narrower work is dispatched. */
+export function reachNarrowed(
+  scope: SandboxOperationScope | SandboxBrowseScope,
+  next: DeviceProjectReach,
+): boolean {
+  const previous = scope.projectReach?.ceiling ?? "machine";
+  return previous !== next && narrowerProjectReach(previous, next) === next;
 }

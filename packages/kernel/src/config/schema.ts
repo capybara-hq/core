@@ -8,6 +8,7 @@ import {
   validateAllowHost,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
+import { AllowedProfilesSchema } from "../conversations/permission-profiles.schemas.js";
 import { LOG_FORMATS, LOG_LEVELS } from "../log.js";
 import { noProxyEntryProblem, proxyUrlProblem } from "../net/proxy.js";
 import { privateHostEntryProblem } from "../net/public-address.js";
@@ -360,7 +361,27 @@ export const KernelConfigSchema = z.strictObject({
       url: z
         .string()
         .min(1)
-        .meta(meta({ secret: true, description: "PostgreSQL connection URL" })),
+        .meta(meta({ secret: true, description: "PostgreSQL runtime connection URL" })),
+      migrationUrl: z
+        .string()
+        .min(1)
+        .optional()
+        .meta(
+          meta({
+            secret: true,
+            description: "PostgreSQL owner connection URL for capybara migrate only",
+          }),
+        ),
+      extensionsUrl: z
+        .string()
+        .min(1)
+        .optional()
+        .meta(
+          meta({
+            secret: true,
+            description: "PostgreSQL connection URL for the shared extension login",
+          }),
+        ),
       poolMax: z
         .number()
         .int()
@@ -2165,8 +2186,7 @@ export const KernelConfigSchema = z.strictObject({
        * deployment setting the super admin changes in the admin console (`devicesOutsideSandbox`);
        * the startup config wins over it, so this field is optional with no schema default (the
        * default `allowed` is applied by `readDeviceSandboxSettings`: a schema default would be
-       * indistinguishable from a value the config source set). The old keys `devices.fullAccess`
-       * and `devices.autoMode` are refused with the conversion message (`config/load.ts`).
+       * indistinguishable from a value the config source set).
        */
       outsideSandbox: z
         .enum(["allowed", "off"])
@@ -2175,7 +2195,7 @@ export const KernelConfigSchema = z.strictObject({
           meta({
             hot: true,
             description:
-              "Whether a device may be granted running a call outside its sandbox (default allowed): a person, the review model or Auto then approves such an escalation per call, within the organization's and the device owner's settings; off refuses every escalation, and devices only run in their sandbox. An organization may turn it off and follow the platform. Set here, it is read-only in the admin console. Replaces devices.fullAccess (CAPYBARA_DEVICES__FULL_ACCESS) and devices.autoMode, which are refused: rename them (the same values; off also needs devices.network.ceiling: allowlist to keep devices on the allowlist), or convert a config file with capybara config migrate-permissions",
+              "Whether a device may be granted running a call outside its sandbox (default allowed): a person, the review model or Auto then approves such an escalation per call, within the organization's and the device owner's settings; off refuses every escalation, and devices only run in their sandbox. An organization may turn it off and follow the platform. Set here, it is read-only in the admin console.",
           }),
         ),
       /**
@@ -2222,6 +2242,27 @@ export const KernelConfigSchema = z.strictObject({
                 hot: true,
                 description:
                   "The widest sandbox network an organization or a device may choose (default open). Set it to allowlist for egress control: every device then reaches only the hosts of sandbox.limits.allowHosts and its organization's list. Set here, it is read-only in the admin console",
+              }),
+            ),
+        })
+        .prefault({} as never),
+      allowedProfiles: AllowedProfilesSchema.optional().meta(
+        meta({
+          hot: true,
+          description:
+            "Permission profiles members may choose; Request approval is always available. Set here, it is read-only in the admin console",
+        }),
+      ),
+      projectReach: z
+        .strictObject({
+          ceiling: z
+            .enum(["workspace", "paths", "machine"])
+            .optional()
+            .meta(
+              meta({
+                hot: true,
+                description:
+                  "The maximum project reach of a device, from workspace to owner-approved paths to the machine. Set here, it is read-only in the admin console",
               }),
             ),
         })

@@ -107,36 +107,45 @@ const enableOf = (tool: string, locale: "zh" | "en" = "en") =>
   DESIGN[locale].enableOf.replace("{tool}", tool);
 
 describe("连接器列表（ListPage，卡片）", () => {
-  it.each(LOCALES)("列出连接器；管理员有「添加连接器」，点击卡片进入详情（%s）", async (locale) => {
-    const m = msgs[locale];
-    stubApi({
-      "GET /api/v1/orgs/o1/connectors": () => json(200, { connectors: [summary()] }),
-      [COMPONENTS]: () => json(200, { components: [] }),
-    });
-    const { container } = await renderList({ locale });
-    expect(container.querySelector('[data-template="ListPage"]')).not.toBeNull();
-    const list = await screen.findByRole("list", { name: m.connectors.title });
-    const card = within(list).getByRole("listitem");
-    expect(card.textContent).toContain(m.connectors.auth.none);
-    expect(within(card).getByText(m.connectors.status.active)).toBeTruthy();
-    expect(screen.getByRole("link", { name: m.connectors.new }).getAttribute("href")).toBe(
-      "/connectors/install",
-    );
-    expect(within(card).getByRole("link", { name: "Fixture" }).getAttribute("href")).toBe(
-      "/connectors/app1",
-    );
-  });
+  it.each(LOCALES)(
+    "shows the description, connector cards and add link for admins (%s)",
+    async (locale) => {
+      const m = msgs[locale];
+      stubApi({
+        "GET /api/v1/orgs/o1/connectors": () => json(200, { connectors: [summary()] }),
+        [COMPONENTS]: () => json(200, { components: [] }),
+      });
+      const { container } = await renderList({ locale });
+      expect(container.querySelector('[data-template="ListPage"]')).not.toBeNull();
+      expect(screen.getByText(m.connectors.description)).toBeTruthy();
+      const list = await screen.findByRole("list", { name: m.connectors.title });
+      const card = within(list).getByRole("listitem");
+      expect(card.textContent).toContain(m.connectors.auth.none);
+      expect(within(card).getByText(m.connectors.status.active)).toBeTruthy();
+      expect(screen.getByRole("link", { name: m.connectors.new }).getAttribute("href")).toBe(
+        "/connectors/install",
+      );
+      expect(within(card).getByRole("link", { name: "Fixture" }).getAttribute("href")).toBe(
+        "/connectors/app1",
+      );
+    },
+  );
 
-  it("普通成员看不到「添加连接器」；空状态", async () => {
-    stubApi({
-      "GET /api/v1/orgs/o1/connectors": () => json(200, { connectors: [] }),
-      [COMPONENTS]: () => json(200, { components: [] }),
-    });
-    await renderList({ me: MEMBER });
-    expect(await screen.findByText(en.connectors.empty)).toBeTruthy();
-    expect(screen.queryByRole("link", { name: en.connectors.new })).toBeNull();
-    expect(screen.queryByRole("button", { name: en.connectors.new })).toBeNull();
-  });
+  it.each(LOCALES)(
+    "shows the same description and empty state for members (%s)",
+    async (locale) => {
+      const m = msgs[locale].connectors;
+      stubApi({
+        "GET /api/v1/orgs/o1/connectors": () => json(200, { connectors: [] }),
+        [COMPONENTS]: () => json(200, { components: [] }),
+      });
+      await renderList({ me: MEMBER, locale });
+      expect(screen.getByText(m.description)).toBeTruthy();
+      expect(await screen.findByText(m.empty)).toBeTruthy();
+      expect(screen.queryByRole("link", { name: m.new })).toBeNull();
+      expect(screen.queryByRole("button", { name: m.new })).toBeNull();
+    },
+  );
 });
 
 describe("/connectors: a card per connector and per template of a plugin on in the org", () => {
@@ -379,7 +388,7 @@ describe("/connectors: a card per connector and per template of a plugin on in t
     await renderList();
     const slack = await cardOf("Slack workspace");
     // not a dead "on": what is missing, and the way to make it
-    expect(within(slack).queryByText(en.orgComponents.state.on)).toBeNull();
+    expect(within(slack).queryByText(en.plugins.state.on)).toBeNull();
     expect(within(slack).getByText(en.connectors.setup.noConnector)).toBeTruthy();
     expect(within(slack).getByText(en.connectors.setup.noConnectorHint)).toBeTruthy();
     expect(within(slack).queryByRole("link", { name: en.connectors.setup.configure })).toBeNull();
@@ -939,7 +948,7 @@ describe("连接器详情（DetailPage）", () => {
     });
     const { container } = await renderDetail({ locale });
     expect(container.querySelector('[data-template="DetailPage"]')).not.toBeNull();
-    const policy = await screen.findByRole("combobox", { name: policyOf("delete_item", locale) });
+    expect(screen.queryByRole("combobox", { name: policyOf("delete_item", locale) })).toBeNull();
     const tabs = screen.getByRole("tablist", { name: m.connectors.detail.tabsLabel });
     expect(
       within(tabs)
@@ -952,12 +961,8 @@ describe("连接器详情（DetailPage）", () => {
       m.connectors.detail.tabs.settings,
     ]);
     const user = userEvent.setup();
-    await pickOption(policy, "deny", user);
-    expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({
-      tools: { delete_item: { defaultPolicy: "deny" } },
-    });
     await user.click(screen.getByRole("switch", { name: enableOf("delete_item", locale) }));
-    expect(bodyOf(calls.filter((c) => c.method === "PATCH")[1])).toEqual({
+    expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({
       tools: { delete_item: { status: "disabled" } },
     });
     // the facts are the column's first block (no right pane): connector, endpoint, auth,
@@ -1105,7 +1110,7 @@ describe("连接器详情（DetailPage）", () => {
     },
   );
 
-  it("普通成员：工具策略只读，没有删除", async () => {
+  it("a member can read tool status and cannot change it or delete the connector", async () => {
     stubApi({
       "GET /api/v1/orgs/o1/connectors/app1": () =>
         json(200, {
@@ -1118,9 +1123,7 @@ describe("连接器详情（DetailPage）", () => {
         }),
     });
     await renderDetail({ me: MEMBER });
-    // the policy is text, the switch is not drawn; an off tool says so in its note
-    expect(await screen.findByText(en.connectors.policy.allow)).toBeTruthy();
-    expect(screen.getByText(en.connectors.policy.ask)).toBeTruthy();
+    expect(await screen.findByText("search")).toBeTruthy();
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.queryByRole("button", { name: en.connectors.detail.refresh })).toBeNull();
@@ -1674,13 +1677,14 @@ describe("the connectors pages render on the server (web-SSR spec §6)", () => {
       if (document.querySelector('[data-template="ListPage"]') === null) throw new Error("no page");
     });
     expect(document.querySelector("[aria-busy='true']")).not.toBeNull();
+    expect(screen.getByText(en.connectors.description)).toBeTruthy();
     expect(screen.queryByText("Fixture")).toBeNull();
     await act(async () => release());
     expect(await screen.findByText("Fixture")).toBeTruthy();
     await vi.waitFor(() => expect(document.querySelector("[aria-busy='true']")).toBeNull());
   });
 
-  it("/connectors: no org renders nothing; setup goes home", async () => {
+  it("/connectors: no org renders nothing and setup allows the page", async () => {
     const none = await renderRouteWithCache("/connectors", routes, {
       me: { ...ME, currentOrgId: null },
     });
@@ -1688,7 +1692,8 @@ describe("the connectors pages render on the server (web-SSR spec §6)", () => {
     expect(document.body.textContent).toBe("");
     cleanup();
     await renderRouteWithCache("/connectors", routes, { readiness: NOT_READY });
-    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/"));
+    expect(within(screen.getByRole("list", { name: en.connectors.title })).getByText("Fixture"));
+    expect(router.replace).not.toHaveBeenCalled();
   });
 
   it("/connectors/<id>: a first render from the hydrated cache makes no browser read (guests too)", async () => {
@@ -1738,7 +1743,7 @@ describe("the connectors pages render on the server (web-SSR spec §6)", () => {
     expect(screen.getByRole("heading", { level: 1, name: en.notFound.title })).toBeTruthy();
   });
 
-  it("/connectors/<id>: no org renders nothing; setup goes home", async () => {
+  it("/connectors/<id>: no org renders nothing and setup allows the page", async () => {
     const none = await renderRouteWithCache("/connectors/app1", routes, {
       me: { ...ME, currentOrgId: null },
     });
@@ -1746,7 +1751,8 @@ describe("the connectors pages render on the server (web-SSR spec §6)", () => {
     expect(document.body.textContent).toBe("");
     cleanup();
     await renderRouteWithCache("/connectors/app1", routes, { readiness: NOT_READY });
-    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/"));
+    expect(screen.getByRole("heading", { level: 1, name: "Fixture" })).toBeTruthy();
+    expect(router.replace).not.toHaveBeenCalled();
   });
 });
 

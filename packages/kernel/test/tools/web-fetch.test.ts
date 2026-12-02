@@ -15,6 +15,7 @@ import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { OrgOverrides } from "../../src/extensions/org-overrides.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   WEB_FETCH_SPEC,
   type WebFetchDeps,
@@ -85,7 +86,10 @@ beforeEach(async () => {
 
 /** Enables `plugin` in `org` with the org's copy holding its token (the platform leaves it empty). */
 const enable = async (org: string, plugin: string, token = "tok") => {
-  await k.app.get(OrgExtensionConfigs).put(org, plugin, { enabled: true }, ownerId);
+  // under the org's scope, as the org guard sets it for the switch route
+  await withOrgScope(org, () =>
+    k.app.get(OrgExtensionConfigs).put(org, plugin, { enabled: true }, ownerId),
+  );
   await k.app.get(OrgOverrides).save(org, plugin, { token }, [], { accountId: ownerId });
 };
 
@@ -290,9 +294,11 @@ describe("WebFetch: fetching", () => {
     const real = k.app.get(KernelConfigService);
     expect(real.get().web.fetch.timeoutMs).toBe(180_000);
     await enable(orgId, "fake-web");
-    const { tools } = await k.app
-      .get(ToolRegistry)
-      .forAgent(orgId, { source: "web", disabledTools: builtinsOff("WebFetch") });
+    const { tools } = await withOrgScope(orgId, () =>
+      k.app
+        .get(ToolRegistry)
+        .forAgent(orgId, { source: "web", disabledTools: builtinsOff("WebFetch") }),
+    );
     const resolved = tools.find((t) => t.key === "WebFetch");
     expect(resolved?.timeoutMs?.({ url: "https://example.com/", prompt: "p" })).toBe(180_000);
     let ms = 1234;

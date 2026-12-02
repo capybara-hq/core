@@ -30,7 +30,6 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { createLogger } from "../../src/log.js";
-import { FORBIDDEN_TOOLS_UNREADABLE_ERROR } from "../../src/orgs/settings.service.js";
 import { assistantIdemKey, modelCallIdemKey } from "../../src/runtime/model-call.js";
 import type { ApprovalsService } from "../../src/tools/approvals.service.js";
 import { type ConnectorAuth, CredentialMissing } from "../../src/tools/credentials.js";
@@ -53,7 +52,7 @@ import {
 
 /**
  * Automations spec §7 (Task 7): the policy of unattended runs (task grants, `unattendedAsk`,
- * `forbiddenTools`, skill changes through the Platform tool, the other waits for a person) and trial runs, whose approvals
+ * unattended organization denials, skill changes through the Platform tool, the other waits for a person) and trial runs, whose approvals
  * become task grants. Runs the real pipeline with the default policy (`createDecidePolicy`).
  */
 
@@ -271,16 +270,15 @@ function pipeline(): ToolPipeline {
     questions: questionsFor(db, eventLog, config),
     config,
     log: silent,
-    // what OrgToolSwitches.isToolOff reads: the org's `enabled = false` rows
+    // The org's broad tool denial.
     switches: {
       isToolOff: async (orgId, plugin, tool) =>
         (await db
-          .selectFrom("org_tool_switches")
-          .select("tool")
+          .selectFrom("org_tool_policies")
+          .select("tool_key")
           .where("org_id", "=", orgId)
-          .where("plugin", "=", plugin)
-          .where("tool", "=", tool)
-          .where("enabled", "=", false)
+          .where("tool_key", "=", `plugin__${plugin}__${tool}`)
+          .where("policy", "=", "deny")
           .executeTakeFirst()) !== undefined,
     },
   };
@@ -540,7 +538,15 @@ describe("unattended runs (spec §7)", () => {
   });
 
   it("forbidden tool is denied even with a grant", async () => {
-    await setAutomationSettings({ forbiddenTools: [GATED.key] });
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: seed.orgId,
+        tool_key: GATED.key,
+        policy: "allow",
+        unattended_policy: "deny",
+      })
+      .execute();
     await grant(GATED);
     const { evs } = await runCalls([{ id: "c1", name: GATED.key, input: {} }]);
     expect(calls).toEqual([]);
@@ -549,21 +555,6 @@ describe("unattended runs (spec §7)", () => {
       content: `Tool ${GATED.key} is denied by policy.`,
     });
     // a deny is not a missing grant: the owner cannot add it
-    expect(await missingGrants()).toEqual([]);
-  });
-
-  it("an unreadable forbidden tool list refuses every call (fails closed)", async () => {
-    await setAutomationSettings({ forbiddenTools: "not a list" });
-    await grant(GATED);
-    const { evs } = await runCalls([
-      { id: "c1", name: GATED.key, input: {} },
-      { id: "c2", name: ASK_USER.key, input: {} },
-    ]);
-    expect(calls).toEqual([]);
-    expect(resultsOf(evs).map((r) => [r.isError, r.content])).toEqual([
-      [true, FORBIDDEN_TOOLS_UNREADABLE_ERROR],
-      [true, FORBIDDEN_TOOLS_UNREADABLE_ERROR],
-    ]);
     expect(await missingGrants()).toEqual([]);
   });
 
@@ -634,12 +625,19 @@ describe("unattended runs (spec §7)", () => {
 
   it("a grant never overrides an org admin's tool switch-off", async () => {
     await grant(GATED);
-    await sql`INSERT INTO capybara.org_tool_switches (org_id, plugin, tool, enabled, updated_by)
-      VALUES (${seed.orgId}, 'probe', 'gated', false, ${seed.accountId})`.execute(raw);
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: seed.orgId,
+        tool_key: GATED.key,
+        policy: "deny",
+        unattended_policy: "allow",
+      })
+      .execute();
     const { evs } = await runCalls([{ id: "c1", name: GATED.key, input: {} }]);
     expect(calls).toEqual([]);
     expect(resultsOf(evs)[0]).toMatchObject({ isError: true });
-    expect(resultsOf(evs)[0]?.content).toContain("turned off");
+    expect(resultsOf(evs)[0]?.content).toContain("denied by policy");
   });
 
   it("sub-agent of a scheduled run uses the task's grants", async () => {
@@ -853,7 +851,15 @@ describe("trial runs (spec §7)", () => {
   });
 
   it("a forbidden tool approved in a trial is not kept", async () => {
-    await setAutomationSettings({ forbiddenTools: [GATED.key] });
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: seed.orgId,
+        tool_key: GATED.key,
+        policy: "allow",
+        unattended_policy: "deny",
+      })
+      .execute();
     await askAndDecide(GATED, seed.accountId, "once");
     expect(await store.listGrants(db, taskId)).toEqual([]);
   });
@@ -869,11 +875,10 @@ describe("trial runs (spec §7)", () => {
   });
 
   it("a tool whose base key the org forbids is not kept through its per-call key", async () => {
-    await setAutomationSettings({ forbiddenTools: [GATED.key] });
     expect(
       grantRefusalOf(`${GATED.key}:op`, GATED, {
         role: "member",
-        forbiddenTools: [GATED.key],
+        orgPolicy: "deny",
       })?.code,
     ).toBe("forbidden");
   });

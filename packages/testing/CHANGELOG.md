@@ -1,5 +1,59 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.53
+
+### Patch Changes
+
+- 279c500: Scope identity and catalog queries at verified tenant boundaries and explicitly mark
+  deployment-wide operations. Remove the integration scope exceptions covered by the fixes and
+  make direct configuration test calls use their expected tenant or platform scope.
+- f03ceab: Scope automation, directory, channel and device work to its owning organization. Warn when an
+  old maintenance job has no remaining owner, and remove the verified integration scope exceptions.
+- 0768c21: Use verified organization scopes for public shares, OAuth callbacks, extension routes and push
+  fanout. Read deployment health in platform scope and tighten the integration scope ratchet.
+- 3179f31: Resolve the org for queued usage and maintenance work from persisted records. Scope orphan repair
+  and direct runtime test fixtures to their verified orgs, and remove the integration scope
+  exceptions covered by these changes.
+- Updated dependencies [5770323]
+- Updated dependencies [5770323]
+- Updated dependencies [d9d7935]
+- Updated dependencies [cacb766]
+- Updated dependencies [88a420d]
+- Updated dependencies [816eb71]
+- Updated dependencies [279c500]
+- Updated dependencies [a486928]
+- Updated dependencies [f03ceab]
+- Updated dependencies [0768c21]
+- Updated dependencies [3179f31]
+- Updated dependencies [e01f219]
+  - @capybara-hq/kernel@0.1.0-rc.124
+  - @capybara-hq/plugin-sdk@0.1.0-rc.97
+  - @capybara-hq/plugin-tools@0.1.0-rc.28
+
+## 0.1.0-rc.52
+
+### Patch Changes
+
+- 6e3f0ce: Check scope on org-owned queries in kernel integration tests. Scope session membership reads, personal tokens, org creation and selection, invitation acceptance and deployment config loading explicitly.
+  
+  Limit deferred queries to their observed test files, prevent additions to the temporary baseline, and report unused entries after the full main run.
+  
+  Carry the org scope through run, title, prompt suggestion and channel delivery jobs, background wake events, and catalog scope sync.
+- d4253c8: Sweep eligible file blobs without a backfill marker, keep current share references fenced, and
+  remove pre-release file, share, attachment, and org extension config compatibility.
+  
+  Remove the integration scope exception for the retired share cleanup handler.
+- Updated dependencies [84628a3]
+- Updated dependencies [1d72888]
+- Updated dependencies [6e3f0ce]
+- Updated dependencies [b2abd56]
+- Updated dependencies [d4253c8]
+- Updated dependencies [daad799]
+- Updated dependencies [be24e4e]
+  - @capybara-hq/kernel@0.1.0-rc.122
+  - @capybara-hq/plugin-sdk@0.1.0-rc.96
+  - @capybara-hq/plugin-tools@0.1.0-rc.28
+
 ## 0.1.0-rc.51
 
 ### Patch Changes

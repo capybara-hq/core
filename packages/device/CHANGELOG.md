@@ -1,5 +1,34 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.53
+
+### Patch Changes
+
+- 3061731: Wait for Docker to finish removing a cancelled helper container and report removal failures.
+
+## 0.1.0-rc.52
+
+### Patch Changes
+
+- cacb766: Negotiate generation-bound project reach over dial-in and apply it to local device work. Keep
+  protocol 6 interoperable when the deployment uses the default machine ceiling.
+
+## 0.1.0-rc.51
+
+### Patch Changes
+
+- 8f9b70e: Default new local device connections to project-path reach with an empty list.
+- 1d72888: Remove release-candidate sandbox retirement, cloud snapshots, and device retirement proof.
+  Keep managed task recovery on exact operation references and confirmed instance destruction.
+  
+  Treat `device_instance_destructions` rows created before migration 0206 as unconfirmed. The 0207
+  confirmation migration also leaves every existing row unconfirmed. Revocations supported only
+  by those rows stay unverified and cannot settle until exact provider evidence is available.
+  
+  Stop automatic managed revocation retries after the delivery budget is exhausted. A dead letter
+  preserves the exact revocation for operators, and affected tasks show an unknown end status with
+  a prompt to check the device directly.
+
 ## 0.1.0-rc.50
 
 ### Patch Changes

@@ -271,6 +271,28 @@
   color: var(--cb-ink);
   font-weight: 600;
 }
+/* An item that cannot open yet: muted, no hover, its reason under the label. */
+.cb-settings-nav-item[data-disabled="true"] {
+  height: auto;
+  min-height: 30px;
+  padding-block: var(--cb-space-1);
+  color: var(--cb-faint);
+  cursor: default;
+}
+.cb-settings-nav-item[data-disabled="true"]:hover {
+  background: none;
+  color: var(--cb-faint);
+}
+.cb-settings-nav-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.cb-settings-nav-reason {
+  font-size: var(--cb-type-micro-size);
+  line-height: var(--cb-type-micro-line);
+  color: var(--cb-faint);
+}
 .cb-settings-nav-count {
   font-size: var(--cb-type-micro-size);
   font-weight: 400;
@@ -336,6 +358,16 @@
     height: var(--cb-touch-hit);
     padding: 0 var(--cb-space-4);
     white-space: nowrap;
+  }
+  /* In the row a disabled item keeps the row's height: its reason beside the label. */
+  .cb-settings-nav-item[data-disabled="true"] {
+    height: var(--cb-touch-hit);
+    padding-block: 0;
+  }
+  .cb-settings-nav-text {
+    flex-direction: row;
+    align-items: baseline;
+    gap: var(--cb-space-2);
   }
   /* The row clips (it scrolls), so the focus ring is drawn inside the item, as on tabs. */
   .cb-settings-nav-item:focus-visible {
@@ -471,9 +503,50 @@
   gap: 4px;
   margin-bottom: 16px;
 }
+.cb-auth-head:last-child {
+  margin-bottom: 0;
+}
 /* The auth title is a sentence, often mixed Chinese and Latin: the prose font, not the mono skeleton. */
 .cb-auth-head > .cb-text[data-variant="h1"] {
   font-family: var(--cb-font-prose);
+}
+/* Result form: centered status icon, title and description, with full-width stacked actions. */
+.cb-auth-card[data-result] .cb-auth-head {
+  align-items: center;
+  text-align: center;
+}
+.cb-auth-result-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--cb-space-8);
+  height: var(--cb-space-8);
+  margin-bottom: var(--cb-space-2);
+  border-radius: var(--cb-radius-pill);
+}
+.cb-auth-result-icon > .cb-icon {
+  width: 20px;
+  height: 20px;
+}
+.cb-auth-result-icon[data-tone="success"] {
+  background: color-mix(in srgb, var(--cb-ok) 12%, transparent);
+  color: var(--cb-ok);
+}
+.cb-auth-result-icon[data-tone="neutral"] {
+  background: color-mix(in srgb, var(--cb-muted) 12%, transparent);
+  color: var(--cb-muted);
+}
+.cb-auth-result-icon[data-tone="danger"] {
+  background: color-mix(in srgb, var(--cb-fail) 12%, transparent);
+  color: var(--cb-fail);
+}
+.cb-auth-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cb-space-2);
+}
+.cb-auth-actions .cb-btn {
+  width: 100%;
 }
 .cb-auth-footer {
   color: var(--cb-muted);
@@ -646,6 +719,9 @@
 }
 .cb-item-list-status[data-tone="accent"] {
   color: var(--cb-accent);
+}
+.cb-item-list-status[data-tone="fail"] {
+  color: var(--cb-fail);
 }
 .cb-item-list-text {
   display: flex;
@@ -885,6 +961,10 @@ a.cb-item-list-title:hover {
 .cb-object-mark[data-tone="warn"] {
   background: color-mix(in srgb, var(--cb-warn) 15%, transparent);
   color: var(--cb-warn);
+}
+.cb-object-mark[data-tone="ok"] {
+  background: color-mix(in srgb, var(--cb-ok) 15%, transparent);
+  color: var(--cb-ok);
 }
 .cb-object-text {
   display: flex;

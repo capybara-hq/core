@@ -12,6 +12,7 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { buildModelRequest } from "../../src/runtime/context/build.js";
 import { compactionPlan } from "../../src/runtime/context/compaction.js";
@@ -555,19 +556,21 @@ describe("插件视图接口", () => {
   it("an inline card gets callId / key as args.card, a panel gets item", async () => {
     await enable(owner, orgId, "ui-probe");
     // the card is attested by the log: a tool_result of this conversation recorded it (review I2)
-    await k.app.get(EventLog).append(convId, [
-      {
-        type: "tool_result",
-        payload: {
-          step: 0,
-          callId: "call-1",
-          toolKey: "plugin__ui-probe__probe",
-          content: "probed",
-          isError: false,
-          card: { plugin: "ui-probe", view: "card", key: "k1" },
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(convId, [
+        {
+          type: "tool_result",
+          payload: {
+            step: 0,
+            callId: "call-1",
+            toolKey: "plugin__ui-probe__probe",
+            content: "probed",
+            isError: false,
+            card: { plugin: "ui-probe", view: "card", key: "k1" },
+          },
         },
-      },
-    ]);
+      ]),
+    );
     const made = (q: string) =>
       owner({ method: "GET", url: `${ui}/views/ui-probe/${q}&conversationId=${convId}` });
     // a made-up call, another key, or a call on a non-inline view → 404

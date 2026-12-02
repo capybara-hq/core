@@ -51,7 +51,7 @@ import NotFound from "../not-found";
  * connectors' details on a first load).
  */
 export default function ConnectorsView() {
-  const ws = useWorkspace();
+  const ws = useWorkspace({ setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <Connectors orgId={ws.orgId} me={ws.me} />;
@@ -123,6 +123,7 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
   const header = {
     path: [...scope, pw("connectors")],
     title: t("title"),
+    description: t("description"),
     actions: [
       ...(manage
         ? [{ label: t("new"), variant: "primary" as const, href: "/connectors/install" }]

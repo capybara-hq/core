@@ -393,7 +393,7 @@ describe("/plugins: states and actions follow the scope and the switch", () => {
     expect(await screen.findByText(fill(p.toast.disabled, { name: "notes" }))).toBeTruthy();
   });
 
-  it("turning off with nothing to lose is one sentence and the two buttons", async () => {
+  it("turning off with nothing to lose is the intro sentence and the two buttons", async () => {
     const p = en.plugins;
     stubApi({
       [`GET ${ORG}/catalog`]: () =>
@@ -418,7 +418,8 @@ describe("/plugins: states and actions follow the scope and the switch", () => {
     await user.click(within(rowOf(list, "crm")).getByRole("button", { name: "More actions" }));
     await user.click(await screen.findByRole("menuitem", { name: p.action.disable }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(p.switchOff.plain.replace("{name}", "crm"))).toBeTruthy();
+    // the components go offline, the config is kept (extension switch spec 2026-12-02 §3.4)
+    expect(within(dialog).getByText(p.switchOff.intro)).toBeTruthy();
     expect(within(dialog).queryAllByRole("heading", { level: 3 })).toHaveLength(0);
     expect(within(dialog).getByRole("button", { name: p.switchOff.cancel })).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: p.switchOff.confirm })).toBeTruthy();
@@ -970,7 +971,7 @@ describe("/plugins: states and actions follow the scope and the switch", () => {
   });
 });
 
-describe("/extensions: the switch follows the plugin", () => {
+describe("/extensions: the switch acts on the extension only", () => {
   const EXT = {
     plugin: "crm",
     displayName: null,
@@ -983,14 +984,10 @@ describe("/extensions: the switch follows the plugin", () => {
     switchable: true,
   };
 
-  it("switching an extension off shows the plugin's switch-off preview, then confirms with its hash", async () => {
-    const p = en.plugins;
+  it("switching an extension off asks first, with no plugin preview, then writes the switch alone", async () => {
     const calls = stubApi({
       [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
-      [`PUT ${ORG}/extensions/crm`]: (c) =>
-        (bodyOf(c) as { confirm?: string }).confirm === undefined
-          ? json(200, { preview: PREVIEW, confirm: "h1" })
-          : json(200, { extension: { ...EXT, enabled: false } }),
+      [`PUT ${ORG}/extensions/crm`]: () => json(200, { extension: { ...EXT, enabled: false } }),
       [`GET ${ORG}/extension-points`]: () => json(200, { points: [] }),
       [`GET ${ORG}/file-previewers`]: () => json(200, { items: [] }),
       [`GET ${ORG}/ui/arrangement`]: () => json(200, { slots: [] }),
@@ -1000,14 +997,12 @@ describe("/extensions: the switch follows the plugin", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("switch", { name: "Enable crm" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/Sales bot/)).toBeTruthy();
-    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1);
-    await user.click(within(dialog).getByRole("button", { name: p.switchOff.confirm }));
+    expect(within(dialog).getByText(en.extensions.switchOff.body)).toBeTruthy();
+    expect(within(dialog).queryByText(/Sales bot/)).toBeNull();
+    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(0);
+    await user.click(within(dialog).getByRole("button", { name: en.extensions.switchOff.confirm }));
     await waitFor(() =>
-      expect(bodyOf(calls.filter((c) => c.method === "PUT")[1])).toEqual({
-        enabled: false,
-        confirm: "h1",
-      }),
+      expect(calls.filter((c) => c.method === "PUT").map(bodyOf)).toEqual([{ enabled: false }]),
     );
   });
 
@@ -3212,6 +3207,15 @@ describe("/admin/plugins and marketplace entries", () => {
               latestMarketplaceVersion: null,
               newerInMarketplace: false,
             }),
+            // installed by the bootstrap step: its own source, never "manual" (core#1226)
+            item({
+              id: "b",
+              name: "preinstalled-store",
+              source: "bootstrap",
+              marketplaceId: null,
+              latestMarketplaceVersion: null,
+              newerInMarketplace: false,
+            }),
           ],
           nextOffset: null,
         }),
@@ -3230,6 +3234,10 @@ describe("/admin/plugins and marketplace entries", () => {
     expect(within(row("manual-skill")).getByText(new RegExp(t.source.manual))).toBeTruthy();
     expect(within(row("manual-skill")).queryByText(update)).toBeNull();
     expect(within(row("manual-skill")).getByText(t.admin.state.running)).toBeTruthy();
+    expect(
+      within(row("preinstalled-store")).getByText(new RegExp(t.source.preinstalled)),
+    ).toBeTruthy();
+    expect(within(row("preinstalled-store")).queryByText(new RegExp(t.source.manual))).toBeNull();
     // The search narrows by name
     await userEvent.setup().type(screen.getByRole("searchbox", { name: t.admin.search }), "manual");
     expect(within(list).queryByText(/cat-a/)).toBeNull();

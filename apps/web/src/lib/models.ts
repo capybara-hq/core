@@ -1,7 +1,9 @@
+import type { AdminExtension } from "./admin-extensions";
 import type { ModelInfo, ModelKind, ModelParameter, ParamValue, ProviderModels } from "./agents";
 import { ApiClientError, apiFetch } from "./api";
 import type { LocalizedName } from "./catalog";
 import type { ModelRef } from "./conversations";
+import { pointsOf } from "./extension-capabilities";
 import { modelLabel } from "./extension-label";
 
 /**
@@ -29,8 +31,8 @@ export interface AdminModelInfo extends ModelInfo {
   cache?: { mechanism: "explicit" | "implicit" | "none"; ttlOptions?: number[] };
 }
 
-/** 后台的一个供应商：供应商名即插件名；列模型失败时 `status: "error"`、`models` 为空，不影响其他供应商。 */
-export interface AdminProvider {
+/** One provider listing from the platform or organization catalog. */
+interface ModelProviderStatus<State> {
   provider: string;
   displayName?: LocalizedName | null;
   /**
@@ -39,11 +41,21 @@ export interface AdminProvider {
    */
   icon?: string | null;
   plugin: string;
-  /** `org_configured`: the platform config leaves a required field empty, each org configures it. */
-  status: "ok" | "error" | "org_configured";
-  /** 内核给的英文说明（不含上游错误原文）。 */
+  status: State;
+  /** The kernel’s diagnostic for a failed list. */
   error?: string;
   models: AdminModelInfo[];
+}
+
+/** An org-managed provider has no platform catalog until the platform supplies a connection. */
+export type AdminProvider = ModelProviderStatus<"ok" | "error" | "org_configured">;
+
+/** The catalog of enabled providers in one org; incomplete org config is separate from failure. */
+export type OrgModelProvider = ModelProviderStatus<"ok" | "error" | "needs_config">;
+
+/** A loaded provider or an installed extension declaring the model-provider point. */
+export function isModelService(extension: AdminExtension, provider?: AdminProvider): boolean {
+  return provider !== undefined || pointsOf(extension.permissions).includes("model-provider");
 }
 
 /** 一个模型的价格（每百万 token）；缓存读 / 写价为 null 时按输入价计。 */
@@ -77,6 +89,7 @@ export interface PurposeView {
   purpose: string;
   kind: "chat" | "embedding" | "image_generation";
   label: { zh: string; en: string };
+  description: { zh: string; en: string } | null;
   /** What the target model must support beyond its kind (`vision`: it must view images). */
   requires?: { vision?: true };
   /** `kernel` 或声明它的插件名。 */
@@ -86,6 +99,8 @@ export interface PurposeView {
   default: PurposeTarget | null;
   override: PurposeTarget | null;
   effective: PurposeTarget | null;
+  /** Warning when a no-fallback purpose is unset and selectable models exist; null otherwise. */
+  unsetWarning: { zh: string; en: string } | null;
 }
 
 /** 内核用途：评测评委（C9）。未映射时评测不能开评委。 */
@@ -211,14 +226,6 @@ export type ModelsTab = "models" | "purposes";
 export const parseModelsTab = (raw: string | undefined | null): ModelsTab =>
   raw === "purposes" ? "purposes" : "models";
 
-/** The provider a models page opens (`?provider=<plugin>`): the named one, else the first. */
-export function selectedProvider<P extends { plugin: string }>(
-  providers: P[],
-  plugin: string,
-): P | undefined {
-  return providers.find((p) => p.plugin === plugin) ?? providers[0];
-}
-
 /** The providers with only the enabled models of one kind (a purpose's, a picker's). */
 export function providersOfKind<P extends { models: ModelInfo[] }>(
   providers: P[],
@@ -239,7 +246,7 @@ export interface ModelDisableResult {
 }
 
 export const getModelsCatalog = (orgId: string) =>
-  apiFetch<{ providers: AdminProvider[] }>(`/api/v1/orgs/${enc(orgId)}/models/catalog`);
+  apiFetch<{ providers: OrgModelProvider[] }>(`/api/v1/orgs/${enc(orgId)}/models/catalog`);
 
 /**
  * A change to a provider's disabled list: the ids to turn off and the ids to turn on. Ids in

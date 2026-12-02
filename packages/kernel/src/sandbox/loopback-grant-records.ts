@@ -1,4 +1,5 @@
 import {
+  DEVICE_SERVICE_ID_RE,
   DeviceAccessError,
   LOOPBACK_DATABASE_PORTS,
   LOOPBACK_MAX_PORTS_PER_SERVICE,
@@ -219,7 +220,8 @@ export async function oweRefresh(
  * Owes one refresh per (device, service) with live grants under the subject, in the caller's
  * transaction (a ceiling publication, `PermissionCeilingWrites.publishLocked`): every org at the
  * platform level, the org's, the device's, or the root conversation's grants. Returns how many it
- * owed. The job decides whether the ceiling now refuses and revokes then.
+ * owed. The job decides whether the ceiling now refuses and revokes then. A narrowed project reach
+ * also refreshes services known from their launch records, even without a live port grant.
  */
 export async function oweLoopbackRefreshes(
   db: KernelSchemaDb,
@@ -231,6 +233,7 @@ export async function oweLoopbackRefreshes(
     rootConversationId?: string;
   },
   change: string,
+  refreshStartedServices = false,
 ): Promise<number> {
   const need = (v: string | undefined): string => {
     if (!v) throw new Error(`A ${under.level} loopback refresh needs its subject`);
@@ -267,13 +270,46 @@ export async function oweLoopbackRefreshes(
           .orderBy("device_id")
           .orderBy("service_id")
           .execute();
-  for (const r of rows)
+  if (refreshStartedServices && (under.level === "org" || under.level === "platform")) {
+    // The audit rows supply identifiers only. The ifRunning job proves liveness and re-reads
+    // current authority; an audit of a service that has since stopped starts nothing.
+    const readStarted = async () => {
+      let started = db
+        .selectFrom("audit_events as a")
+        .innerJoin("device_instances as i", (j) =>
+          j.onRef("i.org_id", "=", "a.org_id").onRef("i.device_id", "=", "a.target"),
+        )
+        .innerJoin("devices as d", (j) =>
+          j.onRef("d.org_id", "=", "i.org_id").onRef("d.id", "=", "i.device_id"),
+        )
+        .select(["i.org_id", "i.device_id", sql<string>`a.detail->>'serviceId'`.as("service_id")])
+        .where("a.action", "in", ["device.service_started", "device.service_launch_authorized"])
+        .where("i.status", "=", "running")
+        .where("d.deleted_at", "is", null)
+        .distinct();
+      if (under.level === "org") started = started.where("i.org_id", "=", need(under.orgId));
+      return started.execute();
+    };
+    const started =
+      under.level === "platform"
+        ? // org-filter: deployment-wide: platform reach can narrow services in every org.
+          await asPlatform("platform reach ceiling changed for device services", readStarted)
+        : await readStarted();
+    for (const row of started)
+      if (typeof row.service_id === "string" && DEVICE_SERVICE_ID_RE.test(row.service_id))
+        rows.push(row);
+  }
+
+  const targets = new Map(
+    rows.map((r) => [`${r.org_id}/${r.device_id}/${r.service_id}`, r] as const),
+  );
+  for (const [, r] of [...targets].sort(([a], [b]) => a.localeCompare(b)))
     await oweRefresh(
       outbox,
       { orgId: r.org_id, deviceId: r.device_id, serviceId: r.service_id },
       change,
     );
-  return rows.length;
+  return targets.size;
 }
 
 /**

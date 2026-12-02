@@ -528,6 +528,50 @@ textarea {
 
 /* ── Sidebar (full 256 / rail 48) ─────────────────────────────────────────── */
 
+/* Sidebar's optional workspace onboarding entry (§6.13). */
+.r-onboarding-entry {
+  display: grid;
+  flex: none;
+  align-content: center;
+  gap: var(--cb-space-1);
+  min-height: var(--cb-row-default);
+  padding: var(--cb-space-1) var(--cb-pad-default-x);
+  border: 0;
+  border-radius: var(--cb-radius-sm);
+  background: transparent;
+  color: var(--cb-ink);
+  font: inherit;
+  text-align: start;
+}
+.r-onboarding-label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--cb-space-2);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+  font-weight: 500;
+}
+.r-onboarding-label svg,
+.r-onboarding-count {
+  color: var(--cb-muted);
+}
+.r-onboarding-entry progress {
+  width: 100%;
+  height: var(--cb-space-1);
+  overflow: hidden;
+  appearance: none;
+  border: 0;
+  border-radius: var(--cb-radius-pill);
+}
+.r-onboarding-entry progress::-webkit-progress-bar {
+  background: var(--cb-selected);
+}
+.r-onboarding-entry progress::-webkit-progress-value {
+  border-radius: var(--cb-radius-pill);
+  background: var(--cb-ink);
+}
+
 .r-sidebar {
   width: var(--cb-layout-sidebar);
   height: 100%;
@@ -983,6 +1027,20 @@ textarea {
   color: var(--cb-ink);
 }
 .r-sb-foot > .r-ellipsis {
+  flex: 1;
+}
+/* The checklist fixture pins its entry above the workspace's current account-row geometry. */
+.r-sidebar[data-onboarding] .r-sb-foot {
+  min-height: calc(var(--cb-row-default) + var(--cb-space-2));
+  padding-left: var(--cb-space-2);
+}
+.r-sidebar[data-onboarding] .r-sb-foot > .r-avatar {
+  color: var(--cb-muted);
+}
+.r-sidebar[data-onboarding] .r-theme {
+  display: none;
+}
+.r-sidebar[data-onboarding] .r-sb-admin > .r-ellipsis {
   flex: 1;
 }
 .r-theme {
@@ -3081,18 +3139,23 @@ textarea {
 .r-menu-item[data-tone="fail"] .cb-icon {
   color: var(--cb-fail);
 }
-/* §6.16.3 state permission: a described item, label and tag over a muted sentence */
+.r-menu:has(> .r-menu-item[data-described]) {
+  background: var(--cb-raised);
+}
+/* Described permission rows, shared by the picker and mode menu. */
 .r-menu-item[data-described] {
-  align-items: flex-start;
+  gap: var(--cb-space-3);
   height: auto;
   min-height: var(--cb-row-default);
-  padding-top: var(--cb-space-2);
-  padding-bottom: var(--cb-space-2);
+  padding: 10px var(--cb-pad-default-x);
+  border-radius: var(--cb-radius-md);
   white-space: normal;
 }
 .r-menu-item[data-described] > .cb-icon {
   flex: none;
-  margin-top: calc((var(--cb-type-body-line) - 14px) / 2);
+}
+.r-menu-item[data-described] > .cb-icon:first-child {
+  align-self: flex-start;
 }
 .r-menu-item[data-disabled] {
   color: var(--cb-disabled);
@@ -3101,7 +3164,7 @@ textarea {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: var(--cb-space-1);
+  gap: 2px;
   min-width: 0;
 }
 .r-menu-head {
@@ -3109,12 +3172,13 @@ textarea {
   align-items: center;
   gap: var(--cb-space-2);
   white-space: nowrap;
+  font-weight: 500;
 }
 .r-menu-desc {
   color: var(--cb-muted);
   font-family: var(--cb-font-prose);
-  font-size: var(--cb-type-small-size);
-  line-height: var(--cb-type-small-line);
+  font-size: var(--cb-type-prose-small-size);
+  line-height: var(--cb-type-prose-small-line);
 }
 .r-menu-item[data-disabled] .r-menu-desc {
   color: var(--cb-disabled);
@@ -7731,48 +7795,78 @@ span.r-scal-daynum {
   line-height: var(--cb-type-micro-line);
 }
 
-/* §6.16.3a the mode menu: hangs from the mode button, its end edge on the button's; the head's
-   key hint at the end of its line; the effort as segments under a hairline. */
+/* Model and effort pickers expand toward the start from the trigger's end edge. */
 .r-menu-stage > .r-anchored-menu.r-anchored-end {
   left: auto;
   right: anchor(right);
 }
-.r-menu-label[data-hinted] {
+/* §6.16.3a: the wider mode menu starts at the button's leading edge. */
+.r-menu-stage > .r-anchored-menu.r-mode-menu {
+  min-width: min(360px, calc(100vw - 16px));
+  max-width: min(440px, calc(100vw - 16px));
+}
+.r-menu-label[data-hinted],
+.r-menu-hint,
+.r-menu-keys {
   display: flex;
   align-items: center;
-  gap: var(--cb-space-2);
+  gap: var(--cb-space-1);
 }
 .r-menu-hint {
-  color: var(--cb-faint);
+  color: var(--cb-muted);
+}
+.r-menu-keys kbd {
+  box-sizing: border-box;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--cb-line);
+  border-bottom-width: 2px;
+  border-radius: var(--cb-radius-sm);
+  font-family: var(--cb-font-code);
+  font-size: var(--cb-type-small-size);
+  line-height: 17px;
+  text-align: center;
+}
+.r-menu-effort,
+.r-menu-effort-label {
+  display: flex;
+  align-items: center;
+}
+.r-menu-effort {
+  justify-content: space-between;
+  gap: var(--cb-space-2);
+  margin-top: var(--cb-space-1);
+  padding: var(--cb-space-2) var(--cb-pad-default-x) var(--cb-space-1);
+  border-top: 1px solid var(--cb-line-soft);
+}
+.r-menu-effort-label {
+  gap: var(--cb-space-3);
+  color: var(--cb-muted);
 }
 .r-menu-segments {
   display: flex;
   gap: 2px;
-  margin: 0 var(--cb-pad-default-x) var(--cb-space-1);
   padding: 2px;
   border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-sm);
-  background: var(--cb-bg);
+  background: var(--cb-selected);
 }
 .r-menu-segment {
   display: flex;
-  flex: 1 1 0;
   align-items: center;
   justify-content: center;
   height: var(--cb-control-dense);
   padding: 0 var(--cb-space-2);
   border-radius: var(--cb-radius-sm);
   color: var(--cb-muted);
-  font-size: var(--cb-type-small-size);
-  line-height: var(--cb-type-small-line);
+  font-size: var(--cb-type-body-size);
+  line-height: var(--cb-type-body-line);
 }
 .r-menu-segment[aria-checked="true"] {
-  background: var(--cb-selected);
+  background: var(--cb-raised);
   color: var(--cb-ink);
-}
-.r-menu-effort {
-  margin-top: var(--cb-space-1);
-  border-top: 1px solid var(--cb-line-soft);
+  box-shadow: var(--cb-shadow-1);
 }
 
 /* ObjectList / ObjectRow (spec §6.17): the loaded rows (the person meta block). */
@@ -8298,6 +8392,9 @@ span.r-scal-daynum {
   background: var(--cb-panel);
   color: var(--cb-ink);
   box-shadow: var(--cb-shadow-1);
+}
+.r-cmm[data-kind="plus"] {
+  inset-inline-start: calc(1px + var(--cb-space-2));
 }
 .r-cmm-scroll {
   flex: 1 1 auto;

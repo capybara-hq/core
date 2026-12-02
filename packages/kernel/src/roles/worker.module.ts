@@ -14,6 +14,8 @@ import type { KernelConfig } from "../config/schema.js";
 import { AttachmentsModule } from "../conversations/attachments.module.js";
 import { AttachmentCleanupJob } from "../conversations/attachments.service.js";
 import { EventLogModule } from "../conversations/event-log.js";
+import { EventOrgBackfillKickoffJob } from "../conversations/event-org-backfill.js";
+import { EventOrgBackfillModule } from "../conversations/event-org-backfill.module.js";
 import { PromptSuggestionsModule } from "../conversations/prompt-suggestions.js";
 import { TitlesModule } from "../conversations/titles.js";
 import {
@@ -48,7 +50,6 @@ import { UsageReportModule } from "../runtime/usage-report.js";
 import { SandboxSweepJobs } from "../sandbox/jobs.js";
 import { LoopbackExpiryJob } from "../sandbox/loopback-expiry.job.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
-import { ShareObjectsModule } from "../shares/share-objects.js";
 import { ShareSweepJob } from "../shares/sweep.job.js";
 import { StoragePurgeJob } from "../storage/purge.js";
 import { StorageModule } from "../storage/storage.module.js";
@@ -106,6 +107,8 @@ export class WorkerModule {
         LibraryFilesModule,
         // the hashing and catch-up copy the kickoff owes
         FileLibraryJobsModule,
+        // the batched conversation_events.org_id backfill the kickoff owes
+        EventOrgBackfillModule,
         IdentityModule,
         StorageModule,
         SandboxModule,
@@ -119,8 +122,6 @@ export class WorkerModule {
         ChannelsModule,
         // the automation scanner (`@LockedCron`) and the fire job's body
         AutomationFireModule,
-        // the legacy share snapshot deletions the maintenance processor still runs
-        ShareObjectsModule,
         // the owed conversation notices the sweep delivers
         ConversationNoticesModule,
       ],
@@ -133,6 +134,8 @@ export class WorkerModule {
         // the daily blob sweep and the hourly kickoff of hashing and the catch-up copy (§7, §9)
         BlobSweepJob,
         FileLibraryKickoffJob,
+        // the periodic kickoff of the batched conversation_events.org_id backfill (issue #1175)
+        EventOrgBackfillKickoffJob,
         StoragePurgeJob,
         SandboxSweepJobs,
         BackgroundTaskPollJob,

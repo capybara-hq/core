@@ -17,6 +17,7 @@ import { PluginInstaller } from "../../src/catalog/plugin-install.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { SkillsService } from "../../src/skills/skills.service.js";
 import { usableSkills } from "../../src/skills/usable.js";
 import { StorageService } from "../../src/storage/storage.service.js";
@@ -121,7 +122,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await truncateTables(
     db,
-    "capybara.component_org_switches, capybara.component_scope_orgs, capybara.platform_skill_versions, capybara.platform_skills, capybara.platform_agent_template_versions, capybara.platform_agent_templates, capybara.agent_template_versions, capybara.agent_templates, capybara.skill_versions, capybara.skills, capybara.catalog_items, capybara.sandboxes, capybara.approvals, capybara.tool_outputs, capybara.conversation_events, capybara.runs, capybara.conversations, capybara.agent_versions, capybara.agent_members, capybara.agents, capybara.org_notices, capybara.platform_notices, capybara.audit_events",
+    "capybara.component_org_switches, capybara.component_scope_orgs, capybara.platform_skill_versions, capybara.platform_skills, capybara.platform_agent_template_versions, capybara.platform_agent_templates, capybara.agent_template_versions, capybara.agent_templates, capybara.skill_versions, capybara.skills, capybara.catalog_items, capybara.approvals, capybara.tool_outputs, capybara.conversation_events, capybara.runs, capybara.conversations, capybara.agent_versions, capybara.agent_members, capybara.agents, capybara.org_notices, capybara.platform_notices, capybara.audit_events",
   );
   await k.app.get(StorageService).deployment().deletePrefix("platform/");
   capture.reset();
@@ -727,8 +728,13 @@ describe("promote on share", () => {
     ]);
     expect((await setShareable(orgA, "agent-templates", tplId)).statusCode).toBe(200);
     const promotion = k.app.get(ComponentPromotion);
-    const prepared = await promotion.prepare("agent_template", tplId);
-    const pid = await promotion.txHost.run(() => promotion.promote(prepared, rootId));
+    const prepared = await asPlatform("test fixture: resolve platform promotion candidate", () =>
+      promotion.prepare("agent_template", tplId),
+    );
+    const pid = await asPlatform(
+      "test fixture: promote an org template for the platform catalog",
+      () => promotion.txHost.run(() => promotion.promote(prepared, rootId)),
+    );
     expect(pid).not.toBe(tplId);
     expect(
       await db
@@ -893,12 +899,14 @@ describe("promote on share", () => {
       .where("id", "=", copy.id)
       .execute();
     const installer = k.app.get(PluginInstaller);
-    const removed = await installer.txHost.run(() =>
-      installer.removeComponent(
-        orgA,
-        rootId,
-        { kind: "skill", ref: copy.id, created: true, skillVersion: null },
-        "plugin_install_cleanup",
+    const removed = await withOrgScope(orgA, () =>
+      installer.txHost.run(() =>
+        installer.removeComponent(
+          orgA,
+          rootId,
+          { kind: "skill", ref: copy.id, created: true, skillVersion: null },
+          "plugin_install_cleanup",
+        ),
       ),
     );
     expect(removed).toBe(true);
@@ -940,8 +948,10 @@ describe("promote on share", () => {
       };
     };
     const results = await Promise.allSettled([
-      skills.createVersionFromFiles(orgA, rootId, pkg("Racer one.")),
-      skills.createVersionFromFiles(orgA, rootId, pkg("Racer two, longer.")),
+      withOrgScope(orgA, () => skills.createVersionFromFiles(orgA, rootId, pkg("Racer one."))),
+      withOrgScope(orgA, () =>
+        skills.createVersionFromFiles(orgA, rootId, pkg("Racer two, longer.")),
+      ),
     ]);
     expect(results.some((x) => x.status === "fulfilled")).toBe(true);
     const p = await db

@@ -18,6 +18,7 @@ import type { KernelSchemaDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
 import { reconstructRequest } from "../../../src/evals/reconstruct.js";
 import { takeSnapshot, toEvents } from "../../../src/evals/snapshot.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../../src/runtime/maintenance-queue.js";
 import { ProviderRegistry } from "../../../src/runtime/providers.js";
 import { RunQueue } from "../../../src/runtime/run-queue.js";
@@ -302,7 +303,7 @@ const parentRequests = (marker: string) =>
 
 /** No run starts for the conversation now (and the number of runs stays `before`). */
 async function expectNoWake(conversationId: string, before: number): Promise<void> {
-  expect(await runs.ensureRun(conversationId)).toBeNull();
+  expect(await withOrgScope(orgId, () => runs.ensureRun(conversationId))).toBeNull();
   expect(await runRows(conversationId)).toHaveLength(before);
 }
 
@@ -351,16 +352,18 @@ async function noteFrom(conv: string, accountId: string): Promise<Delivery> {
   await sql`INSERT INTO capybara.runs
       (id, conversation_id, status, agent_version, trigger_account_id, trigger_seq)
     VALUES (${childRunId}, ${child}, 'completed', 1, ${accountId}, 1)`.execute(raw);
-  const seq = await k.app.get(SubagentDeliveries).deliverIn(
-    {
-      parentRunId: randomUUID(),
-      parentCallId: "call-x",
-      parentConversationId: conv,
-      childConversationId: child,
-      childRunId,
-    },
-    { kind: "note", text: "a note" },
-    { idemKey: `note:${childRunId}` },
+  const seq = await withOrgScope(orgId, () =>
+    k.app.get(SubagentDeliveries).deliverIn(
+      {
+        parentRunId: randomUUID(),
+        parentCallId: "call-x",
+        parentConversationId: conv,
+        childConversationId: child,
+        childRunId,
+      },
+      { kind: "note", text: "a note" },
+      { idemKey: `note:${childRunId}` },
+    ),
   );
   expect(seq).not.toBeNull();
   return (await deliveriesOf(conv)).find((d) => d.seq === seq) as Delivery;
@@ -447,7 +450,7 @@ describe("waking on sub-agent deliveries", () => {
       30_000,
       "the finished delivery",
     );
-    expect(await runs.ensureRun(conv)).toBeNull();
+    expect(await withOrgScope(orgId, () => runs.ensureRun(conv))).toBeNull();
     release("absorb");
     const [end] = await waitForTerminal(db, conv, 1, 30_000);
     expect(end?.type).toBe("run_finished");
@@ -523,7 +526,7 @@ describe("waking on sub-agent deliveries", () => {
       WHERE id = ${conv}`.execute(raw);
     await sql`UPDATE capybara.runs SET created_at = created_at - interval '61 seconds'
       WHERE conversation_id = ${conv}`.execute(raw);
-    expect(await runs.ensureRun(conv)).not.toBeNull();
+    expect(await withOrgScope(orgId, () => runs.ensureRun(conv))).not.toBeNull();
     await waitForTerminal(db, conv, before + 1, 30_000);
     expect(Number((await runRows(conv)).at(-1)?.trigger_seq)).toBe(d.seq);
   });
@@ -577,13 +580,15 @@ describe("waking on sub-agent deliveries", () => {
     // the parent's wake from the child's finish ends too
     await waitForTerminal(db, conv, 2, 30_000);
     // the finished child's task was not stopped: it can still wake the child
-    const task = await store.get(id);
+    const task = await withOrgScope(orgId, () => store.get(id));
     if (!task) throw new Error("task row missing");
     expect(task.status).toBe("running");
     expect(
-      await k.app
-        .get(BackgroundTaskFinisher)
-        .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+      await withOrgScope(orgId, () =>
+        k.app
+          .get(BackgroundTaskFinisher)
+          .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+      ),
     ).toBe(true);
     const finished = (await eventsOf(db, child.conversationId)).find(
       (e) => e.type === "background_task_finished",
@@ -638,8 +643,10 @@ describe("waking on sub-agent deliveries", () => {
     );
     expect(finished).toHaveLength(1);
     // exactly once: the end handling again, and the owed deliver-to-parent job, write nothing more
-    expect(await k.app.get(Waits).childFinished(wake.id)).toBe(false);
-    await processDeliverToParent(k.app.get(Waits), { childRunId: wake.id });
+    expect(await withOrgScope(orgId, () => k.app.get(Waits).childFinished(wake.id))).toBe(false);
+    await withOrgScope(orgId, () =>
+      processDeliverToParent(k.app.get(Waits), { childRunId: wake.id }),
+    );
     expect(await ofWake()).toHaveLength(1);
   });
 
@@ -1012,12 +1019,14 @@ async function finishChildTask(
     startedAt,
   });
   if (opts.finish === false) return { taskId: id };
-  const task = await store.get(id);
+  const task = await withOrgScope(orgId, () => store.get(id));
   if (!task) throw new Error("task row missing");
   expect(
-    await k.app
-      .get(BackgroundTaskFinisher)
-      .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+    await withOrgScope(orgId, () =>
+      k.app
+        .get(BackgroundTaskFinisher)
+        .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+    ),
   ).toBe(true);
   const finished = (await eventsOf(db, child.conversationId)).find(
     (e) => e.type === "background_task_finished" && e.payload.taskId === id,

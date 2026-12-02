@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { legacyDbFor } from "../helpers/conversations.js";
@@ -36,6 +37,8 @@ let devices: DevicesService;
 let owner: Req;
 let ownerId: string;
 let orgId: string;
+const modeLevel = (deviceId: string) =>
+  withOrgScope(orgId, () => devices.modeLevel(orgId, deviceId));
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -108,7 +111,7 @@ describe("DevicesService.modeLevel", () => {
   it("a device whose provider runs operations on its machine carries its tier, network and local", async () => {
     const deviceId = await localDevice();
     // the owner's network is open (a new install's default): the sandbox network is open
-    expect(await devices.modeLevel(orgId, deviceId)).toEqual({
+    expect(await modeLevel(deviceId)).toEqual({
       mode: "auto",
       allowedMode: "auto",
       network: { kind: "open-public", hosts: [] },
@@ -123,7 +126,7 @@ describe("DevicesService.modeLevel", () => {
       raw,
     );
     // the device's list narrows the org's hosts (`*.example.com`)
-    expect((await devices.modeLevel(orgId, deviceId))?.network).toEqual({
+    expect((await modeLevel(deviceId))?.network).toEqual({
       kind: "allowlist",
       hosts: ["api.example.com"],
     });
@@ -133,7 +136,7 @@ describe("DevicesService.modeLevel", () => {
     const deviceId = await localDevice();
     await sql`UPDATE capybara.devices SET network_mode = 'none', network_hosts = '[]'::jsonb
       WHERE id = ${deviceId}`.execute(raw);
-    expect((await devices.modeLevel(orgId, deviceId))?.network).toEqual({
+    expect((await modeLevel(deviceId))?.network).toEqual({
       kind: "allowlist",
       hosts: [],
     });
@@ -143,18 +146,20 @@ describe("DevicesService.modeLevel", () => {
     const deviceId = await localDevice();
     await sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({ outsideSandbox: "off" })}::jsonb
       WHERE id = ${orgId}`.execute(raw);
-    expect(await k.app.get(SandboxService).devicePolicy({ orgId, deviceId })).toMatchObject({
+    expect(
+      await withOrgScope(orgId, () => k.app.get(SandboxService).devicePolicy({ orgId, deviceId })),
+    ).toMatchObject({
       mode: "sandbox",
       allowedMode: "sandbox",
     });
-    expect((await devices.modeLevel(orgId, deviceId))?.mode).toBe("sandbox");
+    expect((await modeLevel(deviceId))?.mode).toBe("sandbox");
   });
 
   it("the org turning auto mode off cuts a device that reports auto to sandbox", async () => {
     const deviceId = await localDevice();
     await sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({ outsideSandbox: "off" })}::jsonb
       WHERE id = ${orgId}`.execute(raw);
-    expect(await devices.modeLevel(orgId, deviceId)).toMatchObject({
+    expect(await modeLevel(deviceId)).toMatchObject({
       mode: "sandbox",
       allowedMode: "sandbox",
       local: true,
@@ -174,7 +179,7 @@ describe("DevicesService.modeLevel", () => {
         provider: "device-fake",
       })
       .execute();
-    expect(await devices.modeLevel(orgId, id)).toMatchObject({
+    expect(await modeLevel(id)).toMatchObject({
       mode: "auto",
       local: false,
       network: { kind: "open-public" },
@@ -185,7 +190,7 @@ describe("DevicesService.modeLevel", () => {
       pendingNextUse: false,
       pendingFilesReset: true,
     });
-    expect(await devices.modeLevel(orgId, id)).toMatchObject({
+    expect(await modeLevel(id)).toMatchObject({
       mode: "sandbox",
       network: { kind: "allowlist", hosts: ["a.com"] },
     });
@@ -196,7 +201,7 @@ describe("DevicesService.modeLevel", () => {
       pendingNextUse: false,
       pendingFilesReset: true,
     });
-    expect(await devices.modeLevel(orgId, id)).toMatchObject({
+    expect(await modeLevel(id)).toMatchObject({
       mode: "auto",
       network: { kind: "open-public", hosts: [] },
     });

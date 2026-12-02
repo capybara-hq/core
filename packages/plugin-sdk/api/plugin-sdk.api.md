@@ -1213,6 +1213,9 @@ export interface DevicePersonScope {
 }
 
 // @public
+export type DeviceProjectReach = "machine" | "paths" | "workspace";
+
+// @public
 export interface DeviceProvider {
     appliedNetwork?(h: SandboxHandle, signal: AbortSignal): Promise<SandboxLimits["network"] | null>;
     background?: SandboxBackground;
@@ -1239,6 +1242,7 @@ export interface DeviceProvider {
     ensureService?(h: SandboxHandle, spec: DeviceServiceSpec, signal: AbortSignal, opts?: {
         ifRunning?: boolean;
         loopbackPorts?: readonly number[];
+        projectReach?: ProjectReachAuthority;
     }): Promise<DeviceServiceStatus>;
     exec(h: SandboxHandle, args: {
         command: string;
@@ -2066,6 +2070,10 @@ export interface ExtensionPermissions {
         purpose: string;
         kind: "chat" | "embedding" | "image_generation";
         label: {
+            zh: string;
+            en: string;
+        };
+        description?: {
             zh: string;
             en: string;
         };
@@ -2961,6 +2969,9 @@ export type MarketplaceSource = {
 export function matchesFilter(filter: EventFilter, facts: Record<string, TriggerFactValue>): boolean;
 
 // @public
+export function matchesProjectReachAck(expected: ProjectReachAuthority, echoed: ProjectReachAuthority | undefined): boolean;
+
+// @public
 export const MAX_DEVICE_LIST_ENTRIES = 1000;
 
 // @public
@@ -3255,6 +3266,9 @@ export interface ModelUsage {
     outputImages?: number;
     outputTokens: number;
 }
+
+// @public
+export function narrowerProjectReach(left: DeviceProjectReach, right: DeviceProjectReach): DeviceProjectReach;
 
 // @public
 export const NATIVE_FAILURE_GENERIC = "Native operation failed; check the path, scope and filesystem access";
@@ -3574,6 +3588,9 @@ export function parsePluginManifest(json: unknown): PluginManifest | {
 };
 
 // @public
+export function parseProjectReachAuthority(value: unknown): ProjectReachAuthority;
+
+// @public
 export function parseRollCheck(body: Uint8Array | string): DeviceServiceRollCheck;
 
 // @public
@@ -3854,6 +3871,12 @@ export class ProjectPathRefusedError extends Error {
     });
     readonly projectPathRefused: true;
     readonly reason: DeviceText;
+}
+
+// @public
+export interface ProjectReachAuthority {
+    readonly ceiling: DeviceProjectReach;
+    readonly instanceGeneration: string;
 }
 
 // @public
@@ -4261,6 +4284,7 @@ export interface SandboxBrowseScope extends SandboxOperationRef {
     readonly accountId: string;
     readonly ceilingRevision: string;
     readonly deviceId: string;
+    readonly projectReach?: ProjectReachAuthority;
     readonly readRoots: readonly string[];
     readonly tag: string;
 }
@@ -4394,6 +4418,7 @@ export interface SandboxOperationScope extends SandboxOperationRef {
     readonly network: SandboxNetworkScope;
     readonly profile: PermissionProfile;
     readonly profileRevision: number;
+    readonly projectReach?: ProjectReachAuthority;
     readonly rootConversationId: string;
     readonly tag: string;
 }
@@ -4433,6 +4458,7 @@ export type SandboxPreparation = Pick<SandboxOperation, "readFile" | "writeFile"
 export interface SandboxPreparationScope {
     readonly deviceId: string;
     readonly operationId: string;
+    readonly projectReach?: ProjectReachAuthority;
     readonly purpose: "skills" | "attachments";
     readonly tag: string;
     readonly writeRoots: readonly string[];
@@ -4514,7 +4540,7 @@ export function sanitizeThemeSvg(bytes: Uint8Array): {
 };
 
 // @public
-export const SDK_VERSION = "0.1.0-rc.95";
+export const SDK_VERSION = "0.1.0-rc.97";
 
 // @public
 export function secret<T extends z.ZodTypeAny>(schema: T): T;

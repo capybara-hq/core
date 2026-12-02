@@ -3,7 +3,7 @@ import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { accountsFor } from "../helpers/identity.js";
+import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import {
   createOrg,
@@ -35,6 +35,7 @@ let otherOrgId: string;
 let ui: string;
 let owner: Req;
 let admin: Req;
+let adminId: string;
 let member: Req;
 let guest: Req;
 let root: Req;
@@ -62,6 +63,7 @@ beforeAll(async () => {
   ).id;
   owner = await session(k, "owner");
   admin = await session(k, "admin");
+  adminId = ids.admin as string;
   member = await session(k, "member");
   guest = await session(k, "guest");
   root = await session(k, "root");
@@ -248,7 +250,7 @@ describe("arrangement", () => {
     const p = await admin({
       method: "PATCH",
       url,
-      payload: { automations: { minIntervalMinutes: 15, forbiddenTools: ["Bash"] } },
+      payload: { automations: { minIntervalMinutes: 15, maxRunsPerHour: 12 } },
     });
     expect(p.statusCode, p.body).toBe(200);
     const g = await admin({ method: "GET", url });
@@ -256,7 +258,7 @@ describe("arrangement", () => {
       .automations;
     expect(st).toMatchObject({
       minIntervalMinutes: 15,
-      forbiddenTools: ["Bash"],
+      maxRunsPerHour: 12,
       maxTasksPerOrg: 200,
       enabled: true,
     });
@@ -267,5 +269,64 @@ describe("arrangement", () => {
       .set({ settings: JSON.stringify({}) })
       .where("id", "=", orgId)
       .execute();
+  });
+});
+
+describe("organization security HTTP", () => {
+  it("keeps access org-scoped and lets an admin edit immediately", async () => {
+    const path = `/api/v1/orgs/${orgId}/settings/security`;
+    const denied = await member({ method: "GET", url: path });
+    expect(denied.statusCode, denied.body).toBe(403);
+    const first = await admin({ method: "GET", url: `${path}?limit=1` });
+    expect(first.statusCode, first.body).toBe(200);
+    const { revision, nextCursor } = first.json() as { revision: string; nextCursor: string };
+    expect(nextCursor).toBeTruthy();
+    const second = await admin({
+      method: "GET",
+      url: `${path}?limit=1&cursor=${encodeURIComponent(nextCursor)}`,
+    });
+    expect(second.statusCode, second.body).toBe(200);
+    expect((second.json() as { tools: unknown[] }).tools).not.toEqual(
+      (first.json() as { tools: unknown[] }).tools,
+    );
+
+    const edit = {
+      expectedRevision: revision,
+      tools: [{ toolKey: "Bash", policy: "deny", unattendedPolicy: "deny" }],
+      allowedProfiles: ["request-approval"],
+      projectReach: "workspace",
+    };
+    const changed = await admin({ method: "PATCH", url: path, payload: edit });
+    expect(changed.statusCode, changed.body).toBe(200);
+    const conflict = await admin({ method: "PATCH", url: path, payload: edit });
+    expect(errCode(conflict)).toBe("org.security_revision_conflict");
+    const current = await admin({ method: "GET", url: path });
+    expect(current.json()).toMatchObject({
+      allowedProfiles: { effective: ["request-approval"] },
+      projectReach: { effective: "workspace", limitingLayer: "org" },
+    });
+    const { token } = await apiTokensFor(db).createPersonal(adminId, { name: "security CLI" });
+    const auth = { authorization: `Bearer ${token}` };
+    const revisionAfter = (current.json() as { revision: string }).revision;
+    const widen = await k.http.inject({
+      method: "PATCH",
+      url: path,
+      headers: auth,
+      payload: { expectedRevision: revisionAfter, projectReach: null },
+    });
+    expect(errCode(widen)).toBe("org.security_widening_not_allowed");
+    const narrow = await k.http.inject({
+      method: "PATCH",
+      url: path,
+      headers: auth,
+      payload: { expectedRevision: revisionAfter, gitPush: [{ target: "*", denied: true }] },
+    });
+    expect(narrow.statusCode, narrow.body).toBe(200);
+    const other = await owner({
+      method: "GET",
+      url: `/api/v1/orgs/${otherOrgId}/settings/security`,
+    });
+    expect(other.statusCode, other.body).toBe(200);
+    expect(other.json()).toMatchObject({ projectReach: { effective: "machine" } });
   });
 });

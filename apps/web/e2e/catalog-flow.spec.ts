@@ -104,14 +104,20 @@ test("catalog: refresh the official marketplace -> import a dependency plugin wi
     "crm-core",
   );
 
-  // 5. Enable crm-core in this org first (it is "pre-existing" at uninstall and kept); wait until
-  //    the extension is loaded on the deployment
+  // 5. Enable the crm-core plugin in this org first (it is "pre-existing" at uninstall and kept;
+  //    its switch installs it, the extension's own switch only starts an installed one); wait
+  //    until the extension is loaded on the deployment
   const me = await page.request.get("/api/v1/me");
   const orgId = ((await me.json()) as { currentOrgId: string }).currentOrgId;
+  const catalog = await page.request.get(`/api/v1/orgs/${orgId}/catalog`);
+  const coreItem = ((await catalog.json()) as { items: { id: string; name: string }[] }).items.find(
+    (i) => i.name === "crm-core",
+  );
+  expect(coreItem, "crm-core in the org catalog").toBeDefined();
   await expect
     .poll(
       async () => {
-        const r = await page.request.put(`/api/v1/orgs/${orgId}/extensions/crm-core`, {
+        const r = await page.request.put(`/api/v1/orgs/${orgId}/catalog/${coreItem?.id}/switch`, {
           headers: CSRF,
           data: { enabled: true },
         });

@@ -9,6 +9,7 @@ import {
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { AgentsService } from "../../src/agents/agents.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
 import { availability } from "../../src/platform/availability.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
@@ -31,6 +32,7 @@ import {
 import { builtinsOff } from "../helpers/disabled-tools.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { createOrgWithProviders, enableExtensions, waitFor } from "../helpers/runs.js";
+import { inTestOperationScope } from "./operation-scope.js";
 
 /**
  * Task 6 of the Platform tool: the plugins, marketplaces, requests, connectors and extensions
@@ -84,22 +86,25 @@ const ctxOf = (accountId: string): OperationContext => ({
 /** Parses like the tool does, then runs; a service refusal becomes the tool's error. */
 const run = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
-    throw toToolError(e, (code) => nextStepFor(o.errors, code, "orgAdmin"));
-  });
+  return inTestOperationScope(o, ctx, () => o.run(o.input.parse(input), ctx)).catch(
+    (e: unknown) => {
+      throw toToolError(e, (code) => nextStepFor(o.errors, code, "orgAdmin"));
+    },
+  );
 };
 
 /** The operation's precheck, as the tool's callPolicy runs it before the card. */
 const precheck = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  if (o.precheck === undefined) throw new Error(`${id} has no precheck`);
-  return o.precheck(o.input.parse(input), ctx);
+  const precheck = o.precheck;
+  if (precheck === undefined) throw new Error(`${id} has no precheck`);
+  return inTestOperationScope(o, ctx, () => precheck(o.input.parse(input), ctx));
 };
 
 /** The card summary of a write, as the tool's callPolicy reads it. */
 const summarize = async (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.summary?.(o.input.parse(input), ctx);
+  return inTestOperationScope(o, ctx, () => o.summary?.(o.input.parse(input), ctx));
 };
 
 const failure = async (p: Promise<unknown>): Promise<ToolError> => {
@@ -470,21 +475,23 @@ describe("connectors and extensions", () => {
       .filter((t) => t.status === "enabled")
       .map((t) => `mcp__${slug}__${t.name}`);
     expect(enabled.length).toBeGreaterThan(0);
-    const agent = await env.k.app.get(AgentsService).create(env.orgId, env.bossId, {
-      definition: {
-        name: "With connector",
-        instructions: "Use the docs.",
-        model: { provider: "model-fake", model: "fake-1" },
-        disabledSkills: [],
-        disabledTools: builtinsOff("Platform"),
-        toolPolicies: {},
-        fallback: null,
-        modelParams: {},
-        fallbackParams: {},
-        avatarUrl: null,
-      },
-      visibility: "private",
-    });
+    const agent = await withOrgScope(env.orgId, () =>
+      env.k.app.get(AgentsService).create(env.orgId, env.bossId, {
+        definition: {
+          name: "With connector",
+          instructions: "Use the docs.",
+          model: { provider: "model-fake", model: "fake-1" },
+          disabledSkills: [],
+          disabledTools: builtinsOff("Platform"),
+          toolPolicies: {},
+          fallback: null,
+          modelParams: {},
+          fallbackParams: {},
+          avatarUrl: null,
+        },
+        visibility: "private",
+      }),
+    );
     const ctx = { ...ctxOf(env.bossId), agentId: agent.agent.id };
     // platform.me lists the tools of the run's conversation's source: a web conversation
     await env.db
@@ -545,7 +552,7 @@ describe("extensions.set-enabled (a direct-path extension)", () => {
   const orgView = async (name: string) =>
     (
       (await env.boss({ method: "GET", url: `/api/v1/orgs/${env.orgId}/extensions` })).json() as {
-        extensions: { plugin: string; enabled: boolean }[];
+        extensions: { plugin: string; enabled: boolean; available: boolean }[];
       }
     ).extensions.find((e) => e.plugin === name);
 
@@ -623,7 +630,7 @@ describe("extensions.set-enabled (a direct-path extension)", () => {
     expect(e.message).toContain("forbidden");
   });
 
-  it("refuses an extension of one catalog plugin before the card, pointing at plugins.set-enabled", async () => {
+  it("switches an extension of one catalog plugin only once the plugin is installed, and only the extension", async () => {
     const NAME = "solo-ext";
     const real = defineExtension({
       name: NAME,
@@ -644,14 +651,40 @@ describe("extensions.set-enabled (a direct-path extension)", () => {
         extension: { manifest: { ...staticManifestOf(real) }, entry },
       }),
     );
-    await waitFor(async () => (await orgView(NAME)) !== undefined, 15_000, NAME);
+    // loaded on this replica (listed earlier as installed but unavailable): the write needs it
+    await waitFor(async () => (await orgView(NAME))?.available === true, 15_000, NAME);
     const input = { extension: NAME, enabled: true };
     const p = await precheck("extensions.set-enabled", input, ctxOf(env.bossId));
-    expect(p).toMatchObject({ ok: false, code: "extension.switch_via_plugin" });
-    expect(p.ok ? "" : p.message).toContain(`plugins.set-enabled (itemId ${itemId}`);
+    expect(p).toMatchObject({ ok: false, code: "extension.plugin_not_installed" });
+    expect(p.ok ? "" : p.message).toContain(`plugins.set-enabled, itemId ${itemId}`);
     const e = await failure(run("extensions.set-enabled", input, ctxOf(env.bossId)));
-    expect(e.message).toContain("plugins.set-enabled");
+    expect(e.message).toContain("Plugins page");
     expect(await orgView(NAME)).toMatchObject({ enabled: false });
+    // installed (the plugin's switch): the operation stops the extension alone
+    const installed = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/catalog/${itemId}/switch`,
+      payload: { enabled: true },
+    });
+    expect(installed.statusCode, installed.body).toBe(200);
+    const off = { extension: NAME, enabled: false };
+    expect(await precheck("extensions.set-enabled", off, ctxOf(env.bossId))).toEqual({ ok: true });
+    expect(await run("extensions.set-enabled", off, ctxOf(env.bossId))).toMatchObject({
+      extension: NAME,
+      state: "off",
+      enabled: false,
+    });
+    expect(await orgView(NAME)).toMatchObject({ enabled: false });
+    expect(await env.db.selectFrom("plugin_installs").select("id").execute()).toHaveLength(1);
+    const audit = (await audits("org.plugin_config.updated")).find(
+      (a) => a.target === NAME && (a.detail as { enabled?: boolean }).enabled === false,
+    );
+    expect(audit?.detail).toMatchObject({
+      enabled: false,
+      reason: "org_switch",
+      via: "agent",
+      operation: "extensions.set-enabled",
+    });
   });
 
   it("an unknown extension is extension.not_found before the card", async () => {
@@ -734,13 +767,10 @@ describe("an extension waiting for its deployment config", () => {
 
   type Row = { id: string; state: string; reason?: string; next?: string; available?: boolean };
 
-  it("extensions.list and plugins.list say unavailable with the reason, and the org page's API too", async () => {
+  it("plugins.list says unavailable with the reason, and the org page's API too; extensions.list leaves out a plugin not installed", async () => {
+    // not installed in the org: the Extensions page and extensions.list leave it to the Plugins page
     const ext = (await run("extensions.list", {}, ctxOf(env.bossId))) as { items: Row[] };
-    expect(ext.items.find((e) => e.id === NAME)).toMatchObject({
-      available: false,
-      state: "unavailable",
-      reason: "needs_deployment_config",
-    });
+    expect(ext.items.find((e) => e.id === NAME)).toBeUndefined();
     const plugins = (await run("plugins.list", {}, ctxOf(env.bossId))) as { items: Row[] };
     expect(plugins.items.find((p) => p.id === itemId)).toMatchObject({
       state: "unavailable",
@@ -762,6 +792,7 @@ describe("an extension waiting for its deployment config", () => {
       available: false,
       status: "pending_config",
       reason: "needs_deployment_config",
+      pluginInstall: "not_installed",
     });
     expect(JSON.stringify(view)).not.toContain("apiKey");
   });
@@ -787,9 +818,9 @@ describe("an extension waiting for its deployment config", () => {
   });
 
   it("a member reads the reason and asks an org admin: no admin console path, no field names", async () => {
-    for (const id of ["extensions.list", "plugins.list"]) {
+    for (const id of ["plugins.list"]) {
       const out = (await run(id, {}, ctxOf(env.memId))) as { items: Row[] };
-      const row = out.items.find((r) => r.id === NAME || r.id === itemId);
+      const row = out.items.find((r) => r.id === itemId);
       expect(row).toMatchObject({ state: "unavailable", reason: "needs_deployment_config" });
       expect(row?.next).toContain("org admin");
       expect(JSON.stringify(row)).not.toContain("admin console");

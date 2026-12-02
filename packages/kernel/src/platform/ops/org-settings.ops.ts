@@ -1,6 +1,12 @@
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 import { z } from "zod";
+import { ApiError } from "../../errors.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
+import {
+  OrgSecurityPatchSchema,
+  OrgSecurityQuerySchema,
+  OrgSecuritySettingsService,
+} from "../../orgs/security-settings.service.js";
 import { OrgSettingsPatchSchema, OrgSettingsService } from "../../orgs/settings.service.js";
 import { ThemesService } from "../../themes/themes.service.js";
 import { defineOperation } from "../operation.js";
@@ -30,14 +36,87 @@ export class OrgSettingsOperations implements OnModuleInit {
     @Inject(OrgSettingsService) private readonly settings: OrgSettingsService,
     @Inject(ThemesService) private readonly themes: ThemesService,
     @Inject(KernelDb) private readonly db: KernelDb,
+    @Inject(OrgSecuritySettingsService) private readonly security: OrgSecuritySettingsService,
   ) {}
 
   onModuleInit(): void {
     this.registry.register([
       defineOperation({
+        id: "org-security.get",
+        description:
+          "Read organization security ceilings and a page of canonical tool policies. Pass nextCursor as cursor to continue.",
+        input: OrgSecurityQuerySchema,
+        example: { limit: 50 },
+        authz: { orgAction: "org.update" },
+        mirrors: ["GET /api/v1/orgs/:orgId/settings/security"],
+        confirm: "read",
+        run: (input, ctx) => this.security.view(ctx.orgId, input),
+      }),
+      defineOperation({
+        id: "org-security.update",
+        description:
+          "Narrow organization tool policy, unattended Git push denials, allowed permission profiles or project reach. Use the revision from org-security.get. Widen in the organization security settings on the web.",
+        input: OrgSecurityPatchSchema,
+        example: {
+          expectedRevision: "0".repeat(64),
+          tools: [{ toolKey: "Bash", policy: "ask", unattendedPolicy: "deny" }],
+        },
+        authz: { orgAction: "org.update" },
+        mirrors: ["PATCH /api/v1/orgs/:orgId/settings/security"],
+        confirm: "org",
+        summary: (input) => {
+          const count = (input.tools?.length ?? 0) + (input.gitPush?.length ?? 0);
+          return {
+            en: `Update organization security settings (${count} tool and Git rules)`,
+            zh: `修改组织安全设置（${count} 条工具及 Git 规则）`,
+          };
+        },
+        errors: [
+          {
+            code: "org.security_revision_conflict",
+            next: "Run org-security.get again to get the latest revision.",
+          },
+          {
+            code: "org.security_widening_not_allowed",
+            next: "Ask an organization admin to open /settings/security on the web.",
+          },
+          {
+            code: "org.security_confirmation_required",
+            next: "Ask an organization admin to review the affected agents at /settings/security on the web.",
+          },
+        ],
+        run: async (input, ctx) => {
+          try {
+            return {
+              applied: true,
+              ...(await this.security.update(ctx.orgId, input, ctx.actorAccountId, {
+                onlyNarrows: true,
+                auditDetail: viaAgent("org-security.update", ctx),
+              })),
+            };
+          } catch (error) {
+            if (
+              error instanceof ApiError &&
+              (error.code === "org.security_widening_not_allowed" ||
+                error.code === "org.security_confirmation_required")
+            )
+              return { applied: false, code: error.code, message: error.message };
+            throw error;
+          }
+        },
+        handoff: (_input, result) =>
+          (result as { applied?: boolean })?.applied === false
+            ? {
+                kind: "handoff",
+                title: { en: "Review organization security", zh: "检查组织安全设置" },
+                target: { type: "link", url: "/settings/security" },
+              }
+            : null,
+      }),
+      defineOperation({
         id: "org-settings.get",
         description:
-          "Read this org's settings: toolSearch, locale, sandboxToolPolicy, platformTool (on, read-only or off), outsideSandbox (allowed or off: whether the org's devices may be granted running a call outside their sandbox; absent follows the deployment, and the org may never exceed it), deviceNetwork (the org's device sandbox network: default, the network a device gets when its owner chooses none, and ceiling, the widest a device may choose, each open or allowlist and absent following the platform; base platform or none; extraHosts the org adds; excludedHosts platform hosts it drops; open means any public host, while loopback, private and cloud metadata addresses stay closed), wakeOnBackgroundTask (absent means it follows the deployment), theme (the org's default theme id, null or absent following the platform, and personal: allowed or locked), navigation (pluginPages: per plugin page contribution key <extension>/<contribution>, the section primary or more an org admin chose; at most 3 primary; absent means every page follows its own suggestion), uiArrangement (per list slot, the extension contributions the org hides and their order; per single slot, the contribution that replaces the built-in as use, null for the built-in; a slot not listed follows the platform), the deployment's outside-sandbox switch (outsideSandbox) and device network (deviceNetwork: its default and ceiling, its allowlist, orgHosts: extend lets the org go beyond the allowlist, within makes it the hosts' ceiling, and off for the platform kill switch), effectiveNetwork (the mode and hosts the org's devices really get), externalSharing (on or off, absent meaning off: whether members may share conversation files through public links; the deployment's externalSharing must be allow too) with the deployment's externalSharing and shareMaxExpiryDays, promptSuggestions (on or off, absent meaning on: whether the composer suggests the person's next message after a completed run; the deployment's promptSuggestions must be on too) with the deployment's promptSuggestions, the sandbox cpu / memory limits in effect, and fileLibraryBytes (the org-wide storage total for org admins).",
+          "Read this org's settings: toolSearch, locale, allowedProfiles and projectReach (edit these with org-security.update), platformTool (on, read-only or off), outsideSandbox (allowed or off: whether the org's devices may be granted running a call outside their sandbox; absent follows the deployment, and the org may never exceed it), deviceNetwork (the org's device sandbox network: default, the network a device gets when its owner chooses none, and ceiling, the widest a device may choose, each open or allowlist and absent following the platform; base platform or none; extraHosts the org adds; excludedHosts platform hosts it drops; open means any public host, while loopback, private and cloud metadata addresses stay closed), wakeOnBackgroundTask (absent means it follows the deployment), theme (the org's default theme id, null or absent following the platform, and personal: allowed or locked), navigation (pluginPages: per plugin page contribution key <extension>/<contribution>, the section primary or more an org admin chose; at most 3 primary; absent means every page follows its own suggestion), uiArrangement (per list slot, the extension contributions the org hides and their order; per single slot, the contribution that replaces the built-in as use, null for the built-in; a slot not listed follows the platform), the deployment's outside-sandbox switch (outsideSandbox) and device network (deviceNetwork: its default and ceiling, its allowlist, orgHosts: extend lets the org go beyond the allowlist, within makes it the hosts' ceiling, and off for the platform kill switch), effectiveNetwork (the mode and hosts the org's devices really get), externalSharing (on or off, absent meaning off: whether members may share conversation files through public links; the deployment's externalSharing must be allow too) with the deployment's externalSharing and shareMaxExpiryDays, promptSuggestions (on or off, absent meaning on: whether the composer suggests the person's next message after a completed run; the deployment's promptSuggestions must be on too) with the deployment's promptSuggestions, the sandbox cpu / memory limits in effect, and fileLibraryBytes (the org-wide storage total for org admins).",
         input: z.object({}).strict(),
         example: {},
         authz: { orgAction: "org.read" },

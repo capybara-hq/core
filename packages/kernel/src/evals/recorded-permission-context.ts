@@ -57,9 +57,7 @@ export function hasPermissionMarkers(events: readonly ConversationEvent[]): bool
   return events.some(
     (e) =>
       e.type === "permission_context" ||
-      (e.type === "device_paths" &&
-        (e.payload as { permissionContextVersion?: unknown }).permissionContextVersion !==
-          undefined) ||
+      e.type === "device_paths" ||
       (e.type === "model_call" &&
         (e.payload.request as { permissionContext?: unknown }).permissionContext !== undefined),
   );

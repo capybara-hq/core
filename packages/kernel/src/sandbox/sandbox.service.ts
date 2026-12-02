@@ -355,8 +355,8 @@ function serviceMethodsOf(impl: DeviceProvider): DeviceServiceMethods {
 /** A device held for a stream ({@link SandboxService.holdForStream}). */
 export interface StreamHold {
   h: SandboxHandle;
-  /** The provider's `openStream`, bound. */
-  p: Required<Pick<DeviceProvider, "openStream">>;
+  /** The bound stream method and the service's reach check when supported. */
+  p: Required<Pick<DeviceProvider, "openStream">> & Pick<DeviceProvider, "ensureService">;
   /**
    * Aborts when the caller's signal aborts or the hold ends (a lifecycle change of the device);
    * the hold is then released.
@@ -1311,7 +1311,10 @@ export class SandboxService {
     }
     return {
       h: after.handle as SandboxHandle,
-      p: { openStream: impl.openStream.bind(impl) },
+      p: {
+        openStream: impl.openStream.bind(impl),
+        ...(impl.ensureService && { ensureService: impl.ensureService.bind(impl) }),
+      },
       signal: sig,
       release,
     };
@@ -1400,6 +1403,7 @@ export class SandboxService {
           operationId,
           deviceId: ctx.deviceId,
           purpose,
+          ...(authority.projectReach !== undefined && { projectReach: authority.projectReach }),
           writeRoots: [...roots],
           tag: operationId,
         }),
@@ -1432,7 +1436,7 @@ export class SandboxService {
     signal: AbortSignal,
     narrow?: { readRoots: readonly string[] },
   ): Promise<T> {
-    await this.authority.resolveBrowse(ctx, signal, narrow);
+    await this.authority.resolveBrowse(ctx, signal, narrow, true);
     const row = await this.readRow(ctx);
     if (!row) throw deviceNotRunning();
     const entry = await this.require(ctx.deviceId, ctx.orgId);
@@ -1515,7 +1519,7 @@ export class SandboxService {
     signal: AbortSignal,
     narrow?: { readRoots: readonly string[] },
   ): Promise<void> {
-    await this.authority.resolveBrowse(ctx, signal, narrow);
+    await this.authority.resolveBrowse(ctx, signal, narrow, true);
     const p = await this.require(ctx.deviceId, ctx.orgId);
     const use: SandboxUseContext = {
       orgId: ctx.orgId,

@@ -12,6 +12,7 @@ import type { AgentDefinition } from "../../src/agents/definition.js";
 import { type ConversationEvent, SKILLS_CATALOG_MAX } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb, type SkillManifest } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { type SkillsSnapshot, snapshotChangeText } from "../../src/runtime/context/skills.js";
 import { AgentSkillsService } from "../../src/skills/agent-skills.service.js";
 import { invocationOf, SkillsCatalogService } from "../../src/skills/catalog.js";
@@ -246,12 +247,14 @@ const record = (
   runId: string,
   log?: { warn: (...a: unknown[]) => void; error: (...a: unknown[]) => void },
 ) =>
-  k.app
-    .get(SkillsCatalogService)
-    .record(
-      { orgId, agentId: agent, conversationId: conv, runId, agent: def as AgentDefinition },
-      log && { log },
-    );
+  withOrgScope(orgId, () =>
+    k.app
+      .get(SkillsCatalogService)
+      .record(
+        { orgId, agentId: agent, conversationId: conv, runId, agent: def as AgentDefinition },
+        log && { log },
+      ),
+  );
 
 describe("manifest.invocation", () => {
   it("an upload with disable-model-invocation: true stores a manual-only version", async () => {
@@ -282,15 +285,17 @@ describe("manifest.invocation", () => {
   it("registering a package whose SKILL.md has disable-model-invocation: true creates a manual-only version", async () => {
     const agent = await agentId();
     const conv = await createConv(owner, orgId, agent);
-    const out = await k.app.get(AgentSkillsService).register(
-      { orgId, agentId: agent, accountId: ownerId, conversationId: conv },
-      new Uint8Array(
-        makeZip([
-          {
-            name: "SKILL.md",
-            data: md("notes", "disable-model-invocation: true\nargument-hint: '[topic]'\n"),
-          },
-        ]),
+    const out = await withOrgScope(orgId, () =>
+      k.app.get(AgentSkillsService).register(
+        { orgId, agentId: agent, accountId: ownerId, conversationId: conv },
+        new Uint8Array(
+          makeZip([
+            {
+              name: "SKILL.md",
+              data: md("notes", "disable-model-invocation: true\nargument-hint: '[topic]'\n"),
+            },
+          ]),
+        ),
       ),
     );
     expect(out).toMatchObject({ kind: "version", name: "notes", manualOnly: true });

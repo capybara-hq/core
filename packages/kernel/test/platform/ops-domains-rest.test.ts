@@ -5,6 +5,7 @@ import { OrgAgentTemplates } from "../../src/agents/org-templates.js";
 import { ConversationsService } from "../../src/conversations/conversations.service.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { ToolViewSchema } from "../../src/conversations/events.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
 import { availability } from "../../src/platform/availability.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
@@ -56,20 +57,23 @@ const facts = (role: ActorFacts["role"]): ActorFacts => ({
 });
 const run = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
+  return withOrgScope(ctx.orgId, () => o.run(o.input.parse(input), ctx)).catch((e: unknown) => {
     throw toToolError(e, (code) => nextStepFor(o.errors, code, "orgAdmin"));
   });
 };
 const precheck = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  if (o.precheck === undefined) throw new Error(`${id} has no precheck`);
-  return o.precheck(o.input.parse(input), ctx);
+  const check = o.precheck;
+  if (check === undefined) throw new Error(`${id} has no precheck`);
+  return withOrgScope(ctx.orgId, () => check(o.input.parse(input), ctx));
 };
 const summarize = async (id: string, input: unknown, ctx: OperationContext) =>
-  op(id).summary?.(op(id).input.parse(input), ctx);
+  withOrgScope(ctx.orgId, () => op(id).summary?.(op(id).input.parse(input), ctx));
 const classOf = async (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.confirmFor === undefined ? o.confirm : o.confirmFor(o.input.parse(input), ctx);
+  return withOrgScope(ctx.orgId, () =>
+    o.confirmFor === undefined ? o.confirm : o.confirmFor(o.input.parse(input), ctx),
+  );
 };
 
 async function agentOf(owner: string, visibility: "private" | "org", name = "Helper") {
@@ -145,6 +149,13 @@ describe("registration", () => {
   });
 });
 
+const createConversation = (accountId: string, agentId: string) =>
+  withOrgScope(env.orgId, () =>
+    env.k.app
+      .get(ConversationsService)
+      .create(env.orgId, accountId, agentId, {}, { source: "web" }),
+  );
+
 /** A finished run with one step in a conversation of `agentId`: what a case snapshot is taken of. */
 /**
  * A finished run of a fresh conversation: an ordinary answered run, or with `opts.compact` a manual
@@ -155,45 +166,108 @@ async function seedFinishedRun(
   accountId: string,
   opts: { compact?: boolean } = {},
 ) {
-  const conv = await env.k.app
-    .get(ConversationsService)
-    .create(env.orgId, accountId, agentId, {}, { source: "web" });
-  const log = env.k.app.get(EventLog);
-  const runId = randomUUID();
-  const [msg] = await log.append(conv.id, [
-    {
-      type: "user_message",
-      payload: {
-        content: [{ type: "text", text: "What is the refund window?" }],
-        authorAccountId: accountId,
+  return withOrgScope(env.orgId, async () => {
+    const conv = await createConversation(accountId, agentId);
+    const log = env.k.app.get(EventLog);
+    const runId = randomUUID();
+    const [msg] = await log.append(conv.id, [
+      {
+        type: "user_message",
+        payload: {
+          content: [{ type: "text", text: "What is the refund window?" }],
+          authorAccountId: accountId,
+        },
       },
-    },
-  ]);
-  await env.db
-    .insertInto("runs")
-    .values({
-      id: runId,
-      conversation_id: conv.id,
-      status: "completed",
-      agent_version: 1,
-      trigger_account_id: accountId,
-      trigger_seq: msg?.seq ?? 0,
-      ...(opts.compact === true && { compact: true }),
-      started_at: new Date(),
-      finished_at: new Date(),
-    })
-    .execute();
-  if (opts.compact === true) {
+    ]);
+    await env.db
+      .insertInto("runs")
+      .values({
+        id: runId,
+        conversation_id: conv.id,
+        status: "completed",
+        agent_version: 1,
+        trigger_account_id: accountId,
+        trigger_seq: msg?.seq ?? 0,
+        ...(opts.compact === true && { compact: true }),
+        started_at: new Date(),
+        finished_at: new Date(),
+      })
+      .execute();
+    if (opts.compact === true) {
+      await log.append(conv.id, [
+        {
+          type: "run_started",
+          runId,
+          payload: {
+            agentVersion: 1,
+            model: MODEL,
+            triggerAccountId: accountId,
+            trigger: "compact",
+          },
+        },
+        {
+          type: "compaction_summary",
+          runId,
+          payload: { coversUpToSeq: msg?.seq ?? 0, text: "summary", savedTokens: 0, step: 0 },
+        },
+        {
+          type: "usage",
+          runId,
+          payload: {
+            step: 0,
+            provider: MODEL.provider,
+            model: MODEL.model,
+            inputTokens: 100,
+            outputTokens: 10,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            purpose: "compaction",
+          },
+        },
+        {
+          type: "run_finished",
+          runId,
+          payload: { reason: "completed", consumedUpToSeq: msg?.seq ?? 0 },
+        },
+      ]);
+      return { conversationId: conv.id, runId };
+    }
     await log.append(conv.id, [
       {
         type: "run_started",
         runId,
-        payload: { agentVersion: 1, model: MODEL, triggerAccountId: accountId, trigger: "compact" },
+        payload: { agentVersion: 1, model: MODEL, triggerAccountId: accountId },
       },
       {
-        type: "compaction_summary",
+        type: "model_call",
         runId,
-        payload: { coversUpToSeq: msg?.seq ?? 0, text: "summary", savedTokens: 0, step: 0 },
+        payload: {
+          step: 0,
+          attempt: 0,
+          provider: MODEL.provider,
+          model: MODEL.model,
+          fallback: false,
+          request: {
+            fromSeq: 1,
+            toSeq: 1,
+            summarySeq: null,
+            systemHash: "h",
+            reminderSeqs: [],
+            maxOutputTokens: 4096,
+            params: {},
+            absorbedUpToSeq: 1,
+            tools: [],
+          },
+        },
+      },
+      {
+        type: "assistant_message",
+        runId,
+        payload: {
+          step: 0,
+          content: [{ type: "text", text: "Thirty days." }],
+          stopReason: "end_turn",
+        },
       },
       {
         type: "usage",
@@ -206,7 +280,6 @@ async function seedFinishedRun(
           outputTokens: 10,
           cacheReadTokens: 0,
           cacheWriteTokens: 0,
-          purpose: "compaction",
         },
       },
       {
@@ -216,64 +289,7 @@ async function seedFinishedRun(
       },
     ]);
     return { conversationId: conv.id, runId };
-  }
-  await log.append(conv.id, [
-    {
-      type: "run_started",
-      runId,
-      payload: { agentVersion: 1, model: MODEL, triggerAccountId: accountId },
-    },
-    {
-      type: "model_call",
-      runId,
-      payload: {
-        step: 0,
-        attempt: 0,
-        provider: MODEL.provider,
-        model: MODEL.model,
-        fallback: false,
-        request: {
-          fromSeq: 1,
-          toSeq: 1,
-          summarySeq: null,
-          systemHash: "h",
-          reminderSeqs: [],
-          maxOutputTokens: 4096,
-          params: {},
-          absorbedUpToSeq: 1,
-          tools: [],
-        },
-      },
-    },
-    {
-      type: "assistant_message",
-      runId,
-      payload: {
-        step: 0,
-        content: [{ type: "text", text: "Thirty days." }],
-        stopReason: "end_turn",
-      },
-    },
-    {
-      type: "usage",
-      runId,
-      payload: {
-        step: 0,
-        provider: MODEL.provider,
-        model: MODEL.model,
-        inputTokens: 100,
-        outputTokens: 10,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-      },
-    },
-    {
-      type: "run_finished",
-      runId,
-      payload: { reason: "completed", consumedUpToSeq: msg?.seq ?? 0 },
-    },
-  ]);
-  return { conversationId: conv.id, runId };
+  });
 }
 
 describe("evals", () => {
@@ -609,9 +625,7 @@ describe("agents: delete, versions, readiness and pending connectors", () => {
       run("agents.delete", { agentId: shared }, ctxOf(env.memId, mine)),
     ).rejects.toThrow();
     // a sub-agent runs under its parent's agent: that one stays too
-    const parent = await env.k.app
-      .get(ConversationsService)
-      .create(env.orgId, env.memId, shared, {}, { source: "web" });
+    const parent = await createConversation(env.memId, shared);
     const childId = randomUUID();
     await env.db
       .insertInto("conversations")
@@ -655,8 +669,20 @@ describe("agents: delete, versions, readiness and pending connectors", () => {
       versions: { version: number }[];
     };
     expect(v.versions.map((x) => x.version)).toEqual([1]);
-    const r = (await run("agents.readiness", {}, c)) as { modelProvider: string; agents: number };
-    expect(r).toMatchObject({ modelProvider: "ready", agents: 1 });
+    expect(await run("agents.readiness", {}, c)).toMatchObject({
+      modelProvider: "ready",
+      agents: 1,
+      optional: {
+        members: false,
+        sandbox: false,
+        connectors: false,
+        channels: false,
+        skills: false,
+        connections: false,
+        device: false,
+      },
+      checklistDismissed: false,
+    });
     // another person's private agent is not found
     const theirs = await agentOf(env.bossId, "private", "Theirs");
     await expect(run("agents.versions", { agentId: theirs }, c)).rejects.toThrow(/agents\.list/);
@@ -746,9 +772,7 @@ describe("org models", () => {
 describe("background tasks and previewers", () => {
   it("lists the background tasks of my conversation and refuses a task that is not there", async () => {
     const agent = await agentOf(env.memId, "private");
-    const conv = await env.k.app
-      .get(ConversationsService)
-      .create(env.orgId, env.memId, agent, {}, { source: "web" });
+    const conv = await createConversation(env.memId, agent);
     const c = ctxOf(env.memId, agent);
     expect(await run("conversations.background-tasks", { conversationId: conv.id }, c)).toEqual({
       items: [],
@@ -769,9 +793,7 @@ describe("background tasks and previewers", () => {
     ).rejects.toThrow(/conversations\.background-tasks/);
     // someone else's conversation is not found
     const other = await agentOf(env.bossId, "private", "Other");
-    const theirs = await env.k.app
-      .get(ConversationsService)
-      .create(env.orgId, env.bossId, other, {}, { source: "web" });
+    const theirs = await createConversation(env.bossId, other);
     await expect(
       run("conversations.background-tasks", { conversationId: theirs.id }, c),
     ).rejects.toThrow(/conversations\.list/);

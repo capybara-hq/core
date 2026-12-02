@@ -178,6 +178,7 @@ export class IdleArm {
       .where("id", "=", runId)
       .executeTakeFirst();
     if (row === undefined) return undefined;
+    // org-filter: conv is the finishing run's conversation, already resolved in its org
     const started = await t
       .selectFrom("conversation_events")
       .select("payload")
@@ -201,6 +202,7 @@ export class IdleArm {
     if (reason !== undefined) return skip(reason);
 
     // S6: the cache expiry over the run's step calls, and the last one's size
+    // org-filter: conv is the finishing run's conversation, already resolved in its org
     const calls = (
       await t
         .selectFrom("conversation_events")
@@ -286,6 +288,7 @@ export class IdleArm {
     const latestCallSeq = Math.max(
       ...calls.filter((e) => e.type === "model_call").map((e) => e.seq),
     );
+    // org-filter: conv is the finishing run's conversation, already resolved in its org
     const tail = (
       await t
         .selectFrom("conversation_events")

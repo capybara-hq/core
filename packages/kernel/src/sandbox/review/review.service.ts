@@ -924,6 +924,7 @@ export class CommandReviewService implements CommandReview {
       attended: boolean;
     },
   ): Promise<string[]> {
+    // org-filter: tree CTE filters conversations by org_id = orgId
     const rows = await this.db
       .withRecursive("tree(id)", (db) =>
         db

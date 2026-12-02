@@ -281,6 +281,7 @@ export async function pairStoppedForks(
   if (run?.kind !== "chat") return none;
   const conversationId = run.conversation_id;
   const seq = Number(run.trigger_seq);
+  // org-filter: conversationId comes from the kernel-resolved stopping run in its org scope
   const trigger = await t
     .selectFrom("conversation_events")
     .select(["type", "payload"])
@@ -292,6 +293,7 @@ export async function pairStoppedForks(
       ? (trigger.payload as EventPayload<"user_message">).skill
       : undefined;
   if (skill?.mode !== "fork") return none;
+  // org-filter: conversationId comes from the kernel-resolved stopping run in its org scope
   const written = await t
     .selectFrom("conversation_events")
     .select("seq")

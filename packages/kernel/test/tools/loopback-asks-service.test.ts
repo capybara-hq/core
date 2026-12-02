@@ -14,6 +14,7 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DeviceAccessService } from "../../src/device-access/device-access.service.js";
 import { DeviceSiteGrants } from "../../src/device-access/site-grants.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { ExecutionRevoked } from "../../src/runtime/run-execution.js";
@@ -221,12 +222,16 @@ afterEach(async () => {
 async function profile(p: "request-approval" | "approve-for-me" | "full-access") {
   if (p === "full-access") {
     const profiles = k.app.get(PermissionProfilesService);
-    const view = await profiles.get(orgId, s.conversationId, s.accountId);
-    await profiles.set(orgId, s.conversationId, s.accountId, {
-      profile: "full-access",
-      expectedRevision: view.revision,
-      consentScopeRevision: view.scopeRevision ?? undefined,
-    });
+    const view = await withOrgScope(orgId, () =>
+      profiles.get(orgId, s.conversationId, s.accountId),
+    );
+    await withOrgScope(orgId, () =>
+      profiles.set(orgId, s.conversationId, s.accountId, {
+        profile: "full-access",
+        expectedRevision: view.revision,
+        consentScopeRevision: view.scopeRevision ?? undefined,
+      }),
+    );
     return;
   }
   await db
@@ -839,7 +844,7 @@ describe("loopback port asks", () => {
     const ask = await nextAsk();
     await sql`UPDATE capybara.approvals SET created_at = now() - interval '24 hours',
       expires_at = now() - interval '1 second' WHERE id = ${ask.id}`.execute(raw);
-    await k.app.get(Waits).expire("approval", ask.id);
+    await withOrgScope(orgId, () => k.app.get(Waits).expire("approval", ask.id));
     await waitForTerminal(db, s.conversationId, 1, 30_000);
     const [r] = await results();
     expect(r?.content.endsWith(`\n\n${loopbackExpiredNote(3999, 24)}`)).toBe(true);
@@ -854,7 +859,9 @@ describe("loopback port asks", () => {
         .select("settings")
         .where("id", "=", orgId)
         .executeTakeFirstOrThrow();
-      await k.app.get(OrgSettingsService).update(orgId, { outsideSandbox: "off" }, ownerId);
+      await withOrgScope(orgId, () =>
+        k.app.get(OrgSettingsService).update(orgId, { outsideSandbox: "off" }, ownerId),
+      );
       try {
         await navigate();
         await waitForTerminal(db, s.conversationId, 1, 30_000);
@@ -1044,15 +1051,17 @@ describe("loopback port asks", () => {
     await profile("request-approval");
     await navigate();
     const ask = await nextAsk();
-    await k.app.get(DeviceAccessService).grantLoopbackPort(
-      { extension: "fake-device-access", services: ["echo"], loopbackPorts: true },
-      {
-        orgId,
-        accountId: s.accountId,
-        conversationId: s.conversationId,
-        service: "echo",
-        port: 3999,
-      },
+    await withOrgScope(orgId, () =>
+      k.app.get(DeviceAccessService).grantLoopbackPort(
+        { extension: "fake-device-access", services: ["echo"], loopbackPorts: true },
+        {
+          orgId,
+          accountId: s.accountId,
+          conversationId: s.conversationId,
+          service: "echo",
+          port: 3999,
+        },
+      ),
     );
     await waitForTerminal(db, s.conversationId, 1, 30_000);
     expect((await asks()).find((a) => a.id === ask.id)?.status).toBe("approved");
@@ -1119,7 +1128,9 @@ describe("loopback port asks", () => {
       );
     // revoked from another surface before the panel's settle runs
     expect(await grantsService.revoke(key, s.accountId)).toBe(true);
-    const settled = await k.app.get(ApprovalsService).settleLoopbackAsks(orgId, s.accountId, key);
+    const settled = await withOrgScope(orgId, () =>
+      k.app.get(ApprovalsService).settleLoopbackAsks(orgId, s.accountId, key),
+    );
     expect(settled.approved).toBe(0);
     expect(settled.failed.map((f) => (f.err as { code?: string }).code)).toEqual([
       "approval.loopback_unavailable",
@@ -1193,15 +1204,17 @@ describe("loopback port asks", () => {
   it("resumes a ready-grant rerun after a crash between the refusal and attempt 2", async () => {
     await profile("request-approval");
     // grant already exists from the panel before the call runs
-    await k.app.get(DeviceAccessService).grantLoopbackPort(
-      { extension: "fake-device-access", services: ["echo"], loopbackPorts: true },
-      {
-        orgId,
-        accountId: s.accountId,
-        conversationId: s.conversationId,
-        service: "echo",
-        port: 3999,
-      },
+    await withOrgScope(orgId, () =>
+      k.app.get(DeviceAccessService).grantLoopbackPort(
+        { extension: "fake-device-access", services: ["echo"], loopbackPorts: true },
+        {
+          orgId,
+          accountId: s.accountId,
+          conversationId: s.conversationId,
+          service: "echo",
+          port: 3999,
+        },
+      ),
     );
     const pipeline = k.app.get(ToolPipeline) as unknown as {
       runCall: (...args: unknown[]) => Promise<unknown>;

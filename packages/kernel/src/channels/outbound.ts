@@ -25,6 +25,7 @@ import { ApiError } from "../errors.js";
 import { type BlobRef, BlobsService } from "../files/blobs.service.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
@@ -217,6 +218,7 @@ export async function conversationLocale(
   conversationId: string,
   uptoSeq: number,
 ): Promise<ChannelLocale> {
+  // org-filter: conversationId was resolved in orgId by the channel delivery or caller
   const m = await db
     .selectFrom("conversation_events")
     .select([
@@ -413,11 +415,42 @@ export class ChannelOutbound {
   async process(job: Job<ChannelJobData>, token: string | undefined): Promise<void> {
     if (this.stopping.signal.aborted) return this.requeue(job, token, 0);
     if (job.name === INBOUND_JOB) return this.processInbound(job as Job<InboundJobData>, token);
-    // a connection's catch-up: a failed add fails the job, which BullMQ retries
-    if (job.name === RESUME_JOB) {
-      return this.jobs.resumeConnection((job.data as ResumeJobData).connectionId);
-    }
-    return this.deliver(job as Job<DeliverJobData>, token);
+    const data = job.data as DeliverJobData | ResumeJobData;
+    const orgId = await this.resolveOutboundOrg(data);
+    if (orgId === undefined) return;
+    return withOrgScope(orgId, () =>
+      job.name === RESUME_JOB
+        ? this.jobs.resumeConnection((data as ResumeJobData).connectionId, orgId)
+        : this.deliver(job as Job<DeliverJobData>, token, orgId),
+    );
+  }
+
+  private async resolveOutboundOrg(
+    data: DeliverJobData | ResumeJobData,
+  ): Promise<string | undefined> {
+    // org-filter: deployment-wide lookup of the owning org for a queued outbound channel job
+    const row = await asPlatform("resolve the org of a queued outbound channel job", () => {
+      const query = this.kdb
+        .selectFrom("channel_connections as connection")
+        .select("connection.org_id");
+      return (
+        "connectionId" in data
+          ? query.where("connection.id", "=", data.connectionId)
+          : query
+              .innerJoin(
+                "channel_deliveries as delivery",
+                "delivery.connection_id",
+                "connection.id",
+              )
+              .innerJoin("conversations as conversation", (join) =>
+                join
+                  .onRef("conversation.id", "=", "delivery.conversation_id")
+                  .onRef("conversation.org_id", "=", "connection.org_id"),
+              )
+              .where("delivery.conversation_id", "=", data.conversationId)
+      ).executeTakeFirst();
+    });
+    return row?.org_id;
   }
 
   /** 本副本没有加载连接的插件：推迟重试（不消耗重试次数），排队超过上限才放弃。 */
@@ -466,7 +499,11 @@ export class ChannelOutbound {
     }
   }
 
-  private async deliver(job: Job<DeliverJobData>, token: string | undefined): Promise<void> {
+  private async deliver(
+    job: Job<DeliverJobData>,
+    token: string | undefined,
+    orgId: string,
+  ): Promise<void> {
     const { conversationId } = job.data;
     const owner = `${job.id ?? "job"}.`;
     const acquire = () =>
@@ -488,7 +525,13 @@ export class ChannelOutbound {
     const startSeq = await this.lastSeq(conversationId);
     let outcome: DeliveryOutcome;
     try {
-      outcome = await new Delivery(this.d, conversationId, lease, this.stopping.signal).run();
+      outcome = await new Delivery(
+        this.d,
+        conversationId,
+        orgId,
+        lease,
+        this.stopping.signal,
+      ).run();
     } catch (err) {
       if (err instanceof RetryableDeliveryError) {
         const last = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
@@ -805,6 +848,7 @@ class Delivery {
   constructor(
     private readonly d: DeliveryDeps,
     private readonly conversationId: string,
+    private readonly orgId: string,
     private readonly lease: Lease,
     private readonly stopping: AbortSignal,
   ) {}
@@ -826,6 +870,11 @@ class Delivery {
   async run(): Promise<DeliveryOutcome> {
     const row = await this.d.db
       .selectFrom("channel_deliveries")
+      .innerJoin(
+        "channel_connections",
+        "channel_connections.id",
+        "channel_deliveries.connection_id",
+      )
       .select([
         "connection_id",
         "target",
@@ -839,6 +888,7 @@ class Delivery {
         "progress_final",
       ])
       .where("conversation_id", "=", this.conversationId)
+      .where("channel_connections.org_id", "=", this.orgId)
       .executeTakeFirst();
     if (!row) return { kind: "done" };
     // 先订阅再补读：两者之间提交的事件不会漏掉
@@ -2059,6 +2109,7 @@ class Delivery {
    * card. The handoff links an answer took along count as sent.
    */
   private async rebuildProgress(runId: string, final: boolean): Promise<void> {
+    // org-filter: this.conversationId is the channel delivery job's org-scoped conversation
     const start = await this.d.db
       .selectFrom("conversation_events")
       .select("seq")

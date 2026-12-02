@@ -23,6 +23,9 @@ export default defineConfig({
     trace: "retain-on-failure",
     // the UI language follows Accept-Language when no NEXT_LOCALE cookie is set: baselines are zh
     locale: "zh-CN",
+    // without a cb-theme choice the page follows the system scheme (#1226): the specs and baselines
+    // assume a dark system (Playwright emulates light by default); a spec emulates light itself
+    colorScheme: "dark",
   },
   webServer: {
     command: `node scripts/gen-client-host.mjs && next build && next start -p ${PORT}`,

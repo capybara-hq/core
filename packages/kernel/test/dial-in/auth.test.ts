@@ -20,6 +20,7 @@ import {
   USER_CODE_ALPHABET,
 } from "../../src/dial-in/auth.service.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { asPlatform, currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_BUS } from "../../src/infra/tokens.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
@@ -69,6 +70,9 @@ let machines: DialInMachines;
 let ownerId: string;
 let owner: Req;
 let orgId: string;
+
+const authenticate = (credential: string) =>
+  asPlatform("look up the fixture machine credential", () => machines.authenticate(credential));
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -332,7 +336,14 @@ describe("device authorization", () => {
     expect(p.machine).toEqual(MACHINE);
     expect(new Date(p.expiresAt).getTime()).toBeGreaterThan(Date.now() + 590_000);
 
+    const issue = machines.issue.bind(machines);
+    const issueScopes: unknown[] = [];
+    vi.spyOn(machines, "issue").mockImplementation((input) => {
+      issueScopes.push(currentScope());
+      return issue(input);
+    });
     const c = await confirm(m.req, { userCode: a.userCode, name: "Laptop" });
+    expect(issueScopes).toEqual([{ kind: "org", orgId }]);
     expect(c.statusCode, c.body).toBe(200);
     const { deviceId } = c.json() as { deviceId: string };
 
@@ -358,7 +369,7 @@ describe("device authorization", () => {
     expect(g.orgName).toBe(org.name);
 
     // the credential authenticates the machine; it is never an /api credential
-    const who = await machines.authenticate(g.credential);
+    const who = await authenticate(g.credential);
     expect(who).toMatchObject({ orgId, deviceId, accountId: m.id });
     const asApi = await k.http.inject({
       method: "GET",
@@ -528,7 +539,7 @@ describe("device authorization", () => {
     // the failed confirm leaves the code pending for another try
     expect(errCode(await token(a.deviceCode))).toBe("device_sign_in.authorization_pending");
     // and alice's machine is untouched
-    expect(await machines.authenticate(g.credential)).not.toBeNull();
+    expect(await authenticate(g.credential)).not.toBeNull();
     // a cloud device of one's own is refused too
     const cloud = await db
       .insertInto("devices")
@@ -610,7 +621,9 @@ describe("device authorization", () => {
     const rows = await machineRows(m.id);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.revoked_at).not.toBeNull();
-    expect(await machines.activeFor(rows[0]?.device_id as string)).toBeNull();
+    expect(
+      await withOrgScope(orgId, () => machines.activeFor(rows[0]?.device_id as string)),
+    ).toBeNull();
     expect(errCode(await token(a.deviceCode))).toBe("device_sign_in.expired");
   });
 
@@ -634,7 +647,7 @@ describe("device authorization", () => {
     const first = await login(m.req, "Desk");
     const holder = new TestHolder(redis, k.app.get(KERNEL_BUS), first.deviceId);
     await holder.connect();
-    const old = await machines.activeFor(first.deviceId);
+    const old = await withOrgScope(orgId, () => machines.activeFor(first.deviceId));
     expect(old).not.toBeNull();
     const revoked: unknown[] = [];
     const unsub = await k.app
@@ -654,8 +667,8 @@ describe("device authorization", () => {
       expect(t.statusCode, t.body).toBe(200);
       const second = t.json() as Granted;
       expect(second.deviceId).toBe(first.deviceId);
-      expect(await machines.authenticate(first.credential)).toBeNull();
-      expect(await machines.authenticate(second.credential)).toMatchObject({
+      expect(await authenticate(first.credential)).toBeNull();
+      expect(await authenticate(second.credential)).toMatchObject({
         deviceId: first.deviceId,
       });
       // the old machine's connection is closed; no stop frame is queued (the replacement
@@ -663,7 +676,9 @@ describe("device authorization", () => {
       await waitFor(async () => revoked.length > 0);
       expect(holder.frames.filter((f) => f.type === "stop")).toEqual([]);
       expect(revoked[0]).toEqual({ machineId: old?.id, reason: "replaced" });
-      expect((await machines.activeFor(first.deviceId))?.name).toBe("desk-2");
+      expect((await withOrgScope(orgId, () => machines.activeFor(first.deviceId)))?.name).toBe(
+        "desk-2",
+      );
     } finally {
       await unsub();
       await holder.disconnect();
@@ -681,7 +696,7 @@ describe("device authorization", () => {
         url: `/api/v1/orgs/${orgId}/devices/${g.deviceId}`,
       });
       expect(del.statusCode, del.body).toBe(202);
-      expect(await machines.authenticate(g.credential)).toBeNull();
+      expect(await authenticate(g.credential)).toBeNull();
       const row = await db
         .selectFrom("device_machines")
         .select("revoked_at")
@@ -825,7 +840,7 @@ describe("a dial-in device's sandbox network", () => {
     });
     expect(res.statusCode).toBe(404);
     // the machine stays signed in
-    expect(await machines.authenticate(g.credential)).not.toBeNull();
+    expect(await authenticate(g.credential)).not.toBeNull();
     expect((await envView(m.req, g.deviceId)).machine).not.toBeNull();
   });
 
@@ -847,7 +862,7 @@ describe("a dial-in device's sandbox network", () => {
       network: { mode: "allowlist", hosts: ["registry.npmjs.org"] },
     });
     expect(await o.precheck?.(input, ctx)).toEqual({ ok: true });
-    const r = (await o.run(input, ctx)) as {
+    const r = (await withOrgScope(ctx.orgId, () => o.run(input, ctx))) as {
       device: { dialIn: boolean; sandbox: { network: string; hosts: string[] } };
     };
     expect(r.device).toMatchObject({
@@ -1133,7 +1148,7 @@ describe("the sign-in chooses a dial-in provider", () => {
     });
     expect(c.statusCode).toBe(404);
     expect(errCode(c)).toBe("device.not_found");
-    expect(await machines.authenticate(local.credential)).not.toBeNull();
+    expect(await authenticate(local.credential)).not.toBeNull();
     expect(errCode(await token(a.deviceCode))).toBe("device_sign_in.authorization_pending");
   });
 
@@ -1160,7 +1175,7 @@ describe("the sign-in chooses a dial-in provider", () => {
     expect(c.statusCode, c.body).toBe(200);
     expect((c.json() as { deviceId: string }).deviceId).toBe(first.deviceId);
     // the old credential is revoked and its socket closes as replaced
-    expect(await machines.authenticate(first.credential)).toBeNull();
+    expect(await authenticate(first.credential)).toBeNull();
     expect((await old.closed).code).toBe(4002);
     const t = await token(a.deviceCode);
     expect(t.statusCode, t.body).toBe(200);

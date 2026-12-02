@@ -17,6 +17,7 @@ import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../src/devices/device-projects.service.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { ApiError } from "../../src/errors.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { createFakeSandbox } from "../fixtures/plugins/device-fake/index.js";
@@ -426,6 +427,10 @@ describe("conversations bound to devices", () => {
     const a = await member();
     const b = await member();
     const convs = k.app.get(ConversationsService);
+    const createConversation = (im: boolean) =>
+      withOrgScope(orgId, () =>
+        convs.create(orgId, a.id, agentId, { im }, { source: im ? "channel_dm" : "web" }),
+      );
     const imDefault = async (deviceId: string) =>
       db
         .insertInto("device_defaults")
@@ -436,18 +441,12 @@ describe("conversations bound to devices", () => {
         .execute();
     const chosen = await newDevice(a.req, "IM work");
     await imDefault(chosen);
-    expect(
-      (await convs.create(orgId, a.id, agentId, { im: true }, { source: "channel_dm" })).deviceId,
-    ).toBe(chosen);
+    expect((await createConversation(true)).deviceId).toBe(chosen);
     // the web ignores the IM default
-    expect((await convs.create(orgId, a.id, agentId, {}, { source: "web" })).deviceId).toBe(
-      await defaultOf(a.id),
-    );
+    expect((await createConversation(false)).deviceId).toBe(await defaultOf(a.id));
     // a row naming someone else's device (no DB guard) is never used
     await imDefault(await newDevice(b.req, "Not yours"));
-    expect(
-      (await convs.create(orgId, a.id, agentId, { im: true }, { source: "channel_dm" })).deviceId,
-    ).toBe(await defaultOf(a.id));
+    expect((await createConversation(true)).deviceId).toBe(await defaultOf(a.id));
     // nor a deleted one
     await imDefault(chosen);
     await db
@@ -455,20 +454,22 @@ describe("conversations bound to devices", () => {
       .set({ deleted_at: new Date() })
       .where("id", "=", chosen)
       .execute();
-    expect(
-      (await convs.create(orgId, a.id, agentId, { im: true }, { source: "channel_dm" })).deviceId,
-    ).toBe(await defaultOf(a.id));
+    expect((await createConversation(true)).deviceId).toBe(await defaultOf(a.id));
   });
 
   it("anonymous IM conversation has no sandbox", async () => {
     const guest = await k.app.get(AnonymousGuests).ensure(orgId);
     const convs = k.app.get(ConversationsService);
-    const conv = await convs.create(orgId, guest, agentId, { im: true }, { source: "channel_dm" });
+    const conv = await withOrgScope(orgId, () =>
+      convs.create(orgId, guest, agentId, { im: true }, { source: "channel_dm" }),
+    );
     expect(conv.deviceId).toBeNull();
-    await convs.postUserMessage(orgId, conv.id, guest, {
-      text: `tool:Bash:${JSON.stringify({ description: "Try", command: "true" })}`,
-      clientMessageId: randomUUID(),
-    });
+    await withOrgScope(orgId, () =>
+      convs.postUserMessage(orgId, conv.id, guest, {
+        text: `tool:Bash:${JSON.stringify({ description: "Try", command: "true" })}`,
+        clientMessageId: randomUUID(),
+      }),
+    );
     await waitForTerminal(db, conv.id, 1, 30_000);
     const r = (await eventsOf(db, conv.id)).find((e) => e.type === "tool_result") as ToolResult;
     expect(r.payload.isError).toBe(true);
@@ -630,13 +631,15 @@ describe("binding a conversation to a project", () => {
     const projects = k.app.get(DeviceProjectsService);
     const message = { text: "hello", clientMessageId: randomUUID() };
     const send = () =>
-      convs.createWithMessage(
-        orgId,
-        m.id,
-        agentId,
-        message,
-        { deviceId: device, project: "core" },
-        { source: "web" },
+      withOrgScope(orgId, () =>
+        convs.createWithMessage(
+          orgId,
+          m.id,
+          agentId,
+          message,
+          { deviceId: device, project: "core" },
+          { source: "web" },
+        ),
       );
     const original = projects.resolveForBinding.bind(projects);
     let first: Awaited<ReturnType<typeof send>> | undefined;
@@ -675,21 +678,25 @@ describe("binding a conversation to a project", () => {
     };
     const log = k.app.get(EventLog);
     const snapshot = (payload: Record<string, unknown>) =>
-      log.append(view.id, [
-        {
-          type: "project_root",
-          payload: { project: "core", root: CORE.path, skills: [], ...payload },
-        },
-      ] as never);
+      withOrgScope(orgId, () =>
+        log.append(view.id, [
+          {
+            type: "project_root",
+            payload: { project: "core", root: CORE.path, skills: [], ...payload },
+          },
+        ] as never),
+      );
     await snapshot({ agentsMd: "# Core" });
     // many events after the snapshot: the state does not depend on a window of the log
     for (let i = 0; i < 5; i++) {
-      await log.append(view.id, [
-        {
-          type: "user_message",
-          payload: { content: [{ type: "text", text: `m${i}` }], authorAccountId: m.id },
-        },
-      ] as never);
+      await withOrgScope(orgId, () =>
+        log.append(view.id, [
+          {
+            type: "user_message",
+            payload: { content: [{ type: "text", text: `m${i}` }], authorAccountId: m.id },
+          },
+        ] as never),
+      );
     }
     expect(await read()).toEqual({ loaded: true, agentsMd: true });
     await snapshot({});
@@ -835,7 +842,9 @@ describe("project skills before a conversation's first run (design 2026-11-28)",
         source: "web",
       })
       .execute();
-    await k.app.get(EventLog).append(id, [{ type: "project_root", payload: payload as never }]);
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(id, [{ type: "project_root", payload: payload as never }]),
+    );
     return id;
   }
 
@@ -892,17 +901,19 @@ describe("project skills before a conversation's first run (design 2026-11-28)",
     const conv = (res.json() as { conversation: { id: string } }).conversation.id;
     expect(await listed(m.req, `conversationId=${conv}`)).toEqual(["project:fix-issue"]);
     // its own snapshot wins once a run recorded one, even an unavailable one
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "project_root",
-        payload: {
-          project: "core",
-          root: CORE.path,
-          skills: [],
-          unavailable: { reason: "gone", message: "The project's root no longer exists." },
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "project_root",
+          payload: {
+            project: "core",
+            root: CORE.path,
+            skills: [],
+            unavailable: { reason: "gone", message: "The project's root no longer exists." },
+          },
         },
-      },
-    ]);
+      ]),
+    );
     expect(await listed(m.req, `conversationId=${conv}`)).toEqual([]);
   });
 
@@ -910,16 +921,18 @@ describe("project skills before a conversation's first run (design 2026-11-28)",
     const m = await member();
     const device = await localDevice(m.id, { projects: [CORE] });
     const send = () =>
-      k.app
-        .get(ConversationsService)
-        .createWithMessage(
-          orgId,
-          m.id,
-          agentId,
-          { text: "1063", clientMessageId: randomUUID(), skill: { name: "project:fix-issue" } },
-          { deviceId: device, project: "core" },
-          { source: "web" },
-        );
+      withOrgScope(orgId, () =>
+        k.app
+          .get(ConversationsService)
+          .createWithMessage(
+            orgId,
+            m.id,
+            agentId,
+            { text: "1063", clientMessageId: randomUUID(), skill: { name: "project:fix-issue" } },
+            { deviceId: device, project: "core" },
+            { source: "web" },
+          ),
+      );
     await expect(send()).rejects.toMatchObject({
       code: "skill.not_invocable",
       details: [{ reason: "not_found" }],

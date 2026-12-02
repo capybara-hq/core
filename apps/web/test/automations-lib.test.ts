@@ -6,7 +6,6 @@ import {
   endOfDayIn,
   presetOf,
   presetValid,
-  splitToolKeys,
   switchPreset,
   triggerOf,
 } from "../src/lib/automations";
@@ -76,13 +75,6 @@ describe("presets the selects can't show read as custom", () => {
 });
 
 describe("helpers", () => {
-  it("splitToolKeys: one per line, commas and spaces too, no repeats", () => {
-    expect(splitToolKeys("Bash\n mcp__gh__create_issue, Bash\n\n")).toEqual([
-      "Bash",
-      "mcp__gh__create_issue",
-    ]);
-  });
-
   it("an end date is the end of that day in the task's zone", () => {
     expect(endOfDayIn("2026-12-31", "UTC")).toBe("2026-12-31T23:59:59.000Z");
     expect(endOfDayIn("2026-12-31", "Asia/Shanghai")).toBe("2026-12-31T15:59:59.000Z");

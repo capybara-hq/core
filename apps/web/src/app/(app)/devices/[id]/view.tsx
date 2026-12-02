@@ -64,7 +64,7 @@ import NotFound from "../../not-found";
  * find is the not-found state.
  */
 export default function DeviceView({ id }: { id: string }) {
-  const ws = useWorkspace();
+  const ws = useWorkspace({ setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <DevicePage key={id} orgId={ws.orgId} id={id} />;

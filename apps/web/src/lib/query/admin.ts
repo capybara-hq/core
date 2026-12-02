@@ -173,7 +173,9 @@ export function invalidateDeviceModes(qc: QueryClient): Promise<void> {
       typeof k[1] === "string" &&
       (under(k, keys.org(k[1]).orgSettings()) ||
         under(k, keys.org(k[1]).devices()) ||
-        under(k, keys.org(k[1]).device(String(k[3])))),
+        under(k, keys.org(k[1]).device(String(k[3]))) ||
+        under(k, keys.org(k[1]).orgSecurity()) ||
+        under(k, keys.org(k[1]).conversation(String(k[3])).permissions())),
   });
 }
 

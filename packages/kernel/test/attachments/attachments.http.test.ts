@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { ModelRequest, ObjectStore } from "@capybara-hq/plugin-sdk";
 import {
@@ -19,6 +18,7 @@ import { ExtensionHost } from "../../src/extensions/host.js";
 import { ConversationMedia } from "../../src/files/conversation-media.js";
 import { ReferencedFiles } from "../../src/files/referenced-files.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { PrefixedStorage, StorageService } from "../../src/storage/storage.service.js";
 import type { MediaProvider } from "../fixtures/plugins/model-media/index.js";
 import { attachmentsFor } from "../helpers/conversations.js";
@@ -150,12 +150,14 @@ async function ready(req: Req, name: string, contentType: string, bytes: Buffer)
   const me = (await req({ method: "GET", url: "/api/v1/me" })).json() as {
     account: { id: string };
   };
-  return seedLibraryFile(k.app, orgId, me.account.id, {
-    name,
-    contentType,
-    bytes,
-    pages: contentType === "application/pdf" ? 2 : null,
-  });
+  return withOrgScope(orgId, () =>
+    seedLibraryFile(k.app, orgId, me.account.id, {
+      name,
+      contentType,
+      bytes,
+      pages: contentType === "application/pdf" ? 2 : null,
+    }),
+  );
 }
 
 const post = (req: Req, convId: string, payload: Record<string, unknown>) =>
@@ -455,9 +457,11 @@ describe("downloads", () => {
 /** A `read` copy (an image a tool showed the agent) in a new conversation of the owner. */
 async function readCopy(): Promise<string> {
   const convId = await conversationWith("see-1");
-  const r = await k.app
-    .get(AttachmentsService)
-    .storeRead(orgId, convId, ownerId, { name: "shot.png", contentType: "image/png", data: PNG });
+  const r = await withOrgScope(orgId, () =>
+    k.app
+      .get(AttachmentsService)
+      .storeRead(orgId, convId, ownerId, { name: "shot.png", contentType: "image/png", data: PNG }),
+  );
   if (!r.ok) throw new Error("expected the read copy to be stored");
   return r.attachmentId;
 }
@@ -548,9 +552,11 @@ describe("大文本附件（§5.2：引用，不截断）", () => {
     // the service still honours a byte cap (the runtime no longer asks for one: an over-cap text is
     // a reference, never a truncated inline)
     const media = k.app.get(ConversationMedia);
-    const got = await media.fetchMedia(orgId, convId, [id], new Map([[id, 1000]]));
+    const got = await withOrgScope(orgId, () =>
+      media.fetchMedia(orgId, convId, [id], new Map([[id, 1000]])),
+    );
     expect(got.get(id)?.data.byteLength).toBe(1000);
-    const info = await media.mediaInfo(orgId, convId, [id]);
+    const info = await withOrgScope(orgId, () => media.mediaInfo(orgId, convId, [id]));
     expect(info.get(id)).toMatchObject({ size: big.length, pages: null });
     expect(typeof info.get(id)?.etag).toBe("string");
     // the unsigned reference: the fake store has no `uri`, so the kernel's fallback
@@ -571,7 +577,9 @@ describe("大文本附件（§5.2：引用，不截断）", () => {
       return { ...store, get: (key) => store.get(key) };
     });
     try {
-      const whole = await media.fetchMedia(orgId, convId, [id], new Map([[id, 1000]]));
+      const whole = await withOrgScope(orgId, () =>
+        media.fetchMedia(orgId, convId, [id], new Map([[id, 1000]])),
+      );
       expect(whole.get(id)?.data.byteLength).toBe(1000);
     } finally {
       spy.mockRestore();
@@ -585,22 +593,29 @@ describe("the device's copy of a sent file (ReferencedFiles.openForConversation)
     const id = await ready(owner, "notes.txt", "text/plain", TEXT);
     const convId = await conversationWith("see-1");
     // not sent yet → null
-    expect(await files.openForConversation(orgId, convId, id)).toBeNull();
+    expect(
+      await withOrgScope(orgId, () => files.openForConversation(orgId, convId, id)),
+    ).toBeNull();
     expect((await post(owner, convId, { text: "x", files: [id] })).statusCode).toBe(202);
     await waitForTerminal(db, convId);
-    const got = await files.openForConversation(orgId, convId, id);
+    const got = await withOrgScope(orgId, () => files.openForConversation(orgId, convId, id));
     expect(got).toMatchObject({ name: "notes.txt", contentType: "text/plain", size: TEXT.length });
     expect(Buffer.from(await new Response(got?.body).arrayBuffer()).equals(TEXT)).toBe(true);
     expect(
-      (await files.listForConversation(orgId, convId)).map((f) => [f.id, f.available]),
+      (await withOrgScope(orgId, () => files.listForConversation(orgId, convId))).map((f) => [
+        f.id,
+        f.available,
+      ]),
     ).toEqual([[id, true]]);
     // another conversation, another org, an unknown id → null
     const conv2 = await conversationWith("see-1");
-    expect(await files.openForConversation(orgId, conv2, id)).toBeNull();
+    expect(await withOrgScope(orgId, () => files.openForConversation(orgId, conv2, id))).toBeNull();
     const org2 = await createOrgWithProviders(k, owner, "Other org");
-    expect(await files.openForConversation(org2, convId, id)).toBeNull();
+    expect(await withOrgScope(org2, () => files.openForConversation(org2, convId, id))).toBeNull();
     expect(
-      await files.openForConversation(orgId, convId, "00000000-0000-4000-8000-000000000000"),
+      await withOrgScope(orgId, () =>
+        files.openForConversation(orgId, convId, "00000000-0000-4000-8000-000000000000"),
+      ),
     ).toBeNull();
     // the bytes replaced (another etag) → null
     await k.app
@@ -609,13 +624,20 @@ describe("the device's copy of a sent file (ReferencedFiles.openForConversation)
       .put(await blobKeyOf(db, id), Buffer.from("name,qty\npear,9\n"), {
         contentType: "text/plain",
       });
-    expect(await files.openForConversation(orgId, convId, id)).toBeNull();
+    expect(
+      await withOrgScope(orgId, () => files.openForConversation(orgId, convId, id)),
+    ).toBeNull();
     // a deleted file stays in the list (its name stays taken) but is no longer available
     await markFileDeleted(db, id);
     expect(
-      (await files.listForConversation(orgId, convId)).map((f) => [f.id, f.available]),
+      (await withOrgScope(orgId, () => files.listForConversation(orgId, convId))).map((f) => [
+        f.id,
+        f.available,
+      ]),
     ).toEqual([[id, false]]);
-    expect(await files.openForConversation(orgId, convId, id)).toBeNull();
+    expect(
+      await withOrgScope(orgId, () => files.openForConversation(orgId, convId, id)),
+    ).toBeNull();
   });
 });
 
@@ -638,11 +660,13 @@ describe("createFromBytes (a Platform write's file)", () => {
       .executeTakeFirstOrThrow();
 
   it("stores the bytes in the purpose's key family as a ready upload the route's next step takes", async () => {
-    const avatar = await svc().createFromBytes(orgId, ownerId, "agent-avatar", {
-      name: "cat.png",
-      contentType: "image/png",
-      bytes: new Uint8Array(PNG),
-    });
+    const avatar = await withOrgScope(orgId, () =>
+      svc().createFromBytes(orgId, ownerId, "agent-avatar", {
+        name: "cat.png",
+        contentType: "image/png",
+        bytes: new Uint8Array(PNG),
+      }),
+    );
     const a = await rowOf(avatar.id);
     expect(a).toMatchObject({
       status: "ready",
@@ -660,16 +684,18 @@ describe("createFromBytes (a Platform write's file)", () => {
     expect(Buffer.from(await new Response(got?.body).arrayBuffer())).toEqual(PNG);
     // the profile save's check takes it (no finalize: it is ready)
     const agentId = await createAgent(owner, orgId, { provider: "model-media", model: "see-1" });
-    await expect(svc().prepareAgentAvatar(orgId, ownerId, avatar.id, agentId)).resolves.toBe(
-      undefined,
-    );
+    await expect(
+      withOrgScope(orgId, () => svc().prepareAgentAvatar(orgId, ownerId, avatar.id, agentId)),
+    ).resolves.toBe(undefined);
 
     const zip = new Uint8Array(Buffer.from("PK\u0003\u0004skill package bytes"));
-    const pkg = await svc().createFromBytes(orgId, ownerId, "skill-package", {
-      name: "report.zip",
-      contentType: "application/zip",
-      bytes: zip,
-    });
+    const pkg = await withOrgScope(orgId, () =>
+      svc().createFromBytes(orgId, ownerId, "skill-package", {
+        name: "report.zip",
+        contentType: "application/zip",
+        bytes: zip,
+      }),
+    );
     const p = await rowOf(pkg.id);
     expect(p).toMatchObject({
       status: "ready",
@@ -677,7 +703,9 @@ describe("createFromBytes (a Platform write's file)", () => {
       object_key: `skill-packages/${pkg.id}`,
     });
     expect(Number(p.ttl)).toBeLessThanOrEqual(3600);
-    expect(await svc().readSkillPackage(orgId, ownerId, pkg.id)).toEqual(zip);
+    expect(await withOrgScope(orgId, () => svc().readSkillPackage(orgId, ownerId, pkg.id))).toEqual(
+      zip,
+    );
     // no presigned upload: nothing else is registered
     expect(
       await db.selectFrom("attachments").select("id").where("status", "=", "pending").execute(),
@@ -686,11 +714,13 @@ describe("createFromBytes (a Platform write's file)", () => {
 
   it("applies the upload route's type, size and pending caps", async () => {
     const put = (purpose: "agent-avatar" | "skill-package", contentType: string, size: number) =>
-      svc().createFromBytes(orgId, ownerId, purpose, {
-        name: "f",
-        contentType,
-        bytes: new Uint8Array(size).fill(1),
-      });
+      withOrgScope(orgId, () =>
+        svc().createFromBytes(orgId, ownerId, purpose, {
+          name: "f",
+          contentType,
+          bytes: new Uint8Array(size).fill(1),
+        }),
+      );
     await expect(put("agent-avatar", "image/gif", 10)).rejects.toMatchObject({
       code: "attachment.type_not_allowed",
     });
@@ -702,87 +732,82 @@ describe("createFromBytes (a Platform write's file)", () => {
     });
     // ten unused avatar uploads (registered or stored) are the cap
     for (let i = 0; i < 10; i++) {
-      await svc().createFromBytes(orgId, ownerId, "agent-avatar", {
-        name: `a${i}.png`,
-        contentType: "image/png",
-        bytes: new Uint8Array(PNG),
-      });
+      await withOrgScope(orgId, () =>
+        svc().createFromBytes(orgId, ownerId, "agent-avatar", {
+          name: `a${i}.png`,
+          contentType: "image/png",
+          bytes: new Uint8Array(PNG),
+        }),
+      );
     }
     await expect(
-      svc().createFromBytes(orgId, ownerId, "agent-avatar", {
-        name: "one-more.png",
-        contentType: "image/png",
-        bytes: new Uint8Array(PNG),
-      }),
+      withOrgScope(orgId, () =>
+        svc().createFromBytes(orgId, ownerId, "agent-avatar", {
+          name: "one-more.png",
+          contentType: "image/png",
+          bytes: new Uint8Array(PNG),
+        }),
+      ),
     ).rejects.toMatchObject({ code: "attachment.too_many_pending" });
     // another account is not affected
     await expect(
-      svc().createFromBytes(orgId, otherId, "agent-avatar", {
-        name: "theirs.png",
-        contentType: "image/png",
-        bytes: new Uint8Array(PNG),
-      }),
+      withOrgScope(orgId, () =>
+        svc().createFromBytes(orgId, otherId, "agent-avatar", {
+          name: "theirs.png",
+          contentType: "image/png",
+          bytes: new Uint8Array(PNG),
+        }),
+      ),
     ).resolves.toMatchObject({ id: expect.any(String) });
   });
 });
 
 describe("清理", () => {
-  it("expired unused avatar uploads go with their objects; chat rows are the file library's and stay", async () => {
-    const stale = await k.app
-      .get(AttachmentsService)
-      .createFromBytes(orgId, ownerId, "agent-avatar", {
+  it("expired unused avatar uploads go with their objects while library blobs stay", async () => {
+    const stale = await withOrgScope(orgId, () =>
+      k.app.get(AttachmentsService).createFromBytes(orgId, ownerId, "agent-avatar", {
         name: "old.png",
         contentType: "image/png",
         bytes: new Uint8Array(PNG),
-      });
-    // a chat attachment row left by the 0190 copy (its object is now a blob's)
-    const chat = randomUUID();
-    await k.app
-      .get(StorageService)
-      .kernel(orgId)
-      .put(`attachments/${chat}`, PNG, { contentType: "image/png", size: PNG.length });
-    await db
-      .insertInto("attachments")
-      .values({
-        id: chat,
-        org_id: orgId,
-        account_id: ownerId,
+      }),
+    );
+    const fileId = await withOrgScope(orgId, () =>
+      seedLibraryFile(k.app, orgId, ownerId, {
         name: "draft.png",
-        content_type: "image/png",
-        size: PNG.length,
-        object_key: `attachments/${chat}`,
-        status: "ready",
-      })
-      .execute();
-    const fresh = await k.app
-      .get(AttachmentsService)
-      .createFromBytes(orgId, ownerId, "agent-avatar", {
+        contentType: "image/png",
+        bytes: PNG,
+      }),
+    );
+    const key = await blobKeyOf(db, fileId);
+    const fresh = await withOrgScope(orgId, () =>
+      k.app.get(AttachmentsService).createFromBytes(orgId, ownerId, "agent-avatar", {
         name: "new.png",
         contentType: "image/png",
         bytes: new Uint8Array(PNG),
-      });
+      }),
+    );
     await db
       .updateTable("attachments")
       .set({ expires_at: sql<Date>`now() - interval '1 hour'` })
-      .where("id", "in", [stale.id, chat])
+      .where("id", "=", stale.id)
       .execute();
 
     expect(await k.app.get(AttachmentsService).deleteExpired()).toBe(1);
     const left = await db.selectFrom("attachments").select("id").execute();
-    expect(left.map((r) => r.id).sort()).toEqual([chat, fresh.id].sort());
+    expect(left.map((r) => r.id)).toEqual([fresh.id]);
     const store = k.app.get(StorageService).kernel(orgId);
     expect(await store.head(`agent-avatars/${stale.id}`)).toBeNull();
-    expect(await store.head(`attachments/${chat}`)).not.toBeNull();
+    expect(await store.head(key)).not.toBeNull();
   });
 
   it("删对象失败：行保持 deleting、对象还在；下次运行重试成功", async () => {
-    const { id } = await k.app
-      .get(AttachmentsService)
-      .createFromBytes(orgId, ownerId, "agent-avatar", {
+    const { id } = await withOrgScope(orgId, () =>
+      k.app.get(AttachmentsService).createFromBytes(orgId, ownerId, "agent-avatar", {
         name: "old.png",
         contentType: "image/png",
         bytes: new Uint8Array(PNG),
-      });
+      }),
+    );
     await db
       .updateTable("attachments")
       .set({ expires_at: sql<Date>`now() - interval '1 hour'` })

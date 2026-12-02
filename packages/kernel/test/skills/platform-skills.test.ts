@@ -18,6 +18,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { skillsChangeText } from "../../src/runtime/context/skills.js";
 import { catalogLineChars } from "../../src/skills/catalog.js";
 import { SkillInvoker } from "../../src/skills/invoke.js";
@@ -105,7 +106,7 @@ let orgId: string;
 beforeEach(async () => {
   await truncateTables(
     db,
-    "capybara.catalog_item_org_switches, capybara.component_org_switches, capybara.component_scope_orgs, capybara.platform_skill_versions, capybara.platform_skills, capybara.plugin_installs, capybara.skill_versions, capybara.skills, capybara.catalog_items, capybara.sandboxes, capybara.attachments, capybara.approvals, capybara.tool_outputs, capybara.conversation_events, capybara.runs, capybara.conversations, capybara.agent_versions, capybara.agent_members, capybara.agents, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
+    "capybara.catalog_item_org_switches, capybara.component_org_switches, capybara.component_scope_orgs, capybara.platform_skill_versions, capybara.platform_skills, capybara.plugin_installs, capybara.skill_versions, capybara.skills, capybara.catalog_items, capybara.attachments, capybara.approvals, capybara.tool_outputs, capybara.conversation_events, capybara.runs, capybara.conversations, capybara.agent_versions, capybara.agent_members, capybara.agents, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
   );
   const accounts = accountsFor(db);
   ownerId = (await accounts.createLocal({ login: "owner", password: PW, displayName: "O" })).id;
@@ -381,15 +382,17 @@ describe("skills from platform components", () => {
         .where("agent_id", "=", agentId)
         .executeTakeFirstOrThrow()
     ).definition;
-    const inv = await k.app.get(SkillInvoker).prepare({
-      orgId,
-      agentId,
-      accountId: ownerId,
-      conversationId: conv,
-      agent: agent as never,
-      name: "kit:alpha",
-      args: "",
-    });
+    const inv = await withOrgScope(orgId, () =>
+      k.app.get(SkillInvoker).prepare({
+        orgId,
+        agentId,
+        accountId: ownerId,
+        conversationId: conv,
+        agent: agent as never,
+        name: "kit:alpha",
+        args: "",
+      }),
+    );
     expect(inv.text).toContain("Do alpha from the platform.");
     expect(inv.skill).toMatchObject({ id: alpha.id, source: `platform:${alpha.prefix}` });
   });

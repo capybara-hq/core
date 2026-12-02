@@ -50,7 +50,7 @@ const EXPIRY_DAYS = ["never", "30", "90", "365"] as const;
 type Expiry = (typeof EXPIRY_DAYS)[number];
 
 export default function TokensView() {
-  const ws = useWorkspace({ min: "admin" });
+  const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <Tokens orgId={ws.orgId} actor={ws.role} />;

@@ -5,12 +5,14 @@ import {
   type ConfigNode,
   type Draft,
   fromDraft,
+  isEditedPath,
   isMissingIssue,
   issueText,
   itemTitle,
   mapIssues,
   newItemDraft,
   nodeId,
+  nonMissingIssues,
   type ObjectNode,
   toDraft,
 } from "../src/components/config-form/model";
@@ -217,6 +219,69 @@ describe("drafts", () => {
     draft.fields.maxOutputTokens = { t: "text", text: "0" };
     expect(fromDraft(row, draft).problems.map((p) => p.kind)).toEqual(["integer", "gt"]);
   });
+
+  it("optional minItems arrays left empty have no problem and are absent; partial or required arrays still report minItems", () => {
+    const arraySchema: JsonSchema = {
+      type: "object",
+      properties: {
+        effortLevels: { type: "array", minItems: 2, items: { type: "string" } },
+        optionalItems: {
+          type: "array",
+          minItems: 2,
+          items: { type: "object", properties: { id: { type: "string" } } },
+        },
+        requiredTags: { type: "array", minItems: 1, items: { type: "string" } },
+        requiredItems: {
+          type: "array",
+          minItems: 1,
+          items: { type: "object", properties: { id: { type: "string" } } },
+        },
+      },
+      required: ["requiredTags", "requiredItems"],
+    };
+    const tree = buildTree(arraySchema, "en");
+
+    // Empty optional arrays are absent with no problems; empty required arrays report minItems.
+    const empty = fromDraft(tree, toDraft(tree, {}));
+    expect(empty.value).toEqual({ requiredTags: [], requiredItems: [] });
+    expect(empty.problems).toEqual([
+      expect.objectContaining({ id: "requiredTags", kind: "minItems", limit: 1 }),
+      expect.objectContaining({ id: "requiredItems", kind: "minItems", limit: 1 }),
+    ]);
+
+    // Optional arrays with 0 < n < minItems still report minItems.
+    const partial = fromDraft(
+      tree,
+      toDraft(tree, {
+        effortLevels: ["low"],
+        optionalItems: [{ id: "a" }],
+        requiredTags: ["t"],
+        requiredItems: [{ id: "x" }],
+      }),
+    );
+    expect(partial.problems).toEqual([
+      expect.objectContaining({ id: "effortLevels", kind: "minItems", limit: 2 }),
+      expect.objectContaining({ id: "optionalItems", kind: "minItems", limit: 2 }),
+    ]);
+
+    // Optional arrays meeting minItems pass without problems.
+    const ok = fromDraft(
+      tree,
+      toDraft(tree, {
+        effortLevels: ["low", "high"],
+        optionalItems: [{ id: "a" }, { id: "b" }],
+        requiredTags: ["t"],
+        requiredItems: [{ id: "x" }],
+      }),
+    );
+    expect(ok.problems).toEqual([]);
+    expect(ok.value).toEqual({
+      effortLevels: ["low", "high"],
+      optionalItems: [{ id: "a" }, { id: "b" }],
+      requiredTags: ["t"],
+      requiredItems: [{ id: "x" }],
+    });
+  });
 });
 
 describe("mapIssues", () => {
@@ -329,6 +394,31 @@ describe("issueText: the kernel's issue texts in the page's words (one place)", 
     expect(
       isMissingIssue({ path: "x", message: "expected string", messageKey: "custom" }, value),
     ).toBe(false);
+  });
+
+  it("nonMissingIssues filters out missing issues and keeps non-missing ones", () => {
+    const value = { models: [], baseUrl: "not-a-url" };
+    const issues = [
+      { path: "apiKey", message: "expected string" },
+      { path: "models", message: "too small (minimum 1)" },
+      { path: "baseUrl", message: "invalid url" },
+    ];
+    expect(nonMissingIssues(issues, value)).toEqual([{ path: "baseUrl", message: "invalid url" }]);
+  });
+
+  it("isEditedPath clears edited paths, their descendants and ancestors, but not siblings", () => {
+    const edited = new Set([nodeId(["models", 0, "id"]), nodeId(["apiKey"])]);
+    expect(isEditedPath(nodeId(["apiKey"]), edited)).toBe(true);
+    expect(isEditedPath(nodeId(["models", 0, "id"]), edited)).toBe(true);
+    expect(isEditedPath(nodeId(["models"]), edited)).toBe(true);
+    expect(isEditedPath(nodeId(["models", 0, "baseUrl"]), edited)).toBe(false);
+    expect(isEditedPath(nodeId(["models", 1, "id"]), edited)).toBe(false);
+    expect(isEditedPath(nodeId(["baseUrl"]), edited)).toBe(false);
+
+    const editedList = new Set([nodeId(["models"])]);
+    expect(isEditedPath(nodeId(["models", 0, "id"]), editedList)).toBe(true);
+    expect(isEditedPath(nodeId(["models"]), editedList)).toBe(true);
+    expect(isEditedPath(nodeId(["apiKey"]), editedList)).toBe(false);
   });
 
   it("mapIssues renders through the page's words when given", () => {

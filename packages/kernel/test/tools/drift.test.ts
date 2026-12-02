@@ -9,6 +9,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
@@ -376,9 +377,9 @@ describe("漂移检测（后台检查）", () => {
     driftServer();
     await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
     const docs = (key: string) => key.startsWith("mcp__docs__");
-    const { tools, unavailable, hidden } = await k.app
-      .get(ToolRegistry)
-      .forAgent(orgId, { source: "web", disabledTools: builtinsOff() });
+    const { tools, unavailable, hidden } = await withOrgScope(orgId, () =>
+      k.app.get(ToolRegistry).forAgent(orgId, { source: "web", disabledTools: builtinsOff() }),
+    );
     expect(tools.map((t) => t.key).filter(docs)).toEqual(["mcp__docs__delete_doc"]);
     // never reported every step: the facts wait for a call naming one (hidden)
     expect(unavailable).toEqual([]);
@@ -452,44 +453,34 @@ describe("复核", () => {
     });
   });
 
-  it("管理员设过的默认策略：复核通过后保留", async () => {
+  it("review updates the declaration while preserving the organization's separate rule", async () => {
     const req = await session("owner");
     const orgId = await createOrg(req);
     const app = await createApp(req, orgId);
-    const patched = await req({
-      method: "PATCH",
-      url: `/api/v1/orgs/${orgId}/connectors/${app.id}`,
-      payload: { tools: { create_doc: { defaultPolicy: "deny" } } },
-    });
-    expect(
-      toolsByName((patched.json() as { connector: AppJson }).connector).create_doc,
-    ).toMatchObject({
-      defaultPolicy: "deny",
-      policySource: "admin",
-    });
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: orgId,
+        tool_key: "mcp__docs__create_doc",
+        policy: "deny",
+        unattended_policy: "allow",
+      })
+      .execute();
     (docsTools()[2] as ServerTool).annotations = { readOnlyHint: true };
     await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
     const res = await review(req, orgId, app.id, "create_doc", "approve");
     expect(toolsByName((res.json() as { connector: AppJson }).connector).create_doc).toMatchObject({
       status: "enabled",
-      defaultPolicy: "deny",
-      policySource: "admin",
-    });
-  });
-
-  it("allowUnannotated 批量改的策略也算管理员设定", async () => {
-    const req = await session("owner");
-    const orgId = await createOrg(req);
-    const app = await createApp(req, orgId);
-    const res = await req({
-      method: "PATCH",
-      url: `/api/v1/orgs/${orgId}/connectors/${app.id}`,
-      payload: { allowUnannotated: true },
-    });
-    expect(toolsByName((res.json() as { connector: AppJson }).connector).create_doc).toMatchObject({
       defaultPolicy: "allow",
-      policySource: "admin",
+      policySource: "derived",
     });
+    const row = await db
+      .selectFrom("org_tool_policies")
+      .select("policy")
+      .where("org_id", "=", orgId)
+      .where("tool_key", "=", "mcp__docs__create_doc")
+      .executeTakeFirstOrThrow();
+    expect(row.policy).toBe("deny");
   });
 
   it("reject：停用并保留旧定义；新增工具 approve 后可用", async () => {
@@ -515,9 +506,9 @@ describe("复核", () => {
       status: "enabled",
       defaultPolicy: "allow",
     });
-    const { tools } = await k.app
-      .get(ToolRegistry)
-      .forAgent(orgId, { source: "web", disabledTools: builtinsOff() });
+    const { tools } = await withOrgScope(orgId, () =>
+      k.app.get(ToolRegistry).forAgent(orgId, { source: "web", disabledTools: builtinsOff() }),
+    );
     expect(
       tools
         .map((t) => t.key)
@@ -705,9 +696,9 @@ describe("复核", () => {
     };
     const decide = createDecidePolicy(db);
     const resolve = async () => {
-      const { tools } = await k.app
-        .get(ToolRegistry)
-        .forAgent(orgId, { source: "web", disabledTools: builtinsOff() });
+      const { tools } = await withOrgScope(orgId, () =>
+        k.app.get(ToolRegistry).forAgent(orgId, { source: "web", disabledTools: builtinsOff() }),
+      );
       return tools.find((t) => t.key === "mcp__docs__create_doc");
     };
     const t0 = await resolve();

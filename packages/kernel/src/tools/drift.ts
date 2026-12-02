@@ -415,8 +415,8 @@ export class ToolDrift {
       const c = before.get(r.name);
       if (!c) continue;
       const sameAsReviewed = r.specHash === c.spec_hash && r.source === c.source;
-      // 从未复核过的工具（新增后待复核 / 被拒的新工具 / 一开始就不合规的）：没有复核过的定义可比，
-      // 新定义直接替换当前定义（仍待复核或停用），不产生 pending；管理员设的默认策略只在同一来源时保留
+      // An unreviewed tool has no approved definition to compare. Replace the current spec
+      // directly, keeping its pending-review or disabled state.
       const replace = {
         spec: JSON.stringify(r.spec),
         spec_hash: r.specHash,
@@ -425,8 +425,12 @@ export class ToolDrift {
         pending_spec_hash: null,
         pending_source: null,
         ...((c.policy_source === "derived" || c.source !== r.source) && {
-          default_policy: policyFromAnnotations(r.spec.annotations),
-          policy_source: "derived" as const,
+          default_policy:
+            app.template_tool_policies?.[r.name] ?? policyFromAnnotations(r.spec.annotations),
+          policy_source:
+            app.template_tool_policies?.[r.name] === undefined
+              ? ("derived" as const)
+              : ("template" as const),
         }),
       };
       // 复核过的工具：新定义（含不合规的）只进 pending，`spec` 始终是上次复核通过的定义（复核对比的基准）；

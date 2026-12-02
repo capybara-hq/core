@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   fakeExtensionEntry,
   startTestPostgres,
@@ -10,9 +9,9 @@ import {
 import type { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { EventLog } from "../../src/conversations/event-log.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { currentScope, type OrgScope } from "../../src/infra/database/org-scope.js";
 import { REDIS } from "../../src/infra/tokens.js";
 import { createLogger } from "../../src/log.js";
 import { ShareOpenService } from "../../src/shares/share-open.service.js";
@@ -20,7 +19,7 @@ import { StorageService } from "../../src/storage/storage.service.js";
 import { truncateTables } from "../helpers/db.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor } from "../helpers/identity.js";
-import { migrateLegacyFiles } from "../helpers/library-files.js";
+import { seedDeliveredFile } from "../helpers/library-files.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -136,30 +135,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const store = () => k.app.get(StorageService).kernel(orgId);
-
-/** Stores an object and logs its `artifact_created` (as `Deliver` would). */
 async function deliver(name: string, bytes: Buffer | string, contentType = "text/html") {
-  const body = typeof bytes === "string" ? Buffer.from(bytes) : bytes;
-  const artifactId = randomUUID();
-  const objectKey = `artifacts/${conv}/${artifactId}`;
-  await store().put(objectKey, body, { contentType, size: body.byteLength });
-  await k.app.get(EventLog).append(conv, [
-    {
-      type: "artifact_created",
-      payload: {
-        artifactId,
-        name,
-        contentType,
-        size: body.byteLength,
-        objectKey,
-        sourcePath: `/workspace/${name}`,
-        callId: `call-${artifactId}`,
-      },
-    },
-  ]);
-  // logged the way deliveries were before the file library, then migrated (0190)
-  await migrateLegacyFiles(db);
+  const { artifactId } = await seedDeliveredFile(k.app, orgId, conv, {
+    name,
+    bytes: typeof bytes === "string" ? Buffer.from(bytes) : bytes,
+    contentType,
+  });
   return artifactId;
 }
 
@@ -294,9 +275,18 @@ describe("metadata", () => {
       payload: { orgId: other },
     });
     expect(put.statusCode, put.body).toBe(204);
+    const service = k.app.get(ShareOpenService);
+    const meta = service.meta.bind(service);
+    let metadataScope: OrgScope | undefined;
+    const capture = vi.spyOn(service, "meta").mockImplementation((opened, ip) => {
+      metadataScope = currentScope();
+      return meta(opened, ip);
+    });
     const r = await owner({ method: "GET", url: base(s.code) });
     expect(r.statusCode, r.body).toBe(200);
     expect(r.json()).toMatchObject({ audience: "internal", sharedBy: "Alice" });
+    expect(capture).toHaveBeenCalledOnce();
+    expect(metadataScope).toEqual({ kind: "org", orgId });
   });
 
   it("an internal share refuses a personal API token (a web session is required)", async () => {
@@ -411,9 +401,12 @@ describe("content, text, inline", () => {
     const storage = k.app.get(StorageService);
     const real = storage.kernel.bind(storage);
     const size = 300 * MiB;
-    // the share's blob records that size, so the stored head the mock answers matches it
-    await sql`UPDATE capybara.blobs SET size = ${size}
-      WHERE id = (SELECT blob_id FROM capybara.file_shares WHERE id = ${s.id})`.execute(raw);
+    // Match the blob's recorded size and etag in the mocked response.
+    const { rows } = await sql<{ etag: string | null }>`
+      UPDATE capybara.blobs SET size = ${size}
+      WHERE id = (SELECT blob_id FROM capybara.file_shares WHERE id = ${s.id})
+      RETURNING etag`.execute(raw);
+    const etag = rows[0]?.etag;
     vi.spyOn(storage, "kernel").mockImplementation((org: string) => {
       const inner = real(org);
       return {
@@ -428,7 +421,12 @@ describe("content, text, inline", () => {
             },
           });
           return {
-            head: { key: "k", size, contentType: "application/octet-stream" },
+            head: {
+              key: "k",
+              size,
+              contentType: "application/octet-stream",
+              ...(etag && { etag }),
+            },
             body,
           };
         },

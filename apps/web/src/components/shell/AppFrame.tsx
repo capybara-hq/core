@@ -8,6 +8,7 @@ import {
   initialOf,
   Logo,
   type MenuItem,
+  type OnboardingChecklistProps,
   OverviewPage,
   PageLevelContext,
   SetupPage,
@@ -32,7 +33,7 @@ import {
   useTransition,
 } from "react";
 import { usePathname, useRouter } from "../../i18n/navigation";
-import { type OrgReadiness, setupReady } from "../../lib/agents";
+import { dismissOnboardingChecklist, type OrgReadiness, setupReady } from "../../lib/agents";
 import { ApiClientError } from "../../lib/api";
 import { loginPathFor } from "../../lib/auth-sources";
 import { navigateBrowser } from "../../lib/browser";
@@ -47,7 +48,7 @@ import { useAppMutation } from "../../lib/query/mutation";
 import { matchRoute } from "../../lib/query/routes";
 import { meQuery, readinessQuery } from "../../lib/query/shell";
 import { markSigningOut, resetSession } from "../../lib/query/workspace";
-import { HOME_PATH } from "../../lib/routes";
+import { HOME_PATH, onboardingConversationPath } from "../../lib/routes";
 import { logout, type Me, type Membership, setCurrentOrg } from "../../lib/session";
 import { broadcastSession, useSessionSync } from "../../lib/session-sync";
 import { useNativeNavHandle, useSwitchProfile } from "../../lib/shell";
@@ -86,12 +87,14 @@ import { usePushPrompt } from "./PushPrompt";
 import { type Session, SessionContext } from "./session";
 import {
   activeStepOf,
+  isOnboardingDestination,
   type Readiness,
   SetupContext,
   SetupHome,
   setupRouteOf,
   useSetupSteps,
 } from "./setup";
+import { useOnboardingAssist } from "./use-onboarding-assist";
 
 /** The local time zone, e.g. `UTC+8`, `UTC-3:30` (the account menu's foot, layered shell §6). */
 function timeZoneLabel(): string {
@@ -196,6 +199,16 @@ const NO_ORG_READINESS: OrgReadiness = {
   orgFixableProviders: [],
   unusableProviders: [],
   agents: 1,
+  optional: {
+    members: false,
+    sandbox: false,
+    connectors: false,
+    channels: false,
+    skills: false,
+    connections: false,
+    device: false,
+  },
+  checklistDismissed: false,
 };
 
 const under = (pathname: string, prefix: string) =>
@@ -488,6 +501,16 @@ function ShellFrame({
     invalidates: () => [],
   });
   const { mutateAsync: postLogout } = useAppMutation({ fn: logout, invalidates: () => [] });
+  const dismissChecklist = useAppMutation({
+    fn: dismissOnboardingChecklist,
+    invalidates: (id) => [keys.org(id).readiness()],
+    onSuccess: (_result, id) => {
+      qc.setQueryData<OrgReadiness>(keys.org(id).readiness(), (current) =>
+        current === undefined ? undefined : { ...current, checklistDismissed: true },
+      );
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  });
   const switchOrg = useCallback(
     async (next: string | null) => {
       try {
@@ -560,7 +583,46 @@ function ShellFrame({
   const inSetup = currentOrg !== null && !ready && setupRoute !== "outside";
   const setupState: Readiness =
     readiness === null || ready ? { kind: "ready" } : { kind: "setup", ...readiness };
-  const steps = useSetupSteps(me, readiness ?? NO_ORG_READINESS);
+  const { required, optional } = useSetupSteps(me, readiness ?? NO_ORG_READINESS);
+  const steps = [...required, ...optional];
+  const canShowChecklist =
+    orgId !== null &&
+    readiness?.optional !== undefined &&
+    !readiness.checklistDismissed &&
+    optional.length > 0;
+  const optionalDone = optional.filter((step) => step.state === "done").length;
+  const showChecklist =
+    ready && !adminContext && canShowChecklist && optionalDone < optional.length;
+  const assist = useOnboardingAssist(showChecklist ? orgId : null);
+  const onboardingChecklist: OnboardingChecklistProps | undefined = showChecklist
+    ? {
+        title: t("shell.onboarding.title"),
+        progress: t("shell.onboarding.progress", { done: optionalDone, total: optional.length }),
+        summary: t("home.setup.progress", { done: optionalDone, total: optional.length }),
+        description: t("shell.onboarding.description"),
+        dismissLabel: t("shell.onboarding.dismiss"),
+        closeLabel: t("shell.onboarding.close"),
+        assistLabel: t("shell.onboarding.assist"),
+        selfLabel: t("shell.onboarding.self"),
+        onOpen: assist.onOpen,
+        items: optional.map(({ id, label, href, icon, state }) => {
+          const done = state === "done";
+          return {
+            id,
+            label,
+            icon,
+            done,
+            ...(!done && { selfHref: href }),
+            ...(!done &&
+              assist.available && {
+                assistHref: onboardingConversationPath(id),
+              }),
+          };
+        }),
+        dismissing: dismissChecklist.isPending,
+        onDismiss: () => dismissChecklist.mutate(orgId),
+      }
+    : undefined;
   // A route that is no setup route never gets here while in setup: the layout redirects it on the
   // server, and `useWorkspace()` does for client navigations.
   // While in setup, read readiness again every 30 s, on focus and on every navigation (a step page
@@ -579,15 +641,25 @@ function ShellFrame({
   }, [inSetup, router]);
   const lastPath = useRef(pathname);
   useEffect(() => {
-    if (lastPath.current === pathname) return;
+    const previous = lastPath.current;
+    if (previous === pathname) return;
     lastPath.current = pathname;
-    if (!inSetup) return;
+    if (!inSetup) {
+      // Leaving a setup destination can change the checklist before its cached read goes stale.
+      if (ready && canShowChecklist && isOnboardingDestination(previous)) {
+        void qc.refetchQueries(
+          { queryKey: keys.org(orgId).readiness(), type: "active" },
+          { cancelRefetch: false },
+        );
+      }
+      return;
+    }
     // A route that is no setup route goes home here, on the client: refreshing it would run the
     // layout's server redirect inside the refresh, which Next's router keeps re-applying (an
     // endless navigation to `/`, acceptance 2026-11-07). The home's own navigation re-reads.
     if (setupRoute === "redirect") router.replace(HOME_PATH);
     else router.refresh();
-  }, [pathname, inSetup, setupRoute, router]);
+  }, [pathname, inSetup, setupRoute, router, qc, ready, orgId, canShowChecklist]);
 
   // The account menu (web order §2.1): Language ▸, Personal settings, sign out; the theme is the
   // switch after the account. The org is shown and switched only in the sidebar's org switcher.
@@ -745,8 +817,8 @@ function ShellFrame({
                   title: t("chat.setup.title"),
                   // the checklist's progress sits beside the title (no header band on the card)
                   count: t("home.setup.progress", {
-                    done: steps.filter((s) => !s.optional && s.state === "done").length,
-                    total: steps.filter((s) => !s.optional).length,
+                    done: required.filter((s) => s.state === "done").length,
+                    total: required.length,
                   }),
                   description: t("chat.setup.description"),
                 }}
@@ -754,6 +826,8 @@ function ShellFrame({
                 <SetupHome
                   me={me}
                   readiness={readiness}
+                  required={required}
+                  optional={optional}
                   refreshing={refreshing}
                   onRefresh={() => void reload()}
                 />
@@ -826,6 +900,7 @@ function ShellFrame({
       }}
       commands={paletteCommands}
       drawer={drawer}
+      {...(onboardingChecklist === undefined ? {} : { onboardingChecklist })}
       chatSurface={isChatSurface(pathname)}
       onNavigate={navigate}
       {...(nativeNav ? { nativeNav } : {})}

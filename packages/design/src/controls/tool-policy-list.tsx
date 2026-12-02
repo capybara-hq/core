@@ -26,8 +26,8 @@ export type ToolPolicyRow = {
   checked: boolean;
   /** Locks this row's checkbox or switch (a tool that cannot be switched now; say why in `note`). */
   checkLocked?: boolean;
-  /** The policy select's value; the caller passes its "default" value for an unchecked tool. */
-  policy: string;
+  /** The policy value, when shown; use the default value for an unchecked tool. */
+  policy?: string | undefined;
   /** Locks this row's select (a policy someone else fixed; say why in `note`). */
   locked?: boolean;
 };
@@ -36,14 +36,14 @@ export type ToolPolicyListProps = {
   /** The list's accessible name. */
   label: string;
   rows: ToolPolicyRow[];
-  /** The policy select's options (Default / Ask / Deny). */
-  policyOptions: SelectOption[];
+  /** The policy options (Default / Ask / Deny); omit these for a switch-only list. */
+  policyOptions?: SelectOption[];
   /**
    * Draws the checkbox of each row (whether the tool is used). Without it the rows are the title
    * and the select only: a list of policies for tools that are all in use.
    */
   onCheck?: (id: string, next: boolean) => void;
-  onPolicy(id: string, value: string): void;
+  onPolicy?(id: string, value: string): void;
   /** Draws the select-all row; called with the rows the filter shows (checkboxes only). */
   onCheckAll?: (ids: string[], next: boolean) => void;
   /**
@@ -96,7 +96,7 @@ export function ToolPolicyList({
   /** The checkbox left of the title, the switch at the row's end; neither when read-only. */
   const checkbox = onCheck !== undefined && control === "checkbox" && !readOnly;
   const toggle = onCheck !== undefined && control === "switch" && !readOnly;
-  const policyLabel = (v: string) => policyOptions.find((o) => o.value === v)?.label ?? v;
+  const policyLabel = (v: string) => policyOptions?.find((o) => o.value === v)?.label ?? v;
   return (
     <div
       className="cb-tool-policy"
@@ -196,22 +196,24 @@ export function ToolPolicyList({
                 </span>
               ) : null}
             </span>
-            <span className="cb-tool-policy-select" data-part="tool-policy-select">
-              {readOnly ? (
-                <span className="cb-tool-policy-value" data-part="tool-policy-value">
-                  {policyLabel(r.policy)}
-                </span>
-              ) : (
-                <Select
-                  density="dense"
-                  options={policyOptions}
-                  value={r.policy}
-                  disabled={disabled || r.locked === true || (checkbox && !r.checked)}
-                  aria-label={t("toolPolicy.policyOf").replace("{tool}", r.label)}
-                  onChange={(e) => onPolicy(r.id, e.target.value)}
-                />
-              )}
-            </span>
+            {r.policy !== undefined && policyOptions !== undefined ? (
+              <span className="cb-tool-policy-select" data-part="tool-policy-select">
+                {readOnly ? (
+                  <span className="cb-tool-policy-value" data-part="tool-policy-value">
+                    {policyLabel(r.policy)}
+                  </span>
+                ) : (
+                  <Select
+                    density="dense"
+                    options={policyOptions}
+                    value={r.policy}
+                    disabled={disabled || r.locked === true || (checkbox && !r.checked)}
+                    aria-label={t("toolPolicy.policyOf").replace("{tool}", r.label)}
+                    onChange={(e) => onPolicy?.(r.id, e.target.value)}
+                  />
+                )}
+              </span>
+            ) : null}
             {toggle && onCheck ? (
               <span className="cb-tool-policy-switch" data-part="tool-policy-switch">
                 <Switch

@@ -1,5 +1,37 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.97
+
+### Minor Changes
+
+- d9d7935: Allow plugins to declare localized model purpose descriptions. Serve those descriptions and
+  the kernel's built-in descriptions to model settings, with a fixed introduction on both tabs.
+
+### Patch Changes
+
+- 5770323: Document the current run lifecycle decline reasons emitted by the kernel.
+- cacb766: Negotiate generation-bound project reach over dial-in and apply it to local device work. Keep
+  protocol 6 interoperable when the deployment uses the default machine ceiling.
+
+## 0.1.0-rc.96
+
+### Minor Changes
+
+- 1d72888: Remove release-candidate sandbox retirement, cloud snapshots, and device retirement proof.
+  Keep managed task recovery on exact operation references and confirmed instance destruction.
+  
+  Treat `device_instance_destructions` rows created before migration 0206 as unconfirmed. The 0207
+  confirmation migration also leaves every existing row unconfirmed. Revocations supported only
+  by those rows stay unverified and cannot settle until exact provider evidence is available.
+  
+  Stop automatic managed revocation retries after the delivery budget is exhausted. A dead letter
+  preserves the exact revocation for operators, and affected tasks show an unknown end status with
+  a prompt to check the device directly.
+
+### Patch Changes
+
+- b2abd56: Enforce model request policy at the provider boundary, including eval judges and replays. Eval policy hooks receive an organization-scoped request with purpose `eval`.
+
 ## 0.1.0-rc.95
 
 ### Minor Changes

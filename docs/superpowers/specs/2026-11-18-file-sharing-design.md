@@ -58,19 +58,16 @@ colleagues in the org or with people outside it (customers, partners), and rende
 - The share page and the right panel drifting apart (a format that previews in one but not the
   other).
 
-## Facts this design builds on (origin/main, 2026-11-18)
+## Facts this design builds on
 
 - A conversation belongs to exactly one account (`conversations.account_id`);
   `ConversationAccess.isAccessible` only lets the owner see it. Channel conversations are per
   person: DMs belong to the sender, and in a group thread every person has their own conversation
   (`channel_threads` is unique per account). Unbound senders under the `anonymous` policy write
   into the org's anonymous guest account, which cannot sign in, so its files cannot be shared.
-- Conversation files are objects under `kernel/<orgId>/`: delivered files at
-  `artifacts/<conversationId>/<artifactId>`, uploads at `attachments/<id>`.
-  `ConversationFiles.file(orgId, conversationId, viewer, fileId)` resolves a file id (artifact id
-  or attachment id) to `{ id, name, contentType, size, objectKey }` for kernel use; for uploads,
-  `storedMatches` (size + etag) must hold.
-- `object-store@1` has no copy: a snapshot is a `get` stream piped into a `put`.
+- Conversation files reference per-org blobs under `kernel/<orgId>/`. A share pins the selected
+  file version's blob. The kernel checks that the stored bytes match the blob's size and etag
+  before serving it. See the [file library spec](2026-11-27-file-library-design.md).
 - File previewers: the web asks `GET …/files/:fileId/previewers` for the org's ordered previewers;
   an extension previewer that accepts the file beats a web built-in (image, markdown, csv, tsv,
   text). Two kinds: an **embed** previewer never reads data itself (the outer page fetches the
@@ -129,33 +126,36 @@ top window (`allow-top-navigation` is never granted).
 
 ### 1. Data
 
-New kernel table `capybara.file_shares` (migration `NNNN_file_shares.sql`):
+Kernel table `capybara.file_shares`:
 
 | column | meaning |
 |---|---|
 | `id` | uuid, primary key |
 | `org_id` | `REFERENCES orgs(id) ON DELETE CASCADE` |
 | `code` | 10 characters of `[A-Za-z0-9]` from a CSPRNG (≈59.5 bits), unique |
-| `conversation_id` | `REFERENCES conversations(id) ON DELETE CASCADE` |
-| `file_id` | the artifact (one version) or attachment id the current generation was copied from |
+| `conversation_id` | `REFERENCES conversations(id) ON DELETE CASCADE`, null for a library share |
+| `file_id` | the file id of the current generation |
+| `source_file_id` | `REFERENCES files(id) ON DELETE SET NULL` |
 | `source_path` | for delivered files, the version group (`sourcePath`); null for uploads |
 | `created_by` | owner account, `REFERENCES accounts(id) ON DELETE CASCADE` |
 | `audience` | `internal` \| `external` |
 | `name`, `content_type`, `size` | of the snapshot, frozen |
-| `object_key` | `shares/<id>/<generation>` under `kernel/<orgId>/` |
+| `blob_id` | `REFERENCES blobs(id)`, cleared when retention ends |
 | `generation` | int, bumped by "update to latest" |
 | `expires_at` | null = never (internal only) |
-| `revoked_at`, `revoked_by`, `revoke_reason` | `creator` \| `admin` \| `conversation_deleted` \| `member_offboarded` \| `creator_lost_access` |
+| `revoked_at`, `revoked_by`, `revoke_reason` | `creator` \| `admin` \| `conversation_deleted` \| `member_offboarded` \| `creator_lost_access` \| `file_deleted` |
 | `created_at`, `updated_at` | |
 
 A share is **live** when not revoked, not expired, **its creator could still open the file**
 (`ConversationAccess.isAccessible(org, conversation, created_by)` holds: the account is active and
-a member, the conversation and its root are not deleted, the agent is not deleted and still
-visible to the creator), and, for external shares, external sharing is currently allowed for the
-org. All of it is checked at open time (one query), so a disabled account, a removed agent, a
-deleted root conversation or the switch turned off stop the link at once without a revoke step
-per cause; when the cause goes away (switch back on) a share not expired works again. The
-explicit revokes in §9 exist to free the snapshot and to show a reason in the lists.
+a member, the conversation and its root are not deleted, and the agent is not deleted and still
+visible to the creator for conversation shares). Its ready blob belongs to the org and its source
+file, when present, is active and owned by its creator. A library share always requires a source
+file. External shares also require external sharing to be currently allowed for the org. The
+kernel checks these conditions at open time. A disabled account, a removed agent, a deleted
+root conversation, or a disabled sharing switch stops the link immediately. Turning the switch
+back on restores an unexpired, unrevoked share that still meets the other conditions.
+The explicit revokes in §9 allow the sweep to release the blob and show a reason in the lists.
 
 ### 2. Creating, updating, revoking
 
@@ -168,27 +168,24 @@ Org routes (session or API token of the person; `@OrgAction("agents.use")`, owne
   (`share.expiry_too_long`); internal may be null (never). Defaults in the UI: external 7 days,
   internal never. A removed file (`status: removed`) cannot be shared.
   The file id may be any version shown in the panel (the owner shares what they looked at).
-- `POST /api/v1/orgs/:orgId/shares/:shareId/refresh`: "update to latest": copies the newest
-  available version of the same `source_path` in the conversation (uploads: the same attachment,
-  so refresh is not offered for them) as a new generation under the same code (creator only).
+- `POST /api/v1/orgs/:orgId/shares/:shareId/refresh`: "update to latest" changes the reference
+  to the blob of the newest available version of the same `source_path` in the conversation.
+  The generation advances and the code stays the same. Only the creator can refresh. Uploaded
+  files have no versions.
 - `DELETE /api/v1/orgs/:orgId/shares/:shareId`: revoke (creator, or org admin with
   `org.update`).
 - `GET /api/v1/orgs/:orgId/conversations/:id/files/:fileId/shares`: the live and recent shares
   of one file (owner): every share of the same `source_path` in the conversation (any version), or
   of the attachment.
-- `GET /api/v1/orgs/:orgId/shares?mine=1|all`: list (mine: any member; all: org admin).
+- `POST /api/v1/orgs/:orgId/files/:fileId/shares` and `GET /api/v1/orgs/:orgId/files/:fileId/shares`
+  create and list shares of a file in the person's library without a conversation.
+- `GET /api/v1/orgs/:orgId/shares?scope=mine|all` lists a member's own shares or, for an org
+  admin, all shares.
 
-Snapshot copy (intent first, multi-replica safe): the create handler streams the file's object
-into `kernel/<orgId>/shares/<id>/<generation>` **before** the row is inserted (the id is generated
-first), then inserts the row in a `@Transactional()` method with the `share.created` audit. If the
-insert fails the object is an orphan; the daily sweep (§9) deletes objects under `shares/` with no
-live row older than one hour. `refresh` writes the new generation's object first, then updates the
-row (`generation`, `name`, `content_type`, `size`, `object_key`), and owes the previous object's
-deletion through the outbox. Revoke updates the row and owes the object's deletion through the
-outbox (`OutboxService.add`, deterministic job id `share-object-delete-<id>-<generation>`).
-
-The copy streams; no size cap beyond what the conversation file already obeys. For uploads,
-`storedMatches` must hold before copying.
+Create locks the selected blob while it is `ready` and inserts the reference and the
+`share.created` audit in one transaction. Refresh uses a per-share distributed lock, then updates
+the generation, metadata and reference in one transaction with the new blob locked `ready`.
+Revoke records the reason and leaves the blob referenced for the retention period (§9).
 
 ### 3. Opening a share (public routes)
 
@@ -343,9 +340,10 @@ Public prefix `/s` (added to `PUBLIC_PREFIXES`); a page template from `@capybara
   added to the reasons) so their snapshots are freed.
 - Org soft-deleted → lookups filter `orgs.deleted_at IS NULL`; objects go with
   `storage-org-purge`.
-- Daily `@LockedCron` sweep (WorkerModule): deletes objects of shares expired or revoked more
-  than 7 days ago (rows kept for the audit trail and the lists' "recent" section, `object_key`
-  cleared) and orphan objects under `shares/` older than one hour with no row.
+- The daily share sweep (`@LockedCron`, WorkerModule) clears `blob_id` from shares expired or
+  revoked more than 7 days ago. It keeps the rows for the audit trail and the lists' recent
+  section. The fenced blob sweep handles object deletion once there are no remaining file or
+  share references.
 
 ### 10. Platform tool
 
@@ -369,7 +367,9 @@ Public prefix `/s` (added to `PUBLIC_PREFIXES`); a page template from `@capybara
 - Throttler: repeated misses from one IP are refused.
 - Embed: share-scoped token accepted only for `file.preview`, refused after revoke, never for
   `/api`.
-- Multi-replica: snapshot written before the row, orphan sweep, outbox deletions idempotent.
+- Multi-replica: a blob claimed for deletion cannot acquire a new share reference, and concurrent
+  refreshes advance one generation. The share sweep runs once per tick and retains live and
+  recently expired or revoked shares' blob references.
 - Web: share dialog states (external disabled with reason), share page per render kind, invalid
   link page; e2e (Chromium + WebKit headless): an HTML report loading a chart library from an
   allowlisted CDN renders in the panel and on an external share; a fetch to another host is
@@ -385,10 +385,9 @@ Public prefix `/s` (added to `PUBLIC_PREFIXES`); a page template from `@capybara
 
 ## AGENTS.md rules touched
 
-- **Multi-replica discipline.** Followed: snapshot object written before its row (intent first),
-  object deletions owed through the outbox with deterministic job ids, the sweep is a
-  `@LockedCron` under `WorkerModule`, the open dedupe lives in Redis with a TTL, tokens are
-  stateless.
+- **Multi-replica discipline.** Share writes take a transaction-scoped lock on the ready blob.
+  Refreshes serialize by share through `LockService`. The share sweep is a `@LockedCron` under
+  `WorkerModule`, the open dedupe lives in Redis with a TTL, and tokens are stateless.
 - **Migrations.** One new expand-only table in schema `capybara`.
 - **Web UI.** A new public page `/s/[code]` built from design components and a page template;
   every read a `defineQuery`, every write `useAppMutation`; `PUBLIC_PREFIXES` gains `/s`.

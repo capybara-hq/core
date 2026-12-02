@@ -1,4 +1,8 @@
-import { type SandboxLimits, UI_CONTRIBUTION_KEY_RE } from "@capybara-hq/plugin-sdk";
+import {
+  narrowerProjectReach,
+  type SandboxLimits,
+  UI_CONTRIBUTION_KEY_RE,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module, Optional } from "@nestjs/common";
 import { ModuleRef } from "@nestjs/core";
 import { z } from "zod";
@@ -37,11 +41,15 @@ import {
   hostGrantCeiling,
 } from "../sandbox/device-sandbox.js";
 import {
+  AllowedProfilesSchema,
+  type DeviceSandboxSettingsView,
   type DevicesNetworkView,
   type DevicesOutsideSandboxView,
-  keepOrgLegacyKeysInStep,
+  effectiveAllowedProfiles,
+  effectiveProjectReach,
+  OrgDeviceSandboxStoredSchema,
   type OutsideSandboxPermission,
-  orgDeviceSandboxOf,
+  ProjectReachSchema,
   readDeviceSandboxSettingsView,
 } from "../sandbox/device-sandbox-settings.js";
 import {
@@ -57,6 +65,7 @@ import {
   needsFullCeiling,
   needsOpenNetwork,
   PermissionCeilingWrites,
+  reachNarrowed,
 } from "../sandbox/permission-ceiling-writes.js";
 import {
   type ExternalSharingView,
@@ -70,11 +79,7 @@ import {
   OrgUiArrangementPatchSchema,
   UiArrangementSchema,
 } from "../ui/arrangement.js";
-import {
-  type DeviceNetworkSetting,
-  DeviceNetworkSettingSchema,
-  invalidDeviceNetwork,
-} from "./device-network-setting.js";
+import { type DeviceNetworkSetting, DeviceNetworkSettingSchema } from "./device-network-setting.js";
 import { OrgLock, OrgLockModule } from "./org-lock.js";
 import { can, type OrgRole } from "./roles.js";
 
@@ -86,21 +91,15 @@ import { can, type OrgRole } from "./roles.js";
  *   (D11, default on).
  * - `locale`: the org's default language (`zh` / `en`, default en); the bot's fixed phrases in IM
  *   follow it.
- * - `sandboxToolPolicy`: the default policy of the sandbox tools (M5 T8, default allow). With
- *   `ask`, every tool but the read-only `Read` / `Glob` / `Grep` needs approval (read live at
- *   execution). An invalid stored value reads as `ask` (narrower, never wider) and is logged.
  * - `wakeOnBackgroundTask`: the org's override of `runtime.wakeOnBackgroundTask` (absent follows
  *   the deployment), see {@link effectiveWakeOnBackgroundTask}.
  * - `outsideSandbox`: whether devices of the org may be granted running a call outside their
- *   sandbox (approval-only profiles design, replacing `fullAccess`); absent follows the platform's
- *   `devices.outsideSandbox`, and an invalid stored value reads as `off` (narrower, never wider).
+ *   sandbox. An absent value follows the platform's `devices.outsideSandbox`, and an invalid
+ *   stored value reads as `off`.
  *   Setting `allowed` while the platform is `off` is refused.
  * - `deviceNetwork`: the org's device sandbox network, its default and ceiling and its hosts as a
- *   delta over the platform's allowlist ({@link DeviceNetworkSettingSchema}, replacing
- *   `cloudNetwork`). An invalid stored value reads as the empty allowlist (narrower, never wider);
- *   a default or ceiling above the platform's ceiling is refused.
- *   Old keys are read and kept in step until the permission configuration publication converts
- *   them ({@link orgDeviceSandboxOf}).
+ *   delta over the platform's allowlist ({@link DeviceNetworkSettingSchema}). An invalid value
+ *   reads as the empty allowlist. A default or ceiling above the platform's ceiling is refused.
  * - `deviceDefaultProvider`: the org's override of the platform's default device provider (the
  *   `device-provider@1` extension that makes a member's default device); absent follows the
  *   platform, an invalid stored value reads as absent. Only a provider that is on in the org may
@@ -154,20 +153,11 @@ export const DEFAULT_ORG_THEME: OrgThemeSetting = { id: null, personal: "allowed
 const posInt = (max: number, def: number) =>
   z.number().int().min(1).max(max).default(def).catch(def);
 
-/** A stored `forbiddenTools` entry worth keeping: a tool key of the length the PATCH accepts. */
-const isForbiddenToolEntry = (v: unknown): v is string =>
-  typeof v === "string" && v.length >= 1 && v.length <= 200;
-
 /** A stored `eventSourcesOff` entry worth keeping: an extension name of the length the PATCH accepts. */
 const isEventSourceEntry = (v: unknown): v is string =>
   typeof v === "string" && v.length >= 1 && v.length <= 214;
 
-/**
- * Org settings of automations (spec §9); every field reads leniently (invalid = default,
- * except `forbiddenTools`, which keeps its valid entries). A stored `forbiddenTools` that is not a
- * list (or a group that is not an object) reads as `[]` here, for display; enforcement checks
- * {@link invalidStoredForbiddenTools} and fails unattended runs instead (never wider).
- */
+/** Organization automation settings with per-field defaults. */
 export const AutomationsSettingsSchema = z.object({
   enabled: z.boolean().default(true).catch(true),
   minIntervalMinutes: posInt(1_000_000, 60),
@@ -196,21 +186,13 @@ export const AutomationsSettingsSchema = z.object({
       z.array(z.string()).max(200).default([]),
     )
     .catch([]),
-  // fail-safe: an invalid entry is dropped, the valid ones stay forbidden (never reset to []);
-  // past the PATCH's 500 the list is truncated
-  forbiddenTools: z
-    .preprocess(
-      (v) => (Array.isArray(v) ? v.filter(isForbiddenToolEntry).slice(0, 500) : v),
-      z.array(z.string()).max(500).default([]),
-    )
-    .catch([]),
 });
 
 export type AutomationsSettings = z.infer<typeof AutomationsSettingsSchema>;
 
 /**
  * The PATCH form: a partial merge into the group (fields left out keep their stored value; see
- * `OrgSettingsService.update`). A field given replaces that field whole, `forbiddenTools` too.
+ * `OrgSettingsService.update`). A supplied field replaces that field.
  */
 export const AutomationsPatchSchema = z
   .object({
@@ -228,7 +210,6 @@ export const AutomationsPatchSchema = z
     maxEventRunsPerSubjectPerHour: z.number().int().min(1).max(1_000_000),
     directedDefault: z.enum(["auto", "confirm", "off"]),
     eventSourcesOff: z.array(z.string().min(1).max(214)).max(200),
-    forbiddenTools: z.array(z.string().min(1).max(200)).max(500),
   })
   .partial()
   .strict();
@@ -295,12 +276,13 @@ export const OrgSettingsSchema = z.object({
   toolSearch: z.enum(["on", "off"]).default("on").catch("on"),
   locale: z.enum(["zh", "en"]).default("en").catch("en"),
   /** Absent = `allow`; an invalid stored value reads as `ask` (narrower, never wider). */
-  sandboxToolPolicy: z.enum(["allow", "ask"]).default("allow").catch("ask"),
   platformTool: z.enum(["on", "read-only", "off"]).default("on").catch("on"),
   /** The org's outside-sandbox ceiling; absent follows the platform. */
-  outsideSandbox: OutsideSandboxSetting.optional().catch("off"),
+  allowedProfiles: OrgDeviceSandboxStoredSchema.shape.allowedProfiles,
+  projectReach: OrgDeviceSandboxStoredSchema.shape.projectReach,
+  outsideSandbox: OrgDeviceSandboxStoredSchema.shape.outsideSandbox,
   /** The org's device sandbox network; absent follows the platform. */
-  deviceNetwork: DeviceNetworkSettingSchema.optional().catch(invalidDeviceNetwork),
+  deviceNetwork: OrgDeviceSandboxStoredSchema.shape.deviceNetwork,
   /** The org's default device provider; absent follows the platform. */
   deviceDefaultProvider: DeviceProviderName.optional().catch(undefined),
   /** Overrides `runtime.wakeOnBackgroundTask`; absent follows the deployment. */
@@ -336,33 +318,21 @@ export const OrgSettingsSchema = z.object({
   promptSuggestions: PromptSuggestionsSetting.optional().catch("off"),
 });
 
+export const OrgSecurityCeilingsPatchSchema = z.object({
+  allowedProfiles: AllowedProfilesSchema.nullable().optional(),
+  projectReach: ProjectReachSchema.nullable().optional(),
+});
+export type OrgSecurityCeilingsPatch = z.infer<typeof OrgSecurityCeilingsPatchSchema>;
+
 export type OrgSettings = z.infer<typeof OrgSettingsSchema>;
 
-/**
- * The settings as the responses carry them: {@link OrgSettings} plus
- * `automations.forbiddenToolsUnreadable: true` when the stored list cannot be read
- * ({@link invalidStoredForbiddenTools}; `forbiddenTools` then reads `[]`), so the settings page
- * says so and saves the list. Never stored.
- */
-export type OrgSettingsView = OrgSettings & {
-  automations: OrgSettings["automations"] & { forbiddenToolsUnreadable?: true };
-};
-
-/** {@link OrgSettingsView} of `settings`, flagged from the stored value `raw`. */
-const viewOf = (settings: OrgSettings, raw: unknown): OrgSettingsView =>
-  invalidStoredForbiddenTools(raw)
-    ? {
-        ...settings,
-        automations: { ...settings.automations, forbiddenToolsUnreadable: true },
-      }
-    : settings;
+export type OrgSettingsView = OrgSettings;
 
 /** PATCH 体：只改给出的字段；未知字段 → 400。 */
 export const OrgSettingsPatchSchema = z
   .object({
     toolSearch: z.enum(["on", "off"]).optional(),
     locale: z.enum(["zh", "en"]).optional(),
-    sandboxToolPolicy: z.enum(["allow", "ask"]).optional(),
     platformTool: z.enum(["on", "read-only", "off"]).optional(),
     /**
      * The org's default device provider; null clears it (follow the platform). A provider that is
@@ -462,6 +432,8 @@ export interface OrgEffectiveNetwork {
 
 /** The deployment defaults the settings page shows for "follow the platform" (`GET` returns them). */
 export interface OrgSettingsDeployment {
+  allowedProfiles: DeviceSandboxSettingsView["allowedProfiles"];
+  projectReach: DeviceSandboxSettingsView["projectReach"];
   /** The platform's outside-sandbox ceiling and where it comes from. */
   outsideSandbox: DevicesOutsideSandboxView;
   /**
@@ -510,20 +482,9 @@ const sameSettings = (a: OrgSettings, b: OrgSettings): boolean =>
 const asObject = (v: unknown): Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
-/**
- * Parses the stored jsonb into settings (leniently, see {@link OrgSettingsSchema}).
- * `outsideSandbox` and `deviceNetwork` are read over the new and the old keys the permission
- * configuration publication has not converted yet ({@link orgDeviceSandboxOf}; fail closed).
- */
+/** Parse the stored settings using the field-specific fallbacks in {@link OrgSettingsSchema}. */
 export function parseOrgSettings(raw: unknown): OrgSettings {
-  const stored = asObject(raw);
-  const settings = OrgSettingsSchema.parse(stored);
-  const { outsideSandbox, deviceNetwork } = orgDeviceSandboxOf(stored);
-  if (outsideSandbox === undefined) delete settings.outsideSandbox;
-  else settings.outsideSandbox = outsideSandbox;
-  if (deviceNetwork === undefined) delete settings.deviceNetwork;
-  else settings.deviceNetwork = deviceNetwork;
-  return settings;
+  return OrgSettingsSchema.parse(asObject(raw));
 }
 
 /** The org's stored settings jsonb, read live; undefined when the org is missing or deleted. */
@@ -537,70 +498,9 @@ export async function readStoredOrgSettings(db: KernelSchemaDb, orgId: string): 
   return row?.settings;
 }
 
-/**
- * Reads the org settings (live from PG every time, so a change applies at once across replicas);
- * a missing or deleted org reads as the defaults. With `log`, an
- * unreadable security setting ({@link logUnreadableSecuritySettings}) is logged.
- */
-export async function readOrgSettings(
-  db: KernelSchemaDb,
-  orgId: string,
-  /** Per-call paths (the tool policy) log at debug; the settings reads and the fire warn. */
-  log?: Pick<KernelLogger, "debug">,
-): Promise<OrgSettings> {
-  const raw = await readStoredOrgSettings(db, orgId);
-  if (log !== undefined) {
-    logUnreadableSecuritySettings((msg, f) => log.debug(msg, f), orgId, raw);
-  }
-  return parseOrgSettings(raw);
-}
-
-/** Whether a stored settings object holds a `sandboxToolPolicy` this version reads as `ask`. */
-export function invalidStoredSandboxToolPolicy(raw: unknown): boolean {
-  const v = asObject(raw).sandboxToolPolicy;
-  return v !== undefined && !OrgSettingsPatchSchema.shape.sandboxToolPolicy.safeParse(v).success;
-}
-
-/**
- * Whether the stored automation `forbiddenTools` cannot be read: the group or the field is
- * present but not an object / a list. Unattended runs of such an org fail
- * ({@link FORBIDDEN_TOOLS_UNREADABLE_ERROR}) rather than run with nothing forbidden. Invalid
- * entries inside a list are dropped instead (the valid ones stay forbidden).
- */
-export function invalidStoredForbiddenTools(raw: unknown): boolean {
-  const group = asObject(raw).automations;
-  if (group === undefined) return false;
-  if (group === null || typeof group !== "object" || Array.isArray(group)) return true;
-  const v = (group as Record<string, unknown>).forbiddenTools;
-  return v !== undefined && !Array.isArray(v);
-}
-
-/** The refusal of an unattended run of an org whose `forbiddenTools` cannot be read. */
-export const FORBIDDEN_TOOLS_UNREADABLE_ERROR =
-  "The organization's forbidden tool list for automations is unreadable, so this scheduled run cannot continue; an org admin must save the list again in the organization's automation settings.";
-
-/** The refusal of a new task grant while the org's `forbiddenTools` cannot be read. */
-export const FORBIDDEN_TOOLS_UNREADABLE_GRANT_ERROR =
-  "The organization's forbidden tool list for automations is unreadable, so no tool can be approved for a task now; an org admin must save the list again in the organization's automation settings.";
-
-/**
- * Logs (through `log`, at the caller's level) the security settings a stored value reads narrower
- * than written, with the org id.
- */
-export function logUnreadableSecuritySettings(
-  log: (msg: string, fields: Record<string, unknown>) => void,
-  orgId: string,
-  raw: unknown,
-): void {
-  if (invalidStoredSandboxToolPolicy(raw)) {
-    log("org settings: stored sandboxToolPolicy is invalid; it reads as ask", { orgId });
-  }
-  if (invalidStoredForbiddenTools(raw)) {
-    log(
-      "org settings: stored automations.forbiddenTools is unreadable; unattended runs fail until an org admin saves it again",
-      { orgId },
-    );
-  }
+/** Reads the org settings live; a missing or deleted org reads as the defaults. */
+export async function readOrgSettings(db: KernelSchemaDb, orgId: string): Promise<OrgSettings> {
+  return parseOrgSettings(await readStoredOrgSettings(db, orgId));
 }
 
 const outsideSandboxNotAllowed = (message: string): ApiError =>
@@ -724,9 +624,7 @@ export class OrgSettingsService {
     },
   ) {}
 
-  /** Parses stored settings, warning when an invalid `outsideSandbox` narrows to `off`, an
-   * invalid `deviceNetwork` to an empty allowlist, or a security setting reads narrower
-   * ({@link logUnreadableSecuritySettings}, warn). */
+  /** Parses stored settings and warns when malformed network or capability fields narrow. */
   private parseStored(orgId: string, raw: unknown): OrgSettings {
     if (invalidStoredOutsideSandbox(raw)) {
       this.log?.warn("org settings: stored outsideSandbox is invalid; it reads as off", { orgId });
@@ -747,8 +645,6 @@ export class OrgSettingsService {
         },
       );
     }
-    const log = this.log;
-    if (log !== undefined) logUnreadableSecuritySettings((m, f) => log.warn(m, f), orgId, raw);
     return parseOrgSettings(raw);
   }
 
@@ -774,6 +670,8 @@ export class OrgSettingsService {
     ]);
     return {
       outsideSandbox: deviceSandbox.outsideSandbox,
+      allowedProfiles: deviceSandbox.allowedProfiles,
+      projectReach: deviceSandbox.projectReach,
       deviceNetwork: {
         ...deviceSandbox.network,
         allowHosts: [...lim.allowHosts],
@@ -788,6 +686,94 @@ export class OrgSettingsService {
       shareMaxExpiryDays: shareMaxExpiry.value,
       promptSuggestions,
     };
+  }
+
+  async securityCeilings(orgId: string) {
+    const [settings, platform] = await Promise.all([
+      this.get(orgId),
+      readDeviceSandboxSettingsView(this.db.db, this.config, this.log),
+    ]);
+    return {
+      allowedProfiles: {
+        configured: settings.allowedProfiles ?? null,
+        platform: platform.allowedProfiles.value,
+        effective: effectiveAllowedProfiles(
+          platform.allowedProfiles.value,
+          settings.allowedProfiles,
+        ),
+        source: platform.allowedProfiles.source,
+      },
+      projectReach: {
+        configured: settings.projectReach ?? null,
+        platform: platform.projectReach.ceiling,
+        effective: effectiveProjectReach(platform.projectReach.ceiling, settings.projectReach),
+        source: platform.projectReach.source.ceiling,
+        limitingLayer:
+          settings.projectReach !== undefined &&
+          narrowerProjectReach(platform.projectReach.ceiling, settings.projectReach) !==
+            platform.projectReach.ceiling
+            ? ("org" as const)
+            : ("platform" as const),
+      },
+    };
+  }
+
+  @Transactional({ propagation: "mandatory" })
+  async updateSecurityCeilingsLocked(
+    orgId: string,
+    patch: OrgSecurityCeilingsPatch,
+    actor: string,
+    token: string | undefined,
+    onlyNarrows: boolean,
+    auditDetail: Record<string, unknown> | undefined,
+  ): Promise<void> {
+    if (patch.allowedProfiles === undefined && patch.projectReach === undefined) return;
+    const before = await this.securityCeilings(orgId);
+    const nextProfiles = patch.allowedProfiles ?? before.allowedProfiles.platform;
+    const nextReach = patch.projectReach ?? before.projectReach.platform;
+    if (
+      patch.allowedProfiles?.some(
+        (profile) => !before.allowedProfiles.platform.includes(profile),
+      ) ||
+      (patch.projectReach != null &&
+        narrowerProjectReach(patch.projectReach, before.projectReach.platform) !==
+          patch.projectReach)
+    )
+      throw new ApiError(
+        "org.security_ceiling_not_allowed",
+        "The organization security settings exceed the platform ceiling",
+      );
+    if (
+      onlyNarrows &&
+      ((patch.allowedProfiles !== undefined &&
+        nextProfiles.some((profile) => !before.allowedProfiles.effective.includes(profile))) ||
+        (patch.projectReach !== undefined &&
+          narrowerProjectReach(nextReach, before.projectReach.effective) !== nextReach))
+    )
+      throw new ApiError(
+        "org.security_widening_not_allowed",
+        "Open /settings/security on the web to widen the organization security settings",
+      );
+    await this.updateIn(orgId, patch, actor, token, auditDetail, undefined);
+    if (patch.allowedProfiles !== undefined)
+      await this.ceilings.reconcileAllowedProfilesLocked(
+        { orgId },
+        "org",
+        before.allowedProfiles.effective,
+        nextProfiles,
+      );
+    const previousReach = before.projectReach.effective;
+    const reachChanged = patch.projectReach !== undefined && nextReach !== previousReach;
+    const reachTightened = narrowerProjectReach(previousReach, nextReach) !== previousReach;
+    if (reachChanged) {
+      await this.ceilings.publishLocked(
+        { orgId },
+        "org",
+        (scope) => reachTightened && reachNarrowed(scope, nextReach),
+        !reachTightened,
+        reachTightened,
+      );
+    }
   }
 
   /** Whether prompt suggestions run for the org now: one read of the platform and of the org. */
@@ -863,7 +849,7 @@ export class OrgSettingsService {
       .where("deleted_at", "is", null)
       .executeTakeFirst();
     if (!row) throw new ApiError("org.not_found", "Organization not found");
-    return viewOf(this.parseStored(orgId, row.settings), row.settings);
+    return this.parseStored(orgId, row.settings);
   }
 
   /**
@@ -1044,7 +1030,7 @@ export class OrgSettingsService {
   @Transactional()
   private async updateIn(
     orgId: string,
-    patch: OrgSettingsPatch,
+    patch: OrgSettingsPatch & OrgSecurityCeilingsPatch,
     actorAccountId: string,
     actorTokenId: string | undefined,
     auditDetail: Record<string, unknown> | undefined,
@@ -1098,11 +1084,8 @@ export class OrgSettingsService {
       after.uiArrangement = mergeArrangement(before.uiArrangement, arrangementPatch);
       if (Object.keys(after.uiArrangement).length === 0) delete after.uiArrangement;
     }
-    // Stored old keys (`autoMode`, `fullAccess`, `cloudNetwork`) are never dropped here: only the
-    // permission configuration publication converts them (a mismatch window before activation
-    // keeps them). `before` already reads them narrowed (orgDeviceSandboxOf), so a write that does
-    // not choose a value stores what every reader already sees (never refused, never wider), and
-    // the old keys are carried in step below.
+    if (after.allowedProfiles === undefined) delete after.allowedProfiles;
+    if (after.projectReach === undefined) delete after.projectReach;
     if (after.outsideSandbox === undefined) delete after.outsideSandbox;
     if (after.deviceNetwork === undefined) delete after.deviceNetwork;
     if (after.deviceDefaultProvider === undefined) delete after.deviceDefaultProvider;
@@ -1123,22 +1106,16 @@ export class OrgSettingsService {
     if (after.promptCache === undefined) delete after.promptCache;
     if (after.externalSharing === undefined) delete after.externalSharing;
     if (after.promptSuggestions === undefined) delete after.promptSuggestions;
-    // saving an unreadable security setting writes it even when it equals what it read as
-    const repairs =
-      (invalidStoredForbiddenTools(stored) && patch.automations?.forbiddenTools !== undefined) ||
-      (invalidStoredSandboxToolPolicy(stored) && patch.sandboxToolPolicy !== undefined);
-    if (!repairs && sameSettings(before, after)) return viewOf(before, stored);
+    if (sameSettings(before, after)) return before;
     // Lock order: the org row (orgLock above), then the theme's catalog item and its row FOR
     // SHARE (assertThemeOnIn), then the check, so no scope writer changes what it read first
     if (patch.theme?.id != null && patch.theme.id !== before.theme?.id) {
       await assertThemeOnIn(this.db.db, orgId, patch.theme.id);
     }
-    // Merge with the stored value: keep the keys this version does not know (a cleared
-    // outsideSandbox / deviceNetwork is not kept; the old keys are rewritten in step)
+    // Preserve unknown settings and apply cleared optional fields.
     const {
-      autoMode: _legacyAutoMode,
-      fullAccess: _legacyFullAccess,
-      cloudNetwork: _legacyNetwork,
+      allowedProfiles: _oldProfiles,
+      projectReach: _oldReach,
       outsideSandbox: _oldOutside,
       deviceNetwork: _oldNetwork,
       deviceDefaultProvider: _oldDeviceProvider,
@@ -1155,16 +1132,10 @@ export class OrgSettingsService {
       ...rest
     } = stored;
     const written: Record<string, unknown> = { ...rest, ...after };
-    keepOrgLegacyKeysInStep(written, stored);
-    // An unreadable forbiddenTools reads as [] for display only: a write that does not replace the
-    // list keeps it unreadable (never healed to "nothing forbidden"); saving the list fixes it
-    if (invalidStoredForbiddenTools(stored) && patch.automations?.forbiddenTools === undefined) {
-      const group = asObject(stored.automations);
-      written.automations = {
-        ...after.automations,
-        forbiddenTools: group.forbiddenTools ?? null,
-      };
-    }
+    written.automations =
+      patch.automations === undefined && Object.hasOwn(stored, "automations")
+        ? stored.automations
+        : { ...asObject(stored.automations), ...after.automations };
     await this.db
       .updateTable("orgs")
       .set({ settings: JSON.stringify(written) })
@@ -1176,7 +1147,7 @@ export class OrgSettingsService {
       orgId,
       action: "org.settings_updated",
       target: orgId,
-      detail: { before, after, ...(repairs && { repaired: true }), ...auditDetail },
+      detail: { before, after, ...auditDetail },
     });
     if (patch.outsideSandbox !== undefined || patch.deviceNetwork !== undefined) {
       // the consent reset follows the effective values as every reader sees them (re-read from
@@ -1225,7 +1196,7 @@ export class OrgSettingsService {
         resetConsent,
       );
     }
-    return viewOf(after, written);
+    return after;
   }
 }
 

@@ -5,6 +5,7 @@ import { SetupLock, SetupLockModule } from "../admin/setup-lock.js";
 import type { AccountsTable } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost, withOrderedLocks } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { deletePushRegistrationsForSessions } from "../push/registration-cleanup.js";
@@ -12,6 +13,7 @@ import { PermissionCeilingWritesModule } from "../sandbox/permission-authority.m
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { assertThemeOnForAccount } from "../themes/theme-state.js";
 import { type AccountAvatar, type AccountView, withAvatarUrl } from "./account-avatar.js";
+import { revokePersonalTokens } from "./api-tokens.js";
 import { audit } from "./audit.js";
 import { MAX_PASSWORD_LENGTH, normalizeLogin, validatePassword } from "./login.js";
 import type { Preferences } from "./me.schemas.js";
@@ -462,15 +464,7 @@ export class AccountsService {
       this.db.db,
       sessions.map((r) => r.id),
     );
-    // org-filter: a password change revokes the account's personal tokens in every org on purpose
-    // (accounts are platform-wide; ruling R24)
-    await this.db
-      .updateTable("api_tokens")
-      .set({ revoked_at: sql<Date>`now()` })
-      .where("kind", "=", "personal")
-      .where("account_id", "=", accountId)
-      .where("revoked_at", "is", null)
-      .execute();
+    await revokePersonalTokens(this.db, accountId);
     return sessions.map((r) => r.id);
   }
 
@@ -759,24 +753,25 @@ export class AccountsService {
       values.display_name = checkDisplayNameChange(before.display_name, patch.displayName);
     }
     if (patch.status !== undefined && patch.status !== before.status) {
-      await this.ceilings.lock({}, "platform");
-      await this.ceilings.publishLocked(
-        {},
-        "platform",
-        patch.status === "disabled" ? (_scope, row) => row.account_id === id : false,
-      );
-      // org-filter: a super-admin account status change resets Full consent on the account's
-      // conversations in every org on purpose (accounts are platform-wide)
-      await this.db
-        .updateTable("conversations")
-        .set((eb) => ({
-          permission_profile: "approve-for-me",
-          permission_consent: null,
-          permission_revision: eb("permission_revision", "+", 1),
-        }))
-        .where("account_id", "=", id)
-        .where("permission_profile", "=", "full-access")
-        .execute();
+      // org-filter: deployment-wide status changes affect the account's permissions in every org.
+      await asPlatform("Apply the account's status to permissions across orgs", async () => {
+        await this.ceilings.lock({}, "platform");
+        await this.ceilings.publishLocked(
+          {},
+          "platform",
+          patch.status === "disabled" ? (_scope, row) => row.account_id === id : false,
+        );
+        await this.db
+          .updateTable("conversations")
+          .set((eb) => ({
+            permission_profile: "approve-for-me",
+            permission_consent: null,
+            permission_revision: eb("permission_revision", "+", 1),
+          }))
+          .where("account_id", "=", id)
+          .where("permission_profile", "=", "full-access")
+          .execute();
+      });
     }
     if (patch.status !== undefined) values.status = patch.status;
     if (patch.isSuperAdmin !== undefined) values.is_super_admin = patch.isSuperAdmin;
@@ -809,15 +804,7 @@ export class AccountsService {
         .where("revoked_at", "is", null)
         .returning("id")
         .execute();
-      // org-filter: disabling an account (super admin) revokes its personal tokens in every org on
-      // purpose (accounts are platform-wide)
-      await this.db
-        .updateTable("api_tokens")
-        .set({ revoked_at: sql<Date>`now()` })
-        .where("kind", "=", "personal")
-        .where("account_id", "=", id)
-        .where("revoked_at", "is", null)
-        .execute();
+      await revokePersonalTokens(this.db, id);
       revokedSessionIds = sessions.map((r) => r.id);
       // a registration follows its session (push plan decision 3): a disabled account loses all
       await deletePushRegistrationsForSessions(this.db.db, revokedSessionIds);

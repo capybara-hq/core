@@ -3,6 +3,7 @@ import { BackgroundTaskStopper } from "../background/stop.js";
 import { RUNNING_TASK_STATUS } from "../background/store.js";
 import { conversationTree } from "../conversations/tree.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
@@ -31,15 +32,19 @@ export class RunDeletion {
   async stopOrg(data: StopDeletedOrgData): Promise<void> {
     const org = await this.db
       .selectFrom("orgs")
-      .select("deleted_at")
+      .select(["id", "deleted_at"])
       .where("id", "=", data.orgId)
       .executeTakeFirst();
     if (!org || isLive(org.deleted_at)) return;
+    await withOrgScope(org.id, () => this.stopOrgIn(org.id, data.byAccountId));
+  }
+
+  private async stopOrgIn(orgId: string, byAccountId: string): Promise<void> {
     let after = "";
     for (;;) {
-      const rows = await this.liveConversationsIn(data.orgId, after);
+      const rows = await this.liveConversationsIn(orgId, after);
       for (const row of rows) {
-        await this.stopConversationIn(row.id, data.byAccountId, "org_deleted");
+        await this.stopConversationIn(row.id, byAccountId, "org_deleted");
         await this.background.stopForDeletedConversation(row.id);
       }
       if (rows.length < 100) return;

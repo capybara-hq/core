@@ -8,6 +8,7 @@ import zh from "../messages/zh.json";
 import { activeNavOf } from "../src/components/shell/nav";
 import type { Me } from "../src/lib/session";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
+import { modelServiceExtension } from "./support/model-services";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -89,15 +90,24 @@ const target = (model: string, params: Record<string, unknown> = {}) => ({
   params,
 });
 
+const EVAL_DESCRIPTION = { zh: "评委用途说明。", en: "Details for the judge purpose." };
+const PLUGIN_DESCRIPTION = { zh: "概括组织笔记。", en: "Summarize organization notes." };
+const EVAL_UNSET_WARNING = {
+  zh: "还没有设置评测评委：评测不能使用评委。",
+  en: "No eval judge is set: evals cannot use a judge.",
+};
+
 const evalView = (over: Record<string, unknown> = {}) => ({
   purpose: "eval",
   kind: "chat",
   label: { zh: "评测评委", en: "Eval judge" },
+  description: EVAL_DESCRIPTION,
   declaredBy: "kernel",
   declaredByName: null,
   default: null,
   override: null,
   effective: null,
+  unsetWarning: EVAL_UNSET_WARNING,
   ...over,
 });
 
@@ -105,21 +115,31 @@ const pluginView = (over: Record<string, unknown> = {}) => ({
   purpose: "notes.summarize",
   kind: "chat",
   label: { zh: "摘要", en: "Summarize" },
+  description: PLUGIN_DESCRIPTION,
   declaredBy: "notes",
   declaredByName: { zh: "笔记", en: "Notes" },
   default: null,
   override: null,
   effective: null,
+  unsetWarning: null,
   ...over,
 });
 
-const ADMIN_MODELS = { providers: [ALPHA, BROKEN], prices: [PRICE], currency: "EUR" };
+const OWN = { provider: "org-owned", plugin: "own", status: "org_configured", models: [] };
+const ADMIN_MODELS = { providers: [ALPHA, BROKEN, OWN], prices: [PRICE], currency: "EUR" };
+const MODEL_SERVICES = [
+  modelServiceExtension("alpha"),
+  modelServiceExtension("broken"),
+  modelServiceExtension("own"),
+  modelServiceExtension("pending", { status: "pending_config" }),
+];
 
 function adminRoutes(extra: Record<string, (c: Call) => Response> = {}) {
   return stubApi({
     "GET /api/v1/admin/models": () => json(200, ADMIN_MODELS),
     "GET /api/v1/admin/model-purposes": () => json(200, { purposes: [evalView(), pluginView()] }),
-    "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
+    "GET /api/v1/admin/extensions": () =>
+      json(200, { extensions: MODEL_SERVICES, drainSeconds: 30 }),
     "GET /api/v1/admin/marketplaces/entries": () => json(200, { items: [] }),
     ...extra,
   });
@@ -189,73 +209,138 @@ describe("导航", () => {
   });
 });
 
-describe("/admin/models（ListPage）", () => {
-  it.each(LOCALES)("供应商、模型的能力、上下文长度与价格（%s）", async (locale) => {
-    const m = msgs[locale];
-    adminRoutes();
-    const { container } = await renderRouteWithCache("/admin/models", lastStubRoutes(), { locale });
-    // One frame: no inner navigation (the sidebar's admin context navigates)
-    expect(template("ListPage")).not.toBeNull();
-    expect(container.querySelector(".cb-settings-nav")).toBeNull();
-    const table = await screen.findByRole("table", { name: "alpha" });
-    const large = within(table).getByText("Alpha Large").closest("tr") as HTMLElement;
-    // Capabilities are text, not badges (「工具 · 图片 · 推理」), one no-break unit per item
-    const caps = [m.models.capability.tools, m.models.capability.vision];
-    // the model name wraps too; the capabilities cell is the wrapping list
-    const capsCell = [...large.querySelectorAll('td[data-wrap="true"]')].find((td) =>
-      td.querySelector('[data-part="cell-list-item"]'),
-    ) as HTMLElement;
-    expect(capsCell.textContent).toBe([...caps, m.models.capability.reasoning].join(" · "));
-    expect(
-      [...capsCell.querySelectorAll('[data-part="cell-list-item"]')].map((i) => i.textContent),
-    ).toEqual([`${caps[0]} ·`, `${caps[1]} ·`, m.models.capability.reasoning]);
-    // Capabilities are never cut to 「工具 ·…」: the cell wraps instead of an ellipsis
-    expect(capsCell.getAttribute("data-wrap")).toBe("true");
-    // The price columns are narrowed to their figures so the table fits the 1120 content width
-    for (const k of ["input", "output", "cacheRead", "cacheWrite"] as const) {
-      const th = within(table).getByRole("columnheader", { name: m.models.admin.columns[k] });
-      expect(th.style.width).toBe("80px");
-    }
-    // The model column keeps a 240 px minimum so names are not cut to 「deepseek/dee」
-    const head = within(table).getByRole("columnheader", { name: m.models.admin.columns.model });
-    expect(head.style.width).toBe("240px");
-    expect(within(large).getByText("200,000")).toBeTruthy();
-    expect(within(large).getByText("3")).toBeTruthy();
-    expect(within(large).getByText("15")).toBeTruthy();
-    expect(within(large).getByText("0.3")).toBeTruthy();
-    expect(within(large).getByText(m.models.admin.sameAsInput)).toBeTruthy();
-    const small = within(table).getByText("Alpha Small").closest("tr") as HTMLElement;
-    expect(within(small).getAllByText("—").length).toBeGreaterThanOrEqual(2);
-    // 币种来自部署设置，价格标为估算依据（C2）
-    expect(
-      screen.getByText(fill(m.models.admin.providers.description, { currency: "EUR" })),
-    ).toBeTruthy();
-  });
+describe("Admin model services and provider details", () => {
+  it.each(LOCALES)(
+    "shows the provider’s model capabilities, context windows and prices (%s)",
+    async (locale) => {
+      const m = msgs[locale];
+      adminRoutes();
+      const { container } = await renderRouteWithCache("/admin/models/alpha", lastStubRoutes(), {
+        locale,
+      });
+      // The sidebar provides navigation; the provider has its own detail frame.
+      expect(template("DetailPage")).not.toBeNull();
+      expect(container.querySelector(".cb-settings-nav")).toBeNull();
+      const table = await screen.findByRole("table", { name: "alpha" });
+      const large = within(table).getByText("Alpha Large").closest("tr") as HTMLElement;
+      // Each capability is a non-breaking unit of text.
+      const caps = [m.models.capability.tools, m.models.capability.vision];
+      // the model name wraps too; the capabilities cell is the wrapping list
+      const capsCell = [...large.querySelectorAll('td[data-wrap="true"]')].find((td) =>
+        td.querySelector('[data-part="cell-list-item"]'),
+      ) as HTMLElement;
+      expect(capsCell.textContent).toBe([...caps, m.models.capability.reasoning].join(" · "));
+      expect(
+        [...capsCell.querySelectorAll('[data-part="cell-list-item"]')].map((i) => i.textContent),
+      ).toEqual([`${caps[0]} ·`, `${caps[1]} ·`, m.models.capability.reasoning]);
+      // The capability cell wraps to show every capability.
+      expect(capsCell.getAttribute("data-wrap")).toBe("true");
+      // The price columns are narrowed to their figures so the table fits the 1120 content width
+      for (const k of ["input", "output", "cacheRead", "cacheWrite"] as const) {
+        const th = within(table).getByRole("columnheader", { name: m.models.admin.columns[k] });
+        expect(th.style.width).toBe("80px");
+      }
+      // The model column keeps a 240 px minimum so names are not cut to "deepseek/dee"
+      const head = within(table).getByRole("columnheader", { name: m.models.admin.columns.model });
+      expect(head.style.width).toBe("240px");
+      expect(within(large).getByText("200,000")).toBeTruthy();
+      expect(within(large).getByText("3")).toBeTruthy();
+      expect(within(large).getByText("15")).toBeTruthy();
+      expect(within(large).getByText("0.3")).toBeTruthy();
+      expect(within(large).getByText(m.models.admin.sameAsInput)).toBeTruthy();
+      const small = within(table).getByText("Alpha Small").closest("tr") as HTMLElement;
+      expect(within(small).getAllByText("—").length).toBeGreaterThanOrEqual(2);
+      // The price note uses the currency from deployment settings.
+      expect(
+        screen.getByText(fill(m.models.admin.providers.description, { currency: "EUR" })),
+      ).toBeTruthy();
+    },
+  );
 
-  it.each(LOCALES)("某个供应商出错：显示错误，不影响其他供应商（%s）", async (locale) => {
+  it.each(LOCALES)("shows a failed connection and opens its configuration (%s)", async (locale) => {
     const m = msgs[locale];
     adminRoutes();
-    await renderRouteWithCache("/admin/models", lastStubRoutes(), { locale });
-    expect(await screen.findByRole("table", { name: "alpha" })).toBeTruthy();
-    // The list marks the failed provider; its error is the detail once it is opened
-    const list = screen.getByRole("table", { name: m.models.providers.label });
-    const row = within(list).getByText("broken").closest("tr") as HTMLElement;
-    expect(within(row).getByText(m.models.providers.failed)).toBeTruthy();
-    const user = userEvent.setup();
-    await user.click(row);
-    expect(row.getAttribute("aria-current")).toBe("true");
-    expect(window.location.search).toBe("?provider=broken");
-    expect(screen.queryByRole("table", { name: "alpha" })).toBeNull();
-    expect(screen.getByRole("heading", { level: 3, name: "broken" })).toBeTruthy();
-    // One sentence in the reader's language, the kernel's text behind 「原始错误」 (ErrorDetail)
+    await renderRouteWithCache("/admin/models/broken", lastStubRoutes(), { locale });
+    expect(screen.getByRole("heading", { level: 1, name: "broken" })).toBeTruthy();
     expect(
       screen.getByText(fill(m.models.admin.providerError, { provider: "broken" })),
     ).toBeTruthy();
     expect(screen.queryByText(BROKEN.error)).toBeNull();
+    const user = userEvent.setup();
     await user.click(screen.getByRole("button", { expanded: false }));
     expect(screen.getByText(BROKEN.error)).toBeTruthy();
-    expect(screen.queryByRole("table", { name: "broken" })).toBeNull();
-    expect(screen.queryByRole("textbox", { name: m.models.catalog.search })).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+    await user.click(screen.getByRole("button", { name: m.models.admin.detail.checkConfig }));
+    expect(await screen.findByRole("dialog", { name: "broken" })).toBeTruthy();
+  });
+
+  it.each(LOCALES)(
+    "explains organization-managed connections and offers platform setup (%s)",
+    async (locale) => {
+      const m = msgs[locale];
+      adminRoutes({
+        "GET /api/v1/admin/extensions/own/config": () =>
+          json(200, {
+            plugin: "own",
+            version: "1.0.0",
+            configurable: true,
+            schema: {
+              type: "object",
+              properties: { endpoint: { type: "string", title: "Endpoint" } },
+            },
+            fields: [
+              { path: "endpoint", secret: false, hot: true, source: "unset", readonly: false },
+            ],
+            valid: true,
+            validated: true,
+            issues: [],
+          }),
+        "GET /api/v1/admin/extensions/own/org-overrides": () => json(200, { overrides: [] }),
+      });
+      resetNavigation("/admin/models/own");
+      await renderRouteWithCache("/admin/models/own", lastStubRoutes(), { locale });
+      const d = m.models.admin.detail;
+      expect(screen.getByText(fill(d.orgConfigured, { provider: "own" }))).toBeTruthy();
+      const header = within(screen.getByRole("banner"));
+      expect(header.getByRole("link", { name: m.path.admin.models }).getAttribute("href")).toBe(
+        "/admin/models",
+      );
+      expect(header.getByText("own · v1.0.0")).toBeTruthy();
+      expect(header.getByRole("link", { name: d.extension }).getAttribute("href")).toBe(
+        "/admin/extensions/own",
+      );
+      expect(screen.queryByRole("table")).toBeNull();
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: d.configurePlatform }));
+      const dialog = await screen.findByRole("dialog", { name: "own" });
+      expect(await within(dialog).findByRole("textbox", { name: /Endpoint/ })).toBeTruthy();
+      await user.keyboard("{Escape}");
+      await user.click(header.getByRole("button", { name: d.configure }));
+      expect(await screen.findByRole("dialog", { name: "own" })).toBeTruthy();
+    },
+  );
+
+  it.each(["unknown", "market-only"])(
+    "returns not-found for an uninstalled provider: %s",
+    async (plugin) => {
+      adminRoutes({
+        "GET /api/v1/admin/marketplaces/entries": () =>
+          json(200, { items: [{ name: "market-only" }] }),
+      });
+      const route = `/admin/models/${plugin}`;
+      await expect(renderRouteWithCache(route, lastStubRoutes())).rejects.toThrow(
+        "NEXT_HTTP_ERROR_FALLBACK;404",
+      );
+    },
+  );
+
+  it("uses the admin access gate before resolving the provider", async () => {
+    adminRoutes();
+    const { calls } = await renderRouteWithCache("/admin/models/unknown", lastStubRoutes(), {
+      me: NOT_ADMIN,
+    });
+    expect(template("StatusPage")?.getAttribute("data-kind")).toBe("no-access");
+    expect(calls.some((call) => call.url.includes("/admin/"))).toBe(false);
   });
 
   it.each(LOCALES)(
@@ -276,7 +361,7 @@ describe("/admin/models（ListPage）", () => {
         "PUT /api/v1/admin/model-prices": () =>
           json(200, { prices: [PRICE, next], currency: "EUR" }),
       });
-      await renderRouteWithCache("/admin/models", lastStubRoutes(), { locale });
+      await renderRouteWithCache("/admin/models/alpha", lastStubRoutes(), { locale });
       const table = await screen.findByRole("table", { name: "alpha" });
       const row = () => within(table).getByText("Alpha Small").closest("tr") as HTMLElement;
       const user = userEvent.setup();
@@ -319,7 +404,7 @@ describe("/admin/models（ListPage）", () => {
         json(200, { ...ADMIN_MODELS, prices: [{ ...PRICE, cacheWritePerMTokByTtl: { 300: 0 } }] }),
       "PUT /api/v1/admin/model-prices": () => json(200, { prices: [PRICE], currency: "EUR" }),
     });
-    await renderRouteWithCache("/admin/models", lastStubRoutes());
+    await renderRouteWithCache("/admin/models/alpha", lastStubRoutes());
     const table = await screen.findByRole("table", { name: "alpha" });
     const row = within(table).getByText("Alpha Large").closest("tr") as HTMLElement;
     expect(within(row).getByText("300 s · 0")).toBeTruthy();
@@ -342,10 +427,10 @@ describe("/admin/models（ListPage）", () => {
     );
   });
 
-  it("价格不合法：保存不可用、不发请求；留空输出价也不行", async () => {
+  it("disables saving invalid prices or prices without an output rate", async () => {
     const p = en.models.admin.price;
     const calls = adminRoutes();
-    await renderRouteWithCache("/admin/models", lastStubRoutes());
+    await renderRouteWithCache("/admin/models/alpha", lastStubRoutes());
     const table = await screen.findByRole("table", { name: "alpha" });
     const row = within(table).getByText("Alpha Small").closest("tr") as HTMLElement;
     const user = userEvent.setup();
@@ -361,11 +446,11 @@ describe("/admin/models（ListPage）", () => {
     expect(calls.filter((c) => c.method === "PUT")).toEqual([]);
   });
 
-  it("清除价格 → PUT price: null", async () => {
+  it("clears a model’s prices with a null price", async () => {
     const calls = adminRoutes({
       "PUT /api/v1/admin/model-prices": () => json(200, { prices: [], currency: "EUR" }),
     });
-    await renderRouteWithCache("/admin/models", lastStubRoutes());
+    await renderRouteWithCache("/admin/models/alpha", lastStubRoutes());
     const table = await screen.findByRole("table", { name: "alpha" });
     const row = () => within(table).getByText("Alpha Large").closest("tr") as HTMLElement;
     const user = userEvent.setup();
@@ -384,29 +469,29 @@ describe("/admin/models（ListPage）", () => {
   });
 
   it.each(LOCALES)(
-    "用途默认映射：插件用途旁注、eval 未映射提示；设默认 → PUT，提示消失（%s）",
+    "renders localized purpose descriptions and clears the judge warning after saving (%s)",
     async (locale) => {
       const m = msgs[locale];
       const calls = adminRoutes({
         "PUT /api/v1/admin/model-purposes/eval": (c) => {
           const t = (bodyOf(c) as { target: unknown }).target;
-          return json(200, { purpose: evalView({ default: t, effective: t }) });
+          return json(200, {
+            purpose: evalView({
+              default: t,
+              effective: t,
+              unsetWarning: t === null ? EVAL_UNSET_WARNING : null,
+            }),
+          });
         },
       });
       await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes(), { locale });
-      expect(await screen.findByText(m.models.evalUnmapped)).toBeTruthy();
+      expect(await screen.findByText(EVAL_UNSET_WARNING[locale])).toBeTruthy();
       // The eval row carries the warning (a warn line with its icon), not a line above the rows
-      expect((await purposeBox("eval")).getByText(m.models.evalUnmapped)).toBeTruthy();
+      expect((await purposeBox("eval")).getByText(EVAL_UNSET_WARNING[locale])).toBeTruthy();
       const plugin = await purposeBox("notes.summarize");
-      // An extension's purpose names the extension by its display name
-      expect(
-        plugin.getByText(
-          fill(m.models.purpose.declaredByPlugin, { plugin: locale === "zh" ? "笔记" : "Notes" }),
-        ),
-      ).toBeTruthy();
+      expect(plugin.getByText(PLUGIN_DESCRIPTION[locale])).toBeTruthy();
       const ev = await purposeBox("eval");
-      // A kernel purpose has no source line, only what happens while it is unset
-      expect(ev.getByText(m.models.purpose.hint.eval)).toBeTruthy();
+      expect(ev.getByText(EVAL_DESCRIPTION[locale])).toBeTruthy();
       // Purpose ids are internal: never on the page
       expect(document.querySelector('[data-part="item-list-code"]')).toBeNull();
       expect(document.body.textContent).not.toContain("notes.summarize");
@@ -440,7 +525,7 @@ describe("/admin/models（ListPage）", () => {
       );
       // Only the changed purpose is written
       expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1);
-      await vi.waitFor(() => expect(screen.queryByText(m.models.evalUnmapped)).toBeNull());
+      await vi.waitFor(() => expect(screen.queryByText(EVAL_UNSET_WARNING[locale])).toBeNull());
       expect(await screen.findByText(SAVED_ONE[locale])).toBeTruthy();
       await vi.waitFor(() => expect(document.querySelector('[data-part="action-row"]')).toBeNull());
     },
@@ -480,6 +565,18 @@ describe("/admin/models（ListPage）", () => {
     expect(actionRow().getByText(fill(UNSAVED.en, { n: 1 }))).toBeTruthy();
   });
 
+  it("omits the description line for a plugin purpose without a description", async () => {
+    adminRoutes({
+      "GET /api/v1/admin/model-purposes": () =>
+        json(200, { purposes: [pluginView({ description: null })] }),
+    });
+    await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes());
+    expect(await screen.findByRole("heading", { name: "Summarize" })).toBeTruthy();
+    const section = purposeRow("notes.summarize");
+    expect(section).not.toBeNull();
+    expect(section?.querySelector(".cb-form-section-description")).toBeNull();
+  });
+
   it("非超级管理员：没有访问权限，不请求后台接口", async () => {
     const calls = stubApi({});
     await renderRouteWithCache("/admin/models", lastStubRoutes(), { me: NOT_ADMIN });
@@ -491,7 +588,7 @@ describe("/admin/models（ListPage）", () => {
 describe("one box is enough (acceptance item AB)", () => {
   const noNested = () => expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
 
-  it("/admin/models 用途默认: one section per purpose, siblings, in columns from three", async () => {
+  it("/admin/models: purpose sections are siblings and use columns from three", async () => {
     const three = [
       evalView(),
       evalView({ purpose: "title", label: { zh: "会话标题", en: "Conversation titles" } }),
@@ -512,18 +609,18 @@ describe("one box is enough (acceptance item AB)", () => {
     expect(new Set(sections.map((s) => s.parentElement)).size).toBe(1);
     expect(sections.some((s) => s.getAttribute("data-layout") === "stacked")).toBe(false);
     expect(formSectionLayout(sections[0] as HTMLElement)).toBe("columns");
-    // the tab's description is the page head's, the purpose's line is its section's
-    expect(screen.getByText(en.models.admin.purposes.description)).toBeTruthy();
+    // The page description and the purpose description appear in their respective headings.
+    expect(screen.getByText(en.models.admin.pageDescription)).toBeTruthy();
     const head = sections[0]?.querySelector('[data-part="form-section-head"]') as HTMLElement;
-    expect(within(head).getByText(en.models.purpose.hint.eval)).toBeTruthy();
+    expect(within(head).getByText(EVAL_DESCRIPTION.en)).toBeTruthy();
     // the warning stays in the purpose's card, the model select in it
     const card = sections[0]?.querySelector('[data-part="form-card"]') as HTMLElement;
-    expect(within(card).getByText(en.models.evalUnmapped)).toBeTruthy();
+    expect(within(card).getByText(EVAL_UNSET_WARNING.en)).toBeTruthy();
     expect(within(card).getByRole("combobox", { name: en.models.purpose.model })).toBeTruthy();
     // no model chosen: no parameters to fold
     expect(ev.queryByRole("button", { name: /Parameters/ })).toBeNull();
     // the models tab is not drawn
-    expect(screen.queryByRole("table", { name: en.models.providers.label })).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
     noNested();
   });
 
@@ -580,23 +677,37 @@ describe("one box is enough (acceptance item AB)", () => {
     noNested();
   });
 
-  it("/admin/models 模型: the providers beside the open one's kinds, no card around them", async () => {
+  it("lists installed providers once and opens a separate detail from the title link", async () => {
     adminRoutes();
-    await renderRouteWithCache("/admin/models", lastStubRoutes());
-    const list = await screen.findByRole("table", { name: en.models.providers.label });
-    const grid = list.closest('[data-columns="list-detail"]') as HTMLElement;
-    expect(grid.getAttribute("data-divided")).toBe("true");
-    // no form card around the grid: it sits on the page ground (Model services above is its own section)
-    expect(grid.closest('[data-part="form-card"]')).toBeNull();
-    // one row per provider, the first open
-    const rows = within(list).getAllByRole("row").slice(1);
-    expect(rows.map((r) => r.getAttribute("data-row-key"))).toEqual(["alpha", "broken"]);
-    expect(rows[0]?.getAttribute("aria-current")).toBe("true");
-    expect(within(rows[0] as HTMLElement).getByText("2")).toBeTruthy();
-    // the detail: the name as an h3, then a divided subsection per kind over its table
-    const detail = grid.children[1] as HTMLElement;
-    expect(within(detail).getByRole("heading", { level: 3, name: "alpha" })).toBeTruthy();
-    const chat = within(detail).getByRole("region", { name: en.models.kind.chat });
+    const { navigate } = await renderRouteWithCache("/admin/models", lastStubRoutes());
+    const list = screen.getByRole("list", { name: en.models.admin.setup.title });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(4);
+    expect(within(rows[0] as HTMLElement).getByText("2 models")).toBeTruthy();
+    expect(
+      within(rows[1] as HTMLElement)
+        .getByText(en.models.serviceStatus.connectionFailed)
+        .getAttribute("data-tone"),
+    ).toBe("fail");
+    expect(
+      within(rows[2] as HTMLElement).getByText(en.models.serviceStatus.orgConfigured),
+    ).toBeTruthy();
+    expect(
+      within(rows[3] as HTMLElement).getByText(en.admin.extensions.status.pending_config),
+    ).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(
+      screen.queryByText(fill(en.models.admin.providers.description, { currency: "EUR" })),
+    ).toBeNull();
+    const href = within(list).getByRole("link", { name: "alpha" }).getAttribute("href");
+    expect(href).toBe("/admin/models/alpha");
+    expect(within(rows[0] as HTMLElement).getByText("alpha · v1.0.0")).toBeTruthy();
+    expect(document.querySelector('[data-columns="list-detail"]')).toBeNull();
+
+    await navigate(href as string);
+    expect(screen.queryByRole("list", { name: en.models.admin.setup.title })).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "alpha" })).toBeTruthy();
+    const chat = screen.getByRole("region", { name: en.models.kind.chat });
     expect(chat.getAttribute("data-variant")).toBe("divided");
     // its count and bulk switches sit in the heading row, not in a table toolbar
     expect(chat.querySelector('[data-part="table-toolbar"]')).toBeNull();
@@ -615,28 +726,21 @@ describe("one box is enough (acceptance item AB)", () => {
     noNested();
   });
 
-  it("/admin/models while loading: the providers grid with loading tables", async () => {
+  it("loads one service list without a split pane or an inline model table", async () => {
     stubApi({
       "GET /api/v1/admin/models": () => new Promise<Response>(() => {}),
-      "GET /api/v1/admin/model-purposes": () => new Promise<Response>(() => {}),
+      "GET /api/v1/admin/model-purposes": () => json(200, { purposes: [] }),
       "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
       "GET /api/v1/admin/marketplaces/entries": () => json(200, { items: [] }),
     });
     await renderRouteEmptyCache("/admin/models", lastStubRoutes());
-    const grid = await vi.waitFor(() => {
-      const el = document.querySelector('[data-columns="list-detail"]');
-      if (el === null) throw new Error("no loading grid yet");
-      return el as HTMLElement;
-    });
-    expect(grid.getAttribute("data-divided")).toBe("true");
-    expect(grid.querySelectorAll('[data-part="table"]')).toHaveLength(2);
-    // the loaded chat table's header is there (drawn, hidden from the accessibility tree)
-    const heads = [...grid.querySelectorAll("th")].map((th) => th.textContent);
-    expect(heads).toContain(en.models.admin.columns.input);
+    expect(await screen.findByText(en.models.admin.setup.title)).toBeTruthy();
+    expect(document.querySelectorAll('[data-part="form-section"]')).toHaveLength(1);
+    expect(document.querySelector('[data-part="table"]')).toBeNull();
     noNested();
   });
 
-  it("/settings/models 用途默认: one section per purpose, stacked beside the settings nav", async () => {
+  it("/settings/models: purpose sections stack beside the settings navigation", async () => {
     resetNavigation("/settings/models");
     stubApi({
       "GET /api/v1/orgs/o1/model-purposes": () => json(200, { purposes: [evalView()] }),
@@ -646,41 +750,12 @@ describe("one box is enough (acceptance item AB)", () => {
     });
     await renderRouteWithCache("/settings/models?tab=purposes", lastStubRoutes());
     const ev = await purposeBox("eval");
-    expect(ev.getByText(en.models.evalUnmapped)).toBeTruthy();
+    expect(ev.getByText(EVAL_UNSET_WARNING.en)).toBeTruthy();
     const section = purposeRow("eval") as HTMLElement;
     const card = section.querySelector('[data-part="form-card"]') as HTMLElement;
     expect(card.querySelector('[data-part="card"]')).toBeNull();
     expect(formSectionLayout(section)).toBe("stacked");
-    expect(screen.getByText(en.models.org.description)).toBeTruthy();
-    noNested();
-  });
-
-  it("/settings/models 模型: the org's providers beside the open one's models", async () => {
-    resetNavigation("/settings/models");
-    stubApi({
-      "GET /api/v1/orgs/o1/model-purposes": () => json(200, { purposes: [evalView()] }),
-      "GET /api/v1/orgs/o1/models": () => json(200, { providers: [ALPHA] }),
-      "GET /api/v1/orgs/o1/models/catalog": () => json(200, { providers: [ALPHA, BROKEN] }),
-      "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
-    });
-    await renderRouteWithCache("/settings/models", lastStubRoutes());
-    // beside the settings nav there is no providers column: a select picks the provider
-    const picker = await screen.findByRole("combobox", { name: en.models.providers.label });
-    expect(document.querySelector('[data-columns="list-detail"]')).toBeNull();
-    expect(screen.queryByRole("table", { name: en.models.providers.label })).toBeNull();
-    expect(screen.queryByRole("heading", { level: 3, name: "alpha" })).toBeNull();
-    expect(picker.textContent).toContain("alpha · 2 models");
-    expect(screen.getByRole("table", { name: "alpha" })).toBeTruthy();
-    // a failed provider is marked among the options and shows its error once picked
-    const user = userEvent.setup();
-    await pickOption(picker, "broken", user);
-    expect(window.location.search).toBe("?provider=broken");
-    expect(screen.getByRole("combobox", { name: en.models.providers.label }).textContent).toContain(
-      fill(en.models.providers.optionFailed, { name: "broken" }),
-    );
-    expect(
-      screen.getByText(fill(en.models.admin.providerError, { provider: "broken" })),
-    ).toBeTruthy();
+    expect(screen.getByText(en.models.org.pageDescription)).toBeTruthy();
     noNested();
   });
 });
@@ -699,47 +774,23 @@ describe("provider icons (maintainer decision 2026-11-08)", () => {
         }),
     });
     await renderRouteWithCache("/admin/models", lastStubRoutes());
-    const table = await screen.findByRole("table", { name: en.models.providers.label });
-    const tiles = [...table.querySelectorAll<HTMLElement>(".cb-cell-initial")];
-    expect(tiles).toHaveLength(2);
+    const list = await screen.findByRole("list", { name: en.models.admin.setup.title });
+    const tiles = [...list.querySelectorAll<HTMLElement>('[data-part="object-mark"]')];
+    expect(tiles).toHaveLength(4);
     const img = tiles[0]?.querySelector('img[data-part="mark-image"]');
     expect(img?.getAttribute("src")).toBe(icon);
     expect(img?.getAttribute("alt")).toBe("");
     expect(tiles[1]?.querySelector("img")).toBeNull();
     expect(tiles[1]?.textContent).toBe("B");
   });
-
-  it("/settings/models: the provider select is led by the open provider's icon", async () => {
-    resetNavigation("/settings/models");
-    const icon = "/api/v1/orgs/o1/catalog/i1/icon?v=1.0.0";
-    stubApi({
-      "GET /api/v1/orgs/o1/model-purposes": () => json(200, { purposes: [evalView()] }),
-      "GET /api/v1/orgs/o1/models": () => json(200, { providers: [ALPHA] }),
-      "GET /api/v1/orgs/o1/models/catalog": () =>
-        json(200, { providers: [{ ...ALPHA, icon }, BROKEN] }),
-      "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
-    });
-    await renderRouteWithCache("/settings/models", lastStubRoutes());
-    await screen.findByRole("combobox", { name: en.models.providers.label });
-    const mark = document.querySelector('[data-part="object-mark"]') as HTMLElement;
-    expect(mark.querySelector("img")?.getAttribute("src")).toBe(icon);
-    // the failed one has no icon: the initial
-    await pickOption(
-      screen.getByRole("combobox", { name: en.models.providers.label }),
-      "broken",
-      userEvent.setup(),
-    );
-    const after = document.querySelector('[data-part="object-mark"]') as HTMLElement;
-    expect(after.querySelector("img")).toBeNull();
-    expect(after.textContent).toBe("B");
-  });
 });
 
 describe("sub-agent model tiers on the purposes page", () => {
-  it.each(LOCALES)("the three tiers are listed with the fallback hint (%s)", async (locale) => {
-    const m = msgs[locale];
+  it.each(LOCALES)("the three tiers show the description from the API (%s)", async (locale) => {
+    const description = { zh: "派发档位说明。", en: "Details for the dispatch tier." };
     resetNavigation("/settings/models");
-    const tier = (purpose: string, en: string) => evalView({ purpose, label: { zh: en, en } });
+    const tier = (purpose: string, en: string) =>
+      evalView({ purpose, label: { zh: en, en }, description });
     stubApi({
       "GET /api/v1/orgs/o1/model-purposes": () =>
         json(200, {
@@ -762,19 +813,23 @@ describe("sub-agent model tiers on the purposes page", () => {
         return el;
       });
     for (const p of ["subagent_fast", "subagent_standard", "subagent_capable"]) {
-      expect((await box(p)).textContent).toContain(m.models.purpose.subagentHint);
+      expect((await box(p)).textContent).toContain(description[locale]);
     }
-    expect((await box("eval")).textContent).not.toContain(m.models.purpose.subagentHint);
+    expect((await box("eval")).textContent).not.toContain(description[locale]);
   });
 
-  it.each(LOCALES)("the title purpose says what happens while it is unset (%s)", async (locale) => {
-    const m = msgs[locale];
+  it.each(LOCALES)("the title purpose shows the description from the API (%s)", async (locale) => {
+    const description = { zh: "会话标题用途说明。", en: "Details for conversation titles." };
     resetNavigation("/settings/models");
     stubApi({
       "GET /api/v1/orgs/o1/model-purposes": () =>
         json(200, {
           purposes: [
-            evalView({ purpose: "title", label: { zh: "会话标题", en: "Conversation titles" } }),
+            evalView({
+              purpose: "title",
+              label: { zh: "会话标题", en: "Conversation titles" },
+              description,
+            }),
           ],
         }),
       "GET /api/v1/orgs/o1/models": () => json(200, { providers: [ALPHA] }),
@@ -782,7 +837,7 @@ describe("sub-agent model tiers on the purposes page", () => {
       "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
     });
     await renderRouteWithCache("/settings/models?tab=purposes", lastStubRoutes(), { locale });
-    expect((await purposeBox("title")).getByText(m.models.purpose.hint.titles)).toBeTruthy();
+    expect((await purposeBox("title")).getByText(description[locale])).toBeTruthy();
   });
 });
 
@@ -857,11 +912,11 @@ describe("/settings/models（组织管理员）", () => {
     },
   );
 
-  it("部署默认未设置、组织也未覆盖：显示 eval 未映射提示", async () => {
+  it("shows the unset warning from the API when neither deployment default nor org override is set", async () => {
     resetNavigation("/settings/models");
     orgRoutes([evalView()]);
     await renderRouteWithCache("/settings/models?tab=purposes", lastStubRoutes());
-    expect(await screen.findByText(en.models.evalUnmapped)).toBeTruthy();
+    expect(await screen.findByText(EVAL_UNSET_WARNING.en)).toBeTruthy();
     const ev = await purposeBox("eval");
     expect(ev.getByRole("combobox", { name: en.models.purpose.model }).textContent).toContain(
       fill(en.models.purpose.useDefault, { target: en.models.purpose.unset }),
@@ -893,15 +948,21 @@ describe("the image purpose", () => {
       },
     ],
   };
+  const IMAGE_WARNING = {
+    zh: "有可用的图片生成模型，但还没设置：智能体不能生成图片。",
+    en: "Image generation models are available, but no model is set: agents cannot generate images.",
+  };
   const imageView = (over: Record<string, unknown> = {}) => ({
     purpose: "image",
     kind: "image_generation",
     label: { zh: "图片生成", en: "Image generation" },
+    description: { zh: "图片生成用途说明。", en: "Details for image generation." },
     declaredBy: "kernel",
     declaredByName: null,
     default: null,
     override: null,
     effective: null,
+    unsetWarning: null,
     ...over,
   });
   const routes = (view: Record<string, unknown>) =>
@@ -919,43 +980,46 @@ describe("the image purpose", () => {
     expect(labels.some((l) => l.includes("Alpha"))).toBe(false);
   });
 
-  it.each(LOCALES)("the hint shows with image models and no mapping (%s)", async (locale) => {
-    routes(imageView());
+  it.each(LOCALES)("shows unsetWarning in the viewer locale when present (%s)", async (locale) => {
+    routes(imageView({ unsetWarning: IMAGE_WARNING }));
     await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes(), { locale });
     const box = await purposeBox("image");
-    expect(box.getByText(msgs[locale].models.imageUnmapped)).toBeTruthy();
+    expect(box.getByText(IMAGE_WARNING[locale])).toBeTruthy();
   });
 
-  it("the hint is gone once mapped, and absent without image models", async () => {
-    const t = { model: { provider: "pix", model: "pix-1" }, params: {} };
-    routes(imageView({ default: t, effective: t }));
+  it("hides the warning when unsetWarning is null", async () => {
+    routes(imageView({ unsetWarning: null }));
     await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes(), { locale: "en" });
     const box = await purposeBox("image");
-    expect(box.queryByText(en.models.imageUnmapped)).toBeNull();
+    expect(box.queryByText(IMAGE_WARNING.en)).toBeNull();
     cleanup();
     adminRoutes({
-      "GET /api/v1/admin/model-purposes": () => json(200, { purposes: [evalView(), imageView()] }),
+      "GET /api/v1/admin/model-purposes": () =>
+        json(200, { purposes: [evalView({ unsetWarning: null }), imageView()] }),
     });
     await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes(), { locale: "en" });
-    await purposeBox("image");
-    expect(screen.queryByText(en.models.imageUnmapped)).toBeNull();
+    expect((await purposeBox("eval")).queryByText(EVAL_UNSET_WARNING.en)).toBeNull();
+    expect((await purposeBox("image")).queryByText(IMAGE_WARNING.en)).toBeNull();
   });
 });
 
 describe("the compaction purpose", () => {
+  const description = { zh: "摘要压缩用途说明。", en: "Details for compaction." };
   const compactionView = (over: Record<string, unknown> = {}) => ({
     purpose: "compaction",
     kind: "chat",
     label: { zh: "摘要压缩", en: "Compaction" },
+    description,
     declaredBy: "kernel",
     declaredByName: null,
     default: null,
     override: null,
     effective: null,
+    unsetWarning: null,
     ...over,
   });
 
-  it.each(LOCALES)("lists it with its hint and saves it (%s)", async (locale) => {
+  it.each(LOCALES)("lists it with its API description and saves it (%s)", async (locale) => {
     const calls = adminRoutes({
       "GET /api/v1/admin/model-purposes": () => json(200, { purposes: [compactionView()] }),
       "PUT /api/v1/admin/model-purposes/compaction": (c) => {
@@ -965,7 +1029,7 @@ describe("the compaction purpose", () => {
     });
     await renderRouteWithCache("/admin/models?tab=purposes", lastStubRoutes(), { locale });
     const box = await purposeBox("compaction");
-    expect(box.getByText(msgs[locale].models.purpose.hint.compaction)).toBeTruthy();
+    expect(box.getByText(description[locale])).toBeTruthy();
     const user = userEvent.setup();
     await pickOption(
       box.getByRole("combobox", { name: msgs[locale].models.purpose.model }),
@@ -977,15 +1041,6 @@ describe("the compaction purpose", () => {
       expect(
         calls.some((c) => c.method === "PUT" && c.url.endsWith("/model-purposes/compaction")),
       ).toBe(true),
-    );
-  });
-
-  it("the hint copy is the spec's", () => {
-    expect(
-      en.models.purpose.hint.compaction.startsWith("When not set, the conversation's own model"),
-    ).toBe(true);
-    expect(zh.models.purpose.hint.compaction.startsWith("未设置时由会话自己的模型写摘要。")).toBe(
-      true,
     );
   });
 });

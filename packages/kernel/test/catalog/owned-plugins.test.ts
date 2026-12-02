@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { CatalogScopeService } from "../../src/catalog/catalog-scope.service.js";
 import { OwnedItems } from "../../src/catalog/owned-items.js";
 import { PlatformComponents } from "../../src/catalog/platform-components.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   runOutsideTransaction,
   TransactionHost,
@@ -469,18 +470,20 @@ const itemRow = (itemId: string) =>
 /** An org skill of `orgId` made shareable and associated with org B (promoted); its platform id. */
 async function promotedSkill(orgId: string, name: string): Promise<string> {
   const md = new TextEncoder().encode(SKILL_MD(name, `Use for ${name} work.`));
-  const r = await env.k.app.get(SkillsService).createVersionFromFiles(orgId, env.rootId, {
-    name,
-    description: `Use for ${name} work.`,
-    files: [
-      {
-        path: "SKILL.md",
-        size: md.byteLength,
-        sha256: createHash("sha256").update(md).digest("hex"),
-        data: md,
-      },
-    ],
-  });
+  const r = await withOrgScope(orgId, () =>
+    env.k.app.get(SkillsService).createVersionFromFiles(orgId, env.rootId, {
+      name,
+      description: `Use for ${name} work.`,
+      files: [
+        {
+          path: "SKILL.md",
+          size: md.byteLength,
+          sha256: createHash("sha256").update(md).digest("hex"),
+          data: md,
+        },
+      ],
+    }),
+  );
   const id = r.skill.id;
   const s = await env.root({
     method: "PUT",

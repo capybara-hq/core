@@ -12,6 +12,7 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { EvalResultView, EvalRunView } from "../../src/evals/runs.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
@@ -105,7 +106,8 @@ beforeEach(async () => {
   agentId = (res.json() as { agent: { id: string } }).agent.id;
 });
 
-const listed = (source: ConversationSource) => k.app.get(ToolRegistry).forAgent(orgId, { source });
+const listed = (source: ConversationSource) =>
+  withOrgScope(orgId, () => k.app.get(ToolRegistry).forAgent(orgId, { source }));
 
 /** The `tool_result` of the run's `web-only` call. */
 async function callIn(conv: string, req: Req): Promise<{ content: string; isError: boolean }> {
@@ -159,16 +161,18 @@ describe("extension tools by conversation source", () => {
     await setSource(conv, "channel_dm");
     // Seed the already-authorized channel message directly. The HTTP entrance always checks
     // conversation ownership; this test exercises the runtime's independent trigger identity.
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "user_message",
-        payload: {
-          content: [{ type: "text", text: CALL }],
-          authorAccountId: memberId,
+    await withOrgScope(orgId, async () => {
+      await k.app.get(EventLog).append(conv, [
+        {
+          type: "user_message",
+          payload: {
+            content: [{ type: "text", text: CALL }],
+            authorAccountId: memberId,
+          },
         },
-      },
-    ]);
-    await k.app.get(RunQueue).ensureRun(conv);
+      ]);
+      await k.app.get(RunQueue).ensureRun(conv);
+    });
     await waitForTerminal(db, conv, 1, 20_000);
     const result = (await eventsOf(db, conv)).find(
       (e) => e.type === "tool_result" && e.payload.toolKey === KEY,
@@ -207,7 +211,7 @@ describe("extension tools by conversation source", () => {
         runId: randomUUID(),
         signal: new AbortController().signal,
       };
-      return ((await op.run({}, ctx)) as { tools: string[] }).tools;
+      return ((await withOrgScope(orgId, () => op.run({}, ctx))) as { tools: string[] }).tools;
     };
     expect(await me("web")).toContain(KEY);
     expect(await me("channel_group")).not.toContain(KEY);

@@ -14,6 +14,7 @@ import type { DeviceList, DeviceView } from "../../src/devices/devices.service.j
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { ApiError } from "../../src/errors.js";
 import { ExtensionDisplayNames } from "../../src/extensions/display-name.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   currentStore,
   TransactionHost,
@@ -326,17 +327,18 @@ describe("devices API", () => {
     const mine = await me.req({ method: "GET", url: `${base()}/${env.id}` });
     expect((mine.json() as { device: DeviceView }).device.name).toBe("Mine");
     // and not usable by them through the sandbox either (the start every managed use takes first)
-    const err = await sandbox
-      .ensureRunning(
+    const otherOrg = randomUUID();
+    const err = await withOrgScope(otherOrg, () =>
+      sandbox.ensureRunning(
         {
-          orgId: randomUUID(),
+          orgId: otherOrg,
           deviceId: env.id,
           holderConversationId: randomUUID(),
           actor: { accountId: other.id, conversationId: randomUUID() },
         },
         ctl(),
-      )
-      .catch((e: unknown) => e);
+      ),
+    ).catch((e: unknown) => e);
     expect((err as ApiError).code).toBe("device.not_found");
   });
 
@@ -823,7 +825,7 @@ describe("device providers (device-provider spec §6.1)", () => {
     const m = await member();
     const onB = await create(m.req, "Report", "device-fake-b");
     // started for a use of the device (the report is stored at the start)
-    await sandbox.ensureRunning(await useOf(m.id, onB.id), ctl());
+    await withOrgScope(orgId, async () => sandbox.ensureRunning(await useOf(m.id, onB.id), ctl()));
     const stored = await waitFor(
       async () => {
         const res = await m.req({ method: "GET", url: `${base()}/${onB.id}` });
@@ -1310,7 +1312,7 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
     await setOrgNetwork(null);
     const me = await member();
     const env = await create(me.req, "Used");
-    await sandbox.ensureRunning(await useOf(me.id, env.id), ctl());
+    await withOrgScope(orgId, async () => sandbox.ensureRunning(await useOf(me.id, env.id), ctl()));
     const set = await patch(me.req, env.id, { network: { mode: "allowlist" } });
     expect(set.statusCode, set.body).toBe(200);
     expect(viewOf(set).sandbox).toMatchObject({ pendingNextUse: true });
@@ -1327,18 +1329,20 @@ const imDefaultRows = (org: string, account: string) =>
 
 describe("setImDefault", () => {
   const service = () => k.app.get(DevicesService);
+  const setImDefault = (deviceId: string) =>
+    withOrgScope(orgId, () => service().setImDefault(orgId, ownerId, deviceId));
 
   it("sets the person's own live device", async () => {
     const id = (await create(owner, "IM default")).id;
-    await service().setImDefault(orgId, ownerId, id);
-    expect(await service().imDefault(orgId, ownerId)).toBe(id);
+    await setImDefault(id);
+    expect(await withOrgScope(orgId, () => service().imDefault(orgId, ownerId))).toBe(id);
     await db.deleteFrom("device_defaults").where("account_id", "=", ownerId).execute();
   });
 
   it("rejects another person's device", async () => {
     const other = await member();
     const theirs = (await create(other.req, "Their IM default")).id;
-    await expect(service().setImDefault(orgId, ownerId, theirs)).rejects.toMatchObject({
+    await expect(setImDefault(theirs)).rejects.toMatchObject({
       code: "device.not_found",
     });
     expect(await imDefaultRows(orgId, ownerId)).toHaveLength(0);
@@ -1348,7 +1352,7 @@ describe("setImDefault", () => {
     const id = (await create(owner, "Deleted IM default")).id;
     const del = await owner({ method: "DELETE", url: `/api/v1/orgs/${orgId}/devices/${id}` });
     expect(del.statusCode, del.body).toBeLessThan(300);
-    await expect(service().setImDefault(orgId, ownerId, id)).rejects.toMatchObject({
+    await expect(setImDefault(id)).rejects.toMatchObject({
       code: "device.not_found",
     });
     expect(await imDefaultRows(orgId, ownerId)).toHaveLength(0);
@@ -1364,7 +1368,7 @@ describe("setImDefault", () => {
     });
     expect(res.statusCode, res.body).toBe(201);
     const elsewhere = (res.json() as { device: DeviceView }).device.id;
-    await expect(service().setImDefault(orgId, ownerId, elsewhere)).rejects.toMatchObject({
+    await expect(setImDefault(elsewhere)).rejects.toMatchObject({
       code: "device.not_found",
     });
     expect(await imDefaultRows(orgId, ownerId)).toHaveLength(0);

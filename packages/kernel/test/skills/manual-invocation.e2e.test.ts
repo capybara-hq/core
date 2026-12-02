@@ -19,6 +19,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { reconstructRequest } from "../../src/evals/reconstruct.js";
 import { takeSnapshot, toEvents } from "../../src/evals/snapshot.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { loadFixtureAsStrings } from "../catalog/claude-fixtures.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
@@ -371,7 +372,9 @@ describe("phase D acceptance: commands, manual-only and forked skills", () => {
     const calls = ofType(toEvents(snap), "model_call");
     const parentSent = sent.filter((r) => !isChild(r));
     expect(calls).toHaveLength(parentSent.length);
-    const info = (await k.app.get(ProviderRegistry).resolve(snap.orgId, SCRIPT)).info;
+    const info = (
+      await withOrgScope(snap.orgId, () => k.app.get(ProviderRegistry).resolve(snap.orgId, SCRIPT))
+    ).info;
     for (const [i, c] of calls.entries()) {
       const out = reconstructRequest(snap, c.seq, { model: info });
       expect(out.drift, `parent model_call seq ${c.seq}`).toEqual([]);

@@ -1,7 +1,7 @@
 import type { AuthInjection } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
-import { sql } from "kysely";
+import { type Expression, type SqlBool, sql } from "kysely";
 import { z } from "zod";
 import { createSecrets, type Keyring } from "../ctx/secrets.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
@@ -120,6 +120,26 @@ const ownerOf = (auth: ConnectorAuth, accountId: string): CredentialOwner =>
   auth.type !== "none" && auth.ownership === "personal"
     ? { kind: "user", accountId }
     : { kind: "org" };
+
+/** An indexed presence check for a connector credential, without reading its ciphertext. */
+export function connectorCredentialExists(
+  db: KernelSchemaDb,
+  orgId: string,
+  connectorId: Expression<string>,
+  entry: "org" | "client" | { accountId: string },
+): Expression<SqlBool> {
+  const suffix = typeof entry === "string" ? entry : `user:${entry.accountId}`;
+  return sql<SqlBool>`exists (${db
+    .selectFrom("secrets")
+    .select("key")
+    .where("namespace", "=", NAMESPACE)
+    .where("org_id", "=", orgId)
+    .where(
+      "key",
+      "=",
+      sql<string>`'credentials:app:' || ${connectorId} || ':' || ${suffix}::text`,
+    )})`;
+}
 
 const nonEmpty = z.string().min(1);
 const secretSchemas = {

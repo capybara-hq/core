@@ -14,6 +14,7 @@ import { OrgOverrides } from "../../src/extensions/org-overrides.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TOOLS_UNAVAILABLE_PREFIX } from "../../src/runtime/model-call.js";
 import { webToolError } from "../../src/tools/builtins/web/errors.js";
 import { WEB_SEARCH_SPEC, webSearchTool } from "../../src/tools/builtins/web/search.js";
@@ -91,7 +92,10 @@ beforeEach(async () => {
 
 /** Enables `plugin` in `org` with the org's copy holding its token (the platform leaves it empty). */
 const enable = async (org: string, plugin: string, token = "tok") => {
-  await k.app.get(OrgExtensionConfigs).put(org, plugin, { enabled: true }, ownerId);
+  // under the org's scope, as the org guard sets it for the switch route
+  await withOrgScope(org, () =>
+    k.app.get(OrgExtensionConfigs).put(org, plugin, { enabled: true }, ownerId),
+  );
   await k.app.get(OrgOverrides).save(org, plugin, { token }, [], { accountId: ownerId });
 };
 
@@ -416,9 +420,11 @@ describe("WebSearch: availability", () => {
       e.type === "model_call" ? [e.payload.request.tools?.map((t) => t.key) ?? []] : [],
     );
     expect(calls[0]).not.toContain("WebSearch");
-    const why = await k.app
-      .get(ToolRegistry)
-      .forAgent(orgId, { source: "web", disabledTools: builtinsOff("WebSearch") });
+    const why = await withOrgScope(orgId, () =>
+      k.app
+        .get(ToolRegistry)
+        .forAgent(orgId, { source: "web", disabledTools: builtinsOff("WebSearch") }),
+    );
     expect(why.hidden).toEqual([{ ref: "WebSearch", reason: NONE_REASON }]);
   });
 
@@ -428,12 +434,12 @@ describe("WebSearch: availability", () => {
     await enable(orgB, "fake-web-2");
     const def = { disabledTools: builtinsOff("WebSearch") };
     const reg = k.app.get(ToolRegistry);
-    const a = (await reg.forAgent(orgId, { ...def, source: "web" })).tools.find(
-      (t) => t.key === "WebSearch",
-    );
-    const b = (await reg.forAgent(orgB, { ...def, source: "web" })).tools.find(
-      (t) => t.key === "WebSearch",
-    );
+    const a = (
+      await withOrgScope(orgId, () => reg.forAgent(orgId, { ...def, source: "web" }))
+    ).tools.find((t) => t.key === "WebSearch");
+    const b = (
+      await withOrgScope(orgB, () => reg.forAgent(orgB, { ...def, source: "web" }))
+    ).tools.find((t) => t.key === "WebSearch");
     expect(a?.specHash).toBeDefined();
     expect(a?.specHash).toBe(b?.specHash);
     // and each org's call goes to its own provider

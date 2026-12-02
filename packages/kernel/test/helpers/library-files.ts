@@ -1,8 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { INestApplicationContext } from "@nestjs/common";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
+import { FileDeliveries } from "../../src/files/deliveries.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 
 /**
@@ -33,48 +35,93 @@ export async function seedLibraryFile(
   file: SeedFile,
   opts: { status?: "draft" | "ready"; id?: string; key?: (fileId: string) => string } = {},
 ): Promise<string> {
-  const id = opts.id ?? randomUUID();
-  const blobId = randomUUID();
-  const key = opts.key?.(id) ?? `blobs/${blobId}`;
-  const head = await app
-    .get(StorageService)
-    .kernel(orgId)
-    .put(key, file.bytes, { contentType: file.contentType, size: file.bytes.byteLength });
-  const db = app.get(KernelDb);
-  await db
-    .insertInto("blobs")
-    .values({
-      id: blobId,
-      org_id: orgId,
-      sha256: null,
-      size: file.bytes.byteLength,
-      etag: head.etag ?? null,
-      object_key: key,
-      status: "ready",
-    })
-    .execute();
-  const status = opts.status ?? "draft";
-  await db
-    .insertInto("files")
-    .values({
-      id,
-      org_id: orgId,
-      account_id: accountId,
-      blob_id: blobId,
+  return withOrgScope(orgId, async () => {
+    const id = opts.id ?? randomUUID();
+    const blobId = randomUUID();
+    const key = opts.key?.(id) ?? `blobs/${blobId}`;
+    const head = await app
+      .get(StorageService)
+      .kernel(orgId)
+      .put(key, file.bytes, { contentType: file.contentType, size: file.bytes.byteLength });
+    const db = app.get(KernelDb);
+    await db
+      .insertInto("blobs")
+      .values({
+        id: blobId,
+        org_id: orgId,
+        sha256: null,
+        size: file.bytes.byteLength,
+        etag: head.etag ?? null,
+        object_key: key,
+        status: "ready",
+      })
+      .execute();
+    const status = opts.status ?? "draft";
+    await db
+      .insertInto("files")
+      .values({
+        id,
+        org_id: orgId,
+        account_id: accountId,
+        blob_id: blobId,
+        name: file.name,
+        content_type: file.contentType,
+        size: file.bytes.byteLength,
+        pages: file.pages ?? null,
+        origin: "upload",
+        status,
+        // pinned at creation, as finalize pins it: the reference the model sees
+        ref_key: key,
+        ref_etag: head.etag ?? null,
+        upload_purpose: status === "draft" ? "composer" : "library",
+        expires_at: status === "draft" ? sql<Date>`now() + interval '24 hours'` : null,
+      })
+      .execute();
+    return id;
+  });
+}
+
+/** Records a delivered file through the same blob and event transaction as Deliver. */
+export function seedDeliveredFile(
+  app: Pick<INestApplicationContext, "get">,
+  orgId: string,
+  conversationId: string,
+  file: SeedFile,
+  sourcePath = `/workspace/${file.name}`,
+): Promise<{ artifactId: string; objectKey: string }> {
+  return withOrgScope(orgId, async () => {
+    const deliveries = app.get(FileDeliveries);
+    const sha256 = createHash("sha256").update(file.bytes).digest("hex");
+    const blob = await deliveries.ensureBlob(orgId, sha256, file.bytes, {
+      contentType: file.contentType,
+    });
+    const artifactId = randomUUID();
+    const metadata = {
       name: file.name,
-      content_type: file.contentType,
+      contentType: file.contentType,
       size: file.bytes.byteLength,
-      pages: file.pages ?? null,
-      origin: "upload",
-      status,
-      // pinned at creation, as finalize pins it: the reference the model sees
-      ref_key: key,
-      ref_etag: head.etag ?? null,
-      upload_purpose: status === "draft" ? "composer" : "library",
-      expires_at: status === "draft" ? sql<Date>`now() + interval '24 hours'` : null,
-    })
-    .execute();
-  return id;
+      sourcePath,
+    };
+    await deliveries.appendDelivered(
+      orgId,
+      conversationId,
+      [
+        {
+          type: "artifact_created",
+          payload: {
+            ...metadata,
+            artifactId,
+            fileId: artifactId,
+            objectKey: blob.objectKey,
+            sha256,
+            callId: `call-${artifactId}`,
+          },
+        },
+      ],
+      [{ ...metadata, id: artifactId, blobId: blob.id, origin: "delivered" }],
+    );
+    return { artifactId, objectKey: blob.objectKey };
+  });
 }
 
 /** The object key of a file's blob (to delete or replace the bytes under it). */
@@ -109,20 +156,13 @@ export async function seedAttachedFile(
   file: SeedFile,
   opts: { key?: (fileId: string) => string } = {},
 ): Promise<string> {
-  const id = await seedLibraryFile(app, orgId, accountId, file, { ...opts, status: "ready" });
-  await app
-    .get(KernelDb)
-    .insertInto("conversation_files")
-    .values({ conversation_id: conversationId, file_id: id, org_id: orgId, role: "attached" })
-    .execute();
-  return id;
-}
-
-/**
- * Runs the 0190 data copy (`file_library_copy`) over everything: chat attachments, delivered
- * artifacts (`artifact_created` events) and shares written the old way become library files,
- * blobs and conversation references, exactly as the deploy migrated them. Idempotent.
- */
-export async function migrateLegacyFiles(db: KernelSchemaDb): Promise<void> {
-  await sql`SELECT capybara.file_library_copy('-infinity'::timestamptz)`.execute(db);
+  return withOrgScope(orgId, async () => {
+    const id = await seedLibraryFile(app, orgId, accountId, file, { ...opts, status: "ready" });
+    await app
+      .get(KernelDb)
+      .insertInto("conversation_files")
+      .values({ conversation_id: conversationId, file_id: id, org_id: orgId, role: "attached" })
+      .execute();
+    return id;
+  });
 }

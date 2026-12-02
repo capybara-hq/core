@@ -3,11 +3,18 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import type {
+  OrgEffectiveNetwork,
+  OrgSettings,
+  OrgSettingsDeployment,
+} from "../src/lib/org-settings";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
-import { resetNavigation } from "./support/navigation";
+import { resetNavigation, router } from "./support/navigation";
+import { ORG_SETTINGS, orgSettingsReply } from "./support/org-settings";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
+import { NOT_READY } from "./support/shell";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -19,29 +26,14 @@ const SETTINGS = "/api/v1/orgs/o1/settings";
  * The deployment defaults the kernel sends beside the org's settings (egress ceiling spec §D4):
  * the platform's Full permission switch and its network (allowlist, ceiling, kill switch).
  */
-const DEPLOYMENT = {
-  outsideSandbox: { permission: "allowed", source: "default" },
+const DEPLOYMENT: OrgSettingsDeployment = {
+  ...ORG_SETTINGS.deployment,
   deviceNetwork: {
-    default: "open",
-    ceiling: "open",
-    sources: { default: "default", ceiling: "default" },
+    ...ORG_SETTINGS.deployment.deviceNetwork,
     allowHosts: ["registry.npmjs.org", "pypi.org"],
-    orgHosts: "extend",
-    off: false,
   },
 };
 
-type Deployment = {
-  outsideSandbox?: unknown;
-  deviceNetwork: {
-    default: string;
-    ceiling: string;
-    sources: unknown;
-    allowHosts: string[];
-    orgHosts: string;
-    off: boolean;
-  };
-};
 type StoredNetwork = {
   default?: string;
   ceiling?: string;
@@ -54,7 +46,10 @@ type StoredNetwork = {
  * The kernel's `effectiveNetwork` for these tests (spec §D1, §D3): the kill switch empties it,
  * `within` forces the allowlist and drops extras (exact matches stand in for the kernel's matcher).
  */
-const effectiveNetwork = (settings: Record<string, unknown>, deployment: Deployment) => {
+const effectiveNetwork = (
+  settings: Record<string, unknown>,
+  deployment: OrgSettingsDeployment,
+): OrgEffectiveNetwork => {
   const p = deployment.deviceNetwork;
   if (p.off) return { mode: "allowlist", hosts: [] };
   const cn = (settings.deviceNetwork ?? {}) as StoredNetwork;
@@ -70,14 +65,18 @@ const effectiveNetwork = (settings: Record<string, unknown>, deployment: Deploym
 };
 
 /** The effective network with no org setting under {@link DEPLOYMENT}. */
-const OPEN_NETWORK = { mode: "open", hosts: ["registry.npmjs.org", "pypi.org"] };
+const OPEN_NETWORK = { mode: "open" as const, hosts: ["registry.npmjs.org", "pypi.org"] };
 
 /** The settings answer: the settings, the deployment defaults and the effective network. */
-const answer = (settings: Record<string, unknown>, deployment: Deployment = DEPLOYMENT) => ({
-  settings,
-  deployment,
-  effectiveNetwork: effectiveNetwork(settings, deployment),
-});
+const answer = (
+  settings: Record<string, unknown>,
+  deployment: OrgSettingsDeployment = DEPLOYMENT,
+) =>
+  orgSettingsReply({
+    settings,
+    deployment,
+    effectiveNetwork: effectiveNetwork(settings, deployment),
+  });
 
 const actionRow = (locale: "zh" | "en") =>
   screen.queryByRole("region", { name: locale === "zh" ? "待提交改动" : "Pending changes" });
@@ -103,7 +102,10 @@ const MEMBER = {
 };
 
 /** A stubbed org settings read and PATCH: the answer carries the merged settings. */
-const stub = (settings: Record<string, unknown>, deployment: Deployment = DEPLOYMENT) => {
+const stub = (
+  settings: Record<string, unknown>,
+  deployment: OrgSettingsDeployment = DEPLOYMENT,
+) => {
   let current = settings;
   const calls = stubApi({
     [`GET ${SETTINGS}`]: () => json(200, answer(current, deployment)),
@@ -132,29 +134,47 @@ afterEach(() => {
 });
 
 describe("沙箱设置（SettingsPage）", () => {
+  it("opens sandbox settings for an organization admin during setup", async () => {
+    stub({});
+    await renderRouteWithCache("/settings/sandbox", lastStubRoutes(), {
+      me: { ...MEMBER, memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "admin" }] },
+      readiness: NOT_READY,
+    });
+    expect(await sectionOf(en.orgSettings.outsideSandbox.title)).toBeTruthy();
+    expect(router.replace).not.toHaveBeenCalled();
+  });
+
   it.each(LOCALES)(
     "sandbox settings save on their own page (nav current: sandbox) (%s)",
     async (locale) => {
       const m = msgs[locale];
       const calls = stubApi({
         [`GET ${SETTINGS}`]: () =>
-          json(200, {
-            settings: { toolSearch: "on", sandboxToolPolicy: "allow" },
-            deployment: DEPLOYMENT,
-            effectiveNetwork: OPEN_NETWORK,
-          }),
+          json(
+            200,
+            orgSettingsReply({
+              settings: { toolSearch: "on" },
+              deployment: DEPLOYMENT,
+              effectiveNetwork: OPEN_NETWORK,
+            }),
+          ),
         [`PATCH ${SETTINGS}`]: (c) =>
-          json(200, {
-            settings: { toolSearch: "on", ...(bodyOf(c) as object) },
-            deployment: DEPLOYMENT,
-            effectiveNetwork: OPEN_NETWORK,
-          }),
+          json(
+            200,
+            orgSettingsReply({
+              settings: { toolSearch: "on", ...(bodyOf(c) as Partial<OrgSettings>) },
+              deployment: DEPLOYMENT,
+              effectiveNetwork: OPEN_NETWORK,
+            }),
+          ),
       });
       const { container } = await renderRouteWithCache("/settings/sandbox", lastStubRoutes(), {
         locale,
       });
-      const tools = await sectionOf(m.orgSettings.sandbox.title);
-      await within(tools).findByRole("radio", { name: prefix(m.orgSettings.sandbox.allow) });
+      const tools = await sectionOf(m.orgSettings.outsideSandbox.title);
+      await within(tools).findByRole("radio", {
+        name: prefix(m.orgSettings.outsideSandbox.allowed),
+      });
       const current = container.querySelector('.cb-settings-nav [aria-current="page"]');
       expect(current?.textContent).toBe(m.connections.nav.sandbox);
       expect(current?.getAttribute("href")).toBe("/settings/sandbox");
@@ -162,65 +182,16 @@ describe("沙箱设置（SettingsPage）", () => {
       expect(screen.queryByText(m.orgSettings.toolSearch.title)).toBeNull();
       const user = userEvent.setup();
       await user.click(
-        within(tools).getByRole("radio", { name: prefix(m.orgSettings.sandbox.ask) }),
+        within(tools).getByRole("radio", { name: prefix(m.orgSettings.outsideSandbox.off) }),
       );
       await user.click(
         within(actionRow(locale) as HTMLElement).getByRole("button", { name: m.orgSettings.save }),
       );
       // Only this page's field goes in the shared PATCH
-      expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({ sandboxToolPolicy: "ask" });
+      expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({ outsideSandbox: "off" });
       expect(await screen.findByText(m.sandboxSettings.saved)).toBeTruthy();
     },
   );
-
-  it.each(LOCALES)(
-    "管理员：沙箱工具改为「需要审批」→ 保存 PATCH sandboxToolPolicy（%s）",
-    async (locale) => {
-      const o = msgs[locale].orgSettings;
-      const calls = stubApi({
-        [`GET ${SETTINGS}`]: () =>
-          json(200, {
-            settings: { toolSearch: "on", locale: "en", sandboxToolPolicy: "allow" },
-            deployment: DEPLOYMENT,
-            effectiveNetwork: OPEN_NETWORK,
-          }),
-        [`PATCH ${SETTINGS}`]: (c) =>
-          json(200, {
-            settings: { toolSearch: "on", locale: "en", ...(bodyOf(c) as object) },
-            deployment: DEPLOYMENT,
-            effectiveNetwork: OPEN_NETWORK,
-          }),
-      });
-      await renderRouteWithCache("/settings/sandbox", lastStubRoutes(), { locale });
-      const tools = await sectionOf(o.sandbox.title);
-      const allow = await within(tools).findByRole("radio", { name: prefix(o.sandbox.allow) });
-      expect(allow).toHaveProperty("checked", true);
-      const user = userEvent.setup();
-      await user.click(within(tools).getByRole("radio", { name: prefix(o.sandbox.ask) }));
-      const row = actionRow(locale);
-      expect(row).not.toBeNull();
-      await user.click(within(row as HTMLElement).getByRole("button", { name: o.save }));
-      expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({ sandboxToolPolicy: "ask" });
-      await vi.waitFor(() => expect(actionRow(locale)).toBeNull());
-      expect(within(tools).getByRole("radio", { name: prefix(o.sandbox.ask) })).toHaveProperty(
-        "checked",
-        true,
-      );
-    },
-  );
-
-  it("沙箱工具策略缺省（旧内核没有这个字段）按 allow 显示", async () => {
-    stubApi({
-      [`GET ${SETTINGS}`]: () => json(200, answer({ toolSearch: "on" })),
-    });
-    await renderRouteWithCache("/settings/sandbox", lastStubRoutes());
-    const tools = await sectionOf(en.orgSettings.sandbox.title);
-    const allow = await within(tools).findByRole("radio", {
-      name: prefix(en.orgSettings.sandbox.allow),
-    });
-    expect(allow).toHaveProperty("checked", true);
-    expect(actionRow("en")).toBeNull();
-  });
 
   describe("run outside the sandbox (outsideSandbox)", () => {
     it.each(LOCALES)("an org admin narrows to off, then allows it again (%s)", async (locale) => {
@@ -505,14 +476,17 @@ describe("沙箱设置（SettingsPage）", () => {
       const o = en.orgSettings;
       stubApi({
         [`GET ${SETTINGS}`]: () =>
-          json(200, {
-            settings: { toolSearch: "on" },
-            deployment: {
-              ...DEPLOYMENT,
-              deviceNetwork: { ...DEPLOYMENT.deviceNetwork, orgHosts: "within" },
-            },
-            effectiveNetwork: { mode: "allowlist", hosts: ["registry.npmjs.org", "pypi.org"] },
-          }),
+          json(
+            200,
+            orgSettingsReply({
+              settings: { toolSearch: "on" },
+              deployment: {
+                ...DEPLOYMENT,
+                deviceNetwork: { ...DEPLOYMENT.deviceNetwork, orgHosts: "within" },
+              },
+              effectiveNetwork: { mode: "allowlist", hosts: ["registry.npmjs.org", "pypi.org"] },
+            }),
+          ),
         [`PATCH ${SETTINGS}`]: () =>
           json(400, {
             error: {
@@ -536,12 +510,15 @@ describe("沙箱设置（SettingsPage）", () => {
       const o = msgs[locale].orgSettings.limits;
       stubApi({
         [`GET ${SETTINGS}`]: () =>
-          json(200, {
-            settings: { toolSearch: "on" },
-            deployment: DEPLOYMENT,
-            effectiveNetwork: OPEN_NETWORK,
-            sandboxLimits: { cpu: 2.5, memoryMb: 4096, source: "override" },
-          }),
+          json(
+            200,
+            orgSettingsReply({
+              settings: { toolSearch: "on" },
+              deployment: DEPLOYMENT,
+              effectiveNetwork: OPEN_NETWORK,
+              sandboxLimits: { cpu: 2.5, memoryMb: 4096, source: "override" },
+            }),
+          ),
       });
       await renderRouteWithCache("/settings/sandbox", lastStubRoutes(), { locale });
       expect(await screen.findByText(o.title)).toBeTruthy();
@@ -555,28 +532,10 @@ describe("沙箱设置（SettingsPage）", () => {
     },
   );
 
-  it("沙箱资源：没有覆盖时来源为部署默认；旧内核不返回 sandboxLimits 时不显示这一节", async () => {
-    const o = en.orgSettings.limits;
-    stubApi({
-      [`GET ${SETTINGS}`]: () =>
-        json(200, {
-          settings: { toolSearch: "on" },
-          deployment: DEPLOYMENT,
-          effectiveNetwork: OPEN_NETWORK,
-          sandboxLimits: { cpu: 1, memoryMb: 2048, source: "deployment" },
-        }),
-    });
+  it("shows the deployment as the source of inherited sandbox resources", async () => {
+    stub({ toolSearch: "on" });
     await renderRouteWithCache("/settings/sandbox", lastStubRoutes());
-    expect(await screen.findByText(o.source.deployment)).toBeTruthy();
-    cleanup();
-    stubApi({
-      [`GET ${SETTINGS}`]: () => json(200, answer({ toolSearch: "on" })),
-    });
-    await renderRouteWithCache("/settings/sandbox", lastStubRoutes());
-    await within(await sectionOf(en.orgSettings.sandbox.title)).findByRole("radio", {
-      name: prefix(en.orgSettings.sandbox.allow),
-    });
-    expect(screen.queryByText(o.title)).toBeNull();
+    expect(await screen.findByText(en.orgSettings.limits.source.deployment)).toBeTruthy();
   });
 
   describe("follow the platform (egress ceiling spec §D4, §D5)", () => {

@@ -24,6 +24,7 @@ import {
   snapshotDefaults,
 } from "./support/conversation";
 import { resetNavigation, router } from "./support/navigation";
+import { orgSettingsReply } from "./support/org-settings";
 import { renderRouteWithCache } from "./support/query";
 import { ME, pageElement, renderPage, testQueryClient } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
@@ -83,7 +84,7 @@ function Harness({ deviceId, project, deviceLabel = "Laptop", initial }: Where) 
           model: { label: "Model", value: "gpt-6", groups: [], onPick: () => {} },
           effort,
         }}
-        mode={modeMenuFromPickers(choice.picker, effort, "⇧Tab to switch")}
+        mode={modeMenuFromPickers(choice.picker, effort, { keys: ["⇧", "Tab"], text: "to switch" })}
         send={{ mode: "send", onClick: () => {} }}
       />
       <output data-testid="selection">{JSON.stringify(choice.selection ?? null)}</output>
@@ -98,19 +99,21 @@ function mount(
   opts: { locale?: "zh" | "en"; me?: typeof ME } = {},
 ) {
   const calls = stubApi(
-    where.deviceId === undefined || preview === null
-      ? {}
-      : {
-          [previewUrl(where.deviceId, where.project)]: () =>
-            json(
-              200,
-              permissionPreview({
-                deviceId: where.deviceId as string,
-                project: where.project ?? null,
-                ...preview,
-              }),
-            ),
-        },
+    where.deviceId === undefined
+      ? { "GET /api/v1/orgs/o1/settings": () => json(200, orgSettingsReply()) }
+      : preview === null
+        ? {}
+        : {
+            [previewUrl(where.deviceId, where.project)]: () =>
+              json(
+                200,
+                permissionPreview({
+                  deviceId: where.deviceId as string,
+                  project: where.project ?? null,
+                  ...preview,
+                }),
+              ),
+          },
   );
   const client = testQueryClient();
   const r = renderPage(<Harness {...where} />, { client, locale: opts.locale ?? "en", ...opts });
@@ -135,6 +138,21 @@ const rows = (menu: HTMLElement) =>
 const full = (menu: HTMLElement) => within(menu).getByRole("menuitemradio", { name: /^Auto/ });
 
 describe("the permission choice in the composer", () => {
+  it("uses the current platform and organization profile subset without a device", async () => {
+    stubApi({
+      "GET /api/v1/orgs/o1/settings": () =>
+        json(200, {
+          settings: { allowedProfiles: ["request-approval", "full-access"] },
+          deployment: { allowedProfiles: { value: ["request-approval", "approve-for-me"] } },
+        }),
+    });
+    renderPage(<Harness />);
+    await waitFor(() => expect(selection()).toEqual({ profile: "request-approval" }));
+    const menu = await openMenu(userEvent.setup());
+    expect(rows(menu)).toHaveLength(1);
+    expect(rows(menu)[0]?.textContent).toContain("Request approval");
+  });
+
   it("Request / Approve / Full use one neutral treatment in the mode menu before send", async () => {
     const user = userEvent.setup();
     mount({ deviceId: "d1" });
@@ -192,12 +210,13 @@ describe("the permission choice in the composer", () => {
         (i) => document.getElementById(i.getAttribute("aria-describedby") ?? "")?.textContent,
       ),
     ).toEqual([
-      "Asks you before every approval.",
-      "A review model decides for you and asks you when unsure.",
-      "Doesn't ask; the agent acts freely. Approvals that need someone else, and secrets only you can enter, still come to you.",
+      "Asks you before every step",
+      "A review model decides for you and asks when unsure",
+      "No more asking, except for keys or others' approval",
     ]);
     // the head hints the shortcut; no explanation closes the menu, not even for an unprobed device
-    expect(menu.textContent).toContain("⇧Tab to switch");
+    expect(within(menu).getByText("to switch")).toBeTruthy();
+    expect([...menu.querySelectorAll("kbd")].map((key) => key.textContent)).toEqual(["⇧", "Tab"]);
     expect(menu.querySelectorAll('[data-part="menu-note"]')).toHaveLength(0);
     // the effort sits under the profiles
     expect(within(menu).getByRole("group", { name: "Effort" })).toBeTruthy();
@@ -232,9 +251,9 @@ describe("the permission choice in the composer", () => {
         i.querySelector('[data-part="menu-desc"]')?.textContent,
       ]),
     ).toEqual([
-      ["请求批准", "每个审批都先问你。"],
-      ["帮我批准", "审查模型替你判断，拿不准时问你。"],
-      ["自动模式", "不再询问，智能体可以自由操作；需要别人批准的、需要你输入密钥的仍会出现。"],
+      ["请求批准", "每一步都先问你"],
+      ["帮我批准", "审查模型替你判断，拿不准再问你"],
+      ["自动模式", "不再询问，需要密钥或他人批准时除外"],
     ]);
     expect(menu.textContent).not.toMatch(/agent/i);
   });
@@ -258,7 +277,7 @@ describe("unavailable choices and their reasons", () => {
     expect(dialog.textContent).not.toContain("Commands still run in the sandbox");
     await user.click(within(dialog).getByRole("button", { name: "Use Auto" }));
     expect(selection()).toEqual({ profile: "full-access" });
-    expect(calls).toEqual([]);
+    expect(calls.map(({ url }) => url)).toEqual(["/api/v1/orgs/o1/settings"]);
   });
 
   it.each([
@@ -521,14 +540,12 @@ describe("Auto consent", () => {
     async (_name, preview) => {
       const user = userEvent.setup();
       mount({ deviceId: "d1", deviceLabel: "云设备" }, preview as never, { locale: "zh" });
-      await waitFor(async () => {
-        await user.click(screen.getByRole("button", { name: /^权限: / }));
-        const f = within(screen.getByRole("menu")).getByRole("menuitemradio", {
-          name: /^自动模式/,
-        });
-        expect(f.getAttribute("aria-disabled")).toBeNull();
-        await user.click(f);
+      await user.click(screen.getByRole("button", { name: /^权限: / }));
+      const fullOption = within(screen.getByRole("menu")).getByRole("menuitemradio", {
+        name: /^自动模式/,
       });
+      await waitFor(() => expect(fullOption.getAttribute("aria-disabled")).toBeNull());
+      await user.click(fullOption);
       const dialog = screen.getByRole("dialog");
       expect(within(dialog).getByText("在 云设备 上使用自动模式？")).toBeTruthy();
       expect(dialog.textContent).toContain(
@@ -753,6 +770,13 @@ const homeRoutes = () => ({
   "GET /api/v1/orgs/o1/agents": () => json(200, AGENTS),
   "GET /api/v1/orgs/o1/models": () => json(200, MODELS),
   "GET /api/v1/orgs/o1/files/limits": () => json(200, LIMITS),
+  "GET /api/v1/orgs/o1/settings": () =>
+    json(200, {
+      settings: {},
+      deployment: {
+        allowedProfiles: { value: ["request-approval", "approve-for-me", "full-access"] },
+      },
+    }),
   "GET /api/v1/orgs/o1/devices": () => json(200, DEVICES),
   ...noProjects(),
 });
@@ -783,6 +807,25 @@ describe("where the choice shows (editable in a new conversation and an owner's 
     expect(options.getAttribute("aria-label")).not.toContain("Approve for me");
     // the selected device's preview was prefetched: no browser read
     expect(browser).toEqual([]);
+  });
+
+  it("only offers the authoritative profile subset in an existing conversation", async () => {
+    resetNavigation("/chat/c1");
+    await renderRouteWithCache(
+      "/chat/c1",
+      chatRoutes(
+        "c1",
+        {},
+        permissionsView({
+          profile: "request-approval",
+          allowedProfiles: ["request-approval", "full-access"],
+          revision: 3,
+        }),
+      ),
+    );
+    const menu = await openMenu(userEvent.setup());
+    expect(rows(menu)).toHaveLength(2);
+    expect(within(menu).queryByRole("menuitemradio", { name: /^Approve for me/ })).toBeNull();
   });
 
   it("the owner of an interactive root edits the profile from the hydrated read", async () => {

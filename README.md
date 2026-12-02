@@ -29,7 +29,10 @@ through plugins.
 ## Quickstart
 
 Run a complete deployment on one machine with Docker Compose: PostgreSQL, Valkey, S3 storage, the
-kernel and the web app. You need Docker with Compose v2.23 or newer, git and openssl.
+kernel, the web app and conversation sandbox support. You need Docker with Compose v2.23 or
+newer, git and openssl. The sandbox proxy uses the host Docker socket. The first sandbox use pulls
+`ghcr.io/capybara-hq/capybara-sandbox`. See [Conversation sandboxes](docs/deploy/README.md#conversation-sandboxes)
+for the configuration and how to turn it off.
 
 ```bash
 git clone https://github.com/capybara-hq/core.git
@@ -50,7 +53,7 @@ cd docker
   echo "CAPYBARA_SETUP_TOKEN=$(openssl rand -hex 16)"     # the setup page asks for it
 } > .env
 docker compose up -d
-docker compose ps -a     # createbuckets and init exit 0, the other services become healthy
+docker compose ps -a     # createbuckets and init exit 0; the other services stay running
 ```
 
 1. Open <http://localhost:3000> (use `localhost`: over plain http on another host name, browsers
@@ -66,7 +69,9 @@ docker compose ps -a     # createbuckets and init exit 0, the other services bec
    docker compose exec api node /app/bin/capybara.mjs extensions enable model-fake
    ```
 
-3. Create an agent with the model `model-fake/fake-1` and send `echo:hello`.
+3. As an organization admin, open **Plugins** and switch on **device-docker**. The plugin is
+   preinstalled and configured for the deployment, and starts off in every organization.
+4. Create an agent with the model `model-fake/fake-1` and send `echo:hello`.
 
 For a real model, configure `openai-compatible`, `anthropic` / `openai` / `deepseek` / `bailian`
 (Alibaba Cloud Model Studio) or `ark` (Volcengine Ark) under Admin → Extensions (all preinstalled,

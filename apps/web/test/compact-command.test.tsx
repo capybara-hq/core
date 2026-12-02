@@ -494,8 +494,9 @@ describe("a manual compaction's outcome and other dividers", () => {
       [`GET ${BASE}/events`]: () =>
         json(200, {
           events: [
+            userMsg(1, "hi"),
             ev(
-              1,
+              2,
               "model_switched",
               {
                 model: { provider: "model-fake", model: "fake-v" },
@@ -505,12 +506,12 @@ describe("a manual compaction's outcome and other dividers", () => {
               },
               null,
             ),
-            userMsg(2, "hi"),
+            userMsg(3, "again"),
           ],
         }),
     });
     await renderChatRoute();
-    await screen.findByText("hi");
+    await screen.findByText("again");
     expect(await screen.findByText("Switched to fake-v")).toBeTruthy();
   });
 

@@ -5,6 +5,20 @@ export const PermissionProfileSchema = z.enum([
   "approve-for-me",
   "full-access",
 ]);
+export const AllowedProfilesSchema = z
+  .array(PermissionProfileSchema)
+  .min(1)
+  .max(PermissionProfileSchema.options.length)
+  .refine(
+    (profiles) =>
+      profiles.includes("request-approval") && new Set(profiles).size === profiles.length,
+    {
+      message: "Include Request approval and list each profile once",
+    },
+  )
+  .transform((profiles) =>
+    PermissionProfileSchema.options.filter((profile) => profiles.includes(profile)),
+  );
 export const PermissionSelectionSchema = z
   .object({
     profile: PermissionProfileSchema,

@@ -127,6 +127,28 @@ describe("页面模板根节点与页头", () => {
     expect(document.querySelector(".cb-pageheader")).toBeNull();
   });
 
+  it.each([
+    { state: "title only", props: {}, margin: "0px" },
+    { state: "title and subtitle only", props: { subtitle: "Welcome back" }, margin: "0px" },
+    { state: "ordinary body", props: { children: <input aria-label="Email" /> }, margin: "16px" },
+    { state: "loading body", props: { loading: { fields: 2 } }, margin: "16px" },
+  ])("AuthPage spaces its heading for $state", ({ props, margin }) => {
+    const style = document.createElement("style");
+    style.textContent = readFileSync(
+      resolve(import.meta.dirname, "../src/styles/templates.css"),
+      "utf8",
+    );
+    document.head.append(style);
+    try {
+      const { container } = zh(<AuthPage title="Sign in" {...props} />);
+      const heading = container.querySelector(".cb-auth-head");
+      if (heading === null) throw new Error("Missing AuthPage heading");
+      expect(getComputedStyle(heading).marginBottom).toBe(margin);
+    } finally {
+      style.remove();
+    }
+  });
+
   describe("decoration (theme brand coverage §3)", () => {
     const brand = (decoration: "dither" | "none"): design.Brand => ({
       markUrl: null,
@@ -183,6 +205,78 @@ describe("页面模板根节点与页头", () => {
       const dithered = auth("dither");
       expect(dithered.querySelectorAll(".cb-dither")).toHaveLength(2);
       expect(html(dithered)).toBe(plain);
+    });
+  });
+
+  describe("AuthPage result", () => {
+    it.each([
+      { tone: "success" as const, icon: "circle-check" },
+      { tone: "neutral" as const, icon: "circle-x" },
+      { tone: "danger" as const, icon: "circle-alert" },
+    ])(
+      "renders the centered status icon, heading and full-width actions for $tone",
+      ({ tone, icon }) => {
+        const style = document.createElement("style");
+        style.textContent = readFileSync(
+          resolve(import.meta.dirname, "../src/styles/templates.css"),
+          "utf8",
+        );
+        document.head.append(style);
+        try {
+          const { container } = zh(
+            <AuthPage title="Connected" subtitle="Ready to continue." result={{ tone }}>
+              <button type="button" className="cb-btn">
+                Open device
+              </button>
+              <button type="button" className="cb-btn">
+                Go home
+              </button>
+            </AuthPage>,
+          );
+          const card = container.querySelector('[data-part="auth-card"]');
+          expect(card?.getAttribute("data-result")).toBe(tone);
+          const badge = container.querySelector('[data-part="auth-result-icon"]');
+          expect(badge?.getAttribute("data-tone")).toBe(tone);
+          expect(badge?.querySelector(`[data-icon="${icon}"]`)).not.toBeNull();
+          const head = container.querySelector(".cb-auth-head");
+          if (head === null) throw new Error("Missing AuthPage heading");
+          expect(getComputedStyle(head).textAlign).toBe("center");
+          expect(getComputedStyle(head).alignItems).toBe("center");
+          const actions = container.querySelector('[data-part="auth-actions"]');
+          if (actions === null) throw new Error("Missing AuthPage actions");
+          expect(actions.querySelectorAll("button")).toHaveLength(2);
+          expect(getComputedStyle(actions).flexDirection).toBe("column");
+          for (const btn of actions.querySelectorAll("button")) {
+            expect(getComputedStyle(btn).width).toBe("100%");
+          }
+        } finally {
+          style.remove();
+        }
+      },
+    );
+
+    it("omits the action container when a result card has no children", () => {
+      const style = document.createElement("style");
+      style.textContent = readFileSync(
+        resolve(import.meta.dirname, "../src/styles/templates.css"),
+        "utf8",
+      );
+      document.head.append(style);
+      try {
+        const { container } = zh(
+          <AuthPage
+            title="Done"
+            subtitle="You can close this page."
+            result={{ tone: "success" }}
+          />,
+        );
+        expect(container.querySelector('[data-part="auth-actions"]')).toBeNull();
+        const head = container.querySelector(".cb-auth-head");
+        if (head === null) throw new Error("Missing AuthPage heading");
+        expect(getComputedStyle(head).marginBottom).toBe("0px");
+      } finally {
+        style.remove();
+      }
     });
   });
 
@@ -637,6 +731,32 @@ describe("其他模板行为", () => {
     expect(screen.getByRole("link", { name: "组织" }).getAttribute("aria-current")).toBeNull();
   });
 
+  it("SettingsPage: an item that cannot open yet is a disabled link with its reason, no href", () => {
+    zh(
+      <SettingsPage
+        header={header}
+        nav={[
+          {
+            group: "g",
+            items: [
+              { id: "org", label: "组织", href: "/org" },
+              { id: "auto", label: "自动化", href: "/auto", disabled: "先新建一个智能体" },
+            ],
+          },
+        ]}
+        activeNav="org"
+      >
+        x
+      </SettingsPage>,
+    );
+    const item = screen.getByRole("link", { name: "自动化，先新建一个智能体" });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(item.hasAttribute("href")).toBe(false);
+    expect(item.querySelector('[data-part="settings-nav-reason"]')?.textContent).toBe(
+      "先新建一个智能体",
+    );
+  });
+
   it("OnboardingPage marks done and to-do steps; a to-do step shows only its action", () => {
     zh(
       <OnboardingPage
@@ -863,7 +983,14 @@ describe("SetupPage (the guided setup layout)", () => {
   const steps: design.SetupStep[] = [
     { id: "model", label: "配置模型", state: "done", href: "/admin/extensions" },
     { id: "agent", label: "创建 agent", state: "todo", href: "/agents/new" },
-    { id: "channels", label: "连接渠道", state: "todo", href: "/channels/new", optional: true },
+    {
+      id: "channels",
+      label: "连接渠道",
+      state: "todo",
+      href: "/channels/new",
+      optional: true,
+      icon: "channel",
+    },
   ];
   const sidebar = { org, home: { href: "/" }, steps, activeNav: "home", account };
 
@@ -921,7 +1048,9 @@ describe("SetupPage (the guided setup layout)", () => {
     expect(window.location.hash).toBe("#steps");
     const steps = document.querySelector('[data-part="setup-steps"]') as HTMLElement;
     expect(within(steps).getByRole("link", { name: "开始之前" })).toBeTruthy();
-    expect(within(steps).getAllByRole("link").length).toBeGreaterThan(1);
+    expect(
+      within(steps).getByRole("link", { name: "连接渠道" }).querySelector('[data-icon="channel"]'),
+    ).not.toBeNull();
     // the setup home is hidden while the steps page is open, and the shell shows back
     expect(document.querySelector(".cb-setup-body")?.getAttribute("data-steps-open")).toBe("true");
     expect(bar.getAttribute("data-lead")).toBe("back");

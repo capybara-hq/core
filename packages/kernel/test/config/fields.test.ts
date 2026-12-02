@@ -18,6 +18,10 @@ describe("configFields", () => {
     expect(byPath.get("log.level")?.hot).toBe(true);
     expect(byPath.get("http.port")?.hot).toBeFalsy();
     expect(byPath.get("db.url")?.secret).toBe(true);
+    for (const path of ["db.migrationUrl", "db.extensionsUrl"]) {
+      expect(byPath.get(path)?.secret).toBe(true);
+      expect(byPath.get(path)?.hot).toBeFalsy();
+    }
     expect(byPath.get("masterKeyPrevious")?.secret).toBe(true);
     expect(fields.filter((f) => f.meta?.hot).map((f) => f.path)).toEqual([
       "platform.name",
@@ -58,6 +62,8 @@ describe("configFields", () => {
       "devices.defaultProvider",
       "devices.network.default",
       "devices.network.ceiling",
+      "devices.allowedProfiles",
+      "devices.projectReach.ceiling",
       "devices.maxPersonal",
       "devices.dialIn.reconnectGraceSeconds",
       "evals.orgConcurrency",

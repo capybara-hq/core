@@ -315,7 +315,7 @@ Today `operation-authority.ts`, `permission-facts.ts`, `permission-runtime-repor
 
 ### 7.1 Claude Code alignment (the provider's own rule)
 
-- **Reads** follow the connection's project reach. Every mode denies secret paths (`~/.ssh`,
+- **Reads** follow the connection's project reach, narrowed by the generation-bound grant when supplied. Every mode denies secret paths (`~/.ssh`,
   cloud CLI credentials, `~/.netrc`, `~/.gnupg`, browser profiles), this program's state directory,
   and every other connection's state and working directory (§7.2). With `machine` reach, reads
   extend to the rest of the machine.
@@ -338,7 +338,20 @@ Today `operation-authority.ts`, `permission-facts.ts`, `permission-runtime-repor
   adds. `workspace` omits the project path list, and `machine` grants machine-wide reads subject
   to the deny list. This amends the 2026-11-23 default. Set on the machine
   (`capybara-device ceiling set --project-reach machine|paths|workspace`,
-  `policy add projectPaths <dir>`). The kernel only sees refusals and the description line.
+  `policy add projectPaths <dir>`).
+
+A program that enforces the [org security ceiling](2026-12-01-org-security-ceilings-design.md#project-reach)
+announces `projectReach` in its protocol 6 hello. On a bound generation the provider negotiates the
+optional grant from the current owner report and the configured ceiling. It sends the grant on
+scoped operation, browse and preparation requests and on service ensures. The device checks the
+generation and intersects the ceiling with the live owner reach before work. It echoes the validated
+grant on success so the provider can confirm application. A ceiling below `machine` prevents
+outside-sandbox operations and loopback service grants. Trusted staging uses its existing dedicated
+roots. Requests with the default `machine` ceiling do not require the capability. An older program
+also remains available when its owner reach already meets the ceiling. The platform supplies the
+maximum reach and the organization can narrow it. For reach below `machine`, the outside-sandbox
+result names the limiting platform or organization layer and reason `reach`. A stricter independent
+outside-sandbox rule still takes precedence.
 
 ### 7.2 Many connections per machine
 

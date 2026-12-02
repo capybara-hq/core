@@ -30,6 +30,7 @@ import {
   startKernel,
   type TestKernel,
 } from "../helpers/runs.js";
+import { inTestOperationScope } from "./operation-scope.js";
 
 /**
  * Task 7 of Platform phase 2: the accounts, orgs, admin and models operations against PG with the
@@ -126,19 +127,24 @@ const ctxOf = (accountId: string): OperationContext => ({
 
 const run = (id: string, input: unknown, ctx: OperationContext = ctxOf(rootId)) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
-    throw toToolError(e, (code) => nextStepFor(o.errors, code, "superAdmin"));
-  });
+  return inTestOperationScope(o, ctx, () => o.run(o.input.parse(input), ctx)).catch(
+    (e: unknown) => {
+      throw toToolError(e, (code) => nextStepFor(o.errors, code, "superAdmin"));
+    },
+  );
 };
 
 const precheck = (id: string, input: unknown, ctx: OperationContext = ctxOf(rootId)) => {
   const o = op(id);
-  if (o.precheck === undefined) throw new Error(`${id} has no precheck`);
-  return o.precheck(o.input.parse(input), ctx);
+  const check = o.precheck;
+  if (check === undefined) throw new Error(`${id} has no precheck`);
+  return inTestOperationScope(o, ctx, () => check(o.input.parse(input), ctx));
 };
 
-const summarize = async (id: string, input: unknown, ctx: OperationContext = ctxOf(rootId)) =>
-  op(id).summary?.(op(id).input.parse(input), ctx);
+const summarize = async (id: string, input: unknown, ctx: OperationContext = ctxOf(rootId)) => {
+  const o = op(id);
+  return inTestOperationScope(o, ctx, () => o.summary?.(o.input.parse(input), ctx));
+};
 
 const auditOf = async (action: string, operation: string) => {
   const rows = await db
@@ -520,6 +526,38 @@ describe("admin and models", () => {
     expect(await run("admin.update-settings", { promptSuggestions: null })).toMatchObject({
       promptSuggestions: "on",
     });
+  });
+
+  it("admin.update-settings directs security ceiling widenings to the web before confirmation", async () => {
+    const id = "admin.update-settings";
+    expect(op(id).noHandoff).toBeTruthy();
+    const narrowed = {
+      devicesAllowedProfiles: { value: ["request-approval"] },
+      devicesProjectReach: { ceiling: "paths" },
+    };
+    await run(id, narrowed);
+    try {
+      for (const patch of [
+        { devicesAllowedProfiles: { value: ["request-approval", "approve-for-me"] } },
+        { devicesProjectReach: { ceiling: "machine" } },
+      ]) {
+        expect(await precheck(id, patch)).toMatchObject({
+          ok: false,
+          code: "deployment.security_widen_not_allowed",
+          message: expect.stringContaining("/admin/settings"),
+        });
+      }
+    } finally {
+      const restored = await root({
+        method: "PUT",
+        url: "/api/v1/admin/settings",
+        payload: {
+          devicesAllowedProfiles: { value: null },
+          devicesProjectReach: { ceiling: null },
+        },
+      });
+      expect(restored.statusCode, restored.body).toBe(200);
+    }
   });
 
   it("admin.update-settings turns the platform's Full access off but never on; the old name is refused", async () => {

@@ -8,7 +8,6 @@ import {
   type PermissionContextV2,
   PermissionContextV2Schema,
   permissionCodePointCompare,
-  RecordedPermissionContextSchema,
 } from "../../conversations/events.js";
 
 /** A recorded log carries a present marker or version that its strict schema rejects. */
@@ -181,6 +180,10 @@ export function permissionContextText(payload: PermissionContextV2): string {
     `Permission context for new operations: ${p.availability.state === "supported" && p.effectiveProfile !== null ? labels[p.effectiveProfile] : "unavailable"}.`,
     "This context supersedes earlier device-mode descriptions for new operations.",
   ];
+  if (p.allowedProfiles)
+    lines.push(
+      `Permission profiles available in this organization: ${p.allowedProfiles.map((profile) => labels[profile]).join(", ")}.`,
+    );
   if (s !== null) {
     if (box !== null)
       lines.push(
@@ -189,6 +192,12 @@ export function permissionContextText(payload: PermissionContextV2): string {
           : "Sandbox: the same under every profile; new commands run in the device's OS sandbox, limited to the directories and network below.",
       );
     lines.push(`Working directory: ${permissionQuote(s.workingRoot)}.`);
+    if (box?.projectReach !== undefined)
+      lines.push(
+        box.projectReach === "workspace"
+          ? "Project reach is capped at the device workspace."
+          : "Project reach is capped at the device owner's approved paths.",
+      );
     if (s.filesystem.kind === "scoped") {
       lines.push(
         "Readable files: set by this device's provider, not by the permission profile.",
@@ -218,9 +227,9 @@ export function managedDevicePathsText(payload: ManagedDevicePathsV1): string {
   const p = ManagedDevicePathsV1Schema.parse(payload);
   return `Device directories: workspace ${permissionQuote(p.roots.workspace)}, skills ${permissionQuote(p.roots.skills)}, temporary files ${permissionQuote(p.roots.tmp)}.\nSelected working directory: ${permissionQuote(p.workingRoot)}. These paths do not grant access; the current permission context governs new operations.`;
 }
-/** A recorded payload read as v2 (a stored v1 one up-converted with `sandbox: null`); throws. */
+/** Parse a recorded payload with the current schema. */
 export function readRecordedPermissionContext(payload: unknown): PermissionContextV2 {
-  return RecordedPermissionContextSchema.parse(payload);
+  return PermissionContextV2Schema.parse(payload);
 }
 /** The canonical hash of a recorded device sandbox block (request metadata `sandbox`). */
 export const permissionSandboxHash = (sandbox: PermissionContextSandbox): string =>
@@ -259,23 +268,13 @@ export function permissionContextAt(
       latest = e;
   return latest;
 }
-/**
- * Snapshot validation for raw (cast) events: every `permission_context` and every `device_paths`
- * carrying a marker must satisfy its strict schema, covered or not, before any rendering; an
- * unsupported version must never fall back to historical text. Unmarked paths keep their parser.
- */
+/** Validate recorded permissions, including events that a summary covers. */
 export function assertRecordedPermissionEvents(events: readonly ConversationEvent[]): void {
   for (const e of events) {
-    if (e.type === "permission_context") {
-      if (!RecordedPermissionContextSchema.safeParse(e.payload).success)
-        throw new RecordedPermissionContextError(e.seq, e.type);
-    } else if (
-      e.type === "device_paths" &&
-      typeof e.payload === "object" &&
-      e.payload !== null &&
-      (e.payload as { permissionContextVersion?: unknown }).permissionContextVersion !==
-        undefined &&
-      !ManagedDevicePathsV1Schema.safeParse(e.payload).success
+    if (
+      (e.type === "permission_context" &&
+        !PermissionContextV2Schema.safeParse(e.payload).success) ||
+      (e.type === "device_paths" && !ManagedDevicePathsV1Schema.safeParse(e.payload).success)
     )
       throw new RecordedPermissionContextError(e.seq, e.type);
   }
@@ -299,13 +298,7 @@ export function permissionContextMeta(
   };
 }
 
-/**
- * One traversal for request rendering and original-coordinate replay diagnostics. Both callers get
- * the same marker rule: a present marker or version that fails its strict schema (covered by a
- * summary or not) throws {@link RecordedPermissionContextError} before anything renders, so it is
- * never shown as historical device-mode text nor surfaces as a raw schema error. Unmarked events
- * are left to their historical rendering.
- */
+/** Shared traversal for request rendering and original-coordinate replay diagnostics. */
 export function permissionContextHistory(
   events: readonly ConversationEvent[],
   coversUpToSeq?: number,
@@ -321,8 +314,7 @@ export function permissionContextHistory(
   const contribution = (e: ConversationEvent): PermissionContribution | undefined => {
     if (e.type === "permission_context")
       return { type: e.type, text: permissionContextText(e.payload) };
-    if (e.type === "device_paths" && e.payload.permissionContextVersion === 1)
-      return { type: e.type, text: managedDevicePathsText(e.payload) };
+    if (e.type === "device_paths") return { type: e.type, text: managedDevicePathsText(e.payload) };
     return undefined;
   };
   if (coversUpToSeq !== undefined) {

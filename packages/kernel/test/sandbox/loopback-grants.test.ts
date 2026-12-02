@@ -10,10 +10,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
+import { oweLoopbackRefreshes } from "../../src/sandbox/loopback-grant-records.js";
 import {
   LOOPBACK_REFRESH_JOB,
   type LoopbackGrantKey,
@@ -320,7 +323,9 @@ describe("loopback port grants", () => {
   });
 
   it("revokes a deleted conversation's grants in the deleting transaction", async () => {
-    await k.app.get(DeviceServices).ensure(use(), spec(), AbortSignal.timeout(30_000));
+    await withOrgScope(orgId, () =>
+      k.app.get(DeviceServices).ensure(use(), spec(), AbortSignal.timeout(30_000)),
+    );
     const g = await grant(3999);
     await drainRefreshes();
     await waitForLastPorts([3999]);
@@ -342,8 +347,54 @@ describe("loopback port grants", () => {
     await waitForLastPorts([]);
   });
 
+  it("queues the existing refresh job for reviewed starts without loopback grants", async () => {
+    await withOrgScope(orgId, () =>
+      k.app.get(DeviceServices).ensure(use(), spec(), AbortSignal.timeout(30_000)),
+    );
+    await db
+      .insertInto("audit_events")
+      .values([
+        {
+          org_id: orgId,
+          action: "device.service_started",
+          target: s.deviceId,
+          detail: JSON.stringify({ serviceId: SERVICE }),
+        },
+        {
+          org_id: orgId,
+          action: "device.service_launch_authorized",
+          target: s.deviceId,
+          detail: JSON.stringify({ serviceId: SERVICE }),
+        },
+        {
+          org_id: orgId,
+          action: "device.service_started",
+          target: s.deviceId,
+          detail: JSON.stringify({ serviceId: "invalid name" }),
+        },
+      ])
+      .execute();
+    failing = true;
+    const deviceScope = { level: "org" as const, orgId };
+    const outbox = k.app.get(OutboxService);
+    await withOrgScope(orgId, () =>
+      kernelTransaction(k, () => oweLoopbackRefreshes(db, outbox, deviceScope, "reach-test", true)),
+    );
+    const jobs = await owed(loopbackRefreshJobId(s.deviceId, SERVICE, "reach-test"));
+    expect(jobs).toHaveLength(1);
+    const [record] = jobs;
+    expect(record?.data).toEqual({
+      orgId,
+      deviceId: s.deviceId,
+      serviceId: SERVICE,
+      change: "reach-test",
+    });
+  });
+
   it("ceiling publication owes a refresh and the job revokes", async () => {
-    await k.app.get(DeviceServices).ensure(use(), spec(), AbortSignal.timeout(30_000));
+    await withOrgScope(orgId, () =>
+      k.app.get(DeviceServices).ensure(use(), spec(), AbortSignal.timeout(30_000)),
+    );
     await grant(3999);
     await drainRefreshes();
     await waitForLastPorts([3999]);
@@ -416,7 +467,9 @@ describe("loopback port grants", () => {
   });
 
   it("keeps the grants while the provider's support is not known, and still sends the set", async () => {
-    await k.app.get(DeviceServices).ensure(use(), spec(), AbortSignal.timeout(30_000));
+    await withOrgScope(orgId, () =>
+      k.app.get(DeviceServices).ensure(use(), spec(), AbortSignal.timeout(30_000)),
+    );
     await grant(3999);
     await drainRefreshes();
     await waitForLastPorts([3999]);

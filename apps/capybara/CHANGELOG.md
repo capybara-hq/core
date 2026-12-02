@@ -1,5 +1,135 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.158
+
+### Patch Changes
+
+- 423a15a: Remove the retired organization policy storage and its write fences. Keep the active organization
+  tool and Git rules, automation settings, and connector declaration defaults.
+- c3eac84: Prepare separate PostgreSQL owner, runtime and extension logins. Support a migration-only owner URL
+  and read-only migration readiness for serving and administrative commands using split roles.
+- Updated dependencies [423a15a]
+- Updated dependencies [cab3407]
+- Updated dependencies [762ccd5]
+- Updated dependencies [c3eac84]
+- Updated dependencies [6c9dab8]
+  - @capybara-hq/kernel@0.1.0-rc.130
+
+## 0.1.0-rc.157
+
+### Patch Changes
+
+- b45719c: First-start fixes (#1226): the org settings open in the setup frame while the org is not ready
+  (automations stay disabled in the settings nav with the reason); joining from an invite no longer
+  reads the used invitation again (a 409 in the console); /channels/new says the platform has no
+  channel plugin yet and who adds one; the setup home's model step tells the org to add its own API
+  key unless the platform configured a connection (readiness reports `needsOrgConfig` per fixable
+  provider); plugins, components and extensions share one on-state vocabulary; a first visit follows
+  the system color scheme until the visitor picks one.
+- 45b34c4: Apply organization tool policies and platform and organization ceilings for permission profiles and project reach.
+- 8437e50: Pin device-local rc.19, which also fences a negotiated generation when a response frame is malformed.
+- Updated dependencies [b45719c]
+- Updated dependencies [45b34c4]
+- Updated dependencies [8437e50]
+  - @capybara-hq/kernel@0.1.0-rc.129
+
+## 0.1.0-rc.156
+
+### Patch Changes
+
+- 1c57317: A plugin version pinned in the bootstrap manifests is the super admin's consent to its permissions:
+  the preinstalled plugins of a fresh deployment no longer wait in 待确认 or the platform inbox, and
+  existing deployments' items of that kind clear on upgrade. A version off the pin that asks for more
+  still waits for confirmation. The admin plugin list labels bootstrap installs 部署预装 / Preinstalled
+  instead of 手动安装.
+- Updated dependencies [1c57317]
+  - @capybara-hq/kernel@0.1.0-rc.128
+
+## 0.1.0-rc.155
+
+### Patch Changes
+
+- 745a78a: Pin device-local rc.18, which forwards negotiated project reach ceilings and fences a generation whose device acknowledgment is missing or mismatched.
+- Updated dependencies [745a78a]
+- Updated dependencies [2678a74]
+  - @capybara-hq/kernel@0.1.0-rc.127
+
+## 0.1.0-rc.154
+
+### Patch Changes
+
+- 9292dd0: An org's extension switch now starts or stops the extension only and no longer uninstalls its
+  plugin. Switching on an extension whose plugin is not installed in the org is 409
+  `extension.plugin_not_installed`; the Plugins page installs it. The org's Extensions and Models
+  pages list only the extensions of installed plugins (plus those without a plugin path), switching
+  one off asks for a plain confirmation, and the Models page links to the Plugins page when more model
+  services are offered.
+- Updated dependencies [40fd88a]
+- Updated dependencies [9292dd0]
+  - @capybara-hq/kernel@0.1.0-rc.126
+
+## 0.1.0-rc.153
+
+### Patch Changes
+
+- cadc25d: Launch polish, second batch: a new cloud device says it has not started yet instead of "the
+  provider did not answer"; centered result cards on the device link and app authorize pages; the
+  connectors tab gets its description; the composer permission menu is redesigned (larger icons,
+  key caps, one-line descriptions, effort on one row) and composer menus open above their trigger;
+  config forms save with an optional list left empty, stop showing stale server issues on edited
+  fields and keep browsers from autofilling secret fields; the org config comparison reads as field
+  names and values, and its reset is "Clear org config"; no switch divider before a conversation's
+  first message; a delivered file ends the process block so later steps start a new one.
+- Updated dependencies [df1eca8]
+  - @capybara-hq/kernel@0.1.0-rc.125
+
+## 0.1.0-rc.152
+
+### Patch Changes
+
+- 816eb71: Pin the preinstalled plugins to the releases with admin-facing localized descriptions
+  (plugins#378), and move the marketplace and device-docker build refs to that plugins commit.
+- a486928: Configure conversation sandboxes by default in Docker Compose and log unconfigured optional preinstalled extensions at info level.
+- Updated dependencies [5770323]
+- Updated dependencies [d9d7935]
+- Updated dependencies [88a420d]
+- Updated dependencies [816eb71]
+- Updated dependencies [279c500]
+- Updated dependencies [a486928]
+- Updated dependencies [f03ceab]
+- Updated dependencies [0768c21]
+- Updated dependencies [3179f31]
+- Updated dependencies [e01f219]
+  - @capybara-hq/kernel@0.1.0-rc.124
+
+## 0.1.0-rc.151
+
+### Patch Changes
+
+- a4bcdc0: Pin device-local rc.16, which drops the retired local device retirement proof.
+- Updated dependencies [a4bcdc0]
+  - @capybara-hq/kernel@0.1.0-rc.123
+
+## 0.1.0-rc.150
+
+### Patch Changes
+
+- daad799: Use current device sandbox settings in configuration, stored policy, and the org settings API.
+  Reject unknown startup keys through ordinary config validation and retain the validated permission
+  publication barrier and transactional revocation.
+  
+  The database migration preserves restrictions from stored permission settings and inherited
+  device allowlists before the current readers start.
+- be24e4e: Remove the release-candidate permission cutover commands and their kernel entry points.
+- Updated dependencies [84628a3]
+- Updated dependencies [1d72888]
+- Updated dependencies [6e3f0ce]
+- Updated dependencies [b2abd56]
+- Updated dependencies [d4253c8]
+- Updated dependencies [daad799]
+- Updated dependencies [be24e4e]
+  - @capybara-hq/kernel@0.1.0-rc.122
+
 ## 0.1.0-rc.149
 
 ### Patch Changes

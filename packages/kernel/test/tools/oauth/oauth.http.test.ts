@@ -10,10 +10,15 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationEvent } from "../../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
+import {
+  currentScope,
+  type OrgScope,
+  withOrgScope,
+} from "../../../src/infra/database/org-scope.js";
 import { createLogger } from "../../../src/log.js";
 import { Credentials } from "../../../src/tools/credentials.js";
 import { truncateTables } from "../../helpers/db.js";
@@ -408,7 +413,7 @@ describe("安装", () => {
 });
 
 describe("连接（授权码 + PKCE）", () => {
-  it("授权 URL 带 PKCE S256、state、resource；state 存 Redis 10 分钟；回调后凭据可用并触发首次刷新", async () => {
+  it("uses PKCE S256, consumes ten-minute state and refreshes tools in the initiating org", async () => {
     const { as, mcp } = await servers();
     const app = await installDcr(mcp);
     const url = await connect(app.id);
@@ -427,7 +432,18 @@ describe("连接（授权码 + PKCE）", () => {
     // 状态里不含明文 PKCE challenge 之外的东西对外可见：授权 URL 不带 verifier
     expect(url.toString()).not.toContain("verifier");
 
+    const credentials = k.app.get(Credentials);
+    const readClient = credentials.oauthClient.bind(credentials);
+    let callbackScope: OrgScope | undefined;
+    using capture = vi
+      .spyOn(credentials, "oauthClient")
+      .mockImplementationOnce((org, connector) => {
+        callbackScope = currentScope();
+        return readClient(org, connector);
+      });
     const back = await callback(await approve(url));
+    expect(callbackScope).toEqual({ kind: "org", orgId });
+    expect(capture).toHaveBeenCalledWith(orgId, app.id);
     expect(back).toBe(`${PUBLIC_URL}/account/connections?connected=${app.id}`);
     expect(await redis.exists(`capk:oauth-state:${state}`)).toBe(0);
     const tokenReq = as.tokenRequests.find((r) => r.grantType === "authorization_code");
@@ -860,7 +876,9 @@ async function installAuthOk(
 }
 
 const storedTokens = (connectorId: string) =>
-  k.app.get(Credentials).oauthTokens(orgId, connectorId, { kind: "user", accountId: ownerId });
+  withOrgScope(orgId, () =>
+    k.app.get(Credentials).oauthTokens(orgId, connectorId, { kind: "user", accountId: ownerId }),
+  );
 
 describe("authorizationParams (#552) on the authorize request", () => {
   it("manual client: both parameters ride on connect, the refresh token is stored, kept across a refresh and re-issued on reconnect", async () => {

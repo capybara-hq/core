@@ -43,7 +43,6 @@ import {
 import {
   OrgExtensionConfigsController,
   OrgExtensionOverridesController,
-  OrgExtensionToolSwitchesController,
 } from "../catalog/org-extension.controller.js";
 import {
   OrgOwnedPluginsController,
@@ -101,7 +100,10 @@ import { DirectorySyncController } from "../orgs/directory-sync.controller.js";
 import { InvitationsController } from "../orgs/invitations.controller.js";
 import { OrgsController } from "../orgs/orgs.controller.js";
 import { OrgsModule } from "../orgs/orgs.module.js";
-import { OrgSettingsController } from "../orgs/settings.controller.js";
+import {
+  OrgSecuritySettingsController,
+  OrgSettingsController,
+} from "../orgs/settings.controller.js";
 import { PlatformModule } from "../platform/platform.module.js";
 import { SealedRevealsController } from "../platform/sealed-reveals.controller.js";
 import { PushHostModule } from "../push/provider-host.js";
@@ -159,6 +161,7 @@ const CONTROLLERS: Type[] = [
   SealedRevealsController,
   OrgsController,
   OrgSettingsController,
+  OrgSecuritySettingsController,
   InvitationsController,
   SetupController,
   AdminController,
@@ -177,7 +180,6 @@ const CONTROLLERS: Type[] = [
   OrgMarketplacesController,
   OrgExtensionConfigsController,
   OrgExtensionOverridesController,
-  OrgExtensionToolSwitchesController,
   AgentsController,
   AgentTemplatesController,
   AgentSaveAsTemplateController,

@@ -194,7 +194,7 @@ describe("a platform-only field wrapped in .optional()", () => {
 });
 
 describe("route parameters of the layering routes (decision R20)", () => {
-  it("an overlong extension or tool name is refused with validation_failed", async () => {
+  it("an overlong extension name is refused with validation_failed", async () => {
     const long = "x".repeat(65);
     const org = `/api/v1/orgs/${orgId}/extensions`;
     const cases: [Req, "GET" | "PUT" | "DELETE" | "POST", string, unknown?][] = [
@@ -202,9 +202,6 @@ describe("route parameters of the layering routes (decision R20)", () => {
       [owner, "PUT", `${org}/${long}/overrides`, { values: {} }],
       [owner, "DELETE", `${org}/${long}/overrides`],
       [owner, "POST", `${org}/${long}/overrides/take`, { paths: ["a"] }],
-      [owner, "GET", `${org}/${long}/tools`],
-      [owner, "PUT", `${org}/orgwrapped/tools/${long}`, { enabled: true }],
-      [owner, "PUT", `${org}/${long}/tools/echo`, { enabled: true }],
       [root, "GET", `/api/v1/admin/extensions/${long}/org-overrides`],
     ];
     for (const [req, method, url, payload] of cases) {

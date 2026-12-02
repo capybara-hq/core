@@ -26,6 +26,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
@@ -200,6 +201,10 @@ afterAll(async () => {
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
+const marketplaceView = (id: string) =>
+  asPlatform("deployment marketplace administration fixture", () =>
+    k.app.get(MarketplacesService).get(id),
+  );
 const addMarketplace = (req: Req, body: Record<string, unknown>) =>
   req({ method: "POST", url: "/api/v1/admin/marketplaces", payload: body });
 const refresh = (req: Req, id: string) =>
@@ -241,7 +246,7 @@ async function failedRefresh(id: string, code: string, status = 502) {
   expect(res.json().error.code).toBe(code);
   expect(res.json().error.message).toMatch(/previous entries are kept/);
   lastRefreshDetails = res.json().error.details;
-  return k.app.get(MarketplacesService).get(id);
+  return marketplaceView(id);
 }
 /** The error details of the last {@link failedRefresh}. */
 let lastRefreshDetails: unknown;
@@ -309,14 +314,14 @@ describe("官方清单", () => {
     expect(etag).toBeTruthy();
     // 再次按配置同步：地址没变保留 ETag；地址变了（这里模拟库里是旧地址）清掉 ETag
     await k.app.get(MarketplacesService).syncOfficialFromConfig();
-    expect((await k.app.get(MarketplacesService).get("official")).etag).toBe(etag);
+    expect((await marketplaceView("official")).etag).toBe(etag);
     await db
       .updateTable("marketplaces")
       .set({ url: "https://old.example.com/marketplace.json" })
       .where("id", "=", "official")
       .execute();
     await k.app.get(MarketplacesService).syncOfficialFromConfig();
-    expect(await k.app.get(MarketplacesService).get("official")).toMatchObject({
+    expect(await marketplaceView("official")).toMatchObject({
       url: official.url,
       etag: null,
     });
@@ -331,7 +336,7 @@ describe("官方清单", () => {
       .where("id", "=", "official")
       .execute();
     await k.app.get(MarketplacesService).syncOfficialFromConfig();
-    expect(await k.app.get(MarketplacesService).get("official")).toMatchObject({
+    expect(await marketplaceView("official")).toMatchObject({
       url: official.url,
       form: "http",
       etag: null,
@@ -563,8 +568,12 @@ describe("企业清单：增删改与刷新", () => {
       .set({ url: cat.url.replace("marketplace.json", "missing.json") })
       .where("id", "=", brokenId)
       .execute();
-    await k.app.get(MarketplacesService).refreshAll(AbortSignal.timeout(10_000));
-    const views = await k.app.get(MarketplacesService).list();
+    await asPlatform("deployment marketplace administration fixture", () =>
+      k.app.get(MarketplacesService).refreshAll(AbortSignal.timeout(10_000)),
+    );
+    const views = await asPlatform("deployment marketplace administration fixture", () =>
+      k.app.get(MarketplacesService).list(),
+    );
     expect(views.find((v) => v.id === id)).toMatchObject({ lastStatus: "ok", entryCount: 8 });
     expect(views.find((v) => v.id === brokenId)).toMatchObject({ lastStatus: "error" });
 
@@ -1059,7 +1068,7 @@ describe("定期刷新（@LockedInterval catalogs-refresh）", () => {
       // Once across replicas (per tick and at start) is the infra's, tested by the @LockedInterval
       // tests in test/infra/schedule.test.ts. No tick is waited for: the start run refreshes.
       await waitFor(
-        async () => (await k.app.get(MarketplacesService).get("official")).lastStatus === "ok",
+        async () => (await marketplaceView("official")).lastStatus === "ok",
         15_000,
         "the official marketplace refreshed",
       );

@@ -1112,7 +1112,10 @@ function pickerMenuBlocks(): ReactNode {
   );
 }
 
-/** The mode menu's props (§6.16.3a) from the fixtures: open in place unless `closed`. */
+/**
+ * The mode menu's fixture shows the keycaps, review-model action and effort segments; the
+ * compact composer example uses the same props to open the live permissions sheet.
+ */
 function modeProps(state: "closed" | "open" | "no-effort" | "locked" | "notice"): ModeMenuProps {
   const M = MODE_MENU_FIXTURE;
   return {

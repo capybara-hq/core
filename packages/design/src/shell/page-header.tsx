@@ -59,6 +59,8 @@ export type PageHeaderProps = {
   metrics?: MetricProps[];
   /** Row 2 right; at most one primary, rightmost. */
   actions?: HeaderAction[];
+  /** An inline control that stays in the actions row on compact screens. */
+  controls?: ReactNode;
   /** Between the title row and the tabs: a Callout naming what needs action (ListPage `callout`). */
   notice?: ReactNode;
   /** Row 4 (optional): the page's views with counts; the search sits at the row's right end. */
@@ -450,8 +452,9 @@ export function PageHeader(p: PageHeaderProps) {
         : segments.length <= 1 || (segments.length === 2 && loading?.title !== true);
   const pathNode = form === "compact" || firstLevel ? null : navNode;
   const actionsNode =
-    actions.length > 0 ? (
+    actions.length > 0 || shown(p.controls) ? (
       <div className="cb-pageheader-actions" data-part="page-header-actions">
+        {shown(p.controls) ? <div data-part="page-header-controls">{p.controls}</div> : null}
         {drawn}
       </div>
     ) : actionSlots > 0 ? (

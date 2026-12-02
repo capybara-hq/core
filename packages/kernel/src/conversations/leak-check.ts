@@ -34,6 +34,7 @@ export class ConversationLeakCheck {
     for (const [path, value] of candidates) {
       // the payload is stored as JSON text, so a value is searched in its JSON-escaped form
       const needle = JSON.stringify(value).slice(1, -1);
+      // org-filter: ids come from the org-scoped approval's conversation tree
       const r = await sql<{ hit: boolean }>`
         SELECT EXISTS (
           SELECT 1 FROM capybara.conversation_events

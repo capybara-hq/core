@@ -12,6 +12,7 @@ import { ApiTokenService } from "../identity/api-tokens.js";
 import { authenticatePersonalToken } from "../identity/auth.guard.js";
 import { IdentityModule } from "../identity/identity.module.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { NAMED_THROTTLERS, throttlerKey } from "../infra/throttler/named-throttlers.js";
 import { type OrgRole, roleAtLeast } from "../orgs/roles.js";
 import type { RouteAccessResolver } from "./plugin-dispatch.js";
@@ -166,8 +167,13 @@ export class PluginRouteAccess implements RouteAccessResolver {
       tokens: this.tokens,
     });
     const orgId = params.orgId ?? "";
+    // The route org selects the membership to verify for the authenticated account.
     const role =
-      orgId === "" ? undefined : await orgRouteMember(this.kdb.db, route.plugin, orgId, account.id);
+      orgId === ""
+        ? undefined
+        : await withOrgScope(orgId, () =>
+            orgRouteMember(this.kdb.db, route.plugin, orgId, account.id),
+          );
     if (role === undefined) throw new ApiError("org.not_found", "Organization not found");
     const min = route.access === "admin" ? "admin" : "member";
     if (!roleAtLeast(role, min)) {
@@ -188,7 +194,8 @@ export class PluginRouteAccess implements RouteAccessResolver {
    * is not running on this replica (not a configuration problem), else 409 `extension.needs_config`.
    */
   private async config(orgId: string, plugin: string): Promise<unknown> {
-    const effective = await this.effective.get(orgId, plugin);
+    // Access resolution has verified the caller's org before reading its effective config.
+    const effective = await withOrgScope(orgId, () => this.effective.get(orgId, plugin));
     if (!effective.ok) {
       if (effective.notRunning) {
         throw new ApiError(

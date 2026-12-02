@@ -24,6 +24,7 @@ import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import { liveSnapshot } from "../../src/evals/snapshot.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { compactionModelPort } from "../../src/runtime/compaction-model.js";
 import { COMPACTION_SETTINGS } from "../../src/runtime/compaction-settings.service.js";
@@ -45,10 +46,10 @@ import {
   prepareCompaction,
   RunError,
   readAllEvents,
-  resolveAgentTools,
+  resolveAgentTools as resolveAgentToolsForOrg,
   runCompaction,
-  runFinalWrapUp,
-  runModelStep,
+  runFinalWrapUp as runFinalWrapUpForOrg,
+  runModelStep as runModelStepForOrg,
   type StreamSink,
   stepToolsOf,
   TOOLS_UNSUPPORTED_REMINDER,
@@ -141,6 +142,13 @@ function stub(
 }
 
 let stubImpl: ModelProvider = stub([stubInfo("ok")], () => "ok");
+
+const runModelStep: typeof runModelStepForOrg = (deps, input) =>
+  withOrgScope(input.orgId, () => runModelStepForOrg(deps, input));
+const runFinalWrapUp: typeof runFinalWrapUpForOrg = (deps, input, reason) =>
+  withOrgScope(input.orgId, () => runFinalWrapUpForOrg(deps, input, reason));
+const resolveAgentTools: typeof resolveAgentToolsForOrg = (deps, input, events) =>
+  withOrgScope(input.orgId, () => resolveAgentToolsForOrg(deps, input, events));
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);

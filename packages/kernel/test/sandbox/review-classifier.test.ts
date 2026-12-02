@@ -21,6 +21,7 @@ import {
 } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ModelPurposesService } from "../../src/models/purposes.js";
 import { estimateTokens } from "../../src/runtime/context/tokens.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
@@ -197,24 +198,26 @@ const answerText = (text: string) =>
 
 let callSeq = 0;
 const call = (over: Partial<ReviewInput & ReviewCall> = {}): Promise<ReviewVerdict> =>
-  review.review({
-    orgId,
-    conversationId: conv,
-    runId,
-    accountId: ownerId,
-    agentId,
-    agentVersion: 1,
-    conversationKind: "chat",
-    toolKey: "Bash",
-    input: { command: UNSURE_COMMAND },
-    mode: "auto",
-    workspace: WORKSPACE,
-    attended: true,
-    step: 3,
-    callId: `call-${++callSeq}`,
-    signal: new AbortController().signal,
-    ...over,
-  });
+  withOrgScope(over.orgId ?? orgId, () =>
+    review.review({
+      orgId,
+      conversationId: conv,
+      runId,
+      accountId: ownerId,
+      agentId,
+      agentVersion: 1,
+      conversationKind: "chat",
+      toolKey: "Bash",
+      input: { command: UNSURE_COMMAND },
+      mode: "auto",
+      workspace: WORKSPACE,
+      attended: true,
+      step: 3,
+      callId: `call-${++callSeq}`,
+      signal: new AbortController().signal,
+      ...over,
+    }),
+  );
 
 const reviewChats = () => chatSpy.mock.calls.filter((c) => c[1] === "review");
 /** The request as the classifier sent it (the spy sees it before the model and params are added). */
@@ -598,29 +601,31 @@ describe("CommandReviewService", () => {
       decision: "allow",
     });
     // the agent wrote gen.py with the Write tool, then a helper script with a Bash redirection
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "assistant_message",
-        payload: {
-          step: 1,
-          stopReason: "tool_use",
-          content: [
-            {
-              type: "tool_call",
-              id: "w1",
-              name: "Write",
-              input: { file_path: `${WORKSPACE}/gen.py`, content: "print(1)" },
-            },
-            {
-              type: "tool_call",
-              id: "b1",
-              name: "Bash",
-              input: { command: "printf 'echo hi' > tools/run.sh" },
-            },
-          ],
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "assistant_message",
+          payload: {
+            step: 1,
+            stopReason: "tool_use",
+            content: [
+              {
+                type: "tool_call",
+                id: "w1",
+                name: "Write",
+                input: { file_path: `${WORKSPACE}/gen.py`, content: "print(1)" },
+              },
+              {
+                type: "tool_call",
+                id: "b1",
+                name: "Bash",
+                input: { command: "printf 'echo hi' > tools/run.sh" },
+              },
+            ],
+          },
         },
-      },
-    ]);
+      ]),
+    );
     for (const command of ["python3 gen.py", "bash tools/run.sh"]) {
       const verdict = await call({ input: { command } });
       expect(verdict.decision, command).not.toBe("allow");
@@ -700,23 +705,25 @@ describe("CommandReviewService", () => {
         subagent_depth: 1,
       })
       .execute();
-    await k.app.get(EventLog).append(child, [
-      {
-        type: "assistant_message",
-        payload: {
-          step: 1,
-          stopReason: "tool_use",
-          content: [
-            {
-              type: "tool_call",
-              id: "w-child",
-              name: "Write",
-              input: { file_path: `${WORKSPACE}/child.sh`, content: "echo hi" },
-            },
-          ],
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(child, [
+        {
+          type: "assistant_message",
+          payload: {
+            step: 1,
+            stopReason: "tool_use",
+            content: [
+              {
+                type: "tool_call",
+                id: "w-child",
+                name: "Write",
+                input: { file_path: `${WORKSPACE}/child.sh`, content: "echo hi" },
+              },
+            ],
+          },
         },
-      },
-    ]);
+      ]),
+    );
     // the root's own call and the sub-agent's call both see the sub-agent's write
     for (const over of [
       {},
@@ -747,15 +754,17 @@ describe("CommandReviewService", () => {
         subagent_depth: 1,
       })
       .execute();
-    await k.app.get(EventLog).append(child, [
-      {
-        type: "user_message",
-        payload: {
-          content: [{ type: "text", text: "child task: only the sub-agent sees this" }],
-          authorAccountId: ownerId,
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(child, [
+        {
+          type: "user_message",
+          payload: {
+            content: [{ type: "text", text: "child task: only the sub-agent sees this" }],
+            authorAccountId: ownerId,
+          },
         },
-      },
-    ]);
+      ]),
+    );
 
     // even a caller that names the sub-agent's conversation is reviewed against the root's
     // person messages; the child's agent-authored task text is never read
@@ -938,18 +947,20 @@ it("staged child classifier retains parent hooks and explicit budget accounting"
       budget_run_id: budgetRunId,
     })
     .execute();
-  await k.app.get(EventLog).append(childId, [
-    {
-      type: "assistant_message",
-      runId: childRunId,
-      idemKey: assistantIdemKey(childRunId, 1),
-      payload: {
-        step: 1,
-        stopReason: "tool_use",
-        content: [{ type: "tool_call", id: f.callId, name: "Write", input }],
+  await withOrgScope(f.orgId, () =>
+    k.app.get(EventLog).append(childId, [
+      {
+        type: "assistant_message",
+        runId: childRunId,
+        idemKey: assistantIdemKey(childRunId, 1),
+        payload: {
+          step: 1,
+          stopReason: "tool_use",
+          content: [{ type: "tool_call", id: f.callId, name: "Write", input }],
+        },
       },
-    },
-  ]);
+    ]),
+  );
   const parent = {
     conversationId: f.conversationId,
     runId: f.runId,
@@ -961,19 +972,21 @@ it("staged child classifier retains parent hooks and explicit budget accounting"
   const hooks = vi.spyOn(k.app.get(ExtensionHost).hooks, "run");
   answer("ask", "Require the exact directory decision.");
   try {
-    const result = await k.app.get(RunExecution).withClaim(
-      { ...f.claim, conversationId: childId, runId: childRunId, executionId },
-      () => true,
-      () =>
-        k.app.get(ToolPipeline).runStep({
-          ...f.ctx,
-          conversationId: childId,
-          runId: childRunId,
-          parent,
-          conversationKind: "subagent",
-          source: "subagent",
-          agent: { ...f.ctx.agent, model: SCRIPT_1 },
-        }),
+    const result = await withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        { ...f.claim, conversationId: childId, runId: childRunId, executionId },
+        () => true,
+        () =>
+          k.app.get(ToolPipeline).runStep({
+            ...f.ctx,
+            conversationId: childId,
+            runId: childRunId,
+            parent,
+            conversationKind: "subagent",
+            source: "subagent",
+            agent: { ...f.ctx.agent, model: SCRIPT_1 },
+          }),
+      ),
     );
     expect(
       result.kind,
@@ -1706,25 +1719,27 @@ describe("the loopback port review", () => {
   const loopback = (
     over: Partial<Parameters<CommandReviewService["reviewLoopbackPort"]>[0]> = {},
   ) =>
-    review.reviewLoopbackPort({
-      orgId,
-      conversationId: conv,
-      runId,
-      step: 3,
-      callId: `call-${++callSeq}`,
-      signal: new AbortController().signal,
-      accountId: ownerId,
-      agentId,
-      agentVersion: 1,
-      conversationKind: "chat",
-      profile: "approve-for-me",
-      attended: true,
-      service: "browser.browser",
-      port: 3999,
-      url: "http://127.0.0.1:3999/",
-      database: false,
-      ...over,
-    });
+    withOrgScope(over.orgId ?? orgId, () =>
+      review.reviewLoopbackPort({
+        orgId,
+        conversationId: conv,
+        runId,
+        step: 3,
+        callId: `call-${++callSeq}`,
+        signal: new AbortController().signal,
+        accountId: ownerId,
+        agentId,
+        agentVersion: 1,
+        conversationKind: "chat",
+        profile: "approve-for-me",
+        attended: true,
+        service: "browser.browser",
+        port: 3999,
+        url: "http://127.0.0.1:3999/",
+        database: false,
+        ...over,
+      }),
+    );
 
   it("reviews a loopback port with the classifier under approve-for-me", async () => {
     answer("allow", "The person asked to test the local server.");
@@ -1818,25 +1833,27 @@ describe("site access review", () => {
   const reviewSite = (
     over: Partial<Parameters<CommandReviewService["reviewSiteAccess"]>[0]> = {},
   ) =>
-    review.reviewSiteAccess({
-      orgId,
-      conversationId: conv,
-      runId,
-      step: 3,
-      callId: `call-${++callSeq}`,
-      signal: new AbortController().signal,
-      accountId: ownerId,
-      agentId,
-      agentVersion: 1,
-      conversationKind: "chat",
-      profile: "approve-for-me",
-      attended: true,
-      service: "browser.browser",
-      origin,
-      action: "evaluate",
-      detail,
-      ...over,
-    });
+    withOrgScope(over.orgId ?? orgId, () =>
+      review.reviewSiteAccess({
+        orgId,
+        conversationId: conv,
+        runId,
+        step: 3,
+        callId: `call-${++callSeq}`,
+        signal: new AbortController().signal,
+        accountId: ownerId,
+        agentId,
+        agentVersion: 1,
+        conversationKind: "chat",
+        profile: "approve-for-me",
+        attended: true,
+        service: "browser.browser",
+        origin,
+        action: "evaluate",
+        detail,
+        ...over,
+      }),
+    );
 
   function siteAnswer(decision: "allow" | "ask" | "deny", reason = "Scripted decision.") {
     scriptRules([

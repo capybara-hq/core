@@ -67,7 +67,7 @@ const CreateInput = ConnectorCreateSchema.omit({ credential: true })
 /** `connectors.update`: the PATCH body without per-tool policies (ruling R4). */
 const UpdateInput = z
   .object({ connectorId: ConnectorId })
-  .extend(ConnectorUpdateSchema.omit({ tools: true, allowUnannotated: true }).shape)
+  .extend(ConnectorUpdateSchema.omit({ tools: true }).shape)
   .strict();
 
 /** `connectors.add-from-template`: the route's name and its `config` flattened, no secrets. */
@@ -574,7 +574,7 @@ export class ConnectorsOperations implements OnModuleInit {
         authz: { orgAction: "connectors.manage" },
         mirrors: ["PATCH /api/v1/orgs/:orgId/connectors/:connectorId"],
         // per-tool policies decide what agents may call without asking (ruling R4)
-        omits: ["tools", "allowUnannotated"],
+        omits: ["tools"],
         confirm: "org",
         errors: [
           { code: "connector.not_found", next: "Check the connector id with connectors.list." },

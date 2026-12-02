@@ -71,7 +71,7 @@ interface FireLog {
  * the conversation, decides through {@link idleFireDecision} and starts the idle compact run
  * through {@link RunQueue.startIdleCompaction}, which repeats the liveness, staleness and activity
  * checks under the conversation row lock. Runs in the maintenance processor (worker role only)
- * inside `runJob` with the job's org scope. Holds no state between deliveries: every fact comes
+ * under the arming run's persisted org scope. Holds no state between deliveries: every fact comes
  * from the database and the event log, so a duplicate delivery on another replica sees the first
  * delivery's run (an event after `armedSeq`, or an active run) and ends `obsolete` or `busy`.
  *
@@ -120,7 +120,7 @@ export class IdleCompactionJob {
     return outcome;
   }
 
-  // runs under the job's org scope (`runJob`); every org-owned row is read with that org
+  // The maintenance processor resolves the org from the arming run.
   private async decide(
     data: IdleCompactionJobInput,
     now: number,
@@ -138,6 +138,7 @@ export class IdleCompactionJob {
     };
 
     // cache mode: the armed call, its lifetime (for the log) and its model (check 7)
+    // org-filter: idle compaction job runs inside the conversation's org scope (data.orgId)
     const call =
       cache &&
       (await t
@@ -178,6 +179,7 @@ export class IdleCompactionJob {
     if (outcome !== undefined) return outcome;
 
     // check 3 (S14): an active run (queued, running, waiting), an unconsumed message, a queue head
+    // org-filter: readLive verified conversationId belongs to orgId above
     const [active, unconsumed, head] = await Promise.all([
       t
         .selectFrom("runs")
@@ -222,6 +224,7 @@ export class IdleCompactionJob {
     if (outcome !== undefined) return outcome;
 
     // check 6: the latest compaction record after the latest summary is a failure
+    // org-filter: readLive verified conversationId belongs to orgId above
     const latest = await t
       .selectFrom("conversation_events")
       .select("type")
@@ -357,6 +360,7 @@ export class IdleCompactionJob {
   }
 
   /** S1: an event after `armedSeq` that `isIdleNeutralEvent` rejects, in SQL. */
+  // org-filter: callers verified conversationId in orgId before checking staleness
   private async staleAfter(conversationId: string, armedSeq: number): Promise<boolean> {
     const later = await this.kdb.db
       .selectFrom("conversation_events")

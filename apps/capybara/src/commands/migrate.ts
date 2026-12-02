@@ -48,7 +48,7 @@ export async function runMigrate(
     log.addSecrets(secretValues(KernelConfigSchema, config));
     log.setLevel(config.log.level);
     const version = await (deps.serverVersion ?? queryServerVersion)(
-      config.db.url,
+      config.db.migrationUrl ?? config.db.url,
       config.db.connectTimeoutMs,
     );
     if (!(version.num >= MIN_PG_VERSION_NUM)) {

@@ -18,7 +18,7 @@ export type ItemListRow = {
   /** One muted line under the title (who, where, when). */
   meta?: string;
   /** A short state after the title ("Waiting for you"). */
-  status?: { label: string; tone?: "default" | "accent" };
+  status?: { label: string; tone?: "default" | "accent" | "fail" };
   /** The title links here. */
   href?: string;
   /** Buttons at the end of the row. */

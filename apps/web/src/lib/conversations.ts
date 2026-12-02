@@ -307,7 +307,7 @@ type EventBody =
         oldProfile: PermissionProfile;
         newProfile: PermissionProfile;
         actorAccountId: string | null;
-        reason?: "user" | "authority-changed";
+        reason?: "user" | "authority-changed" | "org-profile-ceiling" | "platform-profile-ceiling";
         deviceId: string | null;
         scopeRevision: string | null;
         revision: number;

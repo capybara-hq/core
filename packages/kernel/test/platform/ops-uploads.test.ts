@@ -11,6 +11,7 @@ import { createDb } from "../../src/db/pool.js";
 import { FileDeliveries } from "../../src/files/deliveries.js";
 import { LibraryFilesService } from "../../src/files/library-files.service.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { FileCardDetail, ResolvedFile } from "../../src/platform/file-ref.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
@@ -20,7 +21,7 @@ import type { BuiltinCallContext } from "../../src/tools/registry.js";
 import { skillPlugin } from "../catalog/packages.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
-import { migrateLegacyFiles, seedLibraryFile } from "../helpers/library-files.js";
+import { seedAttachedFile, seedLibraryFile } from "../helpers/library-files.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { greeterPkg } from "../helpers/plugin-packages.js";
 import {
@@ -38,6 +39,7 @@ import {
   waitForTerminal,
 } from "../helpers/runs.js";
 import { makeZip, SKILL_MD } from "../skills/zip.js";
+import { inTestOperationScope } from "./operation-scope.js";
 
 /**
  * Task 15 of the platform web parity plan (spec §5): the routes the web uploads files to get
@@ -161,7 +163,8 @@ const ctxOf = (file: ResolvedFile): OperationContext => ({
 /** Runs an operation the way the tool does after the person approved its card. */
 const run = (id: string, input: unknown, file: ResolvedFile) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctxOf(file));
+  const ctx = ctxOf(file);
+  return inTestOperationScope(o, ctx, () => o.run(o.input.parse(input), ctx));
 };
 
 const skillZip = (name: string, description = "Writes reports.") =>
@@ -261,26 +264,28 @@ describe("acceptance: files instead of uploads", () => {
       .where("conversation_id", "=", conv)
       .executeTakeFirstOrThrow();
     // what Deliver stores for /workspace/out/weekly-report.zip (the zip extension's type)
-    const [delivered] = await storeArtifacts(
-      { deliveries: k.app.get(FileDeliveries), eventLog: k.app.get(EventLog) },
-      {
-        orgId,
-        accountId: rootId,
-        agentId,
-        conversationId: conv,
-        rootConversationId: conv,
-        runId: runRow.id,
-        callId: `call-${randomUUID().slice(0, 8)}`,
-        signal: new AbortController().signal,
-      } as unknown as BuiltinCallContext,
-      [
+    const [delivered] = await withOrgScope(orgId, () =>
+      storeArtifacts(
+        { deliveries: k.app.get(FileDeliveries), eventLog: k.app.get(EventLog) },
         {
-          name: "weekly-report.zip",
-          contentType: "application/zip",
-          data: skillZip("weekly-report"),
-          sourcePath: "/workspace/out/weekly-report.zip",
-        },
-      ],
+          orgId,
+          accountId: rootId,
+          agentId,
+          conversationId: conv,
+          rootConversationId: conv,
+          runId: runRow.id,
+          callId: `call-${randomUUID().slice(0, 8)}`,
+          signal: new AbortController().signal,
+        } as unknown as BuiltinCallContext,
+        [
+          {
+            name: "weekly-report.zip",
+            contentType: "application/zip",
+            data: skillZip("weekly-report"),
+            sourcePath: "/workspace/out/weekly-report.zip",
+          },
+        ],
+      ),
     );
     const { file, summary, result } = await confirmed(conv, 2, "skills.create-from-file", {
       file: { fileId: delivered?.artifactId },
@@ -306,29 +311,11 @@ describe("acceptance: files instead of uploads", () => {
       .toBuffer();
     const bytes = new Uint8Array(3 * 1024 * 1024);
     bytes.set(big);
-    const id = randomUUID();
-    await k.app.get(StorageService).kernel(orgId).put(`attachments/${id}`, bytes, {
+    const id = await seedAttachedFile(k.app, orgId, conv, rootId, {
+      name: "huge.png",
       contentType: "image/png",
-      size: bytes.byteLength,
+      bytes,
     });
-    await db
-      .insertInto("attachments")
-      .values({
-        id,
-        org_id: orgId,
-        conversation_id: conv,
-        account_id: rootId,
-        name: "huge.png",
-        content_type: "image/png",
-        size: bytes.byteLength,
-        object_key: `attachments/${id}`,
-        status: "ready",
-        etag: null,
-        purpose: "chat",
-      })
-      .execute();
-    // written as before the file library, then migrated by 0190
-    await migrateLegacyFiles(db);
     await postMessage(
       root,
       orgId,
@@ -518,19 +505,21 @@ describe("files.add: a conversation file into the person's files", () => {
       .select("id")
       .where("conversation_id", "=", conv)
       .executeTakeFirstOrThrow();
-    const [out] = await storeArtifacts(
-      { deliveries: k.app.get(FileDeliveries), eventLog: k.app.get(EventLog) },
-      {
-        orgId,
-        accountId: rootId,
-        agentId,
-        conversationId: conv,
-        rootConversationId: conv,
-        runId: runRow.id,
-        callId: `call-${randomUUID().slice(0, 8)}`,
-        signal: new AbortController().signal,
-      } as unknown as BuiltinCallContext,
-      [{ name, contentType, data: bytes, sourcePath: `/workspace/out/${name}` }],
+    const [out] = await withOrgScope(orgId, () =>
+      storeArtifacts(
+        { deliveries: k.app.get(FileDeliveries), eventLog: k.app.get(EventLog) },
+        {
+          orgId,
+          accountId: rootId,
+          agentId,
+          conversationId: conv,
+          rootConversationId: conv,
+          runId: runRow.id,
+          callId: `call-${randomUUID().slice(0, 8)}`,
+          signal: new AbortController().signal,
+        } as unknown as BuiltinCallContext,
+        [{ name, contentType, data: bytes, sourcePath: `/workspace/out/${name}` }],
+      ),
     );
     return { conv, fileId: out?.artifactId as string };
   }
@@ -565,7 +554,8 @@ describe("files.add: a conversation file into the person's files", () => {
   /** Runs files.add the way the tool does after the card (the bytes as `ctx.file`). */
   const add = (input: object, file: ResolvedFile, conversationId: string = randomUUID()) => {
     const o = op("files.add");
-    return o.run(o.input.parse(input), { ...ctxOf(file), conversationId }) as Promise<{
+    const ctx = { ...ctxOf(file), conversationId };
+    return inTestOperationScope(o, ctx, () => o.run(o.input.parse(input), ctx)) as Promise<{
       id: string;
       name: string;
       added: boolean;

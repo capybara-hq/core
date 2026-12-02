@@ -21,6 +21,7 @@ import { type CaseSnapshot, takeSnapshot, toEvents } from "../../../src/evals/sn
 import { ConversationMedia } from "../../../src/files/conversation-media.js";
 import { ReferencedFiles } from "../../../src/files/referenced-files.js";
 import { KernelConfigService } from "../../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { ProviderRegistry } from "../../../src/runtime/providers.js";
 import { RunQueue } from "../../../src/runtime/run-queue.js";
 import { SandboxService } from "../../../src/sandbox/sandbox.service.js";
@@ -41,7 +42,7 @@ import type { BuiltinTool } from "../../../src/tools/registry.js";
 import { truncateTables } from "../../helpers/db.js";
 import { onlyBuiltins } from "../../helpers/disabled-tools.js";
 import { accountsFor } from "../../helpers/identity.js";
-import { migrateLegacyFiles, seedAttachedFile } from "../../helpers/library-files.js";
+import { seedAttachedFile, seedDeliveredFile } from "../../helpers/library-files.js";
 import { testMembers } from "../../helpers/members.js";
 import { MODEL_FAKE } from "../../helpers/model-plugins.js";
 import { captureProviderRequests } from "../../helpers/provider-capture.js";
@@ -823,16 +824,18 @@ describe("Read by file_id needs no device", () => {
     const att = await attachment(conv, IMAGE);
     let n = 0;
     const asMember = async (input: Record<string, unknown>) => {
-      await k.app.get(EventLog).append(conv, [
-        {
-          type: "user_message",
-          payload: {
-            content: [{ type: "text", text: `tool:Read:${JSON.stringify(input)}` }],
-            authorAccountId: otherId,
+      await withOrgScope(orgId, async () => {
+        await k.app.get(EventLog).append(conv, [
+          {
+            type: "user_message",
+            payload: {
+              content: [{ type: "text", text: `tool:Read:${JSON.stringify(input)}` }],
+              authorAccountId: otherId,
+            },
           },
-        },
-      ]);
-      await k.app.get(RunQueue).ensureRun(conv);
+        ]);
+        await k.app.get(RunQueue).ensureRun(conv);
+      });
       await waitForTerminal(db, conv, ++n, 30_000);
       return ofType(await eventsOf(db, conv), "tool_result").at(-1) as ToolResultEvent;
     };
@@ -905,28 +908,11 @@ describe("Read: large files by file_id are read only up to the limit", () => {
   it("an artifact: a range read of the cap", async () => {
     const size = 12 * 1024 * 1024;
     const conv = await createConv(owner, orgId, viewerId);
-    const artifactId = randomUUID();
-    const objectKey = `artifacts/${conv}/${artifactId}`;
-    await k.app.get(StorageService).kernel(orgId).put(objectKey, textOf(size), {
+    const { artifactId, objectKey } = await seedDeliveredFile(k.app, orgId, conv, {
+      name: "big.log",
       contentType: "text/plain",
-      size,
+      bytes: textOf(size),
     });
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "artifact_created",
-        payload: {
-          artifactId,
-          name: "big.log",
-          contentType: "text/plain",
-          size,
-          objectKey,
-          sourcePath: "/workspace/big.log",
-          callId: "call-deliver",
-        },
-      },
-    ]);
-    // a delivery logged before the file library, migrated by 0190
-    await migrateLegacyFiles(db);
     const storage = k.app.get(StorageService);
     const kernel = storage.kernel.bind(storage);
     const ranges: unknown[] = [];

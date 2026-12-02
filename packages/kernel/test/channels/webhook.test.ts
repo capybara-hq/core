@@ -31,6 +31,7 @@ import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import { InflightTracker } from "../../src/extensions/inflight.js";
+import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_BUS } from "../../src/infra/tokens.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { channelWebhooksFor } from "../helpers/channels.js";
@@ -634,7 +635,9 @@ describe("setup guide ack across mode switches", () => {
       signal: new AbortController().signal,
     };
     for (const inboundMode of ["webhook", "long_connection"]) {
-      await update.run(update.input.parse({ connectionId: id, inboundMode }), ctx);
+      await withOrgScope(orgId, () =>
+        update.run(update.input.parse({ connectionId: id, inboundMode }), ctx),
+      );
       const page = await get(id);
       expect(page.guideAck).toEqual(before.guideAck);
       expect(page.guideDrift).toEqual({ from: "2.0.0", to: "2.1.0" });
@@ -660,6 +663,7 @@ describe("ChannelWebhooks.handle", () => {
   });
   const make = (
     opts: {
+      connectionOrg?: () => string;
       handle?: ChannelWebhook["handle"];
       runtime?: () => Promise<unknown>;
       onEvent?: (id: string, e: InboundEvent) => Promise<void>;
@@ -673,7 +677,7 @@ describe("ChannelWebhooks.handle", () => {
       connections: {
         row: async () => ({
           id: ID,
-          orgId: "o1",
+          orgId: opts.connectionOrg?.() ?? "o1",
           plugin: "p",
           agentId: "a",
           unboundPolicy: "bind",
@@ -705,6 +709,29 @@ describe("ChannelWebhooks.handle", () => {
     };
   };
   const code = (res: { body?: string }) => JSON.parse(res.body ?? "{}").error?.code;
+
+  it("enters the connection org for both a fresh and a cached webhook runtime", async () => {
+    const scopes: unknown[] = [];
+    let orgId = "o1";
+    const { call, runtimeCalls } = make({
+      connectionOrg: () => orgId,
+      handle: async () => {
+        scopes.push(currentScope());
+        return { kind: "respond", response: { status: 200 } };
+      },
+    });
+    await call();
+    await call();
+    expect(runtimeCalls()).toBe(1);
+    orgId = "o2";
+    await call();
+    expect(runtimeCalls()).toBe(2);
+    expect(scopes).toEqual([
+      { kind: "org", orgId: "o1" },
+      { kind: "org", orgId: "o1" },
+      { kind: "org", orgId: "o2" },
+    ]);
+  });
 
   it("acks only after every onEvent resolved, waiting on a slow one", async () => {
     const accepted: string[] = [];

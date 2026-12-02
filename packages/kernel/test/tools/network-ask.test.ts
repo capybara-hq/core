@@ -22,6 +22,7 @@ import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
 import { RunExecution } from "../../src/runtime/run-execution.js";
@@ -485,7 +486,7 @@ describe("the ask and its outcomes", () => {
     // asked 24h ago (the default tools.approvalTimeoutHours): the note says how long it waited
     await sql`UPDATE capybara.approvals SET created_at = now() - interval '24 hours',
       expires_at = now() - interval '1 second' WHERE id = ${ask.id}`.execute(raw);
-    await k.app.get(Waits).expire("approval", ask.id);
+    await withOrgScope(orgId, () => k.app.get(Waits).expire("approval", ask.id));
     await waitForTerminal(db, s.conversationId, 1, 20_000);
     const [r] = await results();
     expect(r?.content.endsWith(`\n\n${expiredNote(["files.example.com"], 24)}`)).toBe(true);
@@ -711,18 +712,20 @@ describe("sub-agents and unattended runs", () => {
       raw,
     );
     const call = curl(["files.example.com", "api.foo.com"]);
-    await k.app.get(EventLog).append(s.conversationId, [
-      {
-        type: "assistant_message",
-        runId,
-        idemKey: assistantIdemKey(runId, 1),
-        payload: {
-          step: 1,
-          stopReason: "tool_use",
-          content: [{ type: "tool_call", id: "call-1", name: "Bash", input: call.input }],
-        },
-      } as never,
-    ]);
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(s.conversationId, [
+        {
+          type: "assistant_message",
+          runId,
+          idemKey: assistantIdemKey(runId, 1),
+          payload: {
+            step: 1,
+            stopReason: "tool_use",
+            content: [{ type: "tool_call", id: "call-1", name: "Bash", input: call.input }],
+          },
+        } as never,
+      ]),
+    );
     const agent: AgentDefinition = {
       name: "Coder",
       instructions: "x",
@@ -748,13 +751,14 @@ describe("sub-agents and unattended runs", () => {
         taskRunId,
         trial: false,
         unattendedAsk: "fail",
-        forbiddenTools: [],
       },
     } satisfies ToolStepContext;
-    const out = await k.app.get(RunExecution).withClaim(
-      claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep(step),
+    const out = await withOrgScope(orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep(step),
+      ),
     );
     expect(out).toEqual({ kind: "done" });
     const [r] = await results();

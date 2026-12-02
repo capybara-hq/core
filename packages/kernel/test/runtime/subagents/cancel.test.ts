@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { ConversationEvent, EventPayload } from "../../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { LockedIntervalScheduler } from "../../../src/infra/schedule/locked-interval.js";
 import { RunAbort } from "../../../src/runtime/abort.js";
 import { RunDeletion } from "../../../src/runtime/run-deletion.js";
@@ -230,7 +231,7 @@ beforeEach(async () => {
   await subQueue.resume();
   await truncateTables(
     db,
-    "capybara.audit_events, capybara.subagent_dispatches, capybara.sandboxes, capybara.approvals, capybara.tool_outputs, capybara.conversation_events, capybara.runs, capybara.conversations, capybara.agent_versions, capybara.agent_members, capybara.agents, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
+    "capybara.audit_events, capybara.subagent_dispatches, capybara.approvals, capybara.tool_outputs, capybara.conversation_events, capybara.runs, capybara.conversations, capybara.agent_versions, capybara.agent_members, capybara.agents, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
   );
   scriptRules([]);
   const accounts = accountsFor(db);
@@ -546,10 +547,12 @@ describe("stopping a sub-agent stops its descendants", () => {
       .set({ deleted_at: new Date() })
       .where("id", "=", conv)
       .execute();
-    await processStopTree(
-      k.app.get(Waits),
-      { conversationId: conv, byAccountId: null },
-      k.app.get(RunDeletion),
+    await withOrgScope(orgId, () =>
+      processStopTree(
+        k.app.get(Waits),
+        { conversationId: conv, byAccountId: null },
+        k.app.get(RunDeletion),
+      ),
     );
     await allStopped([t1.runId, t2.runId, t3.runId, sibling.runId]);
   });
@@ -607,7 +610,9 @@ describe("a person's stop of the root stops its whole tree", () => {
       .execute();
     expect(runs).toEqual([{ status: "aborted" }]);
     // the root run's end, seen again (a redelivered job, the failure path), finds nothing to stop
-    expect(await k.app.get(Waits).stopDescendantsOfStopped(parentRun.id)).toBe(0);
+    expect(
+      await withOrgScope(orgId, () => k.app.get(Waits).stopDescendantsOfStopped(parentRun.id)),
+    ).toBe(0);
   });
 
   it("a root run a person stopped stops, at its end, the sub-agents only it knew of; never a later run's", async () => {
@@ -628,7 +633,9 @@ describe("a person's stop of the root stops its whole tree", () => {
       "the next run's child",
     );
     await childrenIn([next], {});
-    expect(await k.app.get(Waits).stopDescendantsOfStopped(parentRun.id)).toBe(0);
+    expect(
+      await withOrgScope(orgId, () => k.app.get(Waits).stopDescendantsOfStopped(parentRun.id)),
+    ).toBe(0);
     expect(await runStatus(db, next.runId)).toBe("running");
   });
 });

@@ -10,6 +10,7 @@ import { BackgroundTaskStore } from "../../src/background/store.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   OUTBOX_DISPATCH_FAILS,
   OutboxDispatcher,
@@ -259,9 +260,11 @@ describe("RunQueue.ensureRun through the outbox", () => {
     await agePastGrace(run?.id as string);
     // Redis is down: no BullMQ job, but the row is pending, so the stop broadcasts instead
     // (whether such a run lost its job is the run-orphan-check's question)
-    expect(await api.app.get(RunQueue).abortIfOrphaned(convId, run?.id as string, null)).toBe(
-      false,
-    );
+    expect(
+      await withOrgScope(orgId, () =>
+        api.app.get(RunQueue).abortIfOrphaned(convId, run?.id as string, null),
+      ),
+    ).toBe(false);
     expect(await runRows(convId)).toEqual([expect.objectContaining({ status: "queued" })]);
   });
 
@@ -297,7 +300,7 @@ describe("RunQueue.ensureRun through the outbox", () => {
       .where("id", "=", first?.id as string)
       .execute();
     failing = true;
-    const second = await api.app.get(RunQueue).ensureRun(convId);
+    const second = await withOrgScope(orgId, () => api.app.get(RunQueue).ensureRun(convId));
     expect(second).not.toBeNull();
     const again = `${runJobId(convId, seq)}-2`;
     const row = await db
@@ -307,11 +310,17 @@ describe("RunQueue.ensureRun through the outbox", () => {
       .executeTakeFirstOrThrow();
     expect(row).toEqual({ trigger_seq: String(seq), job_id: again, status: "queued" });
     expect(await owedRows(convId)).toEqual([
-      expect.objectContaining({ job_id: again, data: { runId: second, conversationId: convId } }),
+      expect.objectContaining({
+        job_id: again,
+        data: { runId: second, conversationId: convId },
+      }),
     ]);
     await fastPathFailed(convId);
     await relayPass();
-    expect((await runs.getJob(again))?.data).toEqual({ runId: second, conversationId: convId });
+    expect((await runs.getJob(again))?.data).toEqual({
+      runId: second,
+      conversationId: convId,
+    });
   });
 
   it("a sub-agent's run started by ensureRun owes its job on the sub-agent queue", async () => {
@@ -333,13 +342,15 @@ describe("RunQueue.ensureRun through the outbox", () => {
       })
       .execute();
     // a parent's message that reached the idle sub-agent (childWakeIn's pending message)
-    const [msg] = await api.app.get(EventLog).append(child, [
-      {
-        type: "user_message",
-        payload: { content: [{ type: "text", text: "echo:child" }], authorAccountId: ownerId },
-      },
-    ]);
-    const runId = await api.app.get(RunQueue).ensureRun(child);
+    const [msg] = await withOrgScope(orgId, () =>
+      api.app.get(EventLog).append(child, [
+        {
+          type: "user_message",
+          payload: { content: [{ type: "text", text: "echo:child" }], authorAccountId: ownerId },
+        },
+      ]),
+    );
+    const runId = await withOrgScope(orgId, () => api.app.get(RunQueue).ensureRun(child));
     expect(runId).not.toBeNull();
     expect(await owedRows(child)).toEqual([
       expect.objectContaining({
@@ -502,13 +513,15 @@ describe("the ensure-run backstop", () => {
       triggerAccountId: ownerId,
       startedAt,
     });
-    const task = await store.get(id);
+    const task = await withOrgScope(orgId, () => store.get(id));
     if (!task) throw new Error("task row missing");
     // the poller's finish: `BackgroundWake`'s ensureRun after the commit throws (seam)
     const since = Date.now();
-    const done = await api.app
-      .get(BackgroundTaskFinisher)
-      .finish(task, { status: "completed", exitCode: 0 }, "out\n", false);
+    const done = await withOrgScope(orgId, () =>
+      api.app
+        .get(BackgroundTaskFinisher)
+        .finish(task, { status: "completed", exitCode: 0 }, "out\n", false),
+    );
     expect(done).toBe(true);
     const finished = (await eventsOf(db, convId)).find(
       (e) => e.type === "background_task_finished",

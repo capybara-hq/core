@@ -8,7 +8,7 @@ import {
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
@@ -22,6 +22,7 @@ import {
 } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay } from "../../src/dial-in/relay.js";
+import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { DeviceProgramRestartedError } from "../../src/sandbox/request-not-sent.js";
@@ -138,19 +139,21 @@ async function connected() {
   const accountId = (await accountsFor(db).createLocal({ login, password: PW, displayName: login }))
     .id;
   await testMembers(db).add(orgId, accountId, "member", ownerId);
-  const m = await txHost.run(async () => {
-    const { id: deviceId } = await devices.createDialIn(orgId, accountId, "fake-dial-in", "Box");
-    const issued = await machines.issue({
-      orgId,
-      deviceId,
-      accountId,
-      name: "box",
-      os: "linux",
-      arch: "x64",
-      programVersion: "0.1.0",
-    });
-    return { deviceId, ...issued };
-  });
+  const m = await withOrgScope(orgId, () =>
+    txHost.run(async () => {
+      const { id: deviceId } = await devices.createDialIn(orgId, accountId, "fake-dial-in", "Box");
+      const issued = await machines.issue({
+        orgId,
+        deviceId,
+        accountId,
+        name: "box",
+        os: "linux",
+        arch: "x64",
+        programVersion: "0.1.0",
+      });
+      return { deviceId, ...issued };
+    }),
+  );
   return { accountId, ...m };
 }
 
@@ -323,7 +326,7 @@ describe("GET /device/connect", () => {
     );
     await sleep(300);
     expect(machine.ws.readyState).toBe(machine.ws.OPEN);
-    await machines.revokeActive(m.deviceId, "revoked");
+    await withOrgScope(orgId, () => machines.revokeActive(m.deviceId, "revoked"));
     // the stop frame goes out before the close
     expect(await machine.next((f) => f.type === "stop")).toEqual({ type: "stop", reason: "stop" });
     const closed = await machine.closed;
@@ -595,9 +598,21 @@ describe("GET /device/connect", () => {
   it("stopping the kernel closes the socket with 1001 and releases the lease", async () => {
     const m = await connected();
     const machine = new EnvelopeMachine(url, m.credential);
-    await machine.opened;
-    await held(m.deviceId);
-    await k.close();
+    await machine.ready;
+    const handler = k.app.get(DeviceProviders).forDevice("fake-dial-in")?.impl.dialIn;
+    if (!handler?.onClose) throw new Error("the fixture has no close handler");
+    const onClose = handler.onClose.bind(handler);
+    const scopes: unknown[] = [];
+    const spy = vi.spyOn(handler, "onClose").mockImplementation((...args) => {
+      scopes.push(currentScope());
+      return onClose(...args);
+    });
+    try {
+      await k.close();
+      expect(scopes).toEqual([{ kind: "org", orgId }]);
+    } finally {
+      spy.mockRestore();
+    }
     expect((await machine.closed).code).toBe(1001);
     expect(await redis.get(deviceLeaseKey(m.deviceId))).toBeNull();
   });

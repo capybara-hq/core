@@ -8,8 +8,7 @@ import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 
 /**
  * The hand-written Kysely types (`src/db/kernel-schema.ts`) against a freshly migrated database:
- * every table and column of schema `capybara` is declared, and nothing is declared that the
- * database lacks; nullability is compared where the declared type shows it.
+ * Every table and column of schema `capybara` is declared with matching nullability.
  *
  * Kysely types are compile-time only and TypeScript 7 ships no JS compiler API, so the test reads
  * the source text: `KernelDatabase` maps table -> interface, each interface member is `name: type`.
@@ -19,6 +18,8 @@ import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 interface DeclaredColumn {
   /** The select type includes null. */
   nullable: boolean | "unknown";
+  /** The select type (excluding null) resolves to `string`. */
+  stringSelect: boolean;
 }
 
 /** Drops a `//` comment from a line unless the `//` sits inside a string literal. */
@@ -152,6 +153,31 @@ function nullability(type: string, where: string): boolean | "unknown" {
   return false;
 }
 
+/** Whether the select type (excluding null) resolves strictly to `string`. */
+function isStringSelectType(type: string): boolean {
+  const t = type.trim().replace(/^\|\s*/, "");
+  const ref = /^(\w+)(?:<([\s\S]*)>)?$/.exec(t);
+  if (ref) {
+    const [, name, rawArgs] = ref as unknown as [string, string, string | undefined];
+    const args = rawArgs === undefined ? [] : splitTop(rawArgs, ",").map((a) => a.trim());
+    if (name === "Generated" || name === "ColumnType") return isStringSelectType(args[0] ?? "");
+    const alias = ALIASES.get(name);
+    if (alias) {
+      let body = alias.body;
+      alias.params.forEach((p, i) => {
+        body = body.replace(new RegExp(`\\b${p}\\b`, "g"), args[i] ?? "unknown");
+      });
+      return isStringSelectType(body);
+    }
+  }
+  const parts = splitTop(t, "|")
+    .map((p) => p.trim())
+    .filter((p) => p !== "" && p !== "null");
+  if (parts.length === 0) return false;
+  if (parts.length > 1) return parts.every((p) => p !== t && isStringSelectType(p));
+  return parts[0] === "string";
+}
+
 function declaredTables(): Map<string, Map<string, DeclaredColumn>> {
   const tables = new Map<string, Map<string, DeclaredColumn>>();
   const duplicates: string[] = [];
@@ -170,6 +196,7 @@ function declaredTables(): Map<string, Map<string, DeclaredColumn>> {
       if (columns.has(c[1] as string)) duplicates.push(`${m[1]}.${c[1]}`);
       columns.set(c[1] as string, {
         nullable: nullability(c[2] as string, `${m[1]}.${c[1]}`),
+        stringSelect: isStringSelectType(c[2] as string),
       });
     }
     // Every member is parsed as a column (a dropped member would hide drift).
@@ -181,25 +208,203 @@ function declaredTables(): Map<string, Map<string, DeclaredColumn>> {
   return tables;
 }
 
+interface ActualColumn {
+  nullable: boolean;
+  dataType: string;
+}
+
+interface TableRlsFlags {
+  enabled: boolean;
+  forced: boolean;
+}
+
+interface TablePolicy {
+  policyname: string;
+  cmd: string;
+  qual: string | null;
+  withCheck: string | null;
+}
+
+function compareTables(
+  declared: ReadonlyMap<string, ReadonlyMap<string, DeclaredColumn>>,
+  real: ReadonlyMap<string, ReadonlyMap<string, ActualColumn>>,
+): string[] {
+  const problems: string[] = [];
+  for (const table of real.keys()) {
+    if (!declared.has(table)) problems.push(`${table}: in database, omitted from kernel-schema.ts`);
+  }
+  for (const table of declared.keys()) {
+    if (!real.has(table)) problems.push(`${table}: declared in kernel-schema.ts, not in database`);
+  }
+  return problems.sort();
+}
+
+function compareColumns(
+  declared: ReadonlyMap<string, ReadonlyMap<string, DeclaredColumn>>,
+  real: ReadonlyMap<string, ReadonlyMap<string, ActualColumn>>,
+): { databaseOnly: string[]; problems: string[] } {
+  const databaseOnly: string[] = [];
+  const problems: string[] = [];
+  for (const [table, dCols] of declared) {
+    const rCols = real.get(table);
+    if (!rCols) continue;
+    for (const [name, col] of rCols) {
+      const d = dCols.get(name);
+      if (!d) databaseOnly.push(`${table}.${name}`);
+      else if (d.nullable !== "unknown" && d.nullable !== col.nullable)
+        problems.push(
+          `${table}.${name}: database ${col.nullable ? "nullable" : "not null"}, declared ${d.nullable ? "nullable" : "not null"}`,
+        );
+    }
+    for (const name of dCols.keys())
+      if (!rCols.has(name)) problems.push(`${table}.${name}: declared, not in the database`);
+  }
+  return { databaseOnly: databaseOnly.sort(), problems: problems.sort() };
+}
+
+function compareOrgColumns(
+  declared: ReadonlyMap<string, ReadonlyMap<string, DeclaredColumn>>,
+  real: ReadonlyMap<string, ReadonlyMap<string, ActualColumn>>,
+): string[] {
+  const problems: string[] = [];
+  const tables = new Set([...declared.keys(), ...real.keys()]);
+  for (const table of [...tables].sort()) {
+    const dOrg = declared.get(table)?.get("org_id");
+    const rOrg = real.get(table)?.get("org_id");
+    if (!dOrg && !rOrg) continue;
+    if (!dOrg && rOrg) {
+      problems.push(`${table}.org_id: in database, missing from kernel-schema.ts`);
+      continue;
+    }
+    if (dOrg && !rOrg) {
+      problems.push(`${table}.org_id: declared in kernel-schema.ts, missing from database`);
+      continue;
+    }
+    if (dOrg && !dOrg.stringSelect) {
+      problems.push(`${table}.org_id: declared select type is not string`);
+    }
+    if (rOrg && rOrg.dataType !== "text") {
+      problems.push(`${table}.org_id: expected text, got ${rOrg.dataType}`);
+    }
+    if (dOrg && rOrg && dOrg.nullable !== rOrg.nullable) {
+      problems.push(
+        `${table}.org_id: database ${rOrg.nullable ? "nullable" : "not null"}, declared ${dOrg.nullable === "unknown" ? "unknown" : dOrg.nullable ? "nullable" : "not null"}`,
+      );
+    }
+  }
+  return problems;
+}
+
+function compareRlsPolicies(
+  real: ReadonlyMap<string, ReadonlyMap<string, ActualColumn>>,
+  rlsFlags: ReadonlyMap<string, TableRlsFlags>,
+  policies: ReadonlyMap<string, TablePolicy[]>,
+): string[] {
+  const problems: string[] = [];
+  for (const [table, cols] of real) {
+    const hasOrgId = cols.has("org_id");
+    const tablePolicies = policies.get(table) ?? [];
+    const orgScope = tablePolicies.find((p) => p.policyname === "org_scope");
+    const flags = rlsFlags.get(table);
+    if (!flags) {
+      problems.push(`${table}: missing pg_class RLS metadata`);
+      continue;
+    }
+    if (flags.enabled || flags.forced) {
+      problems.push(
+        `${table}: RLS flags must remain dark until phase 5 (enabled=${flags.enabled}, forced=${flags.forced})`,
+      );
+    }
+    if (hasOrgId) {
+      if (!orgScope) {
+        problems.push(`${table}: org_id table is missing org_scope RLS policy`);
+      } else {
+        if (orgScope.cmd !== "ALL") {
+          problems.push(
+            `${table}: org_scope policy must apply to ALL commands, got ${orgScope.cmd}`,
+          );
+        }
+        if (!orgScope.qual?.includes("rls_admits(org_id)")) {
+          problems.push(`${table}: org_scope USING clause does not call rls_admits(org_id)`);
+        }
+        if (!orgScope.withCheck?.includes("rls_admits(org_id)")) {
+          problems.push(`${table}: org_scope WITH CHECK clause does not call rls_admits(org_id)`);
+        }
+      }
+    } else if (orgScope) {
+      problems.push(`${table}: table without org_id should not define org_scope policy`);
+    }
+  }
+  return problems.sort();
+}
+
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;
 let db: ReturnType<typeof createDb>;
-const actual = new Map<string, Map<string, boolean>>();
+const actual = new Map<string, Map<string, ActualColumn>>();
+const rlsFlags = new Map<string, TableRlsFlags>();
+const policies = new Map<string, TablePolicy[]>();
 
 beforeAll(async () => {
   pg = await startTestPostgres();
   db = createDb(pg.url, 3);
   await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
-  const rows = await sql<{ table_name: string; column_name: string; is_nullable: string }>`
-    select c.table_name, c.column_name, c.is_nullable
+  const rows = await sql<{
+    table_name: string;
+    column_name: string;
+    is_nullable: string;
+    data_type: string;
+  }>`
+    select c.table_name, c.column_name, c.is_nullable, c.data_type
     from information_schema.columns c
     join information_schema.tables t
       on t.table_schema = c.table_schema and t.table_name = c.table_name
     where c.table_schema = 'capybara' and t.table_type = 'BASE TABLE'
       and c.table_name <> '_migrations'`.execute(db);
   for (const r of rows.rows) {
-    const cols = actual.get(r.table_name) ?? new Map<string, boolean>();
-    cols.set(r.column_name, r.is_nullable === "YES");
+    const cols = actual.get(r.table_name) ?? new Map<string, ActualColumn>();
+    cols.set(r.column_name, {
+      nullable: r.is_nullable === "YES",
+      dataType: r.data_type,
+    });
     actual.set(r.table_name, cols);
+  }
+
+  const classRows = await sql<{
+    relname: string;
+    relrowsecurity: boolean;
+    relforcerowsecurity: boolean;
+  }>`
+    select c.relname, c.relrowsecurity, c.relforcerowsecurity
+    from pg_catalog.pg_class c
+    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'capybara' and c.relkind in ('r', 'p')
+      and c.relname <> '_migrations'`.execute(db);
+  for (const r of classRows.rows) {
+    rlsFlags.set(r.relname, {
+      enabled: r.relrowsecurity,
+      forced: r.relforcerowsecurity,
+    });
+  }
+
+  const policyRows = await sql<{
+    tablename: string;
+    policyname: string;
+    cmd: string;
+    qual: string | null;
+    with_check: string | null;
+  }>`
+    select tablename, policyname, cmd, qual, with_check
+    from pg_catalog.pg_policies
+    where schemaname = 'capybara'`.execute(db);
+  for (const r of policyRows.rows) {
+    const list = policies.get(r.tablename) ?? [];
+    list.push({
+      policyname: r.policyname,
+      cmd: r.cmd,
+      qual: r.qual,
+      withCheck: r.with_check,
+    });
+    policies.set(r.tablename, list);
   }
 });
 
@@ -212,27 +417,76 @@ describe("kernel-schema.ts matches the migrated database", () => {
   it("declares exactly the tables of schema capybara", () => {
     const declared = declaredTables();
     expect(declared.size).toBeGreaterThan(50);
-    expect([...declared.keys()].sort()).toEqual([...actual.keys()].sort());
+    expect(compareTables(declared, actual)).toEqual([]);
   });
 
-  it("declares exactly the columns of every table, with matching nullability", () => {
-    const problems: string[] = [];
-    for (const [table, declared] of declaredTables()) {
-      const real = actual.get(table);
-      if (!real) continue;
-      for (const [name, isNullable] of real) {
-        const d = declared.get(name);
-        if (!d) problems.push(`${table}.${name}: in the database, not in kernel-schema.ts`);
-        else if (d.nullable !== "unknown" && d.nullable !== isNullable)
-          problems.push(
-            `${table}.${name}: database ${isNullable ? "nullable" : "not null"}, declared ${d.nullable ? "nullable" : "not null"}`,
-          );
-      }
-      for (const name of declared.keys())
-        if (!real.has(name)) problems.push(`${table}.${name}: declared, not in the database`);
-    }
+  it("declares every column with matching nullability", () => {
+    const { databaseOnly, problems } = compareColumns(declaredTables(), actual);
+    expect(databaseOnly).toEqual([]);
     expect(problems).toEqual([]);
-    // No column escapes the nullability comparison (no allowlist needed today).
+    // Every declared column participates in the nullability comparison.
     expect(unclassified).toEqual([]);
+  });
+
+  it("declares every org_id column with text type and matching nullability", () => {
+    const declared = declaredTables();
+    expect(compareOrgColumns(declared, actual)).toEqual([]);
+    expect(actual.get("conversation_events")?.get("org_id")).toEqual({
+      nullable: true,
+      dataType: "text",
+    });
+    expect(declared.get("conversation_events")?.get("org_id")).toEqual({
+      nullable: true,
+      stringSelect: true,
+    });
+  });
+
+  it("ships dark org_scope policies on every org_id table", () => {
+    expect(compareRlsPolicies(actual, rlsFlags, policies)).toEqual([]);
+    expect(policies.get("conversation_events")?.some((p) => p.policyname === "org_scope")).toBe(
+      true,
+    );
+  });
+
+  it("detects omitted tables, extra tables, org-column drift, nullability drift, and missing policies", () => {
+    const sampleDeclared = new Map<string, Map<string, DeclaredColumn>>([
+      ["widgets", new Map([["org_id", { nullable: false, stringSelect: false }]])],
+      ["ghost_table", new Map([["org_id", { nullable: false, stringSelect: true }]])],
+    ]);
+    const sampleActual = new Map<string, Map<string, ActualColumn>>([
+      ["widgets", new Map([["org_id", { nullable: true, dataType: "integer" }]])],
+      ["unlisted_table", new Map([["org_id", { nullable: false, dataType: "text" }]])],
+    ]);
+
+    expect(compareTables(sampleDeclared, sampleActual)).toEqual([
+      "ghost_table: declared in kernel-schema.ts, not in database",
+      "unlisted_table: in database, omitted from kernel-schema.ts",
+    ]);
+    expect(compareOrgColumns(sampleDeclared, sampleActual)).toEqual([
+      "ghost_table.org_id: declared in kernel-schema.ts, missing from database",
+      "unlisted_table.org_id: in database, missing from kernel-schema.ts",
+      "widgets.org_id: declared select type is not string",
+      "widgets.org_id: expected text, got integer",
+      "widgets.org_id: database nullable, declared not null",
+    ]);
+
+    const sampleFlags = new Map<string, TableRlsFlags>([
+      ["widgets", { enabled: true, forced: false }],
+      ["unlisted_table", { enabled: false, forced: false }],
+    ]);
+    const samplePolicies = new Map<string, TablePolicy[]>([
+      ["widgets", []],
+      [
+        "unlisted_table",
+        [{ policyname: "org_scope", cmd: "SELECT", qual: "true", withCheck: "true" }],
+      ],
+    ]);
+    expect(compareRlsPolicies(sampleActual, sampleFlags, samplePolicies)).toEqual([
+      "unlisted_table: org_scope USING clause does not call rls_admits(org_id)",
+      "unlisted_table: org_scope WITH CHECK clause does not call rls_admits(org_id)",
+      "unlisted_table: org_scope policy must apply to ALL commands, got SELECT",
+      "widgets: RLS flags must remain dark until phase 5 (enabled=true, forced=false)",
+      "widgets: org_id table is missing org_scope RLS policy",
+    ]);
   });
 });

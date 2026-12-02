@@ -13,6 +13,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { createKv } from "../../src/ctx/kv.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   TOO_MANY_WATCHED_WAITS_TEXT,
   WAIT_SKIPPED_TEXT,
@@ -23,6 +24,7 @@ import { ToolWatchService } from "../../src/tools/tool-watch.service.js";
 import {
   TOOL_WATCH_QUEUE,
   TOOL_WATCH_TIMINGS,
+  type ToolWatchJobData,
   toolWatchJobId,
 } from "../../src/tools/tool-watch-queue.js";
 import { truncateTables } from "../helpers/db.js";
@@ -207,6 +209,39 @@ describe("watched input waits", () => {
     expect(handled.conversationId).toBe(conv);
   });
 
+  it("polls in the stored question's org when the queued org is stale", async () => {
+    const queue = k.app.get<Queue<ToolWatchJobData>>(getQueueToken(TOOL_WATCH_QUEUE));
+    const add = queue.addBulk.bind(queue);
+    const stale = vi
+      .spyOn(queue, "addBulk")
+      .mockImplementation((jobs) =>
+        add(jobs.map((job) => ({ ...job, data: { ...job.data, orgId: "stale-owner" } }))),
+      );
+    const watch = k.app.get(ToolWatchService);
+    const decide = watch.decide.bind(watch);
+    const scopes: ReturnType<typeof currentScope>[] = [];
+    const observed = vi.spyOn(watch, "decide").mockImplementation((data) => {
+      scopes.push(currentScope());
+      return decide(data);
+    });
+    try {
+      const { conv, q } = await parked("stale-org");
+      await kv.set("fake-watch:stale-org", "go", { ttlSeconds: 60 });
+      await waitFor(
+        async () => (await statusOf(q.id)) === "woken",
+        10_000,
+        "the watched question woken",
+      );
+      expect(ofType(await eventsOf(db, conv), "question_answered")).toHaveLength(1);
+      expect(stale).toHaveBeenCalledOnce();
+      expect(scopes.length).toBeGreaterThan(0);
+      expect(scopes).toEqual(scopes.map(() => ({ kind: "org", orgId })));
+    } finally {
+      observed.mockRestore();
+      stale.mockRestore();
+    }
+  });
+
   it("the deadline expires the wait without a settle", async () => {
     const { conv, q } = await parked("late1", { deadlineMs: 1_500 });
     const r = await resultOf(conv);
@@ -245,7 +280,7 @@ describe("watched input waits", () => {
       raw,
     );
     await Promise.allSettled([
-      questions.wake(q.id),
+      withOrgScope(orgId, () => questions.wake(q.id)),
       owner({
         method: "POST",
         url: `/api/v1/orgs/${orgId}/questions/${q.id}/answer`,
@@ -262,7 +297,7 @@ describe("watched input waits", () => {
           ).rows[0]?.due,
         5_000,
         "due",
-      ).then(() => questions.expire(q.id)),
+      ).then(() => withOrgScope(orgId, () => questions.expire(q.id))),
     ]);
     await waitForTerminal(db, conv, 1, 20_000);
     const answered = ofType(await eventsOf(db, conv), "question_answered");
@@ -406,11 +441,15 @@ describe("watched input waits", () => {
   it("the tool switched off in the org wakes the wait without calling the watcher", async () => {
     const { conv, q } = await parked("toff1");
     await waitFor(async () => (await polls("toff1")) >= 1, 10_000, "a poll");
-    const url = `/api/v1/orgs/${orgId}/extensions/fake-watch/tools/wait`;
-    const preview = await owner({ method: "PUT", url, payload: { enabled: false } });
-    const confirm = (preview.json() as { confirm: string }).confirm;
-    const applied = await owner({ method: "PUT", url, payload: { enabled: false, confirm } });
-    expect(applied.statusCode, applied.body).toBe(200);
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: orgId,
+        tool_key: WAIT,
+        policy: "deny",
+        unattended_policy: "allow",
+      })
+      .execute();
     const before = await polls("toff1");
     const r = await resultOf(conv);
     expect(r.isError).toBe(true);

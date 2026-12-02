@@ -15,12 +15,13 @@ import { changesAgentSkills } from "./unattended.js";
 /** Who asks for a grant and where: the inputs of {@link grantRefusalOf}. */
 export interface GrantContext {
   role: OrgRole;
-  forbiddenTools: readonly string[];
+  orgPolicy?: "allow" | "ask" | "deny";
+  gitDenials?: readonly string[];
 }
 
 /**
  * Why a tool can't be a task's grant, as a code the UI words: `forbidden` (the org's
- * `forbiddenTools`), `not_grantable` (by design: a Platform call that changes the agent's
+ * tool ceiling), `not_grantable` (by design: a Platform call that changes the agent's
  * skills, or any other per-call key such as `Platform:<operation>`), `not_available` (not one of the agent's tools now), `needs_role` (a
  * `requiredRole` above the creator's), `fixed_ask` (always asks a person). A network grant
  * (`network:<host>`, {@link networkGrantRefusal}) adds `needs_admin` (outside the org's network
@@ -52,10 +53,7 @@ export function grantRefusalOf(
 ): { code: GrantRefusalCode; message: string } | null {
   // a git push grant belongs to no tool (sandbox git credentials spec §7)
   if (isGitGrantKey(toolKey)) return gitGrantRefusal(toolKey, ctx);
-  if (
-    ctx.forbiddenTools.includes(toolKey) ||
-    (tool !== undefined && ctx.forbiddenTools.includes(tool.key))
-  ) {
+  if (ctx.orgPolicy === "deny") {
     return {
       code: "forbidden",
       message: `The organization does not allow ${toolKey} in scheduled runs`,
@@ -82,7 +80,7 @@ export function grantRefusalOf(
       message: `${toolKey} needs the ${tool.requiredRole} role to approve; you cannot approve it for the task`,
     };
   }
-  if (isFixedAsk(tool)) {
+  if (ctx.orgPolicy === "ask" || isFixedAsk(tool)) {
     return {
       code: "fixed_ask",
       message: `${toolKey} always asks a person and cannot be approved in advance`,
@@ -191,15 +189,15 @@ export const gitPushGrantKey = (repo?: string): string =>
 
 /**
  * Why a git push grant key cannot be one of a task's grants, or null when it can: the org forbids
- * it (`forbiddenTools` lists the key or `git:push`) or the repository is not `<owner>/<repo>`
+ * it (the repository or every repository is denied) or the repository is not `<owner>/<repo>`
  * (`not_grantable`). The key is compared as given (callers normalize it with
  * {@link normalizeGitGrantKey} first).
  */
 export function gitGrantRefusal(
   key: string,
-  ctx: Pick<GrantContext, "forbiddenTools">,
+  ctx: Pick<GrantContext, "gitDenials">,
 ): { code: GrantRefusalCode; message: string } | null {
-  if (gitPushForbidden(ctx.forbiddenTools, key)) {
+  if (gitPushForbidden(ctx.gitDenials ?? [], key)) {
     return {
       code: "forbidden",
       message: `The organization does not allow ${key} in scheduled runs`,
@@ -216,40 +214,13 @@ export function gitGrantRefusal(
   return null;
 }
 
-/** The prefix of a former sandbox tier grant's key (`tier:<tier>`); no such grant exists now. */
-export const TIER_GRANT_PREFIX = "tier:";
-
-/** Whether a grant key is a former sandbox tier grant (`tier:<tier>`), refused as not grantable. */
-export const isTierGrantKey = (key: string): boolean => key.startsWith(TIER_GRANT_PREFIX);
-
-/** Whether a grant key names no tool: a network grant or a former tier grant. */
-export const isPolicyGrantKey = (key: string): boolean =>
-  isNetworkGrantKey(key) || isTierGrantKey(key);
-
-/**
- * Why `key` cannot be a task's grant: a `tier:` key is a stale sandbox-level grant from before auto
- * mode, and no tier can be granted now (`not_grantable`). Null for other keys.
- */
-export function tierGrantRefusal(key: string): { code: GrantRefusalCode; message: string } | null {
-  if (!isTierGrantKey(key)) return null;
-  return {
-    code: "not_grantable",
-    message: `${key} cannot be approved for an automation: sandbox levels are no longer task grants`,
-  };
-}
-
-/**
- * Whether the org's `forbiddenTools` forbid the git push grant `key` (normalized): it lists
- * `git:push` or the key, each entry compared normalized (`git:push:Acme/App` forbids
- * `git:push:acme/app`).
- */
-export function gitPushForbidden(forbiddenTools: readonly string[], key: string): boolean {
-  return forbiddenTools.some((entry) => {
-    const lowered = entry.trim().toLowerCase();
-    if (!isGitGrantKey(lowered)) return false;
-    const e = normalizeGitGrantKey(lowered);
-    return e === GIT_PUSH_GRANT || e === key;
-  });
+/** Whether the normalized repository target is denied by the organization's Git policy. */
+export function gitPushForbidden(targets: readonly string[], key: string): boolean {
+  return (
+    targets.includes("*") ||
+    (key.startsWith(GIT_PUSH_REPO_GRANT_PREFIX) &&
+      targets.includes(key.slice(GIT_PUSH_REPO_GRANT_PREFIX.length)))
+  );
 }
 
 /**

@@ -30,8 +30,10 @@ Compose v2.23 or newer (the file uses inline `configs: content:`).
 
 ### First start
 
-You need only `docker/compose.yaml` and `docker/.env.example` from the repository. The sandbox profile
-also needs git and access to GitHub when it builds (see [Sandbox](#sandbox-optional)).
+You need only `docker/compose.yaml` and `docker/.env.example` from the repository. The default
+deployment includes conversation sandbox support and needs the host Docker socket at
+`/var/run/docker.sock`. See [Conversation sandboxes](#conversation-sandboxes) for offline builds
+and deployments without a Docker socket.
 
 ```bash
 git clone https://github.com/capybara-hq/core.git
@@ -72,7 +74,7 @@ Then start:
 
 ```bash
 docker compose up -d
-docker compose ps -a     # createbuckets and init exit 0; everything else becomes healthy
+docker compose ps -a     # createbuckets and init exit 0; the other services stay running
 ```
 
 Open `http://localhost:3000` (`CAPYBARA_WEB_PORT` changes the port).
@@ -296,6 +298,46 @@ services:
 ```
 
 Compose merges these entries into each service's existing `environment`.
+
+## Prepare separate PostgreSQL logins
+
+The `db-roles` Compose profile prepares database identities with RLS policies still dark.
+Keep the serving URL unchanged until the extension host and all plugin migrations support the
+shared login. The default Compose services do not start this profile.
+
+For the bundled PostgreSQL, place `db-roles.sql` beside `compose.yaml`, put three independent
+hexadecimal passwords in `.env` (`CAPYBARA_DB_OWNER_PASSWORD`,
+`CAPYBARA_DB_RUNTIME_PASSWORD` and `CAPYBARA_DB_EXTENSIONS_PASSWORD`), and run:
+
+```sh
+docker compose --profile db-roles run --rm db-roles
+```
+
+Use this on a dedicated Capybara database. The bootstrap administrator creates
+`capybara_owner`, `capybara_runtime` and `capybara_extensions`. Reruns validate existing roles and
+leave their passwords in place. The script refuses independently owned objects in the kernel
+schema other than relations, sequences, routines and installed extension members. It also
+refuses objects owned by a role other than `capybara_owner` or the previous application login
+(`CAPYBARA_DB_LEGACY_ROLE`, default `capybara`). The owner owns `capybara` and the journal.
+Runtime can read the journal and use core application data, sequences and routines. Runtime
+cannot create objects or access plugin schemas. The extension role can create new schemas and use pgvector in
+`public`. The script rejects application objects there and objects from another extension that
+are accessible to the shared login. Existing plugin objects keep their owners until the
+extension host rollout.
+
+On an external dedicated database, a bootstrap administrator can run the same SQL in one
+transaction. Set the transaction-local settings `capybara.bootstrap_owner_password`,
+`capybara.bootstrap_runtime_password` and `capybara.bootstrap_extensions_password` securely on
+that connection before executing the file. If the previous login was renamed, set
+`capybara.bootstrap_legacy_role` on that transaction as well.
+
+The one-shot `capybara migrate` takes the owner URL through `CAPYBARA_DB__MIGRATION_URL`. The
+Compose init script unsets it before bootstrap and admin initialization. Once the serving
+configuration uses split roles, `CAPYBARA_DB__URL` is the runtime URL and
+`CAPYBARA_DB__EXTENSIONS_URL` is the shared extension URL. Serving and administrative
+commands whose login lacks database `CREATE` or does not own the kernel schema verify the
+migration journal read-only. A stale schema stops startup with instructions to migrate as the
+schema owner.
 
 ## Roles and scaling
 
@@ -818,22 +860,27 @@ long-lived WebSocket connection to the kernel's `gateway` role.
   `platform.name` and the platform icon (admin settings) are what `GET /api/v1/meta` shows the
   client before sign-in.
 
-## Sandbox (optional)
+## Conversation sandboxes
 
-Conversation sandboxes use the `sandbox-docker` extension. Its two images,
-`ghcr.io/capybara-hq/capybara-sandbox` and `ghcr.io/capybara-hq/capybara-sandbox-egress`, are
-published; the extension pulls them itself on first use, so the sandbox profile only starts
-`sandbox-proxy`:
+Compose starts `sandbox-proxy` by default and configures the preinstalled `device-docker` plugin
+with `tcp://sandbox-proxy:2375`. The plugin pulls the published images
+`ghcr.io/capybara-hq/capybara-sandbox` and `ghcr.io/capybara-hq/capybara-sandbox-egress` on first use.
 
-```bash
-docker compose --profile sandbox up -d      # starts sandbox-proxy
-docker compose exec api node /app/bin/capybara.mjs extensions install npm:@capybara-hq/plugin-sandbox-docker --yes
-docker compose exec api node /app/bin/capybara.mjs extensions approve sandbox-docker --yes
-docker compose exec api node /app/bin/capybara.mjs extensions enable sandbox-docker
+When trying the [Quickstart](../../README.md#quickstart), install `model-fake`, then switch on
+**device-docker** in **Plugins** as an organization admin before creating the agent. The
+`device-docker` plugin is initially off in every organization.
+
+Set `CAPYBARA_DEVICE_DOCKER_ENDPOINT` in `.env` to override the default endpoint. To turn off
+Docker sandboxes for this deployment, add both lines to `.env`, then run `docker compose up -d`:
+
+```dotenv
+CAPYBARA_DEVICE_DOCKER_ENDPOINT=
+CAPYBARA_SANDBOX_PROXY_SCALE=0
 ```
 
-Then set the extension's `endpoint` to `tcp://sandbox-proxy:2375` (Admin → Extensions → sandbox-docker →
-configuration).
+The empty endpoint leaves `device-docker` pending configuration. The kernel logs where to configure
+it at INFO. The zero scale keeps the proxy stopped on subsequent Compose runs. To restore the
+defaults, remove both entries and run `docker compose up -d` again.
 
 - `sandbox-proxy` is the only container that mounts the Docker socket. It allows only the Engine API
   calls the extension uses.
@@ -845,12 +892,13 @@ configuration).
   part (for example the live view never opens), so all three join the network; `web` never does.
 
 Isolation (runc or gVisor), egress allowlists and limits are described in
-[the sandbox-docker README](https://github.com/capybara-hq/plugins/blob/main/plugins/sandbox-docker/README.md).
+[the device-docker README](https://github.com/capybara-hq/plugins/blob/main/plugins/device-docker/README.md).
 Offline route (no access to ghcr.io): build the images locally with
 `docker compose --profile sandbox-build build` (a git build context, so it needs git and access to
-GitHub), or `docker build -t capybara-sandbox:latest https://github.com/capybara-hq/plugins.git#<commit>:plugins/sandbox-docker/image`
-and `.../egress-proxy` for `capybara-sandbox-egress:latest`; then set `CAPYBARA_SANDBOX__IMAGE` and the
-extension's `egressProxyImage` to those tags.
+GitHub), or `docker build -t capybara-sandbox:latest https://github.com/capybara-hq/plugins.git#<commit>:plugins/device-docker/image`
+and `.../egress-proxy` for `capybara-sandbox-egress:latest`. Set `CAPYBARA_SANDBOX__IMAGE` for the
+kernel roles in [a Compose override](#more-kernel-settings-composeoverrideyaml) and set the
+plugin's `egressProxyImage` in **Admin → Extensions → device-docker** to the respective tags.
 
 ## Row level security (`db.rls`)
 

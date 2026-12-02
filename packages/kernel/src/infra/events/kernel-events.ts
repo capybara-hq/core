@@ -66,13 +66,13 @@ export interface KernelEventMap {
    * `SubagentDeliveries`). Waking an idle parent follows it; a lost event is re-derived by the
    * next `ensureRun` (a message, the end of a run, a page opening).
    */
-  "subagent.delivered": { conversationId: string };
+  "subagent.delivered": { orgId: string; conversationId: string };
   /**
    * A background task of the conversation finished (after the commit of its
    * `background_task_finished` event). `BackgroundWake` asks the run queue for a wake run; a lost
    * event is re-derived by the next `ensureRun` (a message, the end of a run, a page opening).
    */
-  "background_task.finished": { conversationId: string };
+  "background_task.finished": { orgId: string; conversationId: string };
 }
 
 /** The payload's id for the failure log (`approvalId` / `questionId`, as the old hooks logged). */

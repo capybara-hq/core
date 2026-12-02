@@ -28,7 +28,6 @@ import {
   type DeviceNetworkMode,
   deviceNetworkToSave,
   narrowerNetwork,
-  type OrgSettings,
   type OrgSettingsPatch,
   type OrgSettingsResponse,
   parseHostList,
@@ -63,7 +62,7 @@ const sameList = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((v, i) => v === b[i]);
 
 export default function SandboxSettingsView({ allowHosts = [] }: { allowHosts?: string[] }) {
-  const ws = useWorkspace({ min: "member" });
+  const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <SandboxSettings orgId={ws.orgId} allowHosts={allowHosts} />;
@@ -83,13 +82,12 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
   const qc = useQueryClient();
   const read = usePageQuery(orgSettingsQuery(orgId));
   const [draft, setDraft] = useState<{
-    sandboxToolPolicy?: NonNullable<OrgSettings["sandboxToolPolicy"]>;
     outsideSandbox?: "allowed" | "off";
     networkDefault?: DeviceNetworkMode;
     networkCeiling?: DeviceNetworkMode;
     hostsText?: string;
   }>({});
-  // The answer is the new settings; the read-only parts it leaves out keep their cached values.
+  // PATCH updates the settings and effective values. The storage count comes from GET.
   const update = useAppMutation({
     fn: (patch: OrgSettingsPatch) => updateOrgSettings(orgId, patch),
     // both change every device's effective sandbox
@@ -100,10 +98,7 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
     onSuccess: (res) =>
       qc.setQueryData<OrgSettingsResponse>(orgSettingsQuery(orgId).queryKey, (old) => ({
         ...old,
-        settings: res.settings,
-        ...(res.deployment !== undefined ? { deployment: res.deployment } : {}),
-        ...(res.sandboxLimits !== undefined ? { sandboxLimits: res.sandboxLimits } : {}),
-        ...(res.effectiveNetwork !== undefined ? { effectiveNetwork: res.effectiveNetwork } : {}),
+        ...res,
       })),
   });
   // `?allowHost=`: once the settings are in, an org admin's host editor gets the hosts appended
@@ -113,13 +108,8 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
   const loaded = read.kind === "ready" ? read.data : null;
   useEffect(() => {
     if (prefilled !== null || loaded === null || !manage || allowHosts.length === 0) return;
-    const platformNetwork = loaded.deployment?.deviceNetwork;
-    // the kernel always answers with the deployment defaults; no list to add to without them
-    if (platformNetwork === undefined) return;
-    // no list to add to: the platform turned the network off
-    if (platformNetwork.off) return;
-    const base = loaded.effectiveNetwork?.hosts;
-    if (base === undefined) return;
+    if (loaded.deployment.deviceNetwork.off) return;
+    const base = loaded.effectiveNetwork.hosts;
     const added = allowHosts.filter((h) => !base.includes(h));
     if (added.length === 0) {
       setPrefilled([]);
@@ -140,16 +130,8 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
         header={header}
         nav={nav}
         activeNav="sandbox"
-        // The static sections: the tool policy (two cards, and the read-only note for a member),
-        // running outside the sandbox (two cards), the device network (two card groups and the
-        // host list) and the resources (three rows and the same note).
         loading={{
           sections: [
-            {
-              fields: [{ control: "radio-cards", options: 2, help: !manage }],
-              title: t("sandbox.title"),
-              description: t("sandbox.description"),
-            },
             {
               fields: [{ control: "radio-cards", options: 2 }],
               title: t("outsideSandbox.title"),
@@ -174,20 +156,7 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
       />
     );
   }
-  const data = read.data;
-  const saved = data.settings;
-  // The kernel always sends the deployment defaults; without them "follow the platform" has no
-  // meaning, so the page fails visibly instead of guessing.
-  const { deployment, effectiveNetwork } = data;
-  if (deployment === undefined || effectiveNetwork === undefined) {
-    return (
-      <ErrorFrame
-        reset={() => void qc.invalidateQueries({ queryKey: orgSettingsQuery(orgId).queryKey })}
-      />
-    );
-  }
-  const { sandboxLimits } = data;
-  const sandboxPolicy = draft.sandboxToolPolicy ?? saved?.sandboxToolPolicy ?? "allow";
+  const { settings: saved, deployment, effectiveNetwork, sandboxLimits } = read.data;
   // Running outside the sandbox: the platform's off wins; the org may narrow it, never widen it
   const platformOff = deployment.outsideSandbox.permission === "off";
   const savedOutside: "allowed" | "off" = platformOff
@@ -235,9 +204,6 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
   const patch: OrgSettingsPatch = {
     ...(outsideChanged ? { outsideSandbox } : {}),
     ...(networkChanged ? { deviceNetwork: networkValue } : {}),
-    ...(sandboxPolicy !== (saved.sandboxToolPolicy ?? "allow")
-      ? { sandboxToolPolicy: sandboxPolicy }
-      : {}),
   };
   const unsaved = Object.keys(patch).length;
   const dirty = unsaved > 0;
@@ -306,36 +272,6 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
           }
         : {})}
     >
-      <FormSection
-        id="sandbox-tools"
-        title={t("sandbox.title")}
-        description={t("sandbox.description")}
-      >
-        <Stack gap={8}>
-          <RadioGroup
-            label={t("sandbox.title")}
-            variant="card"
-            value={sandboxPolicy}
-            disabled={!manage}
-            onChange={(v) =>
-              setDraft((d) => ({
-                ...d,
-                sandboxToolPolicy: v as NonNullable<OrgSettings["sandboxToolPolicy"]>,
-              }))
-            }
-            options={(["allow", "ask"] as const).map((v) => ({
-              value: v,
-              label: t(`sandbox.${v}`),
-              description: t(`sandbox.${v}Hint`),
-            }))}
-          />
-          {!manage && (
-            <Text variant="small" tone="muted">
-              {t("readonly")}
-            </Text>
-          )}
-        </Stack>
-      </FormSection>
       <FormSection
         id="outside-sandbox"
         title={t("outsideSandbox.title")}
@@ -498,30 +434,28 @@ function SandboxSettings({ orgId, allowHosts }: { orgId: string; allowHosts: str
           )}
         </Stack>
       </FormSection>
-      {sandboxLimits !== undefined && (
-        <FormSection
-          id="sandbox-limits"
-          title={t("limits.title")}
-          description={t("limits.description")}
-        >
-          <Stack gap={8}>
-            <KeyValue
-              keyWidth="10ch"
-              rows={[
-                { k: t("limits.cpu"), v: t("limits.cpuValue", { cpu: sandboxLimits.cpu }) },
-                {
-                  k: t("limits.memory"),
-                  v: t("limits.memoryValue", { mb: sandboxLimits.memoryMb }),
-                },
-                { k: t("limits.sourceLabel"), v: t(`limits.source.${sandboxLimits.source}`) },
-              ]}
-            />
-            <Text variant="small" tone="muted">
-              {t("limits.newOnly")}
-            </Text>
-          </Stack>
-        </FormSection>
-      )}
+      <FormSection
+        id="sandbox-limits"
+        title={t("limits.title")}
+        description={t("limits.description")}
+      >
+        <Stack gap={8}>
+          <KeyValue
+            keyWidth="10ch"
+            rows={[
+              { k: t("limits.cpu"), v: t("limits.cpuValue", { cpu: sandboxLimits.cpu }) },
+              {
+                k: t("limits.memory"),
+                v: t("limits.memoryValue", { mb: sandboxLimits.memoryMb }),
+              },
+              { k: t("limits.sourceLabel"), v: t(`limits.source.${sandboxLimits.source}`) },
+            ]}
+          />
+          <Text variant="small" tone="muted">
+            {t("limits.newOnly")}
+          </Text>
+        </Stack>
+      </FormSection>
     </SettingsPage>
   );
 }

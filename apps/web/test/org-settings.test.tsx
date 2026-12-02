@@ -1,11 +1,20 @@
 import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import type {
+  getOrgSettings,
+  OrgEffectiveNetwork,
+  OrgSandboxLimits,
+  OrgSettings,
+  OrgSettingsDeployment,
+  updateOrgSettings,
+} from "../src/lib/org-settings";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
+import { ORG_SETTINGS, orgSettingsReply } from "./support/org-settings";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { pickOption } from "./support/select";
@@ -31,6 +40,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("requires the current settings contract on GET and PATCH", () => {
+  type Read = Awaited<ReturnType<typeof getOrgSettings>>;
+  type Update = Awaited<ReturnType<typeof updateOrgSettings>>;
+  type SandboxSettings = {
+    deployment: OrgSettingsDeployment;
+    sandboxLimits: OrgSandboxLimits;
+    effectiveNetwork: OrgEffectiveNetwork;
+  };
+  expectTypeOf<Pick<Read, keyof SandboxSettings>>().toEqualTypeOf<SandboxSettings>();
+  expectTypeOf<Update>().toEqualTypeOf<Omit<Read, "fileLibraryBytes">>();
+});
+
 describe("组织设置（SettingsPage）", () => {
   it.each(LOCALES)(
     "shows the org's storage usage after an admin saves settings (%s)",
@@ -38,11 +59,11 @@ describe("组织设置（SettingsPage）", () => {
       const o = msgs[locale].orgSettings;
       const label = locale === "en" ? "File library storage" : "文件库存储用量";
       stubApi({
-        [`GET ${SETTINGS}`]: () =>
-          json(200, { settings: { toolSearch: "on" }, fileLibraryBytes: 1536 }),
+        [`GET ${SETTINGS}`]: () => json(200, orgSettingsReply({ fileLibraryBytes: 1536 })),
         [`GET ${CONTRIBUTIONS}`]: () => json(200, { items: [] }),
         [`GET ${NETWORK}`]: () => json(200, { allowances: [] }),
-        [`PATCH ${SETTINGS}`]: (c) => json(200, { settings: bodyOf(c) }),
+        [`PATCH ${SETTINGS}`]: (c) =>
+          json(200, orgSettingsReply({ settings: bodyOf(c) as Partial<OrgSettings> })),
       });
       await renderRouteWithCache("/settings/organization", lastStubRoutes(), { locale });
       expect(await screen.findByText(label)).toBeTruthy();
@@ -58,7 +79,7 @@ describe("组织设置（SettingsPage）", () => {
 
   it("shows zero storage to an admin", async () => {
     stubApi({
-      [`GET ${SETTINGS}`]: () => json(200, { settings: { toolSearch: "on" }, fileLibraryBytes: 0 }),
+      [`GET ${SETTINGS}`]: () => json(200, orgSettingsReply({ fileLibraryBytes: 0 })),
       [`GET ${CONTRIBUTIONS}`]: () => json(200, { items: [] }),
       [`GET ${NETWORK}`]: () => json(200, { allowances: [] }),
     });
@@ -68,8 +89,7 @@ describe("组织设置（SettingsPage）", () => {
 
   it("hides storage usage from members even if the settings response includes it", async () => {
     stubApi({
-      [`GET ${SETTINGS}`]: () =>
-        json(200, { settings: { toolSearch: "on" }, fileLibraryBytes: 1536 }),
+      [`GET ${SETTINGS}`]: () => json(200, orgSettingsReply({ fileLibraryBytes: 1536 })),
     });
     await renderRouteWithCache("/settings/organization", lastStubRoutes(), { me: MEMBER });
     await screen.findByText(en.orgSettings.readonly);
@@ -83,10 +103,11 @@ describe("组织设置（SettingsPage）", () => {
       const m = msgs[locale];
       const o = m.orgSettings;
       const calls = stubApi({
-        [`GET ${SETTINGS}`]: () => json(200, { settings: { toolSearch: "on" } }),
+        [`GET ${SETTINGS}`]: () => json(200, ORG_SETTINGS),
         [`GET ${CONTRIBUTIONS}`]: () => json(200, { items: [] }),
         [`GET ${NETWORK}`]: () => json(200, { allowances: [] }),
-        [`PATCH ${SETTINGS}`]: (c) => json(200, { settings: bodyOf(c) }),
+        [`PATCH ${SETTINGS}`]: (c) =>
+          json(200, orgSettingsReply({ settings: bodyOf(c) as Partial<OrgSettings> })),
       });
       const { container } = await renderRouteWithCache("/settings/organization", lastStubRoutes(), {
         locale,
@@ -118,10 +139,11 @@ describe("组织设置（SettingsPage）", () => {
     async (locale) => {
       const o = msgs[locale].orgSettings;
       const calls = stubApi({
-        [`GET ${SETTINGS}`]: () => json(200, { settings: { toolSearch: "on" } }),
+        [`GET ${SETTINGS}`]: () => json(200, ORG_SETTINGS),
         [`GET ${CONTRIBUTIONS}`]: () => json(200, { items: [] }),
         [`GET ${NETWORK}`]: () => json(200, { allowances: [] }),
-        [`PATCH ${SETTINGS}`]: (c) => json(200, { settings: bodyOf(c) }),
+        [`PATCH ${SETTINGS}`]: (c) =>
+          json(200, orgSettingsReply({ settings: bodyOf(c) as Partial<OrgSettings> })),
       });
       await renderRouteWithCache("/settings/organization", lastStubRoutes(), { locale });
       const select = await screen.findByRole("combobox", { name: o.platformTool.label });
@@ -143,7 +165,7 @@ describe("组织设置（SettingsPage）", () => {
     const groups = (c: HTMLElement) =>
       [...c.querySelectorAll(".cb-settings-nav")].map((n) => n.textContent ?? "");
     stubApi({
-      [`GET ${SETTINGS}`]: () => json(200, { settings: { toolSearch: "on" } }),
+      [`GET ${SETTINGS}`]: () => json(200, ORG_SETTINGS),
       [`GET ${CONTRIBUTIONS}`]: () => json(200, { items: [] }),
       [`GET ${NETWORK}`]: () => json(200, { allowances: [] }),
     });
@@ -167,7 +189,7 @@ describe("组织设置（SettingsPage）", () => {
     }
     cleanup();
     stubApi({
-      [`GET ${SETTINGS}`]: () => json(200, { settings: { toolSearch: "on" } }),
+      [`GET ${SETTINGS}`]: () => json(200, ORG_SETTINGS),
       [`GET ${CONTRIBUTIONS}`]: () => json(200, { items: [] }),
       [`GET ${NETWORK}`]: () => json(200, { allowances: [] }),
     });
@@ -182,7 +204,7 @@ describe("组织设置（SettingsPage）", () => {
 
   it("二级导航：成员起有「成员」；访客打不开组织设置（没有访问权限）", async () => {
     stubApi({
-      [`GET ${SETTINGS}`]: () => json(200, { settings: { toolSearch: "on" } }),
+      [`GET ${SETTINGS}`]: () => json(200, ORG_SETTINGS),
       [`GET ${CONTRIBUTIONS}`]: () => json(200, { items: [] }),
       [`GET ${NETWORK}`]: () => json(200, { allowances: [] }),
     });
@@ -191,7 +213,7 @@ describe("组织设置（SettingsPage）", () => {
     expect(link.getAttribute("href")).toBe("/settings/members");
     cleanup();
     stubApi({
-      [`GET ${SETTINGS}`]: () => json(200, { settings: { toolSearch: "on" } }),
+      [`GET ${SETTINGS}`]: () => json(200, ORG_SETTINGS),
       [`GET ${CONTRIBUTIONS}`]: () => json(200, { items: [] }),
       [`GET ${NETWORK}`]: () => json(200, { allowances: [] }),
     });
@@ -205,7 +227,9 @@ describe("组织设置（SettingsPage）", () => {
   });
 
   it("普通成员：只读（单选不可用、说明只有管理员能改），没有 ActionRow", async () => {
-    stubApi({ [`GET ${SETTINGS}`]: () => json(200, { settings: { toolSearch: "off" } }) });
+    stubApi({
+      [`GET ${SETTINGS}`]: () => json(200, orgSettingsReply({ settings: { toolSearch: "off" } })),
+    });
     await renderRouteWithCache("/settings/organization", lastStubRoutes(), { me: MEMBER });
     const off = await screen.findByRole("radio", {
       name: new RegExp(`^${en.orgSettings.toolSearch.off}`),
@@ -221,13 +245,26 @@ describe("External sharing switch", () => {
   const stubSharing = (platform: "allow" | "deny", org?: "on" | "off") =>
     stubApi({
       [`GET ${SETTINGS}`]: () =>
-        json(200, {
-          settings: { toolSearch: "on", ...(org === undefined ? {} : { externalSharing: org }) },
-          deployment: { externalSharing: { value: platform, source: "default" } },
-        }),
+        json(
+          200,
+          orgSettingsReply({
+            settings: org === undefined ? {} : { externalSharing: org },
+            deployment: { externalSharing: { value: platform, source: "default" } },
+          }),
+        ),
       [`GET ${CONTRIBUTIONS}`]: () => json(200, { items: [] }),
       [`GET ${NETWORK}`]: () => json(200, { allowances: [] }),
-      [`PATCH ${SETTINGS}`]: (c) => json(200, { settings: bodyOf(c) }),
+      [`PATCH ${SETTINGS}`]: (c) =>
+        json(
+          200,
+          orgSettingsReply({
+            settings: {
+              ...(org === undefined ? {} : { externalSharing: org }),
+              ...(bodyOf(c) as Partial<OrgSettings>),
+            },
+            deployment: { externalSharing: { value: platform, source: "default" } },
+          }),
+        ),
     });
 
   it.each(LOCALES)(

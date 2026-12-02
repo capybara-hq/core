@@ -1166,6 +1166,53 @@ describe("buildTimeline", () => {
     });
   });
 
+  it("a user switch before the first message adds no switched divider and keeps the run model", () => {
+    const model = { provider: "openai", model: "gpt-4.1" };
+    const events = [
+      ev(1, "permission_profile_changed", { profile: "default", byAccountId: "a1" }, null),
+      ev(2, "model_switched", { model, effort: "high", byAccountId: "a1", reason: "user" }, null),
+      user(3, "hi"),
+      ev(4, "run_started", { agentVersion: 1, model }, "r1"),
+      ev(5, "assistant_message", {
+        step: 0,
+        stopReason: "end_turn",
+        content: [{ type: "text", text: "hello" }],
+      }),
+      ev(6, "run_finished", { reason: "completed" }, "r1"),
+    ];
+    const out = buildTimeline(events, [], new Map(), "en");
+    expect(out.filter((e) => e.kind === "divider")).toEqual([]);
+    expect(kinds(out)).toEqual(["user", "prose", "run"]);
+    expect(out.find((e) => e.kind === "run")).toMatchObject({ kind: "run", model });
+  });
+
+  it("a user switch after the first reply still adds a switched divider", () => {
+    const initial = { provider: "openai", model: "gpt-4o" };
+    const next = { provider: "openai", model: "gpt-4.1" };
+    const events = [
+      user(1, "hi"),
+      ev(2, "run_started", { agentVersion: 1, model: initial }, "r1"),
+      ev(3, "assistant_message", {
+        step: 0,
+        stopReason: "end_turn",
+        content: [{ type: "text", text: "hello" }],
+      }),
+      ev(4, "run_finished", { reason: "completed" }, "r1"),
+      ev(
+        5,
+        "model_switched",
+        { model: next, effort: "high", byAccountId: "a1", reason: "user" },
+        null,
+      ),
+      user(6, "follow up"),
+    ];
+    const out = buildTimeline(events, [], new Map(), "en");
+    expect(out.filter((e) => e.kind === "divider")).toEqual([
+      { kind: "divider", key: "e5", divider: "switched", model: next, effort: "high" },
+    ]);
+    expect(kinds(out)).toEqual(["user", "prose", "run", "divider", "user"]);
+  });
+
   it("a tool set change (model-facing only) adds no entry", () => {
     const events = [
       user(1, "hi"),

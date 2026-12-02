@@ -7,6 +7,7 @@ import zh from "../messages/zh.json";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
+import { ORG_SETTINGS, orgSettingsReply } from "./support/org-settings";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { pickOption } from "./support/select";
@@ -372,7 +373,7 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
       });
       await renderRouteWithCache("/extensions", lastStubRoutes(), { locale, me: MEMBER });
       expect(await screen.findByText(m.disabled)).toBeTruthy();
-      expect(screen.getByText(m.enabled)).toBeTruthy();
+      expect(screen.getByText(msgs[locale].plugins.state.on)).toBeTruthy();
       expect(screen.queryByRole("switch")).toBeNull();
       const tabs = screen.getByRole("tablist");
       const tab = (id: keyof typeof m.tabs) =>
@@ -478,6 +479,34 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
     },
   );
 
+  it("on states read as on the plugins page: a builtin plugin's extension is 已启用 · 平台统一, an `all` one 平台默认启用 (#1226)", async () => {
+    api({
+      [`GET ${BASE}/extensions`]: () =>
+        json(200, {
+          extensions: [
+            // a builtin plugin's extension: locked on by its plugin, not required
+            {
+              ...FAKE_IM_SET,
+              enabled: true,
+              required: false,
+              switchable: false,
+              catalogItem: { itemId: "i1", scope: "all" },
+            },
+            { ...CORE, switchable: true, catalogItem: { itemId: "i2", scope: "all" } },
+          ],
+        }),
+    });
+    await renderRouteWithCache("/extensions", lastStubRoutes(), { locale: "zh" });
+    const rowOf = async (name: string) =>
+      (await screen.findByText(name, { selector: ".cb-cell-title-name" })).closest(
+        "tr",
+      ) as HTMLElement;
+    expect(within(await rowOf("fake-im")).getByText(zh.plugins.state.platform)).toBeTruthy();
+    expect(
+      within(await rowOf("core-dir")).getByText(zh.plugins.state.platformDefault),
+    ).toBeTruthy();
+  });
+
   it("missing dependency (extension.dependency_missing): the Sheet opens with the missing points", async () => {
     api({
       [`GET ${BASE}/extensions`]: () => json(200, { extensions: [FAKE_IM_SET] }),
@@ -524,12 +553,21 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
     await renderRouteWithCache("/extensions", lastStubRoutes(), { locale: "zh" });
     const user = userEvent.setup();
     await user.click(await screen.findByRole("switch", { name: "启用 core-dir" }));
+    const ask = (name = zh.extensions.switchOff.title.replace("{name}", "core-dir")) =>
+      screen.findByRole("dialog", { name });
+    await user.click(
+      within(await ask()).getByRole("button", { name: zh.extensions.switchOff.confirm }),
+    );
     const sheet = await screen.findByRole("dialog", { name: "core-dir" });
     const alert = await within(sheet).findByRole("alert");
     expect(alert.textContent).toContain(zh.extensions.hasDependents);
     expect(alert.textContent).toContain("fake-im");
     expect(alert.textContent).toContain("lark");
     await user.click(within(sheet).getByRole("button", { name: zh.extensions.forceDisable }));
+    // the forced disable asks first too
+    await user.click(
+      within(await ask()).getByRole("button", { name: zh.extensions.switchOff.confirm }),
+    );
     await vi.waitFor(() =>
       expect(bodyOf(calls.filter((c) => c.method === "PUT")[1])).toEqual({
         enabled: false,
@@ -639,7 +677,7 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
   });
 
   it("the org settings nav has no 扩展 (it is the workspace page)", async () => {
-    api({ [`GET ${BASE}/settings`]: () => json(200, { settings: { toolSearch: "on" } }) });
+    api({ [`GET ${BASE}/settings`]: () => json(200, ORG_SETTINGS) });
     await renderRouteWithCache("/settings/organization", lastStubRoutes(), { me: MEMBER });
     await screen.findByText(en.orgSettings.readonly);
     expect(screen.queryByRole("link", { name: en.extensions.title })).toBeNull();
@@ -651,11 +689,11 @@ describe("组织设置：IM 语言", () => {
   it.each(["zh", "en"] as const)("改 IM 语言 → PATCH { locale }（%s）", async (locale) => {
     const o = msgs[locale].orgSettings;
     const calls = api({
-      [`GET ${BASE}/settings`]: () => json(200, { settings: { toolSearch: "on", locale: "en" } }),
+      [`GET ${BASE}/settings`]: () => json(200, ORG_SETTINGS),
       [`GET ${BASE}/ui/contributions`]: () => json(200, { items: [] }),
       [`GET ${BASE}/network-allowances`]: () => json(200, { allowances: [] }),
       [`PATCH ${BASE}/settings`]: (c) =>
-        json(200, { settings: { toolSearch: "on", locale: "en", ...(bodyOf(c) as object) } }),
+        json(200, orgSettingsReply({ settings: bodyOf(c) as { locale?: "zh" | "en" } })),
     });
     await renderRouteWithCache("/settings/organization", lastStubRoutes(), { locale });
     const select = await screen.findByRole("combobox", { name: o.locale.label });
@@ -673,7 +711,7 @@ describe("组织设置：IM 语言", () => {
 
   it("普通成员只读", async () => {
     api({
-      [`GET ${BASE}/settings`]: () => json(200, { settings: { toolSearch: "on", locale: "zh" } }),
+      [`GET ${BASE}/settings`]: () => json(200, orgSettingsReply({ settings: { locale: "zh" } })),
     });
     await renderRouteWithCache("/settings/organization", lastStubRoutes(), { me: MEMBER });
     const select = await screen.findByRole("combobox", { name: en.orgSettings.locale.label });

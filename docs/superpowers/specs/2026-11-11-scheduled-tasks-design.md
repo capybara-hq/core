@@ -300,9 +300,12 @@ The goal is that automation is not blocked (*decided*), and the prompt is never 
 - **Who can add a grant**: the creator, only for a tool they could approve with scope `always`
   themselves. A tool with a `requiredRole` the creator lacks cannot be pre-approved; in `wait` mode
   its approval goes to the role holders as today, and an escalated approval in a trial run is not
-  added to the task's grants (it stays `once`). Org admins can list tools in `forbiddenTools`: those
+  added to the task's grants (it stays `once`). Org admins can deny tools for unattended work in the organization security settings. Those
   never enter a task's grants and are refused in unattended runs.
-- **One rule** (*decided during implementation*): `grantRefusalOf` (`schedules/grant-rules.ts`)
+- **Grant keys** name a current tool, an admitted network host (`network:<host>`) or a Git push
+  (`git:push` or `git:push:<owner>/<repo>`). Other keys take the ordinary tool availability
+  check. Network and Git approvals follow their dedicated rules.
+- **One rule** (*decided during implementation*): `grantRefusalOf` (`automations/grant-rules.ts`)
   decides what can be a task grant, and every path asks it: the task form and `addGrants`
   (`grantable-tools` gives its code per tool: `forbidden`, `not_grantable`, `not_available`,
   `needs_role`, `fixed_ask`), a trial run's kept approvals, and the unattended refusals below. It
@@ -407,7 +410,6 @@ defaults are *my call*):
 | `catchUpWindowMinutes` | `60` | A tick older than this when fired late is skipped (§6) |
 | `unattendedAsk` | `"fail"` | `fail` or `wait` (§7) |
 | `pauseAfterFailures` | `5` | Consecutive failed runs before the task pauses |
-| `forbiddenTools` | `[]` | Tool keys never allowed in unattended runs |
 
 Platform bounds in kernel config (`schedules.*`, `adding-config`): a floor for
 `minIntervalMinutes` (default 5) and ceilings for the counts and the run rate; an org value outside

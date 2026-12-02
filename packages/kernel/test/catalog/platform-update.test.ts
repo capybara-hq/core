@@ -8,6 +8,7 @@ import {
   PlatformPluginUpdater,
   type PlatformUpdatePreview,
 } from "../../src/catalog/plugin-upgrade.js";
+import { PluginScopeSync } from "../../src/catalog/scope-sync.js";
 import { TEMPLATE_CONNECTORS_QUEUE } from "../../src/catalog/template-connector-jobs.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
@@ -959,6 +960,41 @@ describe("platform plugin update: the extension (fix round 1)", () => {
     const done = await confirm(item, { version: "2.0.0", diffHash: again.diffHash });
     expect(done.statusCode, done.body).toBe(200);
     expect(await syncedVersion(item)).toBe("2.0.0");
+  });
+
+  it("an update keeps an extension the org switched off off; the plugin stays installed", async () => {
+    const v1 = await lifePkg({ name: "upd-off", version: "1.0.0" });
+    const v2 = await lifePkg({ name: "upd-off", version: "2.0.0" });
+    const item = await importPlugin(env, v1);
+    await waitFor(async () => loaded("upd-off") === "1.0.0", 15_000, "1.0.0 loaded");
+    const installId = await installIn(env.orgId, item);
+    const ext = async () =>
+      (
+        (await env.boss({ method: "GET", url: `/api/v1/orgs/${env.orgId}/extensions` })).json() as {
+          extensions: { plugin: string; enabled: boolean; pluginInstall: string | null }[];
+        }
+      ).extensions.find((e) => e.plugin === "upd-off");
+    expect(await ext()).toMatchObject({ enabled: true, pluginInstall: "installed" });
+    const off = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/extensions/upd-off`,
+      payload: { enabled: false },
+    });
+    expect(off.statusCode, off.body).toBe(200);
+    await importPlugin(env, v2);
+    await waitFor(async () => loaded("upd-off") === "2.0.0", 15_000, "2.0.0 loaded");
+    await updateTo(item, "2.0.0");
+    expect(await syncedVersion(item)).toBe("2.0.0");
+    // the scope sync the update owes finds the plugin installed and changes nothing
+    expect(await env.k.app.get(PluginScopeSync).syncPair(item, env.orgId)).toBe("unchanged");
+    expect(await ext()).toMatchObject({ enabled: false, pluginInstall: "installed" });
+    expect(
+      await env.db
+        .selectFrom("plugin_installs")
+        .select(["id", "version", "status"])
+        .where("item_id", "=", item)
+        .execute(),
+    ).toEqual([{ id: installId, version: "2.0.0", status: "installed" }]);
   });
 
   it("adds an extension the deployment does not run (installed and enabled; approval flagged); a failure afterwards disables and uninstalls it again", async () => {

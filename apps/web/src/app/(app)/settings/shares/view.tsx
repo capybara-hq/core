@@ -13,7 +13,7 @@ import { useWorkspace } from "../../../../lib/query/workspace";
  * Revoke. From the query cache (the layout prefetched it on a first load).
  */
 export default function SharesSettingsView() {
-  const ws = useWorkspace({ min: "admin" });
+  const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <Shares orgId={ws.orgId} />;

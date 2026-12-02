@@ -39,7 +39,7 @@ export const maybeMeQuery = () =>
     freshness: "mine",
   });
 
-/** Whether the org has a model and an agent (the setup frame). */
+/** The org's required setup and the viewer's optional checklist progress. */
 export const readinessQuery = (orgId: string) =>
   defineQuery({
     key: keys.org(orgId).readiness(),

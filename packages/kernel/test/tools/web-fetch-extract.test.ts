@@ -29,6 +29,7 @@ import { usageTokens } from "../../src/evals/budget.js";
 import type { EvalRunView } from "../../src/evals/runs.service.js";
 import type { EvalSetView } from "../../src/evals/sets.service.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ModelPurposesService, PurposeAttemptError } from "../../src/models/purposes.js";
 import { estimateTokens } from "../../src/runtime/context/tokens.js";
 import { BuiltinTools } from "../../src/tools/builtins/builtin-tools.js";
@@ -597,17 +598,19 @@ describe("WebFetch extraction", () => {
       .find((t) => t.spec.name === "WebFetch");
     // a same-host redirect: the header names the final URL too
     const url = unique("redirect:https://example.com/moved");
-    const r = (await tool?.run(
-      { url, prompt: "What does it say?" },
-      {
-        orgId,
-        accountId: ownerId,
-        agentId,
-        conversationId: conv,
-        rootConversationId: conv,
-        callId: "direct-call",
-        signal: new AbortController().signal,
-      },
+    const r = (await withOrgScope(orgId, () =>
+      tool?.run(
+        { url, prompt: "What does it say?" },
+        {
+          orgId,
+          accountId: ownerId,
+          agentId,
+          conversationId: conv,
+          rootConversationId: conv,
+          callId: "direct-call",
+          signal: new AbortController().signal,
+        },
+      ),
     )) as ToolResult;
     const final = url.slice("https://example.com/redirect:".length);
     expect(r.content).toEqual([

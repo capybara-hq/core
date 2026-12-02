@@ -23,9 +23,10 @@ a burst of notifying IM messages, while the work in between (thinking, tools, to
 
 ## Goals
 
-1. **One process block per answer.** In a run, everything before the answer (thinking, tool calls,
-   narration) is one block; outside it are only the things a person must see: blocking cards,
-   pending actions, deliverables and the answer.
+1. **One process block per stretch of work, in time order.** Thinking, tool calls and narration
+   stay together until a thread message or an output the run does not wait for (files, an output
+   card, a handoff, a reveal) ends the stretch, so nothing logged after an output is drawn above
+   it. Blocking cards, pending actions, deliverables and answers stay outside the rail.
 2. **Icons by kind** on every process line, monochrome, colour only for status.
 3. **A clear hierarchy**: the answer at full weight, the process one clear step lighter.
 4. **Cards as their own layer**, routed by one rule (does it wait for a person, must a person see
@@ -63,8 +64,15 @@ moves into the block (a `motion.expand` collapse; an instant move under reduced 
 In the web thread, a person's message (including a queued message delivered mid-run), an agent
 reply and a system message each stand at the same level and end the open process block at their
 position in the log (maintainer decision 2026-11-29). System messages include a sub-agent's
-delivery or report, a background task notice and standalone dividers. Later steps open a new block
-with its own head and counts. A sub-agent group and the end of the run (finished, stopped, failed)
+delivery or report, a background task notice and standalone dividers. Every output the run does
+not wait for (§4: delivered files, including a generating-image placeholder, output cards,
+handoffs, reveals) also ends the current block at the step that produced it (#1231). The finished
+image fills the same files entry and keeps its key. Later steps open a new block with its own head
+and counts. While the run is live, such a boundary preserves the preceding block's live or waiting
+state, like a pending interjection. The outputs of one burst (the parallel calls of one model step, below) form one boundary after it:
+while a call of the burst still runs, they wait after the open block, and the block closes when
+the next step starts, never in the middle of a burst. Adjacent outputs with no step between them
+form one boundary (adjacent handoffs and reveals share one pending entry). A sub-agent group and the end of the run (finished, stopped, failed)
 also end the block. A model fallback (`model_switched`) or compaction summary inside a block
 becomes a rail note.
 
@@ -136,8 +144,8 @@ only where it is still useful (a burst of parallel calls).
   is a Markdown task list) the rail is sectioned under the item that was current when each step
   ran (the first unchecked item of the latest list before the step); a section header per item,
   closed once the run's latest list has the item done (#924).
-- Only the run's latest block shows the live clock and running head. Earlier completed blocks
-  show "已处理" / "Worked" with counts from their own steps. When the run ends, only its last block
+- Only the run's latest live block shows the live clock. Earlier closed blocks retain their own
+  counts and state, including live blocks closed by a pending interjection or file delivery. When the run ends, only its last block
   shows the working time.
 - The head's pinned summary (the pinned card's title and badge): the title is the card
   contribution's, the badge its view's from the view cache when the card has been drawn, else the
@@ -186,24 +194,38 @@ frame. The expanded tool detail and the cards have their own boxes.
 
 ## 4. Cards: a separate layer
 
-The timeline decides a card's place by what the person has to do with it, not by which call made
-it. Four classes:
+The timeline decides a card's place by one property: **does the run wait for it?** Not by which
+call made it, and not by a bucket chosen per kind. Four classes (`EntryClass` in
+`apps/web/src/lib/process.ts`, `classOf` decides an entry's class; `CARD_CLASS` maps an extension
+card's placement and `TOOL_VIEW_CLASS` a `tool_result.view` kind, held to the kernel and SDK by
+`check:web-ui`'s `web-thread-classes`):
 
 | Class | Members | Place |
 |---|---|---|
-| **Blocking** | approval, question, connect, device code, secure input, person fields | Outside the block, right after it. The block head turns to the waiting words in `accent`. Once decided, the card shrinks into a rail row ("已允许 · 你" / "Allowed · you") |
-| **Must see, non-blocking** | handoff link cards, reveals (initial password, invitation link), delivered files, edit summaries ("变更 3 个文件 +40 −12") | Lifted out of the block **as soon as they appear** (also while running). Merged by class: all handoffs and reveals of a turn in one pending entry, all handoffs of a turn in one list card ("2 项需要你处理 · 不阻塞，我已继续" / "2 things need you · not blocking, I carried on"), files in one grid. The originating call keeps its rail row |
+| **Blocking** (waits) | approval, question, connect, device code, sub-agent wait, secure input, person fields | Outside the block, right after it. The block head turns to the waiting words in `accent`. Once decided, the card shrinks into a rail row ("已允许 · 你" / "Allowed · you"). The run takes no step meanwhile, so log order holds |
+| **Must see, non-blocking** (event) | handoff link cards, reveals (initial password, invitation link), delivered files, output cards | Lifted out of the block **as soon as they appear** (also while running), and they **end the block at the step that produced them**: the next step opens a new block after them (#1231). Merged only where adjacent: handoffs and reveals with no step between them in one pending entry (its handoffs in one list card, "2 项需要你处理 · 不阻塞，我已继续" / "2 things need you · not blocking, I carried on"), files from the same tool group in one grid. Nothing moves them to the end of the turn, and a reveal is drawn once. The originating call keeps its rail row |
 | **State** | todo (and any card declared pinned, §5) | Pinned under the block head, latest version only, updated in place; earlier versions are just rail rows. When the run finishes it folds into the head (its title and badge, "待办 4/4"); when the run stops or fails, the card stays outside the block (the kernel cannot tell whether items are left, the card shows it) |
-| **Process** | network facts, diffs, command output | Stay in the rail under their call |
+| **Process** (rail) | network facts, diffs, command output, process cards | Stay in the rail under their call |
 
+Edit summaries ("变更 3 个文件 +40 −12") are not drawn as entries today; when they are, they take a
+class here like any other producer.
+
+**The ordering invariant.** The displayed thread follows log order, except that a blocking card
+stands after its block and state entries are pinned or trail. In particular an output stands after
+the call that made it, and no step logged after its call's step is drawn above it
+(`apps/web/src/lib/thread-order.ts`). `groupProcess` checks it on every pass outside production:
+tests throw, a development build warns in the console with the entry and the steps out of order.
+Unit tests also run it over random logs (every kind of output, approvals, interjections, drafts,
+every prefix).
 A pinned card is a list: the latest card per (extension, view), drawn together under the head.
 When the run stops or fails, the pinned cards stand outside the block. A device-code card folds
 into the rail once its call ended (the code was used or expired), a sub-agent wait once it ended
 (a later wait replaced it, or the child no longer waits; a connection once the child ended), each
 as a one-line rail row; until then they stay outside (#926).
 
-The block is followed by its blocking cards, pending actions, files and output cards. A person
-message, agent reply or system notice stands at its own position between blocks.
+The block is followed by its blocking cards, then the outputs that ended it (files, output cards,
+pending actions, in log order), then the next block or message. A person message, agent reply or
+system notice likewise stands at its own position between blocks.
 
 ## 5. Extension cards: `ToolResult.card.placement`
 
@@ -221,7 +243,9 @@ card?: {
 };
 ```
 
-- `output` (default): a tool result in the must-see class, drawn after its block alongside files.
+- `output` (default): a tool result in the must-see class: it ends its block at its step (§1.2,
+  §4) and stands there, so a third-party card is time-ordered by default. Output cards from a tool
+  group with delivered files follow that group's files.
 - `pinned`: the state class. For one extension and view, only the latest card of the run is drawn
   (pinned under the head; several views give several pinned cards); older ones become rail rows.
   After a stopped or failed run the pinned cards stand outside the block. `text` is what channels show for it (§6.2): the kernel never renders
@@ -315,7 +339,8 @@ Steps 1–2 ship alone; 3–5 follow together.
 ## 9. Testing
 
 - Timeline unit tests: narration vs answer on mixed steps, block boundaries (queued message,
-  sub-agents, run end), card classes and order, pinned latest-only, old logs.
+  sub-agents, run end, every non-waiting output), card classes and order, pinned latest-only, old
+  logs; the ordering invariant (§4) on every fixture and over random logs.
 - Design: visual baselines for the block (running, waiting, finished, stopped, compact) through
   `visual-update`; the jsdom box guard on the block.
 - Channels: fake-im tests for detailed / brief / off, edit and no-edit channels, rejected edits,

@@ -101,9 +101,13 @@ describe("/apps/authorize", () => {
 
   it("after navigating the page says the app can be closed", async () => {
     stubApi(ROUTES);
-    await renderAuthRouteWithCache(PAGE, lastStubRoutes(), { locale: "zh" });
+    const { container } = await renderAuthRouteWithCache(PAGE, lastStubRoutes(), { locale: "zh" });
     await userEvent.setup().click(await screen.findByRole("button", { name: "登录" }));
     expect(await screen.findByText("已返回 Capybara，可以关闭此页")).toBeTruthy();
+    expect(container.querySelector('[data-part="auth-card"]')?.getAttribute("data-result")).toBe(
+      "success",
+    );
+    expect(container.querySelector('[data-part="auth-actions"]')).toBeNull();
   });
 
   it("cancelling posts deny and navigates to the returned redirect", async () => {
@@ -136,8 +140,14 @@ describe("/apps/authorize", () => {
     const bad = new URLSearchParams(QUERY);
     bad.delete("state");
     const calls = stubApi(ROUTES);
-    await renderAuthRouteWithCache(`/apps/authorize?${bad.toString()}`, lastStubRoutes());
+    const { container } = await renderAuthRouteWithCache(
+      `/apps/authorize?${bad.toString()}`,
+      lastStubRoutes(),
+    );
     expect(await screen.findByText(en.appAuth.clients.desktop.invalidHint)).toBeTruthy();
+    expect(container.querySelector('[data-part="auth-card"]')?.getAttribute("data-result")).toBe(
+      "danger",
+    );
     expect(screen.queryByRole("button", { name: en.appAuth.confirm })).toBeNull();
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
   });

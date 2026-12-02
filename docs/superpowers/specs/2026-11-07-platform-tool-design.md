@@ -372,7 +372,8 @@ Decisions made while building, one per bullet (what, and why).
   the `later` category and the `issue` field.)
 - Routes added by platform / org layering, merged first, were classified when this branch merged
   `main`: the org config copies (`…/extensions/:extension/overrides`, the admin `org-overrides`) are
-  `secret`, the per-org extension tool switches `later`.
+  `secret`. The organization security routes have matching read and narrowing-only write
+  operations. Widening follows the interactive web settings flow.
 - One changeset, `.changeset/platform-tool.md`, describes the feature for the release notes, covering the
   kernel, web and design changes. `platform-agent-docs.md` stays separate because it is the only one that
   bumps `@capybara-hq/plugin-sdk`, and `platform-inbox.md` is the unrelated platform inbox for the super

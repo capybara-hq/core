@@ -8,6 +8,7 @@ import {
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { truncateTables } from "../helpers/db.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
@@ -24,10 +25,7 @@ import {
 } from "../helpers/runs.js";
 
 /**
- * The org's tool switches and extension-tool list over HTTP (one kernel for both):
- * - per-org tool switches (layering spec A §7): an org admin turns off one tool of an extension;
- *   switching off is previewed with the org's agents that selected the tool (PCM §5 rule 8);
- * - `GET /orgs/:orgId/tools/extensions`: the enabled extensions' tools for the agent form.
+ * Organization security and the extension tool picker share the live broad-deny rules.
  */
 
 const TOOLS_PROBE = fileURLToPath(
@@ -62,7 +60,7 @@ afterAll(async () => {
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
-describe("org tool switches over HTTP", () => {
+describe("extension tool organization policies over HTTP", () => {
   let owner: Req;
   let member: Req;
   let orgId: string;
@@ -90,7 +88,15 @@ describe("org tool switches over HTTP", () => {
     }
   });
 
-  const toolsUrl = (org = orgId) => `/api/v1/orgs/${org}/extensions/tools-probe/tools`;
+  const securityUrl = () => `/api/v1/orgs/${orgId}/settings/security`;
+  const toolRule = (policy: "allow" | "deny") => [
+    { toolKey: KEY, policy, unattendedPolicy: "allow" },
+  ];
+  async function revision() {
+    const res = await owner({ method: "GET", url: securityUrl() });
+    expect(res.statusCode, res.body).toBe(200);
+    return (res.json() as { revision: string }).revision;
+  }
 
   async function createProber(org = orgId): Promise<string> {
     const res = await owner({
@@ -111,54 +117,40 @@ describe("org tool switches over HTTP", () => {
     return (res.json() as { agent: { id: string } }).agent.id;
   }
 
-  const put = (req: Req, tool: string, body: Record<string, unknown>, org = orgId) =>
-    req({ method: "PUT", url: `${toolsUrl(org)}/${tool}`, payload: body });
+  const patch = (req: Req, body: Record<string, unknown>) =>
+    req({ method: "PATCH", url: securityUrl(), payload: body });
 
   const resolve = (org: string) =>
-    k.app.get(ToolRegistry).forAgent(org, { source: "web", disabledTools: PROBER_OFF });
+    withOrgScope(org, () =>
+      k.app.get(ToolRegistry).forAgent(org, { source: "web", disabledTools: PROBER_OFF }),
+    );
 
-  it("lists the extension's tools, on by default, for members too", async () => {
-    const r = await member({ method: "GET", url: toolsUrl() });
-    expect(r.statusCode, r.body).toBe(200);
-    expect(r.json()).toEqual({
-      tools: [
-        { tool: "echo", enabled: true },
-        { tool: "second", enabled: true },
-      ],
-    });
-  });
-
-  it("switching off previews the agents that selected the tool, then applies with the hash", async () => {
+  it("previews affected agents and binds the confirmation to the organization policy edit", async () => {
     const agentId = await createProber();
-
-    const preview = await put(owner, "echo", { enabled: false });
-    expect(preview.statusCode, preview.body).toBe(200);
-    const p = preview.json() as {
-      applied: false;
-      affectedAgents: { id: string; name: string }[];
-      confirm: string;
+    const expectedRevision = await revision();
+    const payload = { expectedRevision, tools: toolRule("deny") };
+    const preview = await patch(owner, payload);
+    expect(preview.statusCode, preview.body).toBe(409);
+    const body = preview.json() as {
+      error: {
+        code: string;
+        details: {
+          confirmation: string;
+          affected: { toolKey: string; agents: { id: string; name: string }[] }[];
+        }[];
+      };
     };
-    expect(p.applied).toBe(false);
-    expect(p.affectedAgents).toEqual([{ id: agentId, name: "Prober" }]);
-    expect(p.confirm).toMatch(/^[0-9a-f]{64}$/);
-    // nothing written by the preview
+    expect(body.error.code).toBe("org.security_confirmation_required");
+    const detail = body.error.details[0];
+    expect(detail?.affected).toEqual([{ toolKey: KEY, agents: [{ id: agentId, name: "Prober" }] }]);
+    expect(detail?.confirmation).toMatch(/^[0-9a-f]{64}$/);
     expect((await resolve(orgId)).tools.map((t) => t.key)).toEqual([KEY]);
 
-    const stale = await put(owner, "echo", { enabled: false, confirm: "0".repeat(64) });
-    expect(stale.statusCode, stale.body).toBe(409);
-    expect((stale.json() as { error: { code: string } }).error.code).toBe("plugin.switch_stale");
+    const stale = await patch(owner, { ...payload, confirmation: "0".repeat(64) });
+    expect(stale.statusCode).toBe(409);
 
-    const applied = await put(owner, "echo", { enabled: false, confirm: p.confirm });
+    const applied = await patch(owner, { ...payload, confirmation: detail?.confirmation });
     expect(applied.statusCode, applied.body).toBe(200);
-    expect(applied.json()).toEqual({ applied: true });
-
-    const list = await member({ method: "GET", url: toolsUrl() });
-    expect(list.json()).toEqual({
-      tools: [
-        { tool: "echo", enabled: false },
-        { tool: "second", enabled: true },
-      ],
-    });
 
     // the agent editor's list keeps the tool and marks it
     const offer = await member({ method: "GET", url: `/api/v1/orgs/${orgId}/tools/extensions` });
@@ -180,60 +172,84 @@ describe("org tool switches over HTTP", () => {
     expect(here.hidden).toEqual([{ ref: KEY, reason: OFF_REASON }]);
     expect((await resolve(otherOrg)).tools.map((t) => t.key)).toEqual([KEY]);
 
-    const audits = await db
+    const audit = await db
       .selectFrom("audit_events")
-      .select(["action", "target", "detail", "org_id"])
-      .where("action", "=", "extension.tool_switched")
-      .execute();
-    expect(audits).toEqual([
-      {
-        action: "extension.tool_switched",
-        target: KEY,
-        org_id: orgId,
-        detail: { plugin: "tools-probe", tool: "echo", from: true, to: false },
-      },
-    ]);
+      .select("target")
+      .where("action", "=", "org.security_updated")
+      .where("org_id", "=", orgId)
+      .executeTakeFirst();
+    expect(audit?.target).toBe(orgId);
 
-    // switching on applies at once
-    const on = await put(owner, "echo", { enabled: true });
+    const on = await patch(owner, { expectedRevision: await revision(), tools: toolRule("allow") });
     expect(on.statusCode, on.body).toBe(200);
-    expect(on.json()).toEqual({ applied: true });
-    const back = await resolve(orgId);
-    expect(back.tools.map((t) => t.key)).toEqual([KEY]);
-    expect(back.unavailable).toEqual([]);
+    expect((await resolve(orgId)).tools.map((t) => t.key)).toEqual([KEY]);
   });
 
-  it("a switch-off with no agent selecting the tool still previews, with an empty list", async () => {
-    await createProber(otherOrg);
-    const preview = await put(owner, "second", { enabled: false });
-    expect(preview.json()).toMatchObject({ applied: false, affectedAgents: [] });
+  it("keeps the saved rule when the whole extension goes off and comes back", async () => {
+    const saved = await patch(owner, {
+      expectedRevision: await revision(),
+      tools: [{ toolKey: KEY, policy: "ask", unattendedPolicy: "deny" }],
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const extension = `/api/v1/orgs/${orgId}/extensions/tools-probe`;
+    for (const enabled of [false, true]) {
+      const toggled = await owner({ method: "PUT", url: extension, payload: { enabled } });
+      expect(toggled.statusCode, toggled.body).toBe(200);
+      const listed = await resolve(orgId);
+      expect(listed.tools.some((tool) => tool.key === KEY)).toBe(enabled);
+      const row = await db
+        .selectFrom("org_tool_policies")
+        .select(["policy", "unattended_policy"])
+        .where("org_id", "=", orgId)
+        .where("tool_key", "=", KEY)
+        .executeTakeFirst();
+      expect(row).toEqual({ policy: "ask", unattended_policy: "deny" });
+    }
   });
 
-  it("members cannot switch; an unknown tool or extension is 404", async () => {
-    const r = await put(member, "echo", { enabled: false });
+  it("lists a stored dormant key and rejects edits against its stale revision", async () => {
+    const key = "plugin__unavailable__retained";
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: orgId,
+        tool_key: key,
+        policy: "allow",
+        unattended_policy: "deny",
+      })
+      .execute();
+    const response = await owner({
+      method: "GET",
+      url: `${securityUrl()}?cursor=plugin__tools-probe__second&limit=10`,
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    const current = response.json() as { revision: string; tools: object[] };
+    expect(current.tools).toContainEqual({
+      toolKey: key,
+      source: "unavailable",
+      policy: "allow",
+      unattendedPolicy: "deny",
+    });
+    const saved = await patch(owner, {
+      expectedRevision: current.revision,
+      tools: [{ toolKey: key, policy: "deny", unattendedPolicy: "deny" }],
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const stale = await patch(owner, {
+      expectedRevision: current.revision,
+      tools: toolRule("allow"),
+    });
+    expect(stale.statusCode, stale.body).toBe(409);
+  });
+
+  it("members cannot edit policy and the old extension route is unavailable", async () => {
+    const r = await patch(member, { expectedRevision: await revision(), tools: toolRule("deny") });
     expect(r.statusCode, r.body).toBe(403);
-    const getAsMember = await member({ method: "GET", url: toolsUrl() });
-    expect(getAsMember.statusCode).toBe(200);
-
-    const unknown = await put(owner, "nope", { enabled: false });
-    expect(unknown.statusCode, unknown.body).toBe(404);
-    expect((unknown.json() as { error: { code: string } }).error.code).toBe(
-      "extension.tool_not_found",
-    );
-    const noExt = await owner({
+    const old = await owner({
       method: "GET",
-      url: `/api/v1/orgs/${orgId}/extensions/not-loaded/tools`,
+      url: `/api/v1/orgs/${orgId}/extensions/tools-probe/tools`,
     });
-    expect(noExt.statusCode, noExt.body).toBe(404);
-    // an extension the org sees that registers no tools (a model provider) lists none, not 404
-    const noTools = await owner({
-      method: "GET",
-      url: `/api/v1/orgs/${orgId}/extensions/model-fake/tools`,
-    });
-    expect(noTools.statusCode, noTools.body).toBe(200);
-    expect(noTools.json()).toEqual({ tools: [] });
-    const bad = await put(owner, "echo", { enabled: "no" });
-    expect(bad.statusCode).toBe(400);
+    expect(old.statusCode, old.body).toBe(404);
   });
 });
 

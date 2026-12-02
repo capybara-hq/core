@@ -43,10 +43,10 @@ const config = (): KernelConfig =>
     attachments,
   });
 
-const service = (cache?: Parameters<typeof attachmentsFor>[0]["cache"]) =>
+const service = (cache?: Parameters<typeof attachmentsFor>[0]["cache"], connection = raw) =>
   attachmentsFor({
     cache,
-    db: raw,
+    db: connection,
     storage: new PrefixedStorage({ provider: () => mem, plugins: async () => [] }),
     config,
     canAccessConversation: async () => true,
@@ -272,8 +272,41 @@ describe("storeRead", () => {
     expect((await row(r.attachmentId))?.status).toBe("pending");
   });
 
+  it("leaves expired objects of unfamiliar attachment purposes alone", async () => {
+    // Model a newer writer in this transaction. Roll back its schema and row together.
+    const trx = await raw.startTransaction().execute();
+    const key = "new-purpose/1";
+    try {
+      await sql`ALTER TABLE capybara.attachments DROP CONSTRAINT attachments_purpose_check`.execute(
+        trx,
+      );
+      await sql`INSERT INTO capybara.attachments
+        (id, org_id, account_id, name, content_type, size, object_key, status, purpose, expires_at)
+        VALUES ('new-1', ${ORG}, 'a1', 'a.png', 'image/png', ${PNG.length}, ${key},
+          'ready', 'future-purpose', now() - interval '1 hour')`.execute(trx);
+      await mem.put(`kernel/${ORG}/${key}`, PNG, { contentType: "image/png" });
+      expect(await service(undefined, trx).deleteExpired()).toBe(0);
+      expect(stored(key)).toBe(true);
+      expect(
+        await kernelDb(trx)
+          .selectFrom("attachments")
+          .select("id")
+          .where("id", "=", "new-1")
+          .executeTakeFirst(),
+      ).toBeDefined();
+    } finally {
+      await trx.rollback().execute();
+    }
+  });
+
   it("a crash after put leaves an unbound row that deleteExpired removes", async () => {
     const id = "00000000-0000-4000-8000-00000000c0de";
+    const bound = await storeOk("c1");
+    await db
+      .updateTable("attachments")
+      .set({ expires_at: sql<Date>`now() - interval '1 hour'` })
+      .where("id", "=", bound.attachmentId)
+      .execute();
     await db
       .insertInto("attachments")
       .values({
@@ -293,6 +326,8 @@ describe("storeRead", () => {
     expect(await service().deleteExpired()).toBe(1);
     expect(await row(id)).toBeUndefined();
     expect(stored(`read-images/${id}`)).toBe(false);
+    expect(await row(bound.attachmentId)).toBeDefined();
+    expect(stored(`read-images/${bound.attachmentId}`)).toBe(true);
   });
 });
 
@@ -303,21 +338,11 @@ describe("read purge", () => {
     const gone = await storeOk("old");
     const kept = await storeOk("recent");
     const live = await storeOk("c1");
-    // a chat attachment of the old conversation is not this purge's
-    await db
-      .insertInto("attachments")
-      .values({
-        id: "chat-1",
-        org_id: ORG,
-        conversation_id: "old",
-        account_id: "a1",
-        name: "a.png",
-        content_type: "image/png",
-        size: 1,
-        object_key: "attachments/chat-1",
-        status: "ready",
-      })
-      .execute();
+    // The read purge leaves other attachment purposes alone, even on a deleted conversation.
+    await sql`INSERT INTO capybara.attachments
+      (id, org_id, conversation_id, account_id, name, content_type, size, object_key, status, purpose)
+      VALUES ('avatar-1', ${ORG}, 'old', 'a1', 'a.png', 'image/png', 1, 'agent-avatars/avatar-1',
+        'ready', 'agent-avatar')`.execute(raw);
 
     expect(await service().purgeRead()).toBe(1);
     expect(await row(gone.attachmentId)).toBeUndefined();
@@ -326,7 +351,7 @@ describe("read purge", () => {
       expect(await row(id)).toBeDefined();
       expect(stored(`read-images/${id}`)).toBe(true);
     }
-    expect(await row("chat-1")).toBeDefined();
+    expect(await row("avatar-1")).toBeDefined();
 
     // the hours are read at run time (hot)
     attachments = { readPurgeAfterHours: 1 };

@@ -359,6 +359,7 @@ export async function pauseQueueWith(
 }
 
 /** Whether a user_message with this client id is already in the log (inside `t`). */
+// org-filter: the caller locked this conversation row in its own (org-checked or kernel) path
 export async function alreadySent(t: KernelTrx, conversationId: string, clientMessageId: string) {
   const row = await t
     .selectFrom("conversation_events")

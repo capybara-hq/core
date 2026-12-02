@@ -163,6 +163,9 @@ Rules:
    deployment (today's extension disable, item policy `disabled`), keeping its scope for later.
 5. An org admin's switch acts on what the scope offers: on a plugin it switches all components that
    follow the plugin; on a component, only that component (designer's call).
+   Amended by 2026-12-02-extension-switch-without-plugin-design.md: the extension follows this rule
+   too. Its org switch starts or stops the extension only, the plugin stays installed and its config
+   is kept; the plugin's switch is the only org switch that uninstalls.
 6. **Replaced concepts**: catalog item policy (`allow` / `needs_approval` / `disabled`) and org
    grants are replaced by scope and disable; `needs_approval` with grants maps to `named` with the
    granted orgs. Requests stay, with a new meaning (§5.1).
@@ -352,7 +355,7 @@ Workspace sidebar (decided via the mock): 新会话, 首页, Agents; 更多 hold
 | Page | Content |
 |---|---|
 | 插件 | What the org can use: platform plugins in scope and the org's own; state 已启用 / 未启用 / 等待超级管理员确认; 启用 and 组织配置; 上传插件包 (admins) |
-| 扩展 | Extensions in scope with the org switch and org config (today's `/settings/extensions` content); 已启用 · 平台统一 for `all` |
+| 扩展 | The extensions of the plugins installed in the org, plus those without a plugin path (required, config-declared, several sources), with the org switch (the extension only) and org config; 已启用 · 平台统一 for `all` (amended by 2026-12-02-extension-switch-without-plugin-design.md) |
 | 技能 | In-scope platform skills and the org's own, with switches; 新建技能, 上传 (.zip) |
 | 连接器 | The org's connectors; 从模板新建 lists the templates in scope |
 | Agent 模板 | In-scope templates and the org's own; 用它创建 Agent; 新建模板 |
@@ -523,7 +526,7 @@ they win. Cited in code and docs as "ruling <id>".
   Amended by 2026-11-24-plugin-pages-redesign-design.md §5.2.3: an update creates a connector for every added template in each org where the plugin is on (deferred until the connector plugin is on in that org, then created by the ensure job and the template-connector sweep).
 - **P2-10** An installed plugin with an on template lacking a connector is `needs_config` in the org,
   and `POST /orgs/:orgId/catalog/:itemId/connectors` creates the missing connectors (补充配置).
-  Amended by 2026-11-24-plugin-pages-redesign-design.md §5.2.3: plugin `needs_config` comes only from an invalid effective extension config; a missing template connector is created by install, upgrade, the ensure job, the sweep or the startup reconciler, so no plugin waits for one.
+  Amended by 2026-11-24-plugin-pages-redesign-design.md §5.2.3: plugin `needs_config` comes only from an invalid effective extension config; a missing template connector is created by install, upgrade, the ensure job or the cursor-based sweep, so no plugin waits for one.
 - **P2-11** (§9, goal 5) `GET admin/components` also lists org-owned skills and agent templates
   (owner = the org, read-only in the admin console), with the tabs 全部 / 平台 / 组织创建.
 - **P2-12** Scope sync failures are kept in `plugin_scope_sync_failures` (migration 0083), one row per

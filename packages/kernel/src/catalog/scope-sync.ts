@@ -6,6 +6,7 @@ import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
@@ -292,7 +293,7 @@ export class PluginScopeSync {
         waitMs: ORG_LOCK_WAIT_MS,
         ...(signal !== undefined && { signal }),
       },
-      () => this.syncRecorded(itemId, orgId, opts.finalTry === true),
+      () => withOrgScope(orgId, () => this.syncRecorded(itemId, orgId, opts.finalTry === true)),
     );
   }
 

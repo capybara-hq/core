@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { openInteractive } from "./reference-page";
 
 /**
  * The compact quick-return bar (responsive system spec §2.6, design spec §6.65) and the compact
@@ -53,8 +54,7 @@ for (const mode of MODES) {
           };
         });
       }
-      await page.goto("/dev/ui/pages/member-conversations");
-      await page.waitForLoadState("networkidle");
+      await openInteractive(page, "/dev/ui/pages/member-conversations");
       await page.evaluate(() => document.fonts.ready);
     });
 

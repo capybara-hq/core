@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { ApiTokensTable } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OrgLock } from "../orgs/org-lock.js";
@@ -74,14 +75,17 @@ export class ApiTokenService {
     input: { name: string; expiresAt?: Date | undefined },
   ): Promise<{ token: string; record: ApiTokenRecord }> {
     validate(input);
-    return this.insertToken("personal", {
-      account_id: accountId,
-      org_id: null,
-      role: null,
-      name: input.name,
-      created_by: accountId,
-      expires_at: input.expiresAt ?? null,
-    });
+    // org-filter: deployment-wide account token write with a null org_id.
+    return asPlatform("Create the account's personal token without an org", () =>
+      this.insertToken("personal", {
+        account_id: accountId,
+        org_id: null,
+        role: null,
+        name: input.name,
+        created_by: accountId,
+        expires_at: input.expiresAt ?? null,
+      }),
+    );
   }
 
   async createService(
@@ -165,45 +169,55 @@ export class ApiTokenService {
         ? "service"
         : undefined;
     if (!kind) return null;
-    // org-filter: lookup by the token's secret hash, before any org is known; the record carries
-    // the token's org (or none for a personal token)
-    const row = await this.db
-      .selectFrom("api_tokens")
-      .selectAll()
-      .where("token_hash", "=", sha256Hex(token))
-      .where("kind", "=", kind)
-      .where("revoked_at", "is", null)
-      .where((eb) => eb.or([eb("expires_at", "is", null), eb("expires_at", ">", sql<Date>`now()`)]))
-      .executeTakeFirst();
-    if (!row) return null;
-    // 节流：同一令牌 5 分钟内最多写一次 last_used_at
-    // org-filter: by primary key of the token just authenticated above
-    const touched = await this.db
-      .updateTable("api_tokens")
-      .set({ last_used_at: sql<Date>`now()` })
-      .where("id", "=", row.id)
-      .where((eb) =>
-        eb.or([
-          eb("last_used_at", "is", null),
-          eb("last_used_at", "<", sql<Date>`now() - interval '5 minutes'`),
-        ]),
-      )
-      .returning("last_used_at")
-      .executeTakeFirst();
-    const record = toRecord(row);
-    if (touched) record.lastUsedAt = touched.last_used_at;
-    return record;
+    return asPlatform("Authenticate the token before an org is known", async () => {
+      // org-filter: deployment-wide lookup by token hash before any org is known; the record carries
+      // the token's org (or none for a personal token)
+      const row = await this.db
+        .selectFrom("api_tokens")
+        .selectAll()
+        .where("token_hash", "=", sha256Hex(token))
+        .where("kind", "=", kind)
+        .where("revoked_at", "is", null)
+        .where((eb) =>
+          eb.or([eb("expires_at", "is", null), eb("expires_at", ">", sql<Date>`now()`)]),
+        )
+        .executeTakeFirst();
+      if (!row) return null;
+      // Touch the token at most once every five minutes.
+      // org-filter: deployment-wide update by primary key of the token authenticated above.
+      const touched = await this.db
+        .updateTable("api_tokens")
+        .set({ last_used_at: sql<Date>`now()` })
+        .where("id", "=", row.id)
+        .where((eb) =>
+          eb.or([
+            eb("last_used_at", "is", null),
+            eb("last_used_at", "<", sql<Date>`now() - interval '5 minutes'`),
+          ]),
+        )
+        .returning("last_used_at")
+        .executeTakeFirst();
+      const record = toRecord(row);
+      if (touched) record.lastUsedAt = touched.last_used_at;
+      return record;
+    });
   }
 
   /** 列出该 scope 下未吊销的令牌（含已过期），按创建时间升序。 */
   // org-filter: scoped() filters a service token by org_id and a personal one (org_id null) by
   // account_id
   async list(scope: Scope): Promise<ApiTokenRecord[]> {
-    const rows = await this.scoped(this.db.selectFrom("api_tokens").selectAll(), scope)
-      .where("revoked_at", "is", null)
-      .orderBy("created_at")
-      .orderBy("id")
-      .execute();
+    const read = () =>
+      this.scoped(this.db.selectFrom("api_tokens").selectAll(), scope)
+        .where("revoked_at", "is", null)
+        .orderBy("created_at")
+        .orderBy("id")
+        .execute();
+    // org-filter: deployment-wide account token lookup for personal tokens.
+    const rows =
+      "accountId" in scope
+        ? await asPlatform("List an account's personal tokens", read)
+        : await read();
     return rows.map(toRecord);
   }
 
@@ -211,13 +225,16 @@ export class ApiTokenService {
   // org-filter: scoped() filters a service token by org_id and a personal one (org_id null) by
   // account_id
   async revoke(id: string, scope: Scope): Promise<void> {
-    const r = await this.scoped(
-      this.db.updateTable("api_tokens").set({ revoked_at: sql<Date>`now()` }),
-      scope,
-    )
-      .where("id", "=", id)
-      .where("revoked_at", "is", null)
-      .executeTakeFirst();
+    const write = () =>
+      this.scoped(this.db.updateTable("api_tokens").set({ revoked_at: sql<Date>`now()` }), scope)
+        .where("id", "=", id)
+        .where("revoked_at", "is", null)
+        .executeTakeFirst();
+    // org-filter: deployment-wide account token revocation for personal tokens.
+    const r =
+      "accountId" in scope
+        ? await asPlatform("Revoke an account's personal token", write)
+        : await write();
     if (r.numUpdatedRows === 0n) throw new ApiError("token.not_found", "Token not found");
   }
 
@@ -232,15 +249,8 @@ export class ApiTokenService {
       .execute();
   }
 
-  // org-filter: personal tokens belong to the account, not an org (org_id null)
   async revokeAllPersonal(accountId: string): Promise<void> {
-    await this.db
-      .updateTable("api_tokens")
-      .set({ revoked_at: sql<Date>`now()` })
-      .where("kind", "=", "personal")
-      .where("account_id", "=", accountId)
-      .where("revoked_at", "is", null)
-      .execute();
+    await revokePersonalTokens(this.db, accountId);
   }
 
   private scoped<
@@ -272,4 +282,18 @@ export class ApiTokenService {
       .executeTakeFirstOrThrow();
     return { token, record: toRecord(row) };
   }
+}
+
+/** Revokes the account-wide credentials in the caller's transaction. */
+export async function revokePersonalTokens(db: KernelDb, accountId: string): Promise<void> {
+  await asPlatform("Revoke all personal tokens for an account", async () => {
+    // org-filter: deployment-wide account token revocation (personal tokens have a null org_id).
+    await db
+      .updateTable("api_tokens")
+      .set({ revoked_at: sql<Date>`now()` })
+      .where("kind", "=", "personal")
+      .where("account_id", "=", accountId)
+      .where("revoked_at", "is", null)
+      .execute();
+  });
 }

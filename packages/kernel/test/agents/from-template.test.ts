@@ -6,6 +6,7 @@ import { type PlanOptions, planFromTemplate } from "../../src/agents/from-templa
 import { PendingConnectorRequests } from "../../src/agents/pending-connector-requests.js";
 import { loadTemplates } from "../../src/agents/templates.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import {
   importSkill,
@@ -448,7 +449,9 @@ describe("creating an agent from a template", () => {
 
     // pending connectors are model-invisible; SendMessage comes with Agent; Bash cannot run
     // without a sandbox provider here, so it is not offered (and not reported)
-    const resolved = await env.k.app.get(ToolRegistry).forAgent(env.orgId, { ...d, source: "web" });
+    const resolved = await withOrgScope(env.orgId, () =>
+      env.k.app.get(ToolRegistry).forAgent(env.orgId, { ...d, source: "web" }),
+    );
     const keys = resolved.tools.map((t) => t.key);
     expect(keys).toEqual(
       expect.arrayContaining([

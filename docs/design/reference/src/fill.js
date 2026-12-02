@@ -315,7 +315,11 @@
     const accountMenu = o.accountMenu
       ? `<div class="r-menu r-account-menu" role="menu" aria-label="${esc(C.account)}"><div class="r-menu-note r-menu-note-head"><span class="r-conv-dot" data-tone="fail" aria-hidden="true"></span>连接已断开</div><div class="r-menu-item" role="menuitem">个人设置</div><div class="r-menu-item" role="menuitem">退出登录</div><div class="r-menu-note">v0.1.0 · UTC+8</div></div>`
       : "";
-    return `<aside class="r-sidebar" data-mode="${o.mode || "full"}">${top}${context}${navBlock}${middle}${adminEntry}${foot}${accountMenu}</aside>`;
+    const checklist = F.ONBOARDING_CHECKLIST_FIXTURE;
+    const onboarding = o.onboarding && !admin && !setup && !rail
+      ? `<button class="r-onboarding-entry" type="button" aria-label="${esc(checklist.title)} ${esc(checklist.progress)}"><span class="r-onboarding-label">${icon("list-checks")}<span>${esc(checklist.title)}</span><span class="r-onboarding-count">${esc(checklist.progress)}</span></span><progress max="${checklist.items.length}" value="${checklist.items.filter((item) => item.done).length}" aria-hidden="true"></progress></button>`
+      : "";
+    return `<aside class="r-sidebar" data-mode="${o.mode || "full"}"${onboarding ? " data-onboarding" : ""}>${top}${context}${navBlock}${middle}${onboarding}${adminEntry}${foot}${accountMenu}</aside>`;
   }
 
   // ── Page header, stat cards, action row ──────────────────────
@@ -685,7 +689,7 @@
     const size = Number(el.dataset.size || 16);
     const paths = ICONS[name];
     if (!paths) throw new Error(`unknown icon ${name}`);
-    const svg = `<svg class="cb-icon" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths.join("")}</svg>`;
+    const svg = `<svg class="cb-icon" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${size === 20 ? 1.2 : 1.5}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths.join("")}</svg>`;
     el.insertAdjacentHTML("afterend", svg);
     el.remove();
   }

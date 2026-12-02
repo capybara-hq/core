@@ -22,6 +22,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb, type SkillManifest } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_ROOT_LOGGER } from "../../src/infra/tokens.js";
 import type { KernelLogger } from "../../src/log.js";
 import { parseSlashCommand, SkillInvoker } from "../../src/skills/invoke.js";
@@ -110,7 +111,7 @@ beforeEach(async () => {
   vi.restoreAllMocks();
   await truncateTables(
     db,
-    "capybara.skill_change_requests, capybara.skill_versions, capybara.skills, capybara.catalog_items, capybara.sandboxes, capybara.attachments, capybara.approvals, capybara.tool_outputs, capybara.conversation_events, capybara.runs, capybara.conversations, capybara.agent_versions, capybara.agent_members, capybara.agents, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
+    "capybara.skill_change_requests, capybara.skill_versions, capybara.skills, capybara.catalog_items, capybara.attachments, capybara.approvals, capybara.tool_outputs, capybara.conversation_events, capybara.runs, capybara.conversations, capybara.agent_versions, capybara.agent_members, capybara.agents, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
   );
   const accounts = accountsFor(db);
   ownerId = (await accounts.createLocal({ login: "owner", password: PW, displayName: "O" })).id;
@@ -453,7 +454,7 @@ describe("GET …/agents/:agentId/invocable-skills", () => {
       root: "/Users/o/src/core",
       skills: [{ name: "fix-issue", description: "Fix an issue.", digest: "a".repeat(64) }],
     };
-    await log.append(conv, [{ type: "project_root", payload: project }]);
+    await withOrgScope(orgId, () => log.append(conv, [{ type: "project_root", payload: project }]));
     const listed = async (c?: string) => {
       const r = await list(agentId, c);
       expect(r.statusCode, r.body).toBe(200);
@@ -474,17 +475,19 @@ describe("GET …/agents/:agentId/invocable-skills", () => {
     // without the conversation: no project
     expect((await listed()).map((s) => s.name)).toEqual(["plain"]);
     // the project became unavailable: its skills stop applying
-    await log.append(conv, [
-      {
-        type: "project_root",
-        payload: {
-          project: "core",
-          root: project.root,
-          skills: [],
-          unavailable: { reason: "gone", message: "The project's root no longer exists." },
+    await withOrgScope(orgId, () =>
+      log.append(conv, [
+        {
+          type: "project_root",
+          payload: {
+            project: "core",
+            root: project.root,
+            skills: [],
+            unavailable: { reason: "gone", message: "The project's root no longer exists." },
+          },
         },
-      },
-    ]);
+      ]),
+    );
     expect((await listed(conv)).map((s) => s.name)).toEqual(["plain"]);
   });
 
@@ -513,16 +516,18 @@ describe("GET …/agents/:agentId/invocable-skills", () => {
 describe("POST …/messages with a project skill (project root spec §4.6)", () => {
   /** Appends a usable project_root naming `fix-issue` at `root`. */
   async function projectWith(conv: string, root: string) {
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "project_root",
-        payload: {
-          project: "proj",
-          root,
-          skills: [{ name: "fix-issue", description: "Fix it.", digest: "a".repeat(64) }],
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "project_root",
+          payload: {
+            project: "proj",
+            root,
+            skills: [{ name: "fix-issue", description: "Fix it.", digest: "a".repeat(64) }],
+          },
         },
-      },
-    ]);
+      ]),
+    );
   }
 
   // activated tree (permission activation L2): a person's send has no run to admit a device
@@ -772,15 +777,18 @@ describe("POST …/messages with skill", () => {
     });
     const agentId = await createAgent([s.id, missing.id]);
     const invoker = k.app.get(SkillInvoker);
-    const agent = (await agentsService().get(orgId, agentId, ownerId)).definition;
-    const r = await invoker.prepare({
-      orgId,
-      agentId,
-      accountId: ownerId,
-      agent,
-      name: "review",
-      args: "PR 4",
-    });
+    const agent = (await withOrgScope(orgId, () => agentsService().get(orgId, agentId, ownerId)))
+      .definition;
+    const r = await withOrgScope(orgId, () =>
+      invoker.prepare({
+        orgId,
+        agentId,
+        accountId: ownerId,
+        agent,
+        name: "review",
+        args: "PR 4",
+      }),
+    );
     expect(r.skill).toMatchObject({
       mode: "fork",
       agentType: "general-purpose",
@@ -793,14 +801,16 @@ describe("POST …/messages with skill", () => {
       '<skill_invocation name="review" version="1">\nReview PR 4.\n</skill_invocation>',
     );
     expect(r.warning).toBeUndefined();
-    const d = await invoker.prepare({
-      orgId,
-      agentId,
-      accountId: ownerId,
-      agent,
-      name: "deep",
-      args: "",
-    });
+    const d = await withOrgScope(orgId, () =>
+      invoker.prepare({
+        orgId,
+        agentId,
+        accountId: ownerId,
+        agent,
+        name: "deep",
+        args: "",
+      }),
+    );
     expect(d.skill.agentType).toBe("general-purpose");
     expect(d.warning).toBe(
       'Skill "deep" asked for sub-agent type "nobody", which this agent does not have; it ran as general-purpose.',
@@ -896,17 +906,20 @@ describe("SkillInvoker logging", () => {
     // the one SkillInvoker logs through the kernel logger
     const error = vi.spyOn(k.app.get<KernelLogger>(KERNEL_ROOT_LOGGER), "error");
     const invoker = k.app.get(SkillInvoker);
-    const agent = (await agentsService().get(orgId, agentId, ownerId)).definition;
+    const agent = (await withOrgScope(orgId, () => agentsService().get(orgId, agentId, ownerId)))
+      .definition;
     try {
       await expect(
-        invoker.prepare({
-          orgId,
-          agentId,
-          accountId: ownerId,
-          agent,
-          name: "fix-issue",
-          args: "1",
-        }),
+        withOrgScope(orgId, () =>
+          invoker.prepare({
+            orgId,
+            agentId,
+            accountId: ownerId,
+            agent,
+            name: "fix-issue",
+            args: "1",
+          }),
+        ),
       ).rejects.toMatchObject({ code: "storage.unavailable" });
       expect(error).toHaveBeenCalledWith("invoked skill unreadable", {
         orgId,

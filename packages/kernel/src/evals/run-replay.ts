@@ -224,7 +224,7 @@ export class EvalReplaySeeder {
       .forShare()
       .executeTakeFirst();
     if (!live) throw new ReplayClaimLost();
-    await this.db
+    const seeded = await this.db
       .insertInto("conversations")
       .values({
         id: conversationId,
@@ -237,13 +237,15 @@ export class EvalReplaySeeder {
         eval_run_id: evalRunId,
         source: p.source,
       })
-      .execute();
+      .returning("org_id")
+      .executeTakeFirstOrThrow();
     for (let i = 0; i < p.seeds.length; i += SEED_BATCH) {
       await this.db
         .insertInto("conversation_events")
         .values(
           p.seeds.slice(i, i + SEED_BATCH).map((e: SnapshotEvent) => ({
             conversation_id: conversationId,
+            org_id: seeded.org_id,
             seq: e.seq,
             type: e.type,
             run_id: e.runId,

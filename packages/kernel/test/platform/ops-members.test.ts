@@ -20,6 +20,7 @@ import {
   waitFor,
   waitForTerminal,
 } from "../helpers/runs.js";
+import { inTestOperationScope } from "./operation-scope.js";
 
 /**
  * Member management through the `Platform` tool (platform web parity spec §7.2, maintainer decision
@@ -80,15 +81,18 @@ const ctxOf = (accountId: string, over: Partial<OperationContext> = {}): Operati
 /** Parses like the tool does, then runs; a service refusal becomes the tool's error. */
 const run = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
-    throw toToolError(e, (code) => nextStepFor(o.errors, code, "orgAdmin"));
-  });
+  return inTestOperationScope(o, ctx, () => o.run(o.input.parse(input), ctx)).catch(
+    (e: unknown) => {
+      throw toToolError(e, (code) => nextStepFor(o.errors, code, "orgAdmin"));
+    },
+  );
 };
 
 const precheck = async (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  if (o.precheck === undefined) throw new Error(`${id} has no precheck`);
-  return o.precheck(o.input.parse(input), ctx);
+  const check = o.precheck;
+  if (check === undefined) throw new Error(`${id} has no precheck`);
+  return inTestOperationScope(o, ctx, () => check(o.input.parse(input), ctx));
 };
 
 const roleIn = async (accountId: string) =>

@@ -129,19 +129,19 @@ export const PERMISSION_FIXTURE = {
       id: "request-approval",
       label: "请求批准",
       icon: "hand",
-      description: "每个审批都先问你。",
+      description: "每一步都先问你",
     },
     {
       id: "approve-for-me",
       label: "帮我批准",
       icon: "shield-check",
-      description: "审查模型替你判断，拿不准时问你。",
+      description: "审查模型替你判断，拿不准再问你",
     },
     {
       id: "full-access",
       label: "自动模式",
       icon: "lock-open",
-      description: "不再询问，智能体可以自由操作；需要别人批准的、需要你输入密钥的仍会出现。",
+      description: "不再询问，需要密钥或他人批准时除外",
       // the device's check is still running: a transient tag, the profile stays choosable
       tag: "检查中",
     },
@@ -156,7 +156,7 @@ export const PERMISSION_FIXTURE = {
  */
 export const MODE_MENU_FIXTURE = {
   label: "权限",
-  hint: "⇧Tab 切换",
+  hint: { keys: ["⇧", "Tab"], text: "切换" },
   selected: "approve-for-me",
   /** The effort label; the efforts and the chosen one are the selected model's (`CONV_FIXTURE`). */
   effortLabel: "思考档位",

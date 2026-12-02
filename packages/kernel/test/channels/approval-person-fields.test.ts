@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { defineOperation, type PlatformOperation } from "../../src/platform/operation.js";
 import { personFieldParams, secretFieldsOf } from "../../src/platform/person-fields.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
@@ -324,21 +325,23 @@ describe("secure input requests in IM", () => {
     ).org_id;
     const binds = () => sentTo("dm-u-owner").filter((s) => cardOf(s)?.kind === "bind").length;
     const before = binds();
-    const asked = await k.app.get(ApprovalsService).requestSecureInput({
-      attempt: 1,
-      orgId,
-      conversationId: conv,
-      runId: run.id,
-      step: 1,
-      callId: "c-secure-input",
-      toolKey: `Platform:${OP}`,
-      specHash: "hash-1",
-      connectorId: null,
-      input: { action: "call", operation: OP, params: { askPerson: ["apiKey"] } },
-      requestedFor: run.trigger_account_id,
-      target: { zh: "探针配置", en: "Probe config" },
-      personFields: secretFieldsOf(TARGET_SCHEMA, new Set()).fields.slice(0, 1),
-    });
+    const asked = await withOrgScope(orgId, () =>
+      k.app.get(ApprovalsService).requestSecureInput({
+        attempt: 1,
+        orgId,
+        conversationId: conv,
+        runId: run.id,
+        step: 1,
+        callId: "c-secure-input",
+        toolKey: `Platform:${OP}`,
+        specHash: "hash-1",
+        connectorId: null,
+        input: { action: "call", operation: OP, params: { askPerson: ["apiKey"] } },
+        requestedFor: run.trigger_account_id,
+        target: { zh: "探针配置", en: "Probe config" },
+        personFields: secretFieldsOf(TARGET_SCHEMA, new Set()).fields.slice(0, 1),
+      }),
+    );
     await waitFor(async () => binds() > before, 10_000, "bind card");
     const sent = sentTo("dm-u-owner")
       .filter((s) => cardOf(s)?.kind === "bind")

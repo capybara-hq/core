@@ -9,6 +9,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import type { ConnectorAuth } from "./credentials.js";
+import { readOrgToolPolicies } from "./org-tool-policies.js";
 import { policyFromAnnotations, type ToolPolicy } from "./registry.js";
 
 /**
@@ -125,17 +126,21 @@ export class ConnectorAccountPolicies {
           .execute()
       ).map((r) => [r.tool_name, r.policy]),
     );
+    const orgRules = new Map(
+      (await readOrgToolPolicies(this.db, orgId)).map((rule) => [rule.toolKey, rule.policy]),
+    );
     return tools.map((t) => {
       const spec = t.spec as ToolSpec;
+      const key = connectorToolKey(c.slug, t.name);
       const locked: MemberPolicyLock | null =
         t.status !== "enabled" || t.missing_since !== null
           ? "disabled"
-          : t.default_policy === "deny"
+          : t.default_policy === "deny" || orgRules.get(key) === "deny"
             ? "org_deny"
             : null;
       return {
         name: t.name,
-        key: connectorToolKey(c.slug, t.name),
+        key,
         title: typeof spec.title === "string" ? spec.title : null,
         description: spec.description,
         defaultPolicy: t.default_policy,

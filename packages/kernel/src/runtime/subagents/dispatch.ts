@@ -4,7 +4,7 @@ import { sql } from "kysely";
 import type { AgentDefinition } from "../../agents/definition.js";
 import type { EventLog } from "../../conversations/event-log.js";
 import type { ConversationEvent, EventPayload } from "../../conversations/events.js";
-import type { ConversationKind, KernelSchemaDb } from "../../db/kernel-schema.js";
+import type { KernelSchemaDb } from "../../db/kernel-schema.js";
 import { audit } from "../../identity/audit.js";
 import type { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import type { ModelPurposesService } from "../../models/purposes.js";
@@ -18,7 +18,7 @@ import {
 } from "../../tools/builtins/agent.js";
 import type { ToolStepContext } from "../../tools/pipeline.js";
 import type { ProviderRegistry } from "../providers.js";
-import { ACTIVE_RUN_STATUSES, type RunJobData, runJobId } from "../run-jobs.js";
+import { ACTIVE_RUN_STATUSES, type RunJobs, runJobId } from "../run-jobs.js";
 import { childResult, type DispatchRow, finishedEvent } from "./child.js";
 import {
   type CheckedOrgAgent,
@@ -48,7 +48,7 @@ export interface DispatchDeps {
    * Owes a child run's job in the dispatch's transaction (`RunJobs.owe`: on the sub-agent run
    * queue, `kind` is always `subagent`); false when the job id is already owed.
    */
-  owe: (data: RunJobData, jobId: string, kind: ConversationKind, orgId: string) => Promise<boolean>;
+  owe: RunJobs["owe"];
   log: Pick<Logger, "error" | "warn">;
   /** Renders a template's skills into the child's first messages ({@link templateSkillMessages}). */
   invoker: Pick<SkillInvoker, "renderTask">;
@@ -63,12 +63,16 @@ export interface DispatchDeps {
   ) => Promise<DispatchCommit | null>;
 }
 
+/** Apply the tool admission fence to the one transaction that writes this dispatch. */
+export type DispatchAdmission = <T>(commit: () => Promise<T>) => Promise<T>;
+
 /** One dispatch's call. */
 export interface DispatchArgs {
   ctx: ToolStepContext;
   callId: string;
   input: AgentToolInputT;
   forSkill?: SkillForkDispatch;
+  admit?: DispatchAdmission;
   /**
    * The `Agent` call's own record (not for a fork invocation): the logged key its `tool_result`
    * keeps (the rc `agent` for a call logged before the rename), the `tool.called` audit's
@@ -440,6 +444,7 @@ const isActiveStatus = (status: string): boolean =>
  * key), so the `deliver-to-parent` job never delivers it a second time. Null when the parent already
  * has a delivery for the run (it carries the result) or the run has no terminal event yet.
  */
+// org-filter: row is a kernel-written dispatch row for the caller's org-scoped parent conversation
 async function rcFinishedResult(
   d: Pick<DispatchDeps, "db" | "eventLog">,
   row: DispatchRow,
@@ -717,7 +722,8 @@ export async function commit(
   child: ChildWriter,
 ): Promise<DispatchOutcome | null> {
   const { ctx } = a;
-  const out = await d.commitDispatch(a, plan, child);
+  const write = () => d.commitDispatch(a, plan, child);
+  const out = await (a.admit === undefined ? write() : a.admit(write));
   if (out === null) return null;
   if (out.kind === "existing") {
     // the child's job was owed with the first dispatch (a still queued child has it)

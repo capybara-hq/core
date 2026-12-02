@@ -14,6 +14,7 @@ import type { ConversationEvent, EventPayload } from "../../../src/conversations
 import { type KernelSchemaDb, kernelDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
 import { KernelConfigService } from "../../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { BUDGET_WRAP_UP_REMINDER } from "../../../src/runtime/model-call.js";
 import { SUBAGENT_RUN_QUEUE_NAME } from "../../../src/runtime/run-queue.js";
 import { StepLog } from "../../../src/runtime/step-log.js";
@@ -199,7 +200,7 @@ beforeEach(async () => {
   await subQueue.resume();
   await truncateTables(
     db,
-    "capybara.deployment_settings, capybara.audit_events, capybara.subagent_dispatches, capybara.sandboxes, capybara.approvals, capybara.tool_outputs, capybara.conversation_events, capybara.runs, capybara.conversations, capybara.agent_versions, capybara.agent_members, capybara.agents, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
+    "capybara.deployment_settings, capybara.audit_events, capybara.subagent_dispatches, capybara.approvals, capybara.tool_outputs, capybara.conversation_events, capybara.runs, capybara.conversations, capybara.agent_versions, capybara.agent_members, capybara.agents, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
   );
   capture.reset();
   scriptRules([]);
@@ -362,40 +363,42 @@ async function dispatchFrom(
   } as unknown as ToolStepContext;
   // the kernel's dispatch transaction, owing no run job: these children never run
   const commitDispatch = commitDispatchOwing(k.app, eventLog, async () => true);
-  const out = await commitDispatch(
-    { ctx, callId: randomUUID(), input: { description: "Task", prompt: "p" } as AgentToolInputT },
-    {
-      childConversationId: childConv,
-      agentType: "general-purpose",
-      source: "general",
-      agentId,
-      agentVersion: 1,
-      resumed: false,
-      model: { provider: "model-script", model: "script-1" },
-      tierFallback: false,
-    },
-    async (t) => {
-      await t
-        .insertInto("conversations")
-        .values({
-          id: childConv,
-          org_id: orgId,
-          agent_id: agentId,
-          account_id: account,
-          kind: "subagent",
-          source: "subagent",
-          parent_conversation_id: conv,
-          subagent_type: "general-purpose",
-        })
-        .execute();
-      const [task] = await eventLog.appendIn(childConv, [
-        {
-          type: "user_message",
-          payload: { content: [{ type: "text", text: "p" }], authorAccountId: account },
-        },
-      ]);
-      return task ?? null;
-    },
+  const out = await withOrgScope(orgId, () =>
+    commitDispatch(
+      { ctx, callId: randomUUID(), input: { description: "Task", prompt: "p" } as AgentToolInputT },
+      {
+        childConversationId: childConv,
+        agentType: "general-purpose",
+        source: "general",
+        agentId,
+        agentVersion: 1,
+        resumed: false,
+        model: { provider: "model-script", model: "script-1" },
+        tierFallback: false,
+      },
+      async (t) => {
+        await t
+          .insertInto("conversations")
+          .values({
+            id: childConv,
+            org_id: orgId,
+            agent_id: agentId,
+            account_id: account,
+            kind: "subagent",
+            source: "subagent",
+            parent_conversation_id: conv,
+            subagent_type: "general-purpose",
+          })
+          .execute();
+        const [task] = await eventLog.appendIn(childConv, [
+          {
+            type: "user_message",
+            payload: { content: [{ type: "text", text: "p" }], authorAccountId: account },
+          },
+        ]);
+        return task ?? null;
+      },
+    ),
   );
   return { out, childConv };
 }
@@ -593,20 +596,22 @@ describe("tree budget", () => {
     }
 
     // the grandchild's usage is counted on the root run, not on the child run that dispatched it
-    await k.app.get(StepLog).appendCounted(fromChild.childConv, { parentRunId: child.run }, [
-      {
-        type: "usage",
-        payload: {
-          step: 0,
-          provider: "model-script",
-          model: "script-1",
-          inputTokens: 20_000,
-          outputTokens: 0,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
+    await withOrgScope(orgId, () =>
+      k.app.get(StepLog).appendCounted(fromChild.childConv, { parentRunId: child.run }, [
+        {
+          type: "usage",
+          payload: {
+            step: 0,
+            provider: "model-script",
+            model: "script-1",
+            inputTokens: 20_000,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          },
         },
-      },
-    ]);
+      ]),
+    );
     const counters = await db
       .selectFrom("runs")
       .select(["id", "subagent_tokens_used"])

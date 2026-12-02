@@ -15,7 +15,7 @@ import { ToolsModule } from "./tools.module.js";
 /**
  * The consumer of {@link TOOL_WATCH_QUEUE} (`cap-kernel-tool-watch`, its own worker so a slow
  * device never delays the maintenance queue): each `tool-watch` job polls one watched question's
- * watcher through {@link ToolWatchService}, inside `runJob` with the job's org scope.
+ * watcher through {@link ToolWatchService}, scoped to the stored question's org.
  * Concurrency `tools.watchConcurrency` (polls are I/O-bound). Worker role only
  * (`ToolWatchWorkersModule`); built with `autorun: false` and started by the worker role after the
  * extensions loaded, so the watchers are registered.

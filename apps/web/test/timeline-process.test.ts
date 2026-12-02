@@ -48,7 +48,7 @@ const calls = (seq: number, list: { id: string; name: string; input: unknown }[]
   });
 const step = (seq: number, content: unknown[], s = 0) =>
   ev(seq, "assistant_message", { step: s, stopReason: "end_turn", content });
-const answer = (seq: number, text: string) => step(seq, [{ type: "text", text }]);
+const answer = (seq: number, text: string, s = 0) => step(seq, [{ type: "text", text }], s);
 const result = (
   seq: number,
   callId: string,
@@ -363,7 +363,71 @@ describe("groupProcess", () => {
     expect(block(resumed, 1).state).toBe("running");
   });
 
-  it("a reply splits the process while a tool's files and output card stay after it", () => {
+  it("splits a run at each file delivery and keeps block keys as generated images arrive", () => {
+    const image = (seq: number, callId: string, id: string) =>
+      ev(seq, "artifact_created", {
+        callId,
+        artifactId: id,
+        name: `${id}.png`,
+        contentType: "image/png",
+        size: 10,
+        sourcePath: `/work/${id}.png`,
+      });
+    const generating = [
+      runStarted(1),
+      step(2, [{ type: "tool_call", id: "gen", name: "GenerateImage", input: { prompt: "cat" } }]),
+      ev(3, "tool_call_started", { step: 0, callId: "gen", toolKey: "GenerateImage" }),
+    ];
+    const firstDelivery = [...generating, image(4, "gen", "first")];
+    const live = [
+      ...firstDelivery,
+      result(5, "gen", "GenerateImage"),
+      step(6, [{ type: "tool_call", ...bash("b") }], 1),
+      image(7, "b", "second"),
+      result(8, "b", "Bash", { step: 1 }),
+      answer(9, "Here are both images.", 1),
+    ];
+    const before = build(generating);
+    const after = build(firstDelivery);
+    expect(before.map((e) => [e.kind, e.key])).toEqual(after.map((e) => [e.kind, e.key]));
+    expect(before[1]).toMatchObject({ kind: "files", images: [{ kind: "generating" }] });
+    expect(after[1]).toMatchObject({
+      kind: "files",
+      images: [{ kind: "image", file: { id: "first" } }],
+    });
+    expect(after[1]?.key).toBe(`${block(after).steps[0]?.key}:files`);
+
+    const running = groupProcess(buildTimeline(live, [], INFO, "en"), runStats(live));
+    expect(kinds(running)).toEqual(["process", "files", "process", "files", "prose"]);
+    expect(blocks(running).map((b) => [b.key, b.state, b.durationMs])).toEqual([
+      ["pr1:0", "running", null],
+      ["pr1:1", "running", null],
+    ]);
+    expect(blocks(running).map((b) => b.steps)).toMatchObject([
+      [{ kind: "tools", rows: [{ callId: "gen" }] }],
+      [{ kind: "tools", rows: [{ callId: "b" }] }],
+    ]);
+    expect(block(running).clock).toBeNull();
+    expect(block(running, 1).clock).not.toBeNull();
+
+    const done = build([...live, runFinished(10)]);
+    expect(kinds(done)).toEqual(["process", "files", "process", "files", "prose", "run"]);
+    expect(blocks(done).map((b) => b.key)).toEqual(blocks(running).map((b) => b.key));
+    expect(blocks(done).map((b) => b.state)).toEqual(["finished", "finished"]);
+    expect(block(done).durationMs).toBeNull();
+    expect(block(done, 1).durationMs).toBeGreaterThan(0);
+
+    const waitingForNextStep = live.slice(0, 5);
+    const planning = groupProcess(
+      buildTimeline(waitingForNextStep, [], INFO, "en"),
+      runStats(waitingForNextStep),
+      true,
+    );
+    expect(kinds(planning)).toEqual(["process", "files", "process"]);
+    expect(block(planning, 1)).toMatchObject({ key: "pr1:1", planning: true });
+  });
+
+  it("a reply, a file delivery and an output card each split the process", () => {
     const out = build([
       user(1, "go"),
       runStarted(2),
@@ -379,16 +443,13 @@ describe("groupProcess", () => {
       result(5, "a", "Bash", { card: { plugin: "charts", view: "chart" } }),
       step(6, [{ type: "tool_call", ...bash("b") }], 1),
       result(7, "b", "Bash"),
-      answer(8, "Report ready."),
+      answer(8, "Report ready.", 2),
       step(9, [{ type: "tool_call", ...bash("c") }], 3),
     ]);
-    expect(kinds(out)).toEqual(["user", "process", "files", "card", "prose", "process"]);
-    expect(kinds(railItems(block(out, 0), () => undefined).items)).toEqual([
-      "narration",
-      "tool",
-      "tool",
-    ]);
+    expect(kinds(out)).toEqual(["user", "process", "files", "card", "process", "prose", "process"]);
+    expect(kinds(railItems(block(out, 0), () => undefined).items)).toEqual(["narration", "tool"]);
     expect(kinds(block(out, 1).steps)).toEqual(["tools"]);
+    expect(kinds(block(out, 2).steps)).toEqual(["tools"]);
   });
 
   it("parallel sub-agents end the block, a single sync one is a step", () => {
@@ -556,7 +617,7 @@ describe("groupProcess", () => {
     expect(out[3]).toMatchObject({ kind: "approval", item: { decided: null } });
   });
 
-  it("two handoffs merge into one pending entry", () => {
+  it("adjacent handoffs merge into one pending entry; a later one stands at its place", () => {
     const view = (en: string) => ({
       kind: "handoff" as const,
       title: { zh: en, en },
@@ -577,8 +638,8 @@ describe("groupProcess", () => {
     const pending = out[2];
     expect(pending?.kind === "pending" && pending.items.map((i) => i.callId)).toEqual(["p1", "p2"]);
 
-    // one turn split by a sub-agent group and a queued message: still one pending entry, after
-    // the blocking cards of the turn's last block
+    // a turn split by a sub-agent group and a queued message: each handoff ends its block where it
+    // was made, the steps after it open a new block (#1231)
     const agent = (id: string) => ({ id, name: "Agent", input: { description: id, prompt: "p" } });
     const split = build([
       user(1, "set up"),
@@ -603,14 +664,20 @@ describe("groupProcess", () => {
     expect(kinds(split)).toEqual([
       "user",
       "process",
+      "pending",
       "subagents",
       "user",
       "process",
-      "approval",
       "pending",
+      "process",
+      "approval",
     ]);
-    const merged = split.at(-1);
-    expect(merged?.kind === "pending" && merged.items.map((i) => i.callId)).toEqual(["p1", "p2"]);
+    const pendings = split.filter((e) => e.kind === "pending");
+    expect(pendings.map((e) => e.kind === "pending" && e.items.map((i) => i.callId))).toEqual([
+      ["p1"],
+      ["p2"],
+    ]);
+    expect(blocks(split).map((b) => b.state)).toEqual(["running", "running", "waiting"]);
 
     // the next turn's handoffs are a pending entry of their own
     const next = build([
@@ -625,7 +692,7 @@ describe("groupProcess", () => {
     expect(kinds(next).filter((k) => k === "pending")).toHaveLength(2);
   });
 
-  it("order outside: block, blocking, pending, files, answer", () => {
+  it("order outside: block, blocking, then files, output cards and pending actions", () => {
     const events = [
       user(1, "go"),
       runStarted(2),
@@ -657,12 +724,12 @@ describe("groupProcess", () => {
     ];
     // the device code's call is still running: it waits for the person, outside the block
     const live = build(events.slice(0, 7));
-    expect(kinds(live)).toEqual(["user", "process", "device-code", "pending", "files", "card"]);
+    expect(kinds(live)).toEqual(["user", "process", "device-code", "files", "card", "pending"]);
     expect(block(live).state).toBe("waiting");
 
     // its call ended (the code was used): it folds into the rail like a decided approval
     const out = build(events);
-    expect(kinds(out)).toEqual(["user", "process", "pending", "files", "card", "prose", "run"]);
+    expect(kinds(out)).toEqual(["user", "process", "files", "card", "pending", "prose", "run"]);
     expect(kinds(block(out).steps)).toEqual(["tools", "decided"]);
   });
 
@@ -821,7 +888,8 @@ describe("groupProcess", () => {
     ];
     const timeline = buildTimeline(events, [], INFO, "en");
     const cards = timeline.filter((e) => e.kind === "card");
-    expect(cards.map((c) => c.kind === "card" && c.placement)).toEqual(["output", "process"]);
+    // the rail's cards first, then what ends the block
+    expect(cards.map((c) => c.kind === "card" && c.placement)).toEqual(["process", "output"]);
 
     const out = groupProcess(timeline);
     // the card without a placement is an output card, after the block
@@ -858,7 +926,7 @@ describe("groupProcess", () => {
     expect(out[2]?.key).not.toBe(block(out).steps[2]?.key);
 
     // an answer after the narration: nothing promoted
-    const answered = build([...events.slice(0, 6), answer(7, "Here."), runFinished(8)]);
+    const answered = build([...events.slice(0, 6), answer(7, "Here.", 2), runFinished(8)]);
     expect(kinds(answered)).toEqual(["user", "process", "prose", "run"]);
     expect(answered[2]).toMatchObject({ text: "Here." });
 
@@ -1036,7 +1104,7 @@ describe("rail sections by task list item (#924)", () => {
       ...todo(11, "t2", list(["Read", "done"], ["Write", "doing"])),
       ...work(13, "w3"),
       ...todo(15, "t3", list(["Read", "done"], ["Write", "done"])),
-      answer(17, "Done."),
+      answer(17, "Done.", 17),
       runFinished(18),
     ];
     const b = block(build(events));
@@ -1077,7 +1145,7 @@ describe("rail sections by task list item (#924)", () => {
       ev(7, "model_call", { step: 1, provider: "p", model: "m", request: req(6) }),
       ...work(8, "w1"),
       ...todo(10, "t2", list(["Read", "done"], ["Write", "done"])),
-      answer(12, "Done."),
+      answer(12, "Done.", 12),
       runFinished(13),
     ];
     const out = build(events);

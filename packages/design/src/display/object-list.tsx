@@ -30,14 +30,14 @@ export type ObjectRowProps = {
    * avatar-tile rule); `image`, for a thing a plugin brings (a channel, an extension, a model
    * provider), the plugin's declared icon at 24 on the tile, the initial when it fails to load
    * (maintainer decision 2026-11-08); `icon` only for rows that are steps, not objects; `warn`
-   * when it needs attention. `avatar` (an agent's row): its `Avatar` at 28 (§6.30) in the mark's
+   * when it needs attention or `ok` for a completed step. `avatar` (an agent's row): its `Avatar` at 28 (§6.30) in the mark's
    * 36 px place; `null` draws the initial square.
    */
   mark: {
     text?: string;
     image?: string | null;
     icon?: IconName;
-    tone?: "neutral" | "warn";
+    tone?: "neutral" | "warn" | "ok";
     avatar?: AvatarValue;
   };
   name: string;

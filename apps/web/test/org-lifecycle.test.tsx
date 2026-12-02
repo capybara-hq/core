@@ -8,6 +8,7 @@ import type { OrgRole } from "../src/lib/members";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
+import { ORG_SETTINGS } from "./support/org-settings";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { optionValues, pickOption } from "./support/select";
@@ -146,7 +147,7 @@ describe("退出组织", () => {
 describe("删除组织 (组织设置 · 通用)", () => {
   const api = () =>
     stubApi({
-      [`GET ${O}/settings`]: () => json(200, { settings: { toolSearch: "on", locale: "en" } }),
+      [`GET ${O}/settings`]: () => json(200, ORG_SETTINGS),
       [`GET ${O}/ui/contributions`]: () => json(200, { items: [] }),
       [`GET ${O}/network-allowances`]: () => json(200, { allowances: [] }),
       [`DELETE ${O}`]: () => noContent(),
@@ -205,7 +206,7 @@ describe("删除组织 (组织设置 · 通用)", () => {
 describe("删除组织 errors", () => {
   it("a refusal shows the localized message in the dialog, not the kernel's English", async () => {
     stubApi({
-      [`GET ${O}/settings`]: () => json(200, { settings: { toolSearch: "on", locale: "en" } }),
+      [`GET ${O}/settings`]: () => json(200, ORG_SETTINGS),
       [`GET ${O}/ui/contributions`]: () => json(200, { items: [] }),
       [`GET ${O}/network-allowances`]: () => json(200, { allowances: [] }),
       [`DELETE ${O}`]: () =>
@@ -268,7 +269,7 @@ describe("服务令牌", () => {
     api();
     resetNavigation("/settings/organization");
     stubApi({
-      [`GET ${O}/settings`]: () => json(200, { settings: { toolSearch: "on", locale: "en" } }),
+      [`GET ${O}/settings`]: () => json(200, ORG_SETTINGS),
       [`GET ${O}/ui/contributions`]: () => json(200, { items: [] }),
       [`GET ${O}/network-allowances`]: () => json(200, { allowances: [] }),
     });

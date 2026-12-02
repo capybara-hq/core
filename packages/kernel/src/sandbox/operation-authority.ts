@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   instanceSupported,
   type PermissionProfile,
+  type ProjectReachAuthority,
   parseSandboxBrowseScope,
   parseSandboxOperationScope,
   type SandboxActor,
@@ -35,6 +36,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { narrowReadRoots } from "./browse-roots.js";
 import type { DeviceSandbox } from "./device-sandbox.js";
 import { hostGrantable } from "./device-sandbox.js";
+import { DEFAULT_ALLOWED_PROFILES } from "./device-sandbox-settings.js";
 import {
   type KernelReadMethod,
   type KernelReadRoute,
@@ -104,6 +106,7 @@ export interface PermissionScopeFacts {
   /** The provider's boundary: an `instance` device's scope is its whole filesystem. */
   boundary: SandboxBoundary;
   outsideSandboxCeiling: boolean;
+  projectReach?: ProjectReachAuthority;
   /**
    * An approved per-call sandbox escalation of this exact call (its immutable call grant): the
    * operation runs outside the sandbox, within the device's outside-sandbox ceiling, under any
@@ -201,6 +204,7 @@ export function intersectPermissionScope(f: PermissionScopeFacts): SandboxOperat
     profile: f.profile,
     actor: f.actor,
     tag: f.tag,
+    ...(f.projectReach !== undefined && { projectReach: f.projectReach }),
     filesystem: escalated
       ? { kind: "device" }
       : f.boundary === "instance"
@@ -247,6 +251,7 @@ export class SandboxOperationAuthority {
     ctx: { orgId: string; deviceId: string; accountId: string },
     signal: AbortSignal,
     narrow?: { readRoots: readonly string[] },
+    preflight = false,
   ): Promise<SandboxBrowseScope> {
     signal.throwIfAborted();
     await this.locks.acquire({ orgId: ctx.orgId, deviceId: ctx.deviceId }, { kind: "admit" });
@@ -271,6 +276,9 @@ export class SandboxOperationAuthority {
       );
     const operationId = randomUUID();
     const vector = await this.epochs.readLocked({ orgId: ctx.orgId, deviceId: ctx.deviceId });
+    const projectReach = preflight
+      ? undefined
+      : await this.facts.projectReachAuthority(ctx.orgId, ctx.deviceId, scope.projectReach);
     return parseSandboxBrowseScope({
       operationId,
       deviceId: ctx.deviceId,
@@ -278,6 +286,7 @@ export class SandboxOperationAuthority {
       admitBeforeMs: Date.now() + 30000,
       ceilingRevision: permissionScopeHash(vector),
       readRoots,
+      ...(projectReach !== undefined && { projectReach }),
       tag: operationId,
     });
   }
@@ -332,6 +341,7 @@ export class SandboxOperationAuthority {
       undefined,
       crossing === undefined ? {} : { crossing },
     );
+    // org-filter: snapshot verified ctx.holderConversationId in ctx.orgId above
     const messages = await this.db
       .selectFrom("conversation_events")
       .select("payload")
@@ -377,6 +387,7 @@ export class SandboxOperationAuthority {
     const f = await this.snapshot(ctx, call, signal, (grant) => {
       networkGrant = grant;
     });
+    // org-filter: snapshot verified ctx.holderConversationId in ctx.orgId above
     const started = await this.db
       .selectFrom("conversation_events")
       .select("payload")
@@ -662,6 +673,7 @@ export class SandboxOperationAuthority {
       network: isExecutionMethod(operation) ? (f.network ?? "none") : "none",
       boundary: f.boundary ?? "operation",
       outsideSandboxCeiling: f.outsideSandboxCeiling,
+      ...(f.projectReach !== undefined && { projectReach: f.projectReach }),
       ...(escalated ? { escalated: true } : {}),
     });
   }
@@ -776,6 +788,9 @@ export class SandboxOperationAuthority {
             })
           : null;
     const vector = await this.epochs.readLocked(subject);
+    const projectReach = withheld
+      ? undefined
+      : await this.facts.projectReachAuthority(ctx.orgId, ctx.deviceId, sandbox.projectReach);
     signal.throwIfAborted();
     if (!view.scopeRevision)
       throw new ApiError("forbidden", "Device permission scope is unavailable");
@@ -798,6 +813,7 @@ export class SandboxOperationAuthority {
       network: sandboxNetworkOf(sandbox, applied?.outerNetwork),
       boundary: sandbox.boundary,
       outsideSandboxCeiling: view.outsideSandboxCeiling,
+      ...(projectReach !== undefined && { projectReach }),
       // the view keeps Full access only while its consent covers the device's ceilings
       fullConsent: view.profile === "full-access",
       unattended,
@@ -1050,9 +1066,14 @@ export class SandboxOperationAuthority {
         scope: null,
       });
     const { view, access } = await this.facts.viewWithAccess(input.orgId, input.accountId, root);
+    const profileCeiling =
+      view.allowedProfiles.length !== DEFAULT_ALLOWED_PROFILES.length
+        ? { allowedProfiles: view.allowedProfiles }
+        : {};
     if (root.device_id === null || access === "no-device")
       return parse({
         ...header,
+        ...profileCeiling,
         profileRevision: root.permission_revision,
         selectedProfile: root.permission_profile,
         effectiveProfile: null,
@@ -1097,6 +1118,7 @@ export class SandboxOperationAuthority {
     const effectiveProfile: PermissionProfile = scheduled ? "request-approval" : view.profile;
     const known = {
       ...header,
+      ...profileCeiling,
       profileRevision: root.permission_revision,
       selectedProfile: root.permission_profile,
       effectiveProfile,
@@ -1130,6 +1152,8 @@ export class SandboxOperationAuthority {
         holderConversationId: input.conversationId,
         runId: input.runId,
       });
+      if (base.sandbox.projectReach !== undefined)
+        await this.facts.projectReachAuthority(input.orgId, deviceId, base.sandbox.projectReach);
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       return without("unsupported", error.message);
@@ -1182,6 +1206,8 @@ export class SandboxOperationAuthority {
         network: { kind: network.kind, hostsCount: hosts.length },
         // an instance boundary has no outside: its instance is the outermost boundary
         outsideSandbox: box.boundary === "operation" && box.outsideSandbox,
+        ...(box.projectReach &&
+          box.projectReach !== "machine" && { projectReach: box.projectReach }),
         outerNetwork: applied.outerNetwork,
         // a host is granted per call only where each operation carries its own network (an
         // operation boundary whose provider reports `perOperationHosts`)

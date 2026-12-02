@@ -11,6 +11,7 @@ import { TITLE_QUEUE } from "../conversations/titles.js";
 import { EVAL_QUEUE_NAME } from "../evals/jobs.js";
 import { LIFECYCLE_QUEUE } from "../extensions/lifecycle-hooks.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { type LiveReplica, ReplicaPresence } from "../infra/presence/replica-presence.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
@@ -194,11 +195,10 @@ export class AdminHealthService {
   }
 
   async read(): Promise<AdminHealth> {
-    const [r, d] = await Promise.allSettled([
-      within(this.readRedis(), HEALTH_READ_TIMEOUT_MS),
-      // a query left running past the limit finishes on its pooled connection
-      within(this.readDb(), HEALTH_READ_TIMEOUT_MS),
-    ]);
+    const redisRead = within(this.readRedis(), HEALTH_READ_TIMEOUT_MS);
+    // org-filter: deployment-wide counts of live channels, devices and sandbox instances
+    const dbRead = asPlatform("read deployment health counts", () => this.readDb());
+    const [r, d] = await Promise.allSettled([redisRead, within(dbRead, HEALTH_READ_TIMEOUT_MS)]);
     const unavailable: AdminHealthSource[] = [];
     const redis = r.status === "fulfilled" ? r.value : null;
     if (r.status === "rejected") {

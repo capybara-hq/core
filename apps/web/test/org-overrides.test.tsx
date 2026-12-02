@@ -156,7 +156,7 @@ describe("the org form of a two-level extension config (Sheet)", () => {
         within(sheet).queryByRole("button", { name: m.extensions.overrides.compare }),
       ).toBeNull();
       expect(
-        within(sheet).queryByRole("button", { name: m.extensions.overrides.usePlatform }),
+        within(sheet).queryByRole("button", { name: m.extensions.overrides.clear }),
       ).toBeNull();
       expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     },
@@ -182,8 +182,10 @@ describe("the org form of a two-level extension config (Sheet)", () => {
     expect(o.ownConfig).toBe("本组织使用自己的配置");
     expect(o.compare).toBe("与平台对比");
     expect(o.take).toBe("采用平台值");
-    expect(o.usePlatform).toBe("使用平台配置");
-    expect(o.resetBody).toBe("将删除本组织自己的配置（包括密钥），之后跟随平台的配置。");
+    expect(o.clear).toBe("清空组织配置");
+    expect(o.clearTitle).toBe("清空组织配置？");
+    expect(o.resetDone).toBe("已清空组织配置");
+    expect(o.clearBody).toBe("将删除本组织自己的配置（包括密钥），之后使用平台的配置。");
     expect(o.firstEdit).toBe("修改后本组织将使用自己的配置，需要填写自己的密钥。");
     expect(zh.configForm.secretState).toEqual({
       platform: "平台已配置",
@@ -228,51 +230,148 @@ describe("the org form of a two-level extension config (Sheet)", () => {
     expect(await within(sheet).findByText(p.ownConfig)).toBeTruthy();
   });
 
-  it("a copy: the banner offers compare; the diff lists differing fields and secrets by state only", async () => {
-    const p = en.extensions.overrides;
-    const calls = routes(COPY, {
-      [`POST ${OVERRIDES}/take`]: () => json(200, COPY),
-    });
-    const { user, sheet } = await openSheet();
-    expect(await within(sheet).findByText(p.ownConfig)).toBeTruthy();
-    expect(within(sheet).queryByText(p.following)).toBeNull();
-    expect(within(sheet).getByText(en.configForm.secretState.own)).toBeTruthy();
-    await user.click(within(sheet).getByRole("button", { name: p.compare }));
-    const diff = within(sheet).getByRole("region", { name: p.compare });
-    expect(within(diff).getByText("baseUrl")).toBeTruthy();
-    expect(within(diff).getByText("This org: https://own.example")).toBeTruthy();
-    expect(within(diff).getByText("Platform: https://platform.example")).toBeTruthy();
-    // the secret row has states only
-    expect(within(diff).getByText(p.platformConfigured)).toBeTruthy();
-    expect(within(diff).getByText(p.orgConfigured)).toBeTruthy();
-    expect(diff.textContent).not.toContain("sk-");
-    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
-    await user.click(within(diff).getByRole("button", { name: p.take }));
-    await vi.waitFor(() => expect(calls.some((c) => c.url.endsWith("/overrides/take"))).toBe(true));
-    expect(bodyOf(calls.find((c) => c.url.endsWith("/overrides/take")))).toEqual({
-      paths: ["baseUrl"],
-    });
-  });
+  it.each(["zh", "en"] as const)(
+    "compares localized fields and summaries and offers only set platform values (%s)",
+    async (locale) => {
+      const p = msgs[locale].extensions.overrides;
+      const field = (path: string, org: unknown, platform?: unknown) => ({
+        path,
+        secret: false,
+        org: { value: org },
+        platform: platform === undefined ? {} : { value: platform },
+        differs: true,
+      });
+      const view = {
+        ...COPY,
+        schema: {
+          ...SCHEMA,
+          properties: {
+            ...SCHEMA.properties,
+            apiKey: {
+              ...SCHEMA.properties.apiKey,
+              "x-ui": { label: { zh: "密钥", en: "API key" } },
+            },
+            models: {
+              type: "array",
+              "x-ui": { label: { zh: "模型列表", en: "Model list" } },
+              items: {
+                type: "object",
+                properties: { id: { type: "string" }, name: { type: "string" } },
+              },
+            },
+            routing: {
+              type: "object",
+              "x-ui": { label: { zh: "路由", en: "Routing" } },
+              properties: {
+                mode: {
+                  type: "string",
+                  enum: ["fast", "safe"],
+                  "x-ui": {
+                    label: { zh: "模式", en: "Mode" },
+                    options: [
+                      { value: "fast", label: { zh: "快速", en: "Fast" } },
+                      { value: "safe", label: { zh: "稳妥", en: "Safe" } },
+                    ],
+                  },
+                },
+              },
+            },
+            enabled: { type: "boolean" },
+            tags: { type: "array", items: { type: "string" } },
+            options: { type: "object", additionalProperties: { type: "string" } },
+            rules: { type: "array", items: { type: "object" } },
+          },
+        },
+        fields: [
+          field("baseUrl", "https://own.example", "https://platform.example"),
+          field("models", [{ id: "gpt-4.1", name: "Alias" }, { label: "gpt-5" }]),
+          field("routing.mode", "fast", "safe"),
+          field("enabled", true, false),
+          field("tags", ["alpha", "beta"], []),
+          field("options", { first: "one", second: "two" }),
+          field("rules", [{ limit: 1 }]),
+          { path: "apiKey", secret: true, platform: { set: false }, org: { set: true } },
+        ],
+      };
+      const calls = routes(view, { [`POST ${OVERRIDES}/take`]: () => json(200, view) });
+      const { user, sheet } = await openSheet(locale);
+      expect(await within(sheet).findByText(p.ownConfig)).toBeTruthy();
+      await user.click(within(sheet).getByRole("button", { name: p.compare }));
+      const diff = within(sheet).getByRole("region", { name: p.compare });
+      const row = (title: string) => within(diff).getByText(title).closest("li") as HTMLElement;
+      const org = (value: string) => p.orgValue.replace("{value}", value);
+      const platform = (value: string) => p.platformValue.replace("{value}", value);
+      const endpoint = within(row(locale === "zh" ? "接口地址" : "Endpoint URL"));
+      expect(endpoint.getByText(org("https://own.example"))).toBeTruthy();
+      expect(endpoint.getByText(platform("https://platform.example"))).toBeTruthy();
+      const models = within(row(locale === "zh" ? "模型列表" : "Model list"));
+      expect(
+        models.getByText(org(locale === "zh" ? "2 项：gpt-4.1、gpt-5" : "2 items: gpt-4.1, gpt-5")),
+      ).toBeTruthy();
+      expect(models.getByText(platform(p.notSet))).toBeTruthy();
+      expect(models.queryByRole("button", { name: p.take })).toBeNull();
+      const mode = within(row(locale === "zh" ? "路由 · 模式" : "Routing · Mode"));
+      expect(mode.getByText(org(locale === "zh" ? "快速" : "Fast"))).toBeTruthy();
+      expect(mode.getByText(platform(locale === "zh" ? "稳妥" : "Safe"))).toBeTruthy();
+      expect(within(row("enabled")).getByText(platform(p.no))).toBeTruthy();
+      expect(within(row("enabled")).getByRole("button", { name: p.take })).toBeTruthy();
+      expect(
+        within(row("tags")).getByText(org(locale === "zh" ? "alpha、beta" : "alpha, beta")),
+      ).toBeTruthy();
+      expect(
+        within(row("options")).getByText(org(locale === "zh" ? "2 个字段" : "2 fields")),
+      ).toBeTruthy();
+      expect(within(row("rules")).getByText(org(locale === "zh" ? "1 项" : "1 item"))).toBeTruthy();
+      const secret = row(locale === "zh" ? "密钥" : "API key");
+      expect(
+        [...(secret.querySelector('[data-part="item-list-meta"]')?.children ?? [])].map(
+          (line) => line.textContent,
+        ),
+      ).toEqual([org(p.configured), platform(p.unconfigured)]);
+      expect(within(secret).queryByRole("button", { name: p.take })).toBeNull();
+      expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
+      await user.click(endpoint.getByRole("button", { name: p.take }));
+      await vi.waitFor(() =>
+        expect(calls.some((c) => c.url.endsWith("/overrides/take"))).toBe(true),
+      );
+      expect(bodyOf(calls.find((c) => c.url.endsWith("/overrides/take")))).toEqual({
+        paths: ["baseUrl"],
+      });
+    },
+  );
 
-  it("使用平台配置 asks first, says keys go too, then DELETEs the copy", async () => {
-    const p = en.extensions.overrides;
-    let view: unknown = COPY;
-    const calls = routes(COPY, {
-      [`GET ${OVERRIDES}`]: () => json(200, view),
-      [`DELETE ${OVERRIDES}`]: () => {
-        view = FOLLOWING;
-        return json(200, FOLLOWING);
-      },
-    });
-    const { user, sheet } = await openSheet();
-    await user.click(await within(sheet).findByRole("button", { name: p.usePlatform }));
-    const dialog = await screen.findByRole("dialog", { name: p.usePlatform });
-    expect(within(dialog).getByText(p.resetBody)).toBeTruthy();
-    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
-    await user.click(within(dialog).getByRole("button", { name: p.usePlatform }));
-    await vi.waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
-    expect(await within(sheet).findByText(p.following)).toBeTruthy();
-  });
+  it.each([
+    ["configured", COPY.fields, "clearBody"],
+    [
+      "unconfigured",
+      COPY.fields.map((f) => ({ ...f, platform: f.secret ? { set: false } : {} })),
+      "clearBodyUnconfigured",
+    ],
+    ["unknown", [], "clearBody"],
+  ] as const)(
+    "confirms clearing the copy when the platform config is %s",
+    async (_state, fields, body) => {
+      const p = en.extensions.overrides;
+      const copy = { ...COPY, fields };
+      let view: unknown = copy;
+      const calls = routes(copy, {
+        [`GET ${OVERRIDES}`]: () => json(200, view),
+        [`DELETE ${OVERRIDES}`]: () => {
+          view = FOLLOWING;
+          return json(200, FOLLOWING);
+        },
+      });
+      const { user, sheet } = await openSheet();
+      await user.click(await within(sheet).findByRole("button", { name: "Clear org config" }));
+      const dialog = await screen.findByRole("dialog", { name: "Clear the org config?" });
+      expect(within(dialog).getByText(p[body])).toBeTruthy();
+      expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+      await user.click(within(dialog).getByRole("button", { name: "Clear org config" }));
+      await vi.waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
+      expect(await within(sheet).findByText(p.following)).toBeTruthy();
+      expect(await screen.findByText("Cleared the org config")).toBeTruthy();
+    },
+  );
 
   it("a member's list: no overrides read, the state only", async () => {
     const members = { ...BAILIAN, overrideState: undefined, needsConfig: false };
@@ -336,5 +435,98 @@ describe("the org form of a two-level extension config (Sheet)", () => {
         expect(within(sheet).getByText(p.firstEdit)).toBeTruthy();
       },
     );
+  });
+
+  it("unconfigured platform with optional minItems array: no red missing errors, save enables, and failed save shows new issues", async () => {
+    const p = en.extensions.overrides;
+    const openaiSchema = {
+      type: "object",
+      properties: {
+        apiKey: {
+          type: "string",
+          "x-secret": true,
+          "x-ui": { label: { zh: "API 密钥", en: "API key" } },
+        },
+        models: {
+          type: "array",
+          minItems: 1,
+          "x-ui": { label: { zh: "模型", en: "Models" } },
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string", "x-ui": { label: { zh: "模型 ID", en: "Model ID" } } },
+              effortLevels: {
+                type: "array",
+                minItems: 1,
+                "x-ui": { label: { zh: "思考深度档位", en: "Effort levels" } },
+                items: { type: "string" },
+              },
+            },
+            required: ["id"],
+          },
+        },
+      },
+      required: ["apiKey", "models"],
+    };
+    const unconfigured = {
+      state: "following",
+      valid: false,
+      issues: [
+        { path: "apiKey", segments: ["apiKey"], message: "expected string" },
+        { path: "models", segments: ["models"], message: "too small (minimum 1)" },
+      ],
+      schema: openaiSchema,
+      fields: [
+        { path: "apiKey", secret: true, platform: { set: false } },
+        { path: "models", secret: false, platform: {} },
+      ],
+    };
+    let failNext = true;
+    const calls = routes(unconfigured, {
+      [`PUT ${OVERRIDES}`]: () => {
+        if (failNext) {
+          failNext = false;
+          return json(400, {
+            error: {
+              code: "extension.config_invalid",
+              message: "Invalid config",
+              details: [{ path: "apiKey", segments: ["apiKey"], message: "invalid value" }],
+            },
+          });
+        }
+        return json(200, COPY);
+      },
+    });
+    const { user, sheet } = await openSheet("en");
+    const apiKey = (await within(sheet).findByLabelText(/^API key/)) as HTMLInputElement;
+    // Secret input prevents browser password autofill.
+    expect(apiKey.autocomplete).toBe("new-password");
+    // Missing-value issues from the unconfigured platform do not show as red field errors.
+    expect(within(sheet).queryByText(en.configForm.errors.invalid)).toBeNull();
+    expect(within(sheet).queryByText(en.configForm.errors.required)).toBeNull();
+    expect(within(sheet).queryByText(en.configForm.errors.addOne)).toBeNull();
+
+    // Fill apiKey and add one model while leaving optional effortLevels empty.
+    await user.type(apiKey, "sk-org-key");
+    await user.click(within(sheet).getByRole("button", { name: "Add Models" }));
+    await user.type(within(sheet).getByLabelText(/^Model ID/), "gpt-5");
+
+    expect(within(sheet).queryByText(en.configForm.errors.invalid)).toBeNull();
+    expect(within(sheet).queryByText(en.configForm.errors.addOne)).toBeNull();
+    const save = within(sheet).getByRole("button", { name: p.saveLabel }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+
+    // First save fails: server issue shows on apiKey.
+    await user.click(save);
+    expect(await within(sheet).findByText(en.configForm.errors.invalid)).toBeTruthy();
+
+    // Editing apiKey clears the stale server issue and allows saving again.
+    await user.type(apiKey, "-fixed");
+    expect(within(sheet).queryByText(en.configForm.errors.invalid)).toBeNull();
+    await user.click(save);
+    await vi.waitFor(() => expect(calls.filter((c) => c.method === "PUT")).toHaveLength(2));
+    expect(bodyOf(calls.filter((c) => c.method === "PUT")[1])).toEqual({
+      values: { apiKey: "sk-org-key-fixed", models: [{ id: "gpt-5" }] },
+    });
   });
 });

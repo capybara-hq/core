@@ -138,7 +138,9 @@ test.describe("permission profiles", () => {
     await pickDevice(page, deviceName);
     await permissionButton(page, PROFILE.approveForMe).click();
     // the head hints the Shift+Tab shortcut
-    await expect(page.getByRole("menu").getByText(p.modeHint, { exact: true })).toBeVisible();
+    const shortcut = page.getByRole("menu").locator('[data-part="menu-hint"]');
+    await expect(shortcut.getByText(p.modeSwitch, { exact: true })).toBeVisible();
+    await expect(shortcut.locator("kbd")).toHaveText(["⇧", "Tab"]);
     const rows = profileRows(page);
     await expect(rows).toHaveCount(3);
     await expect(rows.nth(0)).toHaveAccessibleName(PROFILE.requestApproval);

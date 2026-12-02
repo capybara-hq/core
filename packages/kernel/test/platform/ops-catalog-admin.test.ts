@@ -21,6 +21,7 @@ import {
 import { skillPlugin } from "../catalog/packages.js";
 import { createOrgWithProviders, enableExtensions, waitFor } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
+import { inTestOperationScope } from "./operation-scope.js";
 
 /**
  * Task 8 of Platform phase 2: the admin catalog, platform extensions, marketplaces, the org's
@@ -73,19 +74,24 @@ const ctxOf = (accountId: string, over: Partial<OperationContext> = {}): Operati
 
 const run = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
-    throw toToolError(e, (code) => nextStepFor(o.errors, code, "superAdmin"));
-  });
+  return inTestOperationScope(o, ctx, () => o.run(o.input.parse(input), ctx)).catch(
+    (e: unknown) => {
+      throw toToolError(e, (code) => nextStepFor(o.errors, code, "superAdmin"));
+    },
+  );
 };
 
 const precheck = (id: string, input: unknown, ctx: OperationContext) => {
   const o = op(id);
-  if (o.precheck === undefined) throw new Error(`${id} has no precheck`);
-  return o.precheck(o.input.parse(input), ctx);
+  const check = o.precheck;
+  if (check === undefined) throw new Error(`${id} has no precheck`);
+  return inTestOperationScope(o, ctx, () => check(o.input.parse(input), ctx));
 };
 
-const summarize = async (id: string, input: unknown, ctx: OperationContext) =>
-  op(id).summary?.(op(id).input.parse(input), ctx);
+const summarize = async (id: string, input: unknown, ctx: OperationContext) => {
+  const o = op(id);
+  return inTestOperationScope(o, ctx, () => o.summary?.(o.input.parse(input), ctx));
+};
 
 const failure = async (p: Promise<unknown>): Promise<ToolError> => {
   const e = await p.then(
@@ -132,7 +138,7 @@ describe("registration and who may call", () => {
       expect(availability(op(id), SUPER), id).toEqual({ ok: true });
     }
     for (const id of [
-      "extensions.set-tool-enabled",
+      "org-security.update",
       "extensions.set-point-default",
       "models.set-purpose",
       "models.set-disabled",
@@ -146,7 +152,7 @@ describe("registration and who may call", () => {
     // and the classes: platform writes are platform, org writes org
     expect(op("plugins.set-scope").confirm).toBe("platform");
     expect(op("extensions.platform-enable").confirm).toBe("platform");
-    expect(op("extensions.set-tool-enabled").confirm).toBe("org");
+    expect(op("org-security.update").confirm).toBe("org");
     expect(op("models.set-purpose").confirm).toBe("org");
   });
 });
@@ -504,39 +510,49 @@ describe("platform extensions (super admin)", () => {
 });
 
 describe("extension tools and point defaults in the org", () => {
-  it("tools read; turning a tool off is previewed, confirmed, refused when stale, audited via agent", async () => {
+  it("narrows tool policy through Platform and refuses a stale or widening write", async () => {
     await enableExtensions(env.db, env.orgId, "fake-tools-ui");
-    const mem = ctxOf(env.memId);
-    const tools = (await run("extensions.tools", { extension: "fake-tools-ui" }, mem)) as {
-      tools: { tool: string; enabled: boolean }[];
-    };
-    const tool = tools.tools[0]?.tool as string;
-    expect(tools.tools[0]).toMatchObject({ enabled: true });
     const boss = ctxOf(env.bossId);
-    const p = (await run(
-      "extensions.tool-disable-preview",
-      { extension: "fake-tools-ui", tool },
+    const view = (await run("org-security.get", { limit: 100 }, boss)) as {
+      revision: string;
+      tools: { toolKey: string }[];
+    };
+    expect(view.tools.map(({ toolKey }) => toolKey)).toContain("Bash");
+    const edit = { toolKey: "Bash", policy: "ask", unattendedPolicy: "deny" };
+    const changed = (await run(
+      "org-security.update",
+      {
+        expectedRevision: view.revision,
+        tools: [edit],
+      },
       boss,
-    )) as { affectedAgents: unknown[]; confirm: string };
-    const off = { extension: "fake-tools-ui", tool, enabled: false, confirm: p.confirm };
-    expect(await precheck("extensions.set-tool-enabled", off, boss)).toEqual({ ok: true });
+    )) as { revision: string };
+    expect(changed.revision).not.toBe(view.revision);
     expect(
-      await precheck("extensions.set-tool-enabled", { ...off, confirm: "stale" }, boss),
-    ).toMatchObject({ ok: false, code: "plugin.switch_stale" });
+      (
+        await failure(
+          run(
+            "org-security.update",
+            {
+              expectedRevision: view.revision,
+              tools: [edit],
+            },
+            boss,
+          ),
+        )
+      ).message,
+    ).toContain("Reload");
     expect(
-      await precheck(
-        "extensions.set-tool-enabled",
-        { extension: "fake-tools-ui", tool: "nope", enabled: true },
+      await run(
+        "org-security.update",
+        {
+          expectedRevision: changed.revision,
+          tools: [{ ...edit, policy: "allow" }],
+        },
         boss,
       ),
-    ).toMatchObject({ ok: false, code: "extension.tool_not_found" });
-    expect(await run("extensions.set-tool-enabled", off, boss)).toEqual({ applied: true });
-    await expectViaAgent("extension.tool_switched", "extensions.set-tool-enabled", boss);
-    await run(
-      "extensions.set-tool-enabled",
-      { extension: "fake-tools-ui", tool, enabled: true },
-      boss,
-    );
+    ).toMatchObject({ applied: false, code: "org.security_widening_not_allowed" });
+    await expectViaAgent("org.security_updated", "org-security.update", boss);
   });
 
   it("point defaults read; a non-candidate is refused before the card", async () => {

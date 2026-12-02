@@ -3,11 +3,12 @@ import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { currentScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { KernelModule } from "../../src/kernel.module.js";
 import { createLogger } from "../../src/log.js";
@@ -15,6 +16,7 @@ import { logContext } from "../../src/log-context.js";
 import { WorkerModule } from "../../src/roles/worker.module.js";
 import { MaintenanceModule, MaintenanceProcessor } from "../../src/runtime/maintenance.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
+import { RunQueue } from "../../src/runtime/run-queue.js";
 import { SANDBOX_SUSPEND_JOB } from "../../src/sandbox/jobs.js";
 import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -22,7 +24,7 @@ import { OUTPUT_CLEANUP_JOB } from "../../src/tools/job-ids.js";
 import { ToolJobs } from "../../src/tools/jobs.js";
 import { deleteExpiredOutputs } from "../../src/tools/outputs.js";
 import { truncateTables } from "../helpers/db.js";
-import { runConfig, startKernel, waitFor } from "../helpers/runs.js";
+import { runConfig, startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
 import { configFrom, kernelDbFor } from "../helpers/tools.js";
 
@@ -59,6 +61,7 @@ beforeAll(async () => {
   raw = createDb(pgc.url, 5);
   db = kernelDb(raw);
   probe = new Queue(MAINTENANCE_QUEUE_NAME, { connection: redisClient() });
+  await probe.obliterate({ force: true });
 });
 afterAll(async () => {
   await probe?.close();
@@ -68,7 +71,6 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await truncateTables(raw, "capybara.accounts, capybara.orgs");
-  await probe.obliterate({ force: true });
   seed = await seedConversation(raw);
 });
 
@@ -152,6 +154,32 @@ describe("MaintenanceProcessor (the one consumer)", () => {
   it("dispatches each one-off job by name to its domain, a periodic job's name to its body; an unknown name fails", async () => {
     const calls: unknown[][] = [];
     const warned: unknown[][] = [];
+    const conv = seed.conversationId;
+    const run = "r1";
+    await db
+      .insertInto("runs")
+      .values({
+        id: run,
+        conversation_id: conv,
+        status: "waiting",
+        agent_version: 1,
+        trigger_account_id: seed.accountId,
+        trigger_seq: 0,
+      })
+      .execute();
+    const wait = { kind: "input", id: "w" };
+    await db
+      .insertInto("questions")
+      .values({
+        id: wait.id,
+        conversation_id: conv,
+        org_id: seed.orgId,
+        run_id: run,
+        call_id: "c",
+        spec: "{}",
+        expires_at: new Date(),
+      })
+      .execute();
     const processor = new MaintenanceProcessor(
       { recheck: async (data) => void calls.push(["permission-recheck", data]) },
       {
@@ -209,7 +237,6 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       },
       { error: () => {}, warn: (...a: unknown[]) => void warned.push(a) },
       { reconcile: async () => {}, revoke: async () => {}, settleResumeProof: async () => {} },
-      { deleteObject: async (d) => void calls.push(["share-object-delete", d]) },
       {
         deleteBlob: async (d) => void calls.push(["blob-delete", d]),
         deleteStaging: async (d) => void calls.push(["file-staging-delete", d]),
@@ -225,12 +252,6 @@ describe("MaintenanceProcessor (the one consumer)", () => {
           return { ran: true, outcomes: {}, next: null };
         },
       },
-      {
-        run: async () => {
-          calls.push(["file-library-backfill"]);
-          return "copied";
-        },
-      },
       { deleteObject: async (d) => void calls.push(["platform-icon-delete", d]) },
       {
         attempt: async (orgId, noticeId, opts) => {
@@ -242,15 +263,22 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       { flush: async (d) => void calls.push(["automation-coalesce", d]) },
       {
         fire: async (d) => {
-          calls.push(["idle-compaction", d]);
+          calls.push(["idle-compaction", d, currentScope()]);
           return "obsolete";
         },
       },
+      kernelDbFor(raw),
       { refresh: async (d) => void calls.push(["loopback-refresh", d]) },
       { deliverOwedStops: async (d) => void calls.push(["host-services-stop", d]) },
+      {
+        runBatch: async (d) => {
+          calls.push(["conversation-events-org-backfill", d]);
+          return { updated: 0, last: null, next: null, done: true };
+        },
+      },
     );
     const job = (name: string, data: unknown) => ({ name, data, id: `${name}-1` }) as never;
-    await processor.process(job("wait-timeout", { waitId: "w" }), "tok");
+    await processor.process(job("wait-timeout", wait), "tok");
     await processor.process(job("sandbox-destroy-for", { deviceIds: ["c1"] }));
     await processor.process(job("sandbox-reset-files", { deviceId: "e1" }));
     await processor.process(job("sandbox-holder-revoke", { deviceId: "e1", token: "t1" }));
@@ -258,22 +286,19 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       job("drift-connector", { orgId: "o", connectorId: "k", trigger: "schedule" }),
     );
     await processor.process(job("directory-sync", { orgId: "o" }));
-    await processor.process(job("run-stop", { conversationId: "c4", runId: "r4" }));
-    await processor.process(job("bg-wake", { conversationId: "c2" }));
+    await processor.process(job("run-stop", { conversationId: conv, runId: run }));
+    await processor.process(job("bg-wake", { conversationId: conv }));
     await processor.process(job("stop-tree", { runId: "r1" }));
-    await processor.process(job("stop-tree", { conversationId: "c3", byAccountId: "a1" }));
-    await processor.process(job("deliver-to-parent", { childRunId: "r2" }));
+    await processor.process(job("stop-tree", { conversationId: conv, byAccountId: "a1" }));
+    await processor.process(job("deliver-to-parent", { childRunId: run }));
     await processor.process(job("automation-fire", { taskRunId: "tr1" }));
     await processor.process(job("automation-settle", { taskRunId: "tr1", check: 2 }));
-    const shareObject = { orgId: "o", shareId: "s1", generation: 1, objectKey: "shares/s1/1" };
-    await processor.process(job("share-object-delete", shareObject));
     await processor.process(job("blob-delete", { orgId: "o", blobId: "b1" }));
     const staging = { orgId: "o", fileId: "f1", objectKey: "uploads/f1" };
     await processor.process(job("file-staging-delete", staging));
     await processor.process(job("file-release", { orgId: "o", fileId: "f2" }));
     await processor.process(job("file-library-hash", null));
     await processor.process(job("file-library-hash-org", { orgId: "o", after: null }));
-    await processor.process(job("file-library-backfill", null));
     const iconObject = { purpose: "app", objectKey: `platform-icons/app-${"a".repeat(64)}.png` };
     await processor.process(job("platform-icon-delete", iconObject));
     await processor.process(job("device-conversation-notice", { orgId: "o", noticeId: "n1" }));
@@ -281,9 +306,9 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     const pair = { orgId: "o", automationId: "a1", subjectKey: "item-0123456789abcdef" };
     await processor.process(job("automation-coalesce", pair));
     const idle = {
-      orgId: "o",
-      conversationId: "c5",
-      runId: "r5",
+      orgId: "stale-owner",
+      conversationId: conv,
+      runId: run,
       armedSeq: 9,
       cacheCallSeq: 7,
       expiresAt: 1,
@@ -293,71 +318,118 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     await processor.process(job("device-loopback-refresh", loopback));
     const hostStop = { orgId: "o", extension: "local-agents" };
     await processor.process(job("device-host-services-stop", hostStop));
+    await processor.process(job("conversation-events-org-backfill", { after: null }));
     await processor.process(job("sandbox-suspend-idle", {}));
     // an unknown name fails (BullMQ retries it, a newer replica knows it), never completes unrun
-    await expect(processor.process(job("no-such-job", {}))).rejects.toThrow(
-      'unknown maintenance job "no-such-job"',
-    );
+    for (const name of ["no-such-job", "share-object-delete", "file-library-backfill"]) {
+      await expect(processor.process(job(name, {}))).rejects.toThrow(
+        `unknown maintenance job "${name}"`,
+      );
+    }
     expect(calls).toEqual([
-      ["wait", { waitId: "w" }, "tok"],
+      ["wait", wait, "tok"],
       ["sandbox", "c1"],
       ["reset", "e1"],
       ["revoke-holder", "e1", "t1"],
       ["drift", "o", "k", "schedule"],
       ["directory", { orgId: "o" }],
-      ["run-stop", { conversationId: "c4", runId: "r4" }],
-      ["wake", "c2"],
+      ["run-stop", { conversationId: conv, runId: run }],
+      ["wake", conv],
       ["stop-children", "r1", null],
       ["stop-descendants", "r1"],
-      ["stop-deleted-tree", "c3", "a1"],
-      ["deliver", "r2"],
+      ["stop-deleted-tree", conv, "a1"],
+      ["deliver", run],
       ["automation-fire", "tr1"],
       ["automation-settle", { taskRunId: "tr1", check: 2 }],
-      ["share-object-delete", shareObject],
       ["blob-delete", { orgId: "o", blobId: "b1" }],
       ["file-staging-delete", staging],
       ["file-release", { orgId: "o", fileId: "f2" }],
       ["file-library-hash"],
       ["file-library-hash-org", { orgId: "o", after: null }],
-      ["file-library-backfill"],
       ["platform-icon-delete", iconObject],
       // the prompt attempt runs on a short device budget
       ["conversation-notice", "o", "n1", 5_000],
       ["trigger-dispatch", { orgId: "o", eventId: "e1" }],
       ["automation-coalesce", pair],
-      ["idle-compaction", idle],
+      ["idle-compaction", { ...idle, orgId: seed.orgId }, { kind: "org", orgId: seed.orgId }],
       ["loopback-refresh", loopback],
       ["host-services-stop", hostStop],
+      ["conversation-events-org-backfill", { after: null }],
       ["periodic", "sandbox-suspend-idle"],
     ]);
     expect(warned).toEqual([]);
+
+    const missingOwners = [
+      job("wait-timeout", { kind: "subagents", id: "missing-wait" }),
+      job("wait-timeout", { kind: "input", id: "missing-question" }),
+      job("ensure-run", { conversationId: "missing-conversation" }),
+    ];
+    const handled = calls.length;
+    for (const missing of missingOwners) await processor.process(missing);
+    expect(calls).toHaveLength(handled);
+    expect(warned).toEqual([
+      [
+        "maintenance job owner not found; skipped",
+        { name: "wait-timeout", jobId: "wait-timeout-1" },
+      ],
+      [
+        "maintenance job owner not found; skipped",
+        { name: "wait-timeout", jobId: "wait-timeout-1" },
+      ],
+      ["maintenance job owner not found; skipped", { name: "ensure-run", jobId: "ensure-run-1" }],
+    ]);
   });
 });
 
-describe("a periodic job's name on the maintenance queue", () => {
-  it("runs that job's body once (sandbox-suspend-idle runs the suspend sweep)", async () => {
-    const k = await startKernel(
-      runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api", "worker"] }),
-    );
+describe("jobs on the maintenance worker", () => {
+  let k: TestKernel;
+  beforeAll(async () => {
+    k = await startKernel(runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api", "worker"] }));
+  });
+  afterAll(async () => {
+    await k?.close();
+  });
+
+  it("an identifier-only ensure-run backstop uses the stored conversation owner", async () => {
+    const runs = k.app.get(RunQueue);
+    const ensure = runs.ensureRun.bind(runs);
+    const scopes: ReturnType<typeof currentScope>[] = [];
+    const observed = vi.spyOn(runs, "ensureRun").mockImplementation((id, opts) => {
+      if (id === seed.conversationId) scopes.push(currentScope());
+      return ensure(id, opts);
+    });
     try {
-      // every suspend sweep, with the maintenance job it ran in (the cron's own ticks have none)
-      const sweeps: (string | undefined)[] = [];
-      const sandbox = k.app.get(SandboxService) as unknown as {
-        suspendIdle: (now: Date) => Promise<number>;
-      };
-      sandbox.suspendIdle = async () => {
-        sweeps.push(logContext()?.jobId);
-        return 0;
-      };
+      const job = await probe.add("ensure-run", { conversationId: seed.conversationId });
+      await waitFor(
+        async () => (await probe.getJobState(job.id as string)) === "completed",
+        10_000,
+        "ensure-run completed",
+      );
+      expect(scopes).toEqual([{ kind: "org", orgId: seed.orgId }]);
+    } finally {
+      observed.mockRestore();
+    }
+  });
+
+  it("dispatches a periodic job's name to its body", async () => {
+    const sweeps: (string | undefined)[] = [];
+    const sandbox = k.app.get(SandboxService) as unknown as {
+      suspendIdle: (now: Date) => Promise<number>;
+    };
+    const observed = vi.spyOn(sandbox, "suspendIdle").mockImplementation(async () => {
+      sweeps.push(logContext()?.jobId);
+      return 0;
+    });
+    try {
       const job = await probe.add(SANDBOX_SUSPEND_JOB, {}, { jobId: "suspend-now" });
       await waitFor(
         async () => (await probe.getJobState(job.id as string)) === "completed",
         10_000,
         "maintenance job completed",
       );
-      expect(sweeps).toContain("suspend-now");
+      expect(sweeps.filter((id) => id === "suspend-now")).toEqual(["suspend-now"]);
     } finally {
-      await k.close();
+      observed.mockRestore();
     }
   });
 });

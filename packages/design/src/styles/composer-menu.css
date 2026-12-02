@@ -26,6 +26,10 @@
 .cb-composer > .cb-cmm {
   grid-area: auto;
 }
+/* The attach button starts one field border and its padding inside the frame. */
+.cb-composer:not([data-frame="bare"]) > .cb-cmm[data-kind="plus"]:not([data-form="sheet"]) {
+  inset-inline-start: calc(1px + var(--cb-space-2));
+}
 /* ＋ while its menu is open: the ghost button's hover ground and ink. */
 .cb-composer-attach[aria-expanded="true"] {
   background: var(--cb-hover);

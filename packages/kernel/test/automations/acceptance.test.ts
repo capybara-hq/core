@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { TriggerEvent, TriggerSource, TriggerSubject } from "@capybara-hq/plugin-sdk";
 import {
   fakeExtensionEntry,
@@ -179,28 +178,6 @@ async function sourceImpl(): Promise<TriggerSource> {
 }
 
 const sweeper = () => k.app.get(TriggerEventSweepJob);
-
-/** A directed event as a dispatch that passed it over left it: pending, stored `ageMs` ago. */
-async function pendingDirected(ageMs: number): Promise<string> {
-  const id = randomUUID();
-  await db
-    .insertInto("trigger_events")
-    .values({
-      id,
-      org_id: orgId,
-      plugin: PLUGIN,
-      type: "item.assigned",
-      subject: JSON.stringify(ITEM),
-      facts: JSON.stringify({ status: "open" }),
-      summary: "Assigned before.",
-      dedupe_key: id,
-      audience: JSON.stringify({ accountId: ownerId, agentId }),
-      state: "pending",
-      created_at: new Date(Date.now() - ageMs),
-    })
-    .execute();
-  return id;
-}
 
 const dispatch = (eventId: string) =>
   withOrgScope(orgId, () => k.app.get(TriggerDispatcher).dispatch({ orgId, eventId }));
@@ -716,28 +693,35 @@ describe("directed events: guards and isolation", () => {
     expect(await acceptanceAutomations()).toEqual([]);
   });
 
-  it("the sweep owes a dispatch again for a directed event a dispatch passed over", async () => {
-    const stale = await pendingDirected(20 * 60_000);
-    const fresh = await pendingDirected(60_000);
-    const owedFor = async (id: string) =>
+  it("routes a directed event through acceptance without a second dispatch from the sweep", async () => {
+    await setRule(owner, "confirm");
+    const eventId = await assign();
+    const jobId = `trigger-dispatch-${eventId}`;
+    const jobs = () =>
       db
         .selectFrom("outbox")
-        .select(["job_id", "data"])
+        .select("job_id")
+        .where("org_id", "=", orgId)
         .where("job_name", "=", "trigger-dispatch")
-        .where(sql<boolean>`data->>'eventId' = ${id}`)
+        .where(sql<boolean>`data->>'eventId' = ${eventId}`)
         .execute();
+    const owed = [{ job_id: jobId }];
+    expect(await jobs()).toEqual(owed);
+
     const now = new Date();
-    expect((await sweeper().sweepAt(now)).redispatched).toBe(1);
-    const owed = await owedFor(stale);
-    expect(owed).toHaveLength(1);
-    expect(owed[0]?.job_id).toMatch(new RegExp(`^trigger-dispatch-${stale}-sweep-`));
-    expect(owed[0]?.data).toEqual({ orgId, eventId: stale });
-    expect(await owedFor(fresh)).toEqual([]);
-    // its row still pending in the outbox: not owed twice
-    expect((await sweeper().sweepAt(new Date(now.getTime() + 60_000))).redispatched).toBe(0);
-    // the owed job routes it
-    await dispatch(stale);
-    expect(await stateOf(stale)).toBe("dispatched");
+    await db
+      .updateTable("outbox")
+      .set({ dead_at: now })
+      .where("org_id", "=", orgId)
+      .where("job_id", "=", jobId)
+      .execute();
+    await sweeper().sweepAt(new Date(now.getTime() + 20 * 60_000));
+    expect(await jobs()).toEqual(owed);
+    expect(await stateOf(eventId)).toBe("pending");
+
+    await dispatch(eventId);
+    expect(await stateOf(eventId)).toBe("dispatched");
+    expect(await offers()).toEqual([expect.objectContaining({ event_id: eventId, state: "open" })]);
   });
 
   it("a source that gives no answer on who may see the subject leaves the event undelivered", async () => {
@@ -747,24 +731,6 @@ describe("directed events: guards and isolation", () => {
     await dispatch(e);
     expect(await stateOf(e)).toBe("undelivered");
     expect(await acceptanceAutomations()).toEqual([]);
-  });
-
-  it("the sweep marks a directed event pending for over a day undelivered, once", async () => {
-    const old = await pendingDirected(25 * 3_600_000);
-    const fresh = await pendingDirected(20 * 60_000);
-    const warn = vi.spyOn(k.app.get(TriggerEventSweepJob).log, "warn");
-    const first = await sweeper().sweepAt(new Date());
-    expect(await stateOf(old)).toBe("undelivered");
-    expect(await stateOf(fresh)).toBe("pending");
-    expect(first.redispatched).toBe(1);
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining("marked undelivered"),
-      expect.objectContaining({ eventId: old }),
-    );
-    // settled: a second sweep neither warns again nor owes it a dispatch
-    warn.mockClear();
-    await sweeper().sweepAt(new Date());
-    expect(warn).not.toHaveBeenCalled();
   });
 
   it("a subject the source does not show the person is undelivered", async () => {
@@ -821,29 +787,5 @@ describe("directed events: guards and isolation", () => {
       payload: { rules: [{ source: "nope", mode: null }] },
     });
     expect(cleared.statusCode, cleared.body).toBe(200);
-  });
-
-  it("already-pending directed events from before are routed", async () => {
-    // a directed event as the dispatcher before acceptance routing left it: pending
-    const id = randomUUID();
-    await db
-      .insertInto("trigger_events")
-      .values({
-        id,
-        org_id: orgId,
-        plugin: PLUGIN,
-        type: "item.assigned",
-        subject: JSON.stringify(ITEM),
-        facts: JSON.stringify({ status: "open" }),
-        summary: "Assigned before.",
-        dedupe_key: id,
-        audience: JSON.stringify({ accountId: ownerId, agentId }),
-        state: "pending",
-      })
-      .execute();
-    await dispatch(id);
-    expect(await stateOf(id)).toBe("dispatched");
-    const [a] = await acceptanceAutomations();
-    expect((await deliveriesOf(a?.id as string)).map((d) => d.event_id)).toEqual([id]);
   });
 });

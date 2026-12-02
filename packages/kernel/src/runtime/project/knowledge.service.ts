@@ -179,6 +179,7 @@ export class ProjectKnowledgeService {
   private async copyFromRoot(input: ProjectKnowledgeInput): Promise<boolean> {
     const rootId = input.rootConversationId;
     if (rootId === undefined || rootId === input.conversationId) return true;
+    // org-filter: rootId is the claimed sub-agent run's root conversation in input.orgId
     const latest = await this.db.db
       .selectFrom("conversation_events")
       .select("payload")
@@ -385,6 +386,7 @@ export class ProjectKnowledgeService {
       .forUpdate()
       .executeTakeFirst();
     if (await runEndedIn(t, input.runId)) return "ended";
+    // org-filter: conversation row was locked with org_id = input.orgId above
     const latest = await t
       .selectFrom("conversation_events")
       .select(["seq", "payload"])

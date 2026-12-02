@@ -462,7 +462,7 @@ describe("用例快照轨迹（TracePage）", () => {
       steps: [],
       totals: {
         usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
-        cost: null,
+        cost: { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 150 },
         modelCalls: 0,
         toolCalls: 0,
         durationMs: 0,
@@ -470,8 +470,7 @@ describe("用例快照轨迹（TracePage）", () => {
     };
     stubApi({
       [`GET ${SETS}/s1`]: () => json(200, { set: { ...SET, cases: CASES } }),
-      [`GET ${SETS}/s1/cases/k1`]: () =>
-        json(200, { case: CASES[0], trajectory: [run], currency: "USD" }),
+      [`GET ${SETS}/s1/cases/k1`]: () => json(200, { case: CASES[0], trajectory: [run] }),
     });
     const { container } = await renderRouteWithCache("/evals/s1/cases/k1", {
       ...NO_MEMBERS,
@@ -501,7 +500,7 @@ describe("the eval case's starter", () => {
       steps: [],
       totals: {
         usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
-        cost: null,
+        cost: { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 150 },
         modelCalls: 0,
         toolCalls: 0,
         durationMs: 0,
@@ -510,7 +509,7 @@ describe("the eval case's starter", () => {
     stubApi({
       [`GET ${SETS}/s1`]: () => json(200, { set: { ...SET, cases: CASES } }),
       [`GET ${SETS}/s1/cases/k1`]: () =>
-        json(200, { case: { ...CASES[0], sourceRunId: "r1" }, trajectory: [run], currency: "USD" }),
+        json(200, { case: { ...CASES[0], sourceRunId: "r1" }, trajectory: [run] }),
       "GET /api/v1/orgs/o1/members": () =>
         json(200, {
           members: [

@@ -28,6 +28,7 @@ import {
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
+import { runBootstrap } from "./bootstrap-run.js";
 
 /**
  * One enabled provider per single-provider extension point (maintainer decision 2026-11-08):
@@ -421,7 +422,7 @@ describe("single-provider extension points: one enabled provider", () => {
     ]);
     const bs = k.app.get(BootstrapService);
     const run = () =>
-      bs.run({
+      runBootstrap(bs, {
         manifest: boot.manifest,
         dir: boot.dir,
         imports: k.app.get(PluginImport),

@@ -20,11 +20,6 @@ import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
 import { roleAtLeast } from "../orgs/roles.js";
-import {
-  type OrgToolSwitch,
-  OrgToolSwitches,
-  type OrgToolSwitchResult,
-} from "../tools/org-tool-switches.js";
 import { AppearanceApplyBody } from "./appearance.schemas.js";
 import { type AppearanceResult, AppearanceService } from "./appearance.service.js";
 import {
@@ -32,18 +27,14 @@ import {
   OrgOverridesPut as OverridesPut,
   OrgOverridesTake as OverridesTake,
   OrgExtensionPut as PutBody,
-  OrgExtensionToolParams as ToolParams,
-  OrgToolSwitchPut as ToolSwitchPut,
 } from "./org-extension.schemas.js";
-import { OrgExtensionSwitch } from "./org-extension-switch.js";
-import type { UninstallPreview } from "./plugin-install.js";
+
+/** The audit detail of a switch made on the org's Extensions or Models page. */
+const ORG_SWITCH = { reason: "org_switch" } as const;
 
 class OrgExtensionPutBody extends createZodDto(PutBody, "OrgExtensionPutBody") {}
 
-class OrgToolSwitchPutBody extends createZodDto(ToolSwitchPut, "OrgToolSwitchPutBody") {}
-
 class OrgExtensionParamsDto extends createZodDto(ExtensionParams, "OrgExtensionParams") {}
-class OrgExtensionToolParamsDto extends createZodDto(ToolParams, "OrgExtensionToolParams") {}
 
 class OrgAppearanceApplyBody extends createZodDto(AppearanceApplyBody, "OrgAppearanceApplyBody") {}
 
@@ -86,7 +77,6 @@ export class OrgExtensionConfigsController {
   constructor(
     @Inject(OrgExtensionConfigs) private readonly configs: OrgExtensionConfigs,
     @Inject(ExtensionDisplayNames) private readonly displayNames: ExtensionDisplayNames,
-    @Inject(OrgExtensionSwitch) private readonly extSwitch: OrgExtensionSwitch,
     @Inject(PluginIcons) private readonly icons: PluginIcons,
     @Inject(AppearanceService) private readonly appearance: AppearanceService,
     @Inject(ClientBuilds) private readonly clientBuilds: ClientBuilds,
@@ -127,8 +117,10 @@ export class OrgExtensionConfigsController {
   }
 
   /**
-   * Writes enablement; see {@link OrgExtensionSwitch.put} for how `enabled` follows
-   * the extension's plugin (off answers `{ preview, confirm }` until `confirm` carries the hash).
+   * Writes enablement ({@link OrgExtensionConfigs.put}): the extension only, never its plugin
+   * (extension switch spec 2026-12-02 §3.1). Its plugin stays installed when it goes off; switching
+   * on an extension whose plugin is not installed in the org -> 409
+   * `extension.plugin_not_installed`. Audited with `reason: "org_switch"`.
    */
   @Put(":extension")
   @OrgAction("org.extensions.manage")
@@ -137,24 +129,25 @@ export class OrgExtensionConfigsController {
     @CurrentOrg() org: OrgContext,
     @Param("extension") extension: string,
     @ZBody(OrgExtensionPutBody) body: z.infer<typeof PutBody>,
-  ): Promise<{ extension: OrgExtensionItem } | { preview: UninstallPreview; confirm: string }> {
+  ): Promise<{ extension: OrgExtensionItem }> {
     const p = requireUser(principal);
-    const r = await this.extSwitch.put(org.orgId, p.account.id, extension, body, patTokenId(p));
-    if (r.kind === "preview") return { preview: r.preview, confirm: r.confirm };
+    const view = await this.configs.put(org.orgId, extension, body, p.account.id, patTokenId(p), {
+      auditDetail: ORG_SWITCH,
+    });
     const [displayName, icons, suggestions, clients] = await Promise.all([
-      this.displayNames.get(r.view.plugin),
-      this.icons.many([r.view.plugin], orgIconScope(org)),
-      this.appearance.suggestions([r.view.plugin]),
-      this.clientBuilds.installedSummaries([r.view.plugin]),
+      this.displayNames.get(view.plugin),
+      this.icons.many([view.plugin], orgIconScope(org)),
+      this.appearance.suggestions([view.plugin]),
+      this.clientBuilds.installedSummaries([view.plugin]),
     ]);
     return {
       extension: {
-        ...r.view,
+        ...view,
         displayName,
-        icon: icons.get(r.view.plugin) ?? null,
-        provides: providesOf(r.view),
-        suggestedAppearance: suggestions.get(r.view.plugin) ?? null,
-        client: clients.get(r.view.plugin) ?? null,
+        icon: icons.get(view.plugin) ?? null,
+        provides: providesOf(view),
+        suggestedAppearance: suggestions.get(view.plugin) ?? null,
+        client: clients.get(view.plugin) ?? null,
       },
     };
   }
@@ -254,48 +247,5 @@ export class OrgExtensionOverridesController {
       accountId: p.account.id,
       tokenId: patTokenId(p),
     });
-  }
-}
-
-/**
- * The org's switches of an extension's single tools (layering spec A §7): members read them, org
- * admins turn a tool off (previewed with the agents that selected it, PCM §5 rule 8) or on.
- */
-@Controller("api/v1/orgs/:orgId/extensions/:extension/tools")
-export class OrgExtensionToolSwitchesController {
-  constructor(@Inject(OrgToolSwitches) private readonly switches: OrgToolSwitches) {}
-
-  /** Every tool the extension registers, with its switch (on unless the org turned it off). */
-  @Get()
-  @OrgAction("org.extensions.read")
-  async list(
-    @CurrentOrg() org: OrgContext,
-    @ZParam(OrgExtensionParamsDto) { extension }: z.infer<typeof ExtensionParams>,
-  ): Promise<{ tools: OrgToolSwitch[] }> {
-    return { tools: await this.switches.list(org.orgId, extension) };
-  }
-
-  /**
-   * Switches one tool: on applies at once; off answers `{ applied: false, affectedAgents, confirm }`
-   * until `confirm` carries the hash (a changed preview -> 409 `plugin.switch_stale`). A tool the
-   * extension does not register -> 404 `extension.tool_not_found`.
-   */
-  @Put(":tool")
-  @OrgAction("org.extensions.manage")
-  set(
-    @CurrentPrincipal() principal: Principal,
-    @CurrentOrg() org: OrgContext,
-    @ZParam(OrgExtensionToolParamsDto) { extension, tool }: z.infer<typeof ToolParams>,
-    @ZBody(OrgToolSwitchPutBody) body: z.infer<typeof ToolSwitchPut>,
-  ): Promise<OrgToolSwitchResult> {
-    const p = requireUser(principal);
-    return this.switches.set(
-      org.orgId,
-      extension,
-      tool,
-      body.enabled,
-      { accountId: p.account.id, tokenId: patTokenId(p) },
-      body.confirm,
-    );
   }
 }

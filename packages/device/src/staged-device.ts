@@ -488,6 +488,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       const features: DeviceFeature[] = [
         "networkReport",
         "projects",
+        "projectReach",
         ...(mode === "os" && platform === "darwin" ? (["loopbackPorts"] as const) : []),
         // host services run on macOS host devices (the host launcher and the consent store)
         ...(hostServices ? (["hostServices"] as const) : []),

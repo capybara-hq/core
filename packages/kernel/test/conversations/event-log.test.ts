@@ -61,11 +61,12 @@ afterAll(async () => {
 
 let conversationId: string;
 let accountId: string;
+let orgId: string;
 
 beforeEach(async () => {
   await truncateTables(rawA, "capybara.accounts, capybara.orgs");
   accountId = randomUUID();
-  const orgId = randomUUID();
+  orgId = randomUUID();
   const agentId = randomUUID();
   conversationId = randomUUID();
   await sql`INSERT INTO capybara.accounts (id, display_name) VALUES (${accountId}, 'U')`.execute(
@@ -212,9 +213,92 @@ describe("EventLog", () => {
     expect(JSON.parse(payloadJson({ s: "\\u0000" }))).toEqual({ s: "\\u0000" });
   });
 
-  it("会话不存在 → conversation.not_found", async () => {
+  it("persists the conversation's org_id on append and appendIn without changing the event contract", async () => {
+    const [appended] = await logA.append(conversationId, [userMsg("direct")]);
+    expect(appended).toBeDefined();
+    expect("orgId" in (appended as Record<string, unknown>)).toBe(false);
+    await handlesFor(dbA).txHost.run(async () => {
+      await logA.appendIn(conversationId, [userMsg("transactional")]);
+    });
+    const rows = await dbA
+      .selectFrom("conversation_events")
+      .select(["seq", "org_id"])
+      .where("conversation_id", "=", conversationId)
+      .orderBy("seq")
+      .execute();
+    expect(rows).toEqual([
+      { seq: "1", org_id: orgId },
+      { seq: "2", org_id: orgId },
+    ]);
+  });
+
+  it("conversation not found -> conversation.not_found", async () => {
     await expect(logA.append(randomUUID(), [userMsg("a")])).rejects.toMatchObject({
       code: "conversation.not_found",
     });
   });
+});
+
+it("captures the price once per usage write across retries and replicas", async () => {
+  await sql`INSERT INTO capybara.model_prices
+    (provider, model, input_per_mtok, output_per_mtok, cache_write_per_mtok_by_ttl)
+    VALUES ('snapshot-test', 'one', 0, 3.000, '{"300":0.10000000000000000001}')`.execute(rawA);
+  const usage = {
+    type: "usage" as const,
+    idemKey: "price-snapshot-one",
+    payload: {
+      step: 0,
+      provider: "snapshot-test",
+      model: "one",
+      inputTokens: 100,
+      outputTokens: 10,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    },
+  };
+  const stored = async () =>
+    (
+      await sql<{ payload: unknown }>`SELECT payload FROM capybara.conversation_events
+      WHERE conversation_id = ${conversationId} AND type = 'usage' ORDER BY seq`.execute(rawA)
+    ).rows.map((row) => row.payload);
+
+  await logA.append(conversationId, [usage]);
+  expect((await logA.readAfter(conversationId, 0))[0]?.payload).toEqual(usage.payload);
+  expect(await stored()).toMatchObject([
+    {
+      priceSnapshot: {
+        version: 1,
+        status: "priced",
+        currency: "USD",
+        inputPerMTok: "0",
+        outputPerMTok: "3.000",
+        cacheWritePerMTokByTtl: { "300": "0.10000000000000000001" },
+      },
+    },
+  ]);
+
+  await sql`UPDATE capybara.model_prices SET input_per_mtok = 5
+    WHERE provider = 'snapshot-test'`.execute(rawB);
+  await sql`INSERT INTO capybara.deployment_settings (key, value) VALUES ('priceCurrency', '"CNY"')`.execute(
+    rawB,
+  );
+  try {
+    await logB.append(conversationId, [
+      usage,
+      { ...usage, idemKey: "price-snapshot-two" },
+      {
+        ...usage,
+        idemKey: "price-snapshot-three",
+        payload: { ...usage.payload, model: "missing" },
+      },
+    ]);
+    expect(await stored()).toMatchObject([
+      { priceSnapshot: { status: "priced", currency: "USD", inputPerMTok: "0" } },
+      { priceSnapshot: { status: "priced", currency: "CNY", inputPerMTok: "5" } },
+      { priceSnapshot: { status: "unpriced", currency: "CNY" } },
+    ]);
+  } finally {
+    await sql`DELETE FROM capybara.deployment_settings WHERE key = 'priceCurrency'`.execute(rawB);
+    await sql`DELETE FROM capybara.model_prices WHERE provider = 'snapshot-test'`.execute(rawB);
+  }
 });

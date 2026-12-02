@@ -5,13 +5,11 @@ import {
   AccountsModule,
   AccountsService,
   ApiError,
-  KERNEL_MIGRATIONS_DIR,
-  KERNEL_SCHEMA,
   KernelConfigSchema,
   type KernelLogger,
   loadConfig,
-  migrate,
   openKernelCli,
+  prepareKernelDatabase,
   secretValues,
 } from "@capybara-hq/kernel";
 
@@ -156,12 +154,7 @@ export async function runAdminCreate(
     const config = await loadConfig(env);
     log.addSecrets(secretValues(KernelConfigSchema, config));
     log.setLevel(config.log.level);
-    const connectTimeoutMs = config.db.connectTimeoutMs;
-    await migrate(
-      config.db.url,
-      { schema: KERNEL_SCHEMA, dir: KERNEL_MIGRATIONS_DIR },
-      { connectTimeoutMs },
-    );
+    await prepareKernelDatabase(config.db);
     // PostgreSQL only: the context has no Redis
     app = await openKernelCli(config, { logger: log, modules: [AccountsModule], redis: false });
     const accounts = app.get(AccountsService);

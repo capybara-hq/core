@@ -1,4 +1,4 @@
-import type { PermissionProfile } from "@capybara-hq/plugin-sdk";
+import type { PermissionProfile, ProjectReachAuthority } from "@capybara-hq/plugin-sdk";
 import type { HostGrantCeiling } from "./device-sandbox.js";
 import type { EffectiveDevicePolicy } from "./modes.js";
 import type { PermissionAvailabilityCause } from "./permission-availability.js";
@@ -96,6 +96,7 @@ export type PermissionCandidateResult =
     };
 export type PermissionReviewSnapshot = Readonly<
   Omit<PermissionCallBinding, "toolKey" | "specHash" | "callInputHash" | "resolvedInputHash"> & {
+    projectReach?: ProjectReachAuthority;
     baseWriteDirectories: readonly string[];
     baseHosts: readonly string[];
     workingRoot: string;

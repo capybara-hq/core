@@ -7,6 +7,7 @@ import en from "../messages/en.json";
 import { json, noContent, stubApi } from "./support/api";
 import { footControls, openCardMenu } from "./support/cards";
 import { resetNavigation, router } from "./support/navigation";
+import { orgSettingsReply } from "./support/org-settings";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
@@ -95,22 +96,25 @@ const findCard = async (name: string) => {
 
 const ROUTES: Routes = {
   [`GET ${O}/settings`]: () =>
-    json(200, {
-      settings: { toolSearch: "off", locale: "en", sandboxToolPolicy: "ask" },
-      deployment: {
-        outsideSandbox: { permission: "allowed", source: "default" },
-        deviceNetwork: {
-          default: "open",
-          ceiling: "open",
-          sources: { default: "default", ceiling: "default" },
-          allowHosts: [],
-          orgHosts: "extend",
-          off: true,
+    json(
+      200,
+      orgSettingsReply({
+        settings: { toolSearch: "off", locale: "en", outsideSandbox: "off" },
+        deployment: {
+          outsideSandbox: { permission: "allowed", source: "default" },
+          deviceNetwork: {
+            default: "open",
+            ceiling: "open",
+            sources: { default: "default", ceiling: "default" },
+            allowHosts: [],
+            orgHosts: "extend",
+            off: true,
+          },
         },
-      },
-      sandboxLimits: { cpu: 2, memoryMb: 4096, source: "deployment" },
-      effectiveNetwork: { mode: "allowlist", hosts: [] },
-    }),
+        sandboxLimits: { cpu: 2, memoryMb: 4096, source: "deployment" },
+        effectiveNetwork: { mode: "allowlist", hosts: [] },
+      }),
+    ),
   [`GET ${O}/members`]: () => json(200, { members: MEMBERS }),
   [`GET ${O}/invitations`]: () => json(200, { invitations: [INVITATION] }),
   [`GET ${O}/model-purposes`]: () => json(200, { purposes: [] }),

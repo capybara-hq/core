@@ -1,5 +1,108 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.158
+
+No changes in this release.
+
+## 0.1.0-rc.157
+
+### Patch Changes
+
+- b45719c: First-start fixes (#1226): the org settings open in the setup frame while the org is not ready
+  (automations stay disabled in the settings nav with the reason); joining from an invite no longer
+  reads the used invitation again (a 409 in the console); /channels/new says the platform has no
+  channel plugin yet and who adds one; the setup home's model step tells the org to add its own API
+  key unless the platform configured a connection (readiness reports `needsOrgConfig` per fixable
+  provider); plugins, components and extensions share one on-state vocabulary; a first visit follows
+  the system color scheme until the visitor picks one.
+- Updated dependencies [b45719c]
+- Updated dependencies [45b34c4]
+  - @capybara-hq/design@0.2.0-rc.61
+
+## 0.1.0-rc.156
+
+### Patch Changes
+
+- 1c57317: A plugin version pinned in the bootstrap manifests is the super admin's consent to its permissions:
+  the preinstalled plugins of a fresh deployment no longer wait in 待确认 or the platform inbox, and
+  existing deployments' items of that kind clear on upgrade. A version off the pin that asks for more
+  still waits for confirmation. The admin plugin list labels bootstrap installs 部署预装 / Preinstalled
+  instead of 手动安装.
+- 4c4420e: Conversation threads stay in time order: a reveal (invitation link, initial password), a handoff
+  card or an output card made mid-run now ends the process block where it was made, so the steps
+  after it open a new block below it instead of piling up above it. Development builds warn when the
+  thread is drawn out of log order.
+
+## 0.1.0-rc.155
+
+No changes in this release.
+
+## 0.1.0-rc.154
+
+No changes in this release.
+
+## 0.1.0-rc.153
+
+### Patch Changes
+
+- cadc25d: Launch polish, second batch: a new cloud device says it has not started yet instead of "the
+  provider did not answer"; centered result cards on the device link and app authorize pages; the
+  connectors tab gets its description; the composer permission menu is redesigned (larger icons,
+  key caps, one-line descriptions, effort on one row) and composer menus open above their trigger;
+  config forms save with an optional list left empty, stop showing stale server issues on edited
+  fields and keep browsers from autofilling secret fields; the org config comparison reads as field
+  names and values, and its reset is "Clear org config"; no switch divider before a conversation's
+  first message; a delivered file ends the process block so later steps start a new one.
+
+## 0.1.0-rc.152
+
+### Patch Changes
+
+- aa7b304: Combine installed and available model services into one admin list, with a detail page for
+  each installed service's connection and model catalog.
+- f7d9740: Fix server prefetch on direct visits and reloads of the account notifications page.
+- 3ca4b7c: Send initial platform setup to the system browser from native shells and let users recheck before signing in.
+- b900cd4: Use personal settings navigation labels in error breadcrumbs and show each status title once.
+- d9d7935: Allow plugins to declare localized model purpose descriptions. Serve those descriptions and
+  the kernel's built-in descriptions to model settings, with a fixed introduction on both tabs.
+- ef0c3cd: Show role-specific optional setup steps and allow their destination pages during guided setup.
+- 88a420d: Distinguish organization model services that need configuration from failed connections and
+  give each enabled service a detail page with its configuration and model catalog.
+- e01f219: Track optional setup progress and keep a dismissible onboarding checklist in ready workspaces.
+- Updated dependencies [aa7b304]
+- Updated dependencies [167ae4a]
+- Updated dependencies [ef0c3cd]
+- Updated dependencies [88a420d]
+- Updated dependencies [e01f219]
+  - @capybara-hq/design@0.2.0-rc.60
+
+## 0.1.0-rc.151
+
+No changes in this release.
+
+## 0.1.0-rc.150
+
+### Patch Changes
+
+- 1d72888: Remove release-candidate sandbox retirement, cloud snapshots, and device retirement proof.
+  Keep managed task recovery on exact operation references and confirmed instance destruction.
+  
+  Treat `device_instance_destructions` rows created before migration 0206 as unconfirmed. The 0207
+  confirmation migration also leaves every existing row unconfirmed. Revocations supported only
+  by those rows stay unverified and cannot settle until exact provider evidence is available.
+  
+  Stop automatic managed revocation retries after the delivery budget is exhausted. A dead letter
+  preserves the exact revocation for operators, and affected tasks show an unknown end status with
+  a prompt to check the device directly.
+- daad799: Use current device sandbox settings in configuration, stored policy, and the org settings API.
+  Reject unknown startup keys through ordinary config validation and retain the validated permission
+  publication barrier and transactional revocation.
+  
+  The database migration preserves restrictions from stored permission settings and inherited
+  device allowlists before the current readers start.
+- Updated dependencies [1d72888]
+  - @capybara-hq/design@0.2.0-rc.59
+
 ## 0.1.0-rc.149
 
 No changes in this release.

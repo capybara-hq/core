@@ -72,72 +72,6 @@ export function deepMerge(base: unknown, override: unknown): unknown {
   return out;
 }
 
-/**
- * The permission keys the approval-only profiles design replaced, each with its replacement (B1's
- * `devices.autoMode` and its successor `devices.fullAccess`, both now `devices.outsideSandbox`).
- * The old keys are no longer read: {@link refuseLegacyPermissionKeys} refuses them with the
- * conversion message, and `capybara config migrate-permissions` (`permission-migration.ts`)
- * converts a config file. The values are the same (`allowed` / `off`); an old `off` also kept every
- * device on the allowlist, so its conversion adds `devices.network.ceiling: allowlist` (never wider).
- */
-export const LEGACY_PERMISSION_KEYS = [
-  {
-    path: ["devices", "autoMode"],
-    replacement: ["devices", "outsideSandbox"],
-    env: "CAPYBARA_DEVICES__AUTO_MODE",
-    replacementEnv: "CAPYBARA_DEVICES__OUTSIDE_SANDBOX",
-  },
-  {
-    path: ["devices", "fullAccess"],
-    replacement: ["devices", "outsideSandbox"],
-    env: "CAPYBARA_DEVICES__FULL_ACCESS",
-    replacementEnv: "CAPYBARA_DEVICES__OUTSIDE_SANDBOX",
-  },
-] as const;
-
-/** The key and variable an old `off` adds, so a converted deployment never widens a device. */
-export const LEGACY_OFF_NETWORK_CEILING = {
-  path: ["devices", "network", "ceiling"],
-  env: "CAPYBARA_DEVICES__NETWORK__CEILING",
-  value: "allowlist",
-} as const;
-
-/**
- * The conversion message of every old permission key in ONE config source (the file / Nacos
- * document, or the environment overrides), empty when it names none. The old key is refused even
- * when it agrees with its replacement, so a source is converted once, never read under two names.
- * The value is never echoed.
- */
-function legacyPermissionKeyProblems(
-  source: Record<string, unknown>,
-  label: "file" | "env",
-): string[] {
-  const problems: string[] = [];
-  for (const key of LEGACY_PERMISSION_KEYS) {
-    const [section, old] = key.path;
-    const parent = source[section];
-    if (!isPlainObject(parent) || !(old in parent)) continue;
-    problems.push(
-      label === "env"
-        ? `  - ${key.env} is no longer read: set ${key.replacementEnv} instead (the same values, allowed or off; with off, also set ${LEGACY_OFF_NETWORK_CEILING.env}=${LEGACY_OFF_NETWORK_CEILING.value} so no device widens)`
-        : `  - ${key.path.join(".")} is no longer read: rename it to ${key.replacement.join(".")} (the same values, allowed or off; with off, also set ${LEGACY_OFF_NETWORK_CEILING.path.join(".")}: ${LEGACY_OFF_NETWORK_CEILING.value} so no device widens); capybara config migrate-permissions --in <file> --out <file> converts a config file or Nacos document`,
-    );
-  }
-  return problems;
-}
-
-/** Refuses the old permission keys of the file / Nacos document and the environment. */
-function refuseLegacyPermissionKeys(
-  raw: Record<string, unknown>,
-  env: Record<string, unknown>,
-): void {
-  const problems = [
-    ...legacyPermissionKeyProblems(raw, "file"),
-    ...legacyPermissionKeyProblems(env, "env"),
-  ];
-  if (problems.length > 0) throw new ConfigError(`invalid configuration:\n${problems.join("\n")}`);
-}
-
 type NetworkMode = "open" | "allowlist";
 const modeAt = (source: Record<string, unknown>, field: "default" | "ceiling") => {
   const devices = source.devices;
@@ -196,7 +130,6 @@ export function resolveConfig(
 ): KernelConfig {
   if (!isPlainObject(raw)) throw new ConfigError("config file root must be a mapping");
   const overrides = envOverrides(env);
-  refuseLegacyPermissionKeys(raw, overrides);
   const merged = deepMerge(raw, overrides);
   const result = KernelConfigSchema.safeParse(merged);
   if (!result.success) {

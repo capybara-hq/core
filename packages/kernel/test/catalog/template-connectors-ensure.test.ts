@@ -9,12 +9,7 @@ import {
 import { PluginInstaller } from "../../src/catalog/plugin-install.js";
 import { TemplateConnectorEnsurer } from "../../src/catalog/template-connector-ensure.js";
 import { TEMPLATE_CONNECTORS_QUEUE } from "../../src/catalog/template-connector-jobs.js";
-import {
-  TEMPLATE_CONNECTOR_RECONCILE_SETTING,
-  TemplateConnectorReconciler,
-} from "../../src/catalog/template-connector-reconcile.js";
-import { BOOTSTRAP_LOCK_KEY } from "../../src/extensions/bootstrap.js";
-import { LockService } from "../../src/infra/lock/lock.service.js";
+import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import { drainOutbox } from "../helpers/outbox.js";
 import { createOrgWithProviders, enableConnectorExtensions, waitFor } from "../helpers/runs.js";
@@ -32,8 +27,7 @@ import {
 /**
  * Ruling R27: the template connectors an org never had are created by one routine
  * (`TemplateConnectorEnsurer`), called by the queued ensure an install's commit or an extension
- * switch-on owes, by the scope sync after it added dependencies, and by the one-off startup
- * reconciliation (rulings R23–R26: its mark, the skipped refusals, the lock it never waits for).
+ * switch-on owes, by the scope sync after it adds dependencies, and by the cursor-based sweep.
  */
 
 let env: OrgEnv;
@@ -66,7 +60,6 @@ beforeEach(async () => {
 });
 
 const ensurer = () => env.k.app.get(TemplateConnectorEnsurer);
-const reconciler = () => env.k.app.get(TemplateConnectorReconciler);
 
 /** The org's connectors made from the item's template `templateId` (`deleted`: also deleted ones). */
 async function templateConnectors(
@@ -110,13 +103,6 @@ async function connectorExtensionOff(): Promise<void> {
     .execute();
 }
 
-const mark = () =>
-  env.db
-    .selectFrom("deployment_settings")
-    .select("key")
-    .where("key", "=", TEMPLATE_CONNECTOR_RECONCILE_SETTING)
-    .execute();
-
 describe("ensureTemplateConnectorsIn", () => {
   it("never makes again a template connector an admin deleted", async () => {
     const itemId = await seedPlugin(env, { name: "crm", skills: [] });
@@ -129,7 +115,9 @@ describe("ensureTemplateConnectorsIn", () => {
       .where("id", "=", id as string)
       .execute();
 
-    expect(await ensurer().ensureTemplateConnectorsIn(env.orgId)).toEqual({
+    expect(
+      await withOrgScope(env.orgId, () => ensurer().ensureTemplateConnectorsIn(env.orgId)),
+    ).toEqual({
       created: 0,
       skipped: 0,
       notLoaded: 0,
@@ -295,7 +283,9 @@ describe("ensureTemplateConnectorsIn", () => {
       })
       .execute();
 
-    expect(await ensurer().ensureTemplateConnectorsIn(env.orgId)).toMatchObject({ created: 1 });
+    expect(
+      await withOrgScope(env.orgId, () => ensurer().ensureTemplateConnectorsIn(env.orgId)),
+    ).toMatchObject({ created: 1 });
     expect(await templateConnectors(itemId, "gh")).toHaveLength(1);
     expect(await templateConnectors(itemId, "jira")).toEqual([]);
     expect(await templateConnectors(itemId, "wiki")).toEqual([]);
@@ -317,7 +307,9 @@ describe("the template connector sweep", () => {
       vi.spyOn(installer, "loadedConnectors").mockReturnValue([]),
     ];
     try {
-      expect(await ensurer().ensureTemplateConnectorsIn(env.orgId)).toEqual({
+      expect(
+        await withOrgScope(env.orgId, () => ensurer().ensureTemplateConnectorsIn(env.orgId)),
+      ).toEqual({
         created: 0,
         skipped: 0,
         notLoaded: 1,
@@ -358,12 +350,23 @@ describe("the template connector sweep", () => {
     const on = await seedPlugin(env, { name: "wiki", skills: [] });
     await seedInstalled(on, second);
 
-    expect(await ensurer().sweep({ limit: 1 })).toEqual({ orgs: 1, created: 0 });
-    expect(await ensurer().sweep({ limit: 1 })).toEqual({ orgs: 1, created: 1 });
-    expect(await templateConnectors(on, "gh", false, second)).toHaveLength(1);
-    // past the last candidate the cursor wraps to the first again
-    expect(await ensurer().sweep({ limit: 1 })).toEqual({ orgs: 1, created: 0 });
-    expect(await templateConnectors(off, "gh", false, first)).toEqual([]);
+    const ensure = ensurer().ensureTemplateConnectorsIn.bind(ensurer());
+    const scopedEnsure = vi
+      .spyOn(ensurer(), "ensureTemplateConnectorsIn")
+      .mockImplementation((orgId, ...args) => {
+        expect(currentScope()).toEqual({ kind: "org", orgId });
+        return ensure(orgId, ...args);
+      });
+    try {
+      expect(await ensurer().sweep({ limit: 1 })).toEqual({ orgs: 1, created: 0 });
+      expect(await ensurer().sweep({ limit: 1 })).toEqual({ orgs: 1, created: 1 });
+      expect(await templateConnectors(on, "gh", false, second)).toHaveLength(1);
+      // past the last candidate the cursor wraps to the first again
+      expect(await ensurer().sweep({ limit: 1 })).toEqual({ orgs: 1, created: 0 });
+      expect(await templateConnectors(off, "gh", false, first)).toEqual([]);
+    } finally {
+      scopedEnsure.mockRestore();
+    }
   });
 
   it("creates the connector of an always-on connector extension (it writes no org switch)", async () => {
@@ -402,48 +405,5 @@ describe("the template connector sweep", () => {
     await connectorExtensionOff();
     expect(await ensurer().sweep({ limit: 50 })).toEqual({ orgs: 0, created: 0 });
     expect(await templateConnectors(other)).toEqual([]);
-  });
-});
-
-describe("the startup reconciliation", () => {
-  it("skips a refused template (its kind off in the org) and still writes its mark", async () => {
-    const itemId = await seedPlugin(env, { name: "crm", skills: [] });
-    await connectorExtensionOff();
-    await seedInstalled(itemId);
-
-    expect(await reconciler().run()).toEqual({ created: 0 });
-    expect(await mark()).toHaveLength(1);
-    expect(await templateConnectors(itemId)).toEqual([]);
-  });
-
-  it("an unexpected error stops the pass without its mark", async () => {
-    const itemId = await seedPlugin(env, { name: "crm", skills: [] });
-    await seedInstalled(itemId);
-    const spy = vi
-      .spyOn(env.k.app.get(PluginInstaller), "createSwitchedOnTemplateConnectorIn")
-      .mockRejectedValueOnce(new Error("Connection terminated unexpectedly"));
-    try {
-      await expect(reconciler().run()).rejects.toThrow("Connection terminated unexpectedly");
-    } finally {
-      spy.mockRestore();
-    }
-    expect(await mark()).toEqual([]);
-    // the next start resumes it
-    expect(await reconciler().run()).toEqual({ created: 1 });
-    expect(await mark()).toHaveLength(1);
-  });
-
-  it("a replica that does not get lock:bootstrap skips the pass", async () => {
-    const itemId = await seedPlugin(env, { name: "crm", skills: [] });
-    await seedInstalled(itemId);
-    const held = await env.k.app.get(LockService).acquire(BOOTSTRAP_LOCK_KEY, { ttlMs: 30_000 });
-    expect(held).toBeDefined();
-    try {
-      expect(await reconciler().run()).toEqual({ created: 0 });
-    } finally {
-      await held?.release();
-    }
-    expect(await mark()).toEqual([]);
-    expect(await templateConnectors(itemId)).toEqual([]);
   });
 });

@@ -29,12 +29,16 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { can, type OrgRole, roleAtLeast } from "../orgs/roles.js";
-import { FORBIDDEN_TOOLS_UNREADABLE_GRANT_ERROR } from "../orgs/settings.service.js";
 import { ProviderRegistry } from "../runtime/providers.js";
 import { orgHostOutsideCeiling } from "../sandbox/modes.js";
 import { orgAllows } from "../sandbox/network-grants.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
 import { isTimeZone } from "../time-zone.js";
+import {
+  readOrgGitPushDenials,
+  readOrgToolPolicies,
+  readOrgToolPolicy,
+} from "../tools/org-tool-policies.js";
 import { ToolRegistry } from "../tools/registry.js";
 import {
   assembleCalendar,
@@ -70,15 +74,12 @@ import {
   grantRefusalOf,
   isGitGrantKey,
   isNetworkGrantKey,
-  isPolicyGrantKey,
-  isTierGrantKey,
   NETWORK_GRANT_PREFIX,
   NETWORK_GRANT_SPEC_HASH,
   type NetworkGrantContext,
   networkGrantHost,
   networkGrantRefusal,
   normalizeGitGrantKey,
-  tierGrantRefusal,
 } from "./grant-rules.js";
 import { oweAutomationFire, oweAutomationSettleUnfired } from "./job-ids.js";
 import { pauseTaskIn } from "./pause.js";
@@ -228,11 +229,8 @@ const NETWORK_GRANT_NEEDS_PERSON = "Network domains are approved on the task pag
 /** Why a git push grant needs a person (sandbox git credentials spec §7). */
 const GIT_GRANT_NEEDS_PERSON = "Git pushes are approved on the task page by a person.";
 
-/**
- * A grant that belongs to no tool: a network domain, a git push or a stale sandbox-level key
- * (never stale, never re-resolved).
- */
-const isNonToolGrantKey = (key: string): boolean => isPolicyGrantKey(key) || isGitGrantKey(key);
+/** Network and Git grants have no tool definition to re-resolve. */
+const isNonToolGrantKey = (key: string): boolean => isNetworkGrantKey(key) || isGitGrantKey(key);
 
 /** Who acts on a task: the service reads their live role itself and decides by that one. */
 export interface AutomationActor {
@@ -405,7 +403,6 @@ export class AutomationsService {
       orgId,
       role,
       agent,
-      settings,
       input.grants ?? [],
       await this.taskDeviceOf(orgId, { ...target, deviceId: pick.deviceId }),
       source,
@@ -491,7 +488,6 @@ export class AutomationsService {
         orgId,
         role,
         agent,
-        settings,
         held.map((g) => ({
           toolKey: g.toolKey,
           ...(g.connectorId !== null && { connectorId: g.connectorId }),
@@ -1014,7 +1010,8 @@ export class AutomationsService {
   ): Promise<GrantableTool[]> {
     const role = await this.liveRole(orgId, accountId);
     const agent = await this.agents.get(orgId, agentId, accountId);
-    const settings = await readAutomationSettings(this.db.db, this.config, orgId);
+    const policies = await readOrgToolPolicies(this.db.db, orgId);
+    const byKey = new Map(policies.map((r) => [r.toolKey, r]));
     const d = agent.definition;
     const { tools } = await this.tools.forAgent(orgId, {
       disabledTools: d.disabledTools ?? [],
@@ -1023,12 +1020,11 @@ export class AutomationsService {
       // no conversation at hand: a web one's tools; a run elsewhere still refuses by spec.sources
       source: "web",
     });
-    const ctx: GrantContext = {
-      role,
-      forbiddenTools: settings.forbiddenTools,
-    };
     return tools.map((tool) => {
-      const why = grantRefusalOf(tool.key, tool, ctx);
+      const row = byKey.get(tool.key);
+      const pair = [row?.policy, row?.unattendedPolicy];
+      const orgPolicy = pair.includes("deny") ? "deny" : pair.includes("ask") ? "ask" : "allow";
+      const why = grantRefusalOf(tool.key, tool, { role, orgPolicy });
       return {
         key: tool.key,
         title: tool.spec.title ?? null,
@@ -1064,7 +1060,7 @@ export class AutomationsService {
       : await this.agentToolFacts(orgId, task.accountId, task.agentId);
     return grants.map((g) => ({
       ...g,
-      // a network, git or sandbox tier grant names no tool definition: never stale
+      // a network or git grant names no tool definition: never stale
       stale: isNonToolGrantKey(g.toolKey)
         ? false
         : current === null
@@ -1088,13 +1084,11 @@ export class AutomationsService {
     const { role } = await this.orgLock.lockAndAuthorize(orgId, accountId, "automations.use");
     const t = this.db.db;
     const task = await this.lockOwn(orgId, accountId, role, id);
-    const settings = await readAutomationSettings(t, this.config, orgId);
     const agent = await this.agents.get(orgId, task.agentId, accountId);
     const resolved = await this.resolveGrants(
       orgId,
       role,
       agent,
-      settings,
       grants,
       await this.taskDeviceOf(orgId, task),
       source,
@@ -1229,16 +1223,14 @@ export class AutomationsService {
       // a refused tool granted since drops out, unless its grant no longer matches the tool's
       // definition (stale: it would be refused again); a refused domain granted since drops out
       // while the org's network allowlist admits it (network ask-to-allow spec §8.3)
-      // a refused git push drops out once the task holds a grant for it or for every repository;
-      // a stale sandbox-level grant can never be granted again, so it stays missing
+      // a refused git push drops out once the task holds a grant for it or for every repository
       const isTool = (k: string) => !k.startsWith("connection:") && !isNonToolGrantKey(k);
       const facts = refused.some(isTool) ? await toolsOf(task.agentId) : null;
       const limits = refused.some(isNetworkGrantKey) ? await orgLimits() : null;
-      const admits = (k: string) =>
-        !isTierGrantKey(k) && limits !== null && orgAllows(networkGrantHost(k), limits);
+      const admits = (k: string) => limits !== null && orgAllows(networkGrantHost(k), limits);
       const missing = refused.filter((k) => {
         const hash = have?.get(k);
-        if (isPolicyGrantKey(k)) return hash === undefined || !admits(k);
+        if (isNetworkGrantKey(k)) return hash === undefined || !admits(k);
         if (isGitGrantKey(k)) return hash === undefined && have?.get(GIT_PUSH_GRANT) === undefined;
         if (hash === undefined) return true;
         const current = facts?.get(k);
@@ -1608,16 +1600,11 @@ export class AutomationsService {
     orgId: string,
     role: OrgRole,
     agent: AgentView,
-    settings: EffectiveAutomationSettings,
     grants: readonly GrantInput[],
     _deviceId: string | null,
     source: GrantWriteSource = {},
   ): Promise<AutomationGrant[]> {
     if (grants.length === 0) return [];
-    // fail closed: no grant can be checked against a list that cannot be read
-    if (settings.forbiddenToolsUnreadable) {
-      throw grantNotAllowed(FORBIDDEN_TOOLS_UNREADABLE_GRANT_ERROR);
-    }
     const out = new Map<string, AutomationGrant>();
     const network = grants.filter((g) => isNetworkGrantKey(g.toolKey));
     if (network.length > 0) {
@@ -1638,24 +1625,16 @@ export class AutomationsService {
     if (git.length > 0) {
       // a push is the creator's decision, never an agent's or a token's (as network domains)
       if (source.fromSession !== true) throw grantNotAllowed(GIT_GRANT_NEEDS_PERSON);
+      const gitDenials = await readOrgGitPushDenials(this.db.db, orgId);
       for (const g of git) {
         if (g.connectorId !== undefined) {
           throw grantNotAllowed(`${g.toolKey} is a git push and comes from no connector`);
         }
         const toolKey = normalizeGitGrantKey(g.toolKey);
-        const why = gitGrantRefusal(toolKey, { forbiddenTools: settings.forbiddenTools });
+        const why = gitGrantRefusal(toolKey, { gitDenials });
         if (why !== null) throw grantNotAllowed(why.message);
         out.set(toolKey, { toolKey, specHash: GIT_GRANT_SPEC_HASH, connectorId: null });
       }
-    }
-    const tiers = grants.filter((g) => isTierGrantKey(g.toolKey));
-    for (const g of tiers) {
-      if (g.connectorId !== undefined) {
-        throw grantNotAllowed(`${g.toolKey} is a sandbox level and comes from no connector`);
-      }
-      // a stale tier:<...> grant from before auto mode: no tier can be granted now
-      const why = tierGrantRefusal(g.toolKey);
-      if (why !== null) throw grantNotAllowed(why.message);
     }
     const toolGrants = grants.filter((g) => !isNonToolGrantKey(g.toolKey));
     if (toolGrants.length === 0) return [...out.values()];
@@ -1669,10 +1648,14 @@ export class AutomationsService {
     });
     for (const g of toolGrants) {
       const tool = tools.find((x) => x.key === g.toolKey);
-      const why = grantRefusal(g.toolKey, tool, {
-        role,
-        forbiddenTools: settings.forbiddenTools,
-      });
+      const policy = await readOrgToolPolicy(
+        this.db.db,
+        orgId,
+        tool?.key ?? g.toolKey,
+        g.toolKey,
+        true,
+      );
+      const why = grantRefusal(g.toolKey, tool, { role, orgPolicy: policy.policy });
       if (why !== null || !tool) throw grantNotAllowed(why ?? `${g.toolKey} cannot be approved`);
       const connectorId = tool.source.kind === "connector" ? tool.source.connectorId : null;
       if (g.connectorId !== undefined && g.connectorId !== connectorId) {

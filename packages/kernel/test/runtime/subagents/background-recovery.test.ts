@@ -14,6 +14,7 @@ import type { ConversationEvent, EventPayload } from "../../../src/conversations
 import type { KernelSchemaDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
 import { KernelConfigService } from "../../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { LockedIntervalScheduler } from "../../../src/infra/schedule/locked-interval.js";
 import { KERNEL_BUS } from "../../../src/infra/tokens.js";
 import { ModelPurposesService } from "../../../src/models/purposes.js";
@@ -203,7 +204,7 @@ beforeEach(async () => {
   await subQueue.resume();
   await truncateTables(
     db,
-    "capybara.audit_events, capybara.subagent_dispatches, capybara.sandboxes, capybara.approvals, capybara.tool_outputs, capybara.conversation_events, capybara.runs, capybara.conversations, capybara.agent_versions, capybara.agent_members, capybara.agents, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
+    "capybara.audit_events, capybara.subagent_dispatches, capybara.approvals, capybara.tool_outputs, capybara.conversation_events, capybara.runs, capybara.conversations, capybara.agent_versions, capybara.agent_members, capybara.agents, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
   );
   scriptRules([]);
   ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
@@ -425,11 +426,13 @@ describe("finish deliveries", () => {
 
   it("idempotent finish: two finishers write one delivery", async () => {
     const { conv, ctx } = await parentRun();
-    const out = await dispatchSubagent(deps(), {
-      ctx,
-      callId: "c1",
-      input: { description: "Twice", prompt: "finish twice" },
-    });
+    const out = await withOrgScope(orgId, () =>
+      dispatchSubagent(deps(), {
+        ctx,
+        callId: "c1",
+        input: { description: "Twice", prompt: "finish twice" },
+      }),
+    );
     if (out.kind !== "dispatched") throw new Error("not dispatched");
     await db
       .updateTable("runs")
@@ -443,11 +446,13 @@ describe("finish deliveries", () => {
       "by hand",
     );
     const deliveries = k.app.get(SubagentDeliveries);
-    await Promise.all([
-      deliveries.childFinished(out.childRunId),
-      deliveries.childFinished(out.childRunId),
-    ]);
-    await deliveries.childFinished(out.childRunId);
+    await withOrgScope(orgId, async () => {
+      await Promise.all([
+        deliveries.childFinished(out.childRunId),
+        deliveries.childFinished(out.childRunId),
+      ]);
+      await deliveries.childFinished(out.childRunId);
+    });
     const events = await eventsOf(db, conv);
     const delivered = ofType(events, "subagent_delivery");
     expect(delivered).toHaveLength(1);
@@ -457,11 +462,13 @@ describe("finish deliveries", () => {
 
   it("a fork invocation's child is not delivered", async () => {
     const { conv, ctx } = await parentRun();
-    const out = await dispatchSubagent(deps(), {
-      ctx,
-      callId: "c1",
-      input: { description: "Fork", prompt: "a fork" },
-    });
+    const out = await withOrgScope(orgId, () =>
+      dispatchSubagent(deps(), {
+        ctx,
+        callId: "c1",
+        input: { description: "Fork", prompt: "a fork" },
+      }),
+    );
     if (out.kind !== "dispatched") throw new Error("not dispatched");
     await db
       .updateTable("subagent_dispatches")
@@ -474,7 +481,7 @@ describe("finish deliveries", () => {
       { conversationId: out.childConversationId, runId: out.childRunId },
       "fork reply",
     );
-    await k.app.get(SubagentDeliveries).childFinished(out.childRunId);
+    await withOrgScope(orgId, () => k.app.get(SubagentDeliveries).childFinished(out.childRunId));
     expect(ofType(await eventsOf(db, conv), "subagent_delivery")).toEqual([]);
   });
 });

@@ -10,6 +10,9 @@ const zh = JSON.parse(
   readFileSync(new URL("../messages/zh.json", import.meta.url), "utf8"),
 ) as typeof import("../messages/zh.json");
 
+/** Kernel-provided unset warning for the eval purpose (zh). */
+const EVAL_UNSET_WARNING = "还没有设置评测评委：评测不能使用评委。";
+
 /** DataTable 行菜单的触发按钮名称（设计系统文案 table.rowActions，zh）。 */
 const M = zh.models;
 const P = M.purpose;
@@ -29,10 +32,9 @@ const saveAll = (page: import("@playwright/test").Page) =>
 const MODEL_FAKE = "模拟模型";
 
 /**
- * The 模型 tab with model-fake open (`?provider=<plugin>`), and the 用途默认 tab (`?tab=purposes`)
- * of the admin and org models pages.
+ * The model service detail and the purpose defaults of the admin and org models pages.
  */
-const ADMIN_MODELS = "/admin/models?provider=model-fake";
+const ADMIN_MODELS = "/admin/models/model-fake";
 const ADMIN_PURPOSES = "/admin/models?tab=purposes";
 const ORG_PURPOSES = "/settings/models?tab=purposes";
 
@@ -50,15 +52,18 @@ const chatTable = (page: import("@playwright/test").Page) =>
 const evalRow = (page: import("@playwright/test").Page) =>
   page.getByRole("region", { name: "评测评委", exact: true });
 
-test("后台定价与 eval 部署默认 → 组织设置页覆盖并恢复默认", async ({ page }) => {
+test("admin model pricing and eval defaults carry into organization settings", async ({ page }) => {
   await signIn(page);
 
-  // 1. Admin -> models, 模型 tab with model-fake open: fake-1 in its chat table, edit the price
-  // from the row menu
-  await page.goto(ADMIN_MODELS);
-  await expect(page.locator('[data-template="ListPage"]')).toBeVisible();
-  // controls used before hydration have no React handlers yet: what they do would be lost
+  // Edit fake-1 from the model service detail after following its list link.
+  await page.goto("/admin/models");
   await hydrated(page);
+  await page
+    .getByRole("list", { name: M.admin.setup.title })
+    .getByRole("link", { name: MODEL_FAKE })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`${ADMIN_MODELS}$`));
+  await expect(page.locator('[data-template="DetailPage"]')).toBeVisible();
   const row = chatTable(page).getByRole("row").filter({ hasText: "fake-1" });
   await row.getByRole("button", { name: RECORD_ROW_MENU }).click();
   await page.getByRole("menuitem", { name: M.admin.menu.editPrice }).click();
@@ -73,12 +78,12 @@ test("后台定价与 eval 部署默认 → 组织设置页覆盖并恢复默认
   // 2. 用途默认 tab: eval unmapped -> set the deployment default to fake-1, the notice goes
   await page.goto(ADMIN_PURPOSES);
   await hydrated(page);
-  await expect(page.getByText(M.evalUnmapped)).toBeVisible();
+  await expect(page.getByText(EVAL_UNSET_WARNING)).toBeVisible();
   const evalCard = evalRow(page);
   await selectOption(evalCard.getByRole("combobox", { name: P.model }), "model-fake/fake-1");
   await saveAll(page);
   await expect(page.getByText(fill(P.savedAll, { n: 1 }))).toBeVisible();
-  await expect(page.getByText(M.evalUnmapped)).toHaveCount(0);
+  await expect(page.getByText(EVAL_UNSET_WARNING)).toHaveCount(0);
 
   // After a reload the mapping and the price are still there (stored in PG)
   await page.reload();
@@ -116,11 +121,56 @@ test("后台定价与 eval 部署默认 → 组织设置页覆盖并恢复默认
   await hydrated(page);
   await selectOption(evalRow(page).getByRole("combobox", { name: P.model }), "");
   await saveAll(page);
-  await expect(page.getByText(M.evalUnmapped)).toBeVisible();
+  await expect(page.getByText(EVAL_UNSET_WARNING)).toBeVisible();
   await page.goto(ADMIN_MODELS);
   await hydrated(page);
   const priced = chatTable(page).getByRole("row").filter({ hasText: "fake-1" });
   await priced.getByRole("button", { name: RECORD_ROW_MENU }).click();
   await page.getByRole("menuitem", { name: M.admin.menu.clearPrice }).click();
   await expect(priced.getByRole("cell", { name: "8", exact: true })).toHaveCount(0);
+});
+
+test("the compact model list opens the provider detail and missing providers show the 404 page", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await page.goto("/admin/models");
+  await hydrated(page);
+
+  const list = page.getByRole("list", { name: M.admin.setup.title });
+  const provider = list.getByRole("link", { name: MODEL_FAKE });
+  await expect(provider).toBeVisible();
+  await provider.click();
+  await expect(page).toHaveURL(new RegExp(`${ADMIN_MODELS}$`));
+  await expect(list).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1, name: MODEL_FAKE })).toBeVisible();
+  await expect(chatTable(page)).toBeVisible();
+
+  await page.goto("/admin/models/unknown-model-service");
+  await expect(page.locator('[data-template="StatusPage"][data-kind="404"]')).toBeVisible();
+});
+
+test("the compact organization model list opens a separate detail with its organization switch", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await page.goto("/settings/models");
+  await hydrated(page);
+
+  const list = page.getByRole("list", { name: M.org.providers.title });
+  await list.getByRole("link", { name: MODEL_FAKE }).click();
+  await expect(page).toHaveURL(/\/settings\/models\/model-fake$/);
+  await expect(list).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1, name: MODEL_FAKE })).toBeVisible();
+  await expect(
+    page.getByRole("switch", {
+      name: M.org.providers.enableLabel.replace("{plugin}", MODEL_FAKE),
+    }),
+  ).toBeVisible();
+  await expect(chatTable(page)).toBeVisible();
+  await expect(
+    page.getByRole("columnheader", { name: M.admin.columns.input, exact: true }),
+  ).toHaveCount(0);
 });

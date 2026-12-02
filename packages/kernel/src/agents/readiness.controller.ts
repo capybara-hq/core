@@ -1,5 +1,5 @@
-import { Controller, Get, Inject } from "@nestjs/common";
-import { CurrentPrincipal, type Principal } from "../identity/principal.js";
+import { Controller, Get, HttpCode, Inject, Post } from "@nestjs/common";
+import { CurrentPrincipal, type Principal, requireUser } from "../identity/principal.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
 import { type OrgReadiness, ReadinessService } from "./readiness.service.js";
 
@@ -25,5 +25,12 @@ export class ReadinessController {
     @CurrentOrg() org: OrgContext,
   ): Promise<OrgReadiness> {
     return this.readiness.get(org.orgId, viewerOf(principal));
+  }
+
+  @Post("dismiss")
+  @OrgAction("org.onboarding.dismiss")
+  @HttpCode(204)
+  dismiss(@CurrentPrincipal() principal: Principal, @CurrentOrg() org: OrgContext): Promise<void> {
+    return this.readiness.dismissChecklist(org.orgId, requireUser(principal).account.id);
   }
 }

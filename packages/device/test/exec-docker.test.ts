@@ -121,7 +121,7 @@ describe.skipIf(!hasDocker)("DockerContainer", () => {
       createDockerOperationBackend(
         {
           deviceId: envId,
-          instanceGeneration: "g",
+          instanceGeneration: "1",
           stateDir: state,
           // no host interpreter: every trusted helper runs in a helper container
           pythonPath: "/nonexistent/python3",
@@ -156,6 +156,10 @@ describe.skipIf(!hasDocker)("DockerContainer", () => {
 
     const scope = (full: boolean, n: number) => ({
       operationId: `op-${n}`,
+      projectReach: {
+        ceiling: full ? ("machine" as const) : ("workspace" as const),
+        instanceGeneration: "1",
+      },
       admitBeforeMs: Date.now() + 60_000,
       deviceId: envId,
       rootConversationId: "r",
@@ -190,6 +194,15 @@ describe.skipIf(!hasDocker)("DockerContainer", () => {
         signal: live,
       });
     };
+    const confined = await backend.operation(
+      { id: envId },
+      {
+        ...scope(true, 90),
+        projectReach: { ceiling: "workspace", instanceGeneration: "1" },
+      },
+      live,
+    );
+    await expect(confined.stat("/workspace", live)).rejects.toThrow(/reach/);
     // Full: the container user's own authority
     const full = await run(
       true,
@@ -235,6 +248,7 @@ describe.skipIf(!hasDocker)("DockerContainer", () => {
         { id: envId },
         {
           operationId: "prep-1",
+          projectReach: { ceiling: "workspace", instanceGeneration: "1" },
           deviceId: envId,
           purpose: "skills",
           writeRoots: ["/skills/new"],

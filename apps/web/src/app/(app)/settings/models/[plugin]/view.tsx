@@ -1,0 +1,209 @@
+"use client";
+
+import {
+  Button,
+  Card,
+  DetailPage,
+  EmptyState,
+  ErrorDetail,
+  ObjectMark,
+  Stack,
+  Text,
+  versionLabel,
+} from "@capybara-hq/design";
+import { useQuery } from "@tanstack/react-query";
+import { notFound } from "next/navigation";
+import { useTranslations } from "next-intl";
+import { ErrorFrame } from "../../../../../components/ErrorFrame";
+import { ModelCatalog } from "../../../../../components/ModelCatalog";
+import { useModelDisabling } from "../../../../../components/ModelDisabling";
+import { NoAccess } from "../../../../../components/NoAccess";
+import {
+  modelProvidersOf,
+  OrgModelServiceSwitch,
+  useOrgModelServiceActions,
+} from "../../../../../components/OrgModelProviders";
+import { usePagePath, usePathWord } from "../../../../../components/shell/path";
+import type { OrgModelProvider } from "../../../../../lib/models";
+import { orgExtensionsQuery } from "../../../../../lib/query/channels";
+import { retryOnMountOf } from "../../../../../lib/query/client";
+import { keys } from "../../../../../lib/query/keys";
+import { usePageQuery } from "../../../../../lib/query/page-query";
+import { modelsCatalogQuery, orgPurposesQuery } from "../../../../../lib/query/settings";
+import { useWorkspace } from "../../../../../lib/query/workspace";
+
+export default function OrgModelProviderView({ plugin }: { plugin: string }) {
+  const ws = useWorkspace({ min: "admin", setup: "step" });
+  if (ws.kind === "pending" || ws.kind === "noOrg") return null;
+  if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
+  return (
+    <OrgModelServiceDetail
+      key={plugin}
+      plugin={plugin}
+      orgId={ws.orgId}
+      superAdmin={ws.me.account.isSuperAdmin}
+    />
+  );
+}
+
+function OrgModelServiceDetail({
+  plugin,
+  orgId,
+  superAdmin,
+}: {
+  plugin: string;
+  orgId: string;
+  superAdmin: boolean;
+}) {
+  const pw = usePathWord("org");
+  const path = usePagePath(
+    "org",
+    pw("settings", "/settings/organization"),
+    pw("models", "/settings/models"),
+  );
+  const t = useTranslations("models");
+  const extensions = usePageQuery(orgExtensionsQuery(orgId));
+  const catalog = usePageQuery(modelsCatalogQuery(orgId));
+  const services = extensions.kind === "ready" ? modelProvidersOf(extensions.data.extensions) : [];
+  const actions = useOrgModelServiceActions(orgId, superAdmin, services);
+  const row = actions.rows.find((entry) => entry.ext.plugin === plugin);
+
+  if (extensions.kind === "notFound" || catalog.kind === "notFound") notFound();
+  if (extensions.kind === "error") return <ErrorFrame reset={extensions.retry} />;
+  if (extensions.kind === "ready" && (row === undefined || row.unavailable)) notFound();
+  if (catalog.kind === "error") return <ErrorFrame reset={catalog.retry} />;
+  if (catalog.kind === "loading" || row === undefined) {
+    return (
+      <DetailPage
+        header={{
+          path: [...path, { label: plugin }],
+          title: "",
+          loading: { title: true, avatar: true, actions: 2 },
+        }}
+        loading={{ content: [{ kind: "lines" }, { kind: "lines", lines: 3 }] }}
+      />
+    );
+  }
+
+  const provider = catalog.data.providers.find((entry) => entry.plugin === plugin);
+  const name = row.label;
+  const openConfig = () => actions.openSheet(plugin);
+  const pending = actions.busy[plugin] !== undefined;
+  const configure = t("org.providers.configure");
+  const status = provider?.status ?? (row.needsConfig ? "needs_config" : undefined);
+
+  let content = <EmptyState text={t("catalog.none")} />;
+  if (!row.ext.enabled) {
+    content = (
+      <Card>
+        <Stack gap={16} align="start">
+          <Text variant="prose">{t("org.detail.disabled", { provider: name })}</Text>
+          {!row.locked && (
+            <Button
+              variant="primary"
+              loading={pending}
+              disabled={pending}
+              onClick={() => void actions.toggle(row, true)}
+            >
+              {t("org.detail.enable")}
+            </Button>
+          )}
+        </Stack>
+      </Card>
+    );
+  } else if (status === "needs_config") {
+    content = (
+      <Card>
+        <Stack gap={16} align="start">
+          <Text variant="prose">{t("org.detail.needsConfig", { provider: name })}</Text>
+          {row.overrides && (
+            <Button variant="primary" onClick={openConfig}>
+              {configure}
+            </Button>
+          )}
+        </Stack>
+      </Card>
+    );
+  } else if (provider?.status === "error") {
+    content = (
+      <Stack gap={16} align="start">
+        <ErrorDetail
+          summary={t("admin.providerError", { provider: name })}
+          {...(provider.error === undefined ? {} : { detail: provider.error })}
+        />
+        {row.overrides && (
+          <Button variant="primary" onClick={openConfig}>
+            {t("org.detail.checkConfig")}
+          </Button>
+        )}
+      </Stack>
+    );
+  } else if (provider?.status === "ok") {
+    content = <OrgModelTables provider={provider} name={name} orgId={orgId} />;
+  }
+
+  return (
+    <DetailPage
+      header={{
+        path: [...path, { label: name }],
+        title: name,
+        description: `${plugin} · ${versionLabel(row.ext.version)}`,
+        avatar: <ObjectMark text={name} image={row.ext.icon ?? provider?.icon ?? null} size={40} />,
+        ...(row.overrides
+          ? {
+              actions: [
+                { label: configure, variant: "primary", disabled: pending, onSelect: openConfig },
+              ],
+            }
+          : {}),
+        controls: (
+          <Stack direction="row" gap={8} align="center">
+            <Text variant="small">{t("org.detail.enable")}</Text>
+            <OrgModelServiceSwitch row={row} actions={actions} />
+          </Stack>
+        ),
+      }}
+    >
+      {content}
+      {actions.sheet}
+      {actions.switchOffDialog}
+    </DetailPage>
+  );
+}
+
+function OrgModelTables({
+  provider,
+  name,
+  orgId,
+}: {
+  provider: OrgModelProvider;
+  name: string;
+  orgId: string;
+}) {
+  const t = useTranslations("models.catalog");
+  const query = orgPurposesQuery(orgId);
+  const purposes = useQuery({ ...query, retryOnMount: retryOnMountOf(query.queryKey) });
+  const disabling = useModelDisabling({
+    scope: { orgId },
+    purposes: purposes.data?.purposes ?? [],
+    invalidates: () => [
+      keys.org(orgId).models(),
+      keys.org(orgId).modelsCatalog(),
+      keys.org(orgId).purposeAvailability(),
+    ],
+  });
+  return (
+    <Stack gap={16}>
+      {disabling.notice}
+      <Text variant="prose" tone="muted">
+        {t("orgDescription")}
+      </Text>
+      <ModelCatalog
+        provider={name}
+        models={provider.models}
+        pending={disabling.pending}
+        onChange={(change) => disabling.change(provider.provider, change)}
+      />
+    </Stack>
+  );
+}

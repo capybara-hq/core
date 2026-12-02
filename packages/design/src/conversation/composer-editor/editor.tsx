@@ -31,6 +31,7 @@ import {
   useState,
 } from "react";
 import { useDesignT } from "../../provider";
+import { useHydrated } from "../../shell/use-media-query";
 import type { ComposerMenuCaret, ComposerMenuCombobox } from "../composer-menu";
 import {
   $replaceSelectedTokens,
@@ -397,6 +398,9 @@ export const ComposerEditor: ForwardRefExoticComponent<
   const id = useId();
   const [shown, setShown] = useState<ComposerSegment[]>(() => normalizeSegments(props.segments));
   const [initial] = useState(() => normalizeSegments(props.segments));
+  const hydrated = useHydrated();
+  // Lexical may read the empty committed state before its initial draft is committed.
+  const showPlaceholder = initial.length === 0 || hydrated;
   const ghost = props.hint ? ghostOf(shown) : null;
   const hintId = `${id}-hint`;
   const { role: _role, ...aria } = props.combobox ?? ({} as Partial<ComposerMenuCombobox>);
@@ -436,10 +440,12 @@ export const ComposerEditor: ForwardRefExoticComponent<
               {...(describedBy ? { ariaDescribedBy: describedBy } : {})}
               {...aria}
               aria-placeholder={props.placeholder}
-              placeholder={
-                <div className="cb-composer-editor-placeholder" aria-hidden="true">
-                  {props.placeholder}
-                </div>
+              placeholder={() =>
+                showPlaceholder ? (
+                  <div className="cb-composer-editor-placeholder" aria-hidden="true">
+                    {props.placeholder}
+                  </div>
+                ) : null
               }
             />
           }

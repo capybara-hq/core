@@ -997,8 +997,8 @@ describe("ceiling narrowings revoke exactly the work they take", () => {
   });
 });
 
-describe("a stored version 1 permission context", () => {
-  it("is read as version 2 by the worker replica: the run goes on and records one new snapshot", async () => {
+describe("a current permission context without a sandbox block", () => {
+  it("the worker replica completes the run and records the new sandbox facts once", async () => {
     await setFakeSandboxPermissionSupport(sandboxRoot, null);
     const s = await scene();
     const created = await ownerA({
@@ -1032,12 +1032,11 @@ describe("a stored version 1 permission context", () => {
     // device-fake reports an operation boundary
     expect(v2).toMatchObject({ version: 2, sandbox: { boundary: "operation" } });
     const before = (await contexts()).length;
-    // an older replica's row: version 1, no sandbox block (the kernel never rewrites the log; the
-    // test stands in for the older writer)
-    const { sandbox: _sandbox, ...rest } = v2;
+    // A normalized context can have a null sandbox block.
+    const withoutSandbox = { ...v2, sandbox: null };
     await db
       .updateTable("conversation_events")
-      .set({ payload: JSON.stringify({ ...rest, version: 1 }) })
+      .set({ payload: JSON.stringify(withoutSandbox) })
       .where("conversation_id", "=", conv)
       .where("seq", "=", recorded.seq)
       .execute();
@@ -1045,9 +1044,10 @@ describe("a stored version 1 permission context", () => {
     expect((await permissions(s, conv)).profile).toBe("request-approval");
     const third = await call(s, conv, "Bash", { command: "echo three", description: "Run" }, 3);
     expect(third.payload.isError, third.payload.content).toBe(false);
-    // the v1 prior reads as v2 with no block: the run records the block once, after it
+    // The prior context remains intact and the worker appends the observed block.
     const after = await contexts();
     expect(after).toHaveLength(before + 1);
+    expect(after.at(-2)?.payload).toEqual(withoutSandbox);
     const latest = after.at(-1) as (typeof after)[number];
     expect(latest.payload).toEqual(v2);
     expect(String(latest.idem_key).endsWith(`:${recorded.seq}`)).toBe(true);

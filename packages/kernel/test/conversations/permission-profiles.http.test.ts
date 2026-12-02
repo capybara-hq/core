@@ -12,6 +12,7 @@ import { createDb } from "../../src/db/pool.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import type { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
@@ -225,6 +226,215 @@ async function providerAllowsNoOutside(deviceId: string): Promise<void> {
 }
 
 describe("Conversation permission profiles", () => {
+  it("marks an operation provider without reach enforcement unavailable at a narrower ceiling", async () => {
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const deviceId = await localDevice(orgId);
+    const db = kernelDb(raw);
+    await db
+      .insertInto("device_instances")
+      .values({
+        device_id: deviceId,
+        org_id: orgId,
+        provider: "@permission-test",
+        status: "running",
+        handle: JSON.stringify({ id: "test-instance", roots: DEFAULT_SANDBOX_ROOTS }),
+      })
+      .execute();
+    await seedInstalledEvidence(k, raw, {
+      orgId,
+      deviceId,
+      provider: "@permission-test",
+      version: KERNEL_VERSION,
+    });
+    await db
+      .updateTable("orgs")
+      .set({ settings: JSON.stringify({ projectReach: "workspace" }) })
+      .where("id", "=", orgId)
+      .execute();
+    const view = await req({
+      method: "GET",
+      url: `/api/v1/orgs/${orgId}/conversation-permission-preview?deviceId=${deviceId}`,
+    });
+    expect(view.statusCode).toBe(200);
+    expect(view.json()).toMatchObject({
+      availability: {
+        state: "unsupported",
+        reason: expect.stringContaining("cannot prove the current project reach"),
+      },
+      outsideSandboxCeiling: false,
+    });
+  });
+
+  it("resets a selected profile and consent in the organization settings transaction", async () => {
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const agentId = await createAgent(req, orgId);
+    const conv = await createConv(req, orgId, agentId);
+    const permissions = `/api/v1/orgs/${orgId}/conversations/${conv.id}/permissions`;
+    const selected = await req({
+      method: "PATCH",
+      url: permissions,
+      payload: { profile: "full-access", expectedRevision: 0 },
+    });
+    expect(selected.statusCode).toBe(200);
+
+    const security = `/api/v1/orgs/${orgId}/settings/security`;
+    const current = await req({ method: "GET", url: security });
+    expect(current.statusCode).toBe(200);
+    const saved = await req({
+      method: "PATCH",
+      url: security,
+      payload: { expectedRevision: current.json().revision, allowedProfiles: ["request-approval"] },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const permission = await req({ method: "GET", url: permissions });
+    expect(permission.json()).toMatchObject({
+      profile: "request-approval",
+      revision: 2,
+      consentScope: null,
+    });
+    const event = await kernelDb(raw)
+      .selectFrom("conversation_events")
+      .select("payload")
+      .where("conversation_id", "=", conv.id)
+      .where("type", "=", "permission_profile_changed")
+      .orderBy("seq", "desc")
+      .executeTakeFirstOrThrow();
+    expect(event.payload).toMatchObject({
+      oldProfile: "full-access",
+      newProfile: "request-approval",
+      reason: "org-profile-ceiling",
+    });
+  });
+
+  it("resets only the profile removed by the platform and preserves other profiles on reach changes", async () => {
+    await accounts.createLocal({
+      login: "platform-admin",
+      password: PW,
+      displayName: "Platform admin",
+      superAdmin: true,
+    });
+    const admin = await session("platform-admin");
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const agentId = await createAgent(req, orgId);
+    const profiles = ["full-access", "approve-for-me"] as const;
+    const urls: string[] = [];
+    for (const profile of profiles) {
+      const conv = await createConv(req, orgId, agentId);
+      const url = `/api/v1/orgs/${orgId}/conversations/${conv.id}/permissions`;
+      urls.push(url);
+      const chosen = await req({ method: "PATCH", url, payload: { profile, expectedRevision: 0 } });
+      expect(chosen.statusCode, chosen.body).toBe(200);
+    }
+
+    const putPlatform = async (payload: object) => {
+      const result = await admin({ method: "PUT", url: "/api/v1/admin/settings", payload });
+      expect(result.statusCode, result.body).toBe(200);
+    };
+    const permissions = async () =>
+      Promise.all(urls.map(async (url) => (await req({ method: "GET", url })).json()));
+
+    try {
+      const before = await permissions();
+      await putPlatform({
+        devicesAllowedProfiles: { value: ["request-approval", "approve-for-me"] },
+      });
+      const narrowed = await permissions();
+      expect(narrowed).toMatchObject([
+        { profile: "request-approval", revision: before[0].revision + 1, consentScope: null },
+        { profile: "approve-for-me", revision: before[1].revision },
+      ]);
+      await putPlatform({ devicesProjectReach: { ceiling: "paths" } });
+      await putPlatform({ devicesProjectReach: { ceiling: "machine" } });
+      expect(await permissions()).toMatchObject([
+        { profile: "request-approval", revision: narrowed[0].revision },
+        { profile: "approve-for-me", revision: narrowed[1].revision },
+      ]);
+    } finally {
+      await putPlatform({
+        devicesAllowedProfiles: { value: null },
+        devicesProjectReach: { ceiling: null },
+      });
+    }
+  });
+
+  it("a Full-consent reset chooses Request approval when Approve for me is outside the ceiling", async () => {
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const agentId = await createAgent(req, orgId);
+    const db = kernelDb(raw);
+    await db
+      .updateTable("orgs")
+      .set({ settings: JSON.stringify({ allowedProfiles: ["request-approval", "full-access"] }) })
+      .where("id", "=", orgId)
+      .execute();
+    const conv = await createConv(req, orgId, agentId);
+    const permissions = `/api/v1/orgs/${orgId}/conversations/${conv.id}/permissions`;
+    expect(
+      (
+        await req({
+          method: "PATCH",
+          url: permissions,
+          payload: { profile: "full-access", expectedRevision: 0 },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const ceilings = k.app.get(PermissionCeilingWrites);
+    await withOrgScope(orgId, () =>
+      k.app.get(TransactionHost).run(async () => {
+        await ceilings.lock({ orgId }, "org");
+        await ceilings.publishLocked({ orgId }, "org", false, true);
+      }),
+    );
+    const row = await db
+      .selectFrom("conversations")
+      .select(["permission_profile", "permission_revision"])
+      .where("org_id", "=", orgId)
+      .where("id", "=", conv.id)
+      .executeTakeFirstOrThrow();
+    expect(row).toEqual({ permission_profile: "request-approval", permission_revision: 2 });
+    const event = await db
+      .selectFrom("conversation_events")
+      .select("payload")
+      .where("conversation_id", "=", conv.id)
+      .where("type", "=", "permission_profile_changed")
+      .orderBy("seq", "desc")
+      .executeTakeFirstOrThrow();
+    expect(event.payload).toMatchObject({
+      reason: "authority-changed",
+      newProfile: "request-approval",
+    });
+  });
+
+  it("uses the live profile ceiling for a new conversation with no device", async () => {
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const agentId = await createAgent(req, orgId);
+    const db = kernelDb(raw);
+    await db
+      .updateTable("orgs")
+      .set({ settings: JSON.stringify({ allowedProfiles: ["request-approval"] }) })
+      .where("id", "=", orgId)
+      .execute();
+    const conv = await createConv(req, orgId, agentId);
+    const url = `/api/v1/orgs/${orgId}/conversations/${conv.id}/permissions`;
+    const view = await req({ method: "GET", url });
+    expect(view.statusCode).toBe(200);
+    expect(view.json()).toMatchObject({
+      profile: "request-approval",
+      allowedProfiles: ["request-approval"],
+    });
+    const denied = await req({
+      method: "PATCH",
+      url,
+      payload: { profile: "full-access", expectedRevision: 0 },
+    });
+    expect(denied.statusCode).toBe(400);
+    expect(denied.json()).toMatchObject({ error: { code: "org.permission_profile_not_allowed" } });
+  });
+
   it.each(["null-to-device", "device-switch", "project-switch"] as const)(
     "rejects a %s committed after the initial read without changing permission state",
     async (change) => {
@@ -675,15 +885,17 @@ describe("Conversation permission profiles", () => {
     expect(provision).not.toHaveBeenCalled();
     provision.mockRestore();
     const authority = k.app.get(SandboxOperationAuthority);
-    const scope = await authority.resolve(
-      {
-        orgId,
-        deviceId,
-        holderConversationId: id,
-        actor: { accountId: owner.id, conversationId: id },
-      },
-      "readFile",
-      new AbortController().signal,
+    const scope = await withOrgScope(orgId, () =>
+      authority.resolve(
+        {
+          orgId,
+          deviceId,
+          holderConversationId: id,
+          actor: { accountId: owner.id, conversationId: id },
+        },
+        "readFile",
+        new AbortController().signal,
+      ),
     );
     // Full access keeps the sandbox: a scoped filesystem, never the device pair
     expect(scope).toMatchObject({ profile: "full-access", filesystem: { kind: "scoped" } });
@@ -702,15 +914,17 @@ describe("Conversation permission profiles", () => {
     });
     expect(
       (
-        await authority.resolve(
-          {
-            orgId,
-            deviceId,
-            holderConversationId: id,
-            actor: { accountId: owner.id, conversationId: id },
-          },
-          "stat",
-          new AbortController().signal,
+        await withOrgScope(orgId, () =>
+          authority.resolve(
+            {
+              orgId,
+              deviceId,
+              holderConversationId: id,
+              actor: { accountId: owner.id, conversationId: id },
+            },
+            "stat",
+            new AbortController().signal,
+          ),
         )
       ).filesystem.kind,
     ).toBe("scoped");

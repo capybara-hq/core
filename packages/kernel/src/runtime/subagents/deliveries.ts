@@ -117,7 +117,12 @@ export class SubagentDeliveries {
     if (conv) await oweEnsureRun(this.outbox, parent, event.seq, conv.org_id);
     afterCommit(async () => {
       await this.eventLog.notify(parent, event.seq);
-      await this.events.emit("subagent.delivered", { conversationId: parent });
+      if (conv) {
+        await this.events.emit("subagent.delivered", {
+          orgId: conv.org_id,
+          conversationId: parent,
+        });
+      }
     });
     return event.seq;
   }
@@ -206,6 +211,7 @@ export class SubagentDeliveries {
   }
 
   /** Whether the child run handed back a report (`SubagentHandback`) before it finished. */
+  // org-filter: row is a kernel-written dispatch row processed inside its org scope
   private async handedBack(row: DispatchRow): Promise<boolean> {
     const hit = await this.db
       .selectFrom("conversation_events")

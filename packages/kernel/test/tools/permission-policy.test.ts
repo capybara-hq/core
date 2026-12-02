@@ -10,6 +10,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { conversationTopic, EventLog } from "../../src/conversations/event-log.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { ModelPurposesService } from "../../src/models/purposes.js";
 import { RunExecution } from "../../src/runtime/run-execution.js";
@@ -63,10 +64,12 @@ const fixture = (
 
 it("actual pipeline started event admits staged native operation", async () => {
   const f = await fixture();
-  await k.app.get(RunExecution).withClaim(
-    f.claim,
-    () => true,
-    () => k.app.get(ToolPipeline).runStep(f.ctx),
+  await withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      f.claim,
+      () => true,
+      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    ),
   );
   const events = await f.db
     .selectFrom("conversation_events")
@@ -111,10 +114,12 @@ it.each(["Write", "Edit"])(
       .set({ permission_profile: "request-approval" })
       .where("id", "=", f.conversationId)
       .execute();
-    const result = await k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    const result = await withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep(f.ctx),
+      ),
     );
     expect(result.kind).toBe("suspended");
     const approval = await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId);
@@ -137,10 +142,12 @@ it.each(["request-approval", "approve-for-me"] as const)(
       .set({ permission_profile: profile })
       .where("id", "=", f.conversationId)
       .execute();
-    const result = await k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    const result = await withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep(f.ctx),
+      ),
     );
     expect(result.kind).toBe("suspended");
     expect(f.effects()).toBe(0);
@@ -160,19 +167,25 @@ it.each(["Write", "Edit"])(
       .set({ permission_profile: "request-approval" })
       .where("id", "=", f.conversationId)
       .execute();
-    await k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    await withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep(f.ctx),
+      ),
     );
     const approval = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
-    await k.app
-      .get(ApprovalsService)
-      .decide(f.orgId, approval.id, f.accountId, { decision: "approve", scope: "once" });
-    await k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    await withOrgScope(f.orgId, () =>
+      k.app
+        .get(ApprovalsService)
+        .decide(f.orgId, approval.id, f.accountId, { decision: "approve", scope: "once" }),
+    );
+    await withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep(f.ctx),
+      ),
     );
     expect(f.effects()).toBe(1);
     expect(f.scopes[0]?.filesystem).toEqual({
@@ -199,10 +212,12 @@ it("the activated ask path fails closed: a refused evidence or ask is a deny res
   const request = vi
     .spyOn(k.app.get(ApprovalsService), "requestCommand")
     .mockRejectedValueOnce(new ApiError("conflict", "The call already has another card"));
-  const result = await k.app.get(RunExecution).withClaim(
-    f.claim,
-    () => true,
-    () => k.app.get(ToolPipeline).runStep(f.ctx),
+  const result = await withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      f.claim,
+      () => true,
+      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    ),
   );
   request.mockRestore();
   expect(result.kind).toBe("done");
@@ -236,10 +251,12 @@ it("a reused grant records its real source: the person's approval", async () => 
     scopeKind: "directories-and-hosts",
     source: "human",
   });
-  await k.app.get(RunExecution).withClaim(
-    f.claim,
-    () => true,
-    () => k.app.get(ToolPipeline).runStep(f.ctx),
+  await withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      f.claim,
+      () => true,
+      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    ),
   );
   const [result] = await f.db
     .selectFrom("conversation_events")
@@ -264,16 +281,20 @@ it("root change atomically supersedes pending discretionary cards and owes reche
     .set({ permission_profile: "request-approval" })
     .where("id", "=", f.conversationId)
     .execute();
-  await k.app.get(RunExecution).withClaim(
-    f.claim,
-    () => true,
-    () => k.app.get(ToolPipeline).runStep(f.ctx),
+  await withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      f.claim,
+      () => true,
+      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    ),
   );
   const approval = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
-  await k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-    profile: "approve-for-me",
-    expectedRevision: 0,
-  });
+  await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+      profile: "approve-for-me",
+      expectedRevision: 0,
+    }),
+  );
   expect((await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))?.status).toBe(
     "superseded",
   );
@@ -285,9 +306,11 @@ it("root change atomically supersedes pending discretionary cards and owes reche
       .execute(),
   ).toEqual([{ job_id: `permission-recheck-${f.conversationId}-1` }]);
   await expect(
-    k.app
-      .get(ApprovalsService)
-      .decide(f.orgId, approval.id, f.accountId, { decision: "approve", scope: "once" }),
+    withOrgScope(f.orgId, () =>
+      k.app
+        .get(ApprovalsService)
+        .decide(f.orgId, approval.id, f.accountId, { decision: "approve", scope: "once" }),
+    ),
   ).rejects.toMatchObject({ code: "approval.already_decided" });
   expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toEqual([]);
 });
@@ -309,10 +332,12 @@ it("same pending ID refreshes only before effect", async () => {
       });
     return row;
   });
-  await k.app.get(RunExecution).withClaim(
-    f.claim,
-    () => true,
-    () => k.app.get(ToolPipeline).runStep(f.ctx),
+  await withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      f.claim,
+      () => true,
+      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    ),
   );
   expect(ids).toHaveLength(2);
   expect(new Set(ids).size).toBe(1);
@@ -336,10 +361,12 @@ it("expired and stale pending invocation refuses before refresh", async () => {
     });
     return row;
   });
-  await k.app.get(RunExecution).withClaim(
-    f.claim,
-    () => true,
-    () => k.app.get(ToolPipeline).runStep(f.ctx),
+  await withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      f.claim,
+      () => true,
+      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    ),
   );
   expect(calls).toHaveBeenCalledTimes(1);
   expect(f.effects()).toBe(0);
@@ -349,18 +376,22 @@ it("expired and stale pending invocation refuses before refresh", async () => {
 });
 it("legacy production route cannot skip review", async () => {
   const f = await fixture("Bash", { command: "python -c 'print(123)'" });
-  const preview = await k.app
-    .get(PermissionProfilesService)
-    .get(f.orgId, f.conversationId, f.accountId);
-  await k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-    profile: "full-access",
-    consentScopeRevision: preview.scopeRevision!,
-    expectedRevision: 0,
-  });
-  const result = await k.app.get(RunExecution).withClaim(
-    f.claim,
-    () => true,
-    () => k.app.get(ToolPipeline).runStep(f.ctx),
+  const preview = await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
+  );
+  await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+      profile: "full-access",
+      consentScopeRevision: preview.scopeRevision!,
+      expectedRevision: 0,
+    }),
+  );
+  const result = await withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      f.claim,
+      () => true,
+      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    ),
   );
   expect(result.kind).toBe("suspended");
   expect(f.effects()).toBe(0);
@@ -384,10 +415,12 @@ it.each(["allow", "ask", "deny"] as const)(
         permissionScope: { writeDirectories: ["/"] },
       };
     });
-    await k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    await withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep(f.ctx),
+      ),
     );
     const events = await f.db
       .selectFrom("conversation_events")
@@ -409,13 +442,17 @@ it.each(["allow", "ask", "deny"] as const)(
       if (decision === "ask") {
         const ask = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
         expect(ask.command?.permissionCandidate).toEqual(candidate);
-        await k.app
-          .get(ApprovalsService)
-          .decide(f.orgId, ask.id, f.accountId, { decision: "approve", scope: "once" });
-        await k.app.get(RunExecution).withClaim(
-          f.claim,
-          () => true,
-          () => k.app.get(ToolPipeline).runStep(f.ctx),
+        await withOrgScope(f.orgId, () =>
+          k.app
+            .get(ApprovalsService)
+            .decide(f.orgId, ask.id, f.accountId, { decision: "approve", scope: "once" }),
+        );
+        await withOrgScope(f.orgId, () =>
+          k.app.get(RunExecution).withClaim(
+            f.claim,
+            () => true,
+            () => k.app.get(ToolPipeline).runStep(f.ctx),
+          ),
         );
         expect(f.effects()).toBe(1);
       }
@@ -435,10 +472,12 @@ it.each(["request-approval", "approve-for-me"] as const)(
       .where("id", "=", f.conversationId)
       .execute();
     const review = vi.spyOn(k.app.get(CommandReviewService), "review");
-    const result = await k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    const result = await withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep(f.ctx),
+      ),
     );
     expect(result.kind).not.toBe("suspended");
     expect(review).not.toHaveBeenCalled();
@@ -474,10 +513,12 @@ it.each([
       reason: "Reviewed",
       rule: by === "rule" ? "fixed.rule" : null,
     });
-    await k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    await withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep(f.ctx),
+      ),
     );
     const events = await f.db
       .selectFrom("conversation_events")
@@ -498,18 +539,22 @@ it("owner refuses a directory proposal for file-only intent without lending pare
     .where("id", "=", f.conversationId)
     .execute();
   const run = () =>
-    k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep(f.ctx),
+      ),
     );
   await run();
   const ask = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
   expect(ask.command?.permissionScope?.writeDirectories).toEqual(["/outside/reports"]);
-  await k.app.get(ApprovalsService).decide(f.orgId, ask.id, f.accountId, {
-    decision: "deny",
-    reason: "Only the target file was intended; I do not approve its directory.",
-  });
+  await withOrgScope(f.orgId, () =>
+    k.app.get(ApprovalsService).decide(f.orgId, ask.id, f.accountId, {
+      decision: "deny",
+      reason: "Only the target file was intended; I do not approve its directory.",
+    }),
+  );
   await run();
   expect(f.effects()).toBe(0);
   expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toEqual([]);
@@ -545,10 +590,12 @@ it("explicit operation hosts reach only the matching admitted exec envelope", as
       await f.db.selectFrom("approvals").selectAll().where("kind", "=", "network").execute(),
     ).toEqual([]);
   });
-  await k.app.get(RunExecution).withClaim(
-    f.claim,
-    () => true,
-    () => k.app.get(ToolPipeline).runStep(f.ctx),
+  await withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      f.claim,
+      () => true,
+      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    ),
   );
   expect(f.failures).toEqual([]);
   expect(f.effects()).toBe(1);
@@ -585,10 +632,12 @@ it.each([false, true])(
             expectedRevision: 0,
           });
       });
-    await k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    await withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep(f.ctx),
+      ),
     );
     expect(f.effects()).toBe(change ? 1 : 3);
     const ledger = await f.db
@@ -617,10 +666,12 @@ it("transition rollback preserves revision, pending decision, audit and outbox",
     .set({ permission_profile: "request-approval" })
     .where("id", "=", f.conversationId)
     .execute();
-  await k.app.get(RunExecution).withClaim(
-    f.claim,
-    () => true,
-    () => k.app.get(ToolPipeline).runStep(f.ctx),
+  await withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      f.claim,
+      () => true,
+      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    ),
   );
   const events = k.app.get(EventLog),
     append = events.appendIn.bind(events);
@@ -637,10 +688,12 @@ it("transition rollback preserves revision, pending decision, audit and outbox",
     return result;
   });
   await expect(
-    k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-      profile: "approve-for-me",
-      expectedRevision: 0,
-    }),
+    withOrgScope(f.orgId, () =>
+      k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+        profile: "approve-for-me",
+        expectedRevision: 0,
+      }),
+    ),
   ).rejects.toThrow("Injected transition rollback");
   expect(
     (
@@ -683,18 +736,22 @@ it.each([
   "rm -rf /",
 ])("Full retains fixed denial while skipping discretionary review: %s", async (command) => {
   const f = await fixture("Bash", { command }, true);
-  const view = await k.app
-    .get(PermissionProfilesService)
-    .get(f.orgId, f.conversationId, f.accountId);
-  await k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-    profile: "full-access",
-    expectedRevision: 0,
-    consentScopeRevision: view.scopeRevision ?? undefined,
-  });
-  await k.app.get(RunExecution).withClaim(
-    f.claim,
-    () => true,
-    () => k.app.get(ToolPipeline).runStep(f.ctx),
+  const view = await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
+  );
+  await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+      profile: "full-access",
+      expectedRevision: 0,
+      consentScopeRevision: view.scopeRevision ?? undefined,
+    }),
+  );
+  await withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      f.claim,
+      () => true,
+      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    ),
   );
   expect(f.effects()).toBe(command === "rm -rf /" ? 0 : 1);
   expect(await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId)).toBeNull();
@@ -702,7 +759,9 @@ it.each([
 it("Full retains mandatory tool ask ahead of the staged discretionary branch", async () => {
   const f = await fixture("Bash", { command: "python generated.py" }, true);
   const registry = k.app.get(ToolRegistry),
-    resolved = await registry.forAgent(f.orgId, { ...f.ctx.agent, source: "web" });
+    resolved = await withOrgScope(f.orgId, () =>
+      registry.forAgent(f.orgId, { ...f.ctx.agent, source: "web" }),
+    );
   vi.mocked(registry.forAgent).mockResolvedValue({
     ...resolved,
     tools: resolved.tools.map((tool) => ({
@@ -711,18 +770,22 @@ it("Full retains mandatory tool ask ahead of the staged discretionary branch", a
       spec: { ...tool.spec, annotations: { requiresUserInteraction: true } },
     })),
   });
-  const view = await k.app
-    .get(PermissionProfilesService)
-    .get(f.orgId, f.conversationId, f.accountId);
-  await k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-    profile: "full-access",
-    expectedRevision: 0,
-    consentScopeRevision: view.scopeRevision ?? undefined,
-  });
-  const result = await k.app.get(RunExecution).withClaim(
-    f.claim,
-    () => true,
-    () => k.app.get(ToolPipeline).runStep(f.ctx),
+  const view = await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
+  );
+  await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+      profile: "full-access",
+      expectedRevision: 0,
+      consentScopeRevision: view.scopeRevision ?? undefined,
+    }),
+  );
+  const result = await withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      f.claim,
+      () => true,
+      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    ),
   );
   expect(result.kind).toBe("suspended");
   expect(f.effects()).toBe(0);
@@ -752,10 +815,12 @@ it.each([
       .where("id", "=", f.conversationId)
       .execute();
     const chat = vi.spyOn(k.app.get(ModelPurposesService), "chat");
-    const result = await k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    const result = await withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep(f.ctx),
+      ),
     );
     expect(result.kind).toBe("done");
     expect(f.effects()).toBe(1);
@@ -791,10 +856,12 @@ it.each([
       .set({ permission_profile: "request-approval" })
       .where("id", "=", f.conversationId)
       .execute();
-    await k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    await withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep(f.ctx),
+      ),
     );
     const childId = randomUUID(),
       childRunId = randomUUID();
@@ -827,24 +894,26 @@ it.each([
       })
       .execute();
     for (const callId of ["child-first", "child-last"]) {
-      await k.app.get(ApprovalsService).requestCommand({
-        orgId: f.orgId,
-        conversationId: childId,
-        runId: childRunId,
-        callId,
-        step: 1,
-        requestedFor: f.accountId,
-        scopes: ["once"],
-        detail: {
-          deviceId: f.deviceId,
-          deviceName: "Laptop",
-          mode: "auto",
-          kind: "command",
-          command: "python generated.py",
-          rule: null,
-          reason: "Requires review",
-        },
-      });
+      await withOrgScope(f.orgId, () =>
+        k.app.get(ApprovalsService).requestCommand({
+          orgId: f.orgId,
+          conversationId: childId,
+          runId: childRunId,
+          callId,
+          step: 1,
+          requestedFor: f.accountId,
+          scopes: ["once"],
+          detail: {
+            deviceId: f.deviceId,
+            deviceName: "Laptop",
+            mode: "auto",
+            kind: "command",
+            command: "python generated.py",
+            rule: null,
+            reason: "Requires review",
+          },
+        }),
+      );
     }
     await f.db
       .insertInto("approvals")
@@ -928,7 +997,7 @@ it.each([
       ),
     );
     try {
-      const writing =
+      const writing = withOrgScope(f.orgId, () =>
         writer === "profile"
           ? k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
               profile: "approve-for-me",
@@ -943,7 +1012,8 @@ it.each([
                 { ...DEFAULT_SANDBOX_ROOTS, workspace: "/changed" },
                 {},
                 new AbortController().signal,
-              );
+              ),
+      );
       if (rollback) await expect(writing).rejects.toThrow("rollback transition fixture");
       else await writing;
       const after = await f.db
@@ -979,9 +1049,11 @@ it.each([
             message: { kind: "events", toSeq: Number(row.last_seq) },
           });
         expect(jobs).toEqual([{ job_id: `permission-recheck-${f.conversationId}-1` }]);
-        await k.app
-          .get(PermissionApprovalJobs)
-          .recheck({ orgId: f.orgId, rootConversationId: f.conversationId, revision: 1 });
+        await withOrgScope(f.orgId, () =>
+          k.app
+            .get(PermissionApprovalJobs)
+            .recheck({ orgId: f.orgId, rootConversationId: f.conversationId, revision: 1 }),
+        );
         expect(
           (
             await f.db
@@ -1031,20 +1103,24 @@ it.each([
 // row), and admission takes the grant as the call's evidence
 it("Full access: an outside directory is auto-granted once, recorded, audited and admitted", async () => {
   const f = await fixture("Write", { file_path: "/outside/reports/report.txt" }, true);
-  const view = await k.app
-    .get(PermissionProfilesService)
-    .get(f.orgId, f.conversationId, f.accountId);
-  await k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-    profile: "full-access",
-    expectedRevision: 0,
-    consentScopeRevision: view.scopeRevision!,
-  });
+  const view = await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
+  );
+  await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+      profile: "full-access",
+      expectedRevision: 0,
+      consentScopeRevision: view.scopeRevision!,
+    }),
+  );
   const review = vi.spyOn(k.app.get(CommandReviewService), "review");
   const notify = vi.spyOn(k.app.get(EventLog), "notify");
-  const result = await k.app.get(RunExecution).withClaim(
-    f.claim,
-    () => true,
-    () => k.app.get(ToolPipeline).runStep(f.ctx),
+  const result = await withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      f.claim,
+      () => true,
+      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    ),
   );
   expect(result.kind).toBe("done");
   // the fixed denies still ran first; nobody was asked

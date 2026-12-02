@@ -8,6 +8,7 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { createDb } from "../../src/db/pool.js";
 import { SettingsService } from "../../src/identity/settings.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   runOutsideTransaction,
   TransactionHost,
@@ -29,7 +30,7 @@ import { ESCALATION_GRANT_MISSING_TEXT } from "../../src/tools/builtins/sandbox/
 import { ToolPipeline } from "../../src/tools/pipeline.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { truncateTables } from "../helpers/db.js";
-import { accountsFor } from "../helpers/identity.js";
+import { accountsFor, orgKernelTransaction } from "../helpers/identity.js";
 import { SUPPORTS_BOTH, seedInstalledEvidence } from "../helpers/installed-evidence.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { permissionFixture } from "../helpers/permission-policy.js";
@@ -83,14 +84,16 @@ async function escalated(
 ) {
   const f = await permissionFixture(k, raw, "Bash", input, true, support);
   if (profile === "full-access") {
-    const view = await k.app
-      .get(PermissionProfilesService)
-      .get(f.orgId, f.conversationId, f.accountId);
-    await k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-      profile: "full-access",
-      expectedRevision: 0,
-      consentScopeRevision: view.scopeRevision ?? undefined,
-    });
+    const view = await withOrgScope(f.orgId, () =>
+      k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
+    );
+    await withOrgScope(f.orgId, () =>
+      k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+        profile: "full-access",
+        expectedRevision: 0,
+        consentScopeRevision: view.scopeRevision ?? undefined,
+      }),
+    );
   } else
     await f.db
       .updateTable("conversations")
@@ -98,10 +101,12 @@ async function escalated(
       .where("id", "=", f.conversationId)
       .execute();
   const step = () =>
-    k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep(f.ctx),
+      ),
     );
   const results = async () =>
     (
@@ -118,23 +123,25 @@ async function escalated(
   /** A second call of the same run, at the next step (the model's next tool call). */
   const nextCall = async (next: Record<string, unknown>) => {
     const callId = randomUUID();
-    await k.app.get(EventLog).append(f.conversationId, [
-      {
-        type: "assistant_message",
-        runId: f.runId,
-        idemKey: assistantIdemKey(f.runId, 2),
-        payload: {
-          step: 2,
-          stopReason: "tool_use",
-          content: [{ type: "tool_call", id: callId, name: "Bash", input: next }],
+    return withOrgScope(f.orgId, async () => {
+      await k.app.get(EventLog).append(f.conversationId, [
+        {
+          type: "assistant_message",
+          runId: f.runId,
+          idemKey: assistantIdemKey(f.runId, 2),
+          payload: {
+            step: 2,
+            stopReason: "tool_use",
+            content: [{ type: "tool_call", id: callId, name: "Bash", input: next }],
+          },
         },
-      },
-    ]);
-    return k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep({ ...f.ctx, step: 2 }),
-    );
+      ]);
+      return k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep({ ...f.ctx, step: 2 }),
+      );
+    });
   };
   return { ...f, step, results, nextCall };
 }
@@ -163,9 +170,11 @@ it("Request approval asks the person with the command, cwd and justification; th
     escalation: { justification: JUSTIFICATION },
     workingRoot: "/work",
   });
-  await k.app
-    .get(ApprovalsService)
-    .decide(f.orgId, ask!.id, f.accountId, { decision: "approve", scope: "once" });
+  await withOrgScope(f.orgId, () =>
+    k.app
+      .get(ApprovalsService)
+      .decide(f.orgId, ask!.id, f.accountId, { decision: "approve", scope: "once" }),
+  );
   await f.step();
   expect(f.effects()).toBe(1);
   expect(f.scopes[0]).toMatchObject({
@@ -200,13 +209,15 @@ it("an approved escalation is bound to its call: a changed input never matches t
   const f = await escalated("request-approval");
   await f.step();
   const ask = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
-  await k.app
-    .get(ApprovalsService)
-    .decide(f.orgId, ask.id, f.accountId, { decision: "approve", scope: "once" });
+  await withOrgScope(f.orgId, () =>
+    k.app
+      .get(ApprovalsService)
+      .decide(f.orgId, ask.id, f.accountId, { decision: "approve", scope: "once" }),
+  );
   const candidate = ask.command!.permissionCandidate!;
   const changed = { ...candidate.binding, callInputHash: "0".repeat(64) };
   const lookup = (binding: typeof changed) =>
-    k.app.get(TransactionHost).run(async () => {
+    orgKernelTransaction(k, f.orgId, async () => {
       await k.app.get(PermissionAuthorityLock).acquire(
         {
           orgId: f.orgId,
@@ -221,7 +232,7 @@ it("an approved escalation is bound to its call: a changed input never matches t
   expect(await lookup(candidate.binding)).toMatchObject({ scopeKind: "sandbox-escalation" });
   // nor can its evidence be replayed to issue a grant for another input
   await expect(
-    k.app.get(TransactionHost).run(async () => {
+    orgKernelTransaction(k, f.orgId, async () => {
       await k.app
         .get(PermissionAuthorityLock)
         .acquire(
@@ -362,7 +373,7 @@ it("an exact retry of a Full access auto-grant returns the same grant; other evi
     ...candidate
   } = event.payload as Record<string, unknown>;
   const issue = (reviewEventSeq: number) =>
-    k.app.get(TransactionHost).run(async () => {
+    orgKernelTransaction(k, f.orgId, async () => {
       await k.app
         .get(PermissionAuthorityLock)
         .acquire(
@@ -381,7 +392,7 @@ it("an exact retry of a Full access auto-grant returns the same grant; other evi
   // the review model's source never stands on a Full access event: its recorded verdict must be
   // the review model's own
   await expect(
-    k.app.get(TransactionHost).run(async () => {
+    orgKernelTransaction(k, f.orgId, async () => {
       await k.app
         .get(PermissionAuthorityLock)
         .acquire(
@@ -558,9 +569,11 @@ it("a second escalated call with the same command but another callId asks again"
   const f = await escalated("request-approval");
   await f.step();
   const first = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
-  await k.app
-    .get(ApprovalsService)
-    .decide(f.orgId, first.id, f.accountId, { decision: "approve", scope: "once" });
+  await withOrgScope(f.orgId, () =>
+    k.app
+      .get(ApprovalsService)
+      .decide(f.orgId, first.id, f.accountId, { decision: "approve", scope: "once" }),
+  );
   await f.step();
   expect(f.effects()).toBe(1);
   expect((await f.nextCall(ESCALATED)).kind).toBe("suspended");
@@ -600,9 +613,11 @@ it.each(["approve-for-me", "request-approval"] as const)(
     else {
       await f.step();
       const ask = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
-      await k.app
-        .get(ApprovalsService)
-        .decide(f.orgId, ask.id, f.accountId, { decision: "approve", scope: "once" });
+      await withOrgScope(f.orgId, () =>
+        k.app
+          .get(ApprovalsService)
+          .decide(f.orgId, ask.id, f.accountId, { decision: "approve", scope: "once" }),
+      );
     }
     // a device-level authority change between the review and admission (an owner ceiling or
     // root change publishes the same way): the call's grant no longer matches
@@ -688,8 +703,11 @@ describe.each([true, false])(
           WHERE id = ${f.deviceId}`.execute(raw);
     }
     const profileOf = async (f: Awaited<ReturnType<typeof escalated>>) =>
-      (await k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId))
-        .profile;
+      (
+        await withOrgScope(f.orgId, () =>
+          k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
+        )
+      ).profile;
 
     it("an outside call is asked, never auto-granted", async () => {
       const closed = { ...SUPPORTS_BOTH, outsideSandbox: false };
@@ -755,21 +773,29 @@ describe("Full chosen before any support is known", () => {
       raw,
     );
     const profiles = k.app.get(PermissionProfilesService);
-    const view = await profiles.get(f.orgId, f.conversationId, f.accountId);
-    expect(view.outsideSandboxCeiling).toBe(false);
-    await profiles.set(f.orgId, f.conversationId, f.accountId, {
-      profile: "full-access",
-      expectedRevision: view.revision,
-      consentScopeRevision: view.scopeRevision ?? undefined,
-    });
-    expect((await profiles.get(f.orgId, f.conversationId, f.accountId)).profile).toBe(
-      "full-access",
+    const view = await withOrgScope(f.orgId, () =>
+      profiles.get(f.orgId, f.conversationId, f.accountId),
     );
+    expect(view.outsideSandboxCeiling).toBe(false);
+    await withOrgScope(f.orgId, () =>
+      profiles.set(f.orgId, f.conversationId, f.accountId, {
+        profile: "full-access",
+        expectedRevision: view.revision,
+        consentScopeRevision: view.scopeRevision ?? undefined,
+      }),
+    );
+    expect(
+      (await withOrgScope(f.orgId, () => profiles.get(f.orgId, f.conversationId, f.accountId)))
+        .profile,
+    ).toBe("full-access");
     return f;
   }
   const profileOf = async (f: Awaited<ReturnType<typeof escalated>>) =>
-    (await k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId))
-      .profile;
+    (
+      await withOrgScope(f.orgId, () =>
+        k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
+      )
+    ).profile;
   const supportArrives = (
     f: Awaited<ReturnType<typeof escalated>>,
     report: SandboxPermissionSupport,
@@ -828,18 +854,24 @@ it("stored support, unprobed runtime: the preview's consent reach is what Full r
     .where("device_id", "=", f.deviceId)
     .execute();
   const profiles = k.app.get(PermissionProfilesService);
-  const preview = await profiles.preview(f.orgId, f.accountId, f.deviceId);
+  const preview = await withOrgScope(f.orgId, () =>
+    profiles.preview(f.orgId, f.accountId, f.deviceId),
+  );
   expect(preview.availability.state).not.toBe("supported");
   expect(preview.consentReach.outsideSandbox).toBe(true);
   expect(preview.outsideSandboxCeiling).toBe(true);
-  const view = await profiles.get(f.orgId, f.conversationId, f.accountId);
+  const view = await withOrgScope(f.orgId, () =>
+    profiles.get(f.orgId, f.conversationId, f.accountId),
+  );
   expect(view.consentReach).toEqual(preview.consentReach);
   expect(view.scopeRevision).toBe(preview.scopeRevision);
-  await profiles.set(f.orgId, f.conversationId, f.accountId, {
-    profile: "full-access",
-    expectedRevision: view.revision,
-    consentScopeRevision: preview.scopeRevision,
-  });
+  await withOrgScope(f.orgId, () =>
+    profiles.set(f.orgId, f.conversationId, f.accountId, {
+      profile: "full-access",
+      expectedRevision: view.revision,
+      consentScopeRevision: preview.scopeRevision,
+    }),
+  );
   const row = await f.db
     .selectFrom("conversations")
     .select("permission_consent")
@@ -855,7 +887,10 @@ it("stored support, unprobed runtime: the preview's consent reach is what Full r
     version: "test-1",
     report: SUPPORTS_BOTH,
   });
-  expect((await profiles.get(f.orgId, f.conversationId, f.accountId)).profile).toBe("full-access");
+  expect(
+    (await withOrgScope(f.orgId, () => profiles.get(f.orgId, f.conversationId, f.accountId)))
+      .profile,
+  ).toBe("full-access");
   await f.step();
   expect(f.effects()).toBe(1);
   expect(
@@ -870,15 +905,17 @@ it("an operation boundary without perOperationHosts grants no host per call, and
     { command: "curl https://api.example.com/x", description: "Fetch" },
     { network: { openPublic: false, allowlist: true, perOperationHosts: false } },
   );
-  const device = await k.app.get(PermissionFacts).readDevice(f.orgId, f.deviceId);
+  const device = await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionFacts).readDevice(f.orgId, f.deviceId),
+  );
   expect(device.sandbox).toMatchObject({ boundary: "operation", perCallHosts: false });
   expect(device.hostCeiling).toEqual({ kind: "hosts", hosts: [] });
   expect(device.hostRefusal("api.example.com")).toBe(
     "a host cannot be granted per call on this device; add api.example.com to the device's network list",
   );
-  const preview = await k.app
-    .get(PermissionProfilesService)
-    .preview(f.orgId, f.accountId, f.deviceId);
+  const preview = await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionProfilesService).preview(f.orgId, f.accountId, f.deviceId),
+  );
   expect(preview.consentReach.hostCeiling).toEqual({ kind: "hosts", hosts: [] });
 });
 
@@ -940,10 +977,12 @@ it("another member's run in the owner's conversation never escalates on the owne
     .set({ trigger_account_id: other })
     .where("id", "=", f.runId)
     .execute();
-  await k.app.get(RunExecution).withClaim(
-    f.claim,
-    () => true,
-    () => k.app.get(ToolPipeline).runStep({ ...f.ctx, accountId: other, role: "member" }),
+  await withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      f.claim,
+      () => true,
+      () => k.app.get(ToolPipeline).runStep({ ...f.ctx, accountId: other, role: "member" }),
+    ),
   );
   expect(f.effects()).toBe(0);
   expect(await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId)).toBeNull();
@@ -986,35 +1025,39 @@ async function subAgentCall(f: Awaited<ReturnType<typeof escalated>>) {
       trigger_seq: 0,
     })
     .execute();
-  await k.app.get(EventLog).append(childId, [
-    {
-      type: "assistant_message",
-      runId: childRunId,
-      idemKey: assistantIdemKey(childRunId, 1),
-      payload: {
-        step: 1,
-        stopReason: "tool_use",
-        content: [{ type: "tool_call", id: childCall, name: "Bash", input: ESCALATED }],
+  await withOrgScope(f.orgId, () =>
+    k.app.get(EventLog).append(childId, [
+      {
+        type: "assistant_message",
+        runId: childRunId,
+        idemKey: assistantIdemKey(childRunId, 1),
+        payload: {
+          step: 1,
+          stopReason: "tool_use",
+          content: [{ type: "tool_call", id: childCall, name: "Bash", input: ESCALATED }],
+        },
       },
-    },
-  ]);
+    ]),
+  );
   const step = () =>
-    k.app.get(RunExecution).withClaim(
-      { ...f.claim, conversationId: childId, runId: childRunId, executionId: childExecution },
-      () => true,
-      () =>
-        k.app.get(ToolPipeline).runStep({
-          ...f.ctx,
-          conversationId: childId,
-          runId: childRunId,
-          parent: {
-            conversationId: f.conversationId,
-            runId: f.runId,
-            callId: f.callId,
-            depth: 0,
-            rootConversationId: f.conversationId,
-          },
-        }),
+    withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        { ...f.claim, conversationId: childId, runId: childRunId, executionId: childExecution },
+        () => true,
+        () =>
+          k.app.get(ToolPipeline).runStep({
+            ...f.ctx,
+            conversationId: childId,
+            runId: childRunId,
+            parent: {
+              conversationId: f.conversationId,
+              runId: f.runId,
+              callId: f.callId,
+              depth: 0,
+              rootConversationId: f.conversationId,
+            },
+          }),
+      ),
     );
   return { conversationId: childId, runId: childRunId, callId: childCall, step };
 }

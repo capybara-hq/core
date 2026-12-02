@@ -14,7 +14,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
-import { ACCOUNT_HOME, useAccountNav } from "../../../../components/settings-nav";
+import { useAccountNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { builtinChoice, type ThemeChoice, ThemePicker } from "../../../../components/ThemePicker";
 import {
@@ -22,7 +22,7 @@ import {
   putPreferences,
   timeZoneOptions,
 } from "../../../../lib/account-preferences";
-import { COMPACTION_DEFAULTS, effectiveCompaction } from "../../../../lib/compaction";
+import { effectiveCompaction } from "../../../../lib/compaction";
 import { preferencesQuery } from "../../../../lib/query/account";
 import { retryOnMountOf } from "../../../../lib/query/client";
 import { useAppMutation } from "../../../../lib/query/mutation";
@@ -90,10 +90,8 @@ function PreferencesForm({ accountId, orgId }: { accountId: string; orgId: strin
   // the org's effective switch: its override over the platform's
   const orgIdleOff =
     orgSettings !== undefined &&
-    effectiveCompaction(
-      orgSettings.deployment?.compaction ?? COMPACTION_DEFAULTS,
-      orgSettings.settings.compaction,
-    ).idleEnabled === false;
+    effectiveCompaction(orgSettings.deployment.compaction, orgSettings.settings.compaction)
+      .idleEnabled === false;
   const [draft, setDraft] = useState<string | undefined>(undefined);
   const [themeDraft, setThemeDraft] = useState<string | null | undefined>(undefined);
   const [idleDraft, setIdleDraft] = useState<"off" | null | undefined>(undefined);

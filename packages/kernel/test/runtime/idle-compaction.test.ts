@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { Job } from "bullmq";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { EventLog } from "../../src/conversations/event-log.js";
@@ -23,7 +24,10 @@ import {
 import { IdleReturn } from "../../src/runtime/idle-return.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
+import { ACTIVE_RUN_STATUSES, RUN_JOB, RunJobs } from "../../src/runtime/run-jobs.js";
+import { RunsProcessor } from "../../src/runtime/run-processors.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
+import { RunWorker } from "../../src/runtime/run-worker.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -41,7 +45,6 @@ import {
   startKernel,
   type TestKernel,
   waitFor,
-  waitForTerminal,
 } from "../helpers/runs.js";
 
 /**
@@ -174,10 +177,23 @@ interface Armed {
   data: CacheJobData;
 }
 
-/** Posts `text` and waits for the conversation's `n`-th terminal run. */
-async function turn(orgId: string, conv: string, text: string, n: number): Promise<void> {
-  await postMessage(owner, orgId, conv, text);
-  await waitForTerminal(db, conv, n, 30_000);
+/** Posts a turn and waits for the run triggered by that message. */
+async function turn(orgId: string, conv: string, text: string): Promise<void> {
+  const seq = await postMessage(owner, orgId, conv, text);
+  const run = await waitFor(
+    () =>
+      db
+        .selectFrom("runs")
+        .select("status")
+        .where("conversation_id", "=", conv)
+        .where("trigger_seq", "=", String(seq))
+        .where("compact", "=", false)
+        .where("status", "not in", ACTIVE_RUN_STATUSES)
+        .executeTakeFirst(),
+    30_000,
+    `the run for message ${seq} to settle`,
+  );
+  expect(run.status).toBe("completed");
 }
 
 /** The data of the newest owed idle compaction row of the conversation. */
@@ -213,11 +229,10 @@ async function sideCallsSettled(conv: string): Promise<void> {
   );
 }
 
-/**
- * A conversation with a long seeded turn and one answered turn, armed: the run's finish owed an
- * `idle-compaction` job; returns its data.
- */
-async function arm(hooks?: Record<string, unknown>): Promise<Armed> {
+/** A cache-mode conversation with a long prefix, ready for its first live turn. */
+async function seedCacheConversation(
+  hooks?: Record<string, unknown>,
+): Promise<Omit<Armed, "data">> {
   const orgId = await createOrgWithProviders(k, owner, `Acme ${++orgCount}`);
   await patchOrg(orgId, { promptCache: { longTtl: true }, compaction: IDLE_SETTINGS });
   if (hooks) await probeHooks(orgId, hooks);
@@ -236,9 +251,37 @@ async function arm(hooks?: Record<string, unknown>): Promise<Armed> {
     .set({ consumed_seq: String(e?.seq) })
     .where("id", "=", conv)
     .execute();
-  await turn(orgId, conv, "echo:ok", 1);
+  return { orgId, agentId, conv };
+}
+
+/** Runs a live turn whose finish owes an idle compaction job, then reads that job. */
+async function arm(hooks?: Record<string, unknown>): Promise<Armed> {
+  const { orgId, agentId, conv } = await seedCacheConversation(hooks);
+  await turn(orgId, conv, "echo:ok");
   await sideCallsSettled(conv);
   return { orgId, agentId, conv, data: await armedData(conv) };
+}
+
+/** Records a settled summary over the long prefix and leaves the latest turn intact. */
+async function summarizeBeforeLatestTurn(orgId: string, conv: string): Promise<number> {
+  const latest = (await eventsOf(db, conv)).findLast((e) => e.type === "user_message");
+  if (!latest) throw new Error("missing latest user turn");
+  const [summary] = await withOrgScope(orgId, () =>
+    k.app.get(EventLog).append(conv, [
+      {
+        type: "compaction_summary",
+        payload: {
+          coversUpToSeq: latest.seq - 1,
+          text: "The earlier turn was summarized.",
+          savedTokens: 900,
+          step: 0,
+          method: "transcript",
+        },
+      },
+    ]),
+  );
+  if (!summary) throw new Error("missing compaction summary");
+  return summary.seq;
 }
 
 const fire = (data: IdleCompactionJobInput, now?: number) =>
@@ -298,6 +341,56 @@ const ofRun = (events: ConversationEvent[], runId: string) =>
   events.filter((e) => e.runId === runId);
 
 describe("the idle compaction job", () => {
+  it("fails a compact run with no origin before logging its start or building a summary", async () => {
+    const { orgId, conv } = await seedCacheConversation();
+    const worker = k.app.get(RunsProcessor).worker;
+    await worker.pause();
+    let compactId: string;
+    try {
+      const result = await owner({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/conversations/${conv}/compact`,
+        payload: {},
+      });
+      expect(result.statusCode, result.body).toBe(202);
+      compactId = result.json<{ runId: string }>().runId;
+      const compact = await db
+        .selectFrom("runs")
+        .select(["compact", "compact_origin", "status"])
+        .where("id", "=", compactId)
+        .executeTakeFirstOrThrow();
+      expect(compact).toEqual({ compact: true, compact_origin: "manual", status: "queued" });
+      await db
+        .updateTable("runs")
+        .set({ compact_origin: null })
+        .where("id", "=", compactId)
+        .execute();
+    } finally {
+      await worker.resume();
+    }
+    const settled = await waitFor(
+      () =>
+        db
+          .selectFrom("runs")
+          .select("status")
+          .where("id", "=", compactId)
+          .where("status", "not in", ACTIVE_RUN_STATUSES)
+          .executeTakeFirst(),
+      15_000,
+      `manual compact run ${compactId} to settle`,
+    );
+    expect(settled.status).toBe("failed");
+    const events = ofRun(await eventsOf(db, conv), compactId);
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: "run_failed",
+        payload: expect.objectContaining({
+          error: { code: "run.internal", message: expect.any(String) },
+        }),
+      }),
+    ]);
+  });
+
   it("fires through the outbox and the maintenance processor: an idle compact run summarizes in context from the cache, as the owner", async () => {
     const { orgId, conv, data } = await arm({});
     holdMaintenance = false;
@@ -368,14 +461,14 @@ describe("the idle compaction job", () => {
     expect(typeof line?.lateMs).toBe("number");
 
     const second = await arm();
-    await turn(second.orgId, second.conv, "echo:again", 2);
+    await turn(second.orgId, second.conv, "echo:again");
     expect(await fire(second.data)).toBe("obsolete");
     expect(await idleRuns(second.conv)).toEqual([]);
   });
 
   it("reports the first failing check: a stale job that is also past its expiry is obsolete", async () => {
     const { orgId, conv, data } = await arm();
-    await turn(orgId, conv, "echo:again", 2);
+    await turn(orgId, conv, "echo:again");
     expect(await fire(data, data.expiresAt)).toBe("obsolete");
     expect(await idleRuns(conv)).toEqual([]);
   });
@@ -518,20 +611,8 @@ describe("the idle compaction job", () => {
 
   it("is small when a summary already covers all but the latest turn", async () => {
     const { orgId, conv, data } = await arm();
-    const res = await owner({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/conversations/${conv}/compact`,
-      payload: {},
-    });
-    expect(res.statusCode, res.body).toBe(202);
-    await waitForTerminal(db, conv, 2, 30_000);
-    const events = await eventsOf(db, conv);
-    expect(events.some((e) => e.type === "compaction_summary")).toBe(true);
-    // the job as if armed after the manual compaction (the arm decision would not arm it: small)
-    const { outcome, line } = await fireLogged({
-      ...data,
-      armedSeq: events.at(-1)?.seq as number,
-    });
+    const armedSeq = await summarizeBeforeLatestTurn(orgId, conv);
+    const { outcome, line } = await fireLogged({ ...data, armedSeq });
     expect(outcome).toBe("small");
     // the dry run answered (an unavailable model or storage would leave no estimate)
     expect(line?.estimate).toEqual(expect.any(Number));
@@ -539,7 +620,34 @@ describe("the idle compaction job", () => {
   });
 
   it("is no_prefix when the armed call's request recorded a fit plan", async () => {
-    const { conv, data } = await arm();
+    const { orgId, conv } = await seedCacheConversation();
+    // Seed a queued turn and drive it directly to record a real model request. This case tests
+    // the idle decision on that recording and does not depend on delivering the arming turn.
+    const [message] = await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "user_message",
+          payload: { content: [{ type: "text", text: "echo:ok" }], authorAccountId: ownerId },
+        },
+      ]),
+    );
+    if (!message) throw new Error("missing the arming turn's message");
+    const runId = randomUUID();
+    await db
+      .insertInto("runs")
+      .values({
+        id: runId,
+        conversation_id: conv,
+        trigger_account_id: ownerId,
+        agent_version: 1,
+        status: "queued",
+        trigger_seq: message.seq,
+      })
+      .execute();
+    const job = new Job(k.app.get(RunJobs).queue(), RUN_JOB, { conversationId: conv, runId });
+    await k.app.get(RunWorker).process(job, undefined);
+    const data = await armedData(conv);
+    expect(data.runId).toBe(runId);
     await sql`UPDATE capybara.conversation_events
       SET payload = jsonb_set(payload, '{request,fit}',
         '{"droppedMessageIndexes":[1],"truncated":[]}'::jsonb)
@@ -557,7 +665,7 @@ describe("the idle compaction job", () => {
     expect(events.some((e) => e.type === "compaction_summary")).toBe(false);
 
     // the next turn arms again (the step calls are allowed); its job meets the failure
-    await turn(orgId, conv, "echo:again", 3);
+    await turn(orgId, conv, "echo:again");
     const next = await armedData(conv);
     expect(next.runId).not.toBe(data.runId);
     expect(await fire(next)).toBe("backoff");
@@ -629,7 +737,7 @@ describe("the idle compaction job on the compaction model", () => {
       .set({ consumed_seq: String(e?.seq) })
       .where("id", "=", conv)
       .execute();
-    await turn(orgId, conv, "echo:ok", 1);
+    await turn(orgId, conv, "echo:ok");
     await sideCallsSettled(conv);
     const data = (await armedData(conv)) as unknown as IdleCompactionJobData;
     expect(data.mode).toBe("compaction_model");
@@ -751,7 +859,7 @@ describe("the idle compaction job on the compaction model", () => {
 
   it("is obsolete after a message, busy with an active run, disabled when idle compaction is off", async () => {
     const stale = await armC();
-    await turn(stale.orgId, stale.conv, "echo:again", 2);
+    await turn(stale.orgId, stale.conv, "echo:again");
     expect(await fire(stale.data)).toBe("obsolete");
     expect(await idleRuns(stale.conv)).toEqual([]);
 
@@ -779,19 +887,8 @@ describe("the idle compaction job on the compaction model", () => {
 
   it("is small when a summary already covers all but the latest turn", async () => {
     const { orgId, conv, data } = await armC();
-    const res = await owner({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/conversations/${conv}/compact`,
-      payload: {},
-    });
-    expect(res.statusCode, res.body).toBe(202);
-    await waitForTerminal(db, conv, 2, 30_000);
-    const events = await eventsOf(db, conv);
-    expect(events.some((e) => e.type === "compaction_summary")).toBe(true);
-    const { outcome, line } = await fireLogged({
-      ...data,
-      armedSeq: events.at(-1)?.seq as number,
-    });
+    const armedSeq = await summarizeBeforeLatestTurn(orgId, conv);
+    const { outcome, line } = await fireLogged({ ...data, armedSeq });
     expect(outcome).toBe("small");
     expect(line?.estimate).toEqual(expect.any(Number));
     expect(await idleRuns(conv)).toEqual([]);
@@ -805,7 +902,7 @@ describe("the idle compaction job on the compaction model", () => {
     expect(events.map((e) => e.type)).toContain("compaction_failed");
     expect(events.some((e) => e.type === "compaction_summary")).toBe(false);
 
-    await turn(orgId, conv, "echo:again", 3);
+    await turn(orgId, conv, "echo:again");
     const next = (await armedData(conv)) as unknown as IdleCompactionJobData;
     expect(next.runId).not.toBe(data.runId);
     expect(next.mode).toBe("compaction_model");

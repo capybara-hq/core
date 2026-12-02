@@ -150,6 +150,7 @@ export type ProjectState =
  * SQL for the {@link ProjectState} of the conversation row aliased/named `ref` (a correlated
  * subquery on the latest `project_root` event, served by `conversation_events_project_root_idx`).
  */
+// org-filter: correlated subquery over an outer conversations query filtered by org_id
 function projectStateSql(ref: string) {
   const id = sql.ref(`${ref}.id`);
   return sql<ProjectState | null>`(
@@ -663,6 +664,7 @@ interface UsageRow {
 }
 
 /** The sums of the `usage` events matching `where` (over `conversation_events e`), one row. */
+// org-filter: callers scope `where` to conversations already filtered by org_id
 const usageSums = (where: ReturnType<typeof sql>) => sql`
   WITH usage_events AS (
     SELECT e.payload
@@ -700,7 +702,10 @@ const toUsage = (r: UsageRow): UsageTotals => ({
 export class ConversationsService {
   constructor(
     @Inject(PermissionProfilesService)
-    private readonly permissions: Pick<PermissionProfilesService, "initialize" | "lockInitial">,
+    private readonly permissions: Pick<
+      PermissionProfilesService,
+      "initialize" | "lockInitial" | "defaultProfile"
+    >,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(EventLog) private readonly eventLog: EventLog,
     @Inject(AgentLookup) private readonly agents: Pick<AgentLookup, "get">,
@@ -766,12 +771,16 @@ export class ConversationsService {
   ): Promise<ConversationView> {
     await this.agents.get(orgId, agentId, accountId);
     const deviceId = await this.devices.forNew(orgId, accountId, pick);
+    const id = randomUUID();
+    await this.permissions.lockInitial(orgId, id, deviceId);
+    const profile = await this.permissions.defaultProfile(orgId);
     const project = await this.bindingFor(orgId, accountId, deviceId, pick.project);
     const row = await this.db
       .insertInto("conversations")
       .values({
-        id: randomUUID(),
+        id,
         org_id: orgId,
+        permission_profile: profile,
         agent_id: agentId,
         account_id: accountId,
         device_id: deviceId,
@@ -918,7 +927,8 @@ export class ConversationsService {
     internal: InternalMessageOptions & NewConversationOptions,
   ): Promise<ConversationEvent[] | undefined> {
     const { id, orgId, accountId } = conv;
-    if (internal.initialPermission) await this.permissions.lockInitial(orgId, id, conv.deviceId);
+    await this.permissions.lockInitial(orgId, id, conv.deviceId);
+    const profile = await this.permissions.defaultProfile(orgId);
     const project = await this.bindingFor(orgId, accountId, conv.deviceId, conv.project);
     // the project changed since its files were checked: the blocks would name another root
     if (extra.projectRoot !== undefined && extra.projectRoot !== project?.path) {
@@ -930,6 +940,7 @@ export class ConversationsService {
         id,
         org_id: orgId,
         agent_id: conv.agentId,
+        permission_profile: profile,
         account_id: accountId,
         device_id: conv.deviceId,
         project_name: project?.name ?? null,
@@ -2486,6 +2497,7 @@ export class ConversationsService {
     }
     // the latest summary (conversation_events_compaction_summary_idx), then the newest messages
     // after what it covers
+    // org-filter: conversation id was verified in orgId above
     const summary = await this.db
       .selectFrom("conversation_events")
       .select(["seq", sql<unknown>`payload`.as("payload")])
@@ -2495,6 +2507,7 @@ export class ConversationsService {
       .limit(1)
       .executeTakeFirst();
     const summaryPayload = summary?.payload as { coversUpToSeq: number; text: string } | undefined;
+    // org-filter: conversation id was verified in orgId above
     const rows = await this.db
       .selectFrom("conversation_events")
       .select(["seq", "type", sql<unknown>`payload`.as("payload")])
@@ -2510,6 +2523,7 @@ export class ConversationsService {
     // fill the newest rows, and a files-only message has no text, so the log is asked when they
     // hold none)
     if (summary === undefined && !rows.some((r) => r.type === "user_message")) {
+      // org-filter: conversation id was verified in orgId above
       const anyUser = await this.db
         .selectFrom("conversation_events")
         .select("seq")

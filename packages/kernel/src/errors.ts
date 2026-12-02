@@ -68,6 +68,11 @@ export const ERROR_CODES = {
    * through an API token or the Platform tool.
    */
   "org.network_not_allowed": 400,
+  "org.security_ceiling_not_allowed": 400,
+  "org.security_widening_not_allowed": 403,
+  "org.security_revision_conflict": 409,
+  "org.security_confirmation_required": 409,
+  "org.permission_profile_not_allowed": 400,
   /** The org's default device provider names an extension that is not a `device-provider@1` provider on in the org. */
   "org.device_provider_not_available": 400,
   /** An org network allowance entry that is malformed, names a link-local address, or is over the cap. */
@@ -91,6 +96,7 @@ export const ERROR_CODES = {
    * token or the Platform tool.
    */
   "deployment.network_not_allowed": 400,
+  "deployment.security_widen_not_allowed": 400,
   /** Allowing external sharing at the platform level through an API token or the Platform tool. */
   "deployment.external_sharing_not_allowed": 400,
   /**
@@ -141,6 +147,11 @@ export const ERROR_CODES = {
   "extension.package_too_large": 413,
   "extension.config_declared": 409,
   "extension.required": 409,
+  /**
+   * Switching on an extension whose plugin is not installed in the org (details
+   * `[{ itemId, plugin }]`): the plugin's switch on the Plugins page installs it first.
+   */
+  "extension.plugin_not_installed": 409,
   "extension.name_conflict": 409,
   "extension.approval_stale": 409,
   "extension.not_pending": 409,

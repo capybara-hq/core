@@ -9,6 +9,7 @@ import { PlatformUpdatePreviewBody } from "../src/components/PlatformUpdateDialo
 import { orgThemesQuery, platformThemeQuery } from "../src/lib/query/themes";
 import { bodyOf, json, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
+import { orgSettingsReply } from "./support/org-settings";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME, renderPage } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
@@ -93,7 +94,7 @@ const orgRoutes = (
   [`GET ${O}/themes`]: () => json(200, themesOf(org)),
   [`GET ${O}/components?kind=theme`]: () => json(200, components),
   "GET /api/v1/platform/theme": () => json(200, platformDefault),
-  [`GET ${O}/settings`]: () => json(200, { settings: { toolSearch: "on", locale: "zh" } }),
+  [`GET ${O}/settings`]: () => json(200, orgSettingsReply({ settings: { locale: "zh" } })),
   [`GET ${O}/ui/arrangement`]: () => json(200, { slots: [] }),
 });
 

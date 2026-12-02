@@ -15,7 +15,7 @@ import {
 } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { createContext, type ReactNode, useContext } from "react";
-import { type OrgReadiness, setupReady } from "../../lib/agents";
+import { type OptionalStepId, type OrgReadiness, setupReady } from "../../lib/agents";
 import {
   type ModelConfigViewer,
   modelConfigHref,
@@ -80,9 +80,11 @@ const waitOf = (who: "orgAdmin" | "superAdmin", v: ModelConfigViewer): ModelWait
  * `/admin/models` while only the platform can help (super admins), `/settings/models` while the org
  * can fix it itself (`org_fixable`: a provider the platform offers is off here or waits for the
  * org's config; org admins, a super admin who is not one of them waits like a member). A done step
- * links to the viewer's own models page, if any. `no_models` (providers on, none gives a model) is
- * not done: it leads where {@link noModelsHref} says, else waits with `problem` (which provider
- * and why) before who it waits for.
+ * links to the org's models page (`/settings/models`) for org admins—even when they are also super
+ * admins, since this checklist belongs to the org workspace—else `/admin/models` for a super admin
+ * who is not an org admin, or no link for other members. `no_models` (providers on, none gives a
+ * model) is not done: it leads where {@link noModelsHref} says, else waits with `problem` (which
+ * provider and why) before who it waits for.
  */
 function modelStep(
   r: OrgReadiness,
@@ -92,7 +94,7 @@ function modelStep(
   problem: string | null,
 ): SetupStep {
   const base = { id: "model", label: t("steps.model") };
-  const own = v.superAdmin ? "/admin/models" : v.orgAdmin ? "/settings/models" : undefined;
+  const own = v.orgAdmin ? "/settings/models" : v.superAdmin ? "/admin/models" : undefined;
   if (r.modelProvider === "ready")
     return { ...base, state: "done", ...(own !== undefined ? { href: own } : {}) };
   if (r.modelProvider === "no_models") {
@@ -121,16 +123,44 @@ function modelStep(
   };
 }
 
+const OPTIONAL_STEPS = {
+  members: { href: "/settings/members", icon: "user" },
+  sandbox: { href: "/settings/sandbox", icon: "terminal" },
+  connectors: { href: "/connectors", icon: "connector" },
+  channels: { href: "/channels/new", icon: "channel" },
+  skills: { href: "/skills", icon: "skills" },
+  connections: { href: "/account/connections", icon: "lock" },
+  device: { href: "/devices", icon: "cpu" },
+} as const satisfies Record<OptionalStepId, { href: string; icon: IconName }>;
+
+type OptionalSetupStep = SetupStep & {
+  id: OptionalStepId;
+  href: string;
+  icon: IconName;
+  state: "todo" | "done";
+  optional: true;
+};
+
+/** Step destinations and adjacent pages where their setup can finish. */
+export function isOnboardingDestination(pathname: string): boolean {
+  return (
+    Object.values(OPTIONAL_STEPS).some((step) => under(pathname, step.href)) ||
+    under(pathname, "/channels") ||
+    under(pathname, "/extensions") ||
+    under(pathname, "/plugins")
+  );
+}
+
 /**
  * The setup sidebar's steps (web-SSR spec §4), by what the viewer may do (cosmetic; the kernel
  * decides). The model: when only the platform can help, a super admin deploys and configures a
  * provider on `/admin/models` and everyone else waits (an org admin for a super admin); when the
  * platform offers one the org can switch on or configure (`org_fixable`), the org's admins do it
  * on `/settings/models` and the others wait for them. The agent: members and up create it once a
- * model exists, guests wait for an admin. Then the optional steps: org admins invite members,
- * connect a channel and install plugins; members connect their own accounts.
+ * model exists, guests wait for an admin. Optional steps cover organization setup for its admins
+ * and personal setup for members.
  */
-export function useSetupSteps(me: Me, r: OrgReadiness): SetupStep[] {
+export function useSetupSteps(me: Me, r: OrgReadiness) {
   const t = useTranslations("setupLayout");
   const problem = useModelProblem(r);
   const hasModel = r.modelProvider === "ready";
@@ -165,23 +195,19 @@ export function useSetupSteps(me: Me, r: OrgReadiness): SetupStep[] {
               state: "waiting",
               reason: t("agent.needsModel"),
             };
-  const later = (id: string, href: string): SetupStep => ({
+  const later = (id: OptionalStepId): OptionalSetupStep => ({
     id,
-    label: t(`steps.${id}` as "steps.model"),
-    state: "todo",
-    href,
+    label: t(`steps.${id}`),
+    state: r.optional?.[id] === true ? "done" : "todo",
     optional: true,
+    ...OPTIONAL_STEPS[id],
   });
-  const optional = canUpdateOrg(me)
-    ? [
-        later("channels", "/channels/new"),
-        later("members", "/settings/members"),
-        later("catalog", "/plugins"),
-      ]
+  const optionalIds: OptionalStepId[] = canUpdateOrg(me)
+    ? ["members", "sandbox", "connectors", "channels", "skills"]
     : navLevelOf(me) === "member"
-      ? [later("connections", "/account/connections")]
+      ? ["connections", "device"]
       : [];
-  return [model, agent, ...optional];
+  return { required: [model, agent], optional: optionalIds.map(later) };
 }
 
 /** The setup sidebar's current item for a route: `home`, the step whose page it is, or none. */
@@ -213,14 +239,6 @@ function noModelsDescription(
   return t(`chat.setup.model.${key}`, { problem });
 }
 
-/** The icon of each optional step's row on the setup home (the workspace's own icons). */
-const LATER_ICON: Record<string, IconName> = {
-  channels: "channel",
-  members: "user",
-  catalog: "catalog",
-  connections: "link",
-};
-
 /**
  * The setup home (`/`, the workspace's home, while not ready): the same steps as the setup
  * sidebar ({@link useSetupSteps}: ids, labels, order, states). The required ones in the checklist card
@@ -233,24 +251,29 @@ const LATER_ICON: Record<string, IconName> = {
 export function SetupHome({
   me,
   readiness,
+  required,
+  optional,
   onRefresh,
   refreshing = false,
 }: {
   me: Me;
   readiness: OrgReadiness;
+  required: SetupStep[];
+  optional: OptionalSetupStep[];
   onRefresh(): void;
   /** The refresh is waiting for the server. */
   refreshing?: boolean;
 }) {
   const t = useTranslations();
-  const all = useSetupSteps(me, readiness);
-  const required = all.filter((s) => !s.optional);
-  const optional = all.filter((s) => s.optional);
+  const optionalDone = optional.filter((s) => s.state === "done").length;
   const superAdmin = setupRoleOf(me) === "superAdmin";
   // The platform offers a provider the org can switch on or configure: that is the org admins'
   // work (Settings → Models), never the super admins' deployment work.
   const fixable = readiness.modelProvider === "org_fixable";
   const toSwitchOn = readiness.orgFixableProviders.some((p) => p.reason === "not_enabled");
+  // "The platform provides models" only when it configured one the org just switches on; when
+  // every provider waits for the org's own key, say so (#1226)
+  const platformConfigured = readiness.orgFixableProviders.some((p) => !p.needsOrgConfig);
   const problem = useModelProblem(readiness);
   const description: Record<string, string> = {
     model:
@@ -258,8 +281,16 @@ export function SetupHome({
         ? noModelsDescription(readiness, modelConfigViewer(me), problem, t)
         : fixable
           ? canUpdateOrg(me)
-            ? t("chat.setup.model.enableDescription")
-            : t("chat.setup.model.askOrgAdmin")
+            ? t(
+                platformConfigured
+                  ? "chat.setup.model.enableDescription"
+                  : "chat.setup.model.ownKeyDescription",
+              )
+            : t(
+                platformConfigured
+                  ? "chat.setup.model.askOrgAdmin"
+                  : "chat.setup.model.askOrgAdminOwnKey",
+              )
           : superAdmin
             ? t("chat.setup.model.description")
             : t("chat.setup.model.askAdmin"),
@@ -331,17 +362,29 @@ export function SetupHome({
       )}
       {optional.length > 0 ? (
         <Stack gap={8}>
-          <Text variant="h2">{t("home.setup.later")}</Text>
+          <Text variant="h2">
+            {t("home.setup.laterProgress", { done: optionalDone, total: optional.length })}
+          </Text>
+          <Text variant="prose" tone="muted">
+            {t("home.setup.laterFollowUp")}
+          </Text>
           <ObjectList label={t("home.setup.later")}>
-            {optional.map((s) => (
-              <ObjectRow
-                key={s.id}
-                mark={{ icon: LATER_ICON[s.id] ?? "circle" }}
-                name={s.label}
-                {...(s.href !== undefined ? { href: s.href } : {})}
-                description={t(`home.setup.laterHint.${s.id}` as "home.setup.laterHint.members")}
-              />
-            ))}
+            {optional.map((s) => {
+              const done = s.state === "done";
+              return (
+                <ObjectRow
+                  key={s.id}
+                  mark={done ? { icon: "check", tone: "ok" } : { icon: s.icon }}
+                  name={s.label}
+                  href={s.href}
+                  description={t(`home.setup.laterHint.${s.id}`)}
+                  state={{
+                    label: t(done ? "home.setup.laterDone" : "home.setup.laterAction"),
+                    tone: done ? "ok" : "muted",
+                  }}
+                />
+              );
+            })}
           </ObjectList>
         </Stack>
       ) : null}
