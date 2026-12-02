@@ -63,7 +63,7 @@ const entryLine = (r: BootstrapEntryResult): string =>
  * bootstrap spec): installs the plugins the bootstrap manifest pins (default: the `bootstrap.json`
  * shipped with the kernel), each from a `*.tgz` of the offline directory whose sha512 matches
  * (`--dir`, else config `bootstrap.dir`, see {@link bootstrapDirOf}; it may be missing), else
- * downloaded from `packages.npmRegistry`. Runs the kernel migrations first; the step itself is
+ * downloaded from `packages.npmRegistry`. Checks the kernel schema first. The step itself is
  * `BootstrapService` (every package obtained and checked before anything is written, under the
  * Redis lock `lock:bootstrap` shared with starting kernels, so this command needs Redis; done once
  * per manifest). Prints what it did per plugin; a

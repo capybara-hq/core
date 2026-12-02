@@ -105,6 +105,44 @@ services:
       timeout: 3s
       retries: 60
 
+  # Prepare the split database identities explicitly before switching serving credentials.
+  db-roles:
+    profiles: ["db-roles"]
+    image: pgvector/pgvector:pg17
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGDATABASE: capybara
+      PGUSER: capybara
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      CAPYBARA_DB_OWNER_PASSWORD: ${CAPYBARA_DB_OWNER_PASSWORD:-}
+      CAPYBARA_DB_RUNTIME_PASSWORD: ${CAPYBARA_DB_RUNTIME_PASSWORD:-}
+      CAPYBARA_DB_EXTENSIONS_PASSWORD: ${CAPYBARA_DB_EXTENSIONS_PASSWORD:-}
+    volumes:
+      - ./db-roles.sql:/db-roles.sql:ro
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        test -f /db-roles.sql || { echo "Place db-roles.sql next to compose.yaml" >&2; exit 1; }
+        {
+          cat <<'PSQL'
+        \getenv owner_pw CAPYBARA_DB_OWNER_PASSWORD
+        \getenv runtime_pw CAPYBARA_DB_RUNTIME_PASSWORD
+        \getenv extensions_pw CAPYBARA_DB_EXTENSIONS_PASSWORD
+        BEGIN;
+        SELECT set_config('capybara.bootstrap_owner_password', :'owner_pw', true) IS NOT NULL AS configured \gset
+        SELECT set_config('capybara.bootstrap_runtime_password', :'runtime_pw', true) IS NOT NULL AS configured \gset
+        SELECT set_config('capybara.bootstrap_extensions_password', :'extensions_pw', true) IS NOT NULL AS configured \gset
+        PSQL
+          cat /db-roles.sql
+          printf '\nCOMMIT;\n'
+        } | psql -X -q -v ON_ERROR_STOP=1
+    restart: "no"
+
   valkey:
     image: valkey/valkey:8
     restart: unless-stopped
@@ -215,6 +253,7 @@ services:
         condition: service_healthy
     environment:
       <<: *kernel-env
+      CAPYBARA_DB__MIGRATION_URL: ${CAPYBARA_DB__MIGRATION_URL:-}
       CAPYBARA_INIT_ADMIN_LOGIN: ${CAPYBARA_INIT_ADMIN_LOGIN:-admin}
       CAPYBARA_INIT_ADMIN_NAME: ${CAPYBARA_INIT_ADMIN_NAME:-Administrator}
     secrets:
@@ -226,7 +265,11 @@ services:
       - -c
       - |
         set -e
+        if [ -z "$${CAPYBARA_DB__MIGRATION_URL}" ]; then
+          unset CAPYBARA_DB__MIGRATION_URL
+        fi
         node /app/bin/capybara.mjs migrate
+        unset CAPYBARA_DB__MIGRATION_URL
         # The plugins packages/kernel/bootstrap.json pins, from /app/bootstrap when a file there has
         # the pinned sha512, else downloaded from npm (checked against the pin); done once per
         # manifest, so a later start does nothing and needs no network

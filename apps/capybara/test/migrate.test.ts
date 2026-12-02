@@ -63,6 +63,25 @@ describe("capybara migrate: PostgreSQL version check", () => {
     expect(await kernelSchemaExists(pg.url)).toBe(true);
   }, 120_000);
 
+  it("uses the owner URL for the version check and migration when a runtime URL is configured", async () => {
+    const owner = await freshPg();
+    const runtime = await freshPg();
+    const { log } = captureLog();
+    const serverVersion = vi.fn(async () => ({ num: 150_000, text: "15.0" }));
+    const result = await runMigrate(
+      log,
+      {
+        ...testEnv(runtime.url),
+        CAPYBARA_DB__MIGRATION_URL: owner.url,
+      },
+      { serverVersion },
+    );
+    expect(result).toBe(0);
+    expect(serverVersion).toHaveBeenCalledWith(owner.url, 5_000);
+    expect(await kernelSchemaExists(owner.url)).toBe(true);
+    expect(await kernelSchemaExists(runtime.url)).toBe(false);
+  });
+
   it("reads the real server version", async () => {
     const pg = await freshPg();
     const v = await queryServerVersion(pg.url, 5000);

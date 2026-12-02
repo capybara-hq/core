@@ -5,17 +5,15 @@ import {
   diffPermissions,
   type ExtensionCli,
   isSensitivePermissionKey,
-  KERNEL_MIGRATIONS_DIR,
-  KERNEL_SCHEMA,
   type KernelConfig,
   KernelConfigSchema,
   type KernelLogger,
   loadConfig,
-  migrate,
   openExtensionCli,
   type PendingExtension,
   permissionKeys,
   planApprovals,
+  prepareKernelDatabase,
   secretValues,
 } from "@capybara-hq/kernel";
 import { type PasswordInput, readLine } from "./admin-create.js";
@@ -36,8 +34,7 @@ const defaultIo = (): ExtensionsIo => ({
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
- * Shared preparation: load the config, run the kernel migrations (idempotent; the snapshot and install
- * tables are among them), `open` the CLI's management context (imports and checks the
+ * Shared preparation: load the config, check the kernel schema, `open` the CLI's management context (imports and checks the
  * configured extensions without calling `setup`; connects only to PG, and to Redis only when publishing
  * `kernel.plugins.changed`, a failed connection only warns), run `fn`, then close. Shared with
  * `capybara plugins`.
@@ -51,11 +48,7 @@ export async function withOpened<C extends { close(): Promise<void> }, T>(
   const config = await loadConfig(env);
   log.addSecrets(secretValues(KernelConfigSchema, config));
   log.setLevel(config.log.level);
-  await migrate(
-    config.db.url,
-    { schema: KERNEL_SCHEMA, dir: KERNEL_MIGRATIONS_DIR },
-    { connectTimeoutMs: config.db.connectTimeoutMs },
-  );
+  await prepareKernelDatabase(config.db);
   const cli = await open(config);
   try {
     return await fn(cli);

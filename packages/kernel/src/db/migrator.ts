@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { type QueryExecutorProvider, sql } from "kysely";
 import pg from "pg";
 import { pgConnectOptions } from "./pool.js";
 
@@ -15,6 +16,51 @@ export interface MigrationOwner {
 
 const ident = (s: string) => `"${s.replaceAll('"', '""')}"`;
 const num = (name: string) => Number.parseInt(name.slice(0, 4), 10);
+
+async function migrationFiles(dir: string) {
+  const names = (await readdir(dir)).filter((file) => MIGRATION_FILE_RE.test(file)).sort();
+  return Promise.all(
+    names.map(async (name) => {
+      const content = await readFile(join(dir, name), "utf8");
+      return { name, content, checksum: createHash("sha256").update(content).digest("hex") };
+    }),
+  );
+}
+
+/** Verify the files expected by this binary without taking a migration lock or writing the journal.
+ * Extra entries are valid when a newer release has already migrated a shared database.
+ */
+export async function verifyMigrations(db: QueryExecutorProvider, { schema, dir }: MigrationOwner) {
+  const files = await migrationFiles(dir);
+  const journal = sql.id(schema, "_migrations");
+  let rows: { name: string; checksum: string }[];
+  try {
+    rows = (
+      await sql<{ name: string; checksum: string }>`select name, checksum from ${journal}`.execute(
+        db,
+      )
+    ).rows;
+  } catch (cause) {
+    const code = (cause as { code?: string } | undefined)?.code;
+    if (code !== "42P01" && code !== "3F000" && code !== "42501") throw cause;
+    throw new Error(
+      `Cannot read the ${schema} migration journal. Run capybara migrate and check the runtime's journal grants.`,
+      { cause },
+    );
+  }
+  const applied = new Map(rows.map(({ name, checksum }) => [name, checksum]));
+  for (const { name, checksum } of files) {
+    const stored = applied.get(name);
+    if (stored === undefined)
+      throw new Error(
+        `Migration ${schema}/${name} is missing. Run capybara migrate before starting the runtime.`,
+      );
+    if (stored !== checksum)
+      throw new Error(
+        `Migration ${schema}/${name} was modified after being applied (checksum mismatch)`,
+      );
+  }
+}
 
 /**
  * 执行目录下尚未应用的 SQL 迁移。
@@ -42,13 +88,7 @@ export async function migrate(
   const { schema, dir } = owner;
   const { signal } = opts;
   if (signal?.aborted) throw new Error(`Migration ${schema} aborted`);
-  const names = (await readdir(dir)).filter((f) => MIGRATION_FILE_RE.test(f)).sort();
-  const files = await Promise.all(
-    names.map(async (name) => {
-      const content = await readFile(join(dir, name), "utf8");
-      return { name, content, checksum: createHash("sha256").update(content).digest("hex") };
-    }),
-  );
+  const files = await migrationFiles(dir);
   const table = `${ident(schema)}._migrations`;
   // 读文件期间可能已中止（AbortSignal 不会对之后才挂上的监听器补发 abort）：连接前再查一次。
   // 从这里到 client.connect() 之间没有 await，监听器挂上前不会错过中止。

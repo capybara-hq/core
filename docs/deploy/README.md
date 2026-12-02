@@ -299,6 +299,41 @@ services:
 
 Compose merges these entries into each service's existing `environment`.
 
+## Prepare separate PostgreSQL logins
+
+The `db-roles` Compose profile prepares database identities with RLS policies still dark.
+Keep the serving URL unchanged until the extension host and all plugin migrations support the
+shared login. The default Compose services do not start this profile.
+
+For the bundled PostgreSQL, place `db-roles.sql` beside `compose.yaml`, put three independent
+hexadecimal passwords in `.env` (`CAPYBARA_DB_OWNER_PASSWORD`,
+`CAPYBARA_DB_RUNTIME_PASSWORD` and `CAPYBARA_DB_EXTENSIONS_PASSWORD`), and run:
+
+```sh
+docker compose --profile db-roles run --rm db-roles
+```
+
+Use this on a dedicated Capybara database. The bootstrap administrator creates
+`capybara_owner`, `capybara_runtime` and `capybara_extensions`. Reruns validate existing roles and
+leave their passwords in place. The owner owns `capybara` and the journal. Runtime can read the
+journal and use core application data, sequences and routines. Runtime cannot create objects or
+access plugin schemas. The extension role can create new schemas and use pgvector in
+`public`. The script rejects application objects there and objects from another extension that
+are accessible to the shared login. Existing plugin objects keep their owners until the
+extension host rollout.
+
+On an external dedicated database, a bootstrap administrator can run the same SQL in one
+transaction. Set the transaction-local settings `capybara.bootstrap_owner_password`,
+`capybara.bootstrap_runtime_password` and `capybara.bootstrap_extensions_password` securely on
+that connection before executing the file.
+
+The one-shot `capybara migrate` takes the owner URL through `CAPYBARA_DB__MIGRATION_URL`. The
+Compose init script unsets it before bootstrap and admin initialization. Once the serving
+configuration uses split roles, `CAPYBARA_DB__URL` is the runtime URL and
+`CAPYBARA_DB__EXTENSIONS_URL` is the shared extension URL. Serving and administrative
+commands with the extension URL configured verify the expected migration files in the
+journal. A stale schema stops startup with an instruction to run `capybara migrate`.
+
 ## Roles and scaling
 
 One kernel image runs any combination of three roles. `capybara start` runs all three unless told

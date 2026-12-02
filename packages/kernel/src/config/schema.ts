@@ -361,7 +361,27 @@ export const KernelConfigSchema = z.strictObject({
       url: z
         .string()
         .min(1)
-        .meta(meta({ secret: true, description: "PostgreSQL connection URL" })),
+        .meta(meta({ secret: true, description: "PostgreSQL runtime connection URL" })),
+      migrationUrl: z
+        .string()
+        .min(1)
+        .optional()
+        .meta(
+          meta({
+            secret: true,
+            description: "PostgreSQL owner connection URL for capybara migrate only",
+          }),
+        ),
+      extensionsUrl: z
+        .string()
+        .min(1)
+        .optional()
+        .meta(
+          meta({
+            secret: true,
+            description: "PostgreSQL connection URL for the shared extension login",
+          }),
+        ),
       poolMax: z
         .number()
         .int()

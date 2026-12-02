@@ -1,6 +1,8 @@
 import { fileURLToPath } from "node:url";
+import type { QueryExecutorProvider } from "kysely";
 import type { KernelConfig } from "./config/schema.js";
-import { migrate } from "./db/migrator.js";
+import { migrate, verifyMigrations } from "./db/migrator.js";
+import { createDb } from "./db/pool.js";
 import type { PendingExtension } from "./extensions/approvals.js";
 import { ExtensionHost } from "./extensions/host.js";
 
@@ -15,6 +17,33 @@ export const KERNEL_MIGRATIONS_DIR = fileURLToPath(new URL("../src/migrations/",
 /** The kernel's PG schema. */
 export const KERNEL_SCHEMA = "capybara";
 
+const coreMigrations = { schema: KERNEL_SCHEMA, dir: KERNEL_MIGRATIONS_DIR };
+
+/** Serving and administrative commands use the runtime URL. A deployment preparing split roles
+ * opts into read-only readiness by supplying the extension identity.
+ */
+export async function prepareKernelDatabase(
+  db: KernelConfig["db"],
+  opts: { pool?: QueryExecutorProvider; signal?: AbortSignal } = {},
+): Promise<void> {
+  if (db.migrationUrl !== undefined)
+    throw new Error("db.migrationUrl may only be set for capybara migrate");
+  if (db.extensionsUrl === undefined) {
+    await migrate(db.url, coreMigrations, {
+      connectTimeoutMs: db.connectTimeoutMs,
+      signal: opts.signal,
+    });
+    return;
+  }
+  if (opts.pool !== undefined) return verifyMigrations(opts.pool, coreMigrations);
+  const pool = createDb(db.url, 1, undefined, { connectTimeoutMs: db.connectTimeoutMs });
+  try {
+    await verifyMigrations(pool, coreMigrations);
+  } finally {
+    await pool.destroy();
+  }
+}
+
 /**
  * Runs the kernel migrations and those of every configured extension (no extension `setup`, no
  * Redis connection). Extensions whose permissions await approval are not migrated (unless
@@ -28,11 +57,9 @@ export async function migrateAll(
   } = {},
 ): Promise<{ schema: string; plugin?: string; applied: string[] }[]> {
   const connectTimeoutMs = config.db.connectTimeoutMs;
-  const kernel = await migrate(
-    config.db.url,
-    { schema: KERNEL_SCHEMA, dir: KERNEL_MIGRATIONS_DIR },
-    { connectTimeoutMs },
-  );
+  const kernel = await migrate(config.db.migrationUrl ?? config.db.url, coreMigrations, {
+    connectTimeoutMs,
+  });
   const plugins = await ExtensionHost.migrateOnly(config.extensions, {
     dbUrl: config.db.url,
     connectTimeoutMs,
