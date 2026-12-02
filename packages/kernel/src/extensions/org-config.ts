@@ -427,13 +427,14 @@ export class OrgExtensionConfigs {
     const item = (await pluginItemsOf(t, [plugin])).get(plugin);
     if (required && input.enabled === false) throw requiredError(plugin);
     if (on && input.enabled === false) throw scopeLockedError();
-    const live = await liveInstalledItems(t, orgId);
+    // The org's live installs matter only to an extension with a plugin path
+    const pathItem = pluginPathItem(item, required);
+    const live = pathItem === null ? new Set<string>() : await liveInstalledItems(t, orgId);
     if (opts.ifDisabled && (row?.enabled === true || on)) {
       opts.ifDisabled.skipped = true;
       return this.view(manifest, row, required, item, on, live);
     }
     // Not the install itself (`viaItem`): a plugin path needs the plugin installed here
-    const pathItem = pluginPathItem(item, required);
     if (opts.viaItem === undefined && !on && pathItem !== null && !live.has(pathItem)) {
       if (input.enabled === true) throw await pluginNotInstalledError(t, plugin, pathItem);
       if (row?.enabled !== true) return this.view(manifest, row, required, item, on, live);
