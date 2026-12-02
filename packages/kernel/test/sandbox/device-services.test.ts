@@ -19,11 +19,15 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { XactLock } from "../../src/infra/database/xact-lock.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { SandboxLockLostError } from "../../src/sandbox/leases.js";
 import { LoopbackLivePorts } from "../../src/sandbox/loopback-live-ports.js";
+import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
+import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import type { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
@@ -146,6 +150,8 @@ let locks: LockService;
 /** Whether the stubbed device's ceilings allow running outside the sandbox. */
 let loopbackAdmitted: boolean;
 let reach: DeviceProjectReach | undefined;
+let afterAdmission: (() => Promise<void>) | undefined;
+let publishNarrowing: () => Promise<void>;
 
 afterAll(async () => {
   redis?.disconnect();
@@ -199,7 +205,40 @@ beforeEach(async () => {
       support: null,
     }),
   } as unknown as Pick<PermissionFacts, "deviceSandboxFacts" | "projectReachAuthority">;
-  services = new DeviceServices(svc, new LoopbackLivePorts(kdb), locks, facts);
+  const host = new TransactionHost(raw, createLogger("error"));
+  const authorityDb = new KernelDb(raw, host);
+  const authority = new PermissionAuthorityLock(authorityDb, host, new XactLock(authorityDb, host));
+  const epochs = new PermissionAuthorityEpochStore(authorityDb, host, authority);
+  afterAdmission = undefined;
+  publishNarrowing = () =>
+    host.run(
+      async () => {
+        const subject = { orgId: seed.orgId };
+        await authority.acquire(subject, { kind: "write", level: "org" });
+        const current = await epochs.readLocked(subject);
+        await epochs.bumpLocked("org", seed.orgId, current.org ?? 0);
+        reach = "workspace";
+      },
+      { propagation: "requires_new" },
+    );
+  services = new DeviceServices(
+    svc,
+    new LoopbackLivePorts(kdb),
+    locks,
+    facts,
+    {
+      async run(fn, options) {
+        const answer = await host.run(fn, options);
+        const completed = afterAdmission;
+        afterAdmission = undefined;
+        await completed?.();
+        return answer;
+      },
+    },
+    authority,
+    epochs,
+    { assertCurrent: async () => {} },
+  );
 });
 
 describe("device services", () => {
@@ -216,6 +255,23 @@ describe("device services", () => {
     await services.ensure(use(), spec(), signal());
     const answer = await services.request(use(), "fake-ext.echo", text("ping"), 5_000, signal());
     expect(new TextDecoder().decode(answer)).toBe("ping");
+  });
+
+  it("does not open a device call if the machine ceiling narrowed before final admission", async () => {
+    const dispatch = vi.fn(async () => "opened");
+    afterAdmission = publishNarrowing;
+    await expect(
+      services.withConfirmedReach(
+        seed.orgId,
+        deviceId,
+        "fake-ext.echo",
+        { id: "generation" },
+        {},
+        signal(),
+        dispatch,
+      ),
+    ).rejects.toThrow("Device service authority changed");
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it("requires the narrowed generation authority before requesting a running service", async () => {

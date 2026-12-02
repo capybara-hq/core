@@ -332,6 +332,7 @@ export class PermissionConfigPublication {
       if (before.egress === "none" && next.egress !== "none")
         await this.ceilings.invalidateDeviceConsentUnderPlatform(
           (await this.db.selectFrom("devices").select("id").execute()).map((device) => device.id),
+          nextView.allowedProfiles.value,
         );
       // a network ceiling narrowed to the allowlist, or closed by the kill switch, takes running
       // open-network work
@@ -394,9 +395,14 @@ export class PermissionConfigPublication {
         // only a widening resets Full consent: a narrowing keeps what the consent covered
         (beforeMode === "off" && nextMode === "allowed") || networkWidened || hostsWidened,
         reachTightened,
+        nextView.allowedProfiles.value,
       );
       if (beforeReach !== nextReach && !reachTightened)
-        await this.ceilings.invalidateProjectReachWideningLocked(beforeReach, nextReach);
+        await this.ceilings.invalidateProjectReachWideningLocked(
+          beforeReach,
+          nextReach,
+          nextView.allowedProfiles.value,
+        );
       const profiles = nextView.allowedProfiles.value;
       if (
         !profiles.includes("approve-for-me") ||

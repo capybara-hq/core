@@ -473,7 +473,7 @@ export class DeviceStreamViewers {
     @Inject(DeviceAccessService)
     private readonly access: Pick<DeviceAccessService, "takeTicket" | "ticketCheck">,
     @Inject(SandboxService) private readonly sandbox: Pick<SandboxService, "holdForStream">,
-    @Inject(DeviceServices) private readonly services: Pick<DeviceServices, "confirmReach">,
+    @Inject(DeviceServices) private readonly services: Pick<DeviceServices, "withConfirmedReach">,
     @Inject(DialInGateway)
     private readonly gateway: Pick<DialInGateway, "holdsLocally" | "holderAddress">,
     @Inject(DialInHandlers) private readonly handlers: Pick<DialInHandlers, "forDevice">,
@@ -729,15 +729,15 @@ export class DeviceStreamViewers {
     try {
       // the provider knows the service by its id: the ticket's extension and service name
       const service = deviceServiceId(record.extension, record.service);
-      await this.services.confirmReach(
+      stream = await this.services.withConfirmedReach(
         record.orgId,
         record.deviceId,
         service,
         hold.h,
         hold.p,
         hold.signal,
+        () => hold.p.openStream(hold.h, { service }, hold.signal),
       );
-      stream = await hold.p.openStream(hold.h, { service }, hold.signal);
     } catch (err) {
       await hold.release();
       if (life.signal.aborted) return;

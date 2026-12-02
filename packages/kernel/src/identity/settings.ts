@@ -1279,11 +1279,13 @@ export class SettingsService {
             r.after.outsideSandbox.permission === "allowed") ||
             widened(r.before.network, r.after.network),
           reachTightened,
+          r.after.allowedProfiles.value,
         );
         if (reachChanged && !reachTightened)
           await this.ceilings.invalidateProjectReachWideningLocked(
             r.before.projectReach.ceiling,
             r.after.projectReach.ceiling,
+            r.after.allowedProfiles.value,
           );
       }
     }

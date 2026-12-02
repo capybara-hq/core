@@ -41,6 +41,7 @@ import { type ConnectorAuth, Credentials } from "../../src/tools/credentials.js"
 import { gitAskKey } from "../../src/tools/git-asks.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
+import { barrier } from "../helpers/managed-background.js";
 import { testMembers } from "../helpers/members.js";
 import {
   createAgent,
@@ -757,8 +758,8 @@ describe("pushes the gateway reads before it decides", () => {
 
     const credentials = k.app.get(Credentials);
     const authorize = credentials.gitAuthorization.bind(credentials);
-    const entered = Promise.withResolvers<void>();
-    const released = Promise.withResolvers<void>();
+    const entered = barrier();
+    const released = barrier();
     const pending = vi
       .spyOn(credentials, "gitAuthorization")
       .mockImplementationOnce(async (...args) => {

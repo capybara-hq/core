@@ -8,6 +8,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import type { Selectable } from "kysely";
 import type { KernelSchemaDb, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -17,6 +18,7 @@ import {
   effectiveAllowedProfiles,
   effectiveProjectReach,
   orgDeviceSandboxOf,
+  readDeviceSandboxSettingsView,
 } from "./device-sandbox-settings.js";
 import { oweLoopbackRefreshes } from "./loopback-grant-records.js";
 import { coversHost } from "./modes.js";
@@ -43,6 +45,8 @@ export class PermissionCeilingWrites {
     @Inject(PermissionAuthorityLock) private readonly locks: PermissionAuthorityLock,
     @Inject(PermissionAuthorityEpochStore) private readonly epochs: PermissionAuthorityEpochStore,
     @Inject(OutboxService) private readonly outbox: OutboxService,
+    @Inject(KernelConfigService)
+    private readonly config: Pick<KernelConfigService, "get" | "fieldSource">,
   ) {}
   @Transactional({ propagation: "mandatory" })
   async lock(
@@ -53,7 +57,10 @@ export class PermissionCeilingWrites {
   }
   /** The platform writer excludes every descendant; only these environments changed Full reach. */
   @Transactional({ propagation: "mandatory" })
-  async invalidateDeviceConsentUnderPlatform(deviceIds: readonly string[]): Promise<void> {
+  async invalidateDeviceConsentUnderPlatform(
+    deviceIds: readonly string[],
+    platformProfiles?: readonly PermissionProfile[],
+  ): Promise<void> {
     this.locks.assertHeld("platform", "platform", true);
     for (const id of deviceIds)
       await this.db
@@ -78,7 +85,8 @@ export class PermissionCeilingWrites {
         .orderBy("id")
         .forUpdate()
         .execute();
-      for (const root of roots) await this.resetRoot(root, {}, "platform");
+      for (const root of roots)
+        await this.resetRoot(root, {}, "platform", undefined, platformProfiles);
     }
   }
   @Transactional({ propagation: "mandatory" })
@@ -93,6 +101,7 @@ export class PermissionCeilingWrites {
         ) => boolean) = true,
     invalidateFullConsent = false,
     refreshStartedServices = false,
+    platformProfiles?: readonly PermissionProfile[],
   ): Promise<void> {
     const id =
       level === "platform"
@@ -122,7 +131,7 @@ export class PermissionCeilingWrites {
       if (level === "device") roots = roots.where("device_id", "=", required(subject.deviceId));
       if (level === "root") roots = roots.where("id", "=", required(subject.rootConversationId));
       for (const root of await roots.orderBy("org_id").orderBy("id").forUpdate().execute())
-        await this.resetRoot(root, subject, level);
+        await this.resetRoot(root, subject, level, undefined, platformProfiles);
     }
     // every revoking writer may have narrowed the outside-sandbox ceiling: the refresh of each
     // live loopback grant set under the subject decides, and revokes the grants it now refuses
@@ -195,6 +204,7 @@ export class PermissionCeilingWrites {
   async invalidateProjectReachWideningLocked(
     before: DeviceProjectReach,
     after: DeviceProjectReach,
+    platformProfiles?: readonly PermissionProfile[],
   ): Promise<void> {
     if (narrowerProjectReach(before, after) === after) return;
     this.locks.assertHeld("platform", "platform", true);
@@ -214,6 +224,7 @@ export class PermissionCeilingWrites {
             return effectiveProjectReach(before, reach) !== effectiveProjectReach(after, reach);
           })
           .map(({ id }) => id),
+        platformProfiles,
       );
     });
   }
@@ -263,8 +274,10 @@ export class PermissionCeilingWrites {
     root: Selectable<import("../db/kernel-schema.js").ConversationsTable>,
     subject: AuthoritySubject,
     level: "platform" | "org" | "device" | "root",
-    profile: PermissionProfile = "approve-for-me",
+    forcedProfile?: PermissionProfile,
+    platformProfiles?: readonly PermissionProfile[],
   ): Promise<void> {
+    const profile = forcedProfile ?? (await this.fallbackProfile(root.org_id, platformProfiles));
     const revision = root.permission_revision + 1;
     await this.db
       .updateTable("conversations")
@@ -287,7 +300,7 @@ export class PermissionCeilingWrites {
         scopeRevision: null,
         actorAccountId: null,
         reason:
-          profile === "request-approval"
+          forcedProfile !== undefined
             ? level === "platform"
               ? "platform-profile-ceiling"
               : "org-profile-ceiling"
@@ -295,6 +308,21 @@ export class PermissionCeilingWrites {
       },
       { subject, level },
     );
+  }
+  private async fallbackProfile(
+    orgId: string,
+    platformProfiles?: readonly PermissionProfile[],
+  ): Promise<PermissionProfile> {
+    const [platform, org] = await Promise.all([
+      platformProfiles ??
+        (await readDeviceSandboxSettingsView(this.db.db, this.config)).allowedProfiles.value,
+      this.db.selectFrom("orgs").select("settings").where("id", "=", orgId).executeTakeFirst(),
+    ]);
+    const profiles = effectiveAllowedProfiles(
+      platform,
+      orgDeviceSandboxOf(org?.settings).allowedProfiles,
+    );
+    return profiles.includes("approve-for-me") ? "approve-for-me" : "request-approval";
   }
 }
 /**

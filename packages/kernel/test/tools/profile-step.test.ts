@@ -31,6 +31,7 @@ import { type ScriptRule, scriptRules } from "../fixtures/plugins/model-script/i
 import { truncateTables } from "../helpers/db.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
+import { barrier } from "../helpers/managed-background.js";
 import { testMembers } from "../helpers/members.js";
 import {
   createConv,
@@ -764,8 +765,8 @@ describe("what the profile never decides", () => {
 
     const log = k.app.get(EventLog);
     const append = log.append.bind(log);
-    const entered = Promise.withResolvers<void>();
-    const released = Promise.withResolvers<void>();
+    const entered = barrier();
+    const released = barrier();
     const spy = vi.spyOn(log, "append").mockImplementation(async (conversationId, events) => {
       if (conversationId === conv && events.some((event) => event.type === "tool_call_started")) {
         entered.resolve();

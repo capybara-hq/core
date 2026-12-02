@@ -308,6 +308,54 @@ describe("Conversation permission profiles", () => {
     });
   });
 
+  it("a Full-consent reset chooses Request approval when Approve for me is outside the ceiling", async () => {
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const agentId = await createAgent(req, orgId);
+    const db = kernelDb(raw);
+    await db
+      .updateTable("orgs")
+      .set({ settings: JSON.stringify({ allowedProfiles: ["request-approval", "full-access"] }) })
+      .where("id", "=", orgId)
+      .execute();
+    const conv = await createConv(req, orgId, agentId);
+    const permissions = `/api/v1/orgs/${orgId}/conversations/${conv.id}/permissions`;
+    expect(
+      (
+        await req({
+          method: "PATCH",
+          url: permissions,
+          payload: { profile: "full-access", expectedRevision: 0 },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const ceilings = k.app.get(PermissionCeilingWrites);
+    await withOrgScope(orgId, () =>
+      k.app.get(TransactionHost).run(async () => {
+        await ceilings.lock({ orgId }, "org");
+        await ceilings.publishLocked({ orgId }, "org", false, true);
+      }),
+    );
+    const row = await db
+      .selectFrom("conversations")
+      .select(["permission_profile", "permission_revision"])
+      .where("org_id", "=", orgId)
+      .where("id", "=", conv.id)
+      .executeTakeFirstOrThrow();
+    expect(row).toEqual({ permission_profile: "request-approval", permission_revision: 2 });
+    const event = await db
+      .selectFrom("conversation_events")
+      .select("payload")
+      .where("conversation_id", "=", conv.id)
+      .where("type", "=", "permission_profile_changed")
+      .orderBy("seq", "desc")
+      .executeTakeFirstOrThrow();
+    expect(event.payload).toMatchObject({
+      reason: "authority-changed",
+      newProfile: "request-approval",
+    });
+  });
+
   it("uses the live profile ceiling for a new conversation with no device", async () => {
     const req = await session("owner");
     const orgId = await createOrg(req);
