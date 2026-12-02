@@ -160,12 +160,9 @@ it("validates, copies and fences legacy policy in one transaction", async () => 
   expect(await readOrgGitPushDenials(scoped, org)).toEqual(["*", "acme/app", "acme/ki"]);
   expect(await readOrgGitPushDenials(scoped, tenant)).toEqual([]);
 
-  const rows = await scoped
-    .selectFrom("connector_tools")
-    .select(["name", "status", "default_policy", "declaration_policy", "policy_source"])
-    .where("connector_id", "=", "legacy-id")
-    .orderBy("name")
-    .execute();
+  const { rows } = await sql`
+    SELECT name, status, default_policy, declaration_policy, policy_source
+    FROM capybara.connector_tools WHERE connector_id = 'legacy-id' ORDER BY name`.execute(db);
   expect(rows).toEqual([
     {
       name: "blocked",

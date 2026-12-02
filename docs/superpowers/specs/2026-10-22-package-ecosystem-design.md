@@ -1629,9 +1629,9 @@ An extension-only plugin keeps today's meaning of an org install: enabling the e
 | skill (by name) | created, provenance this plugin | new version; agents' selection and pinning are by id and unchanged; conversations pick it up at their next run | kept if an agent selects it, marked "no longer in the plugin" |
 | connector template (by id) | new connector; credentials needed (listed in the preview) | template-owned fields (endpoint preset, auth preset, default policies) updated on the existing connector, credentials kept; re-entry only when the auth method or required credentials change; tool definitions go through snapshots and drift review as usual (architecture spec §7.3) | kept if an agent uses it |
 
-- **Default policies**: tool policies the org changed stay; only those still at the template default
-  are updated. As built, a tool still at the kernel's default (`policy_source = 'derived'`) counts as
-  "at the default" too, so a rollback restores it **(designer's call)**.
+- **Default policies**: template updates and rollbacks refresh the connector baseline. A tool
+  removed from the template returns to its annotation-derived default. Organization tool ceilings
+  are separate and stay in effect.
 - **Failure rollback**: when any step fails, the org's declarative components return to the old
   version, functionally as before the upgrade (the extension belongs to the deployment and is out of
   scope):

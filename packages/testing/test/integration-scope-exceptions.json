@@ -8054,21 +8054,6 @@
   "packages/kernel/src/tools/oauth/flow.ts|OAuthFlow.storeTokens|connectors|fb19dc30fcefee20": [
     "handoff/handoff-redeem.test.ts"
   ],
-  "packages/kernel/src/tools/org-tool-switches.ts|OrgToolSwitches.offRows|org_tool_switches|cde2567aaa86e7dc": [
-    "agents/agents-tools.test.ts",
-    "agents/from-template.test.ts",
-    "automations/service.test.ts",
-    "extensions/bootstrap.test.ts",
-    "extensions/installs.test.ts",
-    "inbox/automation-attention.test.ts",
-    "models/purposes.test.ts",
-    "platform/ops-automations.test.ts",
-    "tools/automation-tools.test.ts",
-    "tools/drift.test.ts",
-    "tools/org-tool-switches.http.test.ts",
-    "tools/registry.test.ts",
-    "tools/tool-sources.test.ts"
-  ],
   "packages/kernel/src/tools/outputs.ts|ToolOutputs.save|tool_outputs|65ba4a9c5611004e": [
     "conversations/conversations.http.test.ts"
   ],

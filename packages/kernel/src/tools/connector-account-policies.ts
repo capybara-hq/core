@@ -111,7 +111,7 @@ export class ConnectorAccountPolicies {
     const c = await this.connector(orgId, connectorId);
     const tools = await this.db
       .selectFrom("connector_tools")
-      .select(["name", "spec", "status", "default_policy", "declaration_policy", "missing_since"])
+      .select(["name", "spec", "status", "default_policy", "missing_since"])
       .where("connector_id", "=", connectorId)
       .orderBy("name")
       .execute();
@@ -135,7 +135,7 @@ export class ConnectorAccountPolicies {
       const locked: MemberPolicyLock | null =
         t.status !== "enabled" || t.missing_since !== null
           ? "disabled"
-          : (t.declaration_policy ?? t.default_policy) === "deny" || orgRules.get(key) === "deny"
+          : t.default_policy === "deny" || orgRules.get(key) === "deny"
             ? "org_deny"
             : null;
       return {
@@ -143,7 +143,7 @@ export class ConnectorAccountPolicies {
         key,
         title: typeof spec.title === "string" ? spec.title : null,
         description: spec.description,
-        defaultPolicy: t.declaration_policy ?? t.default_policy,
+        defaultPolicy: t.default_policy,
         annotationPolicy: policyFromAnnotations(spec.annotations),
         policy: mine.get(t.name) ?? null,
         locked,

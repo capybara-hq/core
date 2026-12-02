@@ -116,7 +116,7 @@ description says it switches the extension only and that the plugin must be inst
   everywhere it is read (model lists, `ModelEnablement.enabledIn`, tools, channels, hooks).
 - Org config copies (`extension_org_overrides`) and secrets: kept on switch-off and on uninstall, as
   today (migration 0086's comment).
-- Per-model disable (`model_disabled`), per-tool switches (`org_tool_switches`), connector and
+- Per-model disable (`model_disabled`), organization tool ceilings (`org_tool_policies`), connector and
   channel connection switches.
 - Skills, connector templates and agent templates switches (`component_org_switches`).
 - Builtin plugins and required bootstrap extensions stay on.

@@ -8,7 +8,7 @@ Checked core at `d1562ebd0` and plugins at `f92dbb755` against the November 30 r
 
 | Review finding | Current behavior |
 | --- | --- |
-| `tool-policy-not-a-ceiling` | `packages/kernel/src/tools/policy.ts:210–235` applies `forbiddenTools` only to unattended runs and uses `sandboxToolPolicy` to raise four builtin defaults. `orgs/settings.service.ts:290,357` limits that setting to `allow\|ask`. `tools/org-tool-switches.ts:52–58` covers extension tools only. `tools/pipeline.ts:2725–2767` lets Full access and the review model decide an otherwise eligible org ask. `sandbox/permission-facts.ts:590–621` still resolves Full access without a device and has no org profile allowlist. |
+| `tool-policy-not-a-ceiling` | The former organization controls covered only selected tool kinds. The security table covers every tool kind, and a fixed organization ask is independent of the permission profile. |
 | `device-read-denylist`, ceiling portion | [#1181](https://github.com/capybara-hq/core/pull/1181) changed the default in `packages/device/src/state.ts:105–110` to `paths`. Explicit `machine` still reads `/` subject to the denies in `packages/device/src/exec/read-model.ts:119–136` and `exec/operation-types.ts:475–491`. The SDK reports owner reach in `packages/plugin-sdk/src/device-protocol.ts:640–670`. The kernel's `packages/kernel/src/sandbox/device-sandbox.ts:165–239` intersects network and outside-sandbox authority, and has no project reach layer. |
 
 ## Design choice
@@ -100,41 +100,20 @@ Use `GET` and `PATCH /api/v1/orgs/:orgId/settings/security` for admin view/write
 
 ## SQL conversion and rolling releases
 
-Run one kernel SQL migration for the old settings. Take the next free number at merge. Add both tables, their org foreign keys, checks, indexes and dark org-scope policies in that file. Copy policy from the old settings into the new tables and retain the old keys and switch table for old replicas. Keep other org JSON fields intact. Use ranked merge in the migration and canonicalize Git keys with the same trim/case behavior as the current crossing check. Existing keys that are syntactically acceptable in the old list but currently absent from the tool catalog retain exact-match blockers, including per-call keys. This keeps a restored tool blocked. Fixtures test every shape below and re-applying the conversion to an already-converted state.
+The expansion migration (0212) copied existing organization policy into `org_tool_policies`
+and `org_git_push_denials`, with per-row revisions and dark org-scope policies. Dormant rules
+kept their exact tool keys, Git names were normalized, and conflicting sources took the stricter
+rule. An unreadable unattended policy stopped the migration with the affected org IDs. Connector
+declaration defaults were kept separately from the copied overrides. The expansion fenced
+writes to the old policy data while the new tables and security settings were writable. Its
+migration test covers the source variants and the coexistence of the two representations.
 
-| Stored shape | Result |
-| --- | --- |
-| `sandboxToolPolicy` missing or `allow` | No org ceiling row for this setting. |
-| `sandboxToolPolicy` equals `ask` or any other present JSON value (including null) | Fixed ask for exactly `Bash`, `Write`, `Edit`, and `Deliver`. |
-| Absent `automations` or absent `forbiddenTools` in an object | No unattended rule from this setting. |
-| `forbiddenTools` array | Set unattended deny for each distinct nonempty tool or per-call key up to the old accepted 200-character bound. Preserve valid entries after bad entries and beyond the old cap of 500 if present. Put recognized Git crossing entries in `org_git_push_denials` with the existing normalization. Preserve any exact ordinary-tool match separately if it existed. Empty lists impose no rule. |
-| Present malformed automation group or non-array `forbiddenTools` | Raise a SQL exception listing all affected org IDs in stable order and abort the transaction. The operator corrects the source through the existing administration path before retrying. Do not log settings values. |
-| `org_tool_switches.enabled = false` | Attended deny, including dormant extension keys. An enabled switch contributes no restriction. |
-| Connector policy source `admin` | Convert `ask` to fixed org ask, `deny` to org deny, `allow` to no extra ceiling. Store the declaration baseline independently of the retired override and use it in the new reader. Preserve the old admin baseline for old replicas until the contract migration. If the original admin allow overrode an annotation ask, this may tighten to an ordinary ask. Preserve any stronger baseline available from the stored spec. |
-| Connector policy source `derived` or `template` | Keep its baseline intact. This is declaration/template policy and not an independent org override. |
-| No old profile or project ceiling fields | All three profiles available; platform maximum `machine` subject to the current owner reach. Keep current person-consented profiles, owner state and device network/outside settings. |
-
-Ship the expansion SQL, all new policy reads, and the removal of old settings routes and their
-Platform mirrors in the same core PR. The expansion transaction locks the source rows and tables
-against concurrent policy writes, copies their values and installs PostgreSQL triggers on the old
-representation before commit. The triggers reject changes to retired org JSON settings, including
-`sandboxToolPolicy`, `forbiddenTools` and the migrated automation policy fields. Compare those
-paths so replacing the automation group cannot bypass the fence. Reject writes to
-`org_tool_switches` and connector admin policy writes, including changing or clearing an existing
-admin override. Leave unrelated settings, declaration and template updates, and connector
-lifecycle writes available. The error is `security policy moved; retry after the upgrade`.
-
-Old replicas keep reading and enforcing the copied old rules. The new code reads and writes the
-new policy tables, and the security page is editable as soon as it is served by a new replica.
-During overlap a widening leaves the old replicas stricter. A narrowing reaches them as the old
-cohort drains, as with other rolling setting changes. Keep tool admission, unaffected routes,
-queue processing and gateway connections running, and preserve existing BullMQ and outbox inputs.
-
-In the following release, after the old policy readers and writers have drained, the contract
-migration drops the triggers, their functions, the retired JSON keys and the switch table. Clear
-retired connector overrides after preserving the derived baseline. Verify that an old-shape
-write fails after expansion, new-policy writes work throughout overlap and the contract
-migration preserves the new tables.
+The rc.157 production rollout applied 0212 before recreating the server replicas. All replicas
+that used the previous policy representation drained before the contract release. The contract
+removes the old fences, settings and switch table, keeps the active automation fields, and
+moves the effective connector baseline into its normal default field. The nullable expansion
+column stays empty through this roll because the outgoing binaries still select it. The contract
+does not modify the new tool or Git rules, including their revisions and audit metadata.
 
 ## Verification and spec amendments
 

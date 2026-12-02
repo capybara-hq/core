@@ -143,17 +143,32 @@ export function helperContainerArgs(
   ];
 }
 
-/** Removes a helper container by name; resolves once `docker rm -f` returned. */
-function removeContainer(name: string): Promise<void> {
-  return new Promise((resolve) => {
-    try {
-      const child = spawn("docker", ["rm", "-f", name], { stdio: "ignore" });
-      child.once("error", () => resolve());
-      child.once("close", () => resolve());
-    } catch {
-      resolve();
-    }
+function cleanupCommand(
+  args: string[],
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout = (stdout + chunk).slice(0, 4096);
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr = (stderr + chunk).slice(0, 4096);
+    });
+    child.once("error", reject);
+    child.once("close", (code) => resolve({ code, stdout, stderr: stderr.trim() }));
   });
+}
+
+/** Ask Docker to remove the container, distinguishing a concurrent removal from a failure. */
+async function removeContainer(name: string): Promise<"removed" | "removing"> {
+  const { code, stderr } = await cleanupCommand(["rm", "-f", name]);
+  if (code === 0 || stderr.endsWith(`No such container: ${name}`)) return "removed";
+  if (stderr.endsWith(`removal of container ${name} is already in progress`)) return "removing";
+  throw new Error(
+    `Could not remove helper container ${name}: ${stderr || `docker rm exited with ${code}`}`,
+  );
 }
 
 /** The removal each killed container helper started, by its client process. */
@@ -185,10 +200,41 @@ export function containerHelperLauncher(o: ContainerHelperOptions): HelperLaunch
       const child = spawn("docker", helperContainerArgs(o, n, source, args, paths), {
         stdio: ["pipe", "pipe", "pipe"],
       });
+      const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
       const kill = child.kill.bind(child);
       child.kill = (signal?: NodeJS.Signals | number) => {
-        if (!gone.has(child)) gone.set(child, removeContainer(n));
-        return kill(signal);
+        if (gone.has(child)) return false;
+        const removal = (async () => {
+          let status: "removed" | "removing";
+          try {
+            // Keep the attached client alive while Docker removes the container. Killing it
+            // first closes stdin and starts auto-removal in parallel with the explicit removal.
+            status = await removeContainer(n);
+          } catch (error) {
+            kill(signal);
+            throw error;
+          }
+          if (status === "removed") {
+            kill(signal);
+            return;
+          }
+          // docker run --rm waits for removal. Verify absence in case attach or the daemon failed.
+          await closed;
+          const { code, stdout, stderr } = await cleanupCommand([
+            "ps",
+            "-aq",
+            "--filter",
+            `name=^/${n}$`,
+          ]);
+          if (code !== 0 || stdout.trim())
+            throw new Error(
+              `Could not confirm removal of helper container ${n}${stderr ? `: ${stderr}` : ""}`,
+            );
+        })();
+        gone.set(child, removal);
+        // Callers that need to prove removal await helperGone and observe the original error.
+        void removal.catch(() => {});
+        return child.pid !== undefined;
       };
       return child;
     },
@@ -200,7 +246,10 @@ export function containerHelperLauncher(o: ContainerHelperOptions): HelperLaunch
         maxBuffer,
         timeout: 60_000,
       });
-      if (r.error || r.signal) void removeContainer(n);
+      if (r.error || r.signal) {
+        // A failed synchronous probe already reports its own error. Startup sweeps any leftovers.
+        void removeContainer(n).catch(() => {});
+      }
       return { status: r.status, stdout: r.stdout ?? "", error: r.error };
     },
   };

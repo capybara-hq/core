@@ -236,14 +236,14 @@ describe("git push task grants", () => {
     expect(normalizeGitGrantKey("git:push:Acme/App.git")).toBe("git:push:acme/app");
     expect(normalizeGitGrantKey("git:push:nope")).toBe("git:push:nope");
     expect(gitGrantRefusal("git:push:acme/app", { gitDenials: ["*"] })?.code).toBe("forbidden");
-    // forbiddenTools entries compare normalized
+    // Repository denials compare normalized targets.
     expect(gitPushForbidden(["acme/app"], "git:push:acme/app")).toBe(true);
     expect(gitPushForbidden(["*"], "git:push:acme/app")).toBe(true);
     expect(gitPushForbidden(["acme/other"], "git:push:acme/app")).toBe(false);
     expect(gitGrantRefusal("git:push:acme/app", { gitDenials: ["acme/app"] })?.code).toBe(
       "forbidden",
     );
-    // the longest repository keeps the grant key within a forbiddenTools entry (200)
+    // The longest repository keeps the approval key within 200 characters.
     const longest = `${"o".repeat(39)}/${"r".repeat(191 - 40)}`;
     expect(normalizeGitRepo(longest)).toBe(longest);
     expect(gitPushGrantKey(longest).length).toBeLessThanOrEqual(200);
