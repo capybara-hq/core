@@ -82,9 +82,8 @@ import { useProductName } from "../../../../lib/product-name";
 import {
   adminExtensionsQuery,
   deploymentSettingsQuery,
-  invalidateAttribution,
-  invalidateCompactionSettings,
   invalidateDeviceModes,
+  invalidateOrgSettings,
   settingsChangeKeys,
 } from "../../../../lib/query/admin";
 import { retryOnMountOf } from "../../../../lib/query/client";
@@ -324,17 +323,16 @@ function AdminSettings({
         patch.devicesProjectReach !== undefined
       )
         await invalidateDeviceModes(qc);
-      // the attribution defaults ride on every org's settings (the agent page's help text)
-      if (patch.attribution !== undefined) await invalidateAttribution(qc);
-      // the platform's compaction defaults are what an org that follows the platform shows, and
-      // the prompt suggestion switch locks the org's (both ride on every org's settings)
+      // Organizations and their member budgets inherit the platform's policy and pricing currency.
       if (
+        patch.attribution !== undefined ||
+        patch.priceCurrency !== undefined ||
         patch.modelBudgets !== undefined ||
         patch.compaction !== undefined ||
         patch.promptCache !== undefined ||
         patch.promptSuggestions !== undefined
       )
-        await invalidateCompactionSettings(qc);
+        await invalidateOrgSettings(qc);
       return r;
     },
     invalidates: (patch) => settingsChangeKeys(patch),

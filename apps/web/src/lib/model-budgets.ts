@@ -47,10 +47,8 @@ export const validCount = (s: string) =>
 export function budgetErrors(d: BudgetDraft) {
   return {
     tokens: !validCount(d.tokens),
-    amount:
-      (d.amount !== "" && !/^\d{1,30}(?:\.\d{1,18})?$/.test(d.amount)) ||
-      (d.currency !== "" && d.amount === ""),
-    currency: d.currency !== "" && !/^[A-Z]{3}$/.test(d.currency),
+    amount: d.amount !== "" && !/^\d{1,30}(?:\.\d{1,18})?$/.test(d.amount),
+    currency: d.amount !== "" && d.currency !== "" && !/^[A-Z]{3}$/.test(d.currency),
   };
 }
 export function readBudgets<K extends string>(
@@ -68,7 +66,7 @@ export function readBudgets<K extends string>(
     if (
       d.tokens !== original.tokens ||
       d.amount !== original.amount ||
-      d.currency !== original.currency
+      (d.amount !== "" && d.currency !== original.currency)
     )
       changed = true;
     if (Object.values(budgetErrors(d)).some(Boolean)) valid = false;

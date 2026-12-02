@@ -346,6 +346,7 @@ export const keys = {
       /** The org's settings (with the deployment's defaults and the sandbox limits). */
       orgSecurity: (cursor?: string): readonly unknown[] =>
         cursor === undefined ? [...all, "orgSecurity"] : [...all, "orgSecurity", cursor],
+      /** Under orgSettings so a policy or pricing change also refreshes every member budget. */
       memberBudget: (accountId: string): readonly unknown[] => [
         ...all,
         "orgSettings",

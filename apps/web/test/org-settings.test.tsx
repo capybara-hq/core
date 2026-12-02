@@ -11,6 +11,7 @@ import type {
   OrgSettingsDeployment,
   updateOrgSettings,
 } from "../src/lib/org-settings";
+import { keys } from "../src/lib/query/keys";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
@@ -328,7 +329,11 @@ it("clears organization overrides, shows settled usage and distinguishes an inhe
     [`GET ${NETWORK}`]: () => json(200, { allowances: [] }),
     [`PATCH ${SETTINGS}`]: () => json(200, ORG_SETTINGS),
   });
-  await renderRouteWithCache("/settings/organization", lastStubRoutes());
+  const { client } = await renderRouteWithCache("/settings/organization", lastStubRoutes());
+  const memberKey = keys.org("o1").memberBudget("a2");
+  const otherKey = keys.org("o2").memberBudget("a2");
+  client.setQueryData(memberKey, {});
+  client.setQueryData(otherKey, {});
   expect(await screen.findByText("Priced usage · 1.000000000000000001 EUR")).toBeTruthy();
   expect(screen.getByText(/5 unpriced tokens and 9 tokens/)).toBeTruthy();
   expect(screen.getByText("Tokens · 12")).toBeTruthy();
@@ -342,4 +347,6 @@ it("clears organization overrides, shows settled usage and distinguishes an inhe
     modelBudgets: null,
     memberRunConcurrency: null,
   });
+  await vi.waitFor(() => expect(client.getQueryState(memberKey)?.isInvalidated).toBe(true));
+  expect(client.getQueryState(otherKey)?.isInvalidated).toBe(false);
 });

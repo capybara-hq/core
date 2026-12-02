@@ -7817,7 +7817,7 @@
     "save": "Save budget",
     "invalid": {
       "tokens": "Enter a nonnegative whole number.",
-      "amount": "Enter a nonnegative amount with up to 30 integer and 18 decimal digits, or clear the currency.",
+      "amount": "Enter a nonnegative amount with up to 30 integer digits and 18 decimal places.",
       "currency": "Enter a three-letter currency code."
     }
   }
