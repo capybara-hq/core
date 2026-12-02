@@ -55,7 +55,7 @@ const FOLLOW = "platform";
  * org's themes (the page), the theme components and the arrangement (sections).
  */
 export default function AppearanceSettingsView() {
-  const ws = useWorkspace({ min: "member" });
+  const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <AppearanceSettings orgId={ws.orgId} />;

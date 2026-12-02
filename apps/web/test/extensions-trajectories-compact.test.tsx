@@ -89,7 +89,7 @@ describe("/extensions at 390", () => {
     expect(tabs[0]?.textContent).toMatch(/1/);
     // an admin's row has one trailing cell (the switch): the state label is in the meta part
     const meta = table.querySelector('[data-part="compact-meta"]') as HTMLElement;
-    expect(meta.textContent).toContain(en.extensions.enabled);
+    expect(meta.textContent).toContain(en.plugins.state.on);
     // tapping the switch toggles the extension (after the switch-off confirmation) and does not
     // open the detail (the row tap)
     const user = userEvent.setup();

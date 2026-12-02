@@ -583,15 +583,34 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
 
 /** The pages that read through the query cache: path, the role they need, whether a setup step. */
 const ROUTE_GATES: [string, "member" | "admin", boolean][] = [
-  ["/settings/organization", "member", false],
+  // the org settings render in the setup frame (#1226)
+  ["/settings/organization", "member", true],
   ["/settings/sandbox", "member", true],
   ["/settings/members", "member", true],
   ["/settings/models", "admin", true],
   // a setup step since the 2026-11-07 acceptance: connecting a channel needs its extension on
   ["/extensions", "member", true],
-  ["/settings/tokens", "admin", false],
-  ["/settings/audit", "admin", false],
+  ["/settings/tokens", "admin", true],
+  ["/settings/audit", "admin", true],
 ];
+
+describe("the org settings in the setup frame (#1226)", () => {
+  it("open in the setup frame with their sub-nav; automations are disabled with the reason", async () => {
+    await renderRouteWithCache("/settings/audit", ROUTES, { readiness: NOT_READY });
+    await settle();
+    expect(router.replace).not.toHaveBeenCalled();
+    const nav = screen.getByRole("navigation", { name: "Settings navigation" });
+    expect(within(nav).getByRole("link", { name: en.connections.nav.general })).toBeTruthy();
+    expect(
+      within(nav).getByRole("link", { name: en.connections.nav.security }).getAttribute("href"),
+    ).toBe("/settings/security");
+    const automations = within(nav).getByRole("link", {
+      name: `${en.connections.nav.automations}, ${en.connections.nav.automationsNeedAgent}`,
+    });
+    expect(automations.getAttribute("aria-disabled")).toBe("true");
+    expect(automations.hasAttribute("href")).toBe(false);
+  });
+});
 
 describe("the gates", () => {
   it.each(ROUTE_GATES)(

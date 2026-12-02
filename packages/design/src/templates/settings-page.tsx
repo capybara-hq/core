@@ -18,13 +18,25 @@ import {
 
 export type SettingsNavGroup = {
   group: string;
-  items: { id: string; label: string; href: string; count?: number }[];
+  items: {
+    id: string;
+    label: string;
+    href: string;
+    count?: number;
+    /**
+     * The item cannot open yet; the reason, in the page's language, says what it waits for. The
+     * item is drawn disabled with the reason under its label (beside it on compact), never hidden
+     * or a link that bounces.
+     */
+    disabled?: string;
+  }[];
 };
 
 /**
  * T5 Settings (spec §5, canvas "组织 · 设置"): the head (path, title, actions) across the full
  * content width, then a 200 px sub-nav (mono group labels, 30 px items, the current one on
- * `sidebar-active`, mono counts) beside the section content; ActionRow on changes. The header's
+ * `sidebar-active`, mono counts; an item that cannot open yet is drawn disabled with its reason)
+ * beside the section content; ActionRow on changes. The header's
  * `description` and `tabs` open the content column instead of the head (tabs first), so the head
  * has one height and the sub-nav sits at the same y on every settings page, its top aligned with
  * the content's. Below
@@ -102,24 +114,48 @@ export function SettingsPage({
       {nav.map((g) => (
         <div key={g.group} className="cb-settings-nav-section">
           <span className="cb-settings-nav-group">{g.group}</span>
-          {g.items.map((n) => (
-            <Link
-              key={n.id}
-              href={n.href}
-              // the items are sibling views of one page (on phones a row of tabs): a switch
-              // replaces the entry, so back leaves the page instead of retracing every switch
-              replace
-              className="cb-settings-nav-item"
-              data-current={n.id === activeNav ? "true" : undefined}
-              {...(n.id === activeNav ? { "aria-current": "page" as const } : {})}
-            >
-              <span>{n.label}</span>
-              {n.count !== undefined ? (
-                <span className="cb-settings-nav-count">{n.count}</span>
-              ) : null}
-              <LinkPendingMark />
-            </Link>
-          ))}
+          {g.items.map((n) =>
+            n.disabled !== undefined ? (
+              // Not a link: the page cannot open yet. A disabled link, so its name and reason are
+              // still read; an <a> without href has no link role.
+              // biome-ignore lint/a11y/useSemanticElements: a disabled link has no href, so no <a>
+              <span
+                key={n.id}
+                role="link"
+                aria-disabled="true"
+                aria-label={t("settings.navDisabled")
+                  .replace("{label}", n.label)
+                  .replace("{reason}", n.disabled)}
+                tabIndex={0}
+                className="cb-settings-nav-item"
+                data-disabled="true"
+              >
+                <span className="cb-settings-nav-text">
+                  <span>{n.label}</span>
+                  <span className="cb-settings-nav-reason" data-part="settings-nav-reason">
+                    {n.disabled}
+                  </span>
+                </span>
+              </span>
+            ) : (
+              <Link
+                key={n.id}
+                href={n.href}
+                // the items are sibling views of one page (on phones a row of tabs): a switch
+                // replaces the entry, so back leaves the page instead of retracing every switch
+                replace
+                className="cb-settings-nav-item"
+                data-current={n.id === activeNav ? "true" : undefined}
+                {...(n.id === activeNav ? { "aria-current": "page" as const } : {})}
+              >
+                <span>{n.label}</span>
+                {n.count !== undefined ? (
+                  <span className="cb-settings-nav-count">{n.count}</span>
+                ) : null}
+                <LinkPendingMark />
+              </Link>
+            ),
+          )}
         </div>
       ))}
     </nav>

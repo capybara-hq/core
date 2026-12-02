@@ -548,7 +548,12 @@ export interface OrgReadiness {
    * With `org_fixable` (or `no_models`, other providers): the providers an org admin can make
    * usable, and what each waits for.
    */
-  orgFixableProviders: { provider: string; reason: "not_enabled" | "needs_config" }[];
+  orgFixableProviders: {
+    provider: string;
+    reason: "not_enabled" | "needs_config";
+    /** It waits for the org's own config (an API key the platform left empty), on or off. */
+    needsOrgConfig: boolean;
+  }[];
   /** With `no_models`: the providers that are on but give no model. */
   unusableProviders: UnusableProvider[];
   agents: number;

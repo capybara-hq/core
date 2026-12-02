@@ -139,6 +139,17 @@ const snapshot = (plugin: string) =>
     .where("plugin", "=", plugin)
     .executeTakeFirst();
 
+const catalogItems = async (req: Req) =>
+  (await req({ method: "GET", url: "/api/v1/admin/catalog/items" })).json().items as {
+    id: string;
+    name: string;
+    builtin: boolean;
+    scope: string;
+    disabled: boolean;
+    pending: boolean;
+    permissionsHash: string | null;
+  }[];
+
 let admin: Req;
 async function loginAdmin(k: TestKernel): Promise<void> {
   await accountsFor(db).createLocal({
@@ -253,49 +264,39 @@ describe("a fresh deployment", () => {
     ]);
   });
 
-  it("the required entry's item is builtin, scope all and pending until a person confirms it", async () => {
-    const items = async () =>
-      (await admin({ method: "GET", url: "/api/v1/admin/catalog/items" })).json().items as {
-        id: string;
-        name: string;
-        builtin: boolean;
-        scope: string;
-        disabled: boolean;
-        pending: boolean;
-        permissionsHash: string | null;
-      }[];
-    const list = await items();
+  it("the required entry's item is builtin, scope all and not pending: the pin is the consent (core#1226)", async () => {
+    const list = await catalogItems(admin);
     const alpha = list.find((i) => i.name === "alpha");
-    expect(alpha).toMatchObject({ builtin: true, scope: "all", disabled: false, pending: true });
+    expect(alpha).toMatchObject({ builtin: true, scope: "all", disabled: false, pending: false });
     expect(list.find((i) => i.name === "beta")).toMatchObject({
       builtin: false,
       pending: false,
     });
     const pending = await admin({ method: "GET", url: "/api/v1/admin/catalog/items?pending=true" });
-    expect(pending.json().items.map((i: { name: string }) => i.name)).toEqual(["alpha"]);
-    const stale = await admin({
-      method: "POST",
-      url: `/api/v1/admin/catalog/items/${alpha?.id}/confirm`,
-      payload: { permissionsHash: "0000000000000000" },
-    });
-    expect(stale.statusCode, stale.body).toBe(409);
-    expect(stale.json().error.code).toBe("extension.approval_stale");
-    const ok = await admin({
-      method: "POST",
-      url: `/api/v1/admin/catalog/items/${alpha?.id}/confirm`,
-      payload: { permissionsHash: alpha?.permissionsHash },
-    });
-    expect(ok.statusCode, ok.body).toBe(200);
-    expect(ok.json()).toMatchObject({ pending: false, builtin: true });
-    expect(await snapshot("alpha")).toMatchObject({ source: "web" });
+    expect(pending.json().items).toEqual([]);
+    const inbox = await admin({ method: "GET", url: "/api/v1/admin/inbox" });
+    expect(inbox.statusCode, inbox.body).toBe(200);
+    expect(
+      (inbox.json().items as { type: string }[]).filter(
+        (i) => i.type === "permission_confirmation",
+      ),
+    ).toEqual([]);
+    // nothing to confirm: the bootstrap step's snapshot stands, with its audit as the trail
+    const ext = await admin({ method: "GET", url: "/api/v1/admin/extensions/alpha" });
+    expect(ext.statusCode, ext.body).toBe(200);
     const again = await admin({
       method: "POST",
       url: `/api/v1/admin/catalog/items/${alpha?.id}/confirm`,
-      payload: { permissionsHash: alpha?.permissionsHash },
+      payload: { permissionsHash: ext.json().reviewHash },
     });
+    expect(again.statusCode, again.body).toBe(409);
     expect(again.json().error.code).toBe("extension.not_pending");
-    // the confirmed snapshot is kept by the next run
-    expect((await items()).find((i) => i.name === "alpha")?.pending).toBe(false);
+    expect(await snapshot("alpha")).toEqual({ version: "1.0.0", source: "bootstrap" });
+    expect(
+      (await audits("extension.permissions_approved"))
+        .filter((a) => a.target === "alpha")
+        .map((a) => a.detail),
+    ).toEqual([expect.objectContaining({ version: "1.0.0", source: "bootstrap" })]);
   });
 
   it("a second run of the same manifest does nothing", async () => {
@@ -521,6 +522,43 @@ describe("a core upgrade (Review Focus 3)", () => {
     admin = await session(k, "root");
     const off = await admin({ method: "POST", url: "/api/v1/admin/extensions/gamma/disable" });
     expect(off.statusCode, off.body).toBe(200);
+  });
+});
+
+describe("a builtin plugin moved off its pin (core#1226)", () => {
+  afterAll(stopAll);
+
+  it("a version the manifest does not pin with a new permission waits for a person's confirmation", async () => {
+    await reset();
+    const fx = await fixture([{ bytes: await lifePkg({ name: "alpha", version: "1.0.0" }) }]);
+    const k = await boot(fx);
+    await loginAdmin(k);
+    expect((await catalogItems(admin)).find((i) => i.name === "alpha")?.pending).toBe(false);
+    // The super admin upgrades alpha by hand to a version no manifest pins, asking for more
+    const up = await admin({
+      method: "POST",
+      url: "/api/v1/admin/extensions/packages/file",
+      headers: { "content-type": "application/octet-stream" },
+      payload: Buffer.from(await lifePkg({ name: "alpha", version: "1.2.0", policy: true })),
+    });
+    expect(up.statusCode, up.body).toBe(200);
+    const inst = await admin({
+      method: "POST",
+      url: "/api/v1/admin/extensions/alpha/install",
+      payload: { sha256: up.json().sha256 },
+    });
+    expect(inst.statusCode, inst.body).toBe(200);
+    const alpha = (await catalogItems(admin)).find((i) => i.name === "alpha");
+    expect(alpha).toMatchObject({ builtin: true, pending: true });
+    expect(alpha?.permissionsHash).toEqual(expect.any(String));
+    const ok = await admin({
+      method: "POST",
+      url: `/api/v1/admin/catalog/items/${alpha?.id}/confirm`,
+      payload: { permissionsHash: alpha?.permissionsHash },
+    });
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(ok.json()).toMatchObject({ pending: false, builtin: true });
+    expect(await snapshot("alpha")).toEqual({ version: "1.2.0", source: "web" });
   });
 });
 

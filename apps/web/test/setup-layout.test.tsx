@@ -109,7 +109,7 @@ describe("setup layout scope", () => {
 
   it("a workspace route that is not a step never shows its page or the shell while not ready", () => {
     // The layout redirects it to / on the server (app-layout.test); the frame never navigates.
-    resetNavigation("/settings/organization");
+    resetNavigation("/settings/automations");
     renderFrame();
     expect(screen.queryByText("page body")).toBeNull();
     expect(setupPage()).not.toBeNull();
@@ -173,6 +173,12 @@ describe("setup layout scope", () => {
       "/plugins/x/enable",
       "/account/connections",
       "/settings/sandbox",
+      "/settings/organization",
+      "/settings/appearance",
+      "/settings/navigation",
+      "/settings/tokens",
+      "/settings/shares",
+      "/settings/audit",
       "/connectors",
       "/connectors/install",
       "/connectors/c1",
@@ -182,7 +188,7 @@ describe("setup layout scope", () => {
       "/devices/d1",
     ])
       expect(setupRouteOf(p), p).toBe("step");
-    for (const p of ["/agents", "/skillsx", "/chat/c1", "/settings/organization"])
+    for (const p of ["/agents", "/skillsx", "/chat/c1", "/settings/automations", "/settingsx"])
       expect(setupRouteOf(p), p).toBe("redirect");
     expect(setupRouteOf("/admin")).toBe("outside");
     expect(setupRouteOf("/admin/extensions")).toBe("outside");
@@ -511,7 +517,9 @@ describe("the checklist by role", () => {
       readiness: {
         ...NOT_READY,
         modelProvider: "org_fixable",
-        orgFixableProviders: [{ provider: "anthropic", reason: "needs_config" }],
+        orgFixableProviders: [
+          { provider: "anthropic", reason: "needs_config", needsOrgConfig: true },
+        ],
         unusableProviders: [],
         agents: 0,
       },
@@ -521,6 +529,30 @@ describe("the checklist by role", () => {
       "/settings/models",
     );
     expect(within(model).queryByRole("link", { name: s.model.enableAction })).toBeNull();
+    // the platform left the key empty: never "the platform provides models" (#1226)
+    expect(within(model).getByText(s.model.ownKeyDescription)).toBeTruthy();
+    expect(within(model).queryByText(s.model.enableDescription)).toBeNull();
+  });
+
+  it("every provider the org can switch on needs the org's own key: the copy says to add it, admin and member (#1226)", () => {
+    const ownKey = {
+      ...ORG_FIXABLE,
+      orgFixableProviders: [
+        { provider: "anthropic", reason: "not_enabled" as const, needsOrgConfig: true },
+      ],
+    };
+    renderFrame({ me: memberMe("admin"), readiness: ownKey });
+    let model = step(sl.steps.model);
+    expect(within(model).getByText(s.model.ownKeyDescription)).toBeTruthy();
+    expect(within(model).queryByText(s.model.enableDescription)).toBeNull();
+    expect(
+      within(model).getByRole("link", { name: s.model.enableAction }).getAttribute("href"),
+    ).toBe("/settings/models");
+    cleanup();
+    renderFrame({ me: memberMe("member"), readiness: ownKey });
+    model = step(sl.steps.model);
+    expect(within(model).getByText(s.model.askOrgAdminOwnKey)).toBeTruthy();
+    expect(within(model).queryByText(s.model.askOrgAdmin)).toBeNull();
   });
 
   it("a member waits for an org admin when the org can switch a provider on", () => {
@@ -623,7 +655,7 @@ describe("the checklist by role", () => {
     // which Next's router re-applied forever (a blank page navigating to / in a loop)
     resetNavigation("/channels/new");
     const view = renderFrame();
-    pathname.current = "/settings/organization";
+    pathname.current = "/settings/automations";
     view.update(shellOf(ME, { readiness: NOT_READY }));
     expect(router.replace).toHaveBeenCalledWith("/");
     expect(router.refresh).not.toHaveBeenCalled();

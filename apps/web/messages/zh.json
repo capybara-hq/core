@@ -1746,6 +1746,8 @@
         "waiting": "等待超级管理员配置",
         "enableDescription": "平台提供了模型服务，但本组织还没有可用的。在「设置 → 模型」里启用一个或补全它的配置，智能体才能回答。",
         "askOrgAdmin": "平台提供了模型服务，组织管理员在本组织启用或配置好后就能使用。",
+        "ownKeyDescription": "本组织还没有可用的模型服务，平台也没有替组织配置好的连接。在「设置 → 模型」里启用一个模型服务，并填写本组织自己的 API 密钥，智能体才能回答。",
+        "askOrgAdminOwnKey": "本组织还没有可用的模型服务。组织管理员在「设置 → 模型」里启用一个模型服务并填写本组织的 API 密钥后就能使用。",
         "enableAction": "去启用",
         "noModelsOrgFix": "{problem}。在「设置 → 模型」里填写本组织自己的配置或启用对话模型，智能体才能回答。",
         "noModelsAdminFix": "{problem}。在「管理 → 模型」里检查这个模型服务的配置和密钥，智能体才能回答。",
@@ -2996,6 +2998,7 @@
       "preferences": "偏好设置",
       "appearance": "外观",
       "automations": "自动化",
+      "automationsNeedAgent": "组织有了智能体后可用",
       "audit": "审计日志",
       "shares": "分享",
       "myShares": "我的分享",
@@ -3296,6 +3299,9 @@
       "pluginPlaceholder": "选择扩展",
       "noExtensions": "先启用一个渠道扩展。",
       "openExtensions": "打开扩展页",
+      "noChannelPluginSuperAdmin": "平台还没有渠道插件。先从插件市场导入一个渠道插件，再回来连接。",
+      "noChannelPluginAskSuperAdmin": "平台还没有渠道插件。请联系超级管理员从插件市场导入一个。",
+      "openMarket": "打开插件市场",
       "nameLabel": "名称",
       "configSection": "机器人凭据",
       "configHint": "保存时会先向平台校验凭据。",
@@ -5483,6 +5489,7 @@
       "disabled": "已停用"
     },
     "source": {
+      "preinstalled": "部署预装",
       "manual": "手动安装",
       "official": "Capybara",
       "removed": "已删除的市场"
@@ -6891,10 +6898,7 @@
   },
   "orgComponents": {
     "state": {
-      "on": "已启用",
       "off": "未启用",
-      "platform": "已启用 · 平台统一",
-      "platformDefault": "平台默认启用",
       "pluginOff": "插件未启用"
     },
     "origin": {

@@ -1,5 +1,7 @@
 // No hooks here: the root layout (a server component) renders this before anything else.
 
+import { SYSTEM_SCHEME_SCRIPT } from "../theme";
+
 /**
  * The Shell environment's no-flash script (mobile layout spec §9.3): a classic inline script the
  * root layout puts first in `<head>`, so it runs before the first paint. It reads the global a
@@ -58,6 +60,21 @@ export function ShellEnvironmentScript({ nonce }: { nonce?: string }) {
       nonce={nonce === undefined || nonce === "" ? undefined : nonce}
       // biome-ignore lint/security/noDangerouslySetInnerHtml: a fixed string, no page data in it
       dangerouslySetInnerHTML={{ __html: SHELL_ENVIRONMENT_SCRIPT }}
+    />
+  );
+}
+
+/**
+ * The first visit's scheme script ({@link SYSTEM_SCHEME_SCRIPT}): beside the Shell environment's
+ * in the root layout's `<head>`, with the same nonce, so a visitor without a `cb-theme` choice
+ * sees the system scheme from the first paint (#1226).
+ */
+export function SystemSchemeScript({ nonce }: { nonce?: string }) {
+  return (
+    <script
+      nonce={nonce === undefined || nonce === "" ? undefined : nonce}
+      // biome-ignore lint/security/noDangerouslySetInnerHtml: a fixed string, no page data in it
+      dangerouslySetInnerHTML={{ __html: SYSTEM_SCHEME_SCRIPT }}
     />
   );
 }

@@ -23,6 +23,12 @@ import { OnboardingChecklist, type OnboardingStatus } from "./onboarding-checkli
 export interface OrgFixableProvider {
   provider: string;
   reason: "not_enabled" | "needs_config";
+  /**
+   * The provider waits for the org's own config (an API key the platform left empty), whether or
+   * not it is on: false means the platform configured a connection the org only switches on. The
+   * setup home says "the platform provides models" only then (#1226).
+   */
+  needsOrgConfig: boolean;
 }
 
 /**
@@ -169,7 +175,7 @@ function orgFixableOf(views: OrgExtensionView[]): OrgFixableProvider[] {
   for (const v of views) {
     if (!isModelProvider(v)) continue;
     const reason = fixOf(v);
-    if (reason !== null) out.push({ provider: v.plugin, reason });
+    if (reason !== null) out.push({ provider: v.plugin, reason, needsOrgConfig: v.needsConfig });
   }
   return out;
 }

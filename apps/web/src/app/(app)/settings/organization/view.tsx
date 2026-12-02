@@ -58,7 +58,7 @@ import NotFound from "../../not-found";
  * first load); a save writes the answer into the cache (the sandbox page shares it).
  */
 export default function OrganizationSettingsView() {
-  const ws = useWorkspace({ min: "member" });
+  const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <OrganizationSettings orgId={ws.orgId} />;

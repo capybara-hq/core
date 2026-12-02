@@ -36,6 +36,25 @@ import { useOrgThemeName, useThemeImpactGroup } from "./ThemeImpact";
 export type PluginStateLabel = { label: string; tone: "ok" | "warn" | "muted" };
 
 /**
+ * How something that is on in the org reads: one vocabulary for plugins, their components and
+ * extensions, so the same state reads the same on every page (#1226). `platform` (on, set by the
+ * platform) when the platform keeps it on and the org cannot switch it off (a builtin plugin and
+ * its extensions, a required extension, a component the platform turned on for every org);
+ * `platformDefault` (on by default for all orgs) when the platform turns it on for every org and
+ * an org admin may switch it off (scope `all`); else `on`.
+ */
+export type OnState = "platform" | "platformDefault" | "on";
+
+export const onStateOf = (x: { locked: boolean; platformDefault: boolean }): OnState =>
+  x.locked ? "platform" : x.platformDefault ? "platformDefault" : "on";
+
+/** The label of an {@link OnState} (always tone `ok`). */
+export function useOnStateLabel(): (s: OnState) => PluginStateLabel {
+  const t = useTranslations("plugins.state");
+  return (s) => ({ label: t(s), tone: "ok" });
+}
+
+/**
  * The state copy of a plugin from the org's view: a pending request first (已申请，等待处理),
  * then the state; `on` for an `all` or builtin plugin reads 已启用 · 平台统一. An extension the
  * deployment lacks is said instead of off (it cannot be switched on); one that cannot run reads
@@ -45,12 +64,9 @@ export type PluginStateLabel = { label: string; tone: "ok" | "warn" | "muted" };
 export function usePluginState(): (item: OrgCatalogItem) => PluginStateLabel {
   const t = useTranslations("plugins.state");
   const tx = useTranslations("extensions");
-  const onLabel = (i: OrgCatalogItem): PluginStateLabel => {
-    if (i.builtin) return { label: t("platform"), tone: "ok" };
-    return i.scope === "all"
-      ? { label: t("platformDefault"), tone: "ok" }
-      : { label: t("on"), tone: "ok" };
-  };
+  const onStateLabel = useOnStateLabel();
+  const onLabel = (i: OrgCatalogItem): PluginStateLabel =>
+    onStateLabel(onStateOf({ locked: i.builtin, platformDefault: i.scope === "all" }));
   return (i) => {
     if (i.request !== null) return { label: t("requested"), tone: "muted" };
     switch (i.state) {

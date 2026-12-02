@@ -133,7 +133,7 @@ const readiness = async (req: Req, orgId: string) => {
   expect(res.statusCode, res.body).toBe(200);
   return res.json() as {
     modelProvider: string;
-    orgFixableProviders: { provider: string; reason: string }[];
+    orgFixableProviders: { provider: string; reason: string; needsOrgConfig: boolean }[];
     unusableProviders: Record<string, unknown>[];
     agents: number;
     optional: typeof NO_OPTIONAL_STEPS;
@@ -582,8 +582,8 @@ describe("org readiness", () => {
       expect(await readiness(req, orgId)).toEqual({
         modelProvider: "org_fixable",
         orgFixableProviders: [
-          { provider: "model-fake", reason: "not_enabled" },
-          { provider: "model-needs-config", reason: "not_enabled" },
+          { provider: "model-fake", reason: "not_enabled", needsOrgConfig: false },
+          { provider: "model-needs-config", reason: "not_enabled", needsOrgConfig: false },
         ],
         unusableProviders: [],
         agents: 0,
@@ -593,7 +593,9 @@ describe("org readiness", () => {
       // on with a valid config, but the agent form would offer nothing: not ready
       expect(await readiness(req, orgId)).toEqual({
         modelProvider: "no_models",
-        orgFixableProviders: [{ provider: "model-fake", reason: "not_enabled" }],
+        orgFixableProviders: [
+          { provider: "model-fake", reason: "not_enabled", needsOrgConfig: false },
+        ],
         unusableProviders: [
           {
             provider: "model-needs-config",
@@ -712,7 +714,9 @@ describe("org readiness", () => {
       expect(off.statusCode, off.body).toBe(200);
       expect(await readiness(req, orgId)).toEqual({
         modelProvider: "org_fixable",
-        orgFixableProviders: [{ provider: "model-fake", reason: "not_enabled" }],
+        orgFixableProviders: [
+          { provider: "model-fake", reason: "not_enabled", needsOrgConfig: false },
+        ],
         unusableProviders: [],
         agents: 0,
         ...EMPTY_CHECKLIST,
@@ -738,7 +742,10 @@ describe("org readiness", () => {
       // off and keyless: switching it on is the org admin's, the key follows on the same page
       expect(await readiness(req, orgId)).toEqual({
         modelProvider: "org_fixable",
-        orgFixableProviders: [{ provider: "model-org-key", reason: "not_enabled" }],
+        // the platform left the key empty: the org brings its own (#1226)
+        orgFixableProviders: [
+          { provider: "model-org-key", reason: "not_enabled", needsOrgConfig: true },
+        ],
         unusableProviders: [],
         agents: 0,
         ...EMPTY_CHECKLIST,
@@ -746,7 +753,9 @@ describe("org readiness", () => {
       await enableExtensions(raw, orgId, "model-org-key");
       expect(await readiness(req, orgId)).toEqual({
         modelProvider: "org_fixable",
-        orgFixableProviders: [{ provider: "model-org-key", reason: "needs_config" }],
+        orgFixableProviders: [
+          { provider: "model-org-key", reason: "needs_config", needsOrgConfig: true },
+        ],
         unusableProviders: [],
         agents: 0,
         ...EMPTY_CHECKLIST,

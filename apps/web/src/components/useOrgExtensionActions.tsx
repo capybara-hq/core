@@ -18,6 +18,7 @@ import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import { useErrorMessage } from "../lib/use-error-message";
 import type { ToggleProblem } from "./OrgExtensionSheet";
+import { onStateOf, useOnStateLabel } from "./PluginSwitch";
 
 type Busy = "toggle" | "sync";
 
@@ -78,7 +79,7 @@ export function useOrgExtensionActions({
   onOpen(plugin: string): void;
 }) {
   const t = useTranslations("extensions");
-  const tp = useTranslations("plugins");
+  const onStateLabel = useOnStateLabel();
   const lang = labelLocale(useLocale());
   const toast = useToast();
   const errorMessage = useErrorMessage();
@@ -145,14 +146,13 @@ export function useOrgExtensionActions({
           ? // an org admin configures it (configure on the row); everyone else waits for one
             { label: t(canEdit ? "needsConfig" : "needsAdmin"), tone: "warn" }
           : ext.enabled
-            ? {
-                label: platform
-                  ? tp("state.platform")
-                  : ext.catalogItem?.scope === "all"
-                    ? tp("state.platformDefault")
-                    : t("enabled"),
-                tone: "ok",
-              }
+            ? // the plugins' words (#1226): a builtin plugin's extension is locked on too
+              onStateLabel(
+                onStateOf({
+                  locked: platform || ext.switchable === false,
+                  platformDefault: ext.catalogItem?.scope === "all",
+                }),
+              )
             : { label: t("disabled"), tone: "muted" };
     const rank: OrgExtensionRow["rank"] =
       !unavailable && (problem !== undefined || needsConfig)

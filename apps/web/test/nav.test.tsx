@@ -1,3 +1,4 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
@@ -18,10 +19,11 @@ import {
   useNav,
 } from "../src/components/shell/nav";
 import { SessionContext } from "../src/components/shell/session";
+import { readinessQuery } from "../src/lib/query/shell";
 import { json, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
-import { ME } from "./support/render";
-import { renderFrame as renderShell, shellOf } from "./support/shell";
+import { ME, testQueryClient } from "./support/render";
+import { NOT_READY, READY, renderFrame as renderShell, shellOf } from "./support/shell";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -324,11 +326,13 @@ describe("org settings nav", () => {
       return <pre data-testid="groups">{JSON.stringify(groups.flatMap((g) => g.items))}</pre>;
     }
     render(
-      <SessionContext.Provider value={{ me: ME } as never}>
-        <NextIntlClientProvider locale="zh" messages={zh}>
-          <Groups />
-        </NextIntlClientProvider>
-      </SessionContext.Provider>,
+      <QueryClientProvider client={testQueryClient()}>
+        <SessionContext.Provider value={{ me: ME } as never}>
+          <NextIntlClientProvider locale="zh" messages={zh}>
+            <Groups />
+          </NextIntlClientProvider>
+        </SessionContext.Provider>
+      </QueryClientProvider>,
     );
     const items = JSON.parse(screen.getByTestId("groups").textContent ?? "[]") as {
       id: string;
@@ -351,6 +355,39 @@ describe("org settings nav", () => {
     expect(items.some((i) => i.href === "/settings/plugins")).toBe(false);
     // every sub-nav page is in the path level's first level (levels.ts)
     expect(items.map((i) => i.href)).toEqual([...ORG_SETTINGS_HREFS]);
+  });
+
+  it("while the org is not ready, automations stay listed but disabled with the reason (#1226)", () => {
+    function Groups() {
+      const groups = useOrgSettingsNav();
+      return <pre data-testid="groups">{JSON.stringify(groups.flatMap((g) => g.items))}</pre>;
+    }
+    const disabledOf = (readiness: typeof READY) => {
+      const client = testQueryClient();
+      client.setQueryData(readinessQuery("o1").queryKey, readiness);
+      render(
+        <QueryClientProvider client={client}>
+          <SessionContext.Provider value={{ me: ME } as never}>
+            <NextIntlClientProvider locale="zh" messages={zh}>
+              <Groups />
+            </NextIntlClientProvider>
+          </SessionContext.Provider>
+        </QueryClientProvider>,
+      );
+      const items = JSON.parse(screen.getByTestId("groups").textContent ?? "[]") as {
+        id: string;
+        disabled?: string;
+      }[];
+      cleanup();
+      return items.filter((i) => i.disabled !== undefined);
+    };
+    expect(disabledOf(NOT_READY)).toEqual([
+      expect.objectContaining({
+        id: "automations",
+        disabled: zh.connections.nav.automationsNeedAgent,
+      }),
+    ]);
+    expect(disabledOf(READY)).toEqual([]);
   });
 
   it("the personal settings' nav is ACCOUNT_HREFS, the path level's first level", () => {

@@ -271,6 +271,9 @@ export function SetupHome({
   // work (Settings → Models), never the super admins' deployment work.
   const fixable = readiness.modelProvider === "org_fixable";
   const toSwitchOn = readiness.orgFixableProviders.some((p) => p.reason === "not_enabled");
+  // "The platform provides models" only when it configured one the org just switches on; when
+  // every provider waits for the org's own key, say so (#1226)
+  const platformConfigured = readiness.orgFixableProviders.some((p) => !p.needsOrgConfig);
   const problem = useModelProblem(readiness);
   const description: Record<string, string> = {
     model:
@@ -278,8 +281,16 @@ export function SetupHome({
         ? noModelsDescription(readiness, modelConfigViewer(me), problem, t)
         : fixable
           ? canUpdateOrg(me)
-            ? t("chat.setup.model.enableDescription")
-            : t("chat.setup.model.askOrgAdmin")
+            ? t(
+                platformConfigured
+                  ? "chat.setup.model.enableDescription"
+                  : "chat.setup.model.ownKeyDescription",
+              )
+            : t(
+                platformConfigured
+                  ? "chat.setup.model.askOrgAdmin"
+                  : "chat.setup.model.askOrgAdminOwnKey",
+              )
           : superAdmin
             ? t("chat.setup.model.description")
             : t("chat.setup.model.askAdmin"),
