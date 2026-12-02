@@ -165,3 +165,12 @@ gains it in step 3).
 ## Model provider calls
 
 - `check:model-provider-calls` (full on PRs because any kernel source can call the provider directly, included in `pnpm check`): only `runtime/providers.ts` may access `stream`, `embed` or `generateImage` on a model provider. The TypeScript checker distinguishes these methods from unrelated methods with the same names. The fixture in `tools/checks/test/model-provider-calls.test.ts` exercises direct, optional, computed, aliased and reflective access, including casts that erase the receiver type.
+
+## Database role bootstrap
+
+`packages/kernel/test/db/role-bootstrap.test.ts` exercises the Compose provisioning SQL on
+fresh and populated PostgreSQL 15 and 17 databases. The public-schema inventory rejects a
+non-extension object and an object from another extension with effective privileges inherited
+from PUBLIC. The tests also authenticate as each login and check migration journal, DDL,
+core-schema and plugin-schema privileges. This is a kernel integration case. Changes under
+`docker/` select the full CI test matrix.
