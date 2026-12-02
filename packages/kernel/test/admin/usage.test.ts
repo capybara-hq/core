@@ -196,17 +196,21 @@ async function seedTwoOrgs(): Promise<void> {
   await seedUsage(b.conv, "2026-11-11T10:00:00Z", { input: 20, output: 2 });
 }
 
-const unknownCost = { amounts: {}, partial: true };
-const emptyCost = { amounts: {}, partial: false };
+const unknownCost = (historicalUnknownTokens: number) => ({
+  amounts: {},
+  historicalUnknownTokens,
+  unpricedTokens: 0,
+});
+const emptyCost = unknownCost(0);
 
 const rates = {
   version: 1,
   status: "priced",
   currency: "CNY",
-  inputPerMTok: 2,
-  outputPerMTok: 10,
-  cacheReadPerMTok: 0.2,
-  cacheWritePerMTok: 4,
+  inputPerMTok: "2",
+  outputPerMTok: "10",
+  cacheReadPerMTok: "0.2",
+  cacheWritePerMTok: "4",
 };
 
 const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, embedding: 0 };
@@ -219,8 +223,8 @@ describe("AdminUsageService.week", () => {
       version: 1,
       status: "priced",
       currency: "USD",
-      inputPerMTok: 2,
-      outputPerMTok: 0,
+      inputPerMTok: "2",
+      outputPerMTok: "0",
       cacheReadPerMTok: null,
       cacheWritePerMTok: null,
     };
@@ -235,14 +239,14 @@ describe("AdminUsageService.week", () => {
     await seedUsage(replayConv, date, {
       input: 1_000_000,
       runId: replayRun,
-      priceSnapshot: { ...priceSnapshot, currency: "CNY", inputPerMTok: 3 },
+      priceSnapshot: { ...priceSnapshot, currency: "CNY", inputPerMTok: "3" },
     });
     await seedUsage(conv, date, { input: 7 });
     await seedPrice("m1", 80, 0);
     const before = await replica().week("UTC");
     expect(before.days.at(-1)).toMatchObject({
       tokens: { input: 2_000_007 },
-      cost: { amounts: { CNY: 3, USD: 2 }, partial: true },
+      cost: { amounts: { CNY: "3", USD: "2" }, unpricedTokens: 0, historicalUnknownTokens: 7 },
     });
 
     await sql`DELETE FROM capybara.model_prices`.execute(raw);
@@ -252,6 +256,50 @@ describe("AdminUsageService.week", () => {
     redisClients.push(redis);
     await redis.flushall();
     expect(await replica().week("UTC")).toEqual(before);
+  });
+
+  it("keeps precise decimal costs and separate coverage for mixed usage", async () => {
+    const { conv } = await seedOrg("pricing-exact", "Pricing");
+    const at = "2026-11-11T10:00:00Z";
+    const price = {
+      version: 1,
+      status: "priced",
+      currency: "USD",
+      inputPerMTok: "0.1",
+      outputPerMTok: "0",
+      cacheReadPerMTok: null,
+      cacheWritePerMTok: null,
+    };
+    await seedUsage(conv, at, { input: 1_000_001, priceSnapshot: price });
+    await seedUsage(conv, at, {
+      input: 1_000_001,
+      priceSnapshot: { ...price, inputPerMTok: "0.2" },
+    });
+    await seedUsage(conv, at, { input: 7, output: 5 });
+    await seedUsage(conv, at, {
+      cacheRead: 8,
+      cacheWrite: 9,
+      priceSnapshot: { version: 1, status: "unpriced", currency: "USD" },
+    });
+    await seedUsage(conv, "2026-11-10T10:00:00Z", {});
+    await seedUsage(conv, "2026-11-10T10:00:00Z", {
+      priceSnapshot: { version: 1, status: "unpriced", currency: "USD" },
+    });
+
+    const week = await replica().week("UTC");
+    expect(week.days.at(-2)?.cost).toEqual({
+      amounts: {},
+      unpricedTokens: 0,
+      historicalUnknownTokens: 0,
+    });
+    const exact = {
+      amounts: { USD: "0.3000003" },
+      unpricedTokens: 17,
+      historicalUnknownTokens: 12,
+    };
+    expect(week.days.at(-1)?.cost).toEqual(exact);
+    expect(week.cost).toEqual(exact);
+    expect(week.orgs[0]?.cost).toEqual(exact);
   });
 
   it("UTC: seven calendar days, zero-filled, every run kind and token source, no prices", async () => {
@@ -267,7 +315,7 @@ describe("AdminUsageService.week", () => {
           runs: 1,
           tokens: tok({ input: 1000, output: 200, cacheRead: 300, cacheWrite: 40 }),
           images: 0,
-          cost: unknownCost,
+          cost: unknownCost(1540),
         },
         // the sub-agent run and the eval replay run both count (D6)
         {
@@ -275,7 +323,7 @@ describe("AdminUsageService.week", () => {
           runs: 2,
           tokens: tok({ input: 150, output: 15 }),
           images: 0,
-          cost: unknownCost,
+          cost: unknownCost(165),
         },
         { date: "2026-11-07", runs: 0, tokens: zero, images: 0, cost: emptyCost },
         {
@@ -283,7 +331,7 @@ describe("AdminUsageService.week", () => {
           runs: 1,
           tokens: tok({ input: 500, output: 500 }),
           images: 0,
-          cost: unknownCost,
+          cost: unknownCost(1000),
         },
         { date: "2026-11-09", runs: 0, tokens: zero, images: 0, cost: emptyCost },
         {
@@ -291,17 +339,17 @@ describe("AdminUsageService.week", () => {
           runs: 0,
           tokens: tok({ embedding: 4000 }),
           images: 0,
-          cost: unknownCost,
+          cost: unknownCost(4000),
         },
         {
           date: "2026-11-11",
           runs: 2,
           tokens: tok({ input: 23, output: 2 }),
           images: 0,
-          cost: unknownCost,
+          cost: unknownCost(25),
         },
       ],
-      cost: unknownCost,
+      cost: unknownCost(6730),
       orgs: [
         {
           orgId: "org-a",
@@ -309,9 +357,9 @@ describe("AdminUsageService.week", () => {
           runs: 5,
           tokens: 1540 + 165 + 1000 + 4000 + 3,
           images: 0,
-          cost: unknownCost,
+          cost: unknownCost(6708),
         },
-        { orgId: "org-b", name: "Beta", runs: 1, tokens: 22, images: 0, cost: unknownCost },
+        { orgId: "org-b", name: "Beta", runs: 1, tokens: 22, images: 0, cost: unknownCost(22) },
       ],
       otherOrgs: { count: 0, runs: 0, tokens: 0, images: 0, cost: emptyCost },
     });
@@ -348,7 +396,7 @@ describe("AdminUsageService.week", () => {
       outputImages: 3,
       priceSnapshot: rates,
     });
-    await seedEmbedding("org-a", at, 4000, { ...rates, inputPerMTok: 0.5, currency: "USD" });
+    await seedEmbedding("org-a", at, 4000, { ...rates, inputPerMTok: "0.5", currency: "USD" });
     await sql`INSERT INTO capybara.model_usage
       (org_id, extension, purpose, provider, model, input_tokens, output_tokens,
         output_images, kind, occurred_at, price_snapshot)
@@ -362,7 +410,11 @@ describe("AdminUsageService.week", () => {
     );
     expect(day).toHaveProperty("images", 5);
     expect(week.orgs[0]).toHaveProperty("images", 5);
-    expect(day?.cost).toEqual({ amounts: { CNY: 0.00482, USD: 0.002 }, partial: true });
+    expect(day?.cost).toEqual({
+      amounts: { CNY: "0.00482", USD: "0.002" },
+      unpricedTokens: 0,
+      historicalUnknownTokens: 80,
+    });
     expect(week.cost).toEqual(day?.cost);
     expect(week.orgs[0]?.cost).toEqual(day?.cost);
   });
@@ -370,7 +422,7 @@ describe("AdminUsageService.week", () => {
   it("prices distinct write tiers and the unclassified remainder in a model group", async () => {
     const { conv } = await seedOrg("org-a", "Alpha");
     const at = "2026-11-11T11:00:00Z";
-    const priceSnapshot = { ...rates, cacheWritePerMTokByTtl: { "300": 1, "3600": 6 } };
+    const priceSnapshot = { ...rates, cacheWritePerMTokByTtl: { "300": "1", "3600": "6" } };
     await seedUsage(conv, at, {
       priceSnapshot,
       input: 5,
@@ -407,7 +459,11 @@ describe("AdminUsageService.week", () => {
     const week = await replica().week("UTC");
     const today = week.days.at(-1);
     expect(today?.tokens).toEqual(tok({ input: 5, output: 1, cacheWrite: 170 }));
-    expect(today?.cost).toEqual({ amounts: { CNY: 0.00074 }, partial: false });
+    expect(today?.cost).toEqual({
+      amounts: { CNY: "0.00074" },
+      unpricedTokens: 0,
+      historicalUnknownTokens: 0,
+    });
     expect(week.orgs[0]?.cost).toEqual(today?.cost);
   });
 
@@ -428,14 +484,14 @@ describe("AdminUsageService.week", () => {
       runs: 1,
       tokens: 1200,
       images: 0,
-      cost: unknownCost,
+      cost: unknownCost(1200),
     });
     expect(week.otherOrgs).toEqual({
       count: 2,
       runs: 2,
       tokens: 300,
       images: 0,
-      cost: unknownCost,
+      cost: unknownCost(300),
     });
     // no per-account, per-agent or per-conversation numbers (spec §9)
     expect(Object.keys(week).sort()).toEqual(
@@ -463,7 +519,7 @@ describe("AdminUsageService.week", () => {
     expect(q1).toHaveBeenCalledTimes(1);
     expect(q2).not.toHaveBeenCalled();
     const ttl = await new Redis(rdc.url).ttl(
-      "cache:admin-usage-snapshots:Asia/Shanghai:2026-11-05",
+      "cache:admin-usage-price-coverage:Asia/Shanghai:2026-11-05",
     );
     expect(ttl).toBeGreaterThan(290);
     expect(ttl).toBeLessThanOrEqual(300);

@@ -208,9 +208,9 @@ the release note says so. Numbers move to the next free ones at implementation.
 The usage queries group each indexed source by calendar day, org, kind and recorded price
 snapshot. Each group includes its token and classified cache-write totals. The run query groups
 by day and org. All three use the same bounded time window. Each `cost` (day, week, org or
-`otherOrgs`) exposes `amounts` by recorded currency and a `partial` flag for usage without a
-recorded price. Amounts from different currencies stay separate. An empty interval has no amounts
-and a clear partial flag. Org `tokens` includes every token kind. Image output counts are reported separately.
+`otherOrgs`) exposes exact decimal `amounts` by recorded currency and separate `unpricedTokens` and
+`historicalUnknownTokens` counts. Amounts from different currencies stay separate. An empty
+interval has no amounts and zero unknown tokens. Org `tokens` includes every token kind. Image output counts are reported separately.
 
 PostgreSQL computes the zone's calendar midnights as UTC instants. `ADMIN_USAGE_TIMINGS` provides
 the clock and statement timeout for tests. The queries use a separate read-only transaction for
@@ -284,7 +284,7 @@ One Card titled 用量 · 近 7 天, head action: a muted 「费用为估算」 
   line reads `11-09 · 运行 128 · Token 3.4M · 估算 ¥12.30`. One measure per panel, never two
   y-scales (D1).
 - Under it, a line 「7 天合计：运行 812 · Token 21.7M · 估算费用 ¥78.40」; show each recorded currency subtotal
-  and explain incomplete pricing when `cost.partial` is set.
+  and show counts of tokens with unknown or unconfigured rates alongside a link to model prices.
 - **组织排行**: unframed `DataTable` (组织, 运行, Token, 估算费用), top 10 by tokens, then a 其他 n 个组织
   row; the org name links `/admin/orgs`.
 
@@ -473,7 +473,7 @@ Kernel (`packages/kernel/test/admin/`, real PG + Redis):
   numbers still present.
 - `usage.http.test.ts` (phase 3): seeded runs, usage events and `model_usage` across two orgs, two
   zones and the 7-day edge (an event at 23:30 UTC falls on the next day in `Asia/Shanghai`); cost
-  with and without recorded prices (`cost.partial`); top 10 + others; the second call within 300 s is a cache
+  with and without recorded prices (the separate coverage counts); top 10 + others; the second call within 300 s is a cache
   hit, served by the other replica in a dual-replica run; `EXPLAIN` asserts the three queries use
   `conversation_events_usage_idx`, `runs_created_idx`, `model_usage_time_idx`.
 - Platform: `test/platform/ops-admin.test.ts` for the four operations; `pnpm check:platform-ops`

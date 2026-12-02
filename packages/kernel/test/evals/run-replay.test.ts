@@ -734,12 +734,12 @@ describe("整轮回放", () => {
         .execute();
       expect(events.map((event) => event.payload)).toEqual([
         expect.objectContaining({
-          priceSnapshot: expect.objectContaining({ inputPerMTok: 2 }),
+          priceSnapshot: expect.objectContaining({ inputPerMTok: "2" }),
         }),
         expect.objectContaining({
-          priceSnapshot: expect.objectContaining({ inputPerMTok: 2 }),
+          priceSnapshot: expect.objectContaining({ inputPerMTok: "2" }),
         }),
-        expect.objectContaining({ priceSnapshot: expect.objectContaining({ inputPerMTok: 5 }) }),
+        expect.objectContaining({ priceSnapshot: expect.objectContaining({ inputPerMTok: "5" }) }),
       ]);
       expect(events.slice(0, 2).map((event) => event.run_id)).toEqual([
         "pricing-first",

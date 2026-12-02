@@ -1,4 +1,3 @@
-import type { CacheWriteByTtl } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import { ApiError } from "../errors.js";
@@ -12,7 +11,8 @@ import { cacheWriteTierRows } from "../models/cache-write-usage.js";
 import {
   addUsageCost,
   emptyUsageCost,
-  snapshotCost,
+  type GroupedCacheWrite,
+  groupedSnapshotCost,
   type UsageCost,
 } from "../models/price-snapshot.js";
 
@@ -59,7 +59,7 @@ export interface UsageDay {
   runs: number;
   tokens: UsageTokens;
   images: number;
-  /** Known subtotals by recorded currency and whether any usage lacked a price. */
+  /** Exact subtotals by recorded currency and token counts for missing prices. */
   cost: UsageCost;
 }
 
@@ -124,7 +124,7 @@ interface TokenRow {
   output: string;
   cache_read: string;
   cache_write: string;
-  cache_write_by_ttl: CacheWriteByTtl[] | null;
+  cache_write_by_ttl: GroupedCacheWrite[] | null;
 }
 
 interface RunRow {
@@ -132,19 +132,6 @@ interface RunRow {
   org_id: string;
   runs: string;
 }
-/** Round the reported amounts after summing all pricing groups for the period. */
-function roundCost(cost: UsageCost): UsageCost {
-  return {
-    amounts: Object.fromEntries(
-      Object.entries(cost.amounts).map(([currency, amount]) => [
-        currency,
-        Math.round(amount * 1e6) / 1e6,
-      ]),
-    ),
-    partial: cost.partial,
-  };
-}
-
 /**
  * The admin overview's usage block (spec §4.3, §5.2, §5.4). Three grouped queries over a bounded
  * window (`conversation_events_usage_idx`, `runs_created_idx`, `model_usage_time_idx`) in one
@@ -185,7 +172,7 @@ export class AdminUsageService {
   }
 
   /** The cache key holds the zone and the first day: a new day starts a new entry. */
-  @Cacheable({ key: "admin-usage-snapshots:#{0}:#{1}", ttl: USAGE_CACHE_TTL })
+  @Cacheable({ key: "admin-usage-price-coverage:#{0}:#{1}", ttl: USAGE_CACHE_TTL })
   protected async cachedWeek(tz: string, firstDay: string): Promise<AdminUsageWeek> {
     try {
       return await this.aggregate(tz, firstDay);
@@ -272,7 +259,7 @@ export function usageQueries(tz: string, from: Date, to: Date) {
       GROUP BY 1, 2, 3, 4, 5
     ), breakdowns AS (
       SELECT day, org_id, kind, price_snapshot,
-             jsonb_agg(jsonb_build_object('ttl', ttl, 'tokens', tokens) ORDER BY ttl) AS tiers
+             jsonb_agg(jsonb_build_object('ttl', ttl, 'tokens', trunc(tokens)::text) ORDER BY ttl) AS tiers
       FROM write_tiers
       GROUP BY 1, 2, 3, 4
     ), totals AS (
@@ -373,7 +360,16 @@ function summarize(input: { firstDay: string; tokens: TokenRow[]; runs: RunRow[]
     };
     const total =
       usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
-    const cost = snapshotCost(r.price_snapshot, usage, r.cache_write_by_ttl ?? []);
+    const cost = groupedSnapshotCost(
+      r.price_snapshot,
+      {
+        inputTokens: r.input,
+        outputTokens: r.output,
+        cacheReadTokens: r.cache_read,
+        cacheWriteTokens: r.cache_write,
+      },
+      r.cache_write_by_ttl ?? [],
+    );
     if (r.kind === "embedding") {
       d.day.tokens.embedding += usage.inputTokens;
     } else {
@@ -409,21 +405,21 @@ function summarize(input: { firstDay: string; tokens: TokenRow[]; runs: RunRow[]
   const restCost = emptyUsageCost();
   for (const o of rest) addUsageCost(restCost, o.cost);
   return {
-    days: [...days.values()].map((d) => ({ ...d.day, cost: roundCost(d.cost) })),
-    cost: roundCost(weekCost),
+    days: [...days.values()].map((d) => ({ ...d.day, cost: d.cost })),
+    cost: weekCost,
     top: ranked.slice(0, USAGE_TOP_ORGS).map((o) => ({
       orgId: o.orgId,
       runs: o.runs,
       tokens: o.tokens,
       images: o.images,
-      cost: roundCost(o.cost),
+      cost: o.cost,
     })),
     otherOrgs: {
       count: rest.length,
       runs: rest.reduce((s, o) => s + o.runs, 0),
       tokens: rest.reduce((s, o) => s + o.tokens, 0),
       images: rest.reduce((s, o) => s + o.images, 0),
-      cost: roundCost(restCost),
+      cost: restCost,
     },
   };
 }

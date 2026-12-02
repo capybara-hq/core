@@ -220,8 +220,9 @@ describe("EventLog", () => {
 });
 
 it("captures the price once per usage write across retries and replicas", async () => {
-  await sql`INSERT INTO capybara.model_prices (provider, model, input_per_mtok, output_per_mtok)
-    VALUES ('snapshot-test', 'one', 0, 3)`.execute(rawA);
+  await sql`INSERT INTO capybara.model_prices
+    (provider, model, input_per_mtok, output_per_mtok, cache_write_per_mtok_by_ttl)
+    VALUES ('snapshot-test', 'one', 0, 3.000, '{"300":0.10000000000000000001}')`.execute(rawA);
   const usage = {
     type: "usage" as const,
     idemKey: "price-snapshot-one",
@@ -249,8 +250,9 @@ it("captures the price once per usage write across retries and replicas", async 
         version: 1,
         status: "priced",
         currency: "USD",
-        inputPerMTok: 0,
-        outputPerMTok: 3,
+        inputPerMTok: "0",
+        outputPerMTok: "3.000",
+        cacheWritePerMTokByTtl: { "300": "0.10000000000000000001" },
       },
     },
   ]);
@@ -271,8 +273,8 @@ it("captures the price once per usage write across retries and replicas", async 
       },
     ]);
     expect(await stored()).toMatchObject([
-      { priceSnapshot: { status: "priced", currency: "USD", inputPerMTok: 0 } },
-      { priceSnapshot: { status: "priced", currency: "CNY", inputPerMTok: 5 } },
+      { priceSnapshot: { status: "priced", currency: "USD", inputPerMTok: "0" } },
+      { priceSnapshot: { status: "priced", currency: "CNY", inputPerMTok: "5" } },
       { priceSnapshot: { status: "unpriced", currency: "CNY" } },
     ]);
   } finally {

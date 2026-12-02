@@ -308,19 +308,25 @@ const ROUTES: Routes = {
         runs: 10 + i,
         tokens: { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, embedding: 0 },
         images: 0,
-        cost: { amounts: { USD: 0.25 }, partial: false },
+        cost: { amounts: { USD: "0.25" }, unpricedTokens: 0, historicalUnknownTokens: 0 },
       })),
-      cost: { amounts: { USD: 1.75 }, partial: false },
+      cost: { amounts: { USD: "1.75" }, unpricedTokens: 0, historicalUnknownTokens: 0 },
       orgs: [
         {
           orgId: "o1",
           name: "Acme",
           runs: 91,
           tokens: 8400,
-          cost: { amounts: { USD: 1.75 }, partial: false },
+          cost: { amounts: { USD: "1.75" }, unpricedTokens: 0, historicalUnknownTokens: 0 },
         },
       ],
-      otherOrgs: { count: 0, runs: 0, tokens: 0, images: 0, cost: { amounts: {}, partial: false } },
+      otherOrgs: {
+        count: 0,
+        runs: 0,
+        tokens: 0,
+        images: 0,
+        cost: { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 0 },
+      },
     }),
   "GET /api/v1/admin/overview/health": () =>
     json(200, {

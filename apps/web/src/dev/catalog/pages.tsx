@@ -225,9 +225,13 @@ const USAGE: AdminUsageWeek = {
     runs,
     tokens: TOKENS(tokens),
     images: 0,
-    cost: { amounts: cost === null ? {} : { CNY: cost }, partial: cost === null },
+    cost: {
+      amounts: cost === null ? {} : { CNY: String(cost) },
+      unpricedTokens: 0,
+      historicalUnknownTokens: cost === null ? tokens : 0,
+    },
   })),
-  cost: { amounts: { CNY: 78.4 }, partial: true },
+  cost: { amounts: { CNY: "78.4" }, unpricedTokens: 0, historicalUnknownTokens: 150 },
   orgs: [
     {
       orgId: "o1",
@@ -235,7 +239,7 @@ const USAGE: AdminUsageWeek = {
       runs: 402,
       tokens: 10_900_000,
       images: 0,
-      cost: { amounts: { CNY: 39.85 }, partial: false },
+      cost: { amounts: { CNY: "39.85" }, unpricedTokens: 0, historicalUnknownTokens: 0 },
     },
     {
       orgId: "o2",
@@ -243,7 +247,7 @@ const USAGE: AdminUsageWeek = {
       runs: 213,
       tokens: 6_120_000,
       images: 0,
-      cost: { amounts: { CNY: 22.4 }, partial: false },
+      cost: { amounts: { CNY: "22.4" }, unpricedTokens: 0, historicalUnknownTokens: 0 },
     },
     {
       orgId: "o3",
@@ -251,7 +255,7 @@ const USAGE: AdminUsageWeek = {
       runs: 118,
       tokens: 3_010_000,
       images: 0,
-      cost: { amounts: {}, partial: true },
+      cost: { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 150 },
     },
     {
       orgId: "o4",
@@ -259,7 +263,7 @@ const USAGE: AdminUsageWeek = {
       runs: 61,
       tokens: 1_420_000,
       images: 0,
-      cost: { amounts: { CNY: 5.18 }, partial: false },
+      cost: { amounts: { CNY: "5.18" }, unpricedTokens: 0, historicalUnknownTokens: 0 },
     },
   ],
   otherOrgs: {
@@ -267,7 +271,7 @@ const USAGE: AdminUsageWeek = {
     runs: 18,
     tokens: 250_000,
     images: 0,
-    cost: { amounts: { CNY: 0.97 }, partial: false },
+    cost: { amounts: { CNY: "0.97" }, unpricedTokens: 0, historicalUnknownTokens: 0 },
   },
 };
 

@@ -214,7 +214,7 @@ describe("GET /orgs/:orgId/trajectories/:conversationId", () => {
     expect(run?.runId).toBe("run-b");
     expect(run?.steps[0]?.text).toBe("hello");
     expect(run?.totals.usage).toEqual(USAGE);
-    expect(run?.totals.cost.amounts.USD).toBeCloseTo((1000 * 2 + 100 * 10) / 1e6, 12);
+    expect(run?.totals.cost.amounts.USD).toBe("0.003");
     expect(await viewedCount()).toBe(before + 1);
 
     const b = await detail(bob, convBob);
@@ -319,7 +319,11 @@ describe("GET /orgs/:orgId/trajectories/:conversationId", () => {
       expect(b1.runs.map((r) => r.runId)).toEqual(["run-a2", "run-a3"]);
       // 只建这两次运行：别的运行的事件不进来
       expect(b1.runs[0]?.steps[0]?.text).toBe("hello");
-      expect(b1.runs[0]?.totals.cost).toEqual({ amounts: { USD: 0.003 }, partial: false });
+      expect(b1.runs[0]?.totals.cost).toEqual({
+        amounts: { USD: "0.003" },
+        unpricedTokens: 0,
+        historicalUnknownTokens: 0,
+      });
       expect(b1.next).toBe("run-a2");
       expect(b1.conversation.id).toBe(convAlice);
 

@@ -462,7 +462,7 @@ describe("用例快照轨迹（TracePage）", () => {
       steps: [],
       totals: {
         usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
-        cost: { amounts: {}, partial: true },
+        cost: { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 150 },
         modelCalls: 0,
         toolCalls: 0,
         durationMs: 0,
@@ -500,7 +500,7 @@ describe("the eval case's starter", () => {
       steps: [],
       totals: {
         usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
-        cost: { amounts: {}, partial: true },
+        cost: { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 150 },
         modelCalls: 0,
         toolCalls: 0,
         durationMs: 0,

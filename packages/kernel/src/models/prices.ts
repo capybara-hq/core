@@ -21,7 +21,7 @@ export interface ModelPrice {
   cacheReadPerMTok: number | null;
   cacheWritePerMTok: number | null;
   /** Keys are TTLs in seconds. An absent rate inherits the generic cache-write price. */
-  cacheWritePerMTokByTtl?: Record<string, number> | undefined;
+  cacheWritePerMTokByTtl?: Record<string, number>;
 }
 
 /** 价格表：键为 {@link priceKey}（`${provider}\n${model}`）。 */
@@ -31,10 +31,7 @@ export type PriceTable = ReadonlyMap<string, ModelPrice>;
 export const priceKey = (provider: string, model: string): string => `${provider}\n${model}`;
 
 /** Estimates a call's cost from its validated write breakdown, or the generic rates. */
-export function costOf(
-  usage: ModelUsage,
-  price: Omit<ModelPrice, "provider" | "model"> | undefined,
-): number | null {
+export function costOf(usage: ModelUsage, price: ModelPrice | undefined): number | null {
   const classifiedWrites =
     validateCacheWriteByTtl(usage) === null ? usage.cacheWriteByTtl : undefined;
   return costOfUsageTotals(usage, price, classifiedWrites);
@@ -43,7 +40,7 @@ export function costOf(
 /** Group totals can include both classified and unclassified writes. */
 export function costOfUsageTotals(
   usage: ModelUsage,
-  price: Omit<ModelPrice, "provider" | "model"> | undefined,
+  price: ModelPrice | undefined,
   classifiedWrites: readonly CacheWriteByTtl[] = [],
 ): number | null {
   if (price === undefined) return null;

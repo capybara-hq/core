@@ -1,9 +1,10 @@
-import type { CacheWriteByTtl, ModelUsage } from "@capybara-hq/plugin-sdk";
+import type { ModelUsage } from "@capybara-hq/plugin-sdk";
 import { validateCacheWriteByTtl } from "@capybara-hq/plugin-sdk";
+import { sql } from "kysely";
 import { jsonArrayFrom } from "kysely/helpers/postgres";
 import { z } from "zod";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import { costOfUsageTotals, priceKey } from "./prices.js";
+import { priceKey } from "./prices.js";
 
 export const PriceCurrency = z
   .string()
@@ -14,7 +15,7 @@ const base = z.object({
   version: z.literal(1),
   currency: PriceCurrency,
 });
-const rate = z.number().nonnegative();
+const rate = z.string().regex(/^\d+(?:\.\d+)?$/);
 
 export const PriceSnapshotSchema = z.discriminatedUnion("status", [
   base.extend({
@@ -49,11 +50,14 @@ export async function readPriceSnapshots(db: KernelSchemaDb, models: readonly Mo
           .select([
             "provider",
             "model",
-            "input_per_mtok",
-            "output_per_mtok",
-            "cache_read_per_mtok",
-            "cache_write_per_mtok",
-            "cache_write_per_mtok_by_ttl",
+            sql<string>`input_per_mtok::text`.as("input_per_mtok"),
+            sql<string>`output_per_mtok::text`.as("output_per_mtok"),
+            sql<string | null>`cache_read_per_mtok::text`.as("cache_read_per_mtok"),
+            sql<string | null>`cache_write_per_mtok::text`.as("cache_write_per_mtok"),
+            sql<Record<string, string>>`(
+              SELECT coalesce(jsonb_object_agg(key, value), '{}'::jsonb)
+              FROM jsonb_each_text(cache_write_per_mtok_by_ttl)
+            )`.as("cache_write_per_mtok_by_ttl"),
           ])
           .where((p) =>
             p.or(
@@ -72,11 +76,10 @@ export async function readPriceSnapshots(db: KernelSchemaDb, models: readonly Mo
       version: 1,
       status: "priced",
       currency,
-      inputPerMTok: Number(row.input_per_mtok),
-      outputPerMTok: Number(row.output_per_mtok),
-      cacheReadPerMTok: row.cache_read_per_mtok === null ? null : Number(row.cache_read_per_mtok),
-      cacheWritePerMTok:
-        row.cache_write_per_mtok === null ? null : Number(row.cache_write_per_mtok),
+      inputPerMTok: row.input_per_mtok,
+      outputPerMTok: row.output_per_mtok,
+      cacheReadPerMTok: row.cache_read_per_mtok,
+      cacheWritePerMTok: row.cache_write_per_mtok,
       cacheWritePerMTokByTtl: row.cache_write_per_mtok_by_ttl,
     });
   }
@@ -96,29 +99,105 @@ export async function readPriceSnapshot(
 }
 
 export interface UsageCost {
-  amounts: Record<string, number>;
-  /** At least one usage record had no known price. */
-  partial: boolean;
+  /** Exact decimal amounts in each recorded currency. */
+  amounts: Record<string, string>;
+  unpricedTokens: number;
+  historicalUnknownTokens: number;
 }
 
-export const emptyUsageCost = (): UsageCost => ({ amounts: {}, partial: false });
+export const emptyUsageCost = (): UsageCost => ({
+  amounts: {},
+  unpricedTokens: 0,
+  historicalUnknownTokens: 0,
+});
+
+interface Decimal {
+  units: bigint;
+  scale: number;
+}
+
+function decimal(text: string): Decimal {
+  const point = text.indexOf(".");
+  return {
+    units: BigInt(text.replace(".", "")),
+    scale: point < 0 ? 0 : text.length - point - 1,
+  };
+}
+
+function addDecimal(a: Decimal, b: Decimal): Decimal {
+  const scale = Math.max(a.scale, b.scale);
+  return {
+    units: a.units * 10n ** BigInt(scale - a.scale) + b.units * 10n ** BigInt(scale - b.scale),
+    scale,
+  };
+}
+
+function decimalText({ units, scale }: Decimal): string {
+  if (scale === 0) return String(units);
+  const digits = String(units < 0n ? -units : units).padStart(scale + 1, "0");
+  const fraction = digits.slice(-scale).replace(/0+$/, "");
+  return `${units < 0n ? "-" : ""}${digits.slice(0, -scale)}${fraction ? `.${fraction}` : ""}`;
+}
 
 export function addUsageCost(target: UsageCost, source: UsageCost): void {
   for (const [currency, amount] of Object.entries(source.amounts)) {
-    target.amounts[currency] = (target.amounts[currency] ?? 0) + amount;
+    target.amounts[currency] = decimalText(
+      addDecimal(decimal(target.amounts[currency] ?? "0"), decimal(amount)),
+    );
   }
-  target.partial ||= source.partial;
+  target.unpricedTokens += source.unpricedTokens;
+  target.historicalUnknownTokens += source.historicalUnknownTokens;
 }
 
-export function snapshotCost(
+type UsageTokens = Record<
+  "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens",
+  number | string
+>;
+
+export interface GroupedCacheWrite {
+  ttl: number;
+  tokens: number | string;
+}
+
+export function snapshotCost(snapshot: unknown, usage: ModelUsage): UsageCost {
+  const classified = validateCacheWriteByTtl(usage) === null ? usage.cacheWriteByTtl : undefined;
+  return groupedSnapshotCost(snapshot, usage, classified ?? []);
+}
+
+export function groupedSnapshotCost(
   snapshot: unknown,
-  usage: ModelUsage,
-  classifiedWrites: readonly CacheWriteByTtl[] = validateCacheWriteByTtl(usage) === null
-    ? (usage.cacheWriteByTtl ?? [])
-    : [],
+  usage: UsageTokens,
+  classifiedWrites: readonly GroupedCacheWrite[],
 ): UsageCost {
-  const parsed = PriceSnapshotSchema.safeParse(snapshot).data;
-  if (parsed?.status !== "priced") return { amounts: {}, partial: true };
-  const amount = costOfUsageTotals(usage, parsed, classifiedWrites);
-  return { amounts: { [parsed.currency]: amount ?? 0 }, partial: false };
+  const cost = emptyUsageCost();
+  const price = PriceSnapshotSchema.safeParse(snapshot).data;
+  const input = BigInt(usage.inputTokens);
+  const output = BigInt(usage.outputTokens);
+  const read = BigInt(usage.cacheReadTokens);
+  let write = BigInt(usage.cacheWriteTokens);
+  if (price?.status !== "priced") {
+    const tokens = Number(input + output + read + write);
+    if (price?.status === "unpriced") cost.unpricedTokens = tokens;
+    else cost.historicalUnknownTokens = tokens;
+    return cost;
+  }
+
+  // Rates are currency units per million tokens, so rate times tokens gives exact micro-units.
+  let micros: Decimal = { units: 0n, scale: 0 };
+  const add = (tokens: bigint, rate: string) => {
+    const exact = decimal(rate);
+    micros = addDecimal(micros, { units: tokens * exact.units, scale: exact.scale });
+  };
+  const writeRate = price.cacheWritePerMTok ?? price.inputPerMTok;
+  add(input, price.inputPerMTok);
+  add(output, price.outputPerMTok);
+  add(read, price.cacheReadPerMTok ?? price.inputPerMTok);
+  for (const { ttl, tokens } of classifiedWrites) {
+    const count = BigInt(tokens);
+    add(count, price.cacheWritePerMTokByTtl?.[ttl] ?? writeRate);
+    write -= count;
+  }
+  add(write, writeRate);
+  cost.amounts[price.currency] = decimalText({ units: micros.units, scale: micros.scale + 6 });
+  return cost;
 }

@@ -197,9 +197,9 @@ const USAGE_DATES = [
 const USAGE_RUNS = [100, 120, 90, 0, 140, 234, 128];
 const USAGE_TOKENS = [3_000_000, 3_500_000, 2_800_000, 0, 4_000_000, 5_000_000, 3_400_000];
 const USAGE_COSTS = [10.5, 12, 9.6, 0, 14, 20, 12.3];
-const priced = (amount: number) => ({ amounts: { CNY: amount }, partial: false });
-const emptyCost = { amounts: {}, partial: false };
-const unknownCost = { amounts: {}, partial: true };
+const emptyCost = { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 0 };
+const priced = (amount: number) => ({ ...emptyCost, amounts: { CNY: String(amount) } });
+const unknownCost = { ...emptyCost, historicalUnknownTokens: 12 };
 const USAGE = {
   from: "2026-11-03T16:00:00.000Z",
   to: "2026-11-10T16:00:00.000Z",
@@ -1229,35 +1229,45 @@ describe("/admin 概览（OverviewPage）", () => {
     ).toBeTruthy();
   });
 
-  it.each(LOCALES)("labels unknown usage and explains partial totals (%s)", async (locale) => {
-    const u = msgs[locale].admin.overview.usage;
-    stubApi(
-      overviewRoutes({
-        "GET /api/v1/admin/overview/usage": () =>
-          json(200, {
-            ...USAGE,
-            days: USAGE.days.map((d, i) => (i === 5 ? { ...d, cost: unknownCost } : d)),
-            cost: { amounts: { CNY: 58.4 }, partial: true },
-          }),
-      }),
-    );
-    await renderRouteWithCache("/admin", lastStubRoutes(), { locale });
-    const box = await usageBox(u.title);
-    const rows = chartRows(box);
-    expect(rows[5]?.[3]).toBe(u.unpriced);
-    expect(rows[3]?.[3]).toBe("0");
-    const total = fill(u.total, {
-      runs: 812,
-      tokens: formatCompact(21_700_000, locale),
-      cost: fill(u.partialAmount, { amount: money(locale, 58.4) }),
-    });
-    expect(within(box).getByText(fill(u.totalPartial, { total }))).toBeTruthy();
-    // An organization without recorded rates also shows an unknown cost.
-    const ranking = within(box).getByRole("table", { name: u.ranking.title });
-    const beta = within(ranking).getByText("Beta").closest("tr") as HTMLElement;
-    expect(within(beta).getByText(u.unpriced)).toBeTruthy();
-    expect(within(beta).queryByText(money(locale, 0))).toBeNull();
-  });
+  it.each(LOCALES)(
+    "shows separate unknown token counts and links to model prices (%s)",
+    async (locale) => {
+      const u = msgs[locale].admin.overview.usage;
+      const cost = { ...priced(58.4), unpricedTokens: 17, historicalUnknownTokens: 12 };
+      const historical = u.historicalUnknownTokens.replace("{count, number}", "12");
+      const unpriced = u.unpricedTokens.replace("{count, number}", "17");
+      stubApi(
+        overviewRoutes({
+          "GET /api/v1/admin/overview/usage": () =>
+            json(200, {
+              ...USAGE,
+              cost,
+              days: USAGE.days.map((d, i) => (i === 5 ? { ...d, cost: unknownCost } : d)),
+            }),
+        }),
+      );
+      await renderRouteWithCache("/admin", lastStubRoutes(), { locale });
+      const box = await usageBox(u.title);
+      const rows = chartRows(box);
+      const unknown = fill(u.costWithCoverage, { amount: u.unpriced, coverage: historical });
+      expect(rows[5]?.[3]).toBe(unknown);
+      expect(rows[3]?.[3]).toBe("0");
+      const linkName = locale === "zh" ? "模型价格" : "Model prices";
+      const link = within(box).getByRole("link", { name: linkName });
+      expect(link.getAttribute("href")).toBe("/admin/models");
+      const total = fill(u.total, {
+        runs: 812,
+        tokens: formatCompact(21_700_000, locale),
+        cost: money(locale, 58.4),
+      });
+      expect(link.parentElement?.textContent).toContain(total);
+      expect(link.parentElement?.textContent).toContain(unpriced);
+      expect(link.parentElement?.textContent).toContain(historical);
+      const ranking = within(box).getByRole("table", { name: u.ranking.title });
+      const beta = within(ranking).getByText("Beta").closest("tr") as HTMLElement;
+      expect(within(beta).getByText(unknown)).toBeTruthy();
+    },
+  );
 
   it.each(LOCALES)(
     "labels the week and other organizations when all prices are unknown (%s)",
@@ -1268,8 +1278,8 @@ describe("/admin 概览（OverviewPage）", () => {
           "GET /api/v1/admin/overview/usage": () =>
             json(200, {
               ...USAGE,
-              days: USAGE.days.map((d) => ({ ...d, cost: d.runs === 0 ? emptyCost : unknownCost })),
               cost: unknownCost,
+              days: USAGE.days.map((d) => ({ ...d, cost: d.runs === 0 ? emptyCost : unknownCost })),
               otherOrgs: { ...USAGE.otherOrgs, cost: unknownCost },
             }),
         }),
@@ -1281,17 +1291,30 @@ describe("/admin 概览（OverviewPage）", () => {
         tokens: formatCompact(21_700_000, locale),
         cost: u.unpriced,
       });
-      expect(within(box).getByText(fill(u.totalPartial, { total }))).toBeTruthy();
+      const linkName = locale === "zh" ? "模型价格" : "Model prices";
+      expect(
+        within(box).getByRole("link", { name: linkName }).parentElement?.textContent,
+      ).toContain(total);
       const ranking = within(box).getByRole("table", { name: u.ranking.title });
       const others = locale === "zh" ? "其他 3 个组织" : "3 other organizations";
       const row = within(ranking).getByText(others).closest("tr") as HTMLElement;
-      expect(within(row).getByText(u.unpriced)).toBeTruthy();
+      expect(
+        within(row).getByText(
+          fill(u.costWithCoverage, {
+            amount: u.unpriced,
+            coverage: u.historicalUnknownTokens.replace("{count, number}", "12"),
+          }),
+        ),
+      ).toBeTruthy();
     },
   );
 
   it("shows distinct recorded currency subtotals and separate image counts", async () => {
     const u = en.admin.overview.usage;
-    const cost = { amounts: { CNY: 78.4, USD: 2.5 }, partial: false };
+    const cost = {
+      ...emptyCost,
+      amounts: { CNY: "78.4", USD: "1234567890123456789.1249999999999999" },
+    };
     stubApi(
       overviewRoutes({
         "GET /api/v1/admin/overview/usage": () =>
@@ -1304,7 +1327,7 @@ describe("/admin 概览（OverviewPage）", () => {
     );
     await renderRouteWithCache("/admin", lastStubRoutes(), { locale: "en" });
     const box = await usageBox(u.title);
-    expect(within(box).getByText(/CNY\s*78.40 · USD\s*2.50/)).toBeTruthy();
+    expect(within(box).getByText(/CNY\s*78.40 · USD\s*1,234,567,890,123,456,789.12/)).toBeTruthy();
     expect(within(box).getByText("5 images generated")).toBeTruthy();
   });
 

@@ -3866,7 +3866,9 @@
         "question": "question"
       },
       "metrics": {
-        "partialCost": "{amount} (partial)",
+        "costWithCoverage": "{amount} ({coverage})",
+        "unpricedTokens": "{count, number} unpriced tokens",
+        "historicalUnknownTokens": "{count, number} tokens with unknown historical prices",
         "unknownCost": "Price unavailable",
         "tokens": "Total tokens",
         "cost": "Cost (est.)",
@@ -4627,8 +4629,10 @@
         "cost": "Est. cost",
         "empty": "No runs in the last 7 days.",
         "total": "7-day total: Runs {runs} · Tokens {tokens} · Est. cost {cost}",
-        "totalPartial": "{total}. Some usage has no recorded price.",
-        "partialAmount": "{amount} (partial)",
+        "totalPartial": "{total}. {coverage}. <link>Model prices</link>",
+        "costWithCoverage": "{amount} ({coverage})",
+        "unpricedTokens": "{count, number} unpriced tokens",
+        "historicalUnknownTokens": "{count, number} tokens with unknown historical prices",
         "images": "{count, plural, one {# image generated} other {# images generated}}",
         "ranking": {
           "title": "Top organizations",

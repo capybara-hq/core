@@ -54,7 +54,8 @@ Do not reserve numbers for this plan. Keep applied migrations immutable.
 - [ ] Add the snapshot projection and cost grouping beside `models/prices.ts`. Update
   `admin/usage.service.ts`, `evals/trajectory.service.ts`, `evals/trajectory.ts`, and the
   admin/trajectory views and API types. Test cost persistence after price change/delete,
-  rounding, fallback and TTL pricing, both usage sources, currency splits, and partial coverage.
+  exact decimal rates, rounding only in the views, fallback and TTL pricing, both usage sources,
+  currency splits, and separate unpriced and historical-unknown token counts.
   Inspect `evals/runs.service.ts` and `evals/sets.service.ts` for quote-only consumers and verify
   that replay imports copy recorded metadata without recomputing it. Preserve queued and
   pending `usage.report` deliveries from the old build.

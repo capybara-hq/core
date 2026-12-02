@@ -26,7 +26,12 @@ import {
   type TrajectoryRun,
   type TrajectoryToolCall,
 } from "../lib/trajectories";
-import { formatUsageCosts, type UsageCost } from "../lib/usage-cost";
+import {
+  formatUsageCosts,
+  formatUsageCoverage,
+  sumUsageCosts,
+  type UsageCost,
+} from "../lib/usage-cost";
 import { Person } from "./Person";
 
 /**
@@ -78,8 +83,10 @@ function useRecordedCost(): (cost: UsageCost | null) => string {
   return (cost) => {
     if (cost === null) return "—";
     const amount = formatUsageCosts(cost.amounts, locale);
-    if (!cost.partial) return amount || "0";
-    return amount ? t("partialCost", { amount }) : t("unknownCost");
+    const coverage = formatUsageCoverage(cost, (key, count) => t(key, { count }));
+    return coverage
+      ? t("costWithCoverage", { amount: amount || t("unknownCost"), coverage })
+      : amount || "0";
   };
 }
 
@@ -88,13 +95,7 @@ export function useTrajectoryMetrics(runs: TrajectoryRun[]): MetricProps[] {
   const t = useTranslations("trajectories.detail.metrics");
   const recordedCost = useRecordedCost();
   const tokens = runs.reduce((n, r) => n + usageTotal(r.totals.usage), 0);
-  const cost: UsageCost = { amounts: {}, partial: false };
-  for (const { totals } of runs) {
-    for (const [currency, amount] of Object.entries(totals.cost.amounts)) {
-      cost.amounts[currency] = (cost.amounts[currency] ?? 0) + amount;
-    }
-    cost.partial ||= totals.cost.partial;
-  }
+  const cost = sumUsageCosts(runs.map((run) => run.totals.cost));
   const calls = runs.reduce((n, r) => n + r.totals.modelCalls + r.totals.toolCalls, 0);
   const durations = runs.flatMap((r) =>
     r.totals.durationMs === null ? [] : [r.totals.durationMs],

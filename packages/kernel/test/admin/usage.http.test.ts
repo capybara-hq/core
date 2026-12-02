@@ -122,8 +122,8 @@ describe("GET /admin/overview/usage", () => {
     const today = week.days[6];
     expect(today).toMatchObject({ runs: 1, tokens: { input: 100, output: 20, embedding: 0 } });
     // no price for fake/m1: tokens without cost
-    expect(today?.cost).toEqual({ amounts: {}, partial: true });
-    expect(week.cost.partial).toBe(true);
+    expect(today?.cost).toEqual({ amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 120 });
+    expect(week.cost.historicalUnknownTokens).toBe(120);
     expect(week.orgs).toEqual([
       {
         orgId: expect.any(String),
@@ -131,7 +131,7 @@ describe("GET /admin/overview/usage", () => {
         runs: 1,
         tokens: 120,
         images: 0,
-        cost: { amounts: {}, partial: true },
+        cost: { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 120 },
       },
     ]);
     expect(week.otherOrgs).toEqual({
@@ -139,7 +139,7 @@ describe("GET /admin/overview/usage", () => {
       runs: 0,
       tokens: 0,
       images: 0,
-      cost: { amounts: {}, partial: false },
+      cost: { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 0 },
     });
 
     // a new run after the first read: the other replica answers from the cache, without it
@@ -147,7 +147,7 @@ describe("GET /admin/overview/usage", () => {
     const other = await usage(rootB, "UTC");
     expect(other.statusCode, other.body).toBe(200);
     expect(other.json()).toEqual(week);
-    const keys = await redis.keys("cache:admin-usage-snapshots:UTC:*");
+    const keys = await redis.keys("cache:admin-usage-price-coverage:UTC:*");
     expect(keys).toHaveLength(1);
   });
 
@@ -199,7 +199,7 @@ describe("GET /admin/overview/usage", () => {
       release();
       await holder;
     }
-    expect(await redis.keys("cache:admin-usage-snapshots:Europe/Paris:*")).toEqual([]);
+    expect(await redis.keys("cache:admin-usage-price-coverage:Europe/Paris:*")).toEqual([]);
     expect((await usage(rootA, "Europe/Paris")).statusCode).toBe(200);
   });
 });

@@ -39,7 +39,7 @@ Verified on core `origin/main` at `4fbb62432` on December 2.
 Store the same versioned price snapshot in a column on `model_usage` and in the optional
 `priceSnapshot` field of a conversation `usage` event payload. A snapshot records the currency,
 input and output rates, optional generic cache read/write rates, the per-TTL cache write map and
-a status (`priced`, `unpriced`, or `historical_unknown`). Prices are decimal per million tokens.
+a status (`priced`, `unpriced`, or `historical_unknown`). Prices are stored as exact PostgreSQL decimal strings per million tokens.
 Preserve the existing cache fallback and validation rules, including zero as a valid rate.
 Report image counts separately from the cost of their tokens.
 
@@ -56,7 +56,10 @@ During a rolling deployment, writes by old replicas also lack snapshots. Readers
 column or an absent payload field as `historical_unknown`. A new write without a configured
 rate records `unpriced`. Keep existing safe token parsing for incomplete records.
 
-Reports expose unknown coverage alongside the known subtotal. Aggregate and format by
+Reports show token counts separately for unpriced usage and historical usage without
+snapshots, alongside the known subtotal. Zero-token records add no unknown tokens.
+Cost calculation and aggregation use exact fixed-point micro-units and expose exact decimal
+amounts. The admin and trajectory views round only when formatting. Aggregate and format by
 snapshot currency, using independent subtotals across a currency change and no FX
 conversion. Use the same buckets for admin trends, org totals and trajectory details.
 Distinguish an empty interval from recorded usage with unknown cost. Keep queries bounded by

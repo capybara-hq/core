@@ -17,7 +17,7 @@ import { useSyncExternalStore } from "react";
 import type { AdminUsageDay, AdminUsageOrg, AdminUsageWeek } from "../../../../lib/admin";
 import { adminUsageQuery } from "../../../../lib/query/admin";
 import { retryOnMountOf } from "../../../../lib/query/client";
-import { formatUsageCosts, type UsageCost } from "../../../../lib/usage-cost";
+import { formatUsageCosts, formatUsageCoverage, type UsageCost } from "../../../../lib/usage-cost";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 
 type T = ReturnType<typeof useTranslations<"admin.overview.usage">>;
@@ -112,11 +112,16 @@ export function UsageSection() {
 function UsageWeek({ week, t }: { week: AdminUsageWeek; t: T }) {
   const locale = useLocale();
   const compact = (n: number) => formatCompact(n, locale);
+  const coverageText = (cost: UsageCost) =>
+    formatUsageCoverage(cost, (key, count) => t(key, { count }));
+  const amountText = (cost: UsageCost, coverage: string) =>
+    formatUsageCosts(cost.amounts, locale, 2) || (coverage ? t("unpriced") : "0");
   const costText = (cost: UsageCost) => {
-    const amount = formatUsageCosts(cost.amounts, locale, 2);
-    if (!cost.partial) return amount || "0";
-    return amount ? t("partialAmount", { amount }) : t("unpriced");
+    const coverage = coverageText(cost);
+    const amount = amountText(cost, coverage);
+    return coverage ? t("costWithCoverage", { amount, coverage }) : amount;
   };
+  const coverage = coverageText(week.cost);
   const columns = rankColumns(t, { compact, costText });
   const days = week.days;
   const tokens = days.map(dayTokens);
@@ -124,7 +129,7 @@ function UsageWeek({ week, t }: { week: AdminUsageWeek; t: T }) {
   const total = t("total", {
     runs: count(weekRuns(week)),
     tokens: compact(tokens.reduce((n, v) => n + v, 0)),
-    cost: costText(week.cost),
+    cost: amountText(week.cost, coverage),
   });
   const rows: RankRow[] = [
     ...week.orgs.map((o) => ({ ...o, kind: "org" as const })),
@@ -153,7 +158,13 @@ function UsageWeek({ week, t }: { week: AdminUsageWeek; t: T }) {
           empty={t("empty")}
         />
         <Text variant="prose" tone="muted">
-          {week.cost.partial ? t("totalPartial", { total }) : total}
+          {coverage
+            ? t.rich("totalPartial", {
+                total,
+                coverage,
+                link: (text) => <TextLink href="/admin/models">{text}</TextLink>,
+              })
+            : total}
         </Text>
         {images > 0 && (
           <Text variant="prose" tone="muted">

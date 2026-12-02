@@ -78,7 +78,23 @@ function pricedTrajectory(events: ConversationEvent[], ...prices: ModelPrice[]) 
             ...event,
             payload: {
               ...event.payload,
-              priceSnapshot: { ...price, version: 1, status: "priced", currency: "USD" },
+              priceSnapshot: {
+                version: 1,
+                status: "priced",
+                currency: "USD",
+                inputPerMTok: String(price.inputPerMTok),
+                outputPerMTok: String(price.outputPerMTok),
+                cacheReadPerMTok:
+                  price.cacheReadPerMTok === null ? null : String(price.cacheReadPerMTok),
+                cacheWritePerMTok:
+                  price.cacheWritePerMTok === null ? null : String(price.cacheWritePerMTok),
+                cacheWritePerMTokByTtl: Object.fromEntries(
+                  Object.entries(price.cacheWritePerMTokByTtl ?? {}).map(([ttl, rate]) => [
+                    ttl,
+                    String(rate),
+                  ]),
+                ),
+              },
             },
           };
     }),
@@ -307,7 +323,7 @@ describe("buildTrajectory", () => {
       usage: U0,
     });
     expect(ok?.request.maxOutputTokens).toBe(1024);
-    expect(ok?.cost?.amounts.USD).toBeCloseTo(costOf(U0, PRICE_M2) ?? Number.NaN, 12);
+    expect(ok?.cost?.amounts.USD).toBe("0.0026");
     expect(s0.text).toBe("Let me check.");
     expect(s0.stopReason).toBe("tool_use");
 
@@ -353,8 +369,7 @@ describe("buildTrajectory", () => {
     expect(run.totals.modelCalls).toBe(3);
     expect(run.totals.toolCalls).toBe(2);
     expect(run.totals.durationMs).toBe(5690);
-    const expected = (costOf(U0, PRICE_M2) ?? 0) + (costOf(U1, PRICE_M1) ?? 0);
-    expect(run.totals.cost.amounts.USD).toBeCloseTo(expected, 12);
+    expect(run.totals.cost.amounts.USD).toBe("0.00935");
   });
 
   it("projects incomplete historical usage safely and keeps image output separate", () => {
@@ -386,7 +401,7 @@ describe("buildTrajectory", () => {
         cacheWriteTokens: 0,
         outputImages: 2,
       },
-      cost: { amounts: {}, partial: true },
+      cost: { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 7 },
     });
   });
 
@@ -398,25 +413,42 @@ describe("buildTrajectory", () => {
     );
     const price = { ...PRICE_M2, cacheWritePerMTokByTtl: { 3600: 8 } };
     const [run] = pricedTrajectory(events, PRICE_M1, price);
-    expect(run?.steps[0]?.modelCalls[1]?.cost?.amounts.USD).toBeCloseTo(
-      (1000 + 200 * 5 + 500 + 100 * 8) / 1e6,
-      12,
-    );
+    expect(run?.steps[0]?.modelCalls[1]?.cost?.amounts.USD).toBe("0.0033");
     expect(run?.steps[0]?.modelCalls[1]?.usage?.cacheWriteByTtl).toEqual([
       { ttl: 3600, tokens: 100 },
     ]);
   });
 
-  it("没有价格：每次调用与合计的 cost 都是 null；部分有价也算不出合计", () => {
-    const none = buildTrajectory(scenario());
-    const run = none[0];
-    expect(run?.totals.cost).toEqual({ amounts: {}, partial: true });
-    for (const s of run?.steps ?? [])
-      for (const c of s.modelCalls)
-        expect(c.cost).toEqual(c.usage === null ? null : { amounts: {}, partial: true });
-    const partial = pricedTrajectory(scenario(), PRICE_M1)[0];
-    expect(partial?.steps[1]?.modelCalls[0]?.cost).not.toBeNull();
-    expect(partial?.totals.cost).toEqual({ amounts: { USD: 0.00675 }, partial: true });
+  it("shows the known subtotal and preserves distinct coverage counts in trajectories", () => {
+    const events = scenario().map(
+      (event): ConversationEvent =>
+        event.type === "usage" && event.payload.model === "m1"
+          ? {
+              ...event,
+              payload: {
+                ...event.payload,
+                priceSnapshot: { version: 1, currency: "USD", status: "unpriced" },
+              },
+            }
+          : event,
+    );
+    const [unknown] = buildTrajectory(events);
+    expect(unknown?.totals.cost).toEqual({
+      amounts: {},
+      unpricedTokens: 2050,
+      historicalUnknownTokens: 1800,
+    });
+    const [run] = pricedTrajectory(events, PRICE_M1);
+    expect(run?.steps[0]?.modelCalls[1]?.cost).toEqual({
+      amounts: {},
+      unpricedTokens: 0,
+      historicalUnknownTokens: 1800,
+    });
+    expect(run?.totals.cost).toEqual({
+      amounts: { USD: "0.00675" },
+      unpricedTokens: 0,
+      historicalUnknownTokens: 1800,
+    });
   });
 
   it("拒绝的审批、超时的提问、失败与进行中的运行", () => {
@@ -553,7 +585,7 @@ describe("buildTrajectory", () => {
     expect(r2?.totals.durationMs).toBeNull();
     expect(r2?.steps[0]?.modelCalls[0]).toMatchObject({ outcome: "pending", latencyMs: null });
     // 没有成功调用：合计成本为 0（没有需要定价的用量）
-    expect(r2?.totals.cost).toEqual({ amounts: {}, partial: false });
+    expect(r2?.totals.cost).toEqual({ amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 0 });
   });
 
   it("a question skipped by a message: outcome skipped, the message's seq, the author", () => {
@@ -685,7 +717,7 @@ describe("buildTrajectory", () => {
     const [first, second] = run?.steps[0]?.modelCalls ?? [];
     expect(first?.outcome).toBe("failed");
     expect(second).toMatchObject({ outcome: "ok", latencyMs: 300, usage: U1 });
-    expect(second?.cost?.amounts.USD).toBe(costOf(U1, PRICE_M1));
+    expect(second?.cost?.amounts.USD).toBe("0.00675");
     expect(run?.steps[0]?.text).toBe("new");
     expect(run?.totals.usage).toEqual(U1);
   });
@@ -831,11 +863,7 @@ describe("buildTrajectory: hook denials", () => {
     expect(run?.steps[0]?.modelCalls[0]?.usage).toEqual(U1);
     expect(run?.totals.modelCalls).toBe(1);
     expect(run?.totals.usage).toEqual(usage(5000, 300, 500, 100));
-    const price = PRICE_M1;
-    expect(run?.totals.cost.amounts.USD).toBeCloseTo(
-      (costOf(U0, price) as number) + 2 * (costOf(U1, price) as number),
-      10,
-    );
+    expect(run?.totals.cost.amounts.USD).toBe("0.020025");
   });
 
   it("a compact run has no step: its chunked compaction usages sum into the run's totals", () => {
@@ -886,10 +914,7 @@ describe("buildTrajectory: hook denials", () => {
     expect(run?.totals.modelCalls).toBe(0);
     expect(run?.totals.toolCalls).toBe(0);
     expect(run?.totals.usage).toEqual(usage(3000, 250, 500, 100));
-    expect(run?.totals.cost.amounts.USD).toBeCloseTo(
-      (costOf(U0, PRICE_M1) as number) + (costOf(U1, PRICE_M1) as number),
-      10,
-    );
+    expect(run?.totals.cost.amounts.USD).toBe("0.013275");
     expect(run?.end).toEqual({ kind: "finished", detail: "completed" });
   });
 

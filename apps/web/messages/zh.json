@@ -3854,7 +3854,9 @@
         "question": "提问"
       },
       "metrics": {
-        "partialCost": "{amount}（部分计价）",
+        "costWithCoverage": "{amount}（{coverage}）",
+        "unpricedTokens": "{count, number} 个未定价 token",
+        "historicalUnknownTokens": "{count, number} 个历史价格未知的 token",
         "unknownCost": "价格不可用",
         "tokens": "总 token",
         "cost": "成本（估算）",
@@ -4615,8 +4617,10 @@
         "cost": "估算费用",
         "empty": "近 7 天没有运行。",
         "total": "7 天合计：运行 {runs} · Token {tokens} · 估算费用 {cost}",
-        "totalPartial": "{total}。部分用量没有记录价格。",
-        "partialAmount": "{amount}（部分计价）",
+        "totalPartial": "{total}。{coverage}。<link>模型价格</link>",
+        "costWithCoverage": "{amount}（{coverage}）",
+        "unpricedTokens": "{count, number} 个未定价 token",
+        "historicalUnknownTokens": "{count, number} 个历史价格未知的 token",
         "images": "生成图片 {count, number} 张",
         "ranking": {
           "title": "组织排行",
