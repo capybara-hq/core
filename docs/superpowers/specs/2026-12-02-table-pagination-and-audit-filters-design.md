@@ -97,6 +97,14 @@ table simply reads what is left.
   infinite-scroll end (D6) and calls `onPage(page + 1)` when the sentinel arms, appending rows (the
   client hook keeps the pages it read). The four `ListMoreProps` stay on ObjectList, CardGrid and
   ItemList and are removed from DataTable.
+- **Table filters are toolbar controls, not form fields** (acceptance item #41: the admin 智能体
+  page's 组织 filter is a labelled `Field` whose `Select` stretches across the page). A table's
+  filters sit in its toolbar row beside the search, each a select that hugs its value with the
+  name inside (「组织：全部」), wrapping onto a second row when they do not fit; below 600 they fold
+  into the 「筛选」 sheet (§3). One design component (a filter select / filter bar inside
+  DataTable's toolbar or ListPage `filters`) replaces the `Field` + `Select` the pages build today
+  (admin 智能体, admin 连接器, 轨迹, the audit logs), and a check forbids a `Field` in a table's
+  filters.
 - A web hook `usePagedQuery(def, filters)` replaces `useCursorPages` for tables: URL sync, the
   snapshot, prefetch of the next page, appending below 600.
 - `web-ui-load-more` (the check that forbids a hand-drawn load-more button) gains a sibling rule:
