@@ -2,9 +2,9 @@
 
 Existing release-candidate deployments upgrade in place and retain accounts, organizations,
 files, collaboration data, and conversations outside the incompatible histories listed below.
-This batch removes dedicated rc compatibility paths
-and contracts the retired schema in one migration. Operators recreate devices and review and
-resave permission settings under the current keys as part of the rollout.
+This batch removes dedicated rc compatibility paths and contracts the retired schema in one
+migration. The rollout preserves current device bindings and local pairing credentials. Operators
+review and resave permission settings under the current keys.
 
 ## Removal inventory
 
@@ -125,10 +125,11 @@ conversation history outside the deletion set.
    and `0211_pre_release_cleanup.sql`. The migrations preserve stored permission restrictions,
    convert retained history, and delete the selected conversation metadata and other obsolete rc
    rows.
-5. Recreate devices on their intended providers and pair the local devices again. Check
-   permission settings against the current keys and resave them.
-6. In each environment, verify one newly created device and one newly paired local device
-   through their normal entry points, then resume use.
+5. Resume existing devices and start upgraded local clients with their saved connections.
+   Review permissions under the current keys and follow the release notes for any device or
+   connection that needs recovery.
+6. In each environment, verify one existing managed device and one existing connected local
+   device through their normal entry points, then resume use.
 
 Follow the [release notes accompanying slice 6](../../releases/pre-release-cleanup.md).
 

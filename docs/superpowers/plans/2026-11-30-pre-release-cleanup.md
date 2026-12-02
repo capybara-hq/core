@@ -307,9 +307,10 @@ production and 24 in local dev, before including descendants.
   config using the slice 2 pre-release findings, exporting the selected transcripts before
   0210, migrating the existing database through the slice 5 history migration and the slice
   6 contract, publishing the deletion criteria and operator export paths,
-  recreating devices, pairing local devices again and checking and resaving permissions under
-  the current keys. In production and local dev, verify one newly created device and one newly
-  paired local device before resuming use. Run
+  resuming existing devices with their saved connections and checking and resaving permissions
+  under the current keys. Document when a device or connection needs recovery. In production and
+  local dev, verify one existing managed device and one existing connected local device before
+  resuming use. Run
   `pnpm check:migrations`, the contract migration test, and the shared verification steps.
   Commit and open the draft.
 
