@@ -23,7 +23,7 @@ import {
   LockedInterval,
   LockedIntervalScheduler,
 } from "../../src/infra/schedule/locked-interval.js";
-import { SCHEDULED_RUNS } from "../../src/infra/schedule/locked-tick.js";
+import * as lockedTick from "../../src/infra/schedule/locked-tick.js";
 import { KernelScheduleModule } from "../../src/infra/schedule/schedule.module.js";
 import { ScheduledRuns } from "../../src/infra/schedule/scheduled-runs.js";
 import { KERNEL_LOGGER, KERNEL_POOL, REDIS } from "../../src/infra/tokens.js";
@@ -53,7 +53,6 @@ const shared = {
   runs: 0,
   startRuns: 0,
   tx: [] as boolean[],
-  perSecond: new Map<number, number>(),
   /** Whether the run-lock-loss job saw its signal abort. */
   lostJob: { aborted: false },
   /** What the stop tests' jobs saw: the signal they got and whether it was aborted at the end. */
@@ -79,6 +78,29 @@ function counted(_t: object, _k: string | symbol, d: PropertyDescriptor) {
   d.value = wrapped;
 }
 
+/** Records the tick chosen for each admitted timer callback, before any lock wait. */
+function observeTickRuns(name: string) {
+  const perTick = new Map<number, number>();
+  const runLockedTick = lockedTick.runLockedTick;
+  const spy = vi.spyOn(lockedTick, "runLockedTick").mockImplementation((host, options) => {
+    if (options.name !== name) return runLockedTick(host, options);
+    let tick: number;
+    return runLockedTick(host, {
+      ...options,
+      tick: () => {
+        const scheduled = options.tick();
+        tick = scheduled.tick;
+        return scheduled;
+      },
+      run: (signal) => {
+        perTick.set(tick, (perTick.get(tick) ?? 0) + 1);
+        return options.run(signal);
+      },
+    });
+  });
+  return { perTick, restore: () => spy.mockRestore() };
+}
+
 @Injectable()
 class Jobs {
   constructor(
@@ -94,8 +116,6 @@ class Jobs {
     ttl: 5000,
   })
   async interval() {
-    const sec = Math.floor(Date.now() / 1000);
-    shared.perSecond.set(sec, (shared.perSecond.get(sec) ?? 0) + 1);
     shared.runs++;
   }
 
@@ -116,8 +136,6 @@ class Jobs {
   @counted
   @LockedCron("* * * * * *", { name: "test-fast", lockKey: "test-cron-fast", ttl: 5000 })
   async fast() {
-    const sec = Math.floor(Date.now() / 1000);
-    shared.perSecond.set(sec, (shared.perSecond.get(sec) ?? 0) + 1);
     shared.runs++;
   }
 
@@ -293,7 +311,6 @@ describe("@LockedCron", () => {
       maxActive: 0,
       runs: 0,
       tx: [],
-      perSecond: new Map(),
     });
     const a = await boot();
     const b = await boot();
@@ -321,10 +338,10 @@ describe("@LockedCron", () => {
       maxActive: 0,
       runs: 0,
       tx: [],
-      perSecond: new Map(),
     });
     const a = await boot(["test-fast"]);
     const b = await boot(["test-fast"]);
+    const { perTick, restore } = observeTickRuns("test-fast");
     // Replica b's callback lands ~40 ms after a's (clock skew): a's fast job is long finished and
     // its run lock released by then, so only the per-tick marker keeps b from running the tick.
     const ls = b.jobs.lockService;
@@ -339,13 +356,13 @@ describe("@LockedCron", () => {
       return acquire(...args);
     };
     try {
-      await vi.waitFor(() => expect(shared.perSecond.size).toBeGreaterThanOrEqual(4), {
+      await vi.waitFor(() => expect(perTick.size).toBeGreaterThanOrEqual(4), {
         timeout: 10_000,
       });
     } finally {
-      await shutDown(a, b);
+      await shutDown(a, b).finally(restore);
     }
-    expect([...shared.perSecond.values()].every((n) => n === 1)).toBe(true);
+    for (const [tick, runs] of perTick) expect(runs, `scheduled tick ${tick}`).toBe(1);
     expect(a.error).not.toHaveBeenCalled();
     expect(b.error).not.toHaveBeenCalled();
     // stopped schedulers fire no more
@@ -362,7 +379,6 @@ describe("@LockedCron", () => {
       maxActive: 0,
       runs: 0,
       tx: [],
-      perSecond: new Map(),
     });
     const a = await boot(["test-slow"]);
     const b = await boot(["test-slow"]);
@@ -391,7 +407,6 @@ describe("@LockedCron", () => {
       maxActive: 0,
       runs: 0,
       tx: [],
-      perSecond: new Map(),
     });
     const a = await boot();
     try {
@@ -413,7 +428,6 @@ describe("@LockedCron", () => {
       maxActive: 0,
       runs: 0,
       tx: [],
-      perSecond: new Map(),
     });
     const a = await boot();
     try {
@@ -434,7 +448,6 @@ describe("@LockedCron", () => {
       maxActive: 0,
       runs: 0,
       tx: [],
-      perSecond: new Map(),
     });
     const a = await boot([], { open: false });
     try {
@@ -471,7 +484,8 @@ describe("@LockedCron", () => {
       constructor(@Inject(Jobs) private readonly jobs: Jobs) {}
       // a module deeper than the schedule module: its bootstrap hook runs before ScheduledRuns'
       onApplicationBootstrap() {
-        seen.push((this.jobs as { [SCHEDULED_RUNS]?: unknown })[SCHEDULED_RUNS] !== undefined);
+        const jobs = this.jobs as { [lockedTick.SCHEDULED_RUNS]?: unknown };
+        seen.push(jobs[lockedTick.SCHEDULED_RUNS] !== undefined);
       }
     }
     @Global()
@@ -639,10 +653,10 @@ describe("@LockedInterval", () => {
       maxActive: 0,
       runs: 0,
       tx: [],
-      perSecond: new Map(),
     });
     const a = await boot(["test-interval"]);
     const b = await boot(["test-interval"]);
+    const { perTick, restore } = observeTickRuns("test-interval");
     // b lands ~40 ms after a: only the per-tick marker keeps it from running the tick again
     const ls = b.jobs.lockService;
     const [lease, acquire] = [ls.lease.bind(ls), ls.acquire.bind(ls)];
@@ -657,13 +671,13 @@ describe("@LockedInterval", () => {
       return acquire(...args);
     };
     try {
-      await vi.waitFor(() => expect(shared.perSecond.size).toBeGreaterThanOrEqual(4), {
+      await vi.waitFor(() => expect(perTick.size).toBeGreaterThanOrEqual(4), {
         timeout: 10_000,
       });
     } finally {
-      await shutDown(a, b);
+      await shutDown(a, b).finally(restore);
     }
-    expect([...shared.perSecond.values()].every((n) => n === 1)).toBe(true);
+    for (const [tick, runs] of perTick) expect(runs, `scheduled tick ${tick}`).toBe(1);
     expect(
       [a, b].some((x) =>
         x.info.mock.calls.some((c) => String(c[0]).includes("tick already taken")),
