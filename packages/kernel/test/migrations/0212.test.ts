@@ -249,6 +249,48 @@ it("validates, copies and fences legacy policy in one transaction", async () => 
     WHERE connector_id = 'legacy-id' AND name = 'template'`.execute(db);
   await sql`UPDATE capybara.orgs SET settings = jsonb_set(settings, '{automations,maxRunsPerHour}', '4')
     WHERE id = ${org}`.execute(db);
+  // An old replica serializes its parsed policy along with an unrelated setting. The malformed
+  // sandbox value reads as ask and the former list reader kept the first 500 valid strings.
+  const oldReadProjection = keys
+    .filter((key): key is string => typeof key === "string" && key.length >= 1 && key.length <= 200)
+    .slice(0, 500);
+  expect(oldReadProjection).toHaveLength(500);
+  const projected = {
+    ...legacySettings,
+    locale: "zh",
+    sandboxToolPolicy: "ask",
+    automations: {
+      ...legacySettings.automations,
+      forbiddenTools: oldReadProjection,
+    },
+  };
+  await sql`UPDATE capybara.orgs SET settings = ${JSON.stringify(projected)}::jsonb
+    WHERE id = ${org}`.execute(db);
+  const afterOldWrite = await sql<{ settings: object }>`
+    SELECT settings FROM capybara.orgs WHERE id = ${org}`.execute(db);
+  expect(afterOldWrite.rows[0]?.settings).toEqual({ ...legacySettings, locale: "zh" });
+  await expect(
+    sql`UPDATE capybara.orgs SET settings = ${JSON.stringify(projected)}::jsonb
+      WHERE id = ${org}`.execute(db),
+  ).rejects.toThrow(moved);
+  const changedProjection = {
+    ...projected,
+    locale: "en",
+    automations: {
+      ...projected.automations,
+      forbiddenTools: oldReadProjection.slice(1),
+    },
+  };
+  await expect(
+    sql`UPDATE capybara.orgs SET settings = ${JSON.stringify(changedProjection)}::jsonb
+      WHERE id = ${org}`.execute(db),
+  ).rejects.toThrow(moved);
+  const widenedSandbox = { ...projected, locale: "en", sandboxToolPolicy: "allow" };
+  await expect(
+    sql`UPDATE capybara.orgs SET settings = ${JSON.stringify(widenedSandbox)}::jsonb
+      WHERE id = ${org}`.execute(db),
+  ).rejects.toThrow(moved);
+
   await sql`UPDATE capybara.orgs SET settings = '{"sandboxToolPolicy":"allow","automations":{"forbiddenTools":[]},"locale":"zh"}'
     WHERE id = 'bad-empty'`.execute(db);
   const neutral = await sql<{ settings: object }>`

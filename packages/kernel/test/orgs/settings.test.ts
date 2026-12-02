@@ -535,6 +535,11 @@ describe("org deviceNetwork", () => {
     const s = settingsWith();
     expect(await s.deployment()).toEqual({
       outsideSandbox: { permission: "off", source: "db" },
+      allowedProfiles: {
+        value: ["request-approval", "approve-for-me", "full-access"],
+        source: "default",
+      },
+      projectReach: { ceiling: "machine", source: { ceiling: "default" } },
       deviceNetwork: {
         default: "allowlist",
         ceiling: "open",

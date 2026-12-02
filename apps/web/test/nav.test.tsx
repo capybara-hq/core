@@ -344,6 +344,7 @@ describe("org settings nav", () => {
       "shares",
       "audit",
       "sandbox",
+      "security",
       "automations",
     ]);
     expect(items.some((i) => i.href === "/settings/extensions")).toBe(false);

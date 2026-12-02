@@ -133,14 +133,52 @@ CREATE OR REPLACE FUNCTION fence_legacy_org_security_settings() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
   old_settings jsonb;
+  old_sandbox_policy jsonb;
+  old_forbidden_tools jsonb;
+  new_forbidden_tools jsonb;
+  projected_forbidden_tools jsonb;
 BEGIN
   old_settings := CASE WHEN TG_OP = 'INSERT' THEN '{}'::jsonb ELSE OLD.settings END;
+  old_sandbox_policy := old_settings -> 'sandboxToolPolicy';
+  old_forbidden_tools := old_settings #> '{automations,forbiddenTools}';
+  new_forbidden_tools := NEW.settings #> '{automations,forbiddenTools}';
   -- Old replicas materialize defaults when writing unrelated settings. Keep an absent old key
   -- absent while accepting that harmless serialization. Every actual old policy change fails.
   IF old_settings -> 'sandboxToolPolicy' IS NULL AND NEW.settings -> 'sandboxToolPolicy' = '"allow"'::jsonb
   THEN NEW.settings := NEW.settings - 'sandboxToolPolicy'; END IF;
   IF old_settings #> '{automations,forbiddenTools}' IS NULL AND NEW.settings #> '{automations,forbiddenTools}' = '[]'::jsonb
   THEN NEW.settings := NEW.settings #- '{automations,forbiddenTools}'; END IF;
+
+  -- The old settings writer serializes its read projection while changing unrelated settings.
+  -- Accept that exact projection only by restoring the legacy values before checking the fence.
+  IF TG_OP = 'UPDATE' AND
+    ((old_settings - 'sandboxToolPolicy') #- '{automations,forbiddenTools}')
+      IS DISTINCT FROM
+    ((NEW.settings - 'sandboxToolPolicy') #- '{automations,forbiddenTools}')
+  THEN
+    IF old_sandbox_policy NOT IN ('"allow"'::jsonb, '"ask"'::jsonb)
+      AND NEW.settings -> 'sandboxToolPolicy' = '"ask"'::jsonb
+    THEN
+      NEW.settings := jsonb_set(NEW.settings, '{sandboxToolPolicy}', old_sandbox_policy);
+    END IF;
+    IF jsonb_typeof(old_forbidden_tools) = 'array'
+      AND jsonb_typeof(new_forbidden_tools) = 'array'
+      AND old_forbidden_tools IS DISTINCT FROM new_forbidden_tools
+    THEN
+      SELECT coalesce(jsonb_agg(key ORDER BY position), '[]'::jsonb) INTO projected_forbidden_tools
+      FROM (
+        SELECT key, position
+        FROM jsonb_array_elements(old_forbidden_tools) WITH ORDINALITY AS entry(key, position)
+        WHERE jsonb_typeof(key) = 'string'
+          AND char_length(key #>> '{}') + char_length(regexp_replace(key #>> '{}', U&'[^\+010000-\+10FFFF]', '', 'g')) BETWEEN 1 AND 200
+        ORDER BY position
+        LIMIT 500
+      ) AS accepted;
+      IF new_forbidden_tools = projected_forbidden_tools THEN
+        NEW.settings := jsonb_set(NEW.settings, '{automations,forbiddenTools}', old_forbidden_tools);
+      END IF;
+    END IF;
+  END IF;
 
   IF old_settings -> 'sandboxToolPolicy' IS DISTINCT FROM NEW.settings -> 'sandboxToolPolicy'
     OR old_settings #> '{automations,forbiddenTools}' IS DISTINCT FROM NEW.settings #> '{automations,forbiddenTools}'

@@ -415,11 +415,11 @@ describe("Platform tool end to end", () => {
     const otherKey = firstKey === "locale" ? "toolSearch" : "locale";
     expect(Object.keys((await inputOf(second.payload.approvalId)).params)).toEqual([otherKey]);
     const mid = await settingsOf(owner);
-    expect(mid[firstKey]).toBe(firstKey === "locale" ? "zh" : "ask");
-    expect(mid[otherKey]).toBe(otherKey === "locale" ? "en" : "allow");
+    expect(mid[firstKey]).toBe(firstKey === "locale" ? "zh" : "off");
+    expect(mid[otherKey]).toBe(otherKey === "locale" ? "en" : "on");
     await decide(owner, second.payload.approvalId, { decision: "deny" });
     await conv.finish();
-    expect((await settingsOf(owner))[otherKey]).toBe(otherKey === "locale" ? "en" : "allow");
+    expect((await settingsOf(owner))[otherKey]).toBe(otherKey === "locale" ? "en" : "on");
     await waitForEvent(db, conv.id, (e) => e.type === "run_finished");
   });
 });
