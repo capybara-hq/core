@@ -9,7 +9,7 @@ import {
   type ConversationEvent,
   isAbsorbable,
 } from "../conversations/events.js";
-import { resolveConversationOrg } from "../conversations/job-org.js";
+import { resolveConversationOrg, resolveRunOrg } from "../conversations/job-org.js";
 import { PromptSuggestionQueue } from "../conversations/prompt-suggestions.js";
 import {
   effectiveDefinition,
@@ -480,10 +480,15 @@ export class RunWorker {
   /** One run job (the `@Processor`s of both run queues call it). */
   async process(job: Job<RunJobData>, token: string | undefined): Promise<ProcessResult> {
     if (this.closing) return requeue(job, token, 0);
-    const orgId = await resolveConversationOrg(this.db, job.data.conversationId);
+    const { runId, conversationId } = job.data;
+    const orgId = await resolveRunOrg(this.db, runId, conversationId);
     if (orgId === undefined) {
-      await this.dropCheckpoints(job.data.runId);
-      return;
+      // An inconsistent delivery must not delete a different conversation's checkpoints.
+      if ((await resolveRunOrg(this.db, runId)) !== undefined) return;
+      await this.dropCheckpoints(runId);
+      return (await resolveConversationOrg(this.db, conversationId)) !== undefined
+        ? "ensure"
+        : undefined;
     }
     return withOrgScope(orgId, () => this.processInOrg(job, token));
   }
@@ -508,6 +513,7 @@ export class RunWorker {
         "compact_origin",
         "idle_mode",
       ])
+      .where("conversation_id", "=", conversationId)
       .where("id", "=", runId)
       .executeTakeFirst();
     // 重复投递的任务发现运行已不存在或已结束（例如上一个处理者写完终态后、做后续检查前崩溃）：

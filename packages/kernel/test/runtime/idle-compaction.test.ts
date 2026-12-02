@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Job } from "bullmq";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -24,6 +24,7 @@ import {
 import { IdleReturn } from "../../src/runtime/idle-return.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
+import { type OrgQuota, RUN_QUOTA } from "../../src/runtime/quota.js";
 import { ACTIVE_RUN_STATUSES, RUN_JOB, RunJobs } from "../../src/runtime/run-jobs.js";
 import { RunsProcessor } from "../../src/runtime/run-processors.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
@@ -341,6 +342,51 @@ const ofRun = (events: ConversationEvent[], runId: string) =>
   events.filter((e) => e.runId === runId);
 
 describe("the idle compaction job", () => {
+  it("admits system compaction with the owner's member quota occupied", async () => {
+    const { orgId, conv, data } = await arm();
+    await patchOrg(orgId, { memberRunConcurrency: 1 });
+    const quota = k.app.get<OrgQuota>(RUN_QUOTA);
+    const member = { accountId: ownerId, limit: 1 };
+    expect(await quota.tryEnter(orgId, "busy/lease", 2, 60_000, member)).toBe(true);
+    const enter = vi.spyOn(quota, "enter");
+    try {
+      expect(await fire(data)).toBe("started");
+      const [attempt] = await waitFor(async () =>
+        enter.mock.calls.length ? enter.mock.calls : null,
+      );
+      expect(attempt?.[4]).toBeUndefined();
+      await idleRunCompleted(conv);
+    } finally {
+      enter.mockRestore();
+      await quota.leave(orgId, "busy/lease", member);
+    }
+  });
+
+  it("discards a queued run paired with a different conversation before quota admission", async () => {
+    const { orgId, conv, agentId } = await seedCacheConversation();
+    const other = await createConv(owner, orgId, agentId);
+    const runId = randomUUID();
+    await db
+      .insertInto("runs")
+      .values({
+        id: runId,
+        conversation_id: conv,
+        trigger_account_id: ownerId,
+        agent_version: 1,
+        status: "queued",
+        trigger_seq: 1,
+      })
+      .execute();
+    const enter = vi.spyOn(k.app.get<OrgQuota>(RUN_QUOTA), "enter");
+    try {
+      const job = new Job(k.app.get(RunJobs).queue(), RUN_JOB, { conversationId: other, runId });
+      await k.app.get(RunWorker).process(job, undefined);
+      expect(enter).not.toHaveBeenCalled();
+    } finally {
+      enter.mockRestore();
+    }
+  });
+
   it("fails a compact run with no origin before logging its start or building a summary", async () => {
     const { orgId, conv } = await seedCacheConversation();
     const worker = k.app.get(RunsProcessor).worker;
