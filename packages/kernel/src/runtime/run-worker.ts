@@ -32,6 +32,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import type { LeaseHandle } from "../infra/lock/lock.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
+import { parseOrgSettings } from "../orgs/settings.service.js";
 import { SkillsCatalogService } from "../skills/catalog.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { RunAbort, type RunAbortBy, type RunAbortDetail, type RunAbortReason } from "./abort.js";
@@ -52,6 +53,7 @@ import { RunDrafts, streamSink } from "./run-drafts.js";
 import { type ExecutionClaim, ExecutionRevoked, RunExecution } from "./run-execution.js";
 import { type FinishRunArgs, RunFinish } from "./run-finish.js";
 import { type RunJobData, TERMINAL_STATUSES } from "./run-jobs.js";
+import { runPrincipalAccount } from "./run-principal.js";
 import { RunQueue } from "./run-queue.js";
 import { AgentLoops, RunSteps } from "./run-steps.js";
 import { dispatchOfChildRun, rootConversationOf } from "./subagents/child.js";
@@ -522,8 +524,17 @@ export class RunWorker {
     // org-filter: kernel-written conversation id scoped to its resolved org
     const conv = await this.db
       .selectFrom("conversations")
-      .select(["org_id", "agent_id", "kind", "subagent_depth", "source", "account_id"])
-      .where("id", "=", conversationId)
+      .innerJoin("orgs", "orgs.id", "conversations.org_id")
+      .select([
+        "org_id",
+        "agent_id",
+        "kind",
+        "subagent_depth",
+        "source",
+        "account_id",
+        "orgs.settings",
+      ])
+      .where("conversations.id", "=", conversationId)
       .executeTakeFirst();
     if (!conv) return;
 
@@ -589,11 +600,19 @@ export class RunWorker {
     let delayMs: number | null = null;
     try {
       const limit = await orgRunLimit(this.settings, this.config, conv.org_id);
+      const memberLimit = Math.min(
+        limit,
+        parseOrgSettings(conv.settings).memberRunConcurrency ??
+          this.config.get().runtime.memberRunConcurrency,
+      );
+      const accountId =
+        memberLimit > 0 ? await runPrincipalAccount(this.db, run, conv.kind) : undefined;
       const slot = await this.quota.enter(
         conv.org_id,
         `${runId}/${lease.executionId}`,
         limit,
         ORG_QUOTA_LEASE_MS,
+        accountId ? { accountId, limit: memberLimit } : undefined,
       );
       if (slot !== undefined) state.quota = slot;
       entered = slot !== undefined;

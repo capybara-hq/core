@@ -41,6 +41,40 @@ const config = KernelConfigSchema.parse({
 });
 
 describe("OrgQuota", () => {
+  it("admits another member while one member is saturated and fences expired holders", async () => {
+    const replica = redis.duplicate();
+    try {
+      const quotas = [new OrgQuota(redis), new OrgQuota(replica)];
+      const alice = { accountId: "alice", limit: 1 };
+      const bob = { accountId: "bob", limit: 1 };
+      const orgKey = "capk:org-runs:o1";
+      const memberKey = `capk:member-runs:{${orgKey}}:alice`;
+      const winners = await Promise.all(
+        quotas.map((quota, i) => quota.tryEnter("o1", `run/${i}`, 2, 60_000, alice)),
+      );
+      expect(winners.filter(Boolean)).toHaveLength(1);
+      const old = `run/${winners.indexOf(true)}`;
+      expect(await redis.zrange(orgKey, 0, -1)).toEqual([old]);
+      expect(await redis.zrange(memberKey, 0, -1)).toEqual([old]);
+      const q = quotas[0];
+      expect(await q.tryEnter("o1", "other/1", 2, 60_000, bob)).toBe(true);
+      expect(await q.tryEnter("o1", "third/1", 2, 60_000, { accountId: "third", limit: 1 })).toBe(
+        false,
+      );
+      await redis.multi().zadd(orgKey, 0, old).zadd(memberKey, 0, old).exec();
+      expect(await q.tryEnter("o1", "run/new", 2, 60_000, alice)).toBe(true);
+      expect(await q.renew("o1", old, 60_000, alice)).toBe(false);
+      await q.leave("o1", old, alice);
+      expect(await q.renew("o1", "run/new", 60_000, alice)).toBe(true);
+      await redis.zrem(memberKey, "run/new");
+      const score = await redis.zscore(orgKey, "run/new");
+      expect(await q.renew("o1", "run/new", 60_000, alice)).toBe(false);
+      expect(await redis.zscore(orgKey, "run/new")).toBe(score);
+    } finally {
+      replica.disconnect();
+    }
+  });
+
   it("limit 2：第 3 个 tryEnter 返回 false；leave 后可以进入；键带 TTL", async () => {
     const q = new OrgQuota(redis);
     expect(await q.tryEnter("o1", "r1", 2)).toBe(true);
