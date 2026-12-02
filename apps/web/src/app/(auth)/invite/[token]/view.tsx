@@ -19,7 +19,12 @@ import { useRouter } from "../../../../i18n/navigation";
 import { ApiClientError } from "../../../../lib/api";
 import { loginPathFor } from "../../../../lib/auth-sources";
 import { navigateBrowser } from "../../../../lib/browser";
-import { acceptInvitation, invitePath, type SignupInput } from "../../../../lib/members";
+import {
+  acceptInvitation,
+  type InvitationPreview,
+  invitePath,
+  type SignupInput,
+} from "../../../../lib/members";
 import { usePreferences } from "../../../../lib/preferences";
 import { invitationQuery } from "../../../../lib/query/auth";
 import { retryOnMountOf } from "../../../../lib/query/client";
@@ -27,7 +32,7 @@ import { useAppMutation } from "../../../../lib/query/mutation";
 import { maybeMeQuery } from "../../../../lib/query/shell";
 import { resetSession } from "../../../../lib/query/workspace";
 import { HOME_PATH } from "../../../../lib/routes";
-import { setCurrentOrg } from "../../../../lib/session";
+import { type Me, setCurrentOrg } from "../../../../lib/session";
 import { broadcastSession } from "../../../../lib/session-sync";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 
@@ -57,13 +62,22 @@ export default function InviteView({ token }: { token: string }) {
   const router = useRouter();
   const qc = useQueryClient();
   const errorMessage = useErrorMessage();
+  // Joined: what the page showed when the accept succeeded. From then on the page reads nothing
+  // (the cache is dropped before the new document loads, and a render in between would read the
+  // used invitation again: a 409, #1226) and keeps drawing this until the document is replaced.
+  const [joined, setJoined] = useState<{ invite: InvitationPreview; me: Me | null }>();
   const previewQuery = invitationQuery(token);
   const preview = useQuery({
     ...previewQuery,
     retryOnMount: retryOnMountOf(previewQuery.queryKey),
+    enabled: joined === undefined,
   });
   const meQuery = maybeMeQuery();
-  const me = useQuery({ ...meQuery, retryOnMount: retryOnMountOf(meQuery.queryKey) });
+  const me = useQuery({
+    ...meQuery,
+    retryOnMount: retryOnMountOf(meQuery.queryKey),
+    enabled: joined === undefined,
+  });
   // An accept that found the link dead meanwhile.
   const [dead, setDead] = useState<unknown>();
   const [signup, setSignup] = useState(false);
@@ -93,6 +107,10 @@ export default function InviteView({ token }: { token: string }) {
       else setActionError(errorMessage(e));
       return;
     }
+    // Read nothing more: set before the cache is dropped, so every later render has it
+    if (preview.data !== undefined && me.data !== undefined) {
+      setJoined({ invite: preview.data, me: me.data });
+    }
     // A sign-up signed in; an accept switched the org: the other tabs follow (spec §3.2)
     broadcastSession(input === undefined ? "org-switched" : "signed-in");
     // A new session or org: drop the cache, then load the new document (ruling R4); the button
@@ -101,10 +119,14 @@ export default function InviteView({ token }: { token: string }) {
   }
 
   const preferences = usePreferences();
+  const previewData = joined?.invite ?? preview.data;
+  const meData = joined !== undefined ? joined.me : me.data;
   const failure =
-    dead ??
-    (preview.data === undefined ? preview.error : null) ??
-    (me.data === undefined ? me.error : null);
+    joined !== undefined
+      ? null
+      : (dead ??
+        (preview.data === undefined ? preview.error : null) ??
+        (me.data === undefined ? me.error : null));
   if (failure) {
     const gone = deadLink(failure);
     return (
@@ -134,10 +156,10 @@ export default function InviteView({ token }: { token: string }) {
       </AuthPage>
     );
   }
-  if (preview.data === undefined || me.data === undefined) {
+  if (previewData === undefined || meData === undefined) {
     // The subtitle names the org (it comes with the preview). Signed out (when the session is
     // known), the card ends with the sign-in hint and its two buttons; else with Accept.
-    const signedOut = me.data === null;
+    const signedOut = meData === null;
     return (
       <AuthPage
         title={t("title")}
@@ -150,8 +172,8 @@ export default function InviteView({ token }: { token: string }) {
       />
     );
   }
-  const invite = preview.data;
-  const signedIn = me.data !== null;
+  const invite = previewData;
+  const signedIn = meData !== null;
   return (
     <AuthPage
       title={t("title")}

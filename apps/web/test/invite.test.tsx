@@ -1,4 +1,4 @@
-import { cleanup, screen } from "@testing-library/react";
+import { act, cleanup, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import enCatalog from "../messages/en.json";
@@ -26,6 +26,11 @@ const navigateBrowser = vi.hoisted(() => vi.fn());
 vi.mock("../src/lib/browser", () => ({ navigateBrowser }));
 
 const PAGE = "/invite/cap_inv_tok";
+/** Lets pending renders, effects and reads run. */
+/** The theme choice not taken: clicking it renders the page again. */
+const otherTheme = () =>
+  screen.getAllByRole("radio").find((r) => !(r as HTMLInputElement).checked) as HTMLElement;
+const settle = () => act(() => new Promise((r) => setTimeout(r, 20)));
 
 const msgs = { zh, en } as const;
 const PREVIEW = "/api/v1/invitations/cap_inv_tok";
@@ -70,6 +75,11 @@ describe("接受邀请页（AuthPage）", () => {
       // A new current org: the whole document is reloaded (ruling R4).
       await vi.waitFor(() => expect(navigateBrowser).toHaveBeenCalledWith("/"));
       expect(router.replace).not.toHaveBeenCalled();
+      // #1226: a render before the new document reads nothing again (the used invitation
+      // answers 409)
+      await userEvent.setup().click(otherTheme());
+      await settle();
+      expect(calls.filter((c) => c.method === "GET")).toEqual([]);
       expect(bodyOf(calls.find((c) => c.url === ACCEPT))).toEqual({});
       expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({ orgId: "o9" });
     },
@@ -107,6 +117,12 @@ describe("接受邀请页（AuthPage）", () => {
     await user.type(screen.getByLabelText(m.displayNameLabel), "Carol");
     await user.click(screen.getByRole("button", { name: m.signup }));
     await vi.waitFor(() => expect(navigateBrowser).toHaveBeenCalledWith("/"));
+    // #1226: until the new document arrives the page may render again (here a theme switch); it
+    // never reads the (now used) invitation again: that read answered 409 and logged an error
+    await user.click(otherTheme());
+    await settle();
+    expect(calls.filter((c) => c.method === "GET")).toEqual([]);
+    expect(screen.getByRole("button", { name: m.signup }).getAttribute("aria-busy")).toBe("true");
     expect(bodyOf(calls.find((c) => c.url === ACCEPT))).toEqual({
       login: "carol",
       password: "a-very-long-password",
