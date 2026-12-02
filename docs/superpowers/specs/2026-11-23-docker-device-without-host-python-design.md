@@ -163,7 +163,10 @@ docker run --rm -i --name capybara-helper-<deviceId>-<random> \
   its spool, like today's child: stdin open = alive; EOF (the program exiting or crashing) ends the
   helper and `--rm` removes the container. At start the program removes leftover helper containers
   of its devices (by label; they hold nothing the journal relies on, since the spool's durable
-  state is on the host disk and D re-verifies it).
+  state is on the host disk and D re-verifies it). Cancellation requests forced removal while the
+  Docker client remains attached. If auto-removal is already in progress, the launcher waits for the
+  client and checks that the container is gone. A removal failure is surfaced to callers waiting for
+  cleanup.
 - **Why not the device container.** Running B to D with `docker exec` in the long-lived device
   container would avoid a container start, but that container runs untrusted work as the same uid
   on Linux. B would need a writable skills mount there (an escalated call could then rewrite
