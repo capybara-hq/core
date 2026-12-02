@@ -12,6 +12,7 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
 import { availability } from "../../src/platform/availability.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
@@ -133,6 +134,11 @@ const run = (id: string, input: unknown, ctx: OperationContext = ctxOf(rootId)) 
     },
   );
 };
+
+/** An operation's reads in the conversation's org, as the Platform tool's runner enters it. */
+const inOrg = <T>(fn: () => Promise<T>) => withOrgScope(orgId, fn);
+/** A super admin operation's reads in the platform scope, as the runner enters it. */
+const inPlatform = <T>(fn: () => Promise<T>) => asPlatform("a super admin operation", fn);
 
 const precheck = (id: string, input: unknown, ctx: OperationContext = ctxOf(rootId)) => {
   const o = op(id);
@@ -354,29 +360,45 @@ describe("orgs", () => {
   it("orgs.audit pages this org's audit log like GET /orgs/:orgId/audit (org admins only)", async () => {
     const o = op("orgs.audit");
     expect(o.confirm).toBe("read");
-    expect(o.description).toContain("pass the returned next as params.after");
+    expect(o.description).toContain("Pass the returned asOf");
     expect(availability(o, facts("member")).ok).toBe(false);
     expect(availability(o, facts("admin"))).toEqual({ ok: true });
     // another org's event is never listed
     await sql`INSERT INTO capybara.audit_events (org_id, action, target)
       VALUES (${org2}, 'org.updated', 'beta-only')`.execute(db);
-    const all = (await run("orgs.audit", { limit: 100 })) as {
-      events: { id: string; action: string; target: string | null; viaAgent: boolean }[];
-      next: string | null;
+    type Page = {
+      items: {
+        id: string;
+        action: string;
+        target: string | null;
+        targetLabel: string | null;
+        viaAgent: boolean;
+      }[];
+      total: number;
+      asOf: string;
     };
+    const all = (await inOrg(() => run("orgs.audit", { page: 1, size: 100 }))) as Page;
     // the rename through orgs.update above, by the agent
-    expect(all.events).toContainEqual(
+    expect(all.items).toContainEqual(
       expect.objectContaining({ action: "org.updated", target: orgId, viaAgent: true }),
     );
-    expect(all.events.map((e) => e.target)).not.toContain("beta-only");
-    expect(JSON.stringify(all)).not.toContain("Acme Research");
-    const one = (await run("orgs.audit", { limit: 1 })) as typeof all;
-    expect(one.events).toEqual([all.events[0]]);
-    const after = (await run("orgs.audit", { limit: 1, after: one.next })) as typeof all;
-    expect(after.events).toEqual([all.events[1]]);
-    // the same rows as the route
-    const http = await root({ method: "GET", url: `/api/v1/orgs/${orgId}/audit?limit=100` });
+    expect(all.items.map((e) => e.target)).not.toContain("beta-only");
+    // never the detail (its before / after); the target reads as the org's current name
+    expect(JSON.stringify(all)).not.toMatch(/"after"|"before"|"detail"/);
+    expect(all.items.find((e) => e.action === "org.updated")).toMatchObject({
+      targetLabel: "Acme Research",
+    });
+    const one = (await inOrg(() =>
+      run("orgs.audit", { page: 1, size: 20, action: "org.updated" }),
+    )) as Page;
+    expect(one.items[0]).toEqual(all.items.find((e) => e.action === "org.updated"));
+    // the same answer as the route
+    const http = await root({ method: "GET", url: `/api/v1/orgs/${orgId}/audit?size=100` });
     expect(http.json()).toEqual(all);
+    // the actor options, as the route's
+    const actors = await inOrg(() => run("orgs.audit-actors", {}));
+    const httpActors = await root({ method: "GET", url: `/api/v1/orgs/${orgId}/audit/actors` });
+    expect(httpActors.json()).toEqual(actors);
   });
 });
 
@@ -501,26 +523,29 @@ describe("admin and models", () => {
   it("admin.audit pages the platform-level audit log like GET /admin/audit, without detail", async () => {
     const o = op("admin.audit");
     expect(o.confirm).toBe("read");
-    expect(o.description).toContain("pass the returned next as params.after");
+    expect(o.description).toContain("Pass the returned asOf");
     expect(availability(o, facts("owner")).ok).toBe(false);
     // another org's events are never read through an agent
     expect(o.input.safeParse({ orgId }).success).toBe(false);
-    const all = (await run("admin.audit", { limit: 100 })) as {
-      events: { id: string; action: string; viaAgent: boolean }[];
-      next: string | null;
-    };
+    expect(op("admin.audit-actors").input.safeParse({ orgId }).success).toBe(false);
+    type Page = { items: { id: string; action: string; viaAgent: boolean }[]; asOf: string };
+    const all = (await inPlatform(() => run("admin.audit", { page: 1, size: 100 }))) as Page;
     // the deployment settings change through admin.update-settings above, by the agent
-    expect(all.events).toContainEqual(
+    expect(all.items).toContainEqual(
       expect.objectContaining({ action: "deployment.settings.updated", viaAgent: true }),
     );
     expect(JSON.stringify(all)).not.toContain('"detail"');
-    const one = (await run("admin.audit", { limit: 1 })) as typeof all;
-    expect(one.events).toEqual([all.events[0]]);
-    const after = (await run("admin.audit", { limit: 1, after: one.next })) as typeof all;
-    expect(after.events).toEqual([all.events[1]]);
-    // the same rows as the route
-    const http = await root({ method: "GET", url: "/api/v1/admin/audit?limit=100" });
+    const two = (await inPlatform(() =>
+      run("admin.audit", { page: 2, size: 20, asOf: all.asOf }),
+    )) as Page;
+    expect(two.items).toEqual(all.items.slice(20, 40));
+    // the same answer as the route
+    const http = await root({ method: "GET", url: "/api/v1/admin/audit?size=100" });
     expect(http.json()).toEqual(all);
+    const actors = await inPlatform(() => run("admin.audit-actors", {}));
+    expect((await root({ method: "GET", url: "/api/v1/admin/audit/actors" })).json()).toEqual(
+      actors,
+    );
   });
 
   it("admin.update-settings sets promptSuggestions both ways; null clears it", async () => {

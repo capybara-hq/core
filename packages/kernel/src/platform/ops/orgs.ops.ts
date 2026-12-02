@@ -1,6 +1,6 @@
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 import { z } from "zod";
-import { OrgAuditListQuery } from "../../admin/audit.schemas.js";
+import { OrgAuditActorsQuery, OrgAuditListQuery } from "../../admin/audit.schemas.js";
 import { AuditLogService } from "../../admin/audit-log.service.js";
 import { limitDefaults } from "../../admin/limit-defaults.js";
 import { NetworkAllowanceBody, NetworkAllowanceParams } from "../../admin/org-network.schemas.js";
@@ -853,13 +853,24 @@ export class OrgsOperations implements OnModuleInit {
       defineOperation({
         id: "orgs.audit",
         description:
-          "The audit log of this conversation's org (org admins), newest first: members and invitations, settings, agents, connectors, skills, plugins and extensions in the org, channels, automations. Each event has its id, time, actor (id, name, email; null for the kernel itself), viaToken (done with a personal access token), viaAgent (done through the Platform tool), action and target; never the event's details. action filters by an action name or its prefix (e.g. org.member.). limit is 1 to 100 (default 20); pages by keyset: pass the returned next as params.after (null: no more).",
+          "The audit log of this conversation's org (org admins), newest first: members and invitations, settings, agents, connectors, skills, plugins and extensions in the org, channels, automations. Each event has its id, time, actor (id, name, email; null for the kernel itself or a service token), viaToken (done with an access token), viaAgent (done through the Platform tool), action, target (an id or name), targetLabel (the target's name when known) and targetDeleted (the target no longer exists); never the event's details. Filters, combined: from / to (ISO times, from <= at < to), actor (an account id, system for the kernel itself, or token:<token id>; orgs.audit-actors lists them), action (an action name or its prefix, e.g. org.member.), q (the target's id, or a part of its name: members, agents, connectors, plugins, devices, skills, ...). Paged by page number: page (1-based) and size (20, 50 or 100); the answer has items, total (capped at 10000, totalCapped true above), asOf and newer. Pass the returned asOf with the next pages so they stay the same while new events arrive; newer counts events after asOf. Pages beyond the first 10000 events are refused: narrow the filters instead.",
         input: OrgAuditListQuery.strict(),
-        example: { limit: 20 },
+        example: { page: 1, size: 20, action: "org.member." },
         authz: { orgAction: "org.update" },
         mirrors: ["GET /api/v1/orgs/:orgId/audit"],
         confirm: "read",
         run: (input, ctx) => this.audit.list({ orgId: ctx.orgId }, input),
+      }),
+      defineOperation({
+        id: "orgs.audit-actors",
+        description:
+          "Who acted in this conversation's org's audit log (org admins): accounts (id, name, email; name null when the account is gone) and the org's service tokens (id, name), each sorted by name, at most 200 of each (truncated true when more acted). Use an account id or token:<token id> as orgs.audit's actor filter.",
+        input: OrgAuditActorsQuery.strict(),
+        example: {},
+        authz: { orgAction: "org.update" },
+        mirrors: ["GET /api/v1/orgs/:orgId/audit/actors"],
+        confirm: "read",
+        run: (_input, ctx) => this.audit.actors({ orgId: ctx.orgId }),
       }),
     ]);
   }
