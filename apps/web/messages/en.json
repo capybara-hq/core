@@ -3874,6 +3874,7 @@
         "duration": "Duration"
       },
       "run": {
+        "images": "Images",
         "title": "Run {id}",
         "version": "Agent version",
         "trigger": "Started by",
@@ -3899,6 +3900,7 @@
         "noText": "(no text)"
       },
       "model": {
+        "images": "Images",
         "title": "Model call · {name}",
         "provider": "Provider",
         "model": "Model",
@@ -4627,6 +4629,7 @@
         "total": "7-day total: Runs {runs} · Tokens {tokens} · Est. cost {cost}",
         "totalPartial": "{total}. Some usage has no recorded price.",
         "partialAmount": "{amount} (partial)",
+        "images": "{count, plural, one {# image generated} other {# images generated}}",
         "ranking": {
           "title": "Top organizations",
           "org": "Organization",

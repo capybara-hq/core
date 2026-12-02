@@ -268,7 +268,9 @@ export class TrajectoryService {
     let next: string | null | undefined;
     if (window === undefined) {
       for (let after = 0; ; ) {
-        const page = await this.eventLog.readAfter(conversationId, after, EVENT_PAGE, true);
+        const page = await this.eventLog.readAfter(conversationId, after, EVENT_PAGE, {
+          includeUsagePricing: true,
+        });
         events.push(...page);
         const last = page.at(-1);
         if (page.length < EVENT_PAGE || last === undefined) break;

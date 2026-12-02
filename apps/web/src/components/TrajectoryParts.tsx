@@ -169,6 +169,9 @@ function RunDetail({
           : `${t(`end.${run.end.kind}`)} · ${endDetail(run.end.detail)}`,
     },
     { k: t("tokens"), v: grouped.format(usageTotal(run.totals.usage)) },
+    ...(run.totals.usage.outputImages === undefined
+      ? []
+      : [{ k: t("images"), v: grouped.format(run.totals.usage.outputImages) }]),
     { k: t("cost"), v: recordedCost(run.totals.cost) },
     {
       k: t("calls"),
@@ -249,6 +252,9 @@ function ModelDetail({ call }: { call: TrajectoryModelCall }) {
               cacheWrite: grouped.format(u.cacheWriteTokens),
             }),
     },
+    ...(u?.outputImages === undefined
+      ? []
+      : [{ k: t("images"), v: grouped.format(u.outputImages) }]),
     { k: t("latency"), v: formatSpanDuration(call.latencyMs) },
     { k: t("cost"), v: recordedCost(call.cost) },
     {

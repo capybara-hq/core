@@ -99,10 +99,12 @@ async function seedConversation(
   return id;
 }
 
-async function seedRun(conv: string, at: string): Promise<void> {
+async function seedRun(conv: string, at: string): Promise<string> {
+  const runId = `run-${++seq}`;
   await sql`INSERT INTO capybara.runs
       (id, conversation_id, status, agent_version, trigger_account_id, created_at)
-    VALUES (${`run-${++seq}`}, ${conv}, 'completed', 1, ${ids.account}, ${at})`.execute(raw);
+    VALUES (${runId}, ${conv}, 'completed', 1, ${ids.account}, ${at})`.execute(raw);
+  return runId;
 }
 
 async function seedUsage(
@@ -116,7 +118,8 @@ async function seedUsage(
     cacheWrite?: number;
     cacheWriteByTtl?: unknown;
     priceSnapshot?: unknown;
-    replaySeed?: boolean;
+    runId?: string;
+    outputImages?: number;
   },
 ): Promise<void> {
   const payload = {
@@ -129,10 +132,12 @@ async function seedUsage(
     cacheWriteTokens: u.cacheWrite ?? 0,
     cacheWriteByTtl: u.cacheWriteByTtl,
     priceSnapshot: u.priceSnapshot,
-    replaySeed: u.replaySeed,
+    outputImages: u.outputImages,
   };
-  await sql`INSERT INTO capybara.conversation_events (conversation_id, seq, type, payload, created_at)
-    VALUES (${conv}, ${++seq}, 'usage', ${JSON.stringify(payload)}::jsonb, ${at})`.execute(raw);
+  await sql`INSERT INTO capybara.conversation_events (conversation_id, seq, type, run_id, payload, created_at)
+    VALUES (${conv}, ${++seq}, 'usage', ${u.runId ?? null}, ${JSON.stringify(payload)}::jsonb, ${at})`.execute(
+    raw,
+  );
 }
 
 async function seedEmbedding(orgId: string, at: string, tokens: number, priceSnapshot?: unknown) {
@@ -176,8 +181,8 @@ async function seedTwoOrgs(): Promise<void> {
   const evalConv = await seedConversation("org-a", a.agent, "eval");
   await seedRun(sub, "2026-11-06T09:00:00Z");
   await seedUsage(sub, "2026-11-06T09:00:00Z", { input: 100, output: 10 });
-  await seedRun(evalConv, "2026-11-06T09:30:00Z");
-  await seedUsage(evalConv, "2026-11-06T09:30:00Z", { input: 50, output: 5 });
+  const evalRun = await seedRun(evalConv, "2026-11-06T09:30:00Z");
+  await seedUsage(evalConv, "2026-11-06T09:30:00Z", { input: 50, output: 5, runId: evalRun });
   // 11-08 23:30 UTC = 11-09 07:30 in Shanghai: a run and an unpriced model's usage
   await seedRun(a.conv, "2026-11-08T23:30:00Z");
   await seedUsage(a.conv, "2026-11-08T23:30:00Z", { model: "m2", input: 500, output: 500 });
@@ -209,7 +214,7 @@ const tok = (t: Partial<typeof zero>) => ({ ...zero, ...t });
 
 describe("AdminUsageService.week", () => {
   it("reports immutable currency subtotals and excludes replay seeds", async () => {
-    const { conv } = await seedOrg("pricing", "Pricing");
+    const { conv, agent } = await seedOrg("pricing", "Pricing");
     const priceSnapshot = {
       version: 1,
       status: "priced",
@@ -220,12 +225,18 @@ describe("AdminUsageService.week", () => {
       cacheWritePerMTok: null,
     };
     const date = "2026-11-11T10:00:00Z";
-    await seedUsage(conv, date, { input: 1_000_000, priceSnapshot });
-    await seedUsage(conv, date, {
+    const sourceRun = await seedRun(conv, date);
+    await seedUsage(conv, date, { input: 1_000_000, priceSnapshot, runId: sourceRun });
+    const replayConv = await seedConversation("pricing", agent, "eval");
+    // Older seeders copy the original payload and run ID, including any recorded snapshot.
+    await seedUsage(replayConv, date, { input: 1_000_000, priceSnapshot, runId: sourceRun });
+    await seedUsage(replayConv, date, { input: 200, priceSnapshot });
+    const replayRun = await seedRun(replayConv, date);
+    await seedUsage(replayConv, date, {
       input: 1_000_000,
+      runId: replayRun,
       priceSnapshot: { ...priceSnapshot, currency: "CNY", inputPerMTok: 3 },
     });
-    await seedUsage(conv, date, { input: 1_000_000, priceSnapshot, replaySeed: true });
     await seedUsage(conv, date, { input: 7 });
     await seedPrice("m1", 80, 0);
     const before = await replica().week("UTC");
@@ -255,20 +266,40 @@ describe("AdminUsageService.week", () => {
           date: "2026-11-05",
           runs: 1,
           tokens: tok({ input: 1000, output: 200, cacheRead: 300, cacheWrite: 40 }),
+          images: 0,
           cost: unknownCost,
         },
         // the sub-agent run and the eval replay run both count (D6)
-        { date: "2026-11-06", runs: 2, tokens: tok({ input: 150, output: 15 }), cost: unknownCost },
-        { date: "2026-11-07", runs: 0, tokens: zero, cost: emptyCost },
+        {
+          date: "2026-11-06",
+          runs: 2,
+          tokens: tok({ input: 150, output: 15 }),
+          images: 0,
+          cost: unknownCost,
+        },
+        { date: "2026-11-07", runs: 0, tokens: zero, images: 0, cost: emptyCost },
         {
           date: "2026-11-08",
           runs: 1,
           tokens: tok({ input: 500, output: 500 }),
+          images: 0,
           cost: unknownCost,
         },
-        { date: "2026-11-09", runs: 0, tokens: zero, cost: emptyCost },
-        { date: "2026-11-10", runs: 0, tokens: tok({ embedding: 4000 }), cost: unknownCost },
-        { date: "2026-11-11", runs: 2, tokens: tok({ input: 23, output: 2 }), cost: unknownCost },
+        { date: "2026-11-09", runs: 0, tokens: zero, images: 0, cost: emptyCost },
+        {
+          date: "2026-11-10",
+          runs: 0,
+          tokens: tok({ embedding: 4000 }),
+          images: 0,
+          cost: unknownCost,
+        },
+        {
+          date: "2026-11-11",
+          runs: 2,
+          tokens: tok({ input: 23, output: 2 }),
+          images: 0,
+          cost: unknownCost,
+        },
       ],
       cost: unknownCost,
       orgs: [
@@ -277,11 +308,12 @@ describe("AdminUsageService.week", () => {
           name: "Alpha",
           runs: 5,
           tokens: 1540 + 165 + 1000 + 4000 + 3,
+          images: 0,
           cost: unknownCost,
         },
-        { orgId: "org-b", name: "Beta", runs: 1, tokens: 22, cost: unknownCost },
+        { orgId: "org-b", name: "Beta", runs: 1, tokens: 22, images: 0, cost: unknownCost },
       ],
-      otherOrgs: { count: 0, runs: 0, tokens: 0, cost: emptyCost },
+      otherOrgs: { count: 0, runs: 0, tokens: 0, images: 0, cost: emptyCost },
     });
   });
 
@@ -313,6 +345,7 @@ describe("AdminUsageService.week", () => {
       output: 200,
       cacheRead: 300,
       cacheWrite: 40,
+      outputImages: 3,
       priceSnapshot: rates,
     });
     await seedEmbedding("org-a", at, 4000, { ...rates, inputPerMTok: 0.5, currency: "USD" });
@@ -327,6 +360,8 @@ describe("AdminUsageService.week", () => {
     expect(day?.tokens).toEqual(
       tok({ input: 1100, output: 240, cacheRead: 300, cacheWrite: 40, embedding: 4080 }),
     );
+    expect(day).toHaveProperty("images", 5);
+    expect(week.orgs[0]).toHaveProperty("images", 5);
     expect(day?.cost).toEqual({ amounts: { CNY: 0.00482, USD: 0.002 }, partial: true });
     expect(week.cost).toEqual(day?.cost);
     expect(week.orgs[0]?.cost).toEqual(day?.cost);
@@ -392,15 +427,22 @@ describe("AdminUsageService.week", () => {
       name: "Org 12",
       runs: 1,
       tokens: 1200,
+      images: 0,
       cost: unknownCost,
     });
-    expect(week.otherOrgs).toEqual({ count: 2, runs: 2, tokens: 300, cost: unknownCost });
+    expect(week.otherOrgs).toEqual({
+      count: 2,
+      runs: 2,
+      tokens: 300,
+      images: 0,
+      cost: unknownCost,
+    });
     // no per-account, per-agent or per-conversation numbers (spec §9)
     expect(Object.keys(week).sort()).toEqual(
       ["cost", "days", "from", "orgs", "otherOrgs", "to", "tz"].sort(),
     );
     for (const o of week.orgs)
-      expect(Object.keys(o).sort()).toEqual(["cost", "name", "orgId", "runs", "tokens"]);
+      expect(Object.keys(o).sort()).toEqual(["cost", "images", "name", "orgId", "runs", "tokens"]);
   });
 
   it("serves a second call from the Redis cache, on this replica and on another", async () => {

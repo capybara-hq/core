@@ -723,26 +723,29 @@ describe("整轮回放", () => {
       expect((await finished(run.id)).status).toBe("completed");
       const [result] = await results(run.id);
       expect(result?.status, JSON.stringify(result?.error)).toBe("done");
-      const replay = (result?.candidate as RunReplayResult).conversationId;
+      const replay = (result?.candidate as RunReplayResult | undefined)?.conversationId;
+      if (replay === undefined) throw new Error("Replay result has no conversation");
       const events = await db
         .selectFrom("conversation_events")
-        .select("payload")
+        .select(["payload", "run_id"])
         .where("conversation_id", "=", replay)
         .where("type", "=", "usage")
         .orderBy("seq")
         .execute();
       expect(events.map((event) => event.payload)).toEqual([
         expect.objectContaining({
-          replaySeed: true,
           priceSnapshot: expect.objectContaining({ inputPerMTok: 2 }),
         }),
         expect.objectContaining({
-          replaySeed: true,
           priceSnapshot: expect.objectContaining({ inputPerMTok: 2 }),
         }),
         expect.objectContaining({ priceSnapshot: expect.objectContaining({ inputPerMTok: 5 }) }),
       ]);
-      expect(events[2]?.payload).not.toHaveProperty("replaySeed");
+      expect(events.slice(0, 2).map((event) => event.run_id)).toEqual([
+        "pricing-first",
+        "pricing-first",
+      ]);
+      expect(events[2]?.run_id).not.toBe("pricing-first");
     } finally {
       await db
         .deleteFrom("model_prices")

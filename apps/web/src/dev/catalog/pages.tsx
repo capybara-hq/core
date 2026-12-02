@@ -224,6 +224,7 @@ const USAGE: AdminUsageWeek = {
     date,
     runs,
     tokens: TOKENS(tokens),
+    images: 0,
     cost: { amounts: cost === null ? {} : { CNY: cost }, partial: cost === null },
   })),
   cost: { amounts: { CNY: 78.4 }, partial: true },
@@ -233,6 +234,7 @@ const USAGE: AdminUsageWeek = {
       name: "Acme",
       runs: 402,
       tokens: 10_900_000,
+      images: 0,
       cost: { amounts: { CNY: 39.85 }, partial: false },
     },
     {
@@ -240,6 +242,7 @@ const USAGE: AdminUsageWeek = {
       name: "Globex",
       runs: 213,
       tokens: 6_120_000,
+      images: 0,
       cost: { amounts: { CNY: 22.4 }, partial: false },
     },
     {
@@ -247,6 +250,7 @@ const USAGE: AdminUsageWeek = {
       name: "Initech",
       runs: 118,
       tokens: 3_010_000,
+      images: 0,
       cost: { amounts: {}, partial: true },
     },
     {
@@ -254,6 +258,7 @@ const USAGE: AdminUsageWeek = {
       name: "Umbrella",
       runs: 61,
       tokens: 1_420_000,
+      images: 0,
       cost: { amounts: { CNY: 5.18 }, partial: false },
     },
   ],
@@ -261,6 +266,7 @@ const USAGE: AdminUsageWeek = {
     count: 3,
     runs: 18,
     tokens: 250_000,
+    images: 0,
     cost: { amounts: { CNY: 0.97 }, partial: false },
   },
 };

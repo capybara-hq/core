@@ -357,6 +357,39 @@ describe("buildTrajectory", () => {
     expect(run.totals.cost.amounts.USD).toBeCloseTo(expected, 12);
   });
 
+  it("projects incomplete historical usage safely and keeps image output separate", () => {
+    const { e, events } = log();
+    e(10, "r1", {
+      type: "run_started",
+      payload: {
+        agentVersion: 1,
+        model: { provider: "p", model: "m1" },
+        triggerAccountId: "acc-1",
+      },
+    });
+    e(20, "r1", {
+      type: "usage",
+      payload: {
+        step: 0,
+        purpose: "image",
+        inputTokens: 6.5,
+        cacheReadTokens: "bad",
+        outputImages: 2,
+      },
+    } as unknown as ConversationEventBody);
+    const [run] = buildTrajectory(events);
+    expect(run?.totals).toMatchObject({
+      usage: {
+        inputTokens: 7,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        outputImages: 2,
+      },
+      cost: { amounts: {}, partial: true },
+    });
+  });
+
   it("prices a trajectory's recorded write tiers", () => {
     const events = scenario().map((e) =>
       e.type === "usage" && e.payload.model === "m2"

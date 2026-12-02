@@ -167,13 +167,30 @@ const zeroUsage = (): ModelUsage => ({
   cacheWriteTokens: 0,
 });
 
+/** Stored events can predate today's usage validation. */
+function storedCount(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+  return Math.sign(value) * Math.round(Math.abs(value));
+}
+
 const usageOf = (p: EventPayload<"usage">): ModelUsage => ({
-  inputTokens: p.inputTokens,
-  outputTokens: p.outputTokens,
-  cacheReadTokens: p.cacheReadTokens,
-  cacheWriteTokens: p.cacheWriteTokens,
+  inputTokens: storedCount(p.inputTokens),
+  outputTokens: storedCount(p.outputTokens),
+  cacheReadTokens: storedCount(p.cacheReadTokens),
+  cacheWriteTokens: storedCount(p.cacheWriteTokens),
+  ...(p.outputImages !== undefined && { outputImages: storedCount(p.outputImages) }),
   ...(p.cacheWriteByTtl !== undefined && { cacheWriteByTtl: p.cacheWriteByTtl }),
 });
+
+function sumUsage(total: ModelUsage, usage: ModelUsage): void {
+  total.inputTokens += usage.inputTokens;
+  total.outputTokens += usage.outputTokens;
+  total.cacheReadTokens += usage.cacheReadTokens;
+  total.cacheWriteTokens += usage.cacheWriteTokens;
+  if (usage.outputImages !== undefined) {
+    total.outputImages = (total.outputImages ?? 0) + usage.outputImages;
+  }
+}
 
 /** 一次运行的事件，按 seq 升序。 */
 interface RunEvents {
@@ -487,10 +504,7 @@ function buildRun(
       for (const c of modelOut) {
         totals.modelCalls++;
         if (c.usage === null) continue;
-        totals.usage.inputTokens += c.usage.inputTokens;
-        totals.usage.outputTokens += c.usage.outputTokens;
-        totals.usage.cacheReadTokens += c.usage.cacheReadTokens;
-        totals.usage.cacheWriteTokens += c.usage.cacheWriteTokens;
+        sumUsage(totals.usage, c.usage);
         if (c.cost !== null) addUsageCost(totals.cost, c.cost);
       }
       totals.toolCalls += toolOut.length;
@@ -517,10 +531,7 @@ function buildRun(
 
   for (const c of compactions) {
     const u = usageOf(c.payload);
-    totals.usage.inputTokens += u.inputTokens;
-    totals.usage.outputTokens += u.outputTokens;
-    totals.usage.cacheReadTokens += u.cacheReadTokens;
-    totals.usage.cacheWriteTokens += u.cacheWriteTokens;
+    sumUsage(totals.usage, u);
     addUsageCost(totals.cost, snapshotCost(c.payload.priceSnapshot, u));
   }
 

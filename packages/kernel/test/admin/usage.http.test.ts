@@ -130,6 +130,7 @@ describe("GET /admin/overview/usage", () => {
         name: "O",
         runs: 1,
         tokens: 120,
+        images: 0,
         cost: { amounts: {}, partial: true },
       },
     ]);
@@ -137,6 +138,7 @@ describe("GET /admin/overview/usage", () => {
       count: 0,
       runs: 0,
       tokens: 0,
+      images: 0,
       cost: { amounts: {}, partial: false },
     });
 

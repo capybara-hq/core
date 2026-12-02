@@ -45,9 +45,9 @@ Report image counts separately from the cost of their tokens.
 
 The application captures the rate and currency together in the usage write transaction and
 persists the snapshot with the usage. An idem-key conflict preserves the original snapshot.
-A replay import carries the original snapshot or marks it historical unknown. Tag copied
-usage as a replay seed so it remains visible in the replay trajectory and excluded from
-deployment billing totals. A later price edit, replacement, currency change or deletion
+A replay import carries the original snapshot. Copied usage keeps its original run ID and
+remains visible in the replay trajectory. Deployment billing includes eval usage only when
+the run belongs to that eval conversation. A later price edit, replacement, currency change or deletion
 affects future usage writes only.
 
 The SQL migration only adds the nullable snapshot column to `model_usage`. Existing rows
@@ -67,6 +67,12 @@ usage view. Inspect eval consumers for preview versus recorded usage. A prefligh
 the live model price table still quote current rates and label the result as an estimate. Retain
 the `usage.report` event/job identities and SDK payload contract. Read pricing metadata through an
 internal projection, so the chat stream, log replay and hook inputs keep their existing shapes.
+
+**Replica cutover.** Drain public requests and existing conversation streams from old API
+replicas before starting upgraded writers. Earlier API versions return stored event payloads
+verbatim. Upgraded API replicas project pricing metadata out of public events, and serve the
+new report response shape. Old workers can overlap with upgraded replicas. Their usage writes
+remain readable as historical unknown.
 
 ## 2. Opt-in model budgets and member concurrency
 

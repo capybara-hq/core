@@ -200,6 +200,7 @@ export interface AdminUsageDay {
   /** Runs created that day (sub-agent and eval replay runs included). */
   runs: number;
   tokens: AdminUsageTokens;
+  images: number;
   cost: UsageCost;
 }
 
@@ -210,6 +211,7 @@ export interface AdminUsageOrg {
   runs: number;
   /** Every token kind summed. */
   tokens: number;
+  images: number;
   cost: UsageCost;
 }
 
@@ -225,7 +227,7 @@ export interface AdminUsageWeek {
   days: AdminUsageDay[];
   cost: UsageCost;
   orgs: AdminUsageOrg[];
-  otherOrgs: { count: number; runs: number; tokens: number; cost: UsageCost };
+  otherOrgs: { count: number; runs: number; tokens: number; images: number; cost: UsageCost };
 }
 
 /**

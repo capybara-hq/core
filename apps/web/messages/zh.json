@@ -3862,6 +3862,7 @@
         "duration": "耗时"
       },
       "run": {
+        "images": "图片数",
         "title": "运行 {id}",
         "version": "智能体版本",
         "trigger": "发起人",
@@ -3887,6 +3888,7 @@
         "noText": "（没有文本）"
       },
       "model": {
+        "images": "图片数",
         "title": "模型调用 · {name}",
         "provider": "供应商",
         "model": "模型",
@@ -4615,6 +4617,7 @@
         "total": "7 天合计：运行 {runs} · Token {tokens} · 估算费用 {cost}",
         "totalPartial": "{total}。部分用量没有记录价格。",
         "partialAmount": "{amount}（部分计价）",
+        "images": "生成图片 {count, number} 张",
         "ranking": {
           "title": "组织排行",
           "org": "组织",

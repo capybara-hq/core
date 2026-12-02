@@ -208,21 +208,22 @@ const USAGE = {
     date,
     runs: USAGE_RUNS[i],
     tokens: tok(USAGE_TOKENS[i] as number),
+    images: 0,
     cost: i === 3 ? emptyCost : priced(USAGE_COSTS[i] as number),
   })),
   cost: priced(78.4),
   orgs: [
-    { orgId: "o1", name: "Acme", runs: 600, tokens: 15_000_000, cost: priced(55.2) },
-    { orgId: "o2", name: "Beta", runs: 200, tokens: 6_650_000, cost: unknownCost },
+    { orgId: "o1", name: "Acme", runs: 600, tokens: 15_000_000, images: 0, cost: priced(55.2) },
+    { orgId: "o2", name: "Beta", runs: 200, tokens: 6_650_000, images: 0, cost: unknownCost },
   ],
-  otherOrgs: { count: 3, runs: 12, tokens: 50_000, cost: priced(0.5) },
+  otherOrgs: { count: 3, runs: 12, tokens: 50_000, images: 0, cost: priced(0.5) },
 };
 const EMPTY_USAGE = {
   ...USAGE,
-  days: USAGE_DATES.map((date) => ({ date, runs: 0, tokens: tok(0), cost: emptyCost })),
+  days: USAGE_DATES.map((date) => ({ date, runs: 0, tokens: tok(0), images: 0, cost: emptyCost })),
   cost: emptyCost,
   orgs: [],
-  otherOrgs: { count: 0, runs: 0, tokens: 0, cost: emptyCost },
+  otherOrgs: { count: 0, runs: 0, tokens: 0, images: 0, cost: emptyCost },
 };
 const overviewRoutes = (over: Record<string, () => Response> = {}) => ({
   "GET /api/v1/admin/overview": () => json(200, { orgs: 2, accounts: 7, attentionTotal: 12 }),
@@ -1251,7 +1252,7 @@ describe("/admin 概览（OverviewPage）", () => {
       cost: fill(u.partialAmount, { amount: money(locale, 58.4) }),
     });
     expect(within(box).getByText(fill(u.totalPartial, { total }))).toBeTruthy();
-    // an org without priced tokens is 未定价 too
+    // An organization without recorded rates also shows an unknown cost.
     const ranking = within(box).getByRole("table", { name: u.ranking.title });
     const beta = within(ranking).getByText("Beta").closest("tr") as HTMLElement;
     expect(within(beta).getByText(u.unpriced)).toBeTruthy();
@@ -1288,15 +1289,23 @@ describe("/admin 概览（OverviewPage）", () => {
     },
   );
 
-  it("shows distinct recorded currency subtotals", async () => {
+  it("shows distinct recorded currency subtotals and separate image counts", async () => {
     const u = en.admin.overview.usage;
     const cost = { amounts: { CNY: 78.4, USD: 2.5 }, partial: false };
     stubApi(
-      overviewRoutes({ "GET /api/v1/admin/overview/usage": () => json(200, { ...USAGE, cost }) }),
+      overviewRoutes({
+        "GET /api/v1/admin/overview/usage": () =>
+          json(200, {
+            ...USAGE,
+            cost,
+            days: USAGE.days.map((day, i) => ({ ...day, images: i === 6 ? 5 : 0 })),
+          }),
+      }),
     );
     await renderRouteWithCache("/admin", lastStubRoutes(), { locale: "en" });
     const box = await usageBox(u.title);
     expect(within(box).getByText(/CNY\s*78.40 · USD\s*2.50/)).toBeTruthy();
+    expect(within(box).getByText("5 images generated")).toBeTruthy();
   });
 
   it.each(LOCALES)(

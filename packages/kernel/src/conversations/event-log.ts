@@ -163,11 +163,7 @@ interface EventRow {
 function toEvent(r: EventRow, withUsagePricing = false): ConversationEvent {
   let payload = r.payload;
   if (r.type === "usage" && !withUsagePricing && payload && typeof payload === "object") {
-    const {
-      priceSnapshot: _priceSnapshot,
-      replaySeed: _replaySeed,
-      ...usage
-    } = payload as Record<string, unknown>;
+    const { priceSnapshot: _priceSnapshot, ...usage } = payload as Record<string, unknown>;
     payload = usage;
   }
   return {
@@ -293,7 +289,7 @@ export class EventLog {
     conversationId: string,
     afterSeq: number,
     limit = 500,
-    withUsagePricing = false,
+    options?: { includeUsagePricing?: boolean },
   ): Promise<ConversationEvent[]> {
     const rows = await this.db
       .selectFrom("conversation_events")
@@ -303,7 +299,7 @@ export class EventLog {
       .orderBy("seq")
       .limit(limit)
       .execute();
-    return rows.map((row) => toEvent(row, withUsagePricing));
+    return rows.map((row) => toEvent(row, options?.includeUsagePricing));
   }
 
   /**
@@ -380,7 +376,7 @@ export class EventLog {
     runIds: readonly string[],
     afterSeq: number,
     limit = 500,
-    withUsagePricing = false,
+    options?: { includeUsagePricing?: boolean },
   ): Promise<ConversationEvent[]> {
     if (runIds.length === 0) return [];
     const rows = await this.db
@@ -392,7 +388,7 @@ export class EventLog {
       .orderBy("seq")
       .limit(limit)
       .execute();
-    return rows.map((row) => toEvent(row, withUsagePricing));
+    return rows.map((row) => toEvent(row, options?.includeUsagePricing));
   }
 
   /**

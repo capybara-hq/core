@@ -17,6 +17,7 @@ export interface ModelUsage {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  outputImages?: number;
 }
 
 export interface TrajectoryModelCall {

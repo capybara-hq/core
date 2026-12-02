@@ -307,6 +307,7 @@ const ROUTES: Routes = {
         date: `2026-11-${d}`,
         runs: 10 + i,
         tokens: { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, embedding: 0 },
+        images: 0,
         cost: { amounts: { USD: 0.25 }, partial: false },
       })),
       cost: { amounts: { USD: 1.75 }, partial: false },
@@ -319,7 +320,7 @@ const ROUTES: Routes = {
           cost: { amounts: { USD: 1.75 }, partial: false },
         },
       ],
-      otherOrgs: { count: 0, runs: 0, tokens: 0, cost: { amounts: {}, partial: false } },
+      otherOrgs: { count: 0, runs: 0, tokens: 0, images: 0, cost: { amounts: {}, partial: false } },
     }),
   "GET /api/v1/admin/overview/health": () =>
     json(200, {

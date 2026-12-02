@@ -120,6 +120,7 @@ function UsageWeek({ week, t }: { week: AdminUsageWeek; t: T }) {
   const columns = rankColumns(t, { compact, costText });
   const days = week.days;
   const tokens = days.map(dayTokens);
+  const images = days.reduce((n, day) => n + day.images, 0);
   const total = t("total", {
     runs: count(weekRuns(week)),
     tokens: compact(tokens.reduce((n, v) => n + v, 0)),
@@ -154,6 +155,11 @@ function UsageWeek({ week, t }: { week: AdminUsageWeek; t: T }) {
         <Text variant="prose" tone="muted">
           {week.cost.partial ? t("totalPartial", { total }) : total}
         </Text>
+        {images > 0 && (
+          <Text variant="prose" tone="muted">
+            {t("images", { count: images })}
+          </Text>
+        )}
       </Stack>
       {rows.length > 0 ? (
         <Subsection title={t("ranking.title")} variant="divided">

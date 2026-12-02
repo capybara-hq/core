@@ -58,6 +58,7 @@ export interface UsageDay {
   /** Runs created that day (every run: sub-agent and eval replay runs included, D6). */
   runs: number;
   tokens: UsageTokens;
+  images: number;
   /** Known subtotals by recorded currency and whether any usage lacked a price. */
   cost: UsageCost;
 }
@@ -70,7 +71,7 @@ export interface UsageOrg {
   runs: number;
   /** Every token kind summed, embeddings included. */
   tokens: number;
-  /** As {@link UsageDay.cost}, over the org's week. */
+  images: number /** As {@link UsageDay.cost}, over the org's week. */;
   cost: UsageCost;
 }
 
@@ -92,7 +93,7 @@ export interface AdminUsageWeek {
   /** At most 10, by total tokens descending (then runs, then id). */
   orgs: UsageOrg[];
   /** The orgs with usage outside the top 10, summed; `count` 0 when there are none. */
-  otherOrgs: { count: number; runs: number; tokens: number; cost: UsageCost };
+  otherOrgs: { count: number; runs: number; tokens: number; images: number; cost: UsageCost };
 }
 
 /** `YYYY-MM-DD` of `at` in `tz`. */
@@ -118,6 +119,7 @@ interface TokenRow {
   org_id: string;
   price_snapshot: unknown;
   kind: "conversation" | "embedding" | "image_generation";
+  images: string;
   input: string;
   output: string;
   cache_read: string;
@@ -278,7 +280,8 @@ export function usageQueries(tz: string, from: Date, to: Date) {
              ${tokenSum("inputTokens")} AS input,
              ${tokenSum("outputTokens")} AS output,
              ${tokenSum("cacheReadTokens")} AS cache_read,
-             ${tokenSum("cacheWriteTokens")} AS cache_write
+             ${tokenSum("cacheWriteTokens")} AS cache_write,
+             ${tokenSum("outputImages")} AS images
       FROM usage_rows e
       GROUP BY 1, 2, 3, 4
     )
@@ -286,6 +289,8 @@ export function usageQueries(tz: string, from: Date, to: Date) {
     FROM totals LEFT JOIN breakdowns USING (day, org_id, kind, price_snapshot)
   `;
 
+  // Usage copied from a source case retains its original run ID. Only usage belonging to the
+  // replay conversation's own run reflects a new provider call.
   return {
     tokens: group(sql`
       SELECT ${day("e.created_at")} AS day, c.org_id, 'conversation'::text AS kind,
@@ -293,7 +298,10 @@ export function usageQueries(tz: string, from: Date, to: Date) {
       FROM capybara.conversation_events e
       JOIN capybara.conversations c ON c.id = e.conversation_id
       WHERE e.type = 'usage' AND e.created_at >= ${from} AND e.created_at < ${to}
-        AND e.payload->'replaySeed' IS DISTINCT FROM 'true'::jsonb
+        AND (c.kind <> 'eval' OR EXISTS (
+          SELECT 1 FROM capybara.runs replay_run
+          WHERE replay_run.id = e.run_id AND replay_run.conversation_id = c.id
+        ))
     `),
     runs: sql<RunRow>`
       SELECT ${day("r.created_at")} AS day, c.org_id, count(*) AS runs
@@ -308,7 +316,7 @@ export function usageQueries(tz: string, from: Date, to: Date) {
              jsonb_build_object(
                'inputTokens', u.input_tokens, 'outputTokens', u.output_tokens,
                'cacheReadTokens', u.cache_read_tokens, 'cacheWriteTokens', u.cache_write_tokens,
-               'cacheWriteByTtl', u.cache_write_by_ttl
+               'cacheWriteByTtl', u.cache_write_by_ttl, 'outputImages', u.output_images
              ) AS payload
       FROM capybara.model_usage u
       WHERE u.occurred_at >= ${from} AND u.occurred_at < ${to}
@@ -320,6 +328,7 @@ interface OrgAcc {
   orgId: string;
   runs: number;
   tokens: number;
+  images: number;
   cost: UsageCost;
 }
 
@@ -337,6 +346,7 @@ function summarize(input: { firstDay: string; tokens: TokenRow[]; runs: RunRow[]
       day: {
         date,
         runs: 0,
+        images: 0,
         tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, embedding: 0 },
       },
       cost: emptyUsageCost(),
@@ -346,7 +356,7 @@ function summarize(input: { firstDay: string; tokens: TokenRow[]; runs: RunRow[]
   const org = (orgId: string): OrgAcc => {
     let o = orgs.get(orgId);
     if (!o) {
-      o = { orgId, runs: 0, tokens: 0, cost: emptyUsageCost() };
+      o = { orgId, runs: 0, tokens: 0, images: 0, cost: emptyUsageCost() };
       orgs.set(orgId, o);
     }
     return o;
@@ -372,10 +382,13 @@ function summarize(input: { firstDay: string; tokens: TokenRow[]; runs: RunRow[]
       d.day.tokens.cacheRead += usage.cacheReadTokens;
       d.day.tokens.cacheWrite += usage.cacheWriteTokens;
     }
+    const images = Number(r.images);
+    d.day.images += images;
     addUsageCost(d.cost, cost);
     addUsageCost(weekCost, cost);
     const o = org(r.org_id);
     o.tokens += total;
+    o.images += images;
     addUsageCost(o.cost, cost);
   }
   for (const r of input.runs) {
@@ -402,12 +415,14 @@ function summarize(input: { firstDay: string; tokens: TokenRow[]; runs: RunRow[]
       orgId: o.orgId,
       runs: o.runs,
       tokens: o.tokens,
+      images: o.images,
       cost: roundCost(o.cost),
     })),
     otherOrgs: {
       count: rest.length,
       runs: rest.reduce((s, o) => s + o.runs, 0),
       tokens: rest.reduce((s, o) => s + o.tokens, 0),
+      images: rest.reduce((s, o) => s + o.images, 0),
       cost: roundCost(restCost),
     },
   };
