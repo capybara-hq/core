@@ -4,8 +4,8 @@ import { HostConsentStore } from "../services/host-consent.js";
 /** Printed before a host service is allowed (by --yes or a confirmed prompt). */
 export const HOST_SERVICE_ALLOW_TEXT =
   "A host service runs outside the device sandbox as you, on this machine, with your files, " +
-  "credentials and network, whenever the deployment starts it for you. This allows exactly the " +
-  "files above: an upgrade that changes them asks again.";
+  "credentials and network, whenever this connection's deployment starts it for you. This allows " +
+  "exactly the files above, for this connection only: an upgrade that changes them asks again.";
 
 export const HOST_SERVICE_PROMPT = "Allow? [y/N] ";
 
@@ -13,8 +13,8 @@ export const HOST_SERVICE_NEEDS_YES =
   "Nothing changed. To allow the host service, add --yes (or answer y at the prompt).";
 
 export interface ServicesDeps {
-  /** The machine directory (`~/.config/capybara-device`): the consent file is shared by all connections. */
-  machineDir: string;
+  /** The connection's directory: consent is per device registration. */
+  stateDir: string;
   out: (line: string) => void;
   err: (line: string) => void;
   /** Asks on the terminal; absent when standard input is not one. */
@@ -23,22 +23,21 @@ export interface ServicesDeps {
 
 /**
  * `services list | allow <extension>.<service> | revoke <extension>.<service>`: the owner's
- * consent to host device services on this machine (local agents spec, call 3). `allow` allows
- * the digest a start asked for (shown first, then confirmed); `revoke` removes the consent, and
- * every running program stops the service at its next policy check (a request to it is refused at
- * once).
+ * consent to host device services for one connection (local agents spec, calls 3 and 10b).
+ * `allow` allows the digest a start asked for (shown first, then confirmed); `revoke` removes the
+ * consent, and the connection's running program stops the service at once (its consent watch).
  */
 export async function servicesCommand(
   cmd: Extract<Command, { command: "services" }>,
   deps: ServicesDeps,
 ): Promise<number> {
   const { out, err } = deps;
-  const store = new HostConsentStore(deps.machineDir);
+  const store = new HostConsentStore(deps.stateDir);
   try {
     if (cmd.action === "list") {
       const { allowed, pending } = store.list();
       if (allowed.length === 0 && pending.length === 0) {
-        out("No host services are allowed or waiting for consent on this machine.");
+        out("No host services are allowed or waiting for consent for this connection.");
         return 0;
       }
       out(allowed.length > 0 ? "Allowed:" : "Allowed: none");
@@ -52,8 +51,8 @@ export async function servicesCommand(
       const was = store.revoke(cmd.key);
       out(
         was
-          ? `Revoked ${cmd.key}. A running ${cmd.key} stops within seconds, and its next start asks for consent again.`
-          : `${cmd.key} is not allowed on this machine; nothing changed.`,
+          ? `Revoked ${cmd.key}. A running ${cmd.key} stops now, and its next start asks for consent again.`
+          : `${cmd.key} is not allowed for this connection; nothing changed.`,
       );
       return 0;
     }

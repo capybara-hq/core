@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
 import { withPolicyLock, writePrivate } from "../state.js";
 
-/** The consent file's name in the machine directory (`~/.config/capybara-device`). */
+/** The consent file's name in a connection's directory (`<machineDir>/connections/<deviceId>`). */
 export const HOST_CONSENT_FILE = "host-services.json";
 
 /** The SDK's files digest (`deviceServiceFilesDigest`): `sha256:` and 64 lowercase hex. */
@@ -58,10 +58,11 @@ const isIso = (v: unknown): v is string => typeof v === "string" && !Number.isNa
  * the owner allowed. A start whose files have another digest is not allowed: it is noted as
  * pending, and the owner allows that pending digest with `capybara-device services allow`.
  *
- * The file lives in the machine directory (`~/.config/capybara-device/host-services.json`, 0600),
- * which sandboxed work can neither read nor write; it is read fresh on every check (the CLI and the
- * running program are different processes) and every read-modify-write runs under the policy lock
- * of that directory. A file that is not a private regular file of this user, or not in the format,
+ * The file lives in the connection's directory (`<machineDir>/connections/<deviceId>/
+ * host-services.json`, 0600): consent is per device registration, so another connection on the
+ * same machine needs its own. Sandboxed work can neither read nor write that directory. The file is
+ * read fresh on every check (the CLI and the running program are different processes) and every
+ * read-modify-write runs under the connection's policy lock. A file that is not a private regular file of this user, or not in the format,
  * allows nothing.
  */
 export class HostConsentStore {

@@ -83,10 +83,11 @@ Host services (macOS host devices) are plugin services that run outside the devi
 you, with your login environment, for platform plugins that declare them. One starts only after
 you allowed it on this machine: a start that is not allowed is noted as waiting, `services list`
 shows it with the digest of its files, and `services allow <extension>.<service>` allows exactly
-those files (an upgrade that changes them asks again). The consent lives in the machine directory
-(`host-services.json`, 0600, shared by every connection). `services revoke` removes it: a running
-service is refused further requests at once and stopped at the program's next policy check. Host
-services keep running through idle suspensions and new instances, and stop when the program ends.
+those files (an upgrade that changes them asks again). Consent is per connection (device
+registration): it lives in the connection directory (`host-services.json`, 0600), and the
+`services` commands take `-c` like the others. `services revoke` removes it: the running program
+stops the service at once (it watches the file, connected or not). Host services keep running
+through idle suspensions and new instances, and stop when the program ends.
 
 State lives in `$XDG_CONFIG_HOME/capybara-device` (default `~/.config/capybara-device`), the
 machine directory: `machine.json` (format version), `run/` (the control sockets, 0700) and one

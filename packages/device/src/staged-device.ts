@@ -387,7 +387,8 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       ),
   });
   // a host service runs outside the sandbox as the machine's user with the owner's login
-  // environment, only with the owner's consent kept in the machine directory (macOS host devices)
+  // environment, only with the owner's consent kept in this connection's directory (consent is
+  // per device registration; macOS host devices)
   const hostServices = mode === "os" && platform === "darwin";
   const hostLauncher = hostServiceLauncher({ loginEnv: loginEnvironment() });
   const services = new ServiceSupervisor({
@@ -395,7 +396,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     workspace: hostRoots.workspace,
     launcher: () => (mode === "os" && platform === "darwin" ? serviceLauncher : undefined),
     hostLauncher: () => (hostServices ? hostLauncher : undefined),
-    hostConsent: new HostConsentStore(stateRoot),
+    hostConsent: new HostConsentStore(stateDir),
     installCache,
     warn: o.log ?? ((line) => console.error(line)),
   });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants, realpathSync } from "node:fs";
+import { constants, type FSWatcher, realpathSync, watch } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -13,7 +13,7 @@ import {
   unlink,
 } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
-import { dirname, isAbsolute, join, normalize } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import {
   DEVICE_SERVICE_ID_RE,
   DEVICE_SERVICE_INSTALL_ENV,
@@ -48,6 +48,12 @@ const TMP_NAME = "tmp";
 const DIGEST_NAME = ".files-digest";
 /** A provider's opaque digest of a service's files (`service.ensure` `filesDigest`). */
 export const FILES_DIGEST_RE = /^[A-Za-z0-9:_-]{1,128}$/;
+
+/**
+ * How often the consent of running host services is checked besides the consent file's change
+ * notifications (a file system without them, a missed one).
+ */
+export const HOST_CONSENT_POLL_MS = 2_000;
 
 /** How long a started service has to create its socket before the start fails. */
 export const SERVICE_READY_TIMEOUT_MS = 15_000;
@@ -282,6 +288,10 @@ export interface ServiceSupervisorOptions {
   hostLauncher?: () => ServiceLauncher | undefined;
   /** The owner's consent to host services; without it every host spec is refused. */
   hostConsent?: HostConsentStore;
+  /** The poll interval of the consent watch ({@link HOST_CONSENT_POLL_MS}). */
+  hostConsentPollMs?: number;
+  /** A test seam: false runs no consent watch (the reconcile and connection checks remain). */
+  hostConsentWatch?: boolean;
   /** The private alias root of the short socket path strategy ({@link servicePaths}). */
   socketAliasRoot?: string;
   readyTimeoutMs?: number;
@@ -450,7 +460,8 @@ export function checkRelativePath(p: string, what: string): string {
  * checked before anything is stopped or written and again on the files read back right before the
  * launch. Its lifetime is not the sandbox's: instance creates, machine stops and suspensions
  * ({@link ServiceSupervisor.stopAll} without `includeHost`) leave it running; an explicit stop, a
- * revoked consent (the next reconcile, or the next connection to it) and this program's end stop it.
+ * revoked consent (at once, through the consent watch, connected or not) and this program's end
+ * stop it.
  */
 export class ServiceSupervisor {
   private readonly running = new Map<string, Running>();
@@ -460,6 +471,10 @@ export class ServiceSupervisor {
   private readonly startCtl = new Map<string, { ctl: AbortController; host: boolean }>();
   private readonly aliasRoot: string;
   private readonly now: () => Date;
+  /** The consent watch, while a host service runs ({@link watchHostConsent}). */
+  private consentWatch: { close(): void } | undefined;
+  /** A consent check is running: a notification meanwhile is covered by the next poll. */
+  private consentChecking = false;
 
   constructor(private readonly o: ServiceSupervisorOptions) {
     this.aliasRoot = o.socketAliasRoot ?? defaultSocketAliasRoot();
@@ -739,8 +754,9 @@ export class ServiceSupervisor {
    * with every owner reconcile (the connection's periodic policy check): a sandbox grant is fixed
    * when the worker starts, so a narrowed ceiling must end the process, and the next `ensure`
    * starts it again under the new one. A host service has no grant: it is stopped once the
-   * owner's consent no longer names the files it runs (`capybara-device services revoke`, or a
-   * consent file it cannot trust). A service whose start is in flight is left to that start.
+   * owner's consent no longer names the files it runs ({@link stopRevokedHostServices}, also run
+   * by the consent watch whether or not the device is connected). A service whose start is in
+   * flight is left to that start.
    */
   async reconcile(signal: AbortSignal): Promise<void> {
     const launcher = this.o.launcher();
@@ -777,6 +793,77 @@ export class ServiceSupervisor {
   }
 
   /**
+   * Stops (never restarts) every running host service whose files the owner's consent no longer
+   * names (`capybara-device services revoke`, an upgrade's digest never allowed, a consent file it
+   * cannot trust). A service whose start is in flight is left to that start, which checks the
+   * consent itself.
+   */
+  async stopRevokedHostServices(): Promise<void> {
+    const revoked = [...this.running].filter(
+      ([name, r]) =>
+        r.spec.host === true &&
+        !this.starting.has(name) &&
+        this.o.hostConsent?.isAllowed(name, r.filesDigest) !== true,
+    );
+    await Promise.all(
+      revoked.map(async ([name, r]) => {
+        if (this.running.get(name) !== r) return;
+        r.stopping = true;
+        await r.proc.stop(SERVICE_STOP_GRACE_MS);
+        await r.gone;
+      }),
+    );
+    if (![...this.running.values()].some((r) => r.spec.host === true)) this.unwatchHostConsent();
+  }
+
+  /**
+   * Watches the consent while a host service runs, on this program's own clock: a change of the
+   * consent file (its directory's notifications: the file is replaced by a rename) and a poll
+   * every {@link HOST_CONSENT_POLL_MS} run {@link stopRevokedHostServices}, so a revoke stops the
+   * service at once whether or not the device is connected (the owner reconcile runs only while
+   * it is).
+   */
+  private watchHostConsent(): void {
+    const store = this.o.hostConsent;
+    if (this.consentWatch || !store || this.o.hostConsentWatch === false) return;
+    const name = basename(store.file);
+    const check = () => {
+      if (this.consentChecking) return;
+      this.consentChecking = true;
+      void this.stopRevokedHostServices()
+        .catch((error: unknown) =>
+          this.o.warn?.(`Cannot check the host service consent: ${(error as Error).message}`),
+        )
+        .finally(() => {
+          this.consentChecking = false;
+        });
+    };
+    let watcher: FSWatcher | undefined;
+    try {
+      watcher = watch(dirname(store.file), { persistent: false }, (_event, file) => {
+        if (file === null || file === name || file.startsWith(`${name}.`)) check();
+      });
+      watcher.on("error", () => watcher?.close());
+    } catch {
+      // no notifications here: the poll alone
+      watcher = undefined;
+    }
+    const timer = setInterval(check, this.o.hostConsentPollMs ?? HOST_CONSENT_POLL_MS);
+    timer.unref();
+    this.consentWatch = {
+      close() {
+        watcher?.close();
+        clearInterval(timer);
+      },
+    };
+  }
+
+  private unwatchHostConsent(): void {
+    this.consentWatch?.close();
+    this.consentWatch = undefined;
+  }
+
+  /**
    * Stops every sandboxed service (a new instance, a machine stop) and, with `includeHost`, every
    * host service too (the program's end). Host services outlive the sandbox's lifecycle: an idle
    * suspension, a new generation or a machine stop never ends them (local agents spec, call 5).
@@ -791,6 +878,7 @@ export class ServiceSupervisor {
         .filter(([, r]) => opts.includeHost || r.spec.host !== true)
         .map(([name]) => this.stop(name, signal)),
     );
+    if (opts.includeHost) this.unwatchHostConsent();
   }
 
   /**
@@ -885,8 +973,8 @@ export class ServiceSupervisor {
       );
     const r = this.running.get(name);
     if (!r) throw new ServiceNotRunningError(name);
-    // a host service whose consent was revoked is stopped at the next reconcile: no request
-    // reaches it meanwhile
+    // a host service whose consent was revoked is never reached, even in the moment before the
+    // consent watch stops it
     if (r.spec.host === true && !this.o.hostConsent?.isAllowed(name, r.filesDigest)) {
       r.stopping = true;
       await r.proc.stop(SERVICE_STOP_GRACE_MS);
@@ -1168,6 +1256,7 @@ export class ServiceSupervisor {
         `The device service ${spec.name} did not start: ${(error as Error).message}${tail ? `; its output ends: ${tail}` : ""}`,
       );
     }
+    if (spec.host === true) this.watchHostConsent();
     return this.status(spec.name);
   }
 

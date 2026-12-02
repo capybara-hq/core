@@ -47,6 +47,13 @@ describe("parseCommandLine", () => {
       key: "ext.agents",
     });
     expect(parseCommandLine(["services", "list"])).toEqual({ command: "services", action: "list" });
+    // consent is per connection: -c names it like every per-connection command
+    expect(parseCommandLine(["services", "revoke", "ext.agents", "-c", "dev-a"])).toEqual({
+      command: "services",
+      action: "revoke",
+      key: "ext.agents",
+      connection: "dev-a",
+    });
   });
 
   it("refuses services allow nodot", () => {
