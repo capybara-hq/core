@@ -693,7 +693,6 @@ async function launchingTask(
       trigger_account_id: f.accountId,
       description: "d",
       command: "sleep 600",
-      sid: null,
       output_path: `/workspace/.capybara/tasks/${id}.out`,
       status: "running",
       deadline_at: new Date(Date.now() + 3_600_000),

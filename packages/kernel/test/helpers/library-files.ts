@@ -166,12 +166,3 @@ export async function seedAttachedFile(
     return id;
   });
 }
-
-/**
- * Runs the 0190 data copy (`file_library_copy`) over everything: chat attachments, delivered
- * artifacts (`artifact_created` events) and shares written the old way become library files,
- * blobs and conversation references, exactly as the deploy migrated them. Idempotent.
- */
-export async function migrateLegacyFiles(db: KernelSchemaDb): Promise<void> {
-  await sql`SELECT capybara.file_library_copy('-infinity'::timestamptz)`.execute(db);
-}

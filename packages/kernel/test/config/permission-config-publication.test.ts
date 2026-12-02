@@ -259,7 +259,6 @@ it("startup and activation leave retired settings and device network choices unt
         owner_kind: "personal",
         owner_account_id: o.accountId,
         mode: "sandbox",
-        outer_network: JSON.stringify({ kind: "allowlist", hosts: ["old.example"] }),
       })
       .execute(),
   );

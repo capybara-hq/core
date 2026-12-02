@@ -175,7 +175,6 @@ export async function toCloudDevice(
     .updateTable("devices")
     .set({
       provider: CLOUD_PROVIDER,
-      outer_network: JSON.stringify({ kind: "allowlist", hosts: [] }),
       network_mode: "allowlist",
       network_hosts: "[]",
       ...(opts.sandboxMode && { mode: "sandbox" as const }),

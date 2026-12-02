@@ -338,11 +338,11 @@ describe("read purge", () => {
     const gone = await storeOk("old");
     const kept = await storeOk("recent");
     const live = await storeOk("c1");
-    // A historical chat row can outlive its conversation until the metadata contract runs.
+    // The read purge leaves other attachment purposes alone, even on a deleted conversation.
     await sql`INSERT INTO capybara.attachments
       (id, org_id, conversation_id, account_id, name, content_type, size, object_key, status, purpose)
-      VALUES ('chat-1', ${ORG}, 'old', 'a1', 'a.png', 'image/png', 1, 'attachments/chat-1',
-        'ready', 'chat')`.execute(raw);
+      VALUES ('avatar-1', ${ORG}, 'old', 'a1', 'a.png', 'image/png', 1, 'agent-avatars/avatar-1',
+        'ready', 'agent-avatar')`.execute(raw);
 
     expect(await service().purgeRead()).toBe(1);
     expect(await row(gone.attachmentId)).toBeUndefined();
@@ -351,7 +351,7 @@ describe("read purge", () => {
       expect(await row(id)).toBeDefined();
       expect(stored(`read-images/${id}`)).toBe(true);
     }
-    expect(await row("chat-1")).toBeDefined();
+    expect(await row("avatar-1")).toBeDefined();
 
     // the hours are read at run time (hot)
     attachments = { readPurgeAfterHours: 1 };

@@ -8,8 +8,7 @@ import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 
 /**
  * The hand-written Kysely types (`src/db/kernel-schema.ts`) against a freshly migrated database:
- * Every table and active column of schema `capybara` is declared with matching nullability.
- * Two retired columns remain in PostgreSQL until the pre-release contract migration.
+ * Every table and column of schema `capybara` is declared with matching nullability.
  *
  * Kysely types are compile-time only and TypeScript 7 ships no JS compiler API, so the test reads
  * the source text: `KernelDatabase` maps table -> interface, each interface member is `name: type`.
@@ -385,10 +384,9 @@ describe("kernel-schema.ts matches the migrated database", () => {
     expect(compareTables(declared, actual)).toEqual([]);
   });
 
-  it("declares every active column with matching nullability", () => {
+  it("declares every column with matching nullability", () => {
     const { databaseOnly, problems } = compareColumns(declaredTables(), actual);
-    // Slice 6 drops these columns and removes the expected database-only entries.
-    expect(databaseOnly).toEqual(["extension_org_configs.config", "file_shares.object_key"]);
+    expect(databaseOnly).toEqual([]);
     expect(problems).toEqual([]);
     // Every declared column participates in the nullability comparison.
     expect(unclassified).toEqual([]);
