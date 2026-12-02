@@ -46,6 +46,7 @@ import {
   startKernel,
   type TestKernel,
   waitFor,
+  waitForRunJobDone,
 } from "../helpers/runs.js";
 
 /**
@@ -710,7 +711,9 @@ describe("the idle compaction job", () => {
     expect(events.map((e) => e.type)).toContain("compaction_failed");
     expect(events.some((e) => e.type === "compaction_summary")).toBe(false);
 
-    // the next turn arms again (the step calls are allowed); its job meets the failure
+    // The terminal row is visible while the worker still holds the conversation lock.
+    // Wait for the job to release it before posting the independent next turn.
+    await waitForRunJobDone(db, k.app.get(RunJobs).queue(), idleRunId);
     await turn(orgId, conv, "echo:again");
     const next = await armedData(conv);
     expect(next.runId).not.toBe(data.runId);
