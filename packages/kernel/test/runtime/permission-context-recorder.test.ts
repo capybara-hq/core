@@ -3,6 +3,7 @@ import { SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { newTaskId } from "../../src/background/launch.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
@@ -37,6 +38,7 @@ import { PermissionTransitions } from "../../src/sandbox/permission-transitions.
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
+import { seedAcknowledgedTask } from "../helpers/background-reservation.js";
 import { truncateTables } from "../helpers/db.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { gate, startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
@@ -329,26 +331,23 @@ describe("recorded permission context recorder", () => {
   it("a profile change records a new context without touching an admitted task's starting grant or claiming it stopped", async () => {
     const f = await seedContext(k, raw);
     await record(f);
-    const taskId = randomUUID();
+    const taskId = newTaskId();
+    await seedAcknowledgedTask(raw, {
+      id: taskId,
+      orgId: f.orgId,
+      conversationId: f.rootId,
+      triggerAccountId: f.accountId,
+      deviceId: f.deviceId,
+      runId: f.runId,
+      workingRoot: "/work",
+    });
     await f.db
-      .insertInto("background_tasks")
-      .values({
-        id: taskId,
-        org_id: f.orgId,
-        conversation_id: f.rootId,
-        sandbox_conversation_id: f.rootId,
-        run_id: f.runId,
-        call_id: randomUUID(),
-        trigger_account_id: f.accountId,
-        description: "tests",
-        command: "pnpm test",
-        output_path: "/tmp/out",
-        deadline_at: new Date(Date.now() + 3_600_000),
-        device_id: f.deviceId,
+      .updateTable("background_tasks")
+      .set({
         profile_revision: 0,
-        working_root: "/work",
         network_authority: JSON.stringify({ hosts: [], source: { kind: "base" } }),
-      } as never)
+      })
+      .where("id", "=", taskId)
       .execute();
     const task = () =>
       f.db.selectFrom("background_tasks").selectAll().where("id", "=", taskId).executeTakeFirst();
@@ -365,7 +364,7 @@ describe("recorded permission context recorder", () => {
     ]);
     // the started task keeps its starting grant, revision and state; nothing says it stopped
     expect(await task()).toEqual(before);
-    expect(before?.status).toBe("running");
+    expect(before).toMatchObject({ status: "running", launch_state: "acknowledged" });
     const text = permissionContextText(events[1]?.payload as never);
     expect(text).toContain("Work already started keeps its starting permissions.");
     expect(text).not.toMatch(/\bstopped\b/);
