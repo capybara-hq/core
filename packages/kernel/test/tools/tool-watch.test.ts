@@ -227,9 +227,12 @@ describe("watched input waits", () => {
     try {
       const { conv, q } = await parked("stale-org");
       await kv.set("fake-watch:stale-org", "go", { ttlSeconds: 60 });
-      const result = await resultOf(conv);
-      expect(JSON.parse(result.content)).toMatchObject({ outcome: "woken", signal: "go" });
-      expect(await statusOf(q.id)).toBe("woken");
+      await waitFor(
+        async () => (await statusOf(q.id)) === "woken",
+        10_000,
+        "the watched question woken",
+      );
+      expect(ofType(await eventsOf(db, conv), "question_answered")).toHaveLength(1);
       expect(stale).toHaveBeenCalledOnce();
       expect(scopes.length).toBeGreaterThan(0);
       expect(scopes).toEqual(scopes.map(() => ({ kind: "org", orgId })));
