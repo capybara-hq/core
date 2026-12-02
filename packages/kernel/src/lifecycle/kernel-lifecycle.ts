@@ -18,7 +18,6 @@ import { ChannelOutbound } from "../channels/outbound.js";
 import type { KernelConfig } from "../config/schema.js";
 import { PromptSuggestionQueue } from "../conversations/prompt-suggestions.js";
 import { TitleQueue } from "../conversations/titles.js";
-import { migrate } from "../db/migrator.js";
 import { ExtensionBlobs } from "../extensions/blobs.js";
 import {
   type BootstrapEntryResult,
@@ -53,7 +52,7 @@ import { rlsEnforceProblem } from "../infra/database/rls-role.js";
 import { GracefulShutdown } from "../infra/lifecycle/graceful-shutdown.service.js";
 import { ReplicaPresence } from "../infra/presence/replica-presence.js";
 import { KERNEL_BUS, KERNEL_LOGGER, KERNEL_POOL, REDIS } from "../infra/tokens.js";
-import { KERNEL_MIGRATIONS_DIR, KERNEL_SCHEMA } from "../kernel.js";
+import { prepareKernelDatabase } from "../kernel.js";
 import type { KernelLogger } from "../log.js";
 import { GatewayRole } from "../roles/gateway-role.js";
 import { WorkerRole } from "../roles/worker-role.js";
@@ -233,11 +232,7 @@ export class KernelLifecycle
     }
     // In flight for the stop: aborted when the shutdown begins, which then waits for its session to end
     await this.shutdown.trackInFlight(
-      migrate(
-        config.db.url,
-        { schema: KERNEL_SCHEMA, dir: KERNEL_MIGRATIONS_DIR },
-        { connectTimeoutMs: config.db.connectTimeoutMs, signal: this.shutdown.signal },
-      ),
+      prepareKernelDatabase(config.db, { pool: this.pool, signal: this.shutdown.signal }),
     );
     this.checkpoint();
     const publication = await this.shutdown.trackInFlight(

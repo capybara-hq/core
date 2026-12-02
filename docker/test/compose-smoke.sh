@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Smoke test for docker/compose.yaml, run from scratch with locally built images:
-#   1. first `up` without an admin password file: init migrates and bootstraps (downloads the two
+#   1. prepare PostgreSQL roles, then first `up` without an admin password file: init migrates
+#      as the schema owner and unsets the owner URL before bootstrap (downloads the two
 #      plugins bootstrap.json pins from npm and installs them, once) but creates no admin (web setup hint), the
 #      setup wizard is open and requires CAPYBARA_SETUP_TOKEN (refused without it, works with
 #      it), every service becomes healthy, two worker replicas (--scale worker=2);
@@ -42,7 +43,7 @@ PW="compose-smoke-password-123"
 ADMIN="root"
 
 dc() { docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE" "$@"; }
-dc14() { docker compose -p "$PROJECT14" --env-file "$ENV_FILE" -f "$COMPOSE" -f "$TMP/pg14.yaml" "$@"; }
+dc14() { CAPYBARA_DB__MIGRATION_URL= docker compose -p "$PROJECT14" --env-file "$ENV_FILE" -f "$COMPOSE" -f "$TMP/pg14.yaml" "$@"; }
 
 cleanup() {
   local code=$?
@@ -73,12 +74,17 @@ SETUP_TOKEN="$(hex 16)"
 WEB_PORT="$(node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => {
   console.log(s.address().port); s.close(); });')"
 # Local images: no registry prefix, tag "test" (the tags docker/test/{kernel,web}-image.sh use).
+OWNER_PASSWORD="$(hex 24)"
 cat >"$ENV_FILE" <<EOF
 CAPYBARA_IMAGE_PREFIX=
 CAPYBARA_VERSION=test
 CAPYBARA_WEB_PORT=$WEB_PORT
 CAPYBARA_PUBLIC_URL=http://localhost:$WEB_PORT
 POSTGRES_PASSWORD=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
+CAPYBARA_DB_OWNER_PASSWORD=$OWNER_PASSWORD
+CAPYBARA_DB_RUNTIME_PASSWORD=$(hex 24)
+CAPYBARA_DB_EXTENSIONS_PASSWORD=$(hex 24)
+CAPYBARA_DB__MIGRATION_URL=postgres://capybara_owner:$OWNER_PASSWORD@postgres:5432/capybara
 CAPYBARA_MASTER_KEY=$(head -c 32 /dev/urandom | base64)
 CAPYBARA_S3_ACCESS_KEY=$(hex 12)
 CAPYBARA_S3_SECRET_KEY=$(hex 24)
@@ -168,13 +174,17 @@ bootstrap_once() {
     || fail "skills-core is not a builtin catalog item"
 }
 
-echo "==> first up, no admin password file (init migrates and bootstraps)"
+echo "==> prepare separate database logins"
+dc --profile db-roles run --rm -T db-roles
+echo "==> first up, no admin password file (init migrates as the owner and bootstraps after unsetting its URL)"
 dc up -d --scale worker=2
 wait_healthy postgres valkey seaweedfs api worker gateway web
 [ "$(init_exit)" = "0" ] || fail "init exited with $(init_exit)"
 init_log_has "web setup page" || fail "init did not print the web setup hint"
 init_log_has "object-store-s3 $(pin object-store-s3): installed" || fail "init did not bootstrap object-store-s3"
-init_log_has "Bootstrap done" || fail "init did not finish the bootstrap step"
+init_log_has "Bootstrap done" || fail "init did not finish bootstrap with the migration URL unset"
+[ "$(psql_q "SELECT tableowner FROM pg_tables WHERE schemaname = 'capybara' AND tablename = 'orgs'")" = "capybara_owner" ] \
+  || fail "init did not migrate as the schema owner"
 # "Ran once" is the DB count (bootstrap_once), not the log: init's log accumulates across restarts
 bootstrap_once
 echo "    init bootstrapped object-store-s3 (required, enabled)"

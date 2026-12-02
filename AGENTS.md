@@ -100,7 +100,11 @@ Each line is the rule you must not miss; the skill has the rest.
   RLS policy (`org_scope` through `rls_admits(org_id)`; RLS stays disabled until phase 5) in the same
   migration (`check:org-filter`).
   [writing-migrations](.agents/skills/writing-migrations/SKILL.md)
-- **Config:** env prefix `CAPYBARA_`, nesting with `__`, env wins; extension deployment config may
+- **Config:** env prefix `CAPYBARA_`, nesting with `__`, env wins. Database URLs are secret and
+  non-hot. `db.url` is the runtime connection, `db.migrationUrl` is passed only to the one-shot
+  core migrator, and `db.extensionsUrl` is the shared extension login. Serving and administrative
+  processes with split roles verify the migration journal read-only before using the runtime URL.
+  Extension deployment config may
   also live in PG (env > file / Nacos > PG > default); invalid extension config never fails startup.
   Deployment fields are org-overridable by default; `platformOnly(schema)` (`x-platform-only`) marks
   a field or the whole schema platform-only (hidden from orgs); there is no `config.org`: orgs

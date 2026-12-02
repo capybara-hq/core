@@ -9,7 +9,9 @@ The defaults of secret fields do not appear in this document.
 | Key | Env var | Type | Default | Hot | Secret | Description |
 | --- | --- | --- | --- | --- | --- | --- |
 | `platform.name` | `CAPYBARA_PLATFORM__NAME` | `string` | optional | yes | no | The platform's display name (1 to 64 characters): the product name people see in the web app, the installed web app and native clients (GET /api/v1/meta), IM bot replies, git gateway messages, OAuth client registrations and the attribution defaults; unset: Capybara |
-| `db.url` | `CAPYBARA_DB__URL` | `string` | required | no | yes | PostgreSQL connection URL |
+| `db.url` | `CAPYBARA_DB__URL` | `string` | required | no | yes | PostgreSQL runtime connection URL |
+| `db.migrationUrl` | `CAPYBARA_DB__MIGRATION_URL` | `string` | optional | no | yes | PostgreSQL owner connection URL for capybara migrate only |
+| `db.extensionsUrl` | `CAPYBARA_DB__EXTENSIONS_URL` | `string` | optional | no | yes | PostgreSQL connection URL for the shared extension login |
 | `db.poolMax` | `CAPYBARA_DB__POOL_MAX` | `number` | `10` | no | no | Maximum PostgreSQL pool size |
 | `db.connectTimeoutMs` | `CAPYBARA_DB__CONNECT_TIMEOUT_MS` | `number` | `5000` | no | no | PostgreSQL connect timeout in milliseconds |
 | `db.idleTimeoutMs` | `CAPYBARA_DB__IDLE_TIMEOUT_MS` | `number` | `60000` | no | no | How long an idle PostgreSQL connection stays in the pool, in milliseconds |
