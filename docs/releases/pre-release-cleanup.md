@@ -83,11 +83,10 @@ of descendants. The cutover converts retained histories for the current reader.
    device bindings on the candidate and its ancestors and devices from the candidate's sandbox
    operations. Preserve the retained chat. Close the selected conversations' tabs and clear their
    saved per-conversation state on those devices. If the service cannot clear that state separately,
-   stop the old service instance, set aside its restore state so it cannot reload, and re-pair with
-   a fresh service session before it resumes. Use the provider's equivalent service reset for a
-   managed device. Preserve device workspaces and backing storage. Confirm the old state cannot be
-   restored, since a fresh credential by itself leaves saved tabs intact. Postpone the migration
-   if cleanup cannot be confirmed.
+   stop the service that owns the tabs, set aside its restore state so it cannot reload, and start
+   it with a fresh service session. Use the provider's equivalent service reset for a managed
+   device. Keep the device's pairing, workspace and backing storage. Confirm the old tabs and
+   per-conversation state cannot be restored before proceeding.
 
 3. **Stop writers and take a full database dump.** Let any remaining legacy device work finish
    or confirm it stopped on the old installation. Stop all old kernel replicas, the web,
@@ -137,17 +136,42 @@ of descendants. The cutover converts retained histories for the current reader.
 2. Run `capybara bootstrap` against the existing PostgreSQL and Redis to install or upgrade the
    pinned plugins. Start the new API, worker, gateway and web, then confirm the intended providers
    are available in the affected orgs. Keep regular use paused while checking the cutover.
-3. Check and resave platform and org permissions under the current keys. Recreate devices on their
-   intended providers using **New device** on the Devices page. Upgrade the local device clients to
-   the version for the new deployment, pair with `capybara-device login --url <deployment-url>`
-   and start the new connections. Check each device's network and each local connection's owner
-   ceiling and project reach against the intended settings before allowing work. See
-   [Connected devices](../deploy/README.md#connected-devices) and the
-   [device CLI](../../packages/device/README.md).
-4. **Verify in production and local dev before resuming normal use.** Select one newly created
-   device on its intended provider in a conversation and confirm a sandboxed workspace read
-   succeeds. Confirm one newly paired local device is connected and can serve a normal workspace
-   read from a conversation. Open and continue a retained conversation and check its replay.
+3. **Resume existing devices.** Migrations 0208, 0210 and 0211 preserve device IDs, provider
+   bindings, current device instances and local pairing credentials. 0208 carries inherited
+   allowlists into the current network settings. 0210 removes selected conversations and their
+   state, so devices whose tabs were cleared in step 2 of the history cutover can still serve
+   other conversations. 0211 drops obsolete permission snapshots and retirement records. Devices
+   on available providers keep working with their existing settings and credentials, subject to
+   the current permission limits.
+
+   - Check and resave platform and org permissions under the current keys. On the Devices page,
+     check **Network access** against the intended settings. Review each local connection's owner
+     ceiling and project reach. Upgrade stopped local clients in place and start them with their
+     saved connections.
+   - If a local device stays **Offline**, check `capybara-device status` and the client or service
+     logs. Start the client if it is stopped and resolve any connection or version errors. If
+     the saved credential is missing or the client reports revocation, run
+     `capybara-device login --url <deployment-url>`, select the same device if it still exists,
+     then restart the client or its installed service. See
+     [Connected devices](../deploy/README.md#connected-devices) and the
+     [device CLI](../../packages/device/README.md).
+   - If a device is **Unavailable**, check whether its original provider is installed and on in
+     the org. Bring that provider back if possible. Use **New device** only if the old device was
+     deleted or its provider is permanently gone. For example, any device still bound to
+     `@local` was already made unavailable by the provider removal in 0177. An operator with
+     read access across orgs can identify those records with this query.
+
+     ```sql
+     SELECT org_id, id, name
+     FROM capybara.devices
+     WHERE deleted_at IS NULL AND provider = '@local'
+     ORDER BY org_id, id;
+     ```
+
+4. **Verify in production and local dev before resuming normal use.** Confirm a sandboxed workspace
+   read from a conversation on one existing managed device and one existing connected local
+   device. If you replaced or re-paired any devices, check a workspace read on those devices too.
+   Open and continue a retained conversation and check its replay.
 
 ## Rollback
 
