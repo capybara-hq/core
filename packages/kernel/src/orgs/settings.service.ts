@@ -732,10 +732,9 @@ export class OrgSettingsService {
     const nextProfiles = patch.allowedProfiles ?? before.allowedProfiles.platform;
     const nextReach = patch.projectReach ?? before.projectReach.platform;
     if (
-      (patch.allowedProfiles != null &&
-        patch.allowedProfiles.some(
-          (profile) => !before.allowedProfiles.platform.includes(profile),
-        )) ||
+      patch.allowedProfiles?.some(
+        (profile) => !before.allowedProfiles.platform.includes(profile),
+      ) ||
       (patch.projectReach != null &&
         narrowerProjectReach(patch.projectReach, before.projectReach.platform) !==
           patch.projectReach)
@@ -756,15 +755,10 @@ export class OrgSettingsService {
         "Open /settings/security on the web to widen the organization security settings",
       );
     await this.updateIn(orgId, patch, actor, token, auditDetail, undefined);
-    if (patch.allowedProfiles !== undefined)
-      await this.ceilings.reconcileAllowedProfilesLocked(
-        { orgId },
-        "org",
-        before.allowedProfiles.platform,
-      );
-    if (patch.projectReach !== undefined && nextReach !== before.projectReach.effective) {
-      const previousReach = before.projectReach.effective;
-      const reachTightened = narrowerProjectReach(previousReach, nextReach) !== previousReach;
+    const previousReach = before.projectReach.effective;
+    const reachChanged = patch.projectReach !== undefined && nextReach !== previousReach;
+    const reachTightened = narrowerProjectReach(previousReach, nextReach) !== previousReach;
+    if (reachChanged) {
       await this.ceilings.publishLocked(
         { orgId },
         "org",
@@ -773,6 +767,12 @@ export class OrgSettingsService {
         reachTightened,
       );
     }
+    if (patch.allowedProfiles !== undefined || (reachChanged && !reachTightened))
+      await this.ceilings.reconcileAllowedProfilesLocked(
+        { orgId },
+        "org",
+        before.allowedProfiles.platform,
+      );
   }
 
   /** Whether prompt suggestions run for the org now: one read of the platform and of the org. */

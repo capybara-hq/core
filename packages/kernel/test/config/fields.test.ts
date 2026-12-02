@@ -58,6 +58,8 @@ describe("configFields", () => {
       "devices.defaultProvider",
       "devices.network.default",
       "devices.network.ceiling",
+      "devices.allowedProfiles",
+      "devices.projectReach.ceiling",
       "devices.maxPersonal",
       "devices.dialIn.reconnectGraceSeconds",
       "evals.orgConcurrency",
