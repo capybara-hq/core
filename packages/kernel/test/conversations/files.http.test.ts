@@ -100,7 +100,7 @@ let orgId: string;
 let ownerId: string;
 
 beforeEach(async () => {
-  await truncateTables(raw, "capybara.sandboxes, capybara.accounts, capybara.orgs");
+  await truncateTables(raw, "capybara.accounts, capybara.orgs");
   const accounts = accountsFor(db);
   ownerId = (await accounts.createLocal({ login: "owner", password: PW, displayName: "O" })).id;
   const otherId = (await accounts.createLocal({ login: "other", password: PW, displayName: "X" }))

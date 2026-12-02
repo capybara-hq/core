@@ -93,8 +93,7 @@ Who sets the sandbox (each layer can only narrow the one above):
   default, or `off`), `devices.network.default` and `devices.network.ceiling` (`open` by default,
   or `allowlist`), the host list `sandbox.limits.allowHosts` and the kill switch
   `sandbox.limits.egress: none`. They can be set in the startup config (environment, file or Nacos,
-  which wins) or in the admin console. The old keys `devices.autoMode` and `devices.fullAccess` are
-  refused at startup with a conversion message (see [Upgrading](../deploy/upgrade.md)).
+  which wins) or in the admin console.
 - **Org admin**: the org settings `outsideSandbox` (follow the platform, or off) and
   `deviceNetwork` (`default`, `ceiling`, and the host list as a delta over the platform's:
   `base`, `extraHosts`, `excludedHosts`). Only a person widens them in the web, never an API token

@@ -763,7 +763,7 @@ describe("createFromBytes (a Platform write's file)", () => {
 });
 
 describe("清理", () => {
-  it("expired unused avatar uploads go with their objects; chat rows are the file library's and stay", async () => {
+  it("expired unused avatar uploads go with their objects while library blobs stay", async () => {
     const stale = await withOrgScope(orgId, () =>
       k.app.get(AttachmentsService).createFromBytes(orgId, ownerId, "agent-avatar", {
         name: "old.png",
@@ -771,20 +771,14 @@ describe("清理", () => {
         bytes: new Uint8Array(PNG),
       }),
     );
-    // The pre-contract database can still hold a chat row naming a library blob.
-    const chat = await withOrgScope(orgId, () =>
+    const fileId = await withOrgScope(orgId, () =>
       seedLibraryFile(k.app, orgId, ownerId, {
         name: "draft.png",
         contentType: "image/png",
         bytes: PNG,
       }),
     );
-    const key = await blobKeyOf(db, chat);
-    await sql`INSERT INTO capybara.attachments
-      (id, org_id, account_id, name, content_type, size, object_key, status, purpose)
-      VALUES (${chat}, ${orgId}, ${ownerId}, 'draft.png', 'image/png', ${PNG.length}, ${key}, 'ready', 'chat')`.execute(
-      db,
-    );
+    const key = await blobKeyOf(db, fileId);
     const fresh = await withOrgScope(orgId, () =>
       k.app.get(AttachmentsService).createFromBytes(orgId, ownerId, "agent-avatar", {
         name: "new.png",
@@ -795,12 +789,12 @@ describe("清理", () => {
     await db
       .updateTable("attachments")
       .set({ expires_at: sql<Date>`now() - interval '1 hour'` })
-      .where("id", "in", [stale.id, chat])
+      .where("id", "=", stale.id)
       .execute();
 
     expect(await k.app.get(AttachmentsService).deleteExpired()).toBe(1);
     const left = await db.selectFrom("attachments").select("id").execute();
-    expect(left.map((r) => r.id).sort()).toEqual([chat, fresh.id].sort());
+    expect(left.map((r) => r.id)).toEqual([fresh.id]);
     const store = k.app.get(StorageService).kernel(orgId);
     expect(await store.head(`agent-avatars/${stale.id}`)).toBeNull();
     expect(await store.head(key)).not.toBeNull();

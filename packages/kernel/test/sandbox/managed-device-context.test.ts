@@ -878,7 +878,6 @@ describe("cloud installed evidence in the real lifecycle", () => {
     await f.db
       .updateTable("devices")
       .set({
-        outer_network: JSON.stringify({ kind: "allowlist", hosts }),
         network_mode: "allowlist",
         network_hosts: JSON.stringify(hosts),
       })

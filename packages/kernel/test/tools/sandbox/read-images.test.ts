@@ -41,7 +41,7 @@ import type { BuiltinTool } from "../../../src/tools/registry.js";
 import { truncateTables } from "../../helpers/db.js";
 import { onlyBuiltins } from "../../helpers/disabled-tools.js";
 import { accountsFor } from "../../helpers/identity.js";
-import { migrateLegacyFiles, seedAttachedFile } from "../../helpers/library-files.js";
+import { seedAttachedFile, seedDeliveredFile } from "../../helpers/library-files.js";
 import { testMembers } from "../../helpers/members.js";
 import { MODEL_FAKE } from "../../helpers/model-plugins.js";
 import { captureProviderRequests } from "../../helpers/provider-capture.js";
@@ -905,28 +905,11 @@ describe("Read: large files by file_id are read only up to the limit", () => {
   it("an artifact: a range read of the cap", async () => {
     const size = 12 * 1024 * 1024;
     const conv = await createConv(owner, orgId, viewerId);
-    const artifactId = randomUUID();
-    const objectKey = `artifacts/${conv}/${artifactId}`;
-    await k.app.get(StorageService).kernel(orgId).put(objectKey, textOf(size), {
+    const { artifactId, objectKey } = await seedDeliveredFile(k.app, orgId, conv, {
+      name: "big.log",
       contentType: "text/plain",
-      size,
+      bytes: textOf(size),
     });
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "artifact_created",
-        payload: {
-          artifactId,
-          name: "big.log",
-          contentType: "text/plain",
-          size,
-          objectKey,
-          sourcePath: "/workspace/big.log",
-          callId: "call-deliver",
-        },
-      },
-    ]);
-    // a delivery logged before the file library, migrated by 0190
-    await migrateLegacyFiles(db);
     const storage = k.app.get(StorageService);
     const kernel = storage.kernel.bind(storage);
     const ranges: unknown[] = [];

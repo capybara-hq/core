@@ -82,8 +82,8 @@ selected history owns unsettled sandbox operations or pending conversation delet
 Before stopping writers, soft-delete eligible candidate chats through the ordinary deletion
 path and wait for their device notices to drain. For a child-only deletion, preserve its parent
 and clear the affected device service state as described in the
-[upgrade guide](../../deploy/upgrade.md#conversation-history-cutover-0210). Take a full PostgreSQL
-dump after stopping writers and before applying 0210. Rollback restores that dump and the
+[release notes](../../releases/pre-release-cleanup.md#conversation-history-cutover-0210). Take a full
+PostgreSQL dump after stopping writers and before applying 0210. Rollback restores that dump and the
 previous images, since 0210 also rewrites retained history. Confirm operators can retrieve the
 export and publish the criteria and actual export locations in the release notes.
 
@@ -101,7 +101,10 @@ test clean installation with disposable test stores. The SQL contract deletes le
 (`launch_state = 'legacy'`), legacy sandbox rows, rc chat attachment rows, `tier:%` automation
 grants, retired org `plugin-config:%` secrets, and markers or owed rows for the removed jobs. It drops
 `file_shares.object_key`, `extension_org_configs.config` and the legacy-only schema retired by
-the slices, including the obsolete file copy function and retirement/freeze ledgers. Keep
+the slices, including the obsolete file copy function and retirement/freeze ledgers. It drops
+the 0210 receipt after its guard has run. The verified manifests remain outside the database.
+The contract refuses to remove live file or share metadata left uncopied by 0191 and transfers
+any pending directed event still owed only by a retired sweep job to the current dispatcher. Keep
 `device_instance_destructions`, which the current operation reconciler reads, as the durable
 record of confirmed instance destruction. Every destructive statement has an immediately
 preceding `-- capybara:allow-destructive <reason>` comment. Applied migrations stay immutable.
@@ -112,9 +115,11 @@ Upgrade production and the local dev stack in place, keeping the existing Postgr
 and object storage intact. Preserve accounts, organizations, files, collaboration data, and
 conversation history outside the deletion set.
 
-1. Stop the rc kernel replicas and device clients.
-2. Correct the deployment configuration using the slice 2 pre-release findings.
-3. Export and verify the selected transcripts as described above.
+1. Check the deployment configuration against the slice 2 pre-release findings.
+2. Preview the export, settle selected work, soft-delete eligible chats and confirm device
+   cleanup while the rc kernel and relevant device clients are running.
+3. Stop all writers, take and verify a full PostgreSQL dump, then write and verify the final
+   transcript export and receipt as described above.
 4. Run the new version's normal migration chain on the existing database through
    `0208_convert_stored_permission_settings.sql`, `0210_normalize_conversation_history.sql`
    and `0211_pre_release_cleanup.sql`. The migrations preserve stored permission restrictions,
@@ -125,7 +130,7 @@ conversation history outside the deletion set.
 6. In each environment, verify one newly created device and one newly paired local device
    through their normal entry points, then resume use.
 
-Publish this sequence in the release notes accompanying slice 6.
+Follow the [release notes accompanying slice 6](../../releases/pre-release-cleanup.md).
 
 ## PR order
 

@@ -85,12 +85,7 @@ import { TOOL_WATCH_TIMINGS } from "../../src/tools/tool-watch-queue.js";
 import { createFakeSandbox } from "../fixtures/plugins/device-fake/index.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
-import {
-  blobKeyOf,
-  markFileDeleted,
-  migrateLegacyFiles,
-  seedLibraryFile,
-} from "../helpers/library-files.js";
+import { blobKeyOf, markFileDeleted, seedLibraryFile } from "../helpers/library-files.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { captureProviderRequests } from "../helpers/provider-capture.js";
 import {
@@ -2356,36 +2351,22 @@ describe("reconstructRequest：基线零漂移", () => {
     const info = await modelInfo("model-fake", "fake-v");
     const agentId = await createAgent({ provider: "model-fake", model: "fake-v" });
     const conv = await createConv(owner, orgId, agentId);
-    // an upload finalized before the file library: a ready, unsent chat attachment, then the copy
-    const id = randomUUID();
-    const head = await k.app
-      .get(StorageService)
-      .kernel(orgId)
-      .put(`attachments/${id}`, PNG, { contentType: "image/png", size: PNG.length });
-    await db
-      .insertInto("attachments")
-      .values({
-        id,
-        org_id: orgId,
-        account_id: ownerId,
-        name: "migrated.png",
-        content_type: "image/png",
-        size: PNG.length,
-        object_key: `attachments/${id}`,
-        status: "ready",
-        etag: head.etag ?? null,
-        expires_at: sql<Date>`now() + interval '24 hours'`,
-      })
-      .execute();
-    await migrateLegacyFiles(db);
-    expect(await blobKeyOf(db, id)).toBe(`attachments/${id}`);
+    const id = await seedLibraryFile(
+      k.app,
+      orgId,
+      ownerId,
+      { name: "migrated.png", contentType: "image/png", bytes: PNG },
+      { status: "ready", key: (fileId) => `attachments/${fileId}` },
+    );
+    const key = await blobKeyOf(db, id);
+    expect(key).toBe(`attachments/${id}`);
+    const etag = (await k.app.get(StorageService).kernel(orgId).head(key))?.etag;
+    expect(etag).toBeDefined();
     await postWithFiles(conv, "media: look", [id]);
     await waitForTerminal(db, conv, 1, 30_000);
     const snap = await snapshotOf(conv);
     const first = modelCalls(toEvents(snap))[0] as ModelCallEvent;
-    expect(first.payload.request.media).toEqual([
-      { attachmentId: id, outcome: "bytes", etag: head.etag },
-    ]);
+    expect(first.payload.request.media).toEqual([{ attachmentId: id, outcome: "bytes", etag }]);
     await expectZeroDrift(conv, snap);
 
     // the person deletes the file from the library: the bytes stay, the ref no longer resolves
@@ -2453,33 +2434,19 @@ describe("reconstructRequest：基线零漂移", () => {
     const conv = await createConv(owner, orgId, agentId);
     const xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     const xlsxBytes = Buffer.from("PK\u0003\u0004sheet");
-    // bound chat attachments and the user_message old code logged for them
-    const legacy: { id: string; name: string; type: string; bytes: Buffer }[] = [
-      { id: randomUUID(), name: "old.png", type: "image/png", bytes: PNG },
-      { id: randomUUID(), name: "old.xlsx", type: xlsx, bytes: xlsxBytes },
-    ];
-    for (const a of legacy) {
-      const head = await k.app
-        .get(StorageService)
-        .kernel(orgId)
-        .put(`attachments/${a.id}`, a.bytes, { contentType: a.type, size: a.bytes.length });
-      await db
-        .insertInto("attachments")
-        .values({
-          id: a.id,
-          org_id: orgId,
-          account_id: ownerId,
-          conversation_id: conv,
-          name: a.name,
-          content_type: a.type,
-          size: a.bytes.length,
-          object_key: `attachments/${a.id}`,
-          status: "ready",
-          etag: head.etag ?? null,
-        })
-        .execute();
+    // These files already have the library rows written by the copy, with their original keys.
+    const legacy = [
+      { id: randomUUID(), name: "old.png", contentType: "image/png", bytes: PNG },
+      { id: randomUUID(), name: "old.xlsx", contentType: xlsx, bytes: xlsxBytes },
+    ] as const;
+    for (const file of legacy) {
+      await seedLibraryFile(k.app, orgId, ownerId, file, {
+        id: file.id,
+        status: "ready",
+        key: (fileId) => `attachments/${fileId}`,
+      });
     }
-    const [img, sheet] = legacy as [(typeof legacy)[0], (typeof legacy)[0]];
+    const [img, sheet] = legacy;
     const [logged] = await k.app.get(EventLog).append(conv, [
       {
         type: "user_message",
@@ -2516,7 +2483,20 @@ describe("reconstructRequest：基线零漂移", () => {
       .where("seq", "=", String(logged?.seq))
       .executeTakeFirstOrThrow();
     expect(JSON.stringify(stored.payload)).not.toContain('"fileId"');
-    await migrateLegacyFiles(db);
+    await withOrgScope(orgId, () =>
+      db
+        .insertInto("conversation_files")
+        .values(
+          legacy.map((file) => ({
+            conversation_id: conv,
+            file_id: file.id,
+            org_id: orgId,
+            role: "attached" as const,
+            first_seq: logged?.seq,
+          })),
+        )
+        .execute(),
+    );
     const refs = await db
       .selectFrom("conversation_files")
       .select(["file_id", "first_seq"])

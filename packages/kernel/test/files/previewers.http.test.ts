@@ -9,14 +9,18 @@ import {
   type TestS3,
 } from "@capybara-hq/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { EventLog } from "../../src/conversations/event-log.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import type { PreviewProbeState } from "../fixtures/plugins/preview-fake/index.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
-import { migrateLegacyFiles, seedLibraryFile } from "../helpers/library-files.js";
+import {
+  blobKeyOf,
+  seedAttachedFile,
+  seedDeliveredFile,
+  seedLibraryFile,
+} from "../helpers/library-files.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -109,41 +113,8 @@ beforeEach(async () => {
   delete probe().read;
 });
 
-/**
- * Stores an object and logs its `artifact_created` the way `Deliver` did before the file library,
- * then runs the 0190 copy (a delivery migrated with its id and key).
- */
-async function deliver(
-  name: string,
-  bytes: Buffer,
-  contentType: string,
-  loggedSize = bytes.byteLength,
-): Promise<string> {
-  const artifactId = randomUUID();
-  const objectKey = `artifacts/${conv}/${artifactId}`;
-  await k.app
-    .get(StorageService)
-    .kernel(orgId)
-    .put(objectKey, bytes, {
-      contentType,
-      size: bytes.byteLength,
-      signal: AbortSignal.timeout(10_000),
-    });
-  await k.app.get(EventLog).append(conv, [
-    {
-      type: "artifact_created",
-      payload: {
-        artifactId,
-        name,
-        contentType,
-        size: loggedSize,
-        objectKey,
-        sourcePath: `/workspace/${name}`,
-        callId: `call-${name}`,
-      },
-    },
-  ]);
-  await migrateLegacyFiles(db);
+async function deliver(name: string, bytes: Buffer, contentType: string): Promise<string> {
+  const { artifactId } = await seedDeliveredFile(k.app, orgId, conv, { name, bytes, contentType });
   return artifactId;
 }
 
@@ -330,33 +301,11 @@ describe("file-preview@1", () => {
 
   it("an attachment sent in the conversation is previewed like a delivered file", async () => {
     await enable();
-    const id = randomUUID();
-    const objectKey = `attachments/${id}`;
-    const bytes = Buffer.from("PK docx bytes");
-    await k.app
-      .get(StorageService)
-      .kernel(orgId)
-      .put(objectKey, bytes, {
-        contentType: DOCX,
-        size: bytes.byteLength,
-        signal: AbortSignal.timeout(10_000),
-      });
-    await db
-      .insertInto("attachments")
-      .values({
-        id,
-        org_id: orgId,
-        conversation_id: conv,
-        account_id: ownerId,
-        name: "Sent.docx",
-        content_type: DOCX,
-        size: bytes.byteLength,
-        object_key: objectKey,
-        status: "ready",
-      })
-      .execute();
-    // sent before the file library, migrated by 0190
-    await migrateLegacyFiles(db);
+    const id = await seedAttachedFile(k.app, orgId, conv, ownerId, {
+      name: "Sent.docx",
+      contentType: DOCX,
+      bytes: Buffer.from("PK docx bytes"),
+    });
     expect((await previewers(id)).body.previewers.map((p) => p.id)).toEqual(["docx", "docx-page"]);
     const r = await preview(id, "docx");
     expect(r.statusCode, r.body).toBe(200);
@@ -376,37 +325,18 @@ describe("file-preview@1", () => {
 
   it("an attachment whose object changed after finalize is refused by every preview path", async () => {
     await enable();
-    const id = randomUUID();
-    const objectKey = `attachments/${id}`;
+    const id = await seedAttachedFile(k.app, orgId, conv, ownerId, {
+      name: "Sent.docx",
+      contentType: DOCX,
+      bytes: Buffer.from("PK original"),
+    });
+    const objectKey = await blobKeyOf(db, id);
     const store = k.app.get(StorageService).kernel(orgId);
-    const put = (bytes: Buffer) =>
-      store.put(objectKey, bytes, {
-        contentType: DOCX,
-        size: bytes.byteLength,
-        signal: AbortSignal.timeout(10_000),
-      });
-    await put(Buffer.from("PK original"));
-    const etag = (await store.head(objectKey))?.etag ?? null;
-    expect(etag).not.toBeNull();
-    await db
-      .insertInto("attachments")
-      .values({
-        id,
-        org_id: orgId,
-        conversation_id: conv,
-        account_id: ownerId,
-        name: "Sent.docx",
-        content_type: DOCX,
-        size: 11,
-        object_key: objectKey,
-        status: "ready",
-        etag,
-      })
-      .execute();
-    await migrateLegacyFiles(db);
+    expect((await store.head(objectKey))?.etag).toBeTruthy();
     expect((await previewers(id)).status).toBe(200);
     // replaced with other bytes of the same size after finalize
-    await put(Buffer.from("PK replaced"));
+    const replacement = Buffer.from("PK replaced");
+    await store.put(objectKey, replacement, { contentType: DOCX, size: replacement.byteLength });
     const listed = await previewers(id);
     expect(listed.status).toBe(410);
     expect(errCode(listed.r)).toBe("conversation.artifact_removed");

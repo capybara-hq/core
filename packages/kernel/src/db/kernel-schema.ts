@@ -32,7 +32,6 @@ import type {
   TaskRunStatus,
 } from "../automations/types.js";
 import type { AccountAvatar } from "../identity/account-avatar.js";
-import type { DeviceNetwork } from "../sandbox/modes.js";
 import type { StartingExecutionGrants } from "../sandbox/operation-authority-types.js";
 import type { AuthorityEpochVector } from "../sandbox/permission-authority-epochs.js";
 import type {
@@ -1097,14 +1096,14 @@ export interface AttachmentsTable {
   pages: number | null;
   created_at: Ts;
   expires_at: TsNullable;
-  /** 0024：上传用途（技能包不能绑定到消息）。 */
-  purpose: ColumnType<AttachmentPurpose, AttachmentPurpose | undefined, AttachmentPurpose>;
+  /** Attachment purposes are explicit on insert. */
+  purpose: AttachmentPurpose;
   /** 0068: the agent whose profile uses this avatar upload (set once, when it is saved). */
   agent_id: ColumnType<string | null, string | null | undefined, string | null>;
 }
 
 /**
- * What an attachment row is for: a chat attachment, a skill package zip, an agent avatar image, or
+ * What an attachment row is for: a skill package zip, an agent avatar image, or
  * (0163) an image the builtin Read stored with the calling conversation.
  */
 export type AttachmentPurpose = "skill-package" | "agent-avatar" | "read";
@@ -1217,11 +1216,6 @@ export interface BackgroundTasksTable {
   trigger_account_id: string;
   description: string;
   command: string;
-  /**
-   * A legacy row's session id (0071); NULL on every managed row. Never written after insert: no
-   * launch records a SID any more (permission activation W5-P2), so updates are refused by type.
-   */
-  sid: ColumnType<string | null, string | null | undefined, never>;
   output_path: string;
   status: ColumnType<
     "running" | "completed" | "failed" | "stopped" | "timed_out" | "lost",
@@ -1235,18 +1229,13 @@ export interface BackgroundTasksTable {
   deadline_at: Date | string;
   /** NULL while the launch is reserved but not started (0071). */
   sandbox_created_at: Date | string | null;
-  kill_pending: ColumnType<boolean, boolean | undefined, boolean>;
   read_offset: ColumnType<string, number | string | undefined, number | string>;
   /** Set while a stop is under way (0072); the poller skips such a task. */
   stopping_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
   /** 0088, renamed in 0105: the device the task runs in. */
   device_id: ColumnType<string | null, string | null | undefined, string | null>;
-  /** 0152: the durable launch state of a managed task; `legacy` for SID rows. */
-  launch_state: ColumnType<
-    BackgroundLaunchState,
-    BackgroundLaunchState | undefined,
-    BackgroundLaunchState
-  >;
+  /** 0152: the durable launch state of a managed task. */
+  launch_state: BackgroundLaunchState;
   operation_id: NullableText;
   input_digest: NullableText;
   run_execution_id: NullableText;
@@ -1291,56 +1280,15 @@ export interface BackgroundTasksTable {
   >;
   /** 0184: that failure's message, clipped. */
   cancel_failure_detail: NullableText;
-  /** 0157: the exact incarnation a legacy dispatch was admitted for; null on historical rows. */
-  legacy_dispatch_provider: NullableText;
-  legacy_dispatch_generation: NullableText;
-  /** 0157: whether a legacy launch may have dispatched its command (see the migration). */
-  legacy_dispatch: ColumnType<
-    "unknown" | "reserved" | "dispatched",
-    "unknown" | "reserved" | "dispatched" | undefined,
-    "unknown" | "reserved" | "dispatched"
-  >;
 }
 
-/** 0152: see the migration for the meaning of each state. */
+/** 0152: see the migration for the meaning of each managed launch state. */
 export type BackgroundLaunchState =
-  | "legacy"
   | "pending"
   | "dispatched"
   | "acknowledged"
   | "cancel-pending"
   | "terminal";
-
-/** 0023_sandboxes.sql: the legacy per-conversation sandbox; kept only for the cleanup job (0088). */
-export interface LegacySandboxesTable {
-  conversation_id: string;
-  org_id: string;
-  provider: string;
-  /** 提供方的 `SandboxHandle`；creating 时为 NULL。 */
-  handle: ColumnType<
-    { id: string; [k: string]: unknown } | null,
-    string | null | undefined,
-    string | null
-  >;
-  status: "creating" | "running" | "suspended" | "destroyed";
-  last_used_at: Ts;
-  running_since: TsNullable;
-  created_at: Ts;
-  suspended_at: TsNullable;
-  destroyed_at: TsNullable;
-  /** 防护号：锁内的每次 status / handle 写入都按它比较并加一。 */
-  generation: ColumnType<number, number | undefined, number>;
-  /** 曾经成功创建过实例（只会置 true）。 */
-  had_instance: ColumnType<boolean, boolean | undefined, boolean>;
-  /** 换提供方时留下的旧实例。 */
-  prev_provider: string | null;
-  prev_handle: ColumnType<
-    { id: string; [k: string]: unknown } | null,
-    string | null | undefined,
-    string | null
-  >;
-  sweep_failed_at: TsNullable;
-}
 
 type InstanceHandle = ColumnType<
   { id: string; [k: string]: unknown } | null,
@@ -1364,14 +1312,6 @@ export interface DevicesTable {
   demoted_from_provider: ColumnType<string | null, string | null | undefined, string | null>;
   /** 0131: a cloud device's narrowing switch (`sandbox`); null follows the platform and the org. */
   mode: ColumnType<"sandbox" | null, "sandbox" | null | undefined, "sandbox" | null>;
-  /** 0154: a cloud device's owner Full ceiling (B1 snapshot); null: not snapshotted yet. */
-  owner_full_access: ColumnType<boolean | null, boolean | null | undefined, boolean | null>;
-  /** 0154: a cloud device's outer network (B1 snapshot); null: not snapshotted yet. */
-  outer_network: ColumnType<DeviceNetwork | null, string | null | undefined, string | null>;
-  /** 0154: the provenance of the B1 snapshot. */
-  permission_migration: ColumnType<unknown, string | null | undefined, string | null>;
-  /** 0154: the applied limits must be established before any operation is admitted. */
-  permission_reconcile_required: ColumnType<boolean, boolean | undefined, boolean>;
   /** 0165: a cloud device's sandbox network choice; null follows the org, `none` is closed. */
   network_mode: ColumnType<
     "open" | "allowlist" | "none" | null,
@@ -2223,62 +2163,6 @@ export interface DeviceGenerationHighWaterTable {
   updated_at: Ts;
 }
 
-export interface LegacyLaunchFreezeTable {
-  id: "platform";
-  frozen_at: Generated<Date>;
-  frozen_by: string;
-  /** Migration 0158: when the freeze's enumeration last completed stable; null before. */
-  enumerated_at: TsNullable;
-}
-
-export interface DeviceRetirementObligationsTable {
-  id: Generated<string>;
-  device_id: string;
-  org_id: string;
-  provider: string;
-  instance_generation: string;
-  state: ColumnType<
-    "open" | "quarantined" | "resolved" | "abandoned",
-    "open" | "quarantined" | "resolved" | "abandoned" | undefined,
-    "open" | "quarantined" | "resolved" | "abandoned"
-  >;
-  /** When the obligation was abandoned with its deleted device (never evidence). */
-  abandoned_at: TsNullable;
-  /** `exact-cancelled`: every member was a revoked start cancelled by its exact ref (B-22). */
-  resolution: ColumnType<
-    "provider-destroyed" | "host-rebooted" | "exact-cancelled" | null,
-    "provider-destroyed" | "host-rebooted" | "exact-cancelled" | null | undefined,
-    "provider-destroyed" | "host-rebooted" | "exact-cancelled" | null
-  >;
-  /** A local incarnation: the machine and its boot identity when recorded (null: none). */
-  boot_machine_id: ColumnType<string | null, string | null | undefined, string | null>;
-  boot_id: ColumnType<string | null, string | null | undefined, string | null>;
-  reason: ColumnType<string | null, string | null | undefined, string | null>;
-  attempts: ColumnType<number, number | undefined, number>;
-  last_attempt_at: TsNullable;
-  last_error: ColumnType<string | null, string | null | undefined, string | null>;
-  created_at: Generated<Date>;
-  resolved_at: TsNullable;
-}
-
-export interface DeviceRetirementMembersTable {
-  obligation_id: string;
-  kind: "legacy-task" | "revoked-start";
-  ref_id: string;
-  settled: ColumnType<boolean, boolean | undefined, boolean>;
-  created_at: Generated<Date>;
-}
-
-/** 0204: the exact local provider identity of a committed kernel incarnation. */
-export interface DeviceInstanceRetirementIdentitiesTable {
-  org_id: string;
-  device_id: string;
-  provider: string;
-  instance_generation: string;
-  provider_generation: string;
-  attested_at: TsNullable;
-}
-
 export interface DeviceInstanceDestructionsTable {
   confirmed: Generated<boolean>;
   device_id: string;
@@ -2308,15 +2192,8 @@ export interface KernelDatabase {
   device_permission_reports: DevicePermissionReportsTable;
   /** Migration 0155: per-device generation high-water mark; outlives instance rows. */
   device_generation_high_water: DeviceGenerationHighWaterTable;
-  /** Migration 0157: the durable legacy-launch freeze (one row, never removed). */
-  legacy_launch_freeze: LegacyLaunchFreezeTable;
-  /** Migration 0157: the physical no-reuse obligation of one old instance incarnation. */
-  device_retirement_obligations: DeviceRetirementObligationsTable;
-  /** Migration 0157: what put a retirement obligation there. */
-  device_retirement_members: DeviceRetirementMembersTable;
   /** Migration 0157: provider-confirmed destruction of a cloud instance incarnation. */
   device_instance_destructions: DeviceInstanceDestructionsTable;
-  device_instance_retirement_identities: DeviceInstanceRetirementIdentitiesTable;
   sandbox_operation_intents: SandboxOperationIntentsTable;
   sandbox_operation_payload_chunks: SandboxOperationPayloadChunksTable;
   permission_config_publication: PermissionConfigPublicationTable;
@@ -2373,7 +2250,6 @@ export interface KernelDatabase {
   org_anonymous_accounts: OrgAnonymousAccountsTable;
   directory_exclusions: DirectoryExclusionsTable;
   attachments: AttachmentsTable;
-  sandboxes: LegacySandboxesTable;
   devices: DevicesTable;
   device_instances: DeviceInstancesTable;
   device_defaults: DeviceDefaultsTable;
