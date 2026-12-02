@@ -17,11 +17,12 @@ import { runCli } from "../src/cli.js";
 import { connectionDir } from "../src/connections.js";
 import { checkRoots, readStrictOwnerCeilingSync } from "../src/exec/operation-types.js";
 import { deviceSandboxHome, osRoots } from "../src/exec/shared.js";
-import { psLookup } from "../src/pid.js";
 import { HOST_CONSENT_FILE, HostConsentStore } from "../src/services/host-consent.js";
 import {
   hostServiceLauncher,
   parseEnvZero,
+  readProcessTable,
+  recordedGroupIsOurs,
   recordHostProcess,
   sweepHostLeftovers,
 } from "../src/services/host-launcher.js";
@@ -523,16 +524,13 @@ it("leftover host processes from a killed run are stopped at start", async () =>
   cleanups.push(async () => leftover.kill("SIGKILL"));
   const pid = leftover.pid as number;
   const records = join(dir, "run");
-  recordHostProcess(records, KEY, {
-    pid,
-    startedAt: (psLookup(pid) as { started: Date }).started.toISOString(),
-    entry,
-  });
+  recordHostProcess(records, KEY, { pid, pgid: pid, startMs: startOf(pid), entry });
   // a record whose pid now names another process (this one, started at another time) is dropped,
   // never killed
   recordHostProcess(records, "ext.other", {
     pid: process.pid,
-    startedAt: new Date(0).toISOString(),
+    pgid: process.pid,
+    startMs: 0,
     entry,
   });
   expect(sweepHostLeftovers(records)).toEqual([pid]);
@@ -633,4 +631,155 @@ it("the per-connection consent file is outside every sandbox write root the devi
   // machine reach) keeps it denied: refused as a root, or denied inside one (read and write)
   for (const root of [stateDir, stateRoot]) expect(() => checkRoots([], [root], ceiling)).toThrow();
   expect(ceiling.restrictedDeniedReadRoots.some((d) => inside(consentFile, d))).toBe(true);
+});
+
+/** The start time of `pid` as the process table reports it. */
+const startOf = (pid: number) =>
+  (readProcessTable(pid).find((r) => r.pid === pid) as { startMs: number }).startMs;
+
+/** Resolves once `pid` no longer exists (polls the process table's view: no fixed sleep). */
+async function untilGone(pid: number): Promise<void> {
+  for (;;) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+/**
+ * A service whose child ignores SIGTERM (an agent CLI that does): `main.cjs` starts `gc.cjs` in its
+ * own process group and both run until killed; `gc.cjs` prints `ready <pid>` once its handler is set.
+ */
+async function stubbornService() {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "cap-grp-")));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(
+    join(dir, "gc.cjs"),
+    'process.on("SIGTERM", () => {}); process.stdout.write("ready " + process.pid + "\\n"); setInterval(() => {}, 1000);\n',
+  );
+  const entry = join(dir, "main.cjs");
+  await writeFile(
+    entry,
+    'require("node:child_process").spawn(process.execPath, [require("node:path").join(__dirname, "gc.cjs")], { stdio: ["ignore", "inherit", "inherit"] }); setInterval(() => {}, 1000);\n',
+  );
+  return { dir, entry };
+}
+
+/** The grandchild's pid, once it printed that it ignores SIGTERM. */
+const grandchildOf = (child: ChildProcess) =>
+  new Promise<number>((resolve) => {
+    let out = "";
+    child.stdout?.on("data", (d: Buffer) => {
+      out += d.toString("utf8");
+      const m = /ready (\d+)/.exec(out);
+      if (m) resolve(Number(m[1]));
+    });
+  });
+
+async function launchStubborn(groupGraceMs: number, lifelineGraceMs?: number) {
+  const { dir, entry } = await stubbornService();
+  let child: ChildProcess | undefined;
+  let grandchild!: Promise<number>;
+  const launcher = hostServiceLauncher({
+    loginEnv: async () => ({ PATH: process.env.PATH ?? "/usr/bin:/bin" }),
+    groupGraceMs,
+    ...(lifelineGraceMs !== undefined && { lifelineGraceMs }),
+    onSpawn: (c) => {
+      child = c;
+      grandchild = grandchildOf(c);
+    },
+  });
+  const proc = await launcher.launch(
+    {
+      name: KEY,
+      argv: [process.execPath, entry],
+      cwd: dir,
+      env: {},
+      stateDir: dir,
+      writeRoots: [],
+      readRoots: [],
+      unixSockets: [],
+      tmpDir: dir,
+    },
+    signal(),
+  );
+  const gc = await grandchild;
+  cleanups.push(async () => {
+    try {
+      process.kill(gc, "SIGKILL");
+    } catch {}
+  });
+  cleanups.push(() => proc.stop(0));
+  return { proc, child: child as ChildProcess, gc };
+}
+
+it("a grandchild ignoring SIGTERM is killed after the lifeline closes", async () => {
+  // this program's own reaping waits a minute: only the guard's reaper can kill the grandchild
+  // within the test, as when this program is dead
+  const { proc, child, gc } = await launchStubborn(60_000, 200);
+  // this program dies: the lifeline closes; the service exits on SIGTERM at once, its child not
+  (child.stdio[3] as Writable).destroy();
+  // the guard's reaper, outside the group, SIGKILLs what is left after the grace
+  await untilGone(gc);
+  expect(await proc.exited).toEqual({ code: null });
+});
+
+it("explicit stop kills a SIGTERM-ignoring grandchild after the leader exits", async () => {
+  const { proc, gc } = await launchStubborn(60_000);
+  await proc.stop(200);
+  // the stop sent SIGKILL to the group although the service itself had exited on SIGTERM
+  await untilGone(gc);
+});
+
+it("the start sweep kills a leftover group whose leader is gone", async () => {
+  const { dir, entry } = await stubbornService();
+  // a host service of a run that died, started without a lifeline; then its leader dies too
+  const leader = spawn(process.execPath, [entry], {
+    detached: true,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  const pid = leader.pid as number;
+  const gc = await grandchildOf(leader);
+  cleanups.push(async () => {
+    try {
+      process.kill(gc, "SIGKILL");
+    } catch {}
+  });
+  const records = join(dir, "run");
+  recordHostProcess(records, KEY, { pid, pgid: pid, startMs: startOf(pid), entry });
+  const exited = new Promise((resolve) => leader.once("exit", resolve));
+  process.kill(pid, "SIGKILL");
+  await exited;
+  expect(sweepHostLeftovers(records)).toEqual([pid]);
+  await untilGone(gc);
+  expect(readdirSync(records)).toEqual([]);
+});
+
+it("the sweep never kills a group it cannot prove is the recorded one", () => {
+  const rec = { pid: 500, pgid: 500, startMs: 10_000, entry: "/x/main.cjs" };
+  const row = (pid: number, pgid: number, startMs: number) => ({ pid, ppid: 1, pgid, startMs });
+  const cmd = () => "node /x/main.cjs";
+  // the leader alive and recorded: ours
+  expect(recordedGroupIsOurs(rec, [row(500, 500, 10_000)], cmd)).toBe(true);
+  // the pid reused by a later process: not ours
+  expect(recordedGroupIsOurs(rec, [row(500, 500, 99_000)], cmd)).toBe(false);
+  expect(recordedGroupIsOurs(rec, [row(500, 500, 10_000)], () => "node /y.cjs")).toBe(false);
+  // the leader gone, a descendant left in the group: ours
+  expect(recordedGroupIsOurs(rec, [row(501, 500, 11_000)], cmd)).toBe(true);
+  // a member older than the recorded leader cannot descend from it
+  expect(recordedGroupIsOurs(rec, [row(501, 500, 1_000)], cmd)).toBe(false);
+  // nothing of the group left
+  expect(recordedGroupIsOurs(rec, [row(600, 600, 11_000)], cmd)).toBe(false);
+  // the sweep sends nothing for a record it cannot prove
+  const sent: number[] = [];
+  expect(
+    sweepHostLeftovers("/nonexistent-dir-for-sure", {
+      table: () => [],
+      kill: ((p: number) => sent.push(p)) as unknown as typeof process.kill,
+    }),
+  ).toEqual([]);
+  expect(sent).toEqual([]);
 });
