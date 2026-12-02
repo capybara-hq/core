@@ -55,8 +55,8 @@ describe("OrgQuota", () => {
       );
       expect(winners.filter(Boolean)).toHaveLength(1);
       const old = `run/${winners.indexOf(true)}`;
-      expect(await redis.zrange(orgKey, 0, -1)).toEqual([old]);
-      expect(await redis.zrange(memberKey, 0, -1)).toEqual([old]);
+      expect(await redis.zrange(orgKey, "0", "-1")).toEqual([old]);
+      expect(await redis.zrange(memberKey, "0", "-1")).toEqual([old]);
       expect(await q.tryEnter("o1", "other/1", 2, 60_000, bob)).toBe(true);
       expect(await q.tryEnter("o1", "third/1", 2, 60_000, { accountId: "third", limit: 1 })).toBe(
         false,
