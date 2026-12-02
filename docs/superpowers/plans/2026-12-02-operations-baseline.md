@@ -4,23 +4,25 @@
 > superpowers:executing-plans after maintainer approval. If using subagents across these PRs,
 > plan disjoint waves under wave-planned-subagent-development.
 
-**Goal.** Make recorded cost stable, enforce model and run limits across replicas, bound retained
-data, and give operators metrics and default API admission.
+**Goal.** Make recorded cost stable, support opt-in budgets, member concurrency and retention,
+and add purge, erasure, metrics and default API throttling.
 
 **Design.** [Operations baseline](../specs/2026-12-02-operations-baseline-design.md).
 This is the proposed order. The current draft contains design and plan only.
 
 ## PR order and rollout
 
-1. **Price snapshots.** Standalone and first. Ship its snapshot columns, migration, readers and
-   reporting UI together. Confirm every reporting replica is on snapshot readers before relying
+1. **Price snapshots.** Standalone and first. Ship the write-side snapshot, historical conversion,
+   readers and reporting UI together. Confirm all reporting replicas are upgraded before relying
    on stable deployment-wide reports.
-2. **Model budgets and member concurrency.** Depends on PR 1. Roll workers and model-serving
-   replicas with the shared checks in shadow. Activate the month ledger at the next UTC boundary
-   and the other limits at the gates in the design.
-3. **Conversation and audit retention.** Depends on PR 2 for balances independent of content.
-   Ship discovery and schema before activating hard deletion. Can merge on either side of #1195
-   phase 4b. Exercise both shapes and real enforcement before enabling deletion.
+2. **Opt-in budgets and optional member concurrency.** Depends on PR 1. Roll the usage counters
+   and admission logic with both settings off by default. Configure a budget after every
+   model-serving replica has upgraded, and a member cap after old workers and their leases
+   have drained.
+3. **Retention settings and purge machinery.** Depends on PR 2 for usage counters independent
+   of content. Ship off-by-default age-based retention and the shared purge processor with
+   explicit conversation deletion. Can merge on either side of #1195 phase 4b. Exercise both
+   schemas and real enforcement before enabling destructive work.
 4. **Org purge and account erasure.** Depends on PR 3's deletion services and completion state.
    Ship behind destructive-worker gates. Enable only after old API and worker versions drain
    and verified storage and lifecycle cleanup is active.
@@ -35,18 +37,18 @@ Do not reserve numbers for this plan. Keep applied migrations immutable.
 
 ## PR 1. Price snapshots
 
-- [ ] Add a migration fixture seeded through the pre-change schema. Cover historic chat and
-  auxiliary usage events, classified and unclassified cache writes, embedding, image,
-  unpriced/zero rates, missing model fields and malformed safe-token shapes. Assert original
-  event payload and sequence, usage identities and report state survive. Assert historical
-  rows have the explicit unknown snapshot. Prove the test fails with the pre-change schema.
-- [ ] Expand `packages/kernel/src/migrations/` and `db/kernel-schema.ts` with the two snapshot
-  columns. Add a shared insert-time pricing function used by table-specific triggers. Test
-  old writers that omit the new column both before and after edits to model prices or currency,
-  and retries/replay imports that carry recorded snapshots. Cover replay seeds excluded
-  from billing without losing their trajectory detail. Keep SQL independent of
-  `conversation_events.org_id`. Check triggers as the runtime role under dark and enforcing
-  policies. Measure a production-shaped migration for locks, WAL and model write overhead.
+- [ ] Add one conversion migration and a fixture seeded through the pre-change schema. Cover
+  historic chat and auxiliary usage events, classified/unclassified cache writes, embedding,
+  image, unpriced/zero rates, missing model fields and malformed safe-token shapes. Assert the
+  migration marks each old usage shape `historical_unknown` and preserves existing event
+  payload fields, sequence, usage identities and report state. Measure locks and WAL.
+- [ ] Add a nullable column on `model_usage` and the optional `usage` payload field
+  `priceSnapshot`. Capture the price and currency in the application usage-write transaction
+  for both sources, including `conversations/event-log.ts`, `models/embeddings.ts` and
+  `models/images.ts`. Verify the older shape can still be written during overlap and reads
+  as historical unknown with no later price lookup. Check idempotent writes, replay imports
+  carrying a snapshot and replay seeds excluded from billing while visible in trajectories.
+  Keep both writes independent of `conversation_events.org_id` and exercise tenant scope.
 - [ ] Add the snapshot projection and cost grouping beside `models/prices.ts`. Update
   `admin/usage.service.ts`, `evals/trajectory.service.ts`, `evals/trajectory.ts`, and the
   admin/trajectory views and API types. Test cost persistence after price change/delete,
@@ -61,58 +63,53 @@ Do not reserve numbers for this plan. Keep applied migrations immutable.
   wording. Update `AGENTS.md` and the related skills for the new invariant. Verify that
   price changes leave a previously recorded report unchanged on two upgraded readers.
 
-## PR 2. Budgets, finite defaults and member concurrency
+## PR 2. Opt-in budgets and optional member concurrency
 
-- [ ] Name and validate platform/default, org and member policy fields in
-  `config/schema.ts`, `identity/settings.ts`,
+- [ ] Add opt-in platform defaults and ceilings, org monthly token and spend budgets,
+  and member limits in `config/schema.ts`, `identity/settings.ts`,
   `orgs/settings.service.ts` and the member settings surface. Reuse org authorization and
-  the super-admin recheck for edits. Add en/zh errors, effective-limit readbacks and override
-  controls using the existing settings and member templates. Match any added routes with shared
-  schema Platform operations and verify the parity test. Regenerate configuration docs.
-- [ ] Add balance and reservation migrations with dark org policies and indexes for
-  admission, expiry and reconciliation. Test deterministic attempt IDs, atomic org/member/root
-  checks, period rollover, changed limits, unknown prices, zero prices, exact arithmetic,
-  duplicate/stale settlement, provider overage and month-end settlement. Show two replicas
-  cannot both spend the same remaining balance. A content purge must leave current-period
-  settled and reserved amounts intact. A failing settlement must leave a durable reservation.
-- [ ] Wire admission and settlement into `runtime/providers.ts` at the actual billed call,
-  with trusted attribution from `runtime/model-call.ts`, `models/purposes.ts`,
-  `models/embeddings.ts`, `models/images.ts` and auxiliary callers. Add a coverage fixture that
-  asserts one reservation per physical live attempt and none for recorded replay. Include
-  retry/fallback attempts, policy denial, extension images, partial embeddings, suggestions,
-  titles, tool fetch, compaction, eval judge and live step replay. Cover timeout/abort and
-  process loss between booking, dispatch and settlement. Test recovery from an unfinalized
-  usage receipt and duplicate linkage. Test ordinary calls under the default limit, including
-  media and providers without an optional output knob. Keep the logical report job payloads
-  usable from old replicas. Verify new pricing metadata and budget admission create no replay
-  drift. Run the zero-drift fixture tests both before and after request-path changes.
-- [ ] Set the default step/root token limits and integrate budget denial into the terminal
-  step handling in `runtime/run-worker.ts` and the loop. Verify wrap-up admission and child
-  attribution to the root, resume, and archive-safe accounting. Amend the conflicting limits
-  and quota sections in `2026-10-26-subagents-design.md` and the runtime architecture spec.
-- [ ] Extend run leases in `runtime/quota.ts` and admission in `runtime/run-worker.ts`. Test
-  old payload attribution through the persisted run, mixed old/new leases while the member
-  cap is off, two accounts competing across replicas, expiry/re-acquisition, stale release
-  and renewal, org capacity, saturated-member deferral and parent suspension/resumption
-  with a one-slot member and org quota. Preserve the separate eval quota.
-  Verify all issuers are upgraded before activating the member and budget gates.
+  super-admin rechecks. Show effective policy and counter coverage in existing design
+  templates. Add en/zh errors, shared-schema Platform operations for new routes, and parity
+  coverage. Regenerate config docs and align stale default values in the sub-agents spec
+  with the existing zero run defaults.
+- [ ] Add monthly org/member counter tables with dark org policies. Update the counters in
+  the existing usage-write transactions for fresh live usage. Cover write rollback,
+  duplicate event writes, copied replay seeds, trusted member attribution, unknown and
+  zero prices, independent currency buckets, UTC rollover and partial coverage during
+  a mixed-version rollout. Show that conversation purge leaves settled totals intact.
+- [ ] Check settled totals at the common live model entry in `runtime/providers.ts`. Cover
+  the fully unconfigured path, independently configured token and spend limits, org and member
+  rejection, actionable localized errors, failure to read totals and currency mismatch with
+  same-period correction. Test two replicas admitting calls below the threshold, then refusing
+  the next call once committed usage reaches it. Include retries, fallbacks, policy denial,
+  embedding batches, images and auxiliary chat calls. Test recorded and live eval replay
+  separately. Keep the existing loop and per-run defaults. Run the zero-drift fixture tests
+  before and after request-path changes.
+- [ ] Add the optional member cap in `runtime/quota.ts` and `runtime/run-worker.ts`. Verify
+  the existing org-only path with the setting off, compatible old lease keys, and atomic
+  org/member acquisition across two replicas with it on. Cover old payload attribution,
+  two competing accounts, expiry/reacquisition, stale release and renewal, saturated-member
+  deferral and parent suspension/resumption with a one-slot cap. Preserve the separate eval
+  quota and amend the affected runtime quota spec. Verify both settings can take effect after
+  rollout under the conditions in the design.
 
-## PR 3. Conversation and audit retention
+## PR 3. Retention settings and purge machinery
 
-- [ ] Add org retention policy and confirmation to `orgs/settings.service.ts` and its
-  settings view. Register any new operations and stable error codes. Define worker phase and
-  progress records, their dark policies and the eligible-root/audit indexes. Seed existing
+- [ ] Add opt-in platform and org conversation, audit and standalone usage detail retention
+  to the settings services and views. Cover inheritance, shortening confirmation and sweeps
+  with no effective policy. Register new operations and stable error codes. Define worker
+  progress records, their dark policies and retention indexes. Seed existing
   deletions, stale candidates and active/waiting runs in tests.
 - [ ] Extract the common tombstone and admission operations from
   `conversations/conversations.service.ts`. Wire transactionally owed work through
   `infra/outbox/registry.ts` and the existing maintenance processor and worker module.
   Keep job payloads ID-only. Test that activity racing eligibility, a preexisting tombstone,
-  an unsettled device notice and a nonterminal run all follow the design. Link the product
+  an unsettled device notice and a nonterminal run all follow the design. Verify explicit
+  deletion still owes purge when age-based policies are off. Link the product
   hold to the browser close-tabs spec without changing the device-service restore rule.
-- [ ] Implement bounded tree, event and audit removal under tenant scope. Add FK and
-  non-FK dependency fixtures for approvals, shares, attachments, reusable files and
-  pending usage delivery. Include retention of preactivation model usage and metered
-  receipts according to the coverage rules. Test before event ownership expansion, during mixed-row backfill,
+- [ ] Implement bounded tree, event, audit and standalone usage detail removal under tenant scope.
+  Add FK and non-FK dependency fixtures for approvals, shares, attachments, reusable
+  files and pending usage delivery. Test before event ownership expansion, during mixed-row backfill,
   and with final RLS enforced. Compare explain/lock measurements for deleting a long
   conversation without blocking unrelated work. Test replayed jobs, crash after a completed
   batch and replica contention. Verify resulting usage coverage and preserved budget totals.
@@ -128,11 +125,12 @@ Do not reserve numbers for this plan. Keep applied migrations immutable.
   `identity/accounts.ts` and admin accounts surface. Add tenant-scoped progress, sensitive
   routes and schema-derived Platform operations with human confirmation handoffs. Cover
   final-admin/owner guards, no reactivation, disabled credentials, platform/tenant auth,
-  idempotent requests and visible external cleanup blockers.
+  idempotent requests and visible external cleanup blockers. Verify that account erasure
+  removes member counters and preserves settled totals for surviving orgs.
 - [ ] Stage bounded cleanup with `storage/purge.ts`, `files/blob-sweep.job.ts`, and the
   existing device and extension lifecycle paths. Give fenced deleted orgs an explicit scoped
-  blob-sweep entry and cover its sequencing with the legacy prefix purge. Test object store removal failure,
-  partial erasure, shared-blob safety, ownership transfer, stale writers, retry after
+  blob-sweep entry and cover its sequencing with the legacy prefix purge. Test object store removal
+  failure, partial erasure, shared-blob safety, ownership transfer, stale writers, retry after
   restart and late old outbox/BullMQ jobs. Exercise two replicas with independent tenants.
   Keep nonterminal job and cleanup evidence visible. Audit explicit disposition of
   failed usage/lifecycle obligations.

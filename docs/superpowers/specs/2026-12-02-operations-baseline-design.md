@@ -36,38 +36,35 @@ Verified on core `origin/main` at `4fbb62432` on December 2.
 
 ## 1. Immutable prices for recorded usage
 
-Keep the two existing usage sources. Add the same versioned snapshot to each `model_usage` row
-and to each conversation `usage` row in a dedicated event column. The snapshot contains the
-currency, input and output rates, optional generic cache read/write rates, the per-TTL cache write
-map and a status (`priced`, `unpriced`, or `historical_unknown`). Prices are decimal per million
-tokens. Preserve the existing cache fallback and validation rules. Preserve zero as a valid
-rate. Image counts remain a separate quantity. Today's pricing schema covers the token part of
-image usage, so a token cost must not be presented as a price per image.
+Store the same versioned price snapshot in a column on `model_usage` and in the optional
+`priceSnapshot` field of a conversation `usage` event payload. A snapshot records the currency,
+input and output rates, optional generic cache read/write rates, the per-TTL cache write map and
+a status (`priced`, `unpriced`, or `historical_unknown`). Prices are decimal per million tokens.
+Preserve the existing cache fallback and validation rules, including zero as a valid rate.
+Report image counts separately from the cost of their tokens.
 
-Capture the rate and currency from one PostgreSQL statement in the usage write transaction.
-Use database insert triggers on the existing writers' tables for this first PR so older replicas
-also capture a snapshot during overlap. Limit the event trigger to `type = 'usage'`. A replay
-import that copies recorded usage carries its original snapshot or explicitly marks it unknown.
-Tag copied usage as a replay seed. It is visible in the replay trajectory and excluded from
-deployment billing totals. An idem-key conflict preserves the original snapshot. Use an ordinary invoker function, the
-proper schema search path and no new elevated database role. The triggers stay the write-time
-default after overlap, including when a new metered call passes an already bound quote (§2).
-They fill absent snapshots and preserve explicitly supplied ones. A later price edit,
-replacement, currency change or delete changes future quotes only.
+The application captures the rate and currency together in the usage write transaction and
+persists the snapshot with the usage. An idem-key conflict preserves the original snapshot.
+A replay import carries the original snapshot or marks it historical unknown. Tag copied
+usage as a replay seed so it remains visible in the replay trajectory and excluded from
+deployment billing totals. A later price edit, replacement, currency change or deletion
+affects future usage writes only.
 
-One SQL migration converts all preexisting usage shapes to `historical_unknown`. Historical
-rates and currencies cannot be reconstructed from the current price table. Use compact,
-constant metadata defaults where safe. Drop the insert defaults in the same migration so an
-omitted snapshot reaches the trigger as missing while an explicit unknown snapshot survives.
-Verify migration lock/WAL impact before shipping.
-The event migration changes only usage metadata and preserves sequence, payload, idempotency and
-model-visible history. Existing rows whose model identity or token payload is incomplete remain
-readable, with the existing safe token parsing and a missing cost. A usage row created with no
-current rate is `unpriced` permanently. Reports expose unknown coverage alongside the known
-subtotal. Aggregate and format by snapshot currency, keeping independent subtotals across a
-currency change, with no FX conversion. Sum the same buckets in admin trends, org totals and
-trajectory details. An empty interval is distinguishable from recorded usage with unknown cost.
-Keep reporting queries bounded by the existing time ranges and scope.
+One SQL migration adds the nullable `model_usage` column and marks existing usage records in
+both sources as `historical_unknown`. For conversation events it adds only the optional
+pricing metadata to `usage` payloads, preserving all other fields, sequence, idempotency and
+model-visible history. Convert only records lacking a snapshot. Historical rates cannot
+be reconstructed. During a rolling deployment,
+writes by old replicas omit the field or column value. Readers interpret an absent snapshot
+as the same `historical_unknown` state, including after the rollout. A new write without a
+configured rate records `unpriced`. Keep existing safe token parsing for incomplete records
+and verify the conversion's lock and WAL impact.
+
+Reports expose unknown coverage alongside the known subtotal. Aggregate and format by
+snapshot currency, using independent subtotals across a currency change and no FX
+conversion. Use the same buckets for admin trends, org totals and trajectory details.
+Distinguish an empty interval from recorded usage with unknown cost. Keep queries bounded by
+the existing time ranges and scope.
 
 Apply this to persisted usage in admin usage/overview, trajectory details and any actual eval
 usage view. Inspect eval consumers for preview versus recorded usage. A preflight estimate and
@@ -75,121 +72,98 @@ the live model price table still quote current rates and label the result as an 
 the `usage.report` event/job identities and SDK payload contract. Read pricing metadata through an
 internal projection, so the chat stream, log replay and hook inputs keep their existing shapes.
 
-## 2. Model budgets and concurrency
+## 2. Opt-in model budgets and member concurrency
 
-Add optional UTC-calendar-month token and spend budgets, each enforced independently where
-configured. Spend limits name their currency. A super admin sets platform defaults and ceilings,
-and org admins can set lower org totals, lower default member limits, or lower member-specific
-limits through existing deployment, org settings and member surfaces. An unset override
-inherits. A human session with the existing management permission authorizes widening under the
-same transactional recheck as other policy writes. Price catalog writes and spend policies must
-validate currency alignment. If prices switch currency during a period, refuse spend-controlled
-calls until the super admin configures matching limits and the next UTC period starts. Preserve
-the old currency's settled totals. Show the effective limits and enforcement time to operators.
-Token-only policy can enforce calls with no price.
+`runtime.maxSteps` and existing per-run token limits default to 0 (unlimited). As in Claude,
+the agent loop ends naturally when the model stops calling tools. The person can stop a run,
+and compaction manages growing context. Existing explicit run limits and their behavior
+remain available.
 
-Proposed platform defaults are 50 ordinary model steps before the existing terminal wrap-up
-and 5 million metered tokens for a root run and its descendants combined. The wrap-up also
-needs token admission. Keep the existing explicitly configured zero convention for an
-unlimited platform value and the tighter existing sub-agent-only limits. Reuse the root run
-identity across child runs and reclaims. Charge user, automation and eval calls to the durable
-initiator derived from the persisted run, conversation, eval or scheduled work row. For
-person-bound extension tools, derive attribution from the trusted invocation context.
-Org-only extension or system work charges the org and, when correlated, the root run.
-Never trust an extension-supplied member ID. Member spend counters are keyed by org and account,
-so removing and re-adding a member cannot reset the period.
+Monthly token and spend budgets are independent opt-in cost controls. Without an effective
+budget, dispatch follows the existing path without reading period totals. A super admin can
+set platform defaults or ceilings. An org admin can set org-wide and per-member monthly limits
+within those ceilings, including one default for members and individual overrides. An unset
+override inherits. Where both an org and a member limit apply, both are enforced. Use existing
+deployment, org settings and member surfaces, with the current management permissions and
+transactional authorization rechecks. Show effective policy and usage coverage in the UI.
 
-At the common provider invocation boundary, keep the existing request policy hook and run
-admission after it allows. Place the guard inside the dispatch wrapper so retries, fallbacks,
-judge/summarization, titles, suggestions, image calls and each embedding batch cannot bypass
-it. A recorded provider used for log replay incurs no live reservation. An eval that calls a
-live provider does. Derive token bounds from the final request, provider capabilities and a
-provider-honored output cap, using the advertised fixed maximum when it is guaranteed.
-Verify default-limit admission with the official provider contracts and the normal text,
-media and tool workflows before turning on per-run enforcement. A provider/model combination without a reliable bound for a
-configured limit is refused with instructions to configure an eligible model. Spend reservations
-use the worst applicable input/cache rates and allowed output at an eligible price. Refuse a
-spend-controlled call with unknown pricing or billable dimensions the token catalog cannot
-quote. Freeze its quote on admission and write that quote with the observed usage even if
-the administrator edits prices while the call is running. When separately metered embedding
-batches can have different quotes, store the per-batch usage and quotes in the logical
-usage row snapshot and preserve the existing `usage.report` delivery identity and totals.
-Settle each batch before starting the next. Retain each settled batch until the logical usage
-row is finalized, so recovery can record partial usage after a crash. A live step preview or
-failed attempt with known usage and no ordinary usage record writes a standalone usage row
-with a stable attempt identity. A uniquely constrained linkage from settled attempts to an
-ordinary or standalone usage record prevents both records from claiming the same attempt.
-Recorded usage reports read the snapshots of those usage rows and events. The reservation
-ledger supplies admission and the separate ambiguous-charge display.
+Before each live model step, after the existing policy hook allows it, compare the settled
+org and applicable member totals to their configured limits at the single model entry.
+Apply the same check before live retries, fallbacks and auxiliary model calls, including
+embedding batches. Recorded replay bypasses admission. Attribute usage to the durable
+initiator from the persisted run, conversation, eval or scheduled work row. For person-bound
+extension tools use the trusted invocation context. Org-only extension and system work counts
+against the org. Key member totals by org and account so removing and re-adding a membership
+cannot reset them.
 
-Use PostgreSQL for balance and outstanding reservations. Under org scope in one short
-transaction, lock applicable org, member and root balance rows in that order, admit against
-settled plus reserved amounts, and create a reservation keyed to a physical provider attempt.
-Use integer tokens and fixed-precision money with conservative rounding for admission.
-Do the provider I/O outside the transaction. Settle at actual validated usage, release proven
-unused capacity and retain the full reservation as a conservative charge for an ambiguous
-timeout or crash. Keep ambiguous charges visible separately from reported usage and replace a
-charge only with authenticated late usage for the same attempt. A bounded worker reconciles
-stale reservations idempotently after the dispatch deadline. The usage write and reservation
-settlement share a transaction, including on partial successes. A distinct attempt must reserve
-again. A single live issuer owns each reservation and a reclaimed run never sends an existing
-reservation again. Use the booking period across a month boundary. A provider reporting above
-its bound is charged at actual usage, recorded as an overage signal, and can close further
-admission immediately. Kernel admission bounds reserved demand. Provider-side enforcement
-determines how closely actual spend follows that bound.
+Use PostgreSQL monthly counters keyed by UTC period and org or member. Increment them in
+the same transaction as each new settled usage record, using the existing write's
+idempotency boundary so retries and copied replay seeds cannot double-count. Use the usage
+record's timestamp for period assignment. Store integer tokens and fixed-precision spend per
+snapshot currency. Priced usage contributes to its currency bucket, while unknown prices
+and unpriced usage still contribute tokens. Surface incomplete spend coverage. A mismatch
+between the active pricing currency and an applicable spend budget refuses that call until
+the configuration is corrected. Editing a spend budget never relabels prior usage. Maintain
+the counters independently of content retention so purge cannot reset an active period.
 
-Fail closed before supplier I/O on insufficient budget, unresolved metering, or an unavailable
-ledger. Give the model an actionable English reason and return a stable code and safe details
-(`scope`, constraint and reset time where applicable) to an en/zh message. The run can stop or
-return work already done. Budget errors are terminal for the step and never trigger retries,
-fallbacks, or an extra wrap-up call. Keep model-visible state in the append-only log and record
-any new model-visible guidance through the existing `DriftReason` mechanism. Use an independently
-retained balance for the active accounting period so content retention or deletion cannot refund
-usage. At rollout, observe reservations before enforcing, verify every model-serving replica is
-ready, and activate monthly budgets at the next UTC boundary. Activate per-run token admission
-for newly created roots after fleet readiness. Existing roots finish under the conditions they began
-with, subject to the existing claim and stop fences. Keep provider-side checks in shadow until
-the whole model-serving fleet can enforce the same policy.
+A call is refused at or above an applicable limit or when the configured budget cannot be
+checked. Return an actionable English error for the model and a stable error code and safe
+details (scope, constraint and reset time where applicable) for en/zh person-facing text.
+Refusals are terminal for the step. Keep any new model-visible guidance in the append-only
+log with a `DriftReason`. Overshoot is bounded by the usage of calls already admitted when
+the settled total reaches its limit, including calls whose usage has yet to commit. There
+is no fixed token or dollar bound per call. Once the threshold is visible, the next
+admission check refuses the call.
 
-Cap one member's active run slots at half the effective org slots, rounded up with a minimum
-of one. Take the member and org leases atomically in Redis under one org hash slot. Attribute
-each child that occupies an org slot to its persisted root's trigger account. Keep the
-existing sub-agent limits and release both leases on durable parent suspension, so a child
-can run with a one-slot quota and the parent can reacquire to resume. Anonymous system runs,
-where supported, count against the org. Preserve the separate eval queue allowance. Any eval
-execution that also consumes an ordinary org run slot follows the member rule for that slot.
-Renew and release both quotas by `runId/executionId`, so a stale worker cannot remove a new
-holder. A run denied a slot follows the current quota deferral path. Measure whether a saturated
-member blocks other members from reaching the worker. During deployment, preserve the existing
-org lease key and membership representation. For Redis Cluster, tag member keys with the exact
-org key so both keys share a slot. Enable the cap after old workers drain and their original
-leases clear. Derive attribution without changing the queue payload.
+Start counters with usage writes from upgraded replicas. Configure budgets after all
+model-serving replicas have upgraded and report the coverage start for the first partial
+month. Budget settings can take effect immediately on the settled totals, including after a
+currency correction within the same UTC period.
+
+The optional member concurrency setting defaults to no member cap. When enabled, use the
+lower of the configured member cap and the effective org slots. Take the member and org
+leases atomically in Redis under one org hash slot. Attribute each child that occupies an
+org slot to its persisted root's trigger account. Keep the existing sub-agent limits and
+release both leases on durable parent suspension, so a child can run with a one-slot quota
+and the parent can reacquire to resume. Anonymous system runs count against the org.
+Preserve the separate eval queue allowance. An eval that consumes an ordinary org run slot
+also follows the member rule for that slot. Renew and release by `runId/executionId`. Admission
+defers a run when either quota is full. Measure whether saturated members block other
+members from reaching the worker. During deployment, preserve the existing org key and lease
+representation. Tag member keys with the exact org key so both keys share a Redis Cluster
+slot. Configure the member cap after the old workers drain and their leases clear. Resolve
+attribution from persisted data using the existing queue payload.
 
 ## 3. Retention and erasure
 
-Proposed defaults are 365 days of inactivity for conversations and 365 days of age for org
-audit and usage detail, with a 30-day product recovery hold after a conversation is
-soft-deleted. The recovery hold is for retained data and introduces no restore route. The
-device-service restore/notice window is a separate deadline. Recheck both the recovery hold and
-completion of notice delivery (acknowledged or expired according to its existing contract)
-before dropping the parent. Org settings can shorten or extend conversation and audit retention
-within platform bounds. A null override inherits. Shortening takes effect on future sweeps with
-a confirmation that explains the effect and audits the change. Expire inactive root trees using
-the existing deletion path, so stops, queue clearing, share revocation and device notices are
-owed in the deleting transaction. Exclude active and waiting-for-person runs. Use the most
-recent activity across the root tree, never delete isolated old events of a live conversation,
-and serialize expiration eligibility with new writes on the existing conversation admission
-fence. For audit use the UTC `at` cutoff and stable primary-key batches. Platform audit is
-under separate deployment retention. Usage detail survives independently for non-conversation
-calls, within its retention period. Conversation usage detail drops with its tree. Show the
-coverage period of usage and run reports. Active-period spend and token balances survive each
-path.
+Automatic retention is off by default. Conversation expiry, audit age and standalone usage
+detail age are optional retention periods set at the platform or org layer within platform
+bounds. An unset org override inherits the platform policy. With no effective policy, the
+corresponding age-based sweep leaves the data alone. A shortening applies on future sweeps
+after an audited confirmation that explains the effect.
+
+Explicit conversation and org deletion still owe purge, and account erasure still owes its
+cleanup. Keep the 30-day product recovery hold for a soft-deleted conversation. Recheck
+this hold and the separate device notice obligation (acknowledged or expired under its
+existing device-service restore contract) before dropping the parent. The hold introduces
+no restore route.
+
+Where conversation expiry is configured, use the most recent activity across the root tree.
+Exclude active and waiting-for-person runs. Serialize eligibility with new writes under
+the existing admission fence, then use the ordinary deletion path to owe stops, queue
+clearing, share revocation and device notices. Conversation usage detail remains in the
+event log until the tree is purged. Sweep audit and standalone usage detail in stable
+primary-key batches using their UTC timestamps and effective retention periods. Keep
+standalone usage needed by outstanding report deliveries until those obligations settle.
+Deployment-wide audit retention is a separate platform setting and is also off by default.
+Show usage and run report coverage. Preserve settled budget counters for surviving orgs
+through retention and conversation purge.
 
 Keep durable deletion requests or cursor rows for conversation purge, org purge and account
 erasure. Explicit conversation/org deletion and account-erasure acceptance owe their first
 maintenance jobs with `OutboxService.add` in the originating transaction. A worker-only
-`@LockedCron` discovers eligible existing tombstones, inactive roots and audit rows, and
-owes bounded work through the same outbox. Each job carries only its persisted work ID.
+`@LockedCron` discovers eligible tombstones and, where configured, inactive roots and
+expired audit or standalone usage records. It owes bounded work through the same outbox. Each job carries only its persisted work ID.
 Resolve the owner in a marked `asPlatform(reason)` lookup and then run tenant work under that
 org scope at the worker entry. Claim bounded ordered chunks with row locks / `SKIP LOCKED`, save
 progress and owe the next deterministic hyphen-delimited BullMQ job in the same transaction.
@@ -224,10 +198,9 @@ Each destructive phase checks the current state and admission fences again.
   personal devices, and private work. Transfer shared artifacts to a live authorized owner
   or surface a blocker. Redact account IDs and embedded personal fields from audit metadata
   that must remain. Dispose of other structured personal references and account identities
-  before deleting the account row. Strip member attribution from closed accounting rows
-  after reservations settle while preserving the org totals for the active period. Use file/blob cleanup instead of directly deleting
-  referenced bytes. Keep an access-restricted request status with an opaque operation ID and
-  bounded retention. Expose outstanding external cleanup and content held by other users
+  before deleting the account row. Remove the member's usage counters and preserve the
+  surviving org's settled totals. Use file/blob cleanup to release referenced bytes. Keep
+  an access-restricted request status with an opaque operation ID and bounded retention. Expose outstanding external cleanup and content held by other users
   (such as quotes) as explicit scope boundaries. Account success covers the account's
   kernel-managed data, including structured references, after the dependency inventory and
   cleanup checks pass.
@@ -289,18 +262,22 @@ Native gateway routes, plugin dispatch and health endpoints retain their existin
 
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
 - **Model providers**, “recorded in `model_usage`” and “delivered by `usage.report`” gain the
-  write-time price snapshot and shared pre-dispatch admission rules. Update the clause in the
-  corresponding implementation PRs.
+  application-written price snapshot and the opt-in settled-usage check at the single model
+  entry. Update the clause in the corresponding implementation PRs.
 - **Runtime and replay**, “the conversation event log is the single source of truth” gains an
   explicit distinction between recorded usage/pricing and model-visible history. “New
   model-visible input needs a `DriftReason`” still applies to budget guidance. The retention PR
   documents that eligible tombstoned trees lose replayability once purged.
 - **Config**, “deployment fields are org-overridable by default” applies to budgets and retention
-  within platform ceilings. Principal throttling and exporter wiring are platform-only.
+  within platform ceilings. Both policies are off by default. Document the optional member
+  concurrency setting alongside the existing org quota. Principal throttling and exporter
+  wiring are platform-only.
 - **Multi-replica discipline**, the clauses on org scope, deterministic queue IDs, worker-only
-  consumers, transactional outbox and persistent state apply to reservations and purge work.
+  consumers, transactional outbox and persistent state apply to the settled usage counters,
+  optional atomic org/member leases and purge work.
 - **Migrations**, “applied files are immutable” and new org tables shipping dark `org_scope`
-  policies apply to usage metadata, balance/reservation tables and tenant deletion work.
+  policies apply to the new usage counter and tenant deletion tables. The pricing migration
+  adds optional `usage` payload metadata and a nullable `model_usage` column.
   Allocate the next free number at merge and test every old stored shape converted.
 - **Platform tool**, “add a route = a Platform operation built from the route's exported schemas”
   applies to every new route. Human-sensitive writes use the same service and policy checks
