@@ -361,11 +361,17 @@ export class HostServiceAccess {
     for (const r of rows) {
       if (r.owner_account_id === null) continue;
       const use = useOf(r.org_id, r.owner_account_id, r.device_id, null);
-      const err = await this.locks.run(
-        placementLockKey(r.device_id, r.extension, r.service),
-        { ttlMs: PLACEMENT_LOCK_TTL_MS, waitMs: PLACEMENT_LOCK_WAIT_MS },
-        () => this.deliverOne(r, use),
-      );
+      let err: unknown;
+      try {
+        err = await this.locks.run(
+          placementLockKey(r.device_id, r.extension, r.service),
+          { ttlMs: PLACEMENT_LOCK_TTL_MS, waitMs: PLACEMENT_LOCK_WAIT_MS },
+          () => this.deliverOne(r, use),
+        );
+      } catch (e) {
+        // a placement busy past the wait (a long start) stays owed; the others go on
+        err = e;
+      }
       if (err !== null) failed.push(err);
     }
     if (failed.length > 0)
@@ -530,16 +536,32 @@ export class HostServiceAccess {
     return Number(r.numDeletedRows) > 0;
   }
 
-  /** Whether the extension is on in the org and on the deployment now. */
+  /**
+   * Whether the extension is on in the org and on the deployment now, read in a short transaction
+   * of its own that takes `FOR SHARE` on the org's `extension_org_configs` row and the
+   * `extension_installs` row: every switch-off writes one of them before it marks placements owed,
+   * so a switch-off still open waits this read out and is then seen (never a stale "enabled" while
+   * its placement UPDATE missed a row inserted meanwhile). Called with the placement lock held,
+   * never the other way round.
+   */
+  @Transactional()
   private async enabledNow(orgId: string, extension: string): Promise<boolean> {
-    if (!(await isExtensionEnabled(this.db, orgId, extension))) return false;
+    await this.db
+      .selectFrom("extension_org_configs")
+      .select("enabled")
+      .where("org_id", "=", orgId)
+      .where("plugin", "=", extension)
+      .forShare()
+      .executeTakeFirst();
     // deployment-wide: the extension's install record (none for a dev-loaded extension)
     const install = await this.db
       .selectFrom("extension_installs")
       .select("desired_state")
       .where("name", "=", extension)
+      .forShare()
       .executeTakeFirst();
-    return install === undefined || install.desired_state === "enabled";
+    if (install !== undefined && install.desired_state !== "enabled") return false;
+    return isExtensionEnabled(this.db, orgId, extension);
   }
 
   /**

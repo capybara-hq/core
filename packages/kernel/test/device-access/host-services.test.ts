@@ -18,6 +18,7 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
+import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -508,6 +509,76 @@ describe("host device services", () => {
       );
     } finally {
       release();
+      await configs.put(orgId, EXT, { enabled: true }, ownerId);
+    }
+  });
+
+  it("a switch-off held open across a start still stops the service", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const configs = k.app.get(OrgExtensionConfigs);
+    // the switch-off's transaction writes the org's row and marks placements (none yet), then
+    // stays open (as an uninstall that goes on removing other components does)
+    let commit: () => void = () => {};
+    const committing = new Promise<void>((r) => {
+      commit = r;
+    });
+    let written: () => void = () => {};
+    const switched = new Promise<void>((r) => {
+      written = r;
+    });
+    const switchOff = k.app.get(TransactionHost).run(async () => {
+      await configs.put(orgId, EXT, { enabled: false }, ownerId);
+      written();
+      await committing;
+    });
+    try {
+      await switched;
+      // the start reads the committed (still enabled) state at admission, then its recheck after
+      // the intent row waits for the open switch-off
+      const start = access
+        .ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec())
+        .then(
+          (st) => ({ ok: true as const, st }),
+          (e: unknown) => ({ ok: false as const, e }),
+        );
+      let settled = false;
+      void start.then(() => {
+        settled = true;
+      });
+      await waitFor(
+        async () =>
+          settled ||
+          Number(
+            (
+              await sql<{ n: string }>`SELECT count(*) AS n FROM pg_stat_activity
+                WHERE wait_event_type = 'Lock' AND query ILIKE '%extension_org_configs%'`.execute(
+                raw,
+              )
+            ).rows[0]?.n ?? 0,
+          ) > 0,
+        30_000,
+        "the start waits for the switch-off",
+      );
+      commit();
+      await switchOff;
+      const outcome = await start;
+      // refused (or, had it started, stopped): nothing runs with the extension off
+      if (!outcome.ok) expect((outcome.e as DeviceAccessError).code).toBe("capability_missing");
+      await waitFor(
+        async () => !fakeHostServiceRunning(deviceId, KEY),
+        30_000,
+        "nothing left running",
+      );
+      await waitFor(
+        async () => (await placements(deviceId)).length === 0,
+        10_000,
+        "no placement left",
+      );
+    } finally {
+      commit();
+      await switchOff.catch(() => {});
       await configs.put(orgId, EXT, { enabled: true }, ownerId);
     }
   });
