@@ -113,6 +113,22 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
+  // `conversations/event-org-backfill.ts` EVENT_ORG_BACKFILL_JOB: batched backfill of
+  // `conversation_events.org_id` from `conversations`, owed by the periodic kickoff under
+  // `eventOrgBackfillJobId(null)` and chained per 5,000-row batch under `eventOrgBackfillJobId(last)`
+  "conversation-events-org-backfill": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "Locks up to 5,000 NULL org_id rows after its (conversation_id, seq) cursor with FOR UPDATE SKIP LOCKED and fills each from its conversation's org_id; rows already filled are skipped and the next batch is owed atomically under a deterministic cursor job id",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    // removed either way, so a later kickoff during a rolling deploy can owe the first batch again
+    opts: {
+      attempts: 5,
+      backoff: { type: "exponential", delay: 5_000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
   // `files/blob-objects.ts` FILE_RELEASE_JOB: owed, deferred, by every discard and draft cleanup
   // of an upload, under `fileReleaseJobId`
   "file-release": {

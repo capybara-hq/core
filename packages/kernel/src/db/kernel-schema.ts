@@ -617,7 +617,7 @@ export type ConversationKind = "chat" | "eval" | "subagent";
 /** 0006_conversations.sql: append-only conversation event log. */
 export interface ConversationEventsTable {
   conversation_id: string;
-  /** 0213: owning org (nullable during expand; populated by app and backfill before NOT NULL). */
+  /** 0215: owning org (nullable during expand; populated by app and backfill before NOT NULL). */
   org_id: ColumnType<string | null, string | null | undefined, string | null>;
   seq: Int8;
   type: string;
