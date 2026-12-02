@@ -366,16 +366,6 @@ export interface ExtensionOrgOverridesTable {
   updated_at: Ts;
 }
 
-/** An org admin's switch of one extension tool (0086, spec A §7). */
-export interface OrgToolSwitchesTable {
-  org_id: string;
-  plugin: string;
-  tool: string;
-  enabled: boolean;
-  updated_by: string | null;
-  updated_at: Ts;
-}
-
 /** Organization policy for a canonical tool or named per-call key. */
 export interface OrgToolPoliciesTable {
   org_id: string;
@@ -831,8 +821,6 @@ export interface ConnectorToolsTable {
   spec_hash: string;
   status: "enabled" | "disabled" | "pending_review";
   default_policy: "allow" | "ask" | "deny";
-  /** The baseline kept independently of a migrated connector admin override. */
-  declaration_policy: Generated<"allow" | "ask" | "deny" | null>;
   reviewed_at: TsNullable;
   /** 0013：工具来源（`resources` = 内核为支持 resources 的连接器补上的两个工具）。 */
   source: Generated<"connector" | "resources">;
@@ -840,8 +828,8 @@ export interface ConnectorToolsTable {
   pending_spec: ColumnType<unknown, string | null | undefined, string | null>;
   pending_spec_hash: string | null;
   pending_source: "connector" | "resources" | null;
-  /** 0015：默认策略的来历（admin = 管理员设定，复核通过后保留；derived = 按注解重新推导）。 */
-  policy_source: Generated<"derived" | "admin" | "template">;
+  /** Whether the default policy comes from annotations or from a connector template. */
+  policy_source: Generated<"derived" | "template">;
   /** 0015：远端不再提供该工具的时间（工具停用，行保留）。 */
   missing_since: TsNullable;
 }
@@ -2234,7 +2222,6 @@ export interface KernelDatabase {
   deployment_settings: DeploymentSettingsTable;
   extension_org_configs: ExtensionOrgConfigsTable;
   extension_org_overrides: ExtensionOrgOverridesTable;
-  org_tool_switches: OrgToolSwitchesTable;
   org_tool_policies: OrgToolPoliciesTable;
   org_git_push_denials: OrgGitPushDenialsTable;
   org_network_allowances: OrgNetworkAllowancesTable;
