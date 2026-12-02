@@ -1,7 +1,7 @@
 "use client";
 
 import "@capybara-hq/design/styles.css";
-import { parseTheme, THEME_COOKIE } from "@capybara-hq/design/theme";
+import { parseTheme, schemeOf, THEME_COOKIE } from "@capybara-hq/design/theme";
 import { NextIntlClientProvider } from "next-intl";
 import { useSyncExternalStore } from "react";
 import en from "../../messages/en.json";
@@ -35,7 +35,12 @@ function clientLocale(): AppLocale {
   return negotiateLocale(navigator.languages.join(",")) ?? routing.defaultLocale;
 }
 
-const clientTheme = () => parseTheme(cookie(THEME_COOKIE));
+// the visitor's choice, else the system's scheme until they pick (#1226)
+const clientTheme = () =>
+  schemeOf(
+    cookie(THEME_COOKIE),
+    typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: light)").matches,
+  );
 
 /**
  * The root layout itself failed (web-SSR spec §5): this replaces it, so it brings its own document,

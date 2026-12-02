@@ -4,10 +4,39 @@ export type Theme = "dark" | "light";
 
 export const THEME_COOKIE = "cb-theme";
 
-/** 非法值回落到默认的深色。 */
+/**
+ * The scheme the server renders from the `cb-theme` cookie: an absent or invalid value falls back
+ * to dark (the server cannot see the system scheme; {@link SYSTEM_SCHEME_SCRIPT} corrects it
+ * before the first paint).
+ */
 export function parseTheme(v: string | undefined): Theme {
   return v === "light" ? "light" : "dark";
 }
+
+/**
+ * The scheme to draw: the visitor's choice (a valid `cb-theme` value), else the system's
+ * (`prefers-color-scheme`) until they choose (#1226).
+ */
+export function schemeOf(cookie: string | undefined, prefersLight: boolean): Theme {
+  if (cookie === "light" || cookie === "dark") return cookie;
+  return prefersLight ? "light" : "dark";
+}
+
+/**
+ * The first visit's no-flash script (#1226): a classic inline script in the root layout's
+ * `<head>` (before the first paint, with the request's CSP nonce). Without a choice in the
+ * `cb-theme` cookie the server rendered dark; when the system prefers light it sets
+ * `<html data-theme="light">` ({@link schemeOf}). It writes no cookie: the system decides until
+ * the visitor picks (`applyTheme`). A fixed string: nothing of the request is interpolated.
+ */
+export const SYSTEM_SCHEME_SCRIPT =
+  "(function(){try{" +
+  "var m=document.cookie.match(/(?:^|;\\s*)cb-theme=([^;]*)/);" +
+  "if(m&&(m[1]==='light'||m[1]==='dark'))return;" +
+  "var w=window;if(typeof w.matchMedia!=='function')return;" +
+  "if(w.matchMedia('(prefers-color-scheme: light)').matches)" +
+  "document.documentElement.setAttribute('data-theme','light');" +
+  "}catch(e){}})();";
 
 /** 设置 `<html data-theme>` 并把选择写入 Cookie（一年），服务端首屏据此渲染。 */
 export function applyTheme(t: Theme): void {
