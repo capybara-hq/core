@@ -4893,6 +4893,7 @@
         "orgInvitationRevoked": "Revoked an invitation",
         "orgMemberAdded": "Added a member",
         "orgMemberLeft": "Left the organization",
+        "orgMemberModelBudgetUpdated": "Updated a member's model budget",
         "orgMemberOffboarded": "Offboarded a member",
         "orgMemberRemoved": "Removed a member",
         "orgMemberRoleChanged": "Changed a member's role",

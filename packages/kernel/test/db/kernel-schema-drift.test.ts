@@ -322,8 +322,7 @@ beforeAll(async () => {
     from information_schema.columns c
     join information_schema.tables t
       on t.table_schema = c.table_schema and t.table_name = c.table_name
-    where c.table_schema = 'capybara' and t.table_type = 'BASE TABLE'
-      and c.table_name <> '_migrations'`.execute(db);
+    where c.table_schema = 'capybara' and t.table_type = 'BASE TABLE'`.execute(db);
   for (const r of rows.rows) {
     const cols = actual.get(r.table_name) ?? new Map<string, ActualColumn>();
     cols.set(r.column_name, {
@@ -341,8 +340,7 @@ beforeAll(async () => {
     select c.relname, c.relrowsecurity, c.relforcerowsecurity
     from pg_catalog.pg_class c
     join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-    where n.nspname = 'capybara' and c.relkind in ('r', 'p')
-      and c.relname <> '_migrations'`.execute(db);
+    where n.nspname = 'capybara' and c.relkind in ('r', 'p')`.execute(db);
   for (const r of classRows.rows) {
     rlsFlags.set(r.relname, {
       enabled: r.relrowsecurity,

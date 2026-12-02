@@ -4881,6 +4881,7 @@
         "orgInvitationRevoked": "撤销了邀请",
         "orgMemberAdded": "添加了成员",
         "orgMemberLeft": "退出了组织",
+        "orgMemberModelBudgetUpdated": "更新了成员的模型预算",
         "orgMemberOffboarded": "为成员办理了离职",
         "orgMemberRemoved": "移除了成员",
         "orgMemberRoleChanged": "修改了成员角色",
