@@ -121,7 +121,13 @@ describe("组织 HTTP", () => {
       budget,
       effective: budget,
     });
-    expect((await admin.req({ method: "GET", url })).json()).toEqual({ budget, effective: budget });
+    const read = await admin.req({ method: "GET", url });
+    expect(read.statusCode, read.body).toBe(200);
+    expect(read.json()).toMatchObject({
+      budget,
+      effective: budget,
+      modelBudgetUsage: { member: { tokens: "0" } },
+    });
     expect((await member.req({ method: "GET", url })).statusCode).toBe(403);
     expect((await member.req({ method: "PATCH", url, payload: { budget: null } })).statusCode).toBe(
       403,
