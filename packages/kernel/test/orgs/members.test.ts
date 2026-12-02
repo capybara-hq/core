@@ -131,9 +131,14 @@ describe("MembersService", () => {
       budget: { tokens: 0 },
       effective: { tokens: 0 },
     });
-    expect(await members2.modelBudget(org.id, B.id)).toEqual({
+    expect(await members2.modelBudget(org.id, B.id)).toMatchObject({
       budget: { tokens: 0 },
       effective: { tokens: 0 },
+      modelBudgetUsage: {
+        priceCurrency: "USD",
+        resetAt: expect.any(String),
+        member: { tokens: "0", amounts: {}, unpricedTokens: "0", historicalUnknownTokens: "0" },
+      },
     });
     expect(await members.setModelBudget(org.id, B.id, null, A.id)).toEqual({
       budget: null,
