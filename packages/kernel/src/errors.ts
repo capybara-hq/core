@@ -141,6 +141,11 @@ export const ERROR_CODES = {
   "extension.package_too_large": 413,
   "extension.config_declared": 409,
   "extension.required": 409,
+  /**
+   * Switching on an extension whose plugin is not installed in the org (details
+   * `[{ itemId, plugin }]`): the plugin's switch on the Plugins page installs it first.
+   */
+  "extension.plugin_not_installed": 409,
   "extension.name_conflict": 409,
   "extension.approval_stale": 409,
   "extension.not_pending": 409,

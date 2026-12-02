@@ -406,12 +406,12 @@ export function usePluginActions({ orgId, admin }: { orgId: string; admin: boole
 }
 
 /**
- * The switch-off confirmation (spec §5 rule 8): what switching the plugin off removes (the
+ * The switch-off confirmation of a plugin, its uninstall (spec §5 rule 8): one sentence that its
+ * components go offline and their config is kept, then what switching it off removes (the
  * components it created and nothing else uses), what is disabled with it, what it keeps and why,
- * and the agents that use its components (they lose them); with nothing to lose, one sentence.
- * A dependency install (`plugin`) is named by its plugin, from the org's installs (its id until
- * they are read). Shared by the plugins page and the extensions page (an extension's switch is
- * its plugin's).
+ * and the agents that use its components (they lose them). A dependency install (`plugin`) is
+ * named by its plugin, from the org's installs (its id until they are read). The Plugins page's
+ * only: an extension's own switch stops the extension alone (extension switch spec 2026-12-02).
  */
 export function SwitchOffDialog({
   orgId,
@@ -448,7 +448,7 @@ export function SwitchOffDialog({
   const removed = preview.components.filter((c) => c.created && c.kind !== "connector");
   const disabled = preview.kept.filter((c) => c.reason === "disabled_with_plugin");
   const kept = preview.kept.filter((c) => c.reason !== "disabled_with_plugin");
-  // Nothing the switch takes away or changes: one sentence instead of empty groups
+  // Nothing the switch takes away or changes: the intro alone, no empty groups
   const nothingToLose =
     skills === 0 &&
     removed.length === 0 &&
@@ -478,7 +478,7 @@ export function SwitchOffDialog({
     >
       <Stack gap={16}>
         {notice !== undefined && <FormError message={notice} />}
-        {nothingToLose && <Text variant="prose">{t("plain")}</Text>}
+        <Text variant="prose">{t("intro")}</Text>
         {skills > 0 && (
           <Text variant="prose" tone="warn">
             {t("skills", { n: skills })}

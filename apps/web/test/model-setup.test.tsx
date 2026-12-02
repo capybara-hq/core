@@ -647,8 +647,12 @@ describe("/settings/models: model services", () => {
     expect(within(services).queryByRole("link", { name: "Anthropic models" })).toBeNull();
   });
 
-  it("a platform-default service asks for confirmation before switching off", async () => {
-    const on = anthropic({ enabled: true, catalogItem: { itemId: "i1", scope: "all" } });
+  it("switching a service off asks first, without a preview; the dialog says the plugin stays installed", async () => {
+    const on = anthropic({
+      enabled: true,
+      catalogItem: { itemId: "i1", scope: "all" },
+      pluginInstall: "installed",
+    });
     const calls = stubApi({
       "GET /api/v1/orgs/o1/readiness": () => json(200, MODEL_READY),
       "GET /api/v1/orgs/o1/model-purposes": () => json(200, { purposes: [] }),
@@ -656,10 +660,8 @@ describe("/settings/models: model services", () => {
       "GET /api/v1/orgs/o1/models/catalog": () => json(200, { providers: [] }),
       "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [on] }),
       "GET /api/v1/orgs/o1/ui/contributions": () => json(200, { items: [] }),
-      "PUT /api/v1/orgs/o1/extensions/anthropic": (call) =>
-        (bodyOf(call) as { confirm?: string }).confirm === "off-hash"
-          ? json(200, { extension: { ...on, enabled: false } })
-          : json(200, { preview: { components: [], kept: [], agents: [] }, confirm: "off-hash" }),
+      "PUT /api/v1/orgs/o1/extensions/anthropic": () =>
+        json(200, { extension: { ...on, enabled: false } }),
     });
     await renderRouteWithCache("/settings/models", lastStubRoutes(), {
       me: orgAdmin,
@@ -674,18 +676,76 @@ describe("/settings/models: model services", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     const user = userEvent.setup();
     await user.click(toggle);
-    const dialog = await screen.findByRole("dialog");
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
-    expect(calls.filter((c) => c.method === "PUT").map(bodyOf)).toEqual([{ enabled: false }]);
-    await user.click(within(dialog).getByRole("button", { name: en.plugins.switchOff.confirm }));
+    const dialog = await screen.findByRole("dialog", {
+      name: en.extensions.switchOff.title.replace("{name}", "Anthropic models"),
+    });
+    expect(within(dialog).getByText(en.extensions.switchOff.body)).toBeTruthy();
+    // nothing is written before the confirmation, and no uninstall preview is asked for
+    expect(calls.filter((c) => c.method === "PUT")).toEqual([]);
+    expect(within(dialog).queryByText(en.plugins.switchOff.removed)).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: en.extensions.switchOff.confirm }));
     await vi.waitFor(() =>
-      expect(calls.filter((c) => c.method === "PUT").map(bodyOf)).toEqual([
-        { enabled: false },
-        { enabled: false, confirm: "off-hash" },
-      ]),
+      expect(calls.filter((c) => c.method === "PUT").map(bodyOf)).toEqual([{ enabled: false }]),
+    );
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("switching a service on needs no confirmation", async () => {
+    const { calls } = orgKernel([anthropic({ pluginInstall: "installed" })], MODEL_READY);
+    await renderRouteWithCache("/settings/models", lastStubRoutes(), {
+      me: orgAdmin,
+      readiness: MODEL_READY,
+    });
+    const services = await screen.findByRole("list", { name: en.models.org.providers.title });
+    const user = userEvent.setup();
+    await user.click(
+      within(services).getByRole("switch", {
+        name: en.models.org.providers.enableLabel.replace("{plugin}", "Anthropic models"),
+      }),
     );
     await vi.waitFor(() =>
-      expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({ enabled: false }),
+      expect(calls.filter((c) => c.method === "PUT").map(bodyOf)).toEqual([{ enabled: true }]),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("lists only services whose plugin is installed here, and links to the Plugins page for the others", async () => {
+    orgKernel(
+      [
+        anthropic({ pluginInstall: "installed" }),
+        anthropic({ plugin: "openai", displayName: null, pluginInstall: "not_installed" }),
+        anthropic({ plugin: "local", displayName: null, catalogItem: null, pluginInstall: null }),
+      ],
+      MODEL_READY,
+    );
+    await renderRouteWithCache("/settings/models", lastStubRoutes(), {
+      me: orgAdmin,
+      readiness: MODEL_READY,
+    });
+    const services = await screen.findByRole("list", { name: en.models.org.providers.title });
+    expect(within(services).getByText("Anthropic models")).toBeTruthy();
+    expect(within(services).getByText("local")).toBeTruthy();
+    expect(within(services).queryByText("openai")).toBeNull();
+    const more = screen.getByRole("link", { name: en.models.org.providers.morePlugins });
+    expect(more.getAttribute("href")).toBe("/plugins");
+  });
+
+  it("no link to the Plugins page when every offered service is installed", async () => {
+    orgKernel([anthropic({ pluginInstall: "installed" })], MODEL_READY);
+    await renderRouteWithCache("/settings/models", lastStubRoutes(), {
+      me: orgAdmin,
+      readiness: MODEL_READY,
+    });
+    await screen.findByRole("list", { name: en.models.org.providers.title });
+    expect(screen.queryByRole("link", { name: en.models.org.providers.morePlugins })).toBeNull();
+  });
+
+  it("only uninstalled services offered: the empty state links to the Plugins page", async () => {
+    orgKernel([anthropic({ pluginInstall: "not_installed" })], NOT_ENABLED);
+    await renderRouteWithCache("/settings/models", lastStubRoutes(), { me: orgAdmin });
+    expect(await screen.findByText(en.models.org.noInstalledProviders)).toBeTruthy();
+    expect(screen.getByRole("link", { name: en.models.org.toPlugins }).getAttribute("href")).toBe(
+      "/plugins",
     );
   });
 

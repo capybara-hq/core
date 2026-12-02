@@ -7,7 +7,6 @@ import {
 import { startFakeMcpServer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { OrgCatalogService } from "../../src/catalog/org-catalog.service.js";
 import { InstallFailure, PluginInstaller, planActions } from "../../src/catalog/plugin-install.js";
 import { ApiError } from "../../src/errors.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
@@ -256,33 +255,40 @@ describe("org plugin install", () => {
     expect(ok.statusCode, ok.body).toBe(201);
   });
 
-  it("switching on finds the live install gone inside its transaction: a retryable conflict, no install saga there", async () => {
+  it("the extension's switch never runs the install saga: once its plugin is uninstalled, switching on is extension.plugin_not_installed", async () => {
     const { itemId } = await installConnectorPlugin();
-    // the extension comes from this one plugin: switching it is the plugin's switch
+    // the extension comes from this one plugin: its switch needs the plugin installed
     await env.db
       .insertInto("extension_catalog_sources")
       .values({ plugin: "fake-connector", item_id: itemId })
       .onConflict((oc) => oc.doNothing())
       .execute();
-    const catalog = env.k.app.get(OrgCatalogService);
+    const url = `/api/v1/orgs/${env.orgId}/extensions/fake-connector`;
     const installer = env.k.app.get(PluginInstaller);
-    // the install was live when the switch planned, gone once its transaction looks again
-    const live = vi
-      .spyOn(catalog, "hasLiveInstall")
-      .mockResolvedValueOnce(true)
-      .mockResolvedValueOnce(false);
     const saga = vi.spyOn(installer, "install");
     try {
-      const r = await env.boss({
-        method: "PUT",
-        url: `/api/v1/orgs/${env.orgId}/extensions/fake-connector`,
-        payload: { enabled: true },
+      // installed: off and on write the extension only
+      expect((await env.boss({ method: "PUT", url, payload: { enabled: false } })).statusCode).toBe(
+        200,
+      );
+      expect((await env.boss({ method: "PUT", url, payload: { enabled: true } })).statusCode).toBe(
+        200,
+      );
+      const { id } = await env.db
+        .selectFrom("plugin_installs")
+        .select("id")
+        .executeTakeFirstOrThrow();
+      const del = await env.boss({
+        method: "DELETE",
+        url: `/api/v1/orgs/${env.orgId}/plugin-installs/${id}`,
       });
+      expect(del.statusCode, del.body).toBe(200);
+      const r = await env.boss({ method: "PUT", url, payload: { enabled: true } });
       expect(r.statusCode, r.body).toBe(409);
-      expect(r.json().error.code).toBe("conflict");
+      expect(r.json().error.code).toBe("extension.plugin_not_installed");
       expect(saga).not.toHaveBeenCalled();
+      expect(await env.db.selectFrom("plugin_installs").select("id").execute()).toEqual([]);
     } finally {
-      live.mockRestore();
       saga.mockRestore();
     }
   });

@@ -21,8 +21,6 @@ export const OrgExtensionPut = z
   .object({
     enabled: z.boolean().optional(),
     force: z.boolean().optional(),
-    /** The hash of the plugin uninstall preview, to confirm switching the extension's plugin off. */
-    confirm: z.string().optional(),
   })
   .strict();
 

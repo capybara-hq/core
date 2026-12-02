@@ -1242,7 +1242,10 @@ export class PluginInstaller {
    * transaction (`put` joins it): "enabled before" is decided under the org row lock (already
    * enabled: `put` writes nothing, the config is untouched, the component is recorded as not
    * created), and the ledger row is written before the COMMIT, so no concurrent uninstall fits
-   * between enabling and recording. Used by the install and the upgrade.
+   * between enabling and recording. Used only by a fresh install (and a dependency the install or a
+   * platform update adds): a platform update of an installed plugin and switching an installed
+   * plugin on again never call it, so an extension the org switched off stays off (extension switch
+   * spec 2026-12-02 §3.2).
    */
   @Transactional()
   async enableExtension(

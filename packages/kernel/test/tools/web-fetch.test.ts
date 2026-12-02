@@ -15,6 +15,7 @@ import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { OrgOverrides } from "../../src/extensions/org-overrides.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   WEB_FETCH_SPEC,
   type WebFetchDeps,
@@ -85,7 +86,10 @@ beforeEach(async () => {
 
 /** Enables `plugin` in `org` with the org's copy holding its token (the platform leaves it empty). */
 const enable = async (org: string, plugin: string, token = "tok") => {
-  await k.app.get(OrgExtensionConfigs).put(org, plugin, { enabled: true }, ownerId);
+  // under the org's scope, as the org guard sets it for the switch route
+  await withOrgScope(org, () =>
+    k.app.get(OrgExtensionConfigs).put(org, plugin, { enabled: true }, ownerId),
+  );
   await k.app.get(OrgOverrides).save(org, plugin, { token }, [], { accountId: ownerId });
 };
 

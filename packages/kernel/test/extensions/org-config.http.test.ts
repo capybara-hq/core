@@ -150,7 +150,7 @@ describe("org extension HTTP", () => {
       .execute();
     expect(audits).toHaveLength(1);
     expect(audits[0]?.actor_account_id).toBe(admin.id);
-    expect(audits[0]?.detail).toEqual({ enabled: true });
+    expect(audits[0]?.detail).toEqual({ enabled: true, reason: "org_switch" });
   });
 
   it("a web provider whose platform key is empty needs config until the org saves its copy", async () => {
@@ -392,7 +392,7 @@ describe("org extension HTTP", () => {
       expect((await list()).map((e) => e.plugin)).toEqual(["fixture", "orgcfg", "fake-web"]);
     });
 
-    it("enabled:false on an all plugin records the switch off, on a builtin one is plugin.scope_locked; an extension without an item is unchanged", async () => {
+    it("enabled:false on an all plugin not installed here writes nothing (its plugin's switch is untouched), on a builtin one is plugin.scope_locked; an extension without an item is unchanged", async () => {
       const req = await session("owner");
       const orgId = await createOrg(req);
       const itemId = await seedItem("orgcfg", "all");
@@ -408,6 +408,9 @@ describe("org extension HTTP", () => {
         payload: { enabled: false },
       });
       expect(off.statusCode, off.body).toBe(200);
+      expect(off.json()).toMatchObject({
+        extension: { plugin: "orgcfg", enabled: false, pluginInstall: "not_installed" },
+      });
       expect(
         await db
           .selectFrom("catalog_item_org_switches")
@@ -415,7 +418,7 @@ describe("org extension HTTP", () => {
           .where("item_id", "=", itemId)
           .where("org_id", "=", orgId)
           .executeTakeFirst(),
-      ).toEqual({ enabled: false });
+      ).toBeUndefined();
       await db
         .updateTable("catalog_items")
         .set({ builtin: true })
@@ -473,7 +476,7 @@ describe("org extension HTTP", () => {
       ).toContain("fixture");
     });
 
-    it("optional: enabled:false records the switch off (no install to preview)", async () => {
+    it("optional, not installed: enabled:false writes nothing, enabled:true is extension.plugin_not_installed", async () => {
       const req = await session("owner");
       const orgId = await createOrg(req);
       const itemId = await seedItem("orgcfg", "optional");
@@ -489,7 +492,22 @@ describe("org extension HTTP", () => {
           .select("enabled")
           .where("item_id", "=", itemId)
           .executeTakeFirst(),
-      ).toEqual({ enabled: false });
+      ).toBeUndefined();
+      expect(
+        await db
+          .selectFrom("extension_org_configs")
+          .select("enabled")
+          .where("plugin", "=", "orgcfg")
+          .where("org_id", "=", orgId)
+          .executeTakeFirst(),
+      ).toBeUndefined();
+      const on = await req({
+        method: "PUT",
+        url: `/api/v1/orgs/${orgId}/extensions/orgcfg`,
+        payload: { enabled: true },
+      });
+      expect(on.statusCode, on.body).toBe(409);
+      expect(errCode(on)).toBe("extension.plugin_not_installed");
     });
 
     it("the admin list reports scope, enabledOrgs and builtin", async () => {

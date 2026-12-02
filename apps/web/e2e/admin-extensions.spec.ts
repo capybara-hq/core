@@ -57,6 +57,7 @@ test("admin extensions: import the plugin tgz -> review (acknowledge sensitive i
   await confirm.click();
   // A successful confirm opens the plugin's page; wait for it before leaving
   await expect(page).toHaveURL(/\/admin\/plugins\/[0-9a-f-]{36}$/);
+  const itemId = new URL(page.url()).pathname.split("/").at(-1) as string;
   await page.goto("/admin/extensions/greeter");
   await expect(page.locator('[data-template="DetailPage"]')).toBeVisible();
   // Replicas converge to enabled (the page re-reads while converging)
@@ -73,12 +74,13 @@ test("admin extensions: import the plugin tgz -> review (acknowledge sensitive i
   await page.getByRole("button", { name: P.config.save }).click();
   await expect(page.getByText(P.config.saved)).toBeVisible();
 
-  // 5. The org enables the extension; a new agent has its tool (tools default-on) and the call
-  // succeeds in a conversation (reading the config just saved)
+  // 5. The org enables the plugin (its switch installs it and starts the extension; the
+  // extension's own switch only starts or stops an installed one); a new agent has its tool
+  // (tools default-on) and the call succeeds in a conversation (reading the config just saved)
   const me = await page.request.get("/api/v1/me");
   const orgId = ((await me.json()) as { currentOrgId: string }).currentOrgId;
   const base = `/api/v1/orgs/${orgId}`;
-  const enable = await page.request.put(`${base}/extensions/greeter`, {
+  const enable = await page.request.put(`${base}/catalog/${itemId}/switch`, {
     headers: CSRF,
     data: { enabled: true },
   });
