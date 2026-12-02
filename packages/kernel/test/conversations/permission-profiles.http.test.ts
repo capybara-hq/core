@@ -308,6 +308,58 @@ describe("Conversation permission profiles", () => {
     });
   });
 
+  it("resets only the profile removed by the platform and preserves other profiles on reach changes", async () => {
+    await accounts.createLocal({
+      login: "platform-admin",
+      password: PW,
+      displayName: "Platform admin",
+      superAdmin: true,
+    });
+    const admin = await session("platform-admin");
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const agentId = await createAgent(req, orgId);
+    const profiles = ["full-access", "approve-for-me"] as const;
+    const urls: string[] = [];
+    for (const profile of profiles) {
+      const conv = await createConv(req, orgId, agentId);
+      const url = `/api/v1/orgs/${orgId}/conversations/${conv.id}/permissions`;
+      urls.push(url);
+      const chosen = await req({ method: "PATCH", url, payload: { profile, expectedRevision: 0 } });
+      expect(chosen.statusCode, chosen.body).toBe(200);
+    }
+
+    const putPlatform = async (payload: object) => {
+      const result = await admin({ method: "PUT", url: "/api/v1/admin/settings", payload });
+      expect(result.statusCode, result.body).toBe(200);
+    };
+    const permissions = async () =>
+      Promise.all(urls.map(async (url) => (await req({ method: "GET", url })).json()));
+
+    try {
+      const before = await permissions();
+      await putPlatform({
+        devicesAllowedProfiles: { value: ["request-approval", "approve-for-me"] },
+      });
+      const narrowed = await permissions();
+      expect(narrowed).toMatchObject([
+        { profile: "request-approval", revision: before[0].revision + 1, consentScope: null },
+        { profile: "approve-for-me", revision: before[1].revision },
+      ]);
+      await putPlatform({ devicesProjectReach: { ceiling: "paths" } });
+      await putPlatform({ devicesProjectReach: { ceiling: "machine" } });
+      expect(await permissions()).toMatchObject([
+        { profile: "request-approval", revision: narrowed[0].revision },
+        { profile: "approve-for-me", revision: narrowed[1].revision },
+      ]);
+    } finally {
+      await putPlatform({
+        devicesAllowedProfiles: { value: null },
+        devicesProjectReach: { ceiling: null },
+      });
+    }
+  });
+
   it("a Full-consent reset chooses Request approval when Approve for me is outside the ceiling", async () => {
     const req = await session("owner");
     const orgId = await createOrg(req);

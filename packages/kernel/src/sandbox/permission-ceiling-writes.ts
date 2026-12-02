@@ -5,8 +5,8 @@ import {
   type SandboxBrowseScope,
   type SandboxOperationScope,
 } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
-import type { Selectable } from "kysely";
+import { Inject, Injectable, Optional } from "@nestjs/common";
+import { type Selectable, sql } from "kysely";
 import type { KernelSchemaDb, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -45,8 +45,9 @@ export class PermissionCeilingWrites {
     @Inject(PermissionAuthorityLock) private readonly locks: PermissionAuthorityLock,
     @Inject(PermissionAuthorityEpochStore) private readonly epochs: PermissionAuthorityEpochStore,
     @Inject(OutboxService) private readonly outbox: OutboxService,
+    @Optional()
     @Inject(KernelConfigService)
-    private readonly config: Pick<KernelConfigService, "get" | "fieldSource">,
+    private readonly config?: Pick<KernelConfigService, "get" | "fieldSource">,
   ) {}
   @Transactional({ propagation: "mandatory" })
   async lock(
@@ -234,40 +235,64 @@ export class PermissionCeilingWrites {
   async reconcileAllowedProfilesLocked(
     subject: AuthoritySubject,
     level: "platform" | "org",
-    platformAllowed: readonly PermissionProfile[],
+    before: readonly PermissionProfile[],
+    after: readonly PermissionProfile[],
   ): Promise<void> {
     this.locks.assertHeld(level, level === "platform" ? "platform" : required(subject.orgId), true);
-    const reconcile = async () => {
-      let rootsQuery = this.db
-        .selectFrom("conversations")
-        .selectAll()
-        .where("parent_conversation_id", "is", null)
-        .where("permission_profile", "!=", "request-approval");
-      if (level === "org") rootsQuery = rootsQuery.where("org_id", "=", required(subject.orgId));
-      const roots = await rootsQuery.orderBy("org_id").orderBy("id").forUpdate().execute();
-      if (roots.length === 0) return;
+    const removed = before.filter((profile) => !after.includes(profile));
+    if (removed.length === 0) return;
+
+    const roots = this.db
+      .selectFrom("conversations")
+      .selectAll()
+      .where("parent_conversation_id", "is", null);
+    const resetRoots = async (query: typeof roots) => {
+      for (const root of await query.orderBy("org_id").orderBy("id").forUpdate().execute())
+        await this.resetRoot(root, subject, level, "request-approval");
+    };
+
+    if (level === "org") {
+      await resetRoots(
+        roots
+          .where("org_id", "=", required(subject.orgId))
+          .where("permission_profile", "in", removed),
+      );
+      return;
+    }
+
+    // org-filter: deployment-wide: only the platform writer can remove profiles across orgs.
+    await asPlatform("reconcile permission profiles across orgs", async () => {
       const orgs = await this.db
         .selectFrom("orgs")
         .select(["id", "settings"])
-        .where("id", "in", [...new Set(roots.map(({ org_id }) => org_id))])
         .where("deleted_at", "is", null)
         .execute();
-      const profiles = new Map(
-        orgs.map(({ id, settings }) => [
-          id,
-          effectiveAllowedProfiles(platformAllowed, orgDeviceSandboxOf(settings).allowedProfiles),
-        ]),
+      const orgProfiles = orgs.map(({ id, settings }) => ({
+        id,
+        profiles: orgDeviceSandboxOf(settings).allowedProfiles,
+      }));
+      const affected = removed
+        .map((profile) => ({
+          profile,
+          orgIds: orgProfiles
+            .filter(({ profiles }) => profiles === undefined || profiles.includes(profile))
+            .map(({ id }) => id),
+        }))
+        .filter(({ orgIds }) => orgIds.length > 0);
+      if (affected.length === 0) return;
+      await resetRoots(
+        roots.where((eb) =>
+          eb.or(
+            affected.map(({ profile, orgIds }) =>
+              eb.and([
+                eb("permission_profile", "=", profile),
+                eb("org_id", "=", sql<string>`ANY(${orgIds}::text[])`),
+              ]),
+            ),
+          ),
+        ),
       );
-      for (const root of roots) {
-        const allowed = profiles.get(root.org_id);
-        if (allowed && !allowed.includes(root.permission_profile))
-          await this.resetRoot(root, subject, level, "request-approval");
-      }
-    };
-    if (level === "platform")
-      // org-filter: deployment-wide: only the platform writer can change every org's allowed profiles.
-      await asPlatform("reconcile permission profiles across orgs", reconcile);
-    else await reconcile();
+    });
   }
 
   private async resetRoot(
@@ -313,13 +338,18 @@ export class PermissionCeilingWrites {
     orgId: string,
     platformProfiles?: readonly PermissionProfile[],
   ): Promise<PermissionProfile> {
-    const [platform, org] = await Promise.all([
-      platformProfiles ??
-        (await readDeviceSandboxSettingsView(this.db.db, this.config)).allowedProfiles.value,
-      this.db.selectFrom("orgs").select("settings").where("id", "=", orgId).executeTakeFirst(),
-    ]);
+    if (platformProfiles === undefined) {
+      if (this.config === undefined) throw new Error("Profile changes require the kernel config");
+      platformProfiles = (await readDeviceSandboxSettingsView(this.db.db, this.config))
+        .allowedProfiles.value;
+    }
+    const org = await this.db
+      .selectFrom("orgs")
+      .select("settings")
+      .where("id", "=", orgId)
+      .executeTakeFirst();
     const profiles = effectiveAllowedProfiles(
-      platform,
+      platformProfiles,
       orgDeviceSandboxOf(org?.settings).allowedProfiles,
     );
     return profiles.includes("approve-for-me") ? "approve-for-me" : "request-approval";

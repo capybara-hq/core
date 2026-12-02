@@ -352,6 +352,9 @@ it("validates, copies and fences legacy policy in one transaction", async () => 
     revisions: [],
   });
   expect(await readOrgGitPushDenials(scoped, org)).toEqual(["*", "acme/ki"]);
+  const retained = await sql<{ settings: object }>`
+    SELECT settings FROM capybara.orgs WHERE id = ${org}`.execute(db);
+  expect(retained.rows).toEqual(afterOldWrite.rows);
 
   await sql`DELETE FROM capybara.accounts WHERE id = ${actor}`.execute(db);
   const switches = await sql<{ enabled: boolean; updated_by: string | null }>`

@@ -522,6 +522,38 @@ describe("admin and models", () => {
     });
   });
 
+  it("admin.update-settings directs security ceiling widenings to the web before confirmation", async () => {
+    const id = "admin.update-settings";
+    expect(op(id).noHandoff).toBeTruthy();
+    const narrowed = {
+      devicesAllowedProfiles: { value: ["request-approval"] },
+      devicesProjectReach: { ceiling: "paths" },
+    };
+    await run(id, narrowed);
+    try {
+      for (const patch of [
+        { devicesAllowedProfiles: { value: ["request-approval", "approve-for-me"] } },
+        { devicesProjectReach: { ceiling: "machine" } },
+      ]) {
+        expect(await precheck(id, patch)).toMatchObject({
+          ok: false,
+          code: "deployment.security_widen_not_allowed",
+          message: expect.stringContaining("/admin/settings"),
+        });
+      }
+    } finally {
+      const restored = await root({
+        method: "PUT",
+        url: "/api/v1/admin/settings",
+        payload: {
+          devicesAllowedProfiles: { value: null },
+          devicesProjectReach: { ceiling: null },
+        },
+      });
+      expect(restored.statusCode, restored.body).toBe(200);
+    }
+  });
+
   it("admin.update-settings turns the platform's Full access off but never on; the old name is refused", async () => {
     expect(await run("admin.settings", {})).toMatchObject({
       devicesOutsideSandbox: { permission: "allowed", source: "default" },

@@ -247,8 +247,19 @@ describe("createDecidePolicy（执行时实时读取，R5）", () => {
     expect(await policy(appTool({ defaultPolicy: "deny" }), agentDef, ctx)).toBe("allow");
   });
 
-  it("连接器 / 工具在调用时已不可用 → unavailable（给事实原因，不按策略拒绝）", async () => {
+  it("reports connector unavailability before applying the organization deny", async () => {
     const policy = createDecidePolicy(db);
+    await db
+      .insertInto("org_tool_policies")
+      .values({
+        org_id: seed.orgId,
+        tool_key: appTool().key,
+        policy: "deny",
+        unattended_policy: "allow",
+      })
+      .execute();
+    await setAppTool("allow");
+    expect(await policy(appTool(), agentDef, ctx)).toBe("deny");
     await setAppTool("allow", specHash(SPEC), "disabled");
     expect(await policy(appTool(), agentDef, ctx)).toEqual({ unavailable: "Tool is disabled" });
     await setAppTool("allow", specHash(SPEC), "pending_review");

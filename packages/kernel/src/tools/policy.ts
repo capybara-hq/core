@@ -155,15 +155,6 @@ export function createDecidePolicy(db: KernelSchemaDb): DecidePolicy {
     const call = ctx.callPolicy ?? null;
     const policyKey = call?.key ?? tool.key;
     const unattended = unattendedRules(ctx.unattended) ? ctx.unattended : undefined;
-    const orgPolicy = await readOrgToolPolicy(
-      db,
-      ctx.orgId,
-      tool.key,
-      policyKey,
-      unattended !== undefined,
-    );
-    if (orgPolicy.policy === "deny") return "deny";
-    const orgAsk = orgPolicy.policy === "ask";
     let connectorDefault: ToolPolicy = call?.policy ?? tool.defaultPolicy;
     let connectorId: string | null = null;
     let hashCurrent = true;
@@ -211,6 +202,15 @@ export function createDecidePolicy(db: KernelSchemaDb): DecidePolicy {
         memberSetting = mine?.policy;
       }
     }
+    const orgPolicy = await readOrgToolPolicy(
+      db,
+      ctx.orgId,
+      tool.key,
+      policyKey,
+      unattended !== undefined,
+    );
+    if (orgPolicy.policy === "deny") return "deny";
+    const orgAsk = orgPolicy.policy === "ask";
     if (unattended?.unattendedAsk === "fail" && tool.key === BUILTIN.AskUserQuestion) {
       return { refused: UNATTENDED_QUESTION_ERROR };
     }

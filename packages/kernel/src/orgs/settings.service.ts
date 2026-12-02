@@ -755,6 +755,13 @@ export class OrgSettingsService {
         "Open /settings/security on the web to widen the organization security settings",
       );
     await this.updateIn(orgId, patch, actor, token, auditDetail, undefined);
+    if (patch.allowedProfiles !== undefined)
+      await this.ceilings.reconcileAllowedProfilesLocked(
+        { orgId },
+        "org",
+        before.allowedProfiles.effective,
+        nextProfiles,
+      );
     const previousReach = before.projectReach.effective;
     const reachChanged = patch.projectReach !== undefined && nextReach !== previousReach;
     const reachTightened = narrowerProjectReach(previousReach, nextReach) !== previousReach;
@@ -767,12 +774,6 @@ export class OrgSettingsService {
         reachTightened,
       );
     }
-    if (patch.allowedProfiles !== undefined || (reachChanged && !reachTightened))
-      await this.ceilings.reconcileAllowedProfilesLocked(
-        { orgId },
-        "org",
-        before.allowedProfiles.platform,
-      );
   }
 
   /** Whether prompt suggestions run for the org now: one read of the platform and of the org. */

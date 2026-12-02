@@ -77,6 +77,12 @@ const DEFAULT_NETWORK = {
   sources: { default: "default", ceiling: "default" },
 };
 
+const DEFAULT_ALLOWED_PROFILES = {
+  value: ["request-approval", "approve-for-me", "full-access"],
+  source: "default",
+};
+const DEFAULT_PROJECT_REACH = { ceiling: "machine", source: { ceiling: "default" } };
+
 /** The platform's default device provider when neither the startup config nor the console sets it. */
 const DEFAULT_DEVICE_PROVIDER = { provider: null, source: "default" };
 
@@ -568,6 +574,8 @@ describe("超级管理员端点", () => {
       uiTheme: { id: null },
       clientExtensions: { enabled: true, disabled: [] },
       devicesOutsideSandbox: DEFAULT_OUTSIDE,
+      devicesAllowedProfiles: DEFAULT_ALLOWED_PROFILES,
+      devicesProjectReach: DEFAULT_PROJECT_REACH,
       devicesNetwork: DEFAULT_NETWORK,
       devicesDefaultProvider: DEFAULT_DEVICE_PROVIDER,
       attribution: DEFAULT_ATTRIBUTION,
@@ -594,6 +602,8 @@ describe("超级管理员端点", () => {
       uiTheme: { id: null },
       clientExtensions: { enabled: true, disabled: [] },
       devicesOutsideSandbox: DEFAULT_OUTSIDE,
+      devicesAllowedProfiles: DEFAULT_ALLOWED_PROFILES,
+      devicesProjectReach: DEFAULT_PROJECT_REACH,
       devicesNetwork: DEFAULT_NETWORK,
       devicesDefaultProvider: DEFAULT_DEVICE_PROVIDER,
       attribution: DEFAULT_ATTRIBUTION,
@@ -640,6 +650,8 @@ describe("超级管理员端点", () => {
       uiTheme: { id: null },
       clientExtensions: { enabled: true, disabled: [] },
       devicesOutsideSandbox: DEFAULT_OUTSIDE,
+      devicesAllowedProfiles: DEFAULT_ALLOWED_PROFILES,
+      devicesProjectReach: DEFAULT_PROJECT_REACH,
       devicesNetwork: DEFAULT_NETWORK,
       devicesDefaultProvider: DEFAULT_DEVICE_PROVIDER,
       attribution: DEFAULT_ATTRIBUTION,
@@ -674,6 +686,8 @@ describe("超级管理员端点", () => {
       uiTheme: { id: null },
       clientExtensions: { enabled: true, disabled: [] },
       devicesOutsideSandbox: DEFAULT_OUTSIDE,
+      devicesAllowedProfiles: DEFAULT_ALLOWED_PROFILES,
+      devicesProjectReach: DEFAULT_PROJECT_REACH,
       devicesNetwork: DEFAULT_NETWORK,
       devicesDefaultProvider: DEFAULT_DEVICE_PROVIDER,
       attribution: DEFAULT_ATTRIBUTION,
@@ -709,6 +723,8 @@ describe("超级管理员端点", () => {
       uiTheme: { id: null },
       clientExtensions: { enabled: true, disabled: [] },
       devicesOutsideSandbox: DEFAULT_OUTSIDE,
+      devicesAllowedProfiles: DEFAULT_ALLOWED_PROFILES,
+      devicesProjectReach: DEFAULT_PROJECT_REACH,
       devicesNetwork: DEFAULT_NETWORK,
       devicesDefaultProvider: DEFAULT_DEVICE_PROVIDER,
       attribution: DEFAULT_ATTRIBUTION,

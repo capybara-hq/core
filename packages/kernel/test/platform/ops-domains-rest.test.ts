@@ -149,6 +149,13 @@ describe("registration", () => {
   });
 });
 
+const createConversation = (accountId: string, agentId: string) =>
+  withOrgScope(env.orgId, () =>
+    env.k.app
+      .get(ConversationsService)
+      .create(env.orgId, accountId, agentId, {}, { source: "web" }),
+  );
+
 /** A finished run with one step in a conversation of `agentId`: what a case snapshot is taken of. */
 /**
  * A finished run of a fresh conversation: an ordinary answered run, or with `opts.compact` a manual
@@ -159,9 +166,7 @@ async function seedFinishedRun(
   accountId: string,
   opts: { compact?: boolean } = {},
 ) {
-  const conv = await env.k.app
-    .get(ConversationsService)
-    .create(env.orgId, accountId, agentId, {}, { source: "web" });
+  const conv = await createConversation(accountId, agentId);
   const log = env.k.app.get(EventLog);
   const runId = randomUUID();
   const [msg] = await log.append(conv.id, [
@@ -613,9 +618,7 @@ describe("agents: delete, versions, readiness and pending connectors", () => {
       run("agents.delete", { agentId: shared }, ctxOf(env.memId, mine)),
     ).rejects.toThrow();
     // a sub-agent runs under its parent's agent: that one stays too
-    const parent = await env.k.app
-      .get(ConversationsService)
-      .create(env.orgId, env.memId, shared, {}, { source: "web" });
+    const parent = await createConversation(env.memId, shared);
     const childId = randomUUID();
     await env.db
       .insertInto("conversations")
@@ -762,9 +765,7 @@ describe("org models", () => {
 describe("background tasks and previewers", () => {
   it("lists the background tasks of my conversation and refuses a task that is not there", async () => {
     const agent = await agentOf(env.memId, "private");
-    const conv = await env.k.app
-      .get(ConversationsService)
-      .create(env.orgId, env.memId, agent, {}, { source: "web" });
+    const conv = await createConversation(env.memId, agent);
     const c = ctxOf(env.memId, agent);
     expect(await run("conversations.background-tasks", { conversationId: conv.id }, c)).toEqual({
       items: [],
@@ -785,9 +786,7 @@ describe("background tasks and previewers", () => {
     ).rejects.toThrow(/conversations\.background-tasks/);
     // someone else's conversation is not found
     const other = await agentOf(env.bossId, "private", "Other");
-    const theirs = await env.k.app
-      .get(ConversationsService)
-      .create(env.orgId, env.bossId, other, {}, { source: "web" });
+    const theirs = await createConversation(env.bossId, other);
     await expect(
       run("conversations.background-tasks", { conversationId: theirs.id }, c),
     ).rejects.toThrow(/conversations\.list/);

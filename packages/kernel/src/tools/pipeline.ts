@@ -2795,8 +2795,7 @@ export class ToolPipeline {
     commit: () => Promise<T>,
   ): Promise<T> {
     const locks = this.permissionLocks;
-    if (locks === undefined) return commit();
-    return withTransactionFencePrelude(async () => {
+    const recheck = async () => {
       const db = this.deps.db;
       // Stabilize the recorded approver's membership before taking the authority lock.
       const member =
@@ -2808,10 +2807,10 @@ export class ToolPipeline {
               .select("role")
               .where("org_id", "=", ctx.orgId)
               .where("account_id", "=", approval.decidedBy)
-              .forShare()
+              .$if(locks !== undefined, (query) => query.forShare())
               .executeTakeFirst()
           : undefined;
-      await locks.acquire({ orgId: ctx.orgId }, { kind: "admit" });
+      await locks?.acquire({ orgId: ctx.orgId }, { kind: "admit" });
       const unattended = unattendedRules(ctx.unattended);
       const current = await readOrgToolPolicy(db, ctx.orgId, tool.key, policyKey, unattended);
       if (current.policy === "deny") throw new OrgToolDenied();
@@ -2841,7 +2840,10 @@ export class ToolPipeline {
         if (tool.requiredRole !== undefined && !roleAtLeast(member.role, tool.requiredRole))
           throw new OrgToolPolicyChanged();
       }
-    }, commit);
+    };
+    return locks === undefined
+      ? recheck().then(commit)
+      : withTransactionFencePrelude(recheck, commit);
   }
 
   private async canAdmitRecordedProfile(

@@ -1227,8 +1227,15 @@ export class SettingsService {
     ) {
       const r = await this.checkDeviceSandbox(patch, opts);
       deviceSandboxChange = { before: r.before, after: r.after };
-      if (patch.devicesAllowedProfiles !== undefined)
+      if (patch.devicesAllowedProfiles !== undefined) {
         writes.push([DEVICES_ALLOWED_PROFILES_SETTING, { value: r.next.allowedProfiles }]);
+        await this.ceilings.reconcileAllowedProfilesLocked(
+          {},
+          "platform",
+          r.before.allowedProfiles.value,
+          r.after.allowedProfiles.value,
+        );
+      }
       if (patch.devicesProjectReach !== undefined)
         writes.push([DEVICES_PROJECT_REACH_SETTING, { ceiling: r.next.projectReach }]);
       if (patch.devicesOutsideSandbox !== undefined)
@@ -1334,16 +1341,6 @@ export class SettingsService {
             .doUpdateSet({ value: json, updated_by: actorAccountId, updated_at: new Date() }),
         )
         .execute();
-    }
-    if (deviceSandboxChange !== undefined) {
-      const profiles = deviceSandboxChange.after.allowedProfiles.value;
-      if (
-        !profiles.includes("approve-for-me") ||
-        deviceSandboxChange.before.allowedProfiles.value.some(
-          (profile) => !profiles.includes(profile),
-        )
-      )
-        await this.ceilings.reconcileAllowedProfilesLocked({}, "platform", profiles);
     }
     await audit(this.db.db, {
       actorAccountId,

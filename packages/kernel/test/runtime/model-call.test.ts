@@ -46,9 +46,9 @@ import {
   prepareCompaction,
   RunError,
   readAllEvents,
-  resolveAgentTools,
+  resolveAgentTools as resolveAgentToolsForOrg,
   runCompaction,
-  runFinalWrapUp,
+  runFinalWrapUp as runFinalWrapUpForOrg,
   runModelStep as runModelStepForOrg,
   type StreamSink,
   stepToolsOf,
@@ -145,6 +145,10 @@ let stubImpl: ModelProvider = stub([stubInfo("ok")], () => "ok");
 
 const runModelStep: typeof runModelStepForOrg = (deps, input) =>
   withOrgScope(input.orgId, () => runModelStepForOrg(deps, input));
+const runFinalWrapUp: typeof runFinalWrapUpForOrg = (deps, input, reason) =>
+  withOrgScope(input.orgId, () => runFinalWrapUpForOrg(deps, input, reason));
+const resolveAgentTools: typeof resolveAgentToolsForOrg = (deps, input, events) =>
+  withOrgScope(input.orgId, () => resolveAgentToolsForOrg(deps, input, events));
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);

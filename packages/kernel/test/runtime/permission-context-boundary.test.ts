@@ -21,6 +21,7 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { COMPACTION_SETTINGS } from "../../src/runtime/compaction-settings.service.js";
 import {
@@ -252,7 +253,8 @@ const stepInput = (over: StepOver = {}) => ({
   agentId,
   conversationKind: "chat" as const,
 });
-const step = (d: ModelStepDeps, over: StepOver = {}) => runModelStep(d, stepInput(over));
+const step = (d: ModelStepDeps, over: StepOver = {}) =>
+  withOrgScope(orgId, () => runModelStep(d, stepInput(over)));
 
 const all = (conv = conversationId) => eventLog.readAfter(conv, 0, 10_000);
 const ofType = async <T extends ConversationEvent["type"]>(type: T, conv = conversationId) =>
@@ -489,10 +491,8 @@ describe("permission context request boundary", () => {
   it("the final wrap-up request passes the boundary too", async () => {
     await say("hello");
     const { inputs, port } = recordingPort(() => "wrap");
-    await runFinalWrapUp(
-      { ...deps, permissionContext: port },
-      { ...stepInput(), step: 3 },
-      "budget",
+    await withOrgScope(orgId, () =>
+      runFinalWrapUp({ ...deps, permissionContext: port }, { ...stepInput(), step: 3 }, "budget"),
     );
     expect(inputs.map((i) => [i.step, i.attempt])).toEqual([[3, 1]]);
     expect(carries(calls[0], "wrap")).toBe(true);

@@ -313,6 +313,12 @@ export class PermissionConfigPublication {
         resolveDeviceSandboxSettings(configuredView(projection), storedChoice);
       const beforeView = effective(before),
         nextView = effective(next);
+      await this.ceilings.reconcileAllowedProfilesLocked(
+        {},
+        "platform",
+        beforeView.allowedProfiles.value,
+        nextView.allowedProfiles.value,
+      );
       const beforeReach = beforeView.projectReach.ceiling;
       const nextReach = nextView.projectReach.ceiling;
       const reachTightened =
@@ -403,12 +409,6 @@ export class PermissionConfigPublication {
           nextReach,
           nextView.allowedProfiles.value,
         );
-      const profiles = nextView.allowedProfiles.value;
-      if (
-        !profiles.includes("approve-for-me") ||
-        beforeView.allowedProfiles.value.some((profile) => !profiles.includes(profile))
-      )
-        await this.ceilings.reconcileAllowedProfilesLocked({}, "platform", profiles);
       return "activated";
     });
   }
