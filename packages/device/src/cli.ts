@@ -7,6 +7,7 @@ import { login } from "./commands/login.js";
 import { logout } from "./commands/logout.js";
 import { policyCommand } from "./commands/policy.js";
 import { serviceCommand } from "./commands/service.js";
+import { servicesCommand } from "./commands/services.js";
 import { start } from "./commands/start.js";
 import { status } from "./commands/status.js";
 import { stop } from "./commands/stop.js";
@@ -193,7 +194,8 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
   const machineDir = stateDir(io.env ?? process.env, home);
   /** The one connection the command runs against; prints why and gives none when it is not one. */
   const connected = (): ConnectionInfo | undefined => {
-    if (cmd.command === "help" || cmd.command === "login") return undefined;
+    if (cmd.command === "help" || cmd.command === "login" || cmd.command === "services")
+      return undefined;
     try {
       return resolveConnection(cmd.connection, machineDir);
     } catch (e) {
@@ -351,6 +353,14 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
         ...((io.stdinIsTTY ?? process.stdin.isTTY === true) && { ask: io.ask ?? askOnTerminal }),
       });
     }
+    case "services":
+      // the consent is the machine's: every connection on it shares the one file
+      return servicesCommand(cmd, {
+        machineDir,
+        out,
+        err,
+        ...((io.stdinIsTTY ?? process.stdin.isTTY === true) && { ask: io.ask ?? askOnTerminal }),
+      });
     case "service": {
       let conn: { stateDir: string; deviceId: string };
       try {

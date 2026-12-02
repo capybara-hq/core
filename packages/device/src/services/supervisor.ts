@@ -30,6 +30,8 @@ import {
   SandboxScopeDeniedError,
   ServiceMessageDecoder,
 } from "@capybara-hq/plugin-sdk";
+import { HOST_DIGEST_RE, type HostConsentStore } from "./host-consent.js";
+import { HOST_NETWORK_KEY } from "./host-launcher.js";
 import { type InstallCache, type InstallLease, validInstallKey } from "./install-cache.js";
 
 /**
@@ -130,9 +132,18 @@ export interface LocalServiceSpec {
    */
   files?: Record<string, Uint8Array>;
   env?: Record<string, string>;
+  /**
+   * A host service: it runs outside the device sandbox as the machine's user, through the host
+   * launcher, and only while the owner's consent names the digest of its files
+   * ({@link HostConsentStore}).
+   */
+  host?: true;
 }
 
-/** What a launcher starts: one service process under the device's local sandbox. */
+/**
+ * What a launcher starts: one service process, under the device's local sandbox (a host launcher
+ * ignores the roots and the network: it runs the process as the machine's user).
+ */
 export interface ServiceLaunch {
   name: string;
   /** `process.execPath`, the script, then the spec's arguments. */
@@ -210,6 +221,22 @@ export class ServiceFilesNeededError extends Error {
   }
 }
 
+/**
+ * A host service whose files the owner has not allowed on this machine: `digest` is noted as
+ * pending, and `capybara-device services allow <key>` allows it.
+ */
+export class HostConsentNeededError extends Error {
+  constructor(
+    readonly key: string,
+    readonly digest: string,
+  ) {
+    super(
+      `The host service ${key} is not allowed on this machine with these files (${digest}); allow it on the machine: capybara-device services allow ${key}`,
+    );
+    this.name = "HostConsentNeededError";
+  }
+}
+
 /** A malformed service request (a typed `invalid` answer, never a protocol error). */
 export class ServiceSpecError extends Error {
   constructor(message: string) {
@@ -248,6 +275,13 @@ export interface ServiceSupervisorOptions {
   workspace: string;
   /** The launcher of this host, read at each start; undefined where services are unsupported. */
   launcher: () => ServiceLauncher | undefined;
+  /**
+   * The launcher of host services (`spec.host`), read at each start; absent or undefined where
+   * host services are unsupported (a host spec is then refused as `unsupported`).
+   */
+  hostLauncher?: () => ServiceLauncher | undefined;
+  /** The owner's consent to host services; without it every host spec is refused. */
+  hostConsent?: HostConsentStore;
   /** The private alias root of the short socket path strategy ({@link servicePaths}). */
   socketAliasRoot?: string;
   readyTimeoutMs?: number;
@@ -410,13 +444,20 @@ export function checkRelativePath(p: string, what: string): string {
  * instance: a machine that was offline when the device was suspended keeps its services running
  * until a lifecycle call reaches it after it reconnects (the next idle suspension or machine stop,
  * or the next instance create: each stops them all) or this program ends.
+ *
+ * A host service (`spec.host`) runs outside the sandbox through the host launcher, only while the
+ * owner's consent ({@link HostConsentStore}) names the digest of the files in its code directory,
+ * checked before anything is stopped or written and again on the files read back right before the
+ * launch. Its lifetime is not the sandbox's: instance creates, machine stops and suspensions
+ * ({@link ServiceSupervisor.stopAll} without `includeHost`) leave it running; an explicit stop, a
+ * revoked consent (the next reconcile, or the next connection to it) and this program's end stop it.
  */
 export class ServiceSupervisor {
   private readonly running = new Map<string, Running>();
   /** The ensure or restart in flight per name (they run one after another per name). */
   private readonly starting = new Map<string, Promise<unknown>>();
-  /** Aborts the start in flight per name (a stop during a start). */
-  private readonly startCtl = new Map<string, AbortController>();
+  /** Aborts the start in flight per name (a stop during a start), and whether it is a host one. */
+  private readonly startCtl = new Map<string, { ctl: AbortController; host: boolean }>();
   private readonly aliasRoot: string;
   private readonly now: () => Date;
 
@@ -483,14 +524,21 @@ export class ServiceSupervisor {
     const run = this.serialize(name, async () => {
       // a process that removed its socket is on its way out: it is not running for this ensure
       await this.settleExiting(name);
-      // the effective network now (the owner's ceiling may have narrowed since the start)
-      const launcher = this.o.launcher();
-      const key = launcher?.networkKey ? await launcher.networkKey(network) : networkKey(network);
       const current = this.running.get(name);
+      // an ifRunning ensure reads only the name: a running host service stays one
+      const host = opts.ifRunning ? current?.spec.host === true : spec.host === true;
+      // the effective network now (the owner's ceiling may have narrowed since the start)
+      const key = await this.keyOf(host, network);
+      // a host start runs only files the owner allowed: refused before anything is stopped or
+      // written, and checked again on the files themselves right before the launch
+      const hostDigest =
+        host && !opts.ifRunning ? this.admitHost(spec, opts.filesDigest) : undefined;
       // the code the ensure names (an ifRunning ensure names none: it keeps the launched code)
       const wanted = opts.ifRunning
         ? undefined
-        : (opts.filesDigest ?? (spec.files ? deviceServiceFilesDigest(spec.files) : undefined));
+        : (hostDigest ??
+          opts.filesDigest ??
+          (spec.files ? deviceServiceFilesDigest(spec.files) : undefined));
       if (current?.network === key && (wanted === undefined || wanted === current.filesDigest))
         return this.status(name);
       if (!current && opts.ifRunning) return this.status(name);
@@ -501,20 +549,96 @@ export class ServiceSupervisor {
       const launch: LocalServiceSpec | undefined = opts.ifRunning ? current?.spec : spec;
       if (launch === undefined) return this.status(name);
       if (!opts.ifRunning && spec.files === undefined)
-        await this.checkStoredDigest(name, opts.filesDigest);
+        await this.checkStoredDigest(name, hostDigest ?? opts.filesDigest);
       if (current) {
         current.stopping = true;
         await current.proc.stop(SERVICE_STOP_GRACE_MS);
         await current.gone;
       }
-      return this.controlledStart(name, (startSignal) =>
+      const filesDigest = hostDigest ?? opts.filesDigest;
+      return this.controlledStart(name, host, (startSignal) =>
         this.start(launch, network, key, startSignal, {
           ...(opts.ifRunning ? { storedCode: true, runningDigest: current?.filesDigest } : {}),
-          ...(opts.filesDigest !== undefined && { filesDigest: opts.filesDigest }),
+          ...(filesDigest !== undefined && { filesDigest }),
         }),
       );
     });
     return withSignal(run, signal);
+  }
+
+  /** The launcher a start of this kind uses (the host launcher for a host service). */
+  private launcherOf(host: boolean): ServiceLauncher | undefined {
+    return host ? this.o.hostLauncher?.() : this.o.launcher();
+  }
+
+  /** The comparable network a launch would get now ({@link ServiceLauncher.networkKey}). */
+  private async keyOf(host: boolean, network: DeviceServiceNetwork | undefined): Promise<string> {
+    if (host) return HOST_NETWORK_KEY;
+    const launcher = this.o.launcher();
+    return launcher?.networkKey ? await launcher.networkKey(network) : networkKey(network);
+  }
+
+  /**
+   * The digest a host start runs (the SDK digest of the files sent, else the ensure's
+   * `filesDigest`, which must then be one), refused unless the owner allowed exactly it: the
+   * refusal notes it as pending for `capybara-device services allow`.
+   */
+  private admitHost(spec: LocalServiceSpec, filesDigest: string | undefined): string {
+    if (!this.o.hostConsent || !this.o.hostLauncher?.())
+      throw new SandboxPermissionUnsupportedError(
+        "Host device services need a macOS host device in this version of capybara-device",
+      );
+    if (filesDigest !== undefined && !HOST_DIGEST_RE.test(filesDigest))
+      throw new ServiceSpecError(
+        "A host service's filesDigest must be the SDK digest of its files (sha256:<64 hex>)",
+      );
+    const sent = spec.files ? deviceServiceFilesDigest(spec.files) : undefined;
+    if (sent !== undefined && filesDigest !== undefined && sent !== filesDigest)
+      throw new ServiceSpecError(
+        `The host service ${spec.name}'s filesDigest ${filesDigest} is not the digest of its files (${sent})`,
+      );
+    const digest = sent ?? filesDigest;
+    if (digest === undefined)
+      throw new ServiceFilesNeededError(spec.name, "no files and no digest");
+    this.requireConsent(spec.name, digest);
+    return digest;
+  }
+
+  /** Throws {@link HostConsentNeededError} (noting the digest as pending) unless it is allowed. */
+  private requireConsent(name: string, digest: string | undefined): void {
+    const consent = this.o.hostConsent;
+    if (consent?.isAllowed(name, digest)) return;
+    if (digest === undefined)
+      throw new SandboxScopeDeniedError(
+        `The files of the host service ${name} cannot be read back for their digest; it is not started`,
+      );
+    try {
+      consent?.notePending(name, digest);
+    } catch (error) {
+      this.o.warn?.(
+        `Cannot note the host service ${name} as waiting for consent: ${(error as Error).message}`,
+      );
+    }
+    throw new HostConsentNeededError(name, digest);
+  }
+
+  /**
+   * The owner's consent to a host service: whether any files of it are allowed, and the digest a
+   * start asked for that waits for `capybara-device services allow`.
+   */
+  consent(name: string): { allowed: boolean; pendingDigest?: string } {
+    checkName(name);
+    const store = this.o.hostConsent;
+    if (!store)
+      throw new SandboxPermissionUnsupportedError(
+        "Host device services need a macOS host device in this version of capybara-device",
+      );
+    const file = store.list();
+    const pending = file.pending.find((p) => p.key === name);
+    return {
+      allowed: file.allowed.some((a) => a.key === name),
+      ...(pending && { pendingDigest: pending.digest }),
+    };
   }
 
   /** Runs `fn` after the ensure or restart of `name` in flight, as the one in flight now. */
@@ -534,13 +658,17 @@ export class ServiceSupervisor {
   }
 
   /** Runs a start under an internal signal that a stop of `name` aborts. */
-  private async controlledStart<T>(name: string, fn: (signal: AbortSignal) => Promise<T>) {
+  private async controlledStart<T>(
+    name: string,
+    host: boolean,
+    fn: (signal: AbortSignal) => Promise<T>,
+  ) {
     const ctl = new AbortController();
-    this.startCtl.set(name, ctl);
+    this.startCtl.set(name, { ctl, host });
     try {
       return await fn(ctl.signal);
     } finally {
-      if (this.startCtl.get(name) === ctl) this.startCtl.delete(name);
+      if (this.startCtl.get(name)?.ctl === ctl) this.startCtl.delete(name);
     }
   }
 
@@ -579,11 +707,9 @@ export class ServiceSupervisor {
       const current = this.running.get(name);
       if (current) return current;
       if (was.stopping) throw new ServiceNotRunningError(name);
-      const launcher = this.o.launcher();
-      const key = launcher?.networkKey
-        ? await launcher.networkKey(was.launchNetwork)
-        : networkKey(was.launchNetwork);
-      await this.controlledStart(name, (startSignal) =>
+      const host = was.spec.host === true;
+      const key = await this.keyOf(host, was.launchNetwork);
+      await this.controlledStart(name, host, (startSignal) =>
         this.start({ ...was.spec }, was.launchNetwork, key, startSignal, {
           storedCode: true,
           runningDigest: was.filesDigest,
@@ -596,7 +722,7 @@ export class ServiceSupervisor {
   }
 
   async stop(name: string, signal: AbortSignal, graceMs = SERVICE_STOP_GRACE_MS): Promise<void> {
-    this.startCtl.get(name)?.abort(new Error(`The device service ${name} was stopped`));
+    this.startCtl.get(name)?.ctl.abort(new Error(`The device service ${name} was stopped`));
     await this.starting.get(name)?.catch(() => {});
     const r = this.running.get(name);
     if (!r) return;
@@ -612,7 +738,9 @@ export class ServiceSupervisor {
    * ceiling revision changed since its launch, or either cannot be read now (fail closed). Called
    * with every owner reconcile (the connection's periodic policy check): a sandbox grant is fixed
    * when the worker starts, so a narrowed ceiling must end the process, and the next `ensure`
-   * starts it again under the new one. A service whose start is in flight is left to that start.
+   * starts it again under the new one. A host service has no grant: it is stopped once the
+   * owner's consent no longer names the files it runs (`capybara-device services revoke`, or a
+   * consent file it cannot trust). A service whose start is in flight is left to that start.
    */
   async reconcile(signal: AbortSignal): Promise<void> {
     const launcher = this.o.launcher();
@@ -620,6 +748,11 @@ export class ServiceSupervisor {
     for (const [name, r] of this.running) {
       if (this.starting.has(name)) continue;
       let holds = false;
+      if (r.spec.host === true) {
+        holds = this.o.hostConsent?.isAllowed(name, r.filesDigest) === true;
+        if (!holds && this.running.get(name) === r) stale.push(name);
+        continue;
+      }
       try {
         const key = launcher?.networkKey
           ? await launcher.networkKey(r.launchNetwork)
@@ -643,11 +776,21 @@ export class ServiceSupervisor {
     );
   }
 
-  /** Stops every service (a new instance, a machine stop, the program's end). */
-  async stopAll(signal: AbortSignal): Promise<void> {
-    for (const ctl of this.startCtl.values()) ctl.abort(new Error("Device services were stopped"));
+  /**
+   * Stops every sandboxed service (a new instance, a machine stop) and, with `includeHost`, every
+   * host service too (the program's end). Host services outlive the sandbox's lifecycle: an idle
+   * suspension, a new generation or a machine stop never ends them (local agents spec, call 5).
+   */
+  async stopAll(opts: { includeHost: boolean; signal?: AbortSignal }): Promise<void> {
+    const signal = opts.signal ?? AbortSignal.timeout(30_000);
+    for (const { ctl, host } of this.startCtl.values())
+      if (opts.includeHost || !host) ctl.abort(new Error("Device services were stopped"));
     await Promise.allSettled([...this.starting.values()]);
-    await Promise.all([...this.running.keys()].map((name) => this.stop(name, signal)));
+    await Promise.all(
+      [...this.running]
+        .filter(([, r]) => opts.includeHost || r.spec.host !== true)
+        .map(([name]) => this.stop(name, signal)),
+    );
   }
 
   /**
@@ -742,6 +885,14 @@ export class ServiceSupervisor {
       );
     const r = this.running.get(name);
     if (!r) throw new ServiceNotRunningError(name);
+    // a host service whose consent was revoked is stopped at the next reconcile: no request
+    // reaches it meanwhile
+    if (r.spec.host === true && !this.o.hostConsent?.isAllowed(name, r.filesDigest)) {
+      r.stopping = true;
+      await r.proc.stop(SERVICE_STOP_GRACE_MS);
+      await r.gone;
+      this.requireConsent(name, r.filesDigest);
+    }
     let conn: Socket;
     try {
       conn = await this.dial(r, signal);
@@ -791,10 +942,13 @@ export class ServiceSupervisor {
     o: { filesDigest?: string; storedCode?: boolean; runningDigest?: string | undefined },
   ): Promise<DeviceServiceStatus> {
     const filesDigest = o.filesDigest;
-    const launcher = this.o.launcher();
+    const host = spec.host === true;
+    const launcher = this.launcherOf(host);
     if (!launcher)
       throw new SandboxPermissionUnsupportedError(
-        "Device services need a macOS host device in this version of capybara-device",
+        host
+          ? "Host device services need a macOS host device in this version of capybara-device"
+          : "Device services need a macOS host device in this version of capybara-device",
       );
     await this.pruneLegacy();
     const paths = servicePaths(this.o.deviceDir, spec.name, this.aliasRoot);
@@ -827,6 +981,10 @@ export class ServiceSupervisor {
       if (filesDigest !== undefined)
         await writeNewFile(join(codeDir, DIGEST_NAME), Buffer.from(filesDigest));
     }
+    // a host service runs as the machine's user: only the files now in its code directory, read
+    // back, decide, whichever path led here (an ensure, a restart on stored code, a revival)
+    const hostDigest = host ? await codeDirectoryDigest(codeDir) : undefined;
+    if (host) this.requireConsent(spec.name, hostDigest);
     // what the service installed once (a browser): read only once it sealed it, emptied when
     // its files change; a restart on stored code keeps it as it is. A service that names its
     // install key gets it from the machine-wide cache instead, keyed by that
@@ -842,7 +1000,7 @@ export class ServiceSupervisor {
           spec.name,
           installKey,
           signal,
-          this.o.launcher()?.installVariant?.() ?? "",
+          launcher.installVariant?.() ?? "",
         );
       } catch (error) {
         // a cache this start cannot use (its lock held too long, this process's start time
@@ -886,6 +1044,7 @@ export class ServiceSupervisor {
         install,
         installRoot,
         lease,
+        hostDigest,
       });
     } catch (error) {
       // a launch that never ran (or whose process is gone already) gives its install back
@@ -912,10 +1071,12 @@ export class ServiceSupervisor {
       install: { dir: string; sealed: boolean };
       installRoot: string;
       lease: InstallLease | undefined;
+      /** A host service's digest of the files read back from its code directory. */
+      hostDigest: string | undefined;
     },
   ): Promise<DeviceServiceStatus> {
     const { filesDigest, paths, stateDir, downloads, tmpDir, codeDir, install, lease } = o;
-    const launcher = this.o.launcher();
+    const launcher = this.launcherOf(spec.host === true);
     if (!launcher)
       throw new SandboxPermissionUnsupportedError(
         "Device services need a macOS host device in this version of capybara-device",
@@ -969,9 +1130,11 @@ export class ServiceSupervisor {
       network: key,
       launchNetwork: network,
       spec: launched,
-      filesDigest: o.storedCode
-        ? o.runningDigest
-        : (filesDigest ?? (spec.files ? deviceServiceFilesDigest(spec.files) : undefined)),
+      filesDigest:
+        o.hostDigest ??
+        (o.storedCode
+          ? o.runningDigest
+          : (filesDigest ?? (spec.files ? deviceServiceFilesDigest(spec.files) : undefined))),
       startedAt: this.now().toISOString(),
       socket: paths.socket,
       conns: new Set(),
@@ -1150,7 +1313,6 @@ async function readSmallFile(path: string): Promise<string | undefined> {
   }
 }
 
-/** Whether `path` is a regular file itself (a link to one is not). */
 /** Whether `path` is a socket now (false when it is missing). */
 async function isSocket(path: string): Promise<boolean> {
   try {
@@ -1161,6 +1323,41 @@ async function isSocket(path: string): Promise<boolean> {
   }
 }
 
+/**
+ * The SDK digest ({@link deviceServiceFilesDigest}) of the files in a code directory as they are on
+ * disk, the stored digest record left out; undefined when anything there is not a plain directory
+ * or regular file (a link is never followed), so such a directory runs nothing as a host service.
+ */
+async function codeDirectoryDigest(codeDir: string): Promise<string | undefined> {
+  const files: Record<string, Uint8Array> = {};
+  const walk = async (dir: string, prefix: string): Promise<boolean> => {
+    for (const entry of await readdir(dir)) {
+      const rel = prefix === "" ? entry : `${prefix}/${entry}`;
+      if (rel === DIGEST_NAME) continue;
+      const path = join(dir, entry);
+      const st = await lstat(path);
+      if (st.isDirectory()) {
+        if (!(await walk(path, rel))) return false;
+        continue;
+      }
+      if (!st.isFile()) return false;
+      const fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        files[rel] = new Uint8Array(await fh.readFile());
+      } finally {
+        await fh.close();
+      }
+    }
+    return true;
+  };
+  try {
+    return (await walk(codeDir, "")) ? deviceServiceFilesDigest(files) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether `path` is a regular file itself (a link to one is not). */
 async function isRegularFile(path: string): Promise<boolean> {
   try {
     return (await lstat(path)).isFile();

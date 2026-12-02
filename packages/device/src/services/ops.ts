@@ -9,6 +9,7 @@ import {
 import { ENV_NAME_RE } from "../exec/shared.js";
 import {
   FILES_DIGEST_RE,
+  HostConsentNeededError,
   type LocalServiceSpec,
   ServiceFilesNeededError,
   ServiceSpecError,
@@ -38,7 +39,13 @@ export const MAX_SERVICE_REQUEST_TIMEOUT_MS = 600_000;
  *   given: a start then uses the files already in the service's code directory
  *   (`<device dir>/svc-files/<name>`) when they were written under the same digest, and otherwise
  *   answers `files_needed` (send again with the files). A start with neither files nor a digest
- *   answers `files_needed` too.
+ *   answers `files_needed` too. `host: true` starts a host service (outside the device sandbox, as
+ *   the machine's user) and only while the owner allowed its files on the machine: otherwise it
+ *   answers `consent_needed` with `{ key, digest }` (the service id and the SDK digest of the
+ *   files), noted as pending for `capybara-device services allow <key>`; a host `filesDigest` must
+ *   be that SDK digest.
+ * - `{ op: "service.consent", name }` answers `{ allowed, pendingDigest? }`: whether the owner
+ *   allowed any files of the host service, and the digest a start asked for that waits for consent.
  * - `{ op: "service.stop", name }` answers null.
  * - `{ op: "service.status", name }` answers the `DeviceServiceStatus`.
  * - `{ op: "service.request", name, body, timeoutMs }` answers `{ body }` (base64 both ways).
@@ -50,7 +57,9 @@ export type ServiceOpBody =
       network?: DeviceServiceNetwork;
       ifRunning?: boolean;
       filesDigest?: string;
+      host?: true;
     }
+  | { op: "service.consent"; name: string }
   | { op: "service.stop"; name: string }
   | { op: "service.status"; name: string }
   | { op: "service.request"; name: string; body: Uint8Array; timeoutMs: number };
@@ -58,6 +67,10 @@ export type ServiceOpBody =
 /** The answer body of a service op (the `res` envelope's body). */
 export type ServiceOpAnswer =
   | { ok: true; result: unknown }
+  | {
+      ok: false;
+      error: { kind: "consent_needed"; message: string; key: string; digest: string };
+    }
   | {
       ok: false;
       error: {
@@ -109,7 +122,8 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
   const o = record(body, "A service request");
   const op = o.op;
   if (op === "service.ensure") {
-    keys(o, ["op", "spec", "network", "ifRunning", "filesDigest"], "service.ensure");
+    keys(o, ["op", "spec", "network", "ifRunning", "filesDigest", "host"], "service.ensure");
+    if (o.host !== undefined && o.host !== true) invalid("service.ensure host must be true");
     if (
       o.filesDigest !== undefined &&
       (typeof o.filesDigest !== "string" || !FILES_DIGEST_RE.test(o.filesDigest))
@@ -171,13 +185,15 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
         args: args.map((a, i) => str(a, `spec.args[${i}]`, 65536)),
         ...(files && { files }),
         ...(env && { env }),
+        ...(o.host === true && { host: true as const }),
       },
       ...(network && { network }),
       ...(o.ifRunning === true && { ifRunning: true }),
       ...(typeof o.filesDigest === "string" && { filesDigest: o.filesDigest }),
+      ...(o.host === true && { host: true as const }),
     };
   }
-  if (op === "service.stop" || op === "service.status") {
+  if (op === "service.stop" || op === "service.status" || op === "service.consent") {
     keys(o, ["op", "name"], op);
     return { op, name: str(o.name, `${op} name`, 80) };
   }
@@ -234,6 +250,8 @@ export async function serveServiceOp(
         return { ok: true, result: null };
       case "service.status":
         return { ok: true, result: services.status(parsed.name) };
+      case "service.consent":
+        return { ok: true, result: services.consent(parsed.name) };
       case "service.request": {
         const timeoutMs =
           opts.deadlineMs === undefined
@@ -248,6 +266,11 @@ export async function serveServiceOp(
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (error instanceof HostConsentNeededError)
+      return {
+        ok: false,
+        error: { kind: "consent_needed", message, key: error.key, digest: error.digest },
+      };
     return {
       ok: false,
       error: {

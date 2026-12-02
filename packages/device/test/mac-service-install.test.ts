@@ -118,7 +118,7 @@ it.runIf(darwin)(
       expect(sealed.unseal).not.toBe("ok");
       expect(await readFile(join(installDir, "browser"), "utf8")).toBe("replaced");
     } finally {
-      await supervisor.stopAll(AbortSignal.timeout(30_000));
+      await supervisor.stopAll({ includeHost: true, signal: AbortSignal.timeout(30_000) });
     }
   },
 );
@@ -222,7 +222,7 @@ it.runIf(darwin)(
       expect(sealed.beside).not.toBe("ok");
       expect(await readFile(join(sealed.dir as string, "browser"), "utf8")).toBe("chromium");
     } finally {
-      await supervisor.stopAll(AbortSignal.timeout(30_000));
+      await supervisor.stopAll({ includeHost: true, signal: AbortSignal.timeout(30_000) });
     }
   },
 );

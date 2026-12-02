@@ -34,6 +34,8 @@ import { issueOwnerReport } from "./owner-report.js";
 import type { PolicyStore } from "./policy-store.js";
 import { recordProjectRoot, reportedSharedProjectRoots } from "./project-roots.js";
 import { policySummary, type StagedOwnerPolicy } from "./server-ops.js";
+import { HostConsentStore } from "./services/host-consent.js";
+import { hostServiceLauncher, loginEnvironment } from "./services/host-launcher.js";
 import {
   defaultInstallCacheRoot,
   InstallCache,
@@ -281,8 +283,9 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     binding: StoredBinding,
   ): Promise<MacOperationBackend> => {
     const runtimeHash = binding.runtimeIdentity.runtimeHash;
-    // a new generation's backend: no service keeps the old generation's runtime or grant
-    await services.stopAll(AbortSignal.timeout(30_000));
+    // a new generation's backend: no sandboxed service keeps the old generation's runtime or
+    // grant (a host service has neither and keeps running)
+    await services.stopAll({ includeHost: false, signal: AbortSignal.timeout(30_000) });
     const options: MacOperationBackendOptions = {
       deviceId: cred.deviceId,
       instanceGeneration: binding.instanceGeneration,
@@ -383,10 +386,16 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         signal,
       ),
   });
+  // a host service runs outside the sandbox as the machine's user with the owner's login
+  // environment, only with the owner's consent kept in the machine directory (macOS host devices)
+  const hostServices = mode === "os" && platform === "darwin";
+  const hostLauncher = hostServiceLauncher({ loginEnv: loginEnvironment() });
   const services = new ServiceSupervisor({
     deviceDir: resolve(cred.dir),
     workspace: hostRoots.workspace,
     launcher: () => (mode === "os" && platform === "darwin" ? serviceLauncher : undefined),
+    hostLauncher: () => (hostServices ? hostLauncher : undefined),
+    hostConsent: new HostConsentStore(stateRoot),
     installCache,
     warn: o.log ?? ((line) => console.error(line)),
   });
@@ -451,6 +460,8 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         "networkReport",
         "projects",
         ...(mode === "os" && platform === "darwin" ? (["loopbackPorts"] as const) : []),
+        // host services run on macOS host devices (the host launcher and the consent store)
+        ...(hostServices ? (["hostServices"] as const) : []),
       ];
       return {
         envelope: {
@@ -483,13 +494,15 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         throw new FileSystemGoneError(
           "The device directory on this machine existed and is gone. It is not recreated automatically.",
         );
-      // a new instance replaces the bound generation: its background tasks and services end
+      // a new instance replaces the bound generation: its background tasks and sandboxed services
+      // end (host services are not the instance's)
       await binder.dropOlderGenerations(signal);
-      await services.stopAll(signal);
+      await services.stopAll({ includeHost: false, signal });
       return { roots };
     },
     async cancelOwners(signal) {
-      await services.stopAll(signal);
+      // a suspension or machine stop ends sandboxed work only: host services keep running
+      await services.stopAll({ includeHost: false, signal });
       const bound = binder.current();
       if (!bound) return [];
       bound.backend.lifecycle.beginDrain();
@@ -500,7 +513,8 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       });
     },
     async dispose() {
-      await services.stopAll(AbortSignal.timeout(10_000));
+      // this program ends: every service ends with it, host services included
+      await services.stopAll({ includeHost: true, signal: AbortSignal.timeout(10_000) });
       await o.dispose?.();
     },
   };
