@@ -20,6 +20,10 @@ import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
+import { LockService } from "../infra/lock/lock.service.js";
+import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { rootConversationOf } from "../runtime/subagents/child.js";
 import { assertServiceSpec, nameOnlySpec } from "../sandbox/device-services.js";
@@ -28,10 +32,10 @@ import { type DeviceServiceMethods, SandboxService } from "../sandbox/sandbox.se
 import { SandboxProviderUnreachableError } from "../sandbox/unreachable.js";
 import type { SandboxUseContext } from "../sandbox/use-context.js";
 import { mapSandboxError } from "../tools/builtins/sandbox/common.js";
-import { attachCallScope, callScopeOf, whileDeviceStarting } from "../tools/call-scope.js";
+import { callScopeOf, isLiveCall, whileDeviceStarting } from "../tools/call-scope.js";
 import type { DeviceAccessCaller } from "./device-access.service.js";
 import { HostServiceGate } from "./host-gate.js";
-import type { HostServicesStopJobData } from "./host-service-stop.js";
+import { type HostServicesStopJobData, oweHostServicesDelivery } from "./host-service-stop.js";
 import { personOf } from "./person-handles.js";
 
 /** The audit action of a host service start (local agents spec, call 4). */
@@ -43,7 +47,7 @@ export const HOST_NOT_OWNER_TEXT =
 
 /** What a scope the kernel did not issue is refused with. */
 export const HOST_SCOPE_TEXT =
-  "A host service call takes { call, deviceId } with the tool call the kernel passed to a tool handler, or { person, deviceId } with the person handle the kernel passed to a page action or query (valid only while that handler runs).";
+  "A host service call takes { call, deviceId } with the tool call the kernel passed to the running tool handler, or { person, deviceId } with the person handle the kernel passed to the running page action or query; neither is valid after its handler settles.";
 
 /**
  * The holder of a person-scoped use of the device (a page action before any conversation): no
@@ -57,6 +61,15 @@ const PERSON_SCOPE_TIMEOUT_MS = 120_000;
 const PERSON_REQUEST_SLACK_MS = 30_000;
 /** The budget of one owed stop's delivery in {@link HostServiceAccess.deliverOwedStops}. */
 const STOP_JOB_DEVICE_TIMEOUT_MS = 60_000;
+
+/** The lifetime of a placement lock without renewal (renewed while held). */
+const PLACEMENT_LOCK_TTL_MS = 30_000;
+/** How long a start, stop or delivery waits for another one of the same placement. */
+const PLACEMENT_LOCK_WAIT_MS = 120_000;
+
+/** The lock of one placement (no `:`; `LockService` adds its prefix). */
+const placementLockKey = (deviceId: string, extension: string, service: string): string =>
+  `host-service-${deviceId}-${extension}-${service}`;
 
 type HostAt = DeviceToolScope | DevicePersonScope;
 
@@ -92,13 +105,9 @@ function resolveAt(at: HostAt): Resolved {
     throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
   const call = (at as Partial<DeviceToolScope>).call;
   if (call !== undefined) {
-    if (
-      typeof call !== "object" ||
-      call === null ||
-      typeof call.callId !== "string" ||
-      typeof call.orgId !== "string" ||
-      typeof call.accountId !== "string"
-    )
+    // only the very context the kernel passed to a handler, while that handler runs: never a
+    // copy, a context kept past its handler, or one built from strings
+    if (!isLiveCall(call) || callScopeOf(call as ToolCallContext) === null)
       throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
     return { orgId: call.orgId, accountId: call.accountId, deviceId, call };
   }
@@ -145,6 +154,11 @@ export class HostServiceAccess {
     @Inject(DeviceProviders) private readonly providers: Pick<DeviceProviders, "forDevice">,
     @Inject(HostServiceGate) private readonly gate: Pick<HostServiceGate, "refusal" | "known">,
     @Inject(KERNEL_LOGGER) private readonly log: Logger,
+    /** The placement lock ({@link withPlacement}). */
+    @Inject(LockService) private readonly locks: Pick<LockService, "run">,
+    /** The delivery of a stop owed again after a start ({@link oweIfOff}). */
+    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
   ) {}
 
   private get db() {
@@ -187,37 +201,54 @@ export class HostServiceAccess {
     const start = async (): Promise<DeviceServiceStatus> => {
       const a = await this.admit(caller, r, { gate: true });
       const digest = deviceServiceFilesDigest(spec.files);
-      const found = await this.onDevice(caller, name, a, (h, p, sig) =>
-        ensureOf(p)(h, nameOnlySpec(id), sig, { ifRunning: true }),
-      );
-      if (found.state === "running" && found.filesDigest === digest) {
-        // running on these files: its placement is recorded (a start whose row was lost too)
-        await this.place(a, caller.extension, name, { digest, startedAt: found.startedAt });
-        return { ...found, name };
-      }
-      // intent first: the row exists before the machine is asked to start anything
-      await this.place(a, caller.extension, name, null);
-      if (!(await isExtensionEnabled(this.db, a.orgId, caller.extension))) {
-        if (found.state !== "running") await this.unplace(a, caller.extension, name);
-        throw notEnabled(caller.extension);
-      }
-      let started: DeviceServiceStatus;
-      try {
-        started = await this.onDevice(caller, name, a, (h, p, sig) =>
-          ensureOf(p)(h, providerSpec, sig),
+      return this.withPlacement(a, caller.extension, name, async () => {
+        let found = await this.onDevice(caller, name, a, (h, p, sig) =>
+          ensureOf(p)(h, nameOnlySpec(id), sig, { ifRunning: true }),
         );
-      } catch (e) {
-        // refused before anything started (consent, gate): nothing runs where nothing ran
-        if (found.state !== "running" && e instanceof DeviceAccessError)
-          await this.unplace(a, caller.extension, name);
-        throw e;
-      }
-      if (started.state === "running") {
-        await this.place(a, caller.extension, name, { digest, startedAt: started.startedAt });
-        if (started.startedAt !== found.startedAt)
-          await this.auditStart(caller, a, name, id, digest, started);
-      }
-      return { ...started, name };
+        // a stop is owed (the extension was switched off since): delivered first; only this
+        // confirmed stop clears the mark, and only the mark it read (a later switch-off's stays)
+        const owed = await this.owedMark(a, caller.extension, name);
+        if (owed !== null) {
+          await this.onDevice(caller, name, a, (h, p, sig) =>
+            (p.stopService as NonNullable<DeviceServiceMethods["stopService"]>)(h, id, sig),
+          );
+          if (!(await this.clearOwed(a, caller.extension, name, owed)))
+            throw notEnabled(caller.extension);
+          found = { ...found, state: "stopped", startedAt: null };
+        }
+        if (found.state === "running" && found.filesDigest === digest) {
+          // running on these files: its placement is recorded (a start whose row was lost too)
+          await this.place(a, caller.extension, name, { digest, startedAt: found.startedAt });
+          await this.oweIfOff(a, caller.extension, name);
+          return { ...found, name };
+        }
+        // intent first: the row exists before the machine is asked to start anything, so a
+        // switch-off committing from here on marks it owed; one committed before is seen below
+        await this.place(a, caller.extension, name, null);
+        if (!(await this.enabledNow(a.orgId, caller.extension))) {
+          if (found.state !== "running") await this.unplace(a, caller.extension, name);
+          throw notEnabled(caller.extension);
+        }
+        let started: DeviceServiceStatus;
+        try {
+          started = await this.onDevice(caller, name, a, (h, p, sig) =>
+            ensureOf(p)(h, providerSpec, sig),
+          );
+        } catch (e) {
+          // refused before anything started (consent, gate): nothing runs where nothing ran
+          if (found.state !== "running" && e instanceof DeviceAccessError)
+            await this.unplace(a, caller.extension, name);
+          throw e;
+        }
+        if (started.state === "running") {
+          await this.place(a, caller.extension, name, { digest, startedAt: started.startedAt });
+          if (started.startedAt !== found.startedAt)
+            await this.auditStart(caller, a, name, id, digest, started);
+        }
+        // switched off while the machine started it: the stop is owed again
+        await this.oweIfOff(a, caller.extension, name);
+        return { ...started, name };
+      });
     };
     return r.call !== null ? whileDeviceStarting(r.call, start) : start();
   }
@@ -234,7 +265,8 @@ export class HostServiceAccess {
     await this.assertDeclared(caller, req.service);
     const id = deviceServiceId(caller.extension, req.service);
     const r = resolveAt(at);
-    const scope = r.call !== null ? (callScopeOf(r.call) ?? attachCallScope(r.call)) : null;
+    // a live call always carries the scope the kernel attached (resolveAt checked it)
+    const scope = r.call !== null ? callScopeOf(r.call) : null;
     const ifRunning = req.ifRunning === true || scope?.watch === true;
     const a = await this.admit(caller, r, {
       gate: true,
@@ -269,10 +301,12 @@ export class HostServiceAccess {
     await this.assertDeclared(caller, service);
     const id = deviceServiceId(caller.extension, service);
     const a = await this.admit(caller, resolveAt(at), { gate: false });
-    await this.onDevice(caller, service, a, (h, p, sig) =>
-      (p.stopService as NonNullable<DeviceServiceMethods["stopService"]>)(h, id, sig),
-    );
-    await this.unplace(a, caller.extension, service);
+    await this.withPlacement(a, caller.extension, service, async () => {
+      await this.onDevice(caller, service, a, (h, p, sig) =>
+        (p.stopService as NonNullable<DeviceServiceMethods["stopService"]>)(h, id, sig),
+      );
+      await this.unplace(a, caller.extension, service);
+    });
   }
 
   /**
@@ -327,52 +361,12 @@ export class HostServiceAccess {
     for (const r of rows) {
       if (r.owner_account_id === null) continue;
       const use = useOf(r.org_id, r.owner_account_id, r.device_id, null);
-      try {
-        await this.sandbox.withDeviceServices(
-          use,
-          requireHostServices,
-          (h, p, sig) =>
-            (p.stopService as NonNullable<DeviceServiceMethods["stopService"]>)(
-              h,
-              deviceServiceId(r.extension, r.service),
-              sig,
-            ),
-          AbortSignal.timeout(STOP_JOB_DEVICE_TIMEOUT_MS),
-        );
-      } catch (err) {
-        // away: the stop stays owed, delivered on the machine's next connect
-        if (
-          isDeviceOfflineError(err) ||
-          err instanceof SandboxProviderUnreachableError ||
-          (err instanceof ApiError &&
-            (err.code === "device.unavailable" || err.code === "sandbox.unavailable"))
-        ) {
-          this.log.info("host service stop stays owed until the machine is back", {
-            extension: r.extension,
-            orgId: r.org_id,
-            deviceId: r.device_id,
-            service: r.service,
-          });
-          continue;
-        }
-        this.log.warn("owed host service stop not delivered", {
-          extension: r.extension,
-          orgId: r.org_id,
-          deviceId: r.device_id,
-          service: r.service,
-          err,
-        });
-        failed.push(err);
-        continue;
-      }
-      await this.db
-        .deleteFrom("device_host_services")
-        .where("org_id", "=", r.org_id)
-        .where("device_id", "=", r.device_id)
-        .where("extension", "=", r.extension)
-        .where("service", "=", r.service)
-        .where("stop_owed_at", "is not", null)
-        .execute();
+      const err = await this.locks.run(
+        placementLockKey(r.device_id, r.extension, r.service),
+        { ttlMs: PLACEMENT_LOCK_TTL_MS, waitMs: PLACEMENT_LOCK_WAIT_MS },
+        () => this.deliverOne(r, use),
+      );
+      if (err !== null) failed.push(err);
     }
     if (failed.length > 0)
       throw new Error(`${failed.length} owed host service stop(s) failed; retried by the queue`, {
@@ -381,9 +375,76 @@ export class HostServiceAccess {
   }
 
   /**
+   * One owed stop, under its placement lock: read again (an ensure may have delivered it), sent,
+   * and the row deleted once the machine confirmed it. Null when delivered or kept owed for an
+   * away machine; the error otherwise.
+   */
+  private async deliverOne(
+    r: { org_id: string; device_id: string; extension: string; service: string },
+    use: SandboxUseContext,
+  ): Promise<unknown> {
+    const still = await this.db
+      .selectFrom("device_host_services")
+      .select("stop_owed_at")
+      .where("org_id", "=", r.org_id)
+      .where("device_id", "=", r.device_id)
+      .where("extension", "=", r.extension)
+      .where("service", "=", r.service)
+      .executeTakeFirst();
+    if (still?.stop_owed_at == null) return null;
+    try {
+      await this.sandbox.withDeviceServices(
+        use,
+        requireHostServices,
+        (h, p, sig) =>
+          (p.stopService as NonNullable<DeviceServiceMethods["stopService"]>)(
+            h,
+            deviceServiceId(r.extension, r.service),
+            sig,
+          ),
+        AbortSignal.timeout(STOP_JOB_DEVICE_TIMEOUT_MS),
+      );
+    } catch (err) {
+      // away: the stop stays owed, delivered on the machine's next connect
+      if (
+        isDeviceOfflineError(err) ||
+        err instanceof SandboxProviderUnreachableError ||
+        (err instanceof ApiError &&
+          (err.code === "device.unavailable" || err.code === "sandbox.unavailable"))
+      ) {
+        this.log.info("host service stop stays owed until the machine is back", {
+          extension: r.extension,
+          orgId: r.org_id,
+          deviceId: r.device_id,
+          service: r.service,
+        });
+        return null;
+      }
+      this.log.warn("owed host service stop not delivered", {
+        extension: r.extension,
+        orgId: r.org_id,
+        deviceId: r.device_id,
+        service: r.service,
+        err,
+      });
+      return err;
+    }
+    // confirmed: nothing of it runs (a later switch-off's mark has nothing left to stop)
+    await this.db
+      .deleteFrom("device_host_services")
+      .where("org_id", "=", r.org_id)
+      .where("device_id", "=", r.device_id)
+      .where("extension", "=", r.extension)
+      .where("service", "=", r.service)
+      .where("stop_owed_at", "is not", null)
+      .execute();
+    return null;
+  }
+
+  /**
    * Records the placement of the service on the admitted device: `null` writes the intent (the row
-   * as it is, or a new one with no start yet), a start its digest and time. Either clears an owed
-   * stop: the extension is enabled now (the caller checked it).
+   * as it is, or a new one with no start yet), a start its digest and time. It never touches an
+   * owed stop: only a confirmed stop clears that ({@link clearOwed}, {@link deliverOwedStops}).
    */
   private async place(
     a: Admitted,
@@ -406,15 +467,107 @@ export class HostServiceAccess {
         started_at: started === null ? null : startedAt,
       })
       .onConflict((oc) =>
-        oc
-          .columns(["device_id", "extension", "service"])
-          .doUpdateSet(
-            started === null
-              ? { stop_owed_at: null }
-              : { stop_owed_at: null, digest: started.digest, started_at: startedAt },
-          ),
+        started === null
+          ? oc.columns(["device_id", "extension", "service"]).doNothing()
+          : oc
+              .columns(["device_id", "extension", "service"])
+              .doUpdateSet({ digest: started.digest, started_at: startedAt }),
       )
       .execute();
+  }
+
+  /**
+   * Runs `fn` under the placement lock of (device, extension, service): starts, explicit stops and
+   * owed stop deliveries of one placement never interleave. Taken outside any transaction, one at
+   * a time (never two placement locks at once).
+   */
+  private withPlacement<T>(
+    a: Admitted,
+    extension: string,
+    service: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    return this.locks.run(
+      placementLockKey(a.deviceId, extension, service),
+      { ttlMs: PLACEMENT_LOCK_TTL_MS, waitMs: PLACEMENT_LOCK_WAIT_MS, signal: a.signal },
+      fn,
+    );
+  }
+
+  /** The owed stop mark of the placement, or null. */
+  private async owedMark(a: Admitted, extension: string, service: string): Promise<Date | null> {
+    const row = await this.db
+      .selectFrom("device_host_services")
+      .select("stop_owed_at")
+      .where("org_id", "=", a.orgId)
+      .where("device_id", "=", a.deviceId)
+      .where("extension", "=", extension)
+      .where("service", "=", service)
+      .executeTakeFirst();
+    return row?.stop_owed_at ?? null;
+  }
+
+  /**
+   * After a confirmed stop: deletes the placement only while its owed mark is still `mark` (a
+   * switch-off that bumped it since keeps it). Whether it was deleted.
+   */
+  private async clearOwed(
+    a: Admitted,
+    extension: string,
+    service: string,
+    mark: Date,
+  ): Promise<boolean> {
+    const r = await this.db
+      .deleteFrom("device_host_services")
+      .where("org_id", "=", a.orgId)
+      .where("device_id", "=", a.deviceId)
+      .where("extension", "=", extension)
+      .where("service", "=", service)
+      // the mark as read back (milliseconds; PG keeps microseconds)
+      .where("stop_owed_at", ">=", mark)
+      .where("stop_owed_at", "<", new Date(mark.getTime() + 1))
+      .executeTakeFirst();
+    return Number(r.numDeletedRows) > 0;
+  }
+
+  /** Whether the extension is on in the org and on the deployment now. */
+  private async enabledNow(orgId: string, extension: string): Promise<boolean> {
+    if (!(await isExtensionEnabled(this.db, orgId, extension))) return false;
+    // deployment-wide: the extension's install record (none for a dev-loaded extension)
+    const install = await this.db
+      .selectFrom("extension_installs")
+      .select("desired_state")
+      .where("name", "=", extension)
+      .executeTakeFirst();
+    return install === undefined || install.desired_state === "enabled";
+  }
+
+  /**
+   * After a start or a found running service: when the extension is off now (switched off while
+   * the machine worked), the placement is marked owed and its delivery owed, so the switch-off's
+   * stop is never lost.
+   */
+  private async oweIfOff(a: Admitted, extension: string, service: string): Promise<void> {
+    if (await this.enabledNow(a.orgId, extension)) return;
+    await this.oweStop(a.orgId, a.deviceId, extension, service);
+  }
+
+  @Transactional()
+  private async oweStop(
+    orgId: string,
+    deviceId: string,
+    extension: string,
+    service: string,
+  ): Promise<void> {
+    await this.db
+      .updateTable("device_host_services")
+      .set({ stop_owed_at: sql<Date>`now()` as unknown as Date })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("extension", "=", extension)
+      .where("service", "=", service)
+      .execute();
+    await oweHostServicesDelivery(this.outbox, { orgId, deviceId, extension });
   }
 
   /** Deletes the placement (a confirmed stop, or a start refused before anything ran). */

@@ -422,6 +422,8 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     hostLauncher: () => (hostServices ? hostLauncher : undefined),
     hostConsent: new HostConsentStore(stateDir),
     // a host service is whole-machine work: the owner's outside-sandbox ceiling bounds it too
+    // (read fresh: the policy store re-reads a changed file; an unreadable one throws, which the
+    // supervisor takes as no)
     hostAllowed: () => policy.current().ownerCeiling.outsideSandbox,
     installCache,
     warn: o.log ?? ((line) => console.error(line)),

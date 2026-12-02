@@ -628,10 +628,13 @@ export class ServiceSupervisor {
       throw new SandboxPermissionUnsupportedError(
         "Host device services need a macOS host device in this version of capybara-device",
       );
-    if (this.o.hostAllowed?.() === false)
-      throw new SandboxScopeDeniedError(
-        "The machine's owner keeps running outside the sandbox off (capybara-device policy), so host services do not start",
-      );
+    let allowed: boolean;
+    try {
+      allowed = this.o.hostAllowed?.() !== false;
+    } catch {
+      allowed = false;
+    }
+    if (!allowed) throw hostCeilingOff();
     if (filesDigest !== undefined && !HOST_DIGEST_RE.test(filesDigest))
       throw new ServiceSpecError(
         "A host service's filesDigest must be the SDK digest of its files (sha256:<64 hex>)",
@@ -790,9 +793,9 @@ export class ServiceSupervisor {
    * when the worker starts, so a narrowed ceiling must end the process, and the next `ensure`
    * starts it again under the new one. A host service has no grant: it is stopped once the
    * owner's consent no longer names the files it runs, or the owner's ceiling no longer allows
-   * running outside the sandbox ({@link stopRevokedHostServices}, also run
-   * by the consent watch whether or not the device is connected). A service whose start is in
-   * flight is left to that start.
+   * running outside the sandbox ({@link hostHolds}; the consent watch runs the same check through
+   * {@link stopRevokedHostServices} whether or not the device is connected). A service whose start
+   * is in flight is left to that start.
    */
   async reconcile(signal: AbortSignal): Promise<void> {
     const launcher = this.o.launcher();
@@ -802,9 +805,7 @@ export class ServiceSupervisor {
       let holds = false;
       if (r.spec.host === true) {
         // the owner's consent to these files and their ceiling allowing outside-sandbox work
-        holds =
-          this.o.hostConsent?.isAllowed(name, r.filesDigest) === true &&
-          this.o.hostAllowed?.() !== false;
+        holds = this.hostHolds(name, r);
         if (!holds && this.running.get(name) === r) stale.push(name);
         continue;
       }
@@ -832,17 +833,29 @@ export class ServiceSupervisor {
   }
 
   /**
+   * Whether a running host service may keep running: the owner's consent names its files and
+   * their ceiling allows running outside the sandbox ({@link ServiceSupervisorOptions.hostAllowed};
+   * a ceiling that cannot be read says no).
+   */
+  private hostHolds(name: string, r: Running): boolean {
+    if (this.o.hostConsent?.isAllowed(name, r.filesDigest) !== true) return false;
+    try {
+      return this.o.hostAllowed?.() !== false;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Stops (never restarts) every running host service whose files the owner's consent no longer
    * names (`capybara-device services revoke`, an upgrade's digest never allowed, a consent file it
-   * cannot trust). A service whose start is in flight is left to that start, which checks the
-   * consent itself.
+   * cannot trust), or whose owner's ceiling no longer allows running outside the sandbox
+   * ({@link hostHolds}). Run by the consent watch, connected or not. A service whose start is in
+   * flight is left to that start, which checks both itself.
    */
   async stopRevokedHostServices(): Promise<void> {
     const revoked = [...this.running].filter(
-      ([name, r]) =>
-        r.spec.host === true &&
-        !this.starting.has(name) &&
-        this.o.hostConsent?.isAllowed(name, r.filesDigest) !== true,
+      ([name, r]) => r.spec.host === true && !this.starting.has(name) && !this.hostHolds(name, r),
     );
     await Promise.all(
       revoked.map(async ([name, r]) => {
@@ -1012,13 +1025,14 @@ export class ServiceSupervisor {
       );
     const r = this.running.get(name);
     if (!r) throw new ServiceNotRunningError(name);
-    // a host service whose consent was revoked is never reached, even in the moment before the
-    // consent watch stops it
-    if (r.spec.host === true && !this.o.hostConsent?.isAllowed(name, r.filesDigest)) {
+    // a host service whose consent was revoked, or whose owner turned outside-sandbox work off,
+    // is never reached, even in the moment before the consent watch stops it
+    if (r.spec.host === true && !this.hostHolds(name, r)) {
       r.stopping = true;
       await r.proc.stop(SERVICE_STOP_GRACE_MS);
       await r.gone;
       this.requireConsent(name, r.filesDigest);
+      throw hostCeilingOff();
     }
     let conn: Socket;
     try {
@@ -1557,4 +1571,11 @@ async function waitForSocket(
       throw new Error(`it did not listen on its socket within ${o.timeoutMs} ms`);
     await new Promise((r) => setTimeout(r, 25));
   }
+}
+
+/** A host service refused because the owner's ceiling keeps outside-sandbox work off. */
+function hostCeilingOff(): SandboxScopeDeniedError {
+  return new SandboxScopeDeniedError(
+    "The machine's owner keeps running outside the sandbox off (capybara-device policy), so host services do not run",
+  );
 }

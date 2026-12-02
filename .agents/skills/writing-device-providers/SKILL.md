@@ -514,8 +514,10 @@ treats a dial-in device like any other (its provider, report and permission supp
   host service's name (`ensureService`, `request`, viewer tickets, loopback grants). Admission,
   in this order: `host_not_declared` (not listed, not a host spec, or the extension came from an
   org-owned catalog item; a host spec with `env` is `invalid_request`) → `invalid_request` (a
-  scope the kernel did not issue: a tool handler passes `{ call, deviceId }`, a page action or
-  query `{ person, deviceId }` with the `DevicePersonHandle` the kernel put on its args, live only
+  scope the kernel did not issue: a tool handler passes `{ call, deviceId }` with the live call
+  it received (the tool registry marks that object while the handler or watcher runs,
+  `markCallLive` / `isLiveCall` in `tools/call-scope.ts`; a copy, a kept call or one built from
+  strings is refused), a page action or query `{ person, deviceId }` with the `DevicePersonHandle` the kernel put on its args, live only
   while that handler runs, `device-access/person-handles.ts`) → `capability_missing` (extension
   off in the org) → `not_owner` (a tool call's trigger account is not the conversation's owner) →
   `not_personal_device` (the chosen device is not a live personal device of that person on a
@@ -527,7 +529,12 @@ treats a dial-in device like any other (its provider, report and permission supp
   Placement is state, `device_host_services` (0216): the row is written before the machine is
   asked to start (intent first; the extension's enablement is read again after it), updated with
   the digest and start time, and deleted on a confirmed stop or a start refused before anything
-  ran. A switch-off (`OrgExtensionConfigs` in the org, `ExtensionAdminOps` on the deployment)
+  ran. Starts, explicit stops and owed-stop deliveries of one placement run under its
+  `LockService` lock (`host-service-<device>-<ext>-<service>`, outside any transaction, one at a
+  time). Writes never clear `stop_owed_at`: only a confirmed stop does (an ensure that finds a
+  stop owed delivers it first and deletes the row only if the mark is the one it read; a
+  switch-off always bumps the mark), and a start that finds the extension off afterwards marks
+  it owed again. A switch-off (`OrgExtensionConfigs` in the org, `ExtensionAdminOps` on the deployment)
   sets `stop_owed_at` on the extension's rows in its transaction and owes the
   `device-host-services-stop` job; the job stops each owed service and deletes its row, keeps the
   rows of a machine that is away (offline, provider off), and `DialInMachines.recordConnect`
@@ -541,7 +548,8 @@ treats a dial-in device like any other (its provider, report and permission supp
   running host service by its id. A host service's lifetime is not the sandbox's: suspension,
   `create` and the instance's other lifecycle steps leave it running; it ends on
   `capybara-device` exit, consent revocation, the owner's ceiling turning outside-sandbox work
-  off (`ServiceSupervisor.reconcile`, `hostAllowed`), an explicit stop, or its extension switched
+  off (`ServiceSupervisor.hostHolds`, checked by the owner reconcile, the consent watch connected
+  or not, and every request), an explicit stop, or its extension switched
   off. Tests: `device-access/host-services.test.ts` on `fake-dial-in` with
   `fakeHostServiceHandler` / `setFakeHostConsent` (consent binds a digest) from
   `@capybara-hq/testing`.

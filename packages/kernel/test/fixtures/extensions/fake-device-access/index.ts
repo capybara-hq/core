@@ -159,8 +159,10 @@ export default defineExtension({
       const err = e as { code?: string; message?: string };
       return `${err.code ?? "error"}: ${err.message ?? String(e)}`;
     };
-    // the last page action's person handle, kept past its action (a misbehaving extension)
+    // the last page action's person handle and the last tool call, kept past their handlers (a
+    // misbehaving extension)
     let keptPerson: DevicePersonHandle | undefined;
+    let keptCall: ToolCallContext | undefined;
     ctx.tools.register(
       {
         name: "host_echo",
@@ -172,7 +174,7 @@ export default defineExtension({
           properties: {
             text: { type: "string" },
             deviceId: { type: "string" },
-            forge: { type: "string", enum: ["person", "kept"] },
+            forge: { type: "string", enum: ["person", "kept", "keptCall", "strings"] },
           },
           required: ["text", "deviceId"],
         },
@@ -185,8 +187,10 @@ export default defineExtension({
         } = input as {
           text: string;
           deviceId: string;
-          forge?: "person" | "kept";
+          forge?: "person" | "kept" | "keptCall" | "strings";
         };
+        const previous = keptCall;
+        keptCall = call;
         // forge: a person scope built inside a tool handler (refused by the kernel)
         const at: DeviceToolScope | DevicePersonScope =
           forge === "person"
@@ -198,7 +202,23 @@ export default defineExtension({
               } as unknown as DevicePersonScope)
             : forge === "kept"
               ? { person: keptPerson as DevicePersonHandle, deviceId }
-              : { call, deviceId };
+              : forge === "keptCall"
+                ? { call: previous as ToolCallContext, deviceId }
+                : forge === "strings"
+                  ? {
+                      call: {
+                        orgId: call.orgId,
+                        accountId: call.accountId,
+                        ownerAccountId: call.ownerAccountId,
+                        agentId: call.agentId,
+                        conversationId: call.conversationId,
+                        rootConversationId: call.rootConversationId,
+                        callId: "made-up",
+                        signal: call.signal,
+                      } as ToolCallContext,
+                      deviceId,
+                    }
+                  : { call, deviceId };
         try {
           return text(await hostEcho(at, t));
         } catch (e) {

@@ -48,6 +48,7 @@ import {
 } from "./builtin-names.js";
 import { agentToolSpec } from "./builtins/agent.js";
 import { BuiltinTools } from "./builtins/builtin-tools.js";
+import { endCall, markCallLive } from "./call-scope.js";
 import { canonicalJson } from "./canonical-json.js";
 import { connectorSetups } from "./connector-setup.js";
 import { type ConnectorAuth, Credentials } from "./credentials.js";
@@ -522,7 +523,9 @@ export class ToolRegistry {
         .find((x) => x.plugin === source.plugin && x.spec.name === source.name);
       if (!t) return undefined;
       return (input, ctx) =>
-        t.inflight.run(ctx.signal, (signal) => t.handler(input, { ...ctx, signal }));
+        t.inflight.run(ctx.signal, (signal) =>
+          whileLive({ ...ctx, signal }, (call) => t.handler(input, call)),
+        );
     }
     return undefined;
   }
@@ -539,7 +542,8 @@ export class ToolRegistry {
       .find((x) => x.plugin === source.plugin && x.spec.name === source.name);
     const watch = t?.watch;
     if (t === undefined || watch === undefined) return undefined;
-    return (ctx) => t.inflight.run(ctx.signal, (signal) => watch({ ...ctx, signal }));
+    return (ctx) =>
+      t.inflight.run(ctx.signal, (signal) => whileLive({ ...ctx, signal }, (call) => watch(call)));
   }
 
   /** The registered builtin tools' specs (display metadata for `tools/info.ts`). */
@@ -1038,4 +1042,24 @@ export function filterSubagentTools(
   const allow = filter.allow === undefined ? null : new Set(filter.allow);
   const keep = (key: string): boolean => !deny.has(key) && (allow === null || allow.has(key));
   return tools.filter((t) => (companions.has(t.key) ? keep(BUILTIN.Bash) : keep(t.key)));
+}
+
+/**
+ * Runs an extension's handler (or watcher) with `call` live ({@link markCallLive}): the very
+ * object the extension receives, until the handler settles or the kernel gives up on it (its
+ * signal aborts, as on a timeout or a stop).
+ */
+async function whileLive<C extends ToolCallContext, T>(
+  call: C,
+  fn: (call: C) => Promise<T>,
+): Promise<T> {
+  markCallLive(call);
+  const end = () => endCall(call);
+  call.signal.addEventListener("abort", end, { once: true });
+  try {
+    return await fn(call);
+  } finally {
+    call.signal.removeEventListener("abort", end);
+    endCall(call);
+  }
 }

@@ -56,8 +56,8 @@ export async function oweHostServicesStop(
   let q = db
     .updateTable("device_host_services")
     .set({ stop_owed_at: sql<Date>`now()` as unknown as Date })
-    .where("extension", "=", data.extension)
-    .where("stop_owed_at", "is", null);
+    // always bumped: an earlier mark an ensure is clearing after its own stop never hides this one
+    .where("extension", "=", data.extension);
   if (data.orgId !== undefined) q = q.where("org_id", "=", data.orgId);
   // every org when the extension is disabled on the deployment (no orgId)
   await q.execute();

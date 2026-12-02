@@ -36,7 +36,7 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
-import { attachCallScope } from "../../src/tools/call-scope.js";
+import { attachCallScope, markCallLive } from "../../src/tools/call-scope.js";
 import {
   echoHostServiceSpec,
   echoServiceSpec,
@@ -159,15 +159,24 @@ interface Machine {
   credential: string;
 }
 
-/** Connects a fake machine for the device; its hello says whether its owner allows outside work. */
-async function connect(m: Machine, outsideSandbox = true): Promise<FakeDialInMachine> {
+type Handler = ReturnType<typeof fakeHostServiceHandler>;
+
+/**
+ * Connects a fake machine for the device; its hello says whether its owner allows outside work.
+ * `wrap` wraps the machine's request handler (a test holding a start).
+ */
+async function connect(
+  m: Machine,
+  outsideSandbox = true,
+  wrap: (h: Handler) => Handler = (h) => h,
+): Promise<FakeDialInMachine> {
   const machine = await FakeDialInMachine.connect({
     url: wsUrl,
     credential: m.credential,
     hello: { revision: "r1", outsideSandbox },
   });
   open.push(machine);
-  machine.onRequest(fakeHostServiceHandler(m.deviceId, EXT));
+  machine.onRequest(wrap(fakeHostServiceHandler(m.deviceId, EXT)));
   await waitFor(
     async () => (await redis.get(deviceLeaseKey(m.deviceId))) !== null,
     10_000,
@@ -195,7 +204,7 @@ async function connect(m: Machine, outsideSandbox = true): Promise<FakeDialInMac
  */
 async function machineOf(
   member: Member,
-  opts: { outsideSandbox?: boolean; connect?: boolean } = {},
+  opts: { outsideSandbox?: boolean; connect?: boolean; wrap?: (h: Handler) => Handler } = {},
 ): Promise<Machine> {
   const device = await k.app.get(TransactionHost).run(async () => {
     const { id: deviceId } = await k.app
@@ -212,7 +221,7 @@ async function machineOf(
     });
     return { deviceId, credential: issued.credential };
   });
-  if (opts.connect !== false) await connect(device, opts.outsideSandbox ?? true);
+  if (opts.connect !== false) await connect(device, opts.outsideSandbox ?? true, opts.wrap);
   return device;
 }
 
@@ -254,6 +263,8 @@ function callIn(
     unattended: facts.unattended === true,
     agentVersion: 1,
   });
+  // live as while the pipeline runs the call's handler
+  markCallLive(call);
   return call;
 }
 
@@ -419,6 +430,86 @@ describe("host device services", () => {
       ).code,
     ).toBe("invalid_request");
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+  });
+
+  it("a call kept after its handler settled is refused", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const conv = await conversationOn(me, deviceId);
+    // the first call runs as it should; the extension keeps its context
+    expect((await runTool(me, conv, { text: "first", deviceId }))?.content).toBe("first");
+    await access.stopHostService(CALLER, person(me, deviceId), "echo-host");
+    // a later handler reuses the kept context: no longer live
+    const kept = await runTool(me, conv, { text: "x", deviceId, forge: "keptCall" });
+    expect(kept?.content).toBe(`invalid_request: ${HOST_SCOPE_TEXT}`);
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+  });
+
+  it("a call built from strings is refused", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const conv = await conversationOn(me, deviceId);
+    const built = await runTool(me, conv, { text: "x", deviceId, forge: "strings" });
+    expect(built?.content).toBe(`invalid_request: ${HOST_SCOPE_TEXT}`);
+    // a copy of a live call is not the live call either
+    const live = callIn(conv, me.accountId);
+    expect(
+      (
+        await refusal(
+          access.ensureHostService(CALLER, { call: { ...live }, deviceId }, echoHostServiceSpec()),
+        )
+      ).code,
+    ).toBe("invalid_request");
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+  });
+
+  it("a switch-off during a start still owes the stop", async () => {
+    const me = await newMember();
+    // the machine holds a host start until the test releases it
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    let entered: () => void = () => {};
+    const reached = new Promise<void>((r) => {
+      entered = r;
+    });
+    const { deviceId } = await machineOf(me, {
+      wrap: (h) => async (body) => {
+        const b = body as { op?: string; host?: boolean; ifRunning?: boolean };
+        if (b.op === "service.ensure" && b.host === true && b.ifRunning !== true) {
+          entered();
+          await held;
+        }
+        return h(body);
+      },
+    });
+    setFakeHostConsent(deviceId, KEY, true);
+    const configs = k.app.get(OrgExtensionConfigs);
+    try {
+      const start = access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec());
+      await reached;
+      // the switch-off commits while the machine is starting the service
+      await configs.put(orgId, EXT, { enabled: false }, ownerId);
+      release();
+      expect((await start).state).toBe("running");
+      // the stop the switch-off owed is delivered after the start: nothing keeps running
+      await waitFor(
+        async () => !fakeHostServiceRunning(deviceId, KEY),
+        30_000,
+        "host service stopped after the start",
+      );
+      await waitFor(
+        async () => (await placements(deviceId)).length === 0,
+        10_000,
+        "placement removed",
+      );
+    } finally {
+      release();
+      await configs.put(orgId, EXT, { enabled: true }, ownerId);
+    }
   });
 
   it("refuses host specs and host service names on the ordinary device service path", async () => {

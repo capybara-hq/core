@@ -12,7 +12,7 @@ import {
   DEVICE_SERVICE_WORKSPACE_ENV,
   deviceServiceFilesDigest,
 } from "@capybara-hq/plugin-sdk";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli.js";
 import { connectionDir } from "../src/connections.js";
 import { checkRoots, readStrictOwnerCeilingSync } from "../src/exec/operation-types.js";
@@ -267,6 +267,31 @@ it("turning the owner's outside-sandbox ceiling off stops host services and refu
     ok: true,
     result: { state: "running" },
   });
+});
+
+it("turning outside-sandbox off stops host services while disconnected", async () => {
+  let outside = true;
+  // the consent watch alone (no connection, so no owner reconcile)
+  const { supervisor, host, consent } = await fixture({ pollMs: 50, hostAllowed: () => outside });
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  consent.allow(KEY);
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  expect(supervisor.status(KEY).state).toBe("running");
+  outside = false;
+  // a request in the moment before the watch stops it never reaches the process
+  await expect(
+    supervisor.request(KEY, bytes("x"), { timeoutMs: 5000, signal: signal() }),
+  ).rejects.toThrow(/outside the sandbox off/);
+  expect(supervisor.status(KEY).state).toBe("stopped");
+  // and the watch stops one with no request at all
+  outside = true;
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  expect(supervisor.status(KEY).state).toBe("running");
+  outside = false;
+  await vi.waitFor(() => expect(supervisor.status(KEY).state).toBe("stopped"), {
+    timeout: 5000,
+  });
+  expect(host.stopped).toBe(2);
 });
 
 it("consent survives a supervisor restart", async () => {
