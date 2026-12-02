@@ -821,6 +821,8 @@ export interface ConnectorToolsTable {
   spec_hash: string;
   status: "enabled" | "disabled" | "pending_review";
   default_policy: "allow" | "ask" | "deny";
+  /** Retained for the rc.157 rollout. The next contract drops this column. */
+  declaration_policy: ColumnType<null, never, never>;
   reviewed_at: TsNullable;
   /** 0013：工具来源（`resources` = 内核为支持 resources 的连接器补上的两个工具）。 */
   source: Generated<"connector" | "resources">;
