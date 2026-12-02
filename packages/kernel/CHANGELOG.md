@@ -1,5 +1,17 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.126
+
+### Patch Changes
+
+- 40fd88a: Normalize retained conversation history before replay uses only current permission and device-path schemas. Migration 0210 removes incompatible histories and their descendants after the operator exports them. Follow the 0210 maintenance instructions in the upgrade guide before applying the migration.
+- 9292dd0: An org's extension switch now starts or stops the extension only and no longer uninstalls its
+  plugin. Switching on an extension whose plugin is not installed in the org is 409
+  `extension.plugin_not_installed`; the Plugins page installs it. The org's Extensions and Models
+  pages list only the extensions of installed plugins (plus those without a plugin path), switching
+  one off asks for a plain confirmation, and the Models page links to the Plugins page when more model
+  services are offered.
+
 ## 0.1.0-rc.125
 
 ### Patch Changes
