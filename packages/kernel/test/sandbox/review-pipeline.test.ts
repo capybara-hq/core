@@ -512,7 +512,7 @@ describe("the command review in the pipeline", () => {
       .set({ expires_at: sql<Date>`now() - interval '1 hour'` })
       .where("id", "=", ask.id)
       .execute();
-    await k.app.get(Waits).expire("approval", ask.id);
+    await withOrgScope(orgId, () => k.app.get(Waits).expire("approval", ask.id));
     await waitForTerminal(db, conv, 1, 30_000);
     const expired = (await results(conv)).at(-1) as ToolResult;
     expect(expired.payload.isError).toBe(true);
@@ -1014,16 +1014,18 @@ describe("runs of accounts that own no device here", () => {
 
     // a member's already-authorized message (as a wake or a shared thread attributes a run to
     // another member; the HTTP entrance itself checks ownership)
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "user_message",
-        payload: {
-          content: [{ type: "text", text: `tool:Bash:${bashBy("member")}` }],
-          authorAccountId: otherId,
+    await withOrgScope(orgId, async () => {
+      await k.app.get(EventLog).append(conv, [
+        {
+          type: "user_message",
+          payload: {
+            content: [{ type: "text", text: `tool:Bash:${bashBy("member")}` }],
+            authorAccountId: otherId,
+          },
         },
-      },
-    ]);
-    await k.app.get(RunQueue).ensureRun(conv);
+      ]);
+      await k.app.get(RunQueue).ensureRun(conv);
+    });
     await waitForTerminal(db, conv, 2, 30_000);
     const run = await db
       .selectFrom("runs")
@@ -1079,16 +1081,18 @@ describe("runs of accounts that own no device here", () => {
       .execute();
     let n = 1;
     const asMember = async (key: string, input: unknown) => {
-      await k.app.get(EventLog).append(conv, [
-        {
-          type: "user_message",
-          payload: {
-            content: [{ type: "text", text: `tool:${key}:${JSON.stringify(input)}` }],
-            authorAccountId: otherId,
+      await withOrgScope(orgId, async () => {
+        await k.app.get(EventLog).append(conv, [
+          {
+            type: "user_message",
+            payload: {
+              content: [{ type: "text", text: `tool:${key}:${JSON.stringify(input)}` }],
+              authorAccountId: otherId,
+            },
           },
-        },
-      ]);
-      await k.app.get(RunQueue).ensureRun(conv);
+        ]);
+        await k.app.get(RunQueue).ensureRun(conv);
+      });
       await waitForTerminal(db, conv, ++n, 30_000);
       return (await results(conv)).at(-1) as ToolResult;
     };

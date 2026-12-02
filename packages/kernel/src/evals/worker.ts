@@ -13,6 +13,7 @@ import { audit } from "../identity/audit.js";
 import { waitWithin } from "../infra/close-within.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
@@ -381,7 +382,7 @@ export class EvalWorker {
     }
     this.d.log.error("eval job failed", { jobId: job.id, err });
     // 任务不会再执行：该用例剩下的结果记 error，运行不因此卡住
-    void this.failCase(job.data, err).catch((e) =>
+    void this.inRunOrg(job.data, (data) => this.failCase(data, err)).catch((e) =>
       this.d.log.error("cannot mark failed eval job", { jobId: job.id, err: e }),
     );
   }
@@ -400,7 +401,29 @@ export class EvalWorker {
 
   /** One job: replays one case (the processor runs it in `runJob`). */
   async process(job: Job<EvalJobData>, token: string | undefined): Promise<void> {
-    const data = job.data;
+    await this.inRunOrg(job.data, (data) => this.processInOrg(job, token, data));
+  }
+
+  private async inRunOrg(
+    data: EvalJobData,
+    handle: (data: EvalJobData) => Promise<void>,
+  ): Promise<void> {
+    // org-filter: deployment-wide lookup of the owner of a queued eval run
+    const run = await asPlatform("resolve the org of a queued eval run", () =>
+      this.d.db
+        .selectFrom("eval_runs")
+        .select("org_id")
+        .where("id", "=", data.runId)
+        .executeTakeFirst(),
+    );
+    if (run) await withOrgScope(run.org_id, () => handle({ ...data, orgId: run.org_id }));
+  }
+
+  private async processInOrg(
+    job: Job<EvalJobData>,
+    token: string | undefined,
+    data: EvalJobData,
+  ): Promise<void> {
     const { runId, orgId } = data;
     const jobId = job.id ?? evalJobId(runId, data.caseId);
     if (!(await runActive(this.d.db, runId))) {

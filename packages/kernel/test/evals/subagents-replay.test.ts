@@ -30,6 +30,7 @@ import {
   toEvents,
 } from "../../src/evals/snapshot.js";
 import type { TrajectoryDetail } from "../../src/evals/trajectory.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { BEHAVIOR_RULES } from "../../src/runtime/context/build.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { SubagentMessages } from "../../src/runtime/subagents/messages.js";
@@ -1125,22 +1126,24 @@ describe("follow-ups by SendMessage", () => {
       .where("version", "=", 1)
       .executeTakeFirstOrThrow();
     const agent = normalizeStoredDefinition(v.definition);
-    const out = await k.app.get(SubagentMessages).toChild(
-      {
-        orgId,
-        conversationId: state.conv as string,
-        runId,
-        step: 1,
-        agentId: leadId,
-        agentVersion: 1,
-        agent,
-        accountId: ownerId,
-        ...webCaller(ownerId),
-        signal: new AbortController().signal,
-      },
-      "s1",
-      child.id,
-      "what word did I give you?",
+    const out = await withOrgScope(orgId, () =>
+      k.app.get(SubagentMessages).toChild(
+        {
+          orgId,
+          conversationId: state.conv as string,
+          runId,
+          step: 1,
+          agentId: leadId,
+          agentVersion: 1,
+          agent,
+          accountId: ownerId,
+          ...webCaller(ownerId),
+          signal: new AbortController().signal,
+        },
+        "s1",
+        child.id,
+        "what word did I give you?",
+      ),
     );
     expect(out.isError).toBe(false);
     const second = await waitFor(

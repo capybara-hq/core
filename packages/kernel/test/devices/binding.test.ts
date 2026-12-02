@@ -464,10 +464,12 @@ describe("conversations bound to devices", () => {
       convs.create(orgId, guest, agentId, { im: true }, { source: "channel_dm" }),
     );
     expect(conv.deviceId).toBeNull();
-    await convs.postUserMessage(orgId, conv.id, guest, {
-      text: `tool:Bash:${JSON.stringify({ description: "Try", command: "true" })}`,
-      clientMessageId: randomUUID(),
-    });
+    await withOrgScope(orgId, () =>
+      convs.postUserMessage(orgId, conv.id, guest, {
+        text: `tool:Bash:${JSON.stringify({ description: "Try", command: "true" })}`,
+        clientMessageId: randomUUID(),
+      }),
+    );
     await waitForTerminal(db, conv.id, 1, 30_000);
     const r = (await eventsOf(db, conv.id)).find((e) => e.type === "tool_result") as ToolResult;
     expect(r.payload.isError).toBe(true);
@@ -676,21 +678,25 @@ describe("binding a conversation to a project", () => {
     };
     const log = k.app.get(EventLog);
     const snapshot = (payload: Record<string, unknown>) =>
-      log.append(view.id, [
-        {
-          type: "project_root",
-          payload: { project: "core", root: CORE.path, skills: [], ...payload },
-        },
-      ] as never);
+      withOrgScope(orgId, () =>
+        log.append(view.id, [
+          {
+            type: "project_root",
+            payload: { project: "core", root: CORE.path, skills: [], ...payload },
+          },
+        ] as never),
+      );
     await snapshot({ agentsMd: "# Core" });
     // many events after the snapshot: the state does not depend on a window of the log
     for (let i = 0; i < 5; i++) {
-      await log.append(view.id, [
-        {
-          type: "user_message",
-          payload: { content: [{ type: "text", text: `m${i}` }], authorAccountId: m.id },
-        },
-      ] as never);
+      await withOrgScope(orgId, () =>
+        log.append(view.id, [
+          {
+            type: "user_message",
+            payload: { content: [{ type: "text", text: `m${i}` }], authorAccountId: m.id },
+          },
+        ] as never),
+      );
     }
     expect(await read()).toEqual({ loaded: true, agentsMd: true });
     await snapshot({});
@@ -836,7 +842,9 @@ describe("project skills before a conversation's first run (design 2026-11-28)",
         source: "web",
       })
       .execute();
-    await k.app.get(EventLog).append(id, [{ type: "project_root", payload: payload as never }]);
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(id, [{ type: "project_root", payload: payload as never }]),
+    );
     return id;
   }
 
@@ -893,17 +901,19 @@ describe("project skills before a conversation's first run (design 2026-11-28)",
     const conv = (res.json() as { conversation: { id: string } }).conversation.id;
     expect(await listed(m.req, `conversationId=${conv}`)).toEqual(["project:fix-issue"]);
     // its own snapshot wins once a run recorded one, even an unavailable one
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "project_root",
-        payload: {
-          project: "core",
-          root: CORE.path,
-          skills: [],
-          unavailable: { reason: "gone", message: "The project's root no longer exists." },
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "project_root",
+          payload: {
+            project: "core",
+            root: CORE.path,
+            skills: [],
+            unavailable: { reason: "gone", message: "The project's root no longer exists." },
+          },
         },
-      },
-    ]);
+      ]),
+    );
     expect(await listed(m.req, `conversationId=${conv}`)).toEqual([]);
   });
 

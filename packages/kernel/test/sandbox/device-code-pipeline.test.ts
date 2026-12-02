@@ -8,6 +8,7 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { buildModelRequest } from "../../src/runtime/context/build.js";
 import { deviceCodeIdemKey } from "../../src/tools/builtins/sandbox/device-code.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
@@ -320,14 +321,16 @@ describe("the device code in the pipeline", () => {
     if (runId === null) throw new Error("the device_code event has no run");
 
     // what a retry or a resumed run does: append the same event under the deterministic id again
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "device_code",
-        runId,
-        idemKey: deviceCodeIdemKey(runId, event.payload.callId),
-        payload: event.payload,
-      },
-    ]);
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "device_code",
+          runId,
+          idemKey: deviceCodeIdemKey(runId, event.payload.callId),
+          payload: event.payload,
+        },
+      ]),
+    );
     const after = (await eventsOf(db, conv)).filter((e) => e.type === "device_code");
     expect(after).toHaveLength(1);
   });

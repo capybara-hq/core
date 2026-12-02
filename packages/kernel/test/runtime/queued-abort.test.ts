@@ -9,6 +9,7 @@ import { BackgroundTaskStopper } from "../../src/background/stop.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { RUN_STOP_JOB } from "../../src/orgs/offboarding.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
@@ -175,7 +176,9 @@ describe("a queued run stopped in PG", () => {
     const pause = pauseAt("afterRunRead", conv);
     await postMessage(req, orgId, conv, "hi");
     const runId = await pause.reached;
-    expect(await k.app.get(RunControl).abortQueued(conv, runId, null)).toBe(true);
+    expect(
+      await withOrgScope(orgId, () => k.app.get(RunControl).abortQueued(conv, runId, null)),
+    ).toBe(true);
     pause.release();
     await waitForRunJobDone(db, runQueue, runId, 15_000);
     expect((await runsOf(db, conv)).find((r) => r.id === runId)?.status).toBe("aborted");
@@ -207,7 +210,9 @@ describe("a queued run stopped in PG", () => {
     const pause = pauseAt("beforeRunStarted", conv);
     await postMessage(req, orgId, conv, "hi");
     const runId = await pause.reached;
-    expect(await k.app.get(RunControl).abortQueued(conv, runId, null)).toBe(false);
+    expect(
+      await withOrgScope(orgId, () => k.app.get(RunControl).abortQueued(conv, runId, null)),
+    ).toBe(false);
     pause.release();
     await waitFor(
       async () =>
@@ -312,7 +317,9 @@ describe("a run resumed from waiting back to queued is stopped in PG too", () =>
       const pause = pauseAt("afterRunRead", conv);
       const delivered = deliverResume(runId);
       expect(await pause.reached).toBe(runId);
-      expect(await k.app.get(RunControl).abortQueued(conv, runId, null)).toBe(true);
+      expect(
+        await withOrgScope(orgId, () => k.app.get(RunControl).abortQueued(conv, runId, null)),
+      ).toBe(true);
       pause.release();
       await delivered;
       expect(await runStatus(runId)).toBe("aborted");
@@ -342,8 +349,10 @@ describe("a run resumed from waiting back to queued is stopped in PG too", () =>
     // free before the worker took it now runs its PG half (`abortQueued` past its holder check);
     // a resumed run has its started_at, so the first-start refusal does not keep it
     const catalog = vi.spyOn(service, "record").mockImplementationOnce(async (input, opts) => {
-      // biome-ignore lint/suspicious/noExplicitAny: the stop's private PG half
-      const stopped = await (k.app.get(RunQueue) as any).abortQueuedIn(conv, runId, null);
+      const stopped = await withOrgScope(orgId, () =>
+        // biome-ignore lint/suspicious/noExplicitAny: the stop's private PG half
+        (k.app.get(RunQueue) as any).abortQueuedIn(conv, runId, null),
+      );
       expect(stopped).not.toBeNull();
       // a changed context: an append after the end would show as a run_context event
       await db
@@ -382,8 +391,10 @@ describe("a run resumed from waiting back to queued is stopped in PG too", () =>
     // append transaction takes the locks
     const catalog = vi.spyOn(service, "record").mockImplementationOnce(async (input, opts) => {
       const recorded = await real(input, opts);
-      // biome-ignore lint/suspicious/noExplicitAny: the stop's private PG half
-      const stopped = await (k.app.get(RunQueue) as any).abortQueuedIn(conv, runId, null);
+      const stopped = await withOrgScope(orgId, () =>
+        // biome-ignore lint/suspicious/noExplicitAny: the stop's private PG half
+        (k.app.get(RunQueue) as any).abortQueuedIn(conv, runId, null),
+      );
       expect(stopped).not.toBeNull();
       // a changed context: an append after the end would show as a run_context event
       await db
@@ -420,8 +431,10 @@ describe("a run resumed from waiting back to queued is stopped in PG too", () =>
     // asked outside any transaction, before the plugin context's append
     const provider: ContextProvider = {
       provide: async () => {
-        // biome-ignore lint/suspicious/noExplicitAny: the stop's private PG half
-        const stopped = await (k.app.get(RunQueue) as any).abortQueuedIn(conv, runId, null);
+        const stopped = await withOrgScope(orgId, () =>
+          // biome-ignore lint/suspicious/noExplicitAny: the stop's private PG half
+          (k.app.get(RunQueue) as any).abortQueuedIn(conv, runId, null),
+        );
         expect(stopped).not.toBeNull();
         return { text: "remember this" };
       },

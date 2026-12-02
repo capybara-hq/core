@@ -175,7 +175,8 @@ const must = <T>(value: T | undefined): T => {
   if (value === undefined) throw new Error("expected a recorded permission context");
   return value;
 };
-const record = (f: ContextFixture) => recordUnder(k, f.claim, inputOf(f));
+const record = (f: ContextFixture) =>
+  withOrgScope(f.orgId, () => recordUnder(k, f.claim, inputOf(f)));
 const runErrorCode = async (p: Promise<unknown>) => {
   const error = await p.then(
     () => undefined,
@@ -293,15 +294,19 @@ describe("recorded permission context recorder", () => {
     const f = await seedContext(k, raw);
     const profiles = k.app.get(PermissionProfilesService);
     await record(f);
-    await profiles.set(f.orgId, f.rootId, f.accountId, {
-      profile: "approve-for-me",
-      expectedRevision: 0,
-    });
+    await withOrgScope(f.orgId, () =>
+      profiles.set(f.orgId, f.rootId, f.accountId, {
+        profile: "approve-for-me",
+        expectedRevision: 0,
+      }),
+    );
     await record(f);
-    await profiles.set(f.orgId, f.rootId, f.accountId, {
-      profile: "request-approval",
-      expectedRevision: 1,
-    });
+    await withOrgScope(f.orgId, () =>
+      profiles.set(f.orgId, f.rootId, f.accountId, {
+        profile: "request-approval",
+        expectedRevision: 1,
+      }),
+    );
     await record(f);
     let events = await contexts(raw, f.rootId);
     expect(events.map((e) => [e.payload.selectedProfile, e.payload.profileRevision])).toEqual([
@@ -352,10 +357,12 @@ describe("recorded permission context recorder", () => {
     const task = () =>
       f.db.selectFrom("background_tasks").selectAll().where("id", "=", taskId).executeTakeFirst();
     const before = await task();
-    await k.app.get(PermissionProfilesService).set(f.orgId, f.rootId, f.accountId, {
-      profile: "approve-for-me",
-      expectedRevision: 0,
-    });
+    await withOrgScope(f.orgId, () =>
+      k.app.get(PermissionProfilesService).set(f.orgId, f.rootId, f.accountId, {
+        profile: "approve-for-me",
+        expectedRevision: 0,
+      }),
+    );
     await record(f);
     const events = await contexts(raw, f.rootId);
     expect(events.map((e) => e.payload.effectiveProfile)).toEqual([
@@ -395,9 +402,9 @@ describe("recorded permission context recorder", () => {
       PERMISSION_CONTEXT_RUN_ERRORS.invalid.code,
     );
     const other = await seedContext(k, raw);
-    expect(await runErrorCode(recordUnder(k, other.claim, inputOf(f)))).toBe(
-      PERMISSION_CONTEXT_RUN_ERRORS.invalid.code,
-    );
+    expect(
+      await runErrorCode(withOrgScope(f.orgId, () => recordUnder(k, other.claim, inputOf(f)))),
+    ).toBe(PERMISSION_CONTEXT_RUN_ERRORS.invalid.code);
     expect(
       await runErrorCode(
         k.app.get(TransactionHost).run(() =>
@@ -455,12 +462,14 @@ describe("recorded permission context recorder", () => {
     const childRun = await startRun(k, raw, child, tree.accountId);
     expect(
       await runErrorCode(
-        recordUnder(k, childRun.claim, {
-          orgId: tree.orgId,
-          conversationId: child,
-          runId: childRun.runId,
-          accountId: tree.accountId,
-        }),
+        withOrgScope(tree.orgId, () =>
+          recordUnder(k, childRun.claim, {
+            orgId: tree.orgId,
+            conversationId: child,
+            runId: childRun.runId,
+            accountId: tree.accountId,
+          }),
+        ),
       ),
     ).toBe(PERMISSION_CONTEXT_RUN_ERRORS.invalid.code);
     expect(await contexts(raw, child)).toEqual([]);
@@ -510,7 +519,9 @@ describe("recorded permission context recorder", () => {
     const controller = new AbortController();
     const reason = new Error("stopped");
     controller.abort(reason);
-    await expect(recordUnder(k, i.claim, inputOf(i), controller.signal)).rejects.toBe(reason);
+    await expect(
+      withOrgScope(i.orgId, () => recordUnder(k, i.claim, inputOf(i), controller.signal)),
+    ).rejects.toBe(reason);
     for (const x of [f, g, h, i]) expect(await contexts(raw, x.rootId)).toEqual([]);
   });
 
@@ -642,10 +653,12 @@ describe("recorded permission context recorder", () => {
           await held.promise;
           return original(...args);
         });
-        const writer = profiles.set(f.orgId, f.rootId, f.accountId, {
-          profile: "approve-for-me",
-          expectedRevision: 0,
-        });
+        const writer = withOrgScope(f.orgId, () =>
+          profiles.set(f.orgId, f.rootId, f.accountId, {
+            profile: "approve-for-me",
+            expectedRevision: 0,
+          }),
+        );
         await entered.promise;
         const recorder = record(f);
         await waiting();
@@ -664,10 +677,12 @@ describe("recorded permission context recorder", () => {
         });
         const recorder = record(f);
         await entered.promise;
-        const writer = profiles.set(f.orgId, f.rootId, f.accountId, {
-          profile: "approve-for-me",
-          expectedRevision: 0,
-        });
+        const writer = withOrgScope(f.orgId, () =>
+          profiles.set(f.orgId, f.rootId, f.accountId, {
+            profile: "approve-for-me",
+            expectedRevision: 0,
+          }),
+        );
         await waiting();
         held.open();
         await Promise.all([writer, recorder]);
@@ -1225,7 +1240,7 @@ describe("permission context projection", () => {
       runId: run.runId,
       accountId: f.accountId,
     };
-    await recordUnder(k, run.claim, input);
+    await withOrgScope(f.orgId, () => recordUnder(k, run.claim, input));
     const [event] = await contexts(raw, child);
     expect(event?.runId).toBe(run.runId);
     expect(event?.payload).toMatchObject({
@@ -1279,7 +1294,9 @@ describe("permission context projection", () => {
       const device = await readDevice(orgId, deviceId);
       return { ...device, hostCeiling: { kind: "hosts", hosts: ["api.example.com"] } };
     });
-    await recordUnder(k, run.claim, { ...inputOf(f), runId: run.runId });
+    await withOrgScope(f.orgId, () =>
+      recordUnder(k, run.claim, { ...inputOf(f), runId: run.runId }),
+    );
     const admitted = await withOrgScope(f.orgId, () =>
       k.app.get(SandboxOperationAuthority).resolve(
         {

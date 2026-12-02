@@ -5,6 +5,7 @@ import type { AgentDefinition } from "../../src/agents/definition.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { RUN_CONTEXT_CLOCK, RunContextService } from "../../src/runtime/run-context.service.js";
 import { BuiltinTools } from "../../src/tools/builtins/builtin-tools.js";
 import type { BuiltinCallContext } from "../../src/tools/registry.js";
@@ -299,18 +300,22 @@ describe("run start", () => {
     const agent = { name: "Racer", instructions: "" } as AgentDefinition;
     const input = { orgId, conversationId: conv, triggerSeq: 1, agent };
     const runId = randomUUID();
-    await Promise.all([
-      service.record({ ...input, runId }),
-      service.record({ ...input, runId: randomUUID() }),
-      service.record({ ...input, runId }),
-    ]);
+    await withOrgScope(orgId, () =>
+      Promise.all([
+        service.record({ ...input, runId }),
+        service.record({ ...input, runId: randomUUID() }),
+        service.record({ ...input, runId }),
+      ]),
+    );
     const all = await contexts(conv);
     expect(all).toHaveLength(2);
     expect(all.at(-1)).toEqual({ agent: { name: "Racer" } });
     // either racer may have written it: retry with the run id of the event that was written
     const written = (await eventsOf(db, conv)).filter((e) => e.type === "run_context").at(-1);
     const winner = written?.runId ?? runId;
-    await service.record({ ...input, runId: winner, agent: { ...agent, name: "Other" } });
+    await withOrgScope(orgId, () =>
+      service.record({ ...input, runId: winner, agent: { ...agent, name: "Other" } }),
+    );
     expect(await contexts(conv)).toHaveLength(2);
   });
 });
@@ -327,7 +332,9 @@ describe("CurrentTime reads the run context's zone and the run context clock", (
       conversationId,
       signal: new AbortController().signal,
     } as unknown as BuiltinCallContext;
-    const r = (await tool.run(input, ctx)) as { content: { text: string }[] };
+    const r = (await withOrgScope(orgId, () => tool.run(input, ctx))) as {
+      content: { text: string }[];
+    };
     return r.content.map((c) => c.text).join("");
   };
 

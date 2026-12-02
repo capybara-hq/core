@@ -181,7 +181,9 @@ async function writeSkill(agentId: string, accountId: string, name: string) {
     orgId,
     agentId,
   );
-  return k.app.get(AgentSkillsService).register({ orgId, agentId, accountId, conversationId }, zip);
+  return withOrgScope(orgId, () =>
+    k.app.get(AgentSkillsService).register({ orgId, agentId, accountId, conversationId }, zip),
+  );
 }
 
 describe("devices", () => {

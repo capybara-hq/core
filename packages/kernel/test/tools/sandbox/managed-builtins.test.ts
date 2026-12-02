@@ -261,21 +261,23 @@ async function projectRoot(
   root: string,
   unavailable?: { reason: "gone"; message: string },
 ): Promise<void> {
-  await k.app.get(EventLog).append(f.conversationId, [
-    {
-      type: "project_root",
-      idemKey: `test_project_root:${f.conversationId}`,
-      payload: {
-        project: "app",
-        root,
-        // an unavailable project carries no skills
-        skills: unavailable
-          ? []
-          : [{ name: "demo", description: "A demo.", digest: "a".repeat(64) }],
-        ...(unavailable && { unavailable }),
+  await withOrgScope(f.orgId, () =>
+    k.app.get(EventLog).append(f.conversationId, [
+      {
+        type: "project_root",
+        idemKey: `test_project_root:${f.conversationId}`,
+        payload: {
+          project: "app",
+          root,
+          // an unavailable project carries no skills
+          skills: unavailable
+            ? []
+            : [{ name: "demo", description: "A demo.", digest: "a".repeat(64) }],
+          ...(unavailable && { unavailable }),
+        },
       },
-    },
-  ]);
+    ]),
+  );
 }
 
 /** An org skill `name` with a script, in the store stub and the conversation's catalog snapshot. */
@@ -314,15 +316,17 @@ async function catalogSkill(f: Fixture, name: string): Promise<void> {
       created_by: f.accountId,
     })
     .execute();
-  await k.app.get(EventLog).append(f.conversationId, [
-    {
-      type: "skills_catalog",
-      idemKey: `test_skills_catalog:${f.conversationId}`,
-      payload: {
-        skills: [{ id, name, description: "A plugin skill.", version: 1, source: prefix }],
+  await withOrgScope(f.orgId, () =>
+    k.app.get(EventLog).append(f.conversationId, [
+      {
+        type: "skills_catalog",
+        idemKey: `test_skills_catalog:${f.conversationId}`,
+        payload: {
+          skills: [{ id, name, description: "A plugin skill.", version: 1, source: prefix }],
+        },
       },
-    },
-  ]);
+    ]),
+  );
 }
 
 /** Binds the conversation to project `path` on its device (admission's working root). */
@@ -358,8 +362,8 @@ const deliveriesStub = (): NonNullable<SandboxToolDeps["deliveries"]> => ({
       status: "ready",
     };
   },
-  appendDelivered: (_orgId, conversationId, events) =>
-    k.app.get(EventLog).append(conversationId, events),
+  appendDelivered: (orgId, conversationId, events) =>
+    withOrgScope(orgId, () => k.app.get(EventLog).append(conversationId, events)),
 });
 
 /** The builtin deps as `BuiltinTools` builds them. */
@@ -499,10 +503,12 @@ async function runTool(
     tools: [{ key: "Bash", source: { kind: "builtin", name: "Bash" } }] as never,
     ...opts.over,
   };
-  return k.app.get(RunExecution).withClaim(
-    f.claim,
-    () => true,
-    () => tool.run(input, ctx),
+  return withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      f.claim,
+      () => true,
+      () => tool.run(input, ctx),
+    ),
   );
 }
 

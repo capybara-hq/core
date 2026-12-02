@@ -22,6 +22,7 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb, type SkillManifest } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
 import { seedForkedSkill } from "../helpers/forked-skills.js";
@@ -399,17 +400,19 @@ describe("skill invocations from IM (phase D Task 8)", () => {
 
   it("a project skill the project cannot serve is refused with the reason, never sent as text", async () => {
     const conv = await push(dm("d-proj-0", "u-owner", "hello"));
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "project_root",
-        payload: {
-          project: "core",
-          root: "/Users/o/src/core",
-          skills: [],
-          unavailable: { reason: "gone", message: "The project's root no longer exists." },
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "project_root",
+          payload: {
+            project: "core",
+            root: "/Users/o/src/core",
+            skills: [],
+            unavailable: { reason: "gone", message: "The project's root no longer exists." },
+          },
         },
-      },
-    ]);
+      ]),
+    );
     const before = im.sent.length;
     await push(dm("d-proj", "u-owner", "/project:fix-issue 1"));
     const row = await db

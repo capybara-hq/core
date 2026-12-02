@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AgentsService } from "../../src/agents/agents.service.js";
 import { OrgAgentTemplates } from "../../src/agents/org-templates.js";
 import { ConversationsService } from "../../src/conversations/conversations.service.js";
-import { type AppendEvent, EventLog } from "../../src/conversations/event-log.js";
+import { EventLog } from "../../src/conversations/event-log.js";
 import { ToolViewSchema } from "../../src/conversations/events.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
@@ -166,45 +166,108 @@ async function seedFinishedRun(
   accountId: string,
   opts: { compact?: boolean } = {},
 ) {
-  const conv = await createConversation(accountId, agentId);
-  const log = env.k.app.get(EventLog);
-  const append = (events: AppendEvent[]) =>
-    withOrgScope(env.orgId, () => log.append(conv.id, events));
-  const runId = randomUUID();
-  const [msg] = await append([
-    {
-      type: "user_message",
-      payload: {
-        content: [{ type: "text", text: "What is the refund window?" }],
-        authorAccountId: accountId,
+  return withOrgScope(env.orgId, async () => {
+    const conv = await createConversation(accountId, agentId);
+    const log = env.k.app.get(EventLog);
+    const runId = randomUUID();
+    const [msg] = await log.append(conv.id, [
+      {
+        type: "user_message",
+        payload: {
+          content: [{ type: "text", text: "What is the refund window?" }],
+          authorAccountId: accountId,
+        },
       },
-    },
-  ]);
-  await env.db
-    .insertInto("runs")
-    .values({
-      id: runId,
-      conversation_id: conv.id,
-      status: "completed",
-      agent_version: 1,
-      trigger_account_id: accountId,
-      trigger_seq: msg?.seq ?? 0,
-      ...(opts.compact === true && { compact: true }),
-      started_at: new Date(),
-      finished_at: new Date(),
-    })
-    .execute();
-  if (opts.compact === true) {
-    await append([
+    ]);
+    await env.db
+      .insertInto("runs")
+      .values({
+        id: runId,
+        conversation_id: conv.id,
+        status: "completed",
+        agent_version: 1,
+        trigger_account_id: accountId,
+        trigger_seq: msg?.seq ?? 0,
+        ...(opts.compact === true && { compact: true }),
+        started_at: new Date(),
+        finished_at: new Date(),
+      })
+      .execute();
+    if (opts.compact === true) {
+      await log.append(conv.id, [
+        {
+          type: "run_started",
+          runId,
+          payload: {
+            agentVersion: 1,
+            model: MODEL,
+            triggerAccountId: accountId,
+            trigger: "compact",
+          },
+        },
+        {
+          type: "compaction_summary",
+          runId,
+          payload: { coversUpToSeq: msg?.seq ?? 0, text: "summary", savedTokens: 0, step: 0 },
+        },
+        {
+          type: "usage",
+          runId,
+          payload: {
+            step: 0,
+            provider: MODEL.provider,
+            model: MODEL.model,
+            inputTokens: 100,
+            outputTokens: 10,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            purpose: "compaction",
+          },
+        },
+        {
+          type: "run_finished",
+          runId,
+          payload: { reason: "completed", consumedUpToSeq: msg?.seq ?? 0 },
+        },
+      ]);
+      return { conversationId: conv.id, runId };
+    }
+    await log.append(conv.id, [
       {
         type: "run_started",
         runId,
-        payload: { agentVersion: 1, model: MODEL, triggerAccountId: accountId, trigger: "compact" },
+        payload: { agentVersion: 1, model: MODEL, triggerAccountId: accountId },
       },
       {
-        type: "compaction_summary",
+        type: "model_call",
         runId,
-        payload: { coversUpToSeq: msg?.seq ?? 0, text: "summary", savedTokens: 0, step: 0 },
+        payload: {
+          step: 0,
+          attempt: 0,
+          provider: MODEL.provider,
+          model: MODEL.model,
+          fallback: false,
+          request: {
+            fromSeq: 1,
+            toSeq: 1,
+            summarySeq: null,
+            systemHash: "h",
+            reminderSeqs: [],
+            maxOutputTokens: 4096,
+            params: {},
+            absorbedUpToSeq: 1,
+            tools: [],
+          },
+        },
+      },
+      {
+        type: "assistant_message",
+        runId,
+        payload: {
+          step: 0,
+          content: [{ type: "text", text: "Thirty days." }],
+          stopReason: "end_turn",
+        },
       },
       {
         type: "usage",
@@ -217,7 +280,6 @@ async function seedFinishedRun(
           outputTokens: 10,
           cacheReadTokens: 0,
           cacheWriteTokens: 0,
-          purpose: "compaction",
         },
       },
       {
@@ -227,64 +289,7 @@ async function seedFinishedRun(
       },
     ]);
     return { conversationId: conv.id, runId };
-  }
-  await append([
-    {
-      type: "run_started",
-      runId,
-      payload: { agentVersion: 1, model: MODEL, triggerAccountId: accountId },
-    },
-    {
-      type: "model_call",
-      runId,
-      payload: {
-        step: 0,
-        attempt: 0,
-        provider: MODEL.provider,
-        model: MODEL.model,
-        fallback: false,
-        request: {
-          fromSeq: 1,
-          toSeq: 1,
-          summarySeq: null,
-          systemHash: "h",
-          reminderSeqs: [],
-          maxOutputTokens: 4096,
-          params: {},
-          absorbedUpToSeq: 1,
-          tools: [],
-        },
-      },
-    },
-    {
-      type: "assistant_message",
-      runId,
-      payload: {
-        step: 0,
-        content: [{ type: "text", text: "Thirty days." }],
-        stopReason: "end_turn",
-      },
-    },
-    {
-      type: "usage",
-      runId,
-      payload: {
-        step: 0,
-        provider: MODEL.provider,
-        model: MODEL.model,
-        inputTokens: 100,
-        outputTokens: 10,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-      },
-    },
-    {
-      type: "run_finished",
-      runId,
-      payload: { reason: "completed", consumedUpToSeq: msg?.seq ?? 0 },
-    },
-  ]);
-  return { conversationId: conv.id, runId };
+  });
 }
 
 describe("evals", () => {

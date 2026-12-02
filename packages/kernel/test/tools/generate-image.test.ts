@@ -575,25 +575,27 @@ describe("GenerateImage calls", () => {
     const conv = await createConv(owner, orgId, agentId);
     // what `Deliver` stores: a device file's bytes as a blob, its event and its library file
     const bytes = Buffer.concat([PNG, Buffer.from([1, 2, 3])]);
-    const [delivered] = await storeArtifacts(
-      { deliveries: k.app.get(FileDeliveries), eventLog: k.app.get(EventLog) },
-      {
-        orgId,
-        accountId: ownerId,
-        agentId,
-        conversationId: conv,
-        rootConversationId: conv,
-        callId: "call-deliver",
-        signal: new AbortController().signal,
-      },
-      [
+    const [delivered] = await withOrgScope(orgId, () =>
+      storeArtifacts(
+        { deliveries: k.app.get(FileDeliveries), eventLog: k.app.get(EventLog) },
         {
-          name: "photo.png",
-          contentType: "image/png",
-          data: new Uint8Array(bytes),
-          sourcePath: "/workspace/photo.png",
+          orgId,
+          accountId: ownerId,
+          agentId,
+          conversationId: conv,
+          rootConversationId: conv,
+          callId: "call-deliver",
+          signal: new AbortController().signal,
         },
-      ],
+        [
+          {
+            name: "photo.png",
+            contentType: "image/png",
+            data: new Uint8Array(bytes),
+            sourcePath: "/workspace/photo.png",
+          },
+        ],
+      ),
     );
     const artifactId = delivered?.artifactId as string;
     const seen = providerCalls();
@@ -1105,16 +1107,18 @@ describe("GenerateImage on the activated permission review", () => {
     const seen = providerCalls();
     let n = 1;
     const asMember = async (input: Record<string, unknown>) => {
-      await k.app.get(EventLog).append(conv, [
-        {
-          type: "user_message",
-          payload: {
-            content: [{ type: "text", text: `tool:GenerateImage:${JSON.stringify(input)}` }],
-            authorAccountId: otherId,
+      await withOrgScope(orgId, async () => {
+        await k.app.get(EventLog).append(conv, [
+          {
+            type: "user_message",
+            payload: {
+              content: [{ type: "text", text: `tool:GenerateImage:${JSON.stringify(input)}` }],
+              authorAccountId: otherId,
+            },
           },
-        },
-      ]);
-      await k.app.get(RunQueue).ensureRun(conv);
+        ]);
+        await k.app.get(RunQueue).ensureRun(conv);
+      });
       await waitForTerminal(db, conv, ++n, 30_000);
       return ofType(await eventsOf(db, conv), "tool_result").at(-1) as ToolResultEvent;
     };

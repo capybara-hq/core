@@ -350,22 +350,28 @@ async function claimRun(
 
 /** The run start's knowledge read under the run's real claim fence, as the run worker runs it. */
 async function recordKnowledge(f: Fixture, run: { runId: string; claim: ExecutionClaim }) {
-  return k.app.get(RunExecution).withClaim(
-    run.claim,
-    () => true,
-    () =>
-      k.app.get(ProjectKnowledgeService).record({
-        orgId: f.orgId,
-        conversationId: f.conversationId,
-        runId: run.runId,
-        kind: "chat",
-        signal: new AbortController().signal,
-      }),
+  return withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      run.claim,
+      () => true,
+      () =>
+        k.app.get(ProjectKnowledgeService).record({
+          orgId: f.orgId,
+          conversationId: f.conversationId,
+          runId: run.runId,
+          kind: "chat",
+          signal: new AbortController().signal,
+        }),
+    ),
   );
 }
 
-const latestProjectRoot = async (conversationId: string) =>
-  (await k.app.get(EventLog).latestOfType(conversationId, "project_root"))?.payload;
+const latestProjectRoot = async (f: Fixture) =>
+  (
+    await withOrgScope(f.orgId, () =>
+      k.app.get(EventLog).latestOfType(f.conversationId, "project_root"),
+    )
+  )?.payload;
 
 const intentsOf = (f: Fixture) =>
   f.db
@@ -381,7 +387,7 @@ describe("a run start's project knowledge read (withKernelRead)", () => {
     await bindProject(f);
     const run = await claimRun(f);
     expect(await recordKnowledge(f, run)).toBe(true);
-    expect(await latestProjectRoot(f.conversationId)).toMatchObject({
+    expect(await latestProjectRoot(f)).toMatchObject({
       project: "app",
       root: APP,
       agentsMd: "Be kind to the build.",
@@ -470,7 +476,7 @@ describe("a run start's project knowledge read (withKernelRead)", () => {
     links.set(`${APP}/AGENTS.md`, "/root/.ssh/id_ed25519");
     const run = await claimRun(f);
     expect(await recordKnowledge(f, run)).toBe(true);
-    const latest = await latestProjectRoot(f.conversationId);
+    const latest = await latestProjectRoot(f);
     expect(latest).toMatchObject({ project: "app", root: APP });
     expect(JSON.stringify(latest)).not.toContain("SECRET");
     const intents = await intentsOf(f);
@@ -526,7 +532,7 @@ describe("a run start's project knowledge read (withKernelRead)", () => {
     await bindProject(f);
     const run = await claimRun(f, "running");
     expect(await recordKnowledge(f, run)).toBe(true);
-    expect(await latestProjectRoot(f.conversationId)).toBeUndefined();
+    expect(await latestProjectRoot(f)).toBeUndefined();
     expect(seen).toEqual([]);
     expect(await intentsOf(f)).toEqual([]);
   });
@@ -565,16 +571,18 @@ describe("a run start's project knowledge read (withKernelRead)", () => {
       fn: Parameters<SandboxService["withKernelRead"]>[2],
       rootPath = APP,
     ): Promise<T> =>
-      k.app.get(RunExecution).withClaim(
-        run.claim,
-        () => true,
-        () =>
-          sandbox.withKernelRead(
-            ctxOf(f, run),
-            { claim: run.claim, purpose: "project_root", root: rootPath },
-            fn,
-            new AbortController().signal,
-          ),
+      withOrgScope(f.orgId, () =>
+        k.app.get(RunExecution).withClaim(
+          run.claim,
+          () => true,
+          () =>
+            sandbox.withKernelRead(
+              ctxOf(f, run),
+              { claim: run.claim, purpose: "project_root", root: rootPath },
+              fn,
+              new AbortController().signal,
+            ),
+        ),
       ) as Promise<T>;
     const signal = new AbortController().signal;
     await expect(
@@ -707,7 +715,7 @@ describe("the kernel read's route follows the device's recorded runtime support"
     await fullAccess(f);
     const run = await claimRun(f);
     expect(await recordKnowledge(f, run)).toBe(true);
-    expect(await latestProjectRoot(f.conversationId)).toMatchObject({
+    expect(await latestProjectRoot(f)).toMatchObject({
       agentsMd: "Be kind to the build.",
       skills: [{ name: "fix" }],
     });
@@ -733,7 +741,7 @@ describe("the kernel read's route follows the device's recorded runtime support"
     await bindProject(f);
     const run = await claimRun(f);
     expect(await recordKnowledge(f, run)).toBe(true);
-    const latest = await latestProjectRoot(f.conversationId);
+    const latest = await latestProjectRoot(f);
     expect(latest).toMatchObject({
       project: "app",
       root: APP,
@@ -751,7 +759,7 @@ describe("the kernel read's route follows the device's recorded runtime support"
     await fullAccess(f);
     const run = await claimRun(f);
     expect(await recordKnowledge(f, run)).toBe(true);
-    const latest = await latestProjectRoot(f.conversationId);
+    const latest = await latestProjectRoot(f);
     expect(latest).toMatchObject({
       project: "app",
       root: APP,
@@ -769,7 +777,7 @@ describe("the kernel read's route follows the device's recorded runtime support"
     await fullAccess(f);
     const run = await claimRun(f);
     expect(await recordKnowledge(f, run)).toBe(true);
-    expect(await latestProjectRoot(f.conversationId)).toMatchObject({
+    expect(await latestProjectRoot(f)).toMatchObject({
       agentsMd: "Be kind to the build.",
     });
     expect(new Set(await profilesOf(f))).toEqual(new Set(["request-approval"]));
@@ -796,18 +804,20 @@ describe("a write base read (withKernelRead, purpose write_base)", () => {
     fn: Parameters<SandboxService["withKernelRead"]>[2],
     path = NOTES,
   ): Promise<T> =>
-    k.app.get(RunExecution).withClaim(
-      run.claim,
-      () => true,
-      () =>
-        k.app
-          .get(SandboxService)
-          .withKernelRead(
-            ctxOf(f, run),
-            { claim: run.claim, purpose: "write_base", path },
-            fn,
-            signal,
-          ),
+    withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        run.claim,
+        () => true,
+        () =>
+          k.app
+            .get(SandboxService)
+            .withKernelRead(
+              ctxOf(f, run),
+              { claim: run.claim, purpose: "write_base", path },
+              fn,
+              signal,
+            ),
+      ),
     ) as Promise<T>;
 
   it("write_base reads exactly its path", async () => {
@@ -1027,7 +1037,7 @@ describe("a write base read (withKernelRead, purpose write_base)", () => {
     const run = await claimRun(f);
     // a queued run start still reads its project, through the lifecycle use (the instance made)
     expect(await recordKnowledge(f, run)).toBe(true);
-    expect(await latestProjectRoot(f.conversationId)).toMatchObject({
+    expect(await latestProjectRoot(f)).toMatchObject({
       agentsMd: "Be kind to the build.",
     });
     expect(lifecycle).toEqual(["create"]);
@@ -1037,18 +1047,20 @@ describe("a write base read (withKernelRead, purpose write_base)", () => {
       readBase(f, run, (h, p) => p.stat(h, `${APP}/AGENTS.md`, signal), `${APP}/AGENTS.md`),
     ).rejects.toBeInstanceOf(KernelReadNotAdmitted);
     await expect(
-      k.app.get(RunExecution).withClaim(
-        run.claim,
-        () => true,
-        () =>
-          k.app
-            .get(SandboxService)
-            .withKernelRead(
-              ctxOf(f, run),
-              { claim: run.claim, purpose: "project_root", root: APP },
-              (h, p) => p.readFile(h, `${APP}/secret.txt`, { maxBytes: 9, signal }),
-              signal,
-            ),
+      withOrgScope(f.orgId, () =>
+        k.app.get(RunExecution).withClaim(
+          run.claim,
+          () => true,
+          () =>
+            k.app
+              .get(SandboxService)
+              .withKernelRead(
+                ctxOf(f, run),
+                { claim: run.claim, purpose: "project_root", root: APP },
+                (h, p) => p.readFile(h, `${APP}/secret.txt`, { maxBytes: 9, signal }),
+                signal,
+              ),
+        ),
       ),
     ).rejects.toBeInstanceOf(KernelReadNotAdmitted);
     expect(seen.length).toBe(before);
@@ -1057,24 +1069,28 @@ describe("a write base read (withKernelRead, purpose write_base)", () => {
 
 describe("admission's working root follows the command review's fallbacks", () => {
   const workingRoot = (f: Fixture) =>
-    k.app.get(SandboxOperationAuthority).workingRootFor({
-      orgId: f.orgId,
-      deviceId: f.deviceId,
-      conversationId: f.conversationId,
-    });
+    withOrgScope(f.orgId, () =>
+      k.app.get(SandboxOperationAuthority).workingRootFor({
+        orgId: f.orgId,
+        deviceId: f.deviceId,
+        conversationId: f.conversationId,
+      }),
+    );
   const snapshot = async (f: Fixture, rootPath: string, unavailable = false) => {
-    await k.app.get(EventLog).append(f.conversationId, [
-      {
-        type: "project_root",
-        idemKey: `test_project_root:${randomUUID()}`,
-        payload: {
-          project: "app",
-          root: rootPath,
-          skills: [],
-          ...(unavailable && { unavailable: { reason: "gone", message: "It is gone." } }),
+    await withOrgScope(f.orgId, () =>
+      k.app.get(EventLog).append(f.conversationId, [
+        {
+          type: "project_root",
+          idemKey: `test_project_root:${randomUUID()}`,
+          payload: {
+            project: "app",
+            root: rootPath,
+            skills: [],
+            ...(unavailable && { unavailable: { reason: "gone", message: "It is gone." } }),
+          },
         },
-      },
-    ]);
+      ]),
+    );
   };
 
   it("a bound project before its first snapshot works in the bound root", async () => {
@@ -1139,19 +1155,21 @@ describe("agents.register-skill's file read (a managed operation of its tool cal
       .set({ last_seq: 1 })
       .where("id", "=", f.conversationId)
       .execute();
-    const got = await k.app.get(RunExecution).withClaim(
-      run.claim,
-      () => true,
-      () =>
-        k.app.get(SandboxFileReader).read({
-          orgId: f.orgId,
-          conversationId: f.conversationId,
-          actorAccountId: f.accountId,
-          path: `${WS}/pkg.zip`,
-          maxBytes: 100,
-          signal: new AbortController().signal,
-          callId,
-        }),
+    const got = await withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        run.claim,
+        () => true,
+        () =>
+          k.app.get(SandboxFileReader).read({
+            orgId: f.orgId,
+            conversationId: f.conversationId,
+            actorAccountId: f.accountId,
+            path: `${WS}/pkg.zip`,
+            maxBytes: 100,
+            signal: new AbortController().signal,
+            callId,
+          }),
+      ),
     );
     expect(new TextDecoder().decode(got)).toBe("zip");
     expect(seen.filter((s) => s.route === "raw" && s.method !== "scan")).toEqual([]);
@@ -1183,19 +1201,21 @@ describe("a provider's typed failure answer is a definite outcome (#903)", () =>
       .set({ last_seq: 1 })
       .where("id", "=", f.conversationId)
       .execute();
-    return k.app.get(RunExecution).withClaim(
-      run.claim,
-      () => true,
-      () =>
-        k.app.get(SandboxFileReader).read({
-          orgId: f.orgId,
-          conversationId: f.conversationId,
-          actorAccountId: f.accountId,
-          path,
-          maxBytes: 100,
-          signal: new AbortController().signal,
-          callId,
-        }),
+    return withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        run.claim,
+        () => true,
+        () =>
+          k.app.get(SandboxFileReader).read({
+            orgId: f.orgId,
+            conversationId: f.conversationId,
+            actorAccountId: f.accountId,
+            path,
+            maxBytes: 100,
+            signal: new AbortController().signal,
+            callId,
+          }),
+      ),
     );
   }
 

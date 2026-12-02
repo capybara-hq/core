@@ -15,6 +15,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionDeploymentConfigService } from "../../src/extensions/deployment-config.js";
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { PluginContextService } from "../../src/runtime/plugin-context.service.js";
 import { RUN_JOB, RUN_QUEUE_NAME } from "../../src/runtime/run-jobs.js";
@@ -353,12 +354,14 @@ describe("context@1 providers at run start", () => {
     const conv = await createConv(owner, orgId, agentId);
     await sql`UPDATE capybara.conversations SET kind = 'eval' WHERE id = ${conv}`.execute(raw);
     // the run worker executes a run of the row's kind: a message, a queued run and its job
-    const [msg] = await k.app.get(EventLog).append(conv, [
-      {
-        type: "user_message",
-        payload: { content: [{ type: "text", text: "echo:hi" }], authorAccountId: ownerId },
-      },
-    ]);
+    const [msg] = await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "user_message",
+          payload: { content: [{ type: "text", text: "echo:hi" }], authorAccountId: ownerId },
+        },
+      ]),
+    );
     const runId = randomUUID();
     await db
       .insertInto("runs")

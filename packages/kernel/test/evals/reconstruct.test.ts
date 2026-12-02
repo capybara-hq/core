@@ -781,34 +781,36 @@ describe("reconstructRequest：基线零漂移", () => {
     await postMessage(owner, orgId, conv, "loop:400");
     await waitForEvent(db, conv, (e) => e.type === "model_call");
     // a child's report lands while the parent's step 1 runs (agent map spec §5.2)
-    const [delivery] = await k.app.get(EventLog).append(conv, [
-      {
-        type: "subagent_delivery",
-        idemKey: `test_delivery:${conv}`,
-        payload: {
-          subagentId: "sa_child",
-          childRunId: randomUUID(),
-          description: "Survey the module",
-          kind: "report",
-          text: "Three call sites.",
-          triggerAccountId: ownerId,
+    const [delivery] = await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "subagent_delivery",
+          idemKey: `test_delivery:${conv}`,
+          payload: {
+            subagentId: "sa_child",
+            childRunId: randomUUID(),
+            description: "Survey the module",
+            kind: "report",
+            text: "Three call sites.",
+            triggerAccountId: ownerId,
+          },
         },
-      },
-      {
-        type: "subagent_delivery",
-        idemKey: `test_delivery_failed:${conv}`,
-        payload: {
-          subagentId: "sa_other",
-          childRunId: randomUUID(),
-          description: "Check the build",
-          kind: "finished",
-          status: "failed",
-          errorCode: "model.unavailable",
-          text: "The model provider is unavailable.",
-          triggerAccountId: ownerId,
+        {
+          type: "subagent_delivery",
+          idemKey: `test_delivery_failed:${conv}`,
+          payload: {
+            subagentId: "sa_other",
+            childRunId: randomUUID(),
+            description: "Check the build",
+            kind: "finished",
+            status: "failed",
+            errorCode: "model.unavailable",
+            text: "The model provider is unavailable.",
+            triggerAccountId: ownerId,
+          },
         },
-      },
-    ]);
+      ]),
+    );
     await waitForTerminal(db, conv, 1, 30_000);
 
     const calls = modelCalls(await eventsOf(db, conv));
@@ -864,28 +866,30 @@ describe("reconstructRequest：基线零漂移", () => {
     });
     const oldRun = randomUUID();
     const newRun = randomUUID();
-    const appended = await k.app.get(EventLog).append(conv, [
-      // written before 2026-11-07: report, subagent_finished and a handed-back finished delivery
-      report("sa_old", oldRun),
-      finished("sa_old", oldRun),
-      {
-        type: "subagent_delivery",
-        idemKey: `test_finished:${oldRun}`,
-        payload: {
-          subagentId: "sa_old",
-          childRunId: oldRun,
-          description: "Survey the module",
-          kind: "finished",
-          status: "completed",
-          text: "",
-          handedBack: true,
-          triggerAccountId: ownerId,
+    const appended = await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        // written before 2026-11-07: report, subagent_finished and a handed-back finished delivery
+        report("sa_old", oldRun),
+        finished("sa_old", oldRun),
+        {
+          type: "subagent_delivery",
+          idemKey: `test_finished:${oldRun}`,
+          payload: {
+            subagentId: "sa_old",
+            childRunId: oldRun,
+            description: "Survey the module",
+            kind: "finished",
+            status: "completed",
+            text: "",
+            handedBack: true,
+            triggerAccountId: ownerId,
+          },
         },
-      },
-      // written now: no finished delivery after a handback that completed
-      report("sa_new", newRun),
-      finished("sa_new", newRun),
-    ]);
+        // written now: no finished delivery after a handback that completed
+        report("sa_new", newRun),
+        finished("sa_new", newRun),
+      ]),
+    );
     await waitForTerminal(db, conv, 1, 30_000);
 
     // the newest absorbable event (subagent_finished is not one)
@@ -1668,13 +1672,15 @@ describe("reconstructRequest：基线零漂移", () => {
     const conv = await createConv(owner, orgId, agentId);
     // written directly: nothing calls context@1 providers here; the runtime only renders the log
     const context = async (key: string, plugin: string, text: string) => {
-      await k.app.get(EventLog).append(conv, [
-        {
-          type: "plugin_context",
-          idemKey: `test_plugin_context:${conv}:${key}`,
-          payload: { plugin, text, hash: createHash("sha256").update(text).digest("hex") },
-        },
-      ]);
+      await withOrgScope(orgId, () =>
+        k.app.get(EventLog).append(conv, [
+          {
+            type: "plugin_context",
+            idemKey: `test_plugin_context:${conv}:${key}`,
+            payload: { plugin, text, hash: createHash("sha256").update(text).digest("hex") },
+          },
+        ]),
+      );
     };
     await context("1", "notes", "- notes v1");
     await context("2", "memory", "- prefers tea");
@@ -1732,11 +1738,13 @@ describe("reconstructRequest：基线零漂移", () => {
       const conv = await createConv(owner, orgId, agentId);
       // written directly, as a bound run start records them: the runtime only renders the log
       const record = async (key: string, payload: EventPayload<"project_root">) => {
-        await k.app
-          .get(EventLog)
-          .append(conv, [
-            { type: "project_root", idemKey: `test_project_root:${conv}:${key}`, payload },
-          ]);
+        await withOrgScope(orgId, () =>
+          k.app
+            .get(EventLog)
+            .append(conv, [
+              { type: "project_root", idemKey: `test_project_root:${conv}:${key}`, payload },
+            ]),
+        );
       };
       const usable: EventPayload<"project_root"> = {
         project: "ledger",
@@ -1805,11 +1813,13 @@ describe("reconstructRequest：基线零漂移", () => {
         skills: [{ name: "close-month", description: "Close the month.", digest: "b".repeat(64) }],
       };
       // written directly, as a bound root's run start records it
-      await k.app
-        .get(EventLog)
-        .append(conv, [
-          { type: "project_root", idemKey: `test_project_root:${conv}:child`, payload: usable },
-        ]);
+      await withOrgScope(orgId, () =>
+        k.app
+          .get(EventLog)
+          .append(conv, [
+            { type: "project_root", idemKey: `test_project_root:${conv}:child`, payload: usable },
+          ]),
+      );
       const dispatch = (prompt: string) =>
         `tool:Agent:${JSON.stringify({ description: "Check", prompt, subagent_type: "general-purpose" })}`;
       await postMessage(owner, orgId, conv, dispatch("echo:child one"));
@@ -1886,9 +1896,9 @@ describe("reconstructRequest：基线零漂移", () => {
             rootConversationId: conv,
             signal: new AbortController().signal,
           };
-          expect(await service.record(input)).toBe(true);
+          expect(await withOrgScope(orgId, () => service.record(input))).toBe(true);
           // a retried run start finds its own copy
-          expect(await service.record(input)).toBe(true);
+          expect(await withOrgScope(orgId, () => service.record(input))).toBe(true);
         } finally {
           await db
             .updateTable("runs")
@@ -1906,11 +1916,13 @@ describe("reconstructRequest：基线零漂移", () => {
       await childRunStart();
       expect(await childCopies()).toHaveLength(1);
       const changed = { ...usable, agentsMd: "# Ledger\n\nA changed rule." };
-      await k.app
-        .get(EventLog)
-        .append(conv, [
-          { type: "project_root", idemKey: `test_project_root:${conv}:child2`, payload: changed },
-        ]);
+      await withOrgScope(orgId, () =>
+        k.app
+          .get(EventLog)
+          .append(conv, [
+            { type: "project_root", idemKey: `test_project_root:${conv}:child2`, payload: changed },
+          ]),
+      );
       const third = await childRunStart();
       const after = await childCopies();
       expect(after).toHaveLength(2);
@@ -2447,31 +2459,33 @@ describe("reconstructRequest：基线零漂移", () => {
       });
     }
     const [img, sheet] = legacy;
-    const [logged] = await k.app.get(EventLog).append(conv, [
-      {
-        type: "user_message",
-        payload: {
-          content: [
-            { type: "text", text: "echo:before the deploy" },
-            {
-              type: "image",
-              mediaType: "image/png",
-              source: { kind: "ref", attachmentId: img.id },
-              name: img.name,
-              size: img.bytes.length,
-            },
-            {
-              type: "file",
-              mediaType: xlsx,
-              source: { kind: "ref", attachmentId: sheet.id },
-              name: sheet.name,
-              size: sheet.bytes.length,
-            },
-          ],
-          authorAccountId: ownerId,
-        },
-      } as never,
-    ]);
+    const [logged] = await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "user_message",
+          payload: {
+            content: [
+              { type: "text", text: "echo:before the deploy" },
+              {
+                type: "image",
+                mediaType: "image/png",
+                source: { kind: "ref", attachmentId: img.id },
+                name: img.name,
+                size: img.bytes.length,
+              },
+              {
+                type: "file",
+                mediaType: xlsx,
+                source: { kind: "ref", attachmentId: sheet.id },
+                name: sheet.name,
+                size: sheet.bytes.length,
+              },
+            ],
+            authorAccountId: ownerId,
+          },
+        } as never,
+      ]),
+    );
     // the bytes old code stored: refs keyed `attachmentId` (append writes today's key)
     await sql`UPDATE capybara.conversation_events
       SET payload = replace(payload::text, '"fileId"', '"attachmentId"')::jsonb
@@ -2883,11 +2897,13 @@ describe("reconstructRequest：基线零漂移", () => {
       );
       expect(written?.payload.toolMap).toBe(CLAUDE_CODE_TOOL_MAP);
       const conv = await createConv(owner, orgId, agentId);
-      await k.app
-        .get(EventLog)
-        .append(conv, [
-          { type: "skills_catalog", payload: { ...written?.payload, toolMap: OLD_MAP } },
-        ]);
+      await withOrgScope(orgId, () =>
+        k.app
+          .get(EventLog)
+          .append(conv, [
+            { type: "skills_catalog", payload: { ...written?.payload, toolMap: OLD_MAP } },
+          ]),
+      );
       reset();
       await postMessage(owner, orgId, conv, "echo:hello");
       await waitForTerminal(db, conv, 1, 30_000);

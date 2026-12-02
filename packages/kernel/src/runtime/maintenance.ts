@@ -188,14 +188,14 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
   private async inOwnerScope(
     job: Pick<Job, "id" | "name">,
     lookup: Promise<string | undefined>,
-    handle: () => Promise<unknown>,
+    handle: (orgId: string) => Promise<unknown>,
   ): Promise<void> {
     const orgId = await lookup;
     if (orgId === undefined) {
       this.log.warn("maintenance job owner not found; skipped", { name: job.name, jobId: job.id });
       return;
     }
-    await withOrgScope(orgId, handle);
+    await withOrgScope(orgId, () => handle(orgId));
   }
 
   private async waitOwner({ kind, id, runId }: WaitTimeoutData): Promise<string | undefined> {
@@ -376,9 +376,15 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         );
         return;
       // a large idle conversation's compaction before its prompt cache expires (idle compaction §4.3)
-      case IDLE_COMPACTION_JOB:
-        await this.idleCompaction.fire(job.data as IdleCompactionJobInput);
+      case IDLE_COMPACTION_JOB: {
+        const data = job.data as IdleCompactionJobInput;
+        await this.inOwnerScope(
+          job,
+          resolveRunOrg(this.db.db, data.runId, data.conversationId),
+          (orgId) => this.idleCompaction.fire({ ...data, orgId }),
+        );
         return;
+      }
       default:
         if (await this.scheduled.runNow(job.name)) return;
         // never completed unrun: in a rolling deploy an old worker meets a job a newer replica

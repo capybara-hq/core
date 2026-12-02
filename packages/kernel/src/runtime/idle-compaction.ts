@@ -71,7 +71,7 @@ interface FireLog {
  * the conversation, decides through {@link idleFireDecision} and starts the idle compact run
  * through {@link RunQueue.startIdleCompaction}, which repeats the liveness, staleness and activity
  * checks under the conversation row lock. Runs in the maintenance processor (worker role only)
- * inside `runJob` with the job's org scope. Holds no state between deliveries: every fact comes
+ * under the arming run's persisted org scope. Holds no state between deliveries: every fact comes
  * from the database and the event log, so a duplicate delivery on another replica sees the first
  * delivery's run (an event after `armedSeq`, or an active run) and ends `obsolete` or `busy`.
  *
@@ -120,7 +120,7 @@ export class IdleCompactionJob {
     return outcome;
   }
 
-  // runs under the job's org scope (`runJob`); every org-owned row is read with that org
+  // The maintenance processor resolves the org from the arming run.
   private async decide(
     data: IdleCompactionJobInput,
     now: number,

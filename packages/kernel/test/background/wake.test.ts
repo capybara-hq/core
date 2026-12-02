@@ -358,7 +358,7 @@ async function expectZeroDrift(conversationId: string, runId: string, marker: st
 
 /** No run starts for the conversation now (and none had). */
 async function expectNoWake(conversationId: string, before: number): Promise<void> {
-  expect(await runs.ensureRun(conversationId)).toBeNull();
+  expect(await withOrgScope(orgId, () => runs.ensureRun(conversationId))).toBeNull();
   expect(await runRows(conversationId)).toHaveLength(before);
 }
 
@@ -441,7 +441,7 @@ describe("a finish during a run", () => {
     );
     const f = await finishTask(conv);
     // the waiting run is the conversation's run: no wake
-    expect(await runs.ensureRun(conv)).toBeNull();
+    expect(await withOrgScope(orgId, () => runs.ensureRun(conv))).toBeNull();
     const res = await owner({
       method: "POST",
       url: `/api/v1/orgs/${orgId}/approvals/${approval.id}/decision`,
@@ -508,7 +508,7 @@ describe("waking an idle conversation", () => {
     // the wake run's first model call is held: the second finish lands during it
     await arrived("two");
     const b = await finishTask(conv);
-    expect(await runs.ensureRun(conv)).toBeNull();
+    expect(await withOrgScope(orgId, () => runs.ensureRun(conv))).toBeNull();
     release("two");
     await waitForTerminal(db, conv, 2, 30_000);
     const rows = await runRows(conv);
@@ -530,7 +530,7 @@ describe("waking an idle conversation", () => {
     // to the maintenance queue failing, the row waits for the relay and no job exists yet
     failMaintenance = true;
     const c = await finishTask(conv);
-    expect(await runs.ensureRun(conv)).toBeNull();
+    expect(await withOrgScope(orgId, () => runs.ensureRun(conv))).toBeNull();
     expect(await runRows(conv)).toHaveLength(2);
     const { started } = await db
       .selectFrom("runs")
@@ -559,7 +559,7 @@ describe("waking an idle conversation", () => {
     expect(job?.data).toEqual({ conversationId: conv });
     expect(await job?.getState()).toBe("delayed");
     // a second ensureRun in the window keeps the one job
-    expect(await runs.ensureRun(conv)).toBeNull();
+    expect(await withOrgScope(orgId, () => runs.ensureRun(conv))).toBeNull();
     // (the delayed bg-wake jobs only: the conversation's ensure-run backstops are delayed too)
     expect(
       (await queue.getDelayed()).filter(
@@ -734,21 +734,23 @@ describe("fix round 1", () => {
           (id, conversation_id, status, agent_version, trigger_account_id, trigger_seq)
         VALUES (${orphan}, ${conv}, 'queued', 1, ${ownerId}, 0)`.execute(t);
     });
-    const [ev] = await k.app.get(EventLog).append(conv, [
-      {
-        type: "background_task_finished",
-        payload: {
-          taskId: task.id,
-          description: task.description,
-          status: "completed",
-          exitCode: 0,
-          elapsedMs: 1_000,
-          lastLines: "",
-          outputPath: `/workspace/${task.outputPath}`,
-          reported: false,
+    const [ev] = await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "background_task_finished",
+          payload: {
+            taskId: task.id,
+            description: task.description,
+            status: "completed",
+            exitCode: 0,
+            elapsedMs: 1_000,
+            lastLines: "",
+            outputPath: `/workspace/${task.outputPath}`,
+            reported: false,
+          },
         },
-      },
-    ]);
+      ]),
+    );
     await sql`UPDATE capybara.runs SET trigger_seq = ${ev?.seq ?? 0} WHERE id = ${orphan}`.execute(
       raw,
     );
@@ -756,7 +758,7 @@ describe("fix round 1", () => {
     await sql`UPDATE capybara.runs SET created_at = now() - interval '2 minutes',
       queued_at = now() - interval '2 minutes' WHERE id = ${orphan}`.execute(raw);
     // a read path or another ensureRun never repairs it
-    expect(await runs.ensureRun(conv)).toBeNull();
+    expect(await withOrgScope(orgId, () => runs.ensureRun(conv))).toBeNull();
     expect((await runRows(conv)).find((r) => r.id === orphan)?.status).toBe("queued");
     // the check owes its job again (the canary: the queue lost a job) and the wake run runs
     expect(await k.app.get(RunOrphanCheck).check()).toEqual({

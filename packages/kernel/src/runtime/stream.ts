@@ -15,6 +15,7 @@ import {
 import { ApiError, type ErrorCode } from "../errors.js";
 import type { CredentialCheck } from "../identity/credential-check.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { GracefulShutdown } from "../infra/lifecycle/graceful-shutdown.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import { OrgSettingsService } from "../orgs/settings.service.js";
@@ -384,9 +385,11 @@ class Connection implements StreamHandle {
 
   private enqueue(fn: () => unknown): Promise<void> {
     this.chain = this.chain
-      .then(async () => {
-        if (!this.closed) await fn();
-      })
+      .then(() =>
+        withOrgScope(this.p.orgId, async () => {
+          if (!this.closed) await fn();
+        }),
+      )
       .catch((err) => {
         this.d.log.warn("conversation stream failed; closing", {
           conversationId: this.p.conversationId,
@@ -483,7 +486,7 @@ class Connection implements StreamHandle {
     if (this.closed || this.rechecking) return;
     this.rechecking = true;
     try {
-      const denied = await authorize(this.d, this.p);
+      const denied = await withOrgScope(this.p.orgId, () => authorize(this.d, this.p));
       if (denied !== null) this.fail(denied);
       else {
         // Pub/sub is a hint: a lost final notification must not leave an open stream stale.
