@@ -13,6 +13,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { createKv } from "../../src/ctx/kv.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   TOO_MANY_WATCHED_WAITS_TEXT,
   WAIT_SKIPPED_TEXT,
@@ -245,7 +246,7 @@ describe("watched input waits", () => {
       raw,
     );
     await Promise.allSettled([
-      questions.wake(q.id),
+      withOrgScope(orgId, () => questions.wake(q.id)),
       owner({
         method: "POST",
         url: `/api/v1/orgs/${orgId}/questions/${q.id}/answer`,
@@ -262,7 +263,7 @@ describe("watched input waits", () => {
           ).rows[0]?.due,
         5_000,
         "due",
-      ).then(() => questions.expire(q.id)),
+      ).then(() => withOrgScope(orgId, () => questions.expire(q.id))),
     ]);
     await waitForTerminal(db, conv, 1, 20_000);
     const answered = ofType(await eventsOf(db, conv), "question_answered");

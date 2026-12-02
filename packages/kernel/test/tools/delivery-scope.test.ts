@@ -11,6 +11,7 @@ import type { ConversationEvent, EventPayload } from "../../src/conversations/ev
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { FileDeliveries } from "../../src/files/deliveries.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   type ArtifactStoreDeps,
   REPEAT_TEXT,
@@ -361,18 +362,20 @@ describe("storeArtifacts against the real log", () => {
   /** Appends a `run_started` for a new run id and returns it. */
   async function startRun(conv: string): Promise<string> {
     const runId = randomUUID();
-    await log().append(conv, [
-      {
-        type: "run_started",
-        runId,
-        idemKey: `run_started:${runId}`,
-        payload: {
-          agentVersion: 1,
-          model: { provider: "model-fake", model: "fake-1" },
-          triggerAccountId: ownerId,
+    await withOrgScope(orgId, () =>
+      log().append(conv, [
+        {
+          type: "run_started",
+          runId,
+          idemKey: `run_started:${runId}`,
+          payload: {
+            agentVersion: 1,
+            model: { provider: "model-fake", model: "fake-1" },
+            triggerAccountId: ownerId,
+          },
         },
-      },
-    ]);
+      ]),
+    );
     return runId;
   }
   const userMessage = (text: string) => ({
@@ -393,59 +396,65 @@ describe("storeArtifacts against the real log", () => {
   it("the scope starts at the run's start or the person's latest message or answer", async () => {
     const conv = await createConv(owner, orgId, agentId);
     const earlier = await startRun(conv);
-    await storeArtifacts(deps(), ctx(conv, earlier), [file("old")]);
+    await withOrgScope(orgId, () => storeArtifacts(deps(), ctx(conv, earlier), [file("old")]));
     const runId = await startRun(conv);
     const [start] = ofType(await eventsOf(db, conv), "run_started").filter(
       (e) => e.runId === runId,
     );
     const s = (start as Ev<"run_started">).seq;
-    // the earlier run's artifact is outside the scope
-    expect(await log().readDeliveryScope(conv, runId)).toEqual({ boundary: s, artifacts: [] });
-    const [a] = await storeArtifacts(deps(), ctx(conv, runId), [file("one")]);
-    const scope = await log().readDeliveryScope(conv, runId);
-    expect(scope.boundary).toBe(s);
-    expect(scope.artifacts).toEqual([
-      {
-        seq: s + 1,
-        artifactId: a?.artifactId,
-        name: "x.txt",
-        sha256: sha("one"),
-        sourcePath: "/workspace/x.txt",
-      },
-    ]);
-    // an expired or cancelled question is not the person speaking
-    await log().append(conv, [answered("expired"), answered("cancelled")]);
-    expect((await log().readDeliveryScope(conv, runId)).boundary).toBe(s);
-    const [msg] = await log().append(conv, [userMessage("again")]);
-    expect(await log().readDeliveryScope(conv, runId)).toEqual({
-      boundary: msg?.seq,
-      artifacts: [],
+    await withOrgScope(orgId, async () => {
+      // the earlier run's artifact is outside the scope
+      expect(await log().readDeliveryScope(conv, runId)).toEqual({ boundary: s, artifacts: [] });
+      const [a] = await storeArtifacts(deps(), ctx(conv, runId), [file("one")]);
+      const scope = await log().readDeliveryScope(conv, runId);
+      expect(scope.boundary).toBe(s);
+      expect(scope.artifacts).toEqual([
+        {
+          seq: s + 1,
+          artifactId: a?.artifactId,
+          name: "x.txt",
+          sha256: sha("one"),
+          sourcePath: "/workspace/x.txt",
+        },
+      ]);
+      // an expired or cancelled question is not the person speaking
+      await log().append(conv, [answered("expired"), answered("cancelled")]);
+      expect((await log().readDeliveryScope(conv, runId)).boundary).toBe(s);
+      const [msg] = await log().append(conv, [userMessage("again")]);
+      expect(await log().readDeliveryScope(conv, runId)).toEqual({
+        boundary: msg?.seq,
+        artifacts: [],
+      });
+      const [skip] = await log().append(conv, [answered("skipped")]);
+      expect((await log().readDeliveryScope(conv, runId)).boundary).toBe(skip?.seq);
+      // a run without run_started reads from the log's start
+      expect((await log().readDeliveryScope(conv, randomUUID())).boundary).toBe(skip?.seq);
     });
-    const [skip] = await log().append(conv, [answered("skipped")]);
-    expect((await log().readDeliveryScope(conv, runId)).boundary).toBe(skip?.seq);
-    // a run without run_started reads from the log's start
-    expect((await log().readDeliveryScope(conv, randomUUID())).boundary).toBe(skip?.seq);
   });
 
   it("a mid-run user message starts a new scope", async () => {
     const conv = await createConv(owner, orgId, agentId);
     const runId = await startRun(conv);
-    const [a] = await storeArtifacts(deps(), ctx(conv, runId), [file("m")]);
-    const [b] = await storeArtifacts(deps(), ctx(conv, runId), [file("m")]);
-    expect(b?.repeatOf).toEqual({ artifactId: a?.artifactId, name: "x.txt" });
-    await log().append(conv, [userMessage("send it again")]);
-    const [c] = await storeArtifacts(deps(), ctx(conv, runId), [file("m")]);
-    expect(c?.repeatOf).toBeUndefined();
+    await withOrgScope(orgId, async () => {
+      const [a] = await storeArtifacts(deps(), ctx(conv, runId), [file("m")]);
+      const [b] = await storeArtifacts(deps(), ctx(conv, runId), [file("m")]);
+      expect(b?.repeatOf).toEqual({ artifactId: a?.artifactId, name: "x.txt" });
+      await log().append(conv, [userMessage("send it again")]);
+      const [c] = await storeArtifacts(deps(), ctx(conv, runId), [file("m")]);
+      expect(c?.repeatOf).toBeUndefined();
+    });
     expect(ofType(await eventsOf(db, conv), "artifact_created")).toHaveLength(2);
   });
 
   it("two equal files of one call: one artifact, the second a repeat of the first", async () => {
     const conv = await createConv(owner, orgId, agentId);
     const runId = await startRun(conv);
-    const out = await storeArtifacts(deps(), ctx(conv, runId), [
-      file("twin", "generated/c/image-1.png"),
-      { ...file("twin", "generated/c/image-2.png"), name: "y.txt" },
-    ]);
+    const out = await withOrgScope(orgId, () =>
+      storeArtifacts(deps(), ctx(conv, runId), [
+        file("twin", "generated/c/image-1.png"),
+        { ...file("twin", "generated/c/image-2.png"), name: "y.txt" },
+      ]),
+    );
     expect(out[1]).toEqual({
       artifactId: out[0]?.artifactId,
       name: "y.txt",
@@ -473,10 +482,12 @@ describe("storeArtifacts against the real log", () => {
         return scope;
       },
     });
-    const [x, y] = await Promise.all([
-      storeArtifacts(racing, ctx(conv, runId), [file("race", "/workspace/a.txt")]),
-      storeArtifacts(racing, ctx(conv, runId), [file("race", "/workspace/b.txt")]),
-    ]);
+    const [x, y] = await withOrgScope(orgId, () =>
+      Promise.all([
+        storeArtifacts(racing, ctx(conv, runId), [file("race", "/workspace/a.txt")]),
+        storeArtifacts(racing, ctx(conv, runId), [file("race", "/workspace/b.txt")]),
+      ]),
+    );
     const artifacts = ofType(await eventsOf(db, conv), "artifact_created");
     expect(artifacts).toHaveLength(1);
     const winner = (artifacts[0] as Ev<"artifact_created">).payload;
@@ -494,8 +505,11 @@ describe("storeArtifacts against the real log", () => {
 
   it("without a run nothing is deduped", async () => {
     const conv = await createConv(owner, orgId, agentId);
-    const [a] = await storeArtifacts(deps(), ctx(conv), [file("norun")]);
-    const [b] = await storeArtifacts(deps(), ctx(conv), [file("norun")]);
+    const [a, b] = await withOrgScope(orgId, async () => {
+      const [first] = await storeArtifacts(deps(), ctx(conv), [file("norun")]);
+      const [second] = await storeArtifacts(deps(), ctx(conv), [file("norun")]);
+      return [first, second] as const;
+    });
     expect(a?.repeatOf).toBeUndefined();
     expect(b?.repeatOf).toBeUndefined();
     const artifacts = ofType(await eventsOf(db, conv), "artifact_created");

@@ -433,13 +433,15 @@ describe("Conversation HTTP", () => {
       expect(res.statusCode, q).toBe(400);
     }
     // past the extension a long run starts mid-run, its start counted in turnsBefore
-    const mid = await log.readTurnPageBefore(conv.id, null, 1, 0);
+    const mid = await withOrgScope(orgId, () => log.readTurnPageBefore(conv.id, null, 1, 0));
     expect(mid.events.map((e) => e.seq)).toEqual([10]);
     expect(mid.turnsBefore).toBe(2);
     // a log without a run end in reach starts at its first event when that is in reach
-    expect((await log.readTurnPageBefore(conv.id, 4, 1, 2)).events.map((e) => e.seq)).toEqual([
-      1, 2, 3,
-    ]);
+    expect(
+      (await withOrgScope(orgId, () => log.readTurnPageBefore(conv.id, 4, 1, 2))).events.map(
+        (e) => e.seq,
+      ),
+    ).toEqual([1, 2, 3]);
   });
 
   it("GET /conversations 按 next 游标分页", async () => {

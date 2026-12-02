@@ -21,6 +21,7 @@ import { type CaseSnapshot, takeSnapshot, toEvents } from "../../../src/evals/sn
 import { ConversationMedia } from "../../../src/files/conversation-media.js";
 import { ReferencedFiles } from "../../../src/files/referenced-files.js";
 import { KernelConfigService } from "../../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { ProviderRegistry } from "../../../src/runtime/providers.js";
 import { RunQueue } from "../../../src/runtime/run-queue.js";
 import { SandboxService } from "../../../src/sandbox/sandbox.service.js";
@@ -823,16 +824,18 @@ describe("Read by file_id needs no device", () => {
     const att = await attachment(conv, IMAGE);
     let n = 0;
     const asMember = async (input: Record<string, unknown>) => {
-      await k.app.get(EventLog).append(conv, [
-        {
-          type: "user_message",
-          payload: {
-            content: [{ type: "text", text: `tool:Read:${JSON.stringify(input)}` }],
-            authorAccountId: otherId,
+      await withOrgScope(orgId, async () => {
+        await k.app.get(EventLog).append(conv, [
+          {
+            type: "user_message",
+            payload: {
+              content: [{ type: "text", text: `tool:Read:${JSON.stringify(input)}` }],
+              authorAccountId: otherId,
+            },
           },
-        },
-      ]);
-      await k.app.get(RunQueue).ensureRun(conv);
+        ]);
+        await k.app.get(RunQueue).ensureRun(conv);
+      });
       await waitForTerminal(db, conv, ++n, 30_000);
       return ofType(await eventsOf(db, conv), "tool_result").at(-1) as ToolResultEvent;
     };

@@ -171,28 +171,30 @@ async function run(conversationId: string, accountId: string, budgetRunId: strin
 const KEPT = { content: "curl: (56) CONNECT tunnel failed, response 403", isError: true };
 
 function ask(over: Partial<NetworkAskInput> = {}): Promise<ApprovalRecord> {
-  return approvals().requestNetwork({
-    orgId,
-    conversationId: s.conversationId,
-    runId: s.runId,
-    step: 1,
-    toolKey: "Bash",
-    callId: `c-${randomUUID().slice(0, 8)}`,
-    requestedFor: s.accountId,
-    detail: {
-      deviceId: s.deviceId,
-      hosts: [
-        { host: "files.slack.com", port: 443 },
-        { host: "api.github.com", port: 443 },
-      ],
-      command: "curl https://files.slack.com/x",
-      description: "Download the file",
-      appliesAt: "next-command",
-      result: KEPT,
-    },
-    scopes: ["once"],
-    ...over,
-  });
+  return withOrgScope(over.orgId ?? orgId, () =>
+    approvals().requestNetwork({
+      orgId,
+      conversationId: s.conversationId,
+      runId: s.runId,
+      step: 1,
+      toolKey: "Bash",
+      callId: `c-${randomUUID().slice(0, 8)}`,
+      requestedFor: s.accountId,
+      detail: {
+        deviceId: s.deviceId,
+        hosts: [
+          { host: "files.slack.com", port: 443 },
+          { host: "api.github.com", port: 443 },
+        ],
+        command: "curl https://files.slack.com/x",
+        description: "Download the file",
+        appliesAt: "next-command",
+        result: KEPT,
+      },
+      scopes: ["once"],
+      ...over,
+    }),
+  );
 }
 
 const decide = (id: string, payload: Record<string, unknown>, req: Req = s.req) =>
@@ -253,19 +255,21 @@ describe("requestNetwork", () => {
 
   it("takes the attempt after the call's tool approvals; forCall sees only tool approvals; one ask per call", async () => {
     const callId = "c-shared";
-    const tool = await approvals().request({
-      orgId,
-      conversationId: s.conversationId,
-      runId: s.runId,
-      step: 1,
-      callId,
-      toolKey: "Bash",
-      specHash: "h",
-      connectorId: null,
-      input: { command: "curl x" },
-      requestedFor: s.accountId,
-      approverRole: null,
-    });
+    const tool = await withOrgScope(orgId, () =>
+      approvals().request({
+        orgId,
+        conversationId: s.conversationId,
+        runId: s.runId,
+        step: 1,
+        callId,
+        toolKey: "Bash",
+        specHash: "h",
+        connectorId: null,
+        input: { command: "curl x" },
+        requestedFor: s.accountId,
+        approverRole: null,
+      }),
+    );
     const net = await ask({ callId });
     expect(net.attempt).toBe(2);
     expect(await ask({ callId })).toMatchObject({ id: net.id });
@@ -563,13 +567,15 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
     expect(a.scopes).toEqual(["once", "always"]);
     expect((a.detail as { appliesAt?: string } | null)?.appliesAt).toBe("next-command");
     // decided from IM: the device's change says so
-    await approvals().decide(
-      orgId,
-      a.id,
-      s.accountId,
-      { decision: "approve", scope: "always" },
-      undefined,
-      "im",
+    await withOrgScope(orgId, () =>
+      approvals().decide(
+        orgId,
+        a.id,
+        s.accountId,
+        { decision: "approve", scope: "always" },
+        undefined,
+        "im",
+      ),
     );
     const d = await deviceView(dialInDevice);
     expect(d.sandbox.allowedDomains).toEqual(["a.dev", "b.dev"]);
@@ -669,7 +675,7 @@ describe("settling without a decision", () => {
     const a = await ask();
     await sql`UPDATE capybara.approvals SET expires_at = now() - interval '1 second'
       WHERE id = ${a.id}`.execute(raw);
-    await k.app.get(Waits).expire("approval", a.id);
+    await withOrgScope(orgId, () => k.app.get(Waits).expire("approval", a.id));
     expect((await row(a.id)).status).toBe("expired");
     const decided = ofType(await eventsOf(db, s.conversationId), "approval_decided");
     expect(decided.map((e) => e.payload.decision)).toEqual(["expired"]);
@@ -679,20 +685,28 @@ describe("settling without a decision", () => {
 
   it("abort: the call's result is the kept command result plus the cancelled note", async () => {
     const callId = "c-abort";
-    await k.app.get(EventLog).append(s.conversationId, [
-      {
-        type: "assistant_message",
-        runId: s.runId,
-        idemKey: assistantIdemKey(s.runId, 1),
-        payload: {
-          step: 1,
-          content: [{ type: "tool_call", id: callId, name: "Bash", input: { command: "curl x" } }],
-          stopReason: "tool_use",
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(s.conversationId, [
+        {
+          type: "assistant_message",
+          runId: s.runId,
+          idemKey: assistantIdemKey(s.runId, 1),
+          payload: {
+            step: 1,
+            content: [
+              { type: "tool_call", id: callId, name: "Bash", input: { command: "curl x" } },
+            ],
+            stopReason: "tool_use",
+          },
         },
-      },
-    ]);
+      ]),
+    );
     const a = await ask({ callId });
-    expect(await k.app.get(Waits).abortWaiting(s.conversationId, s.runId, s.accountId)).toBe(true);
+    expect(
+      await withOrgScope(orgId, () =>
+        k.app.get(Waits).abortWaiting(s.conversationId, s.runId, s.accountId),
+      ),
+    ).toBe(true);
     expect((await row(a.id)).status).toBe("cancelled");
     const [result] = ofType(await eventsOf(db, s.conversationId), "tool_result");
     expect(result?.payload).toMatchObject({

@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { Waits } from "../../src/runtime/waits.js";
 import { INPUT_SKIPPED_TEXT, QUESTION_SKIPPED_TEXT } from "../../src/tools/pipeline.js";
 import { memState } from "../fixtures/plugins/mem-connector/index.js";
@@ -233,7 +234,7 @@ describe("a message skips the pending question", () => {
     await postMessage(reqA, orgId, convId, "echo:after expiry");
     expect((await questionRow(qid)).status).toBe("pending");
     // the wait-timeout job's work: expire, then resume
-    await ka.app.get(Waits).expire("input", qid);
+    await withOrgScope(orgId, () => ka.app.get(Waits).expire("input", qid));
     expect((await questionRow(qid)).status).toBe("expired");
     await waitForTerminal(db, convId, 1);
     const evs = await eventsOf(db, convId);
@@ -500,7 +501,7 @@ describe("races across replicas (lock order: conversation, then question)", () =
       const [, m] = await Promise.all([
         waitFor(
           async () => {
-            const out = await waits.expire("input", qid);
+            const out = await withOrgScope(orgId, () => waits.expire("input", qid));
             return out.notDueUntil === undefined ? out : null;
           },
           5_000,

@@ -229,20 +229,22 @@ describe("prompt suggestion job", () => {
   it("the usage event keeps the provider's per-lifetime cache write split", async () => {
     const { id } = await completedRun("hello");
     const runId = crypto.randomUUID();
-    const written = await k.app.get(PromptSuggestionGenerator).writeUsage(id, runId, {
-      provider: "model-fake",
-      model: "fake-1",
-      usage: {
-        inputTokens: 6,
-        outputTokens: 20,
-        cacheReadTokens: 100,
-        cacheWriteTokens: 300,
-        cacheWriteByTtl: [
-          { ttl: 300, tokens: 100 },
-          { ttl: 3600, tokens: 200 },
-        ],
-      },
-    });
+    const written = await withOrgScope(orgId, () =>
+      k.app.get(PromptSuggestionGenerator).writeUsage(id, runId, {
+        provider: "model-fake",
+        model: "fake-1",
+        usage: {
+          inputTokens: 6,
+          outputTokens: 20,
+          cacheReadTokens: 100,
+          cacheWriteTokens: 300,
+          cacheWriteByTtl: [
+            { ttl: 300, tokens: 100 },
+            { ttl: 3600, tokens: 200 },
+          ],
+        },
+      }),
+    );
     expect(written?.payload).toMatchObject({
       purpose: "suggestion",
       cacheWriteTokens: 300,
@@ -257,8 +259,12 @@ describe("prompt suggestion job", () => {
     const { id, runId } = await completedRun("echo:hello");
     // the completed run's own job may be in flight: count only the calls below
     const adds = vi.spyOn(queue(), "add");
-    await k.app.get(PromptSuggestionQueue).maybeEnqueue(id, runId, "max_duration");
-    await k.app.get(PromptSuggestionQueue).maybeEnqueue(id, runId, "budget");
+    await withOrgScope(orgId, () =>
+      k.app.get(PromptSuggestionQueue).maybeEnqueue(id, runId, "max_duration"),
+    );
+    await withOrgScope(orgId, () =>
+      k.app.get(PromptSuggestionQueue).maybeEnqueue(id, runId, "budget"),
+    );
     expect(adds).not.toHaveBeenCalled();
   });
 
@@ -341,11 +347,15 @@ describe("prompt suggestion job", () => {
     const { id, runId, seq } = await completedRun("suggest:Next step");
     const store = k.app.get(PromptSuggestionStore);
     await waitFor(async () => store.get(id), 15_000, "stored suggestion");
-    expect(await store.isFresh(id, { runId, afterSeq: seq })).toBe(true);
+    expect(await withOrgScope(orgId, () => store.isFresh(id, { runId, afterSeq: seq }))).toBe(true);
     await postMessage(owner, orgId, id, "echo:more");
-    expect(await store.isFresh(id, { runId, afterSeq: seq })).toBe(false);
+    expect(await withOrgScope(orgId, () => store.isFresh(id, { runId, afterSeq: seq }))).toBe(
+      false,
+    );
     await waitForTerminal(db, id, 2);
-    expect(await store.isFresh(id, { runId, afterSeq: seq })).toBe(false);
+    expect(await withOrgScope(orgId, () => store.isFresh(id, { runId, afterSeq: seq }))).toBe(
+      false,
+    );
   });
 
   it("a vendor refusal before processing logs no usage", async () => {
@@ -412,9 +422,9 @@ describe("prompt suggestion job", () => {
     expect(side.maxOutputTokens).toBe(Math.min(last.maxOutputTokens, 2048));
 
     // a rerun job (a stalled retry, an enqueue after removal) makes no second call
-    await k.app
-      .get(PromptSuggestionGenerator)
-      .run(id, runId, Date.now(), new AbortController().signal);
+    await withOrgScope(orgId, () =>
+      k.app.get(PromptSuggestionGenerator).run(id, runId, Date.now(), new AbortController().signal),
+    );
     expect(capture.suggestions).toHaveLength(1);
     expect(await suggestionUsage(id)).toHaveLength(1);
   });

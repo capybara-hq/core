@@ -7,6 +7,7 @@ import type { ConversationEvent, EventPayload } from "../../src/conversations/ev
 import { TITLE_PROMPT } from "../../src/conversations/titles.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   managedDevicePathsText,
   permissionContextText,
@@ -223,7 +224,9 @@ describe("recorded permission context at actual agent requests", () => {
       roots: { workspace: "/workspace", skills: "/skills", tmp: "/tmp" },
       workingRoot: "/workspace",
     };
-    await k.app.get(EventLog).append(conv, [{ type: "device_paths", payload: paths }]);
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [{ type: "device_paths", payload: paths }]),
+    );
     await postMessage(owner, orgId, conv, "echo:hello");
     await waitForTerminal(db, conv);
     const [context] = await ofType(conv, "permission_context");

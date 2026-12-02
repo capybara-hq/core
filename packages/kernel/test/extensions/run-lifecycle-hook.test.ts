@@ -315,13 +315,15 @@ describe("run.lifecycle: runs", () => {
         compact: true,
       })
       .execute();
-    const toSeq = await k.app.get(RunFinish).finish({
-      conversationId: conv,
-      runId,
-      status: "completed",
-      consumed: null,
-      event: { type: "run_finished", payload: { reason: "completed", consumedUpToSeq: 0 } },
-    });
+    const toSeq = await withOrgScope(orgId, () =>
+      k.app.get(RunFinish).finish({
+        conversationId: conv,
+        runId,
+        status: "completed",
+        consumed: null,
+        event: { type: "run_finished", payload: { reason: "completed", consumedUpToSeq: 0 } },
+      }),
+    );
     expect(toSeq).not.toBeNull();
     const owed = await db
       .selectFrom("outbox")

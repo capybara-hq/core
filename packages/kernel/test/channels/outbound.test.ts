@@ -23,6 +23,7 @@ import {
 } from "../../src/channels/outbound.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
 import { COLOR_FORM } from "../fixtures/plugins/mem-connector/index.js";
 import { builtinsOff, onlyBuiltins } from "../helpers/disabled-tools.js";
@@ -1054,24 +1055,26 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
         provider: "local",
       })
       .execute();
-    const ask = await k.app.get(ApprovalsService).requestNetwork({
-      orgId,
-      conversationId,
-      runId,
-      step: 1,
-      toolKey: "Bash",
-      callId: `net-${randomUUID().slice(0, 8)}`,
-      requestedFor: owner,
-      detail: {
-        deviceId,
-        hosts: hosts.map((host) => ({ host, port: 443 })),
-        command: "curl -fsSL https://files.slack.com/x -H 'Authorization: app-secret-1234567'",
-        description: "Download the file",
-        appliesAt: "next-command",
-        result: { content: "curl: (56) CONNECT tunnel failed, response 403", isError: true },
-      },
-      scopes: ["once"],
-    });
+    const ask = await withOrgScope(orgId, () =>
+      k.app.get(ApprovalsService).requestNetwork({
+        orgId,
+        conversationId,
+        runId,
+        step: 1,
+        toolKey: "Bash",
+        callId: `net-${randomUUID().slice(0, 8)}`,
+        requestedFor: owner,
+        detail: {
+          deviceId,
+          hosts: hosts.map((host) => ({ host, port: 443 })),
+          command: "curl -fsSL https://files.slack.com/x -H 'Authorization: app-secret-1234567'",
+          description: "Download the file",
+          appliesAt: "next-command",
+          result: { content: "curl: (56) CONNECT tunnel failed, response 403", isError: true },
+        },
+        scopes: ["once"],
+      }),
+    );
     const cardMsg = await waitFor(
       async () => sentTo(app, chat).find((s) => (cardOf(s) as { id?: string })?.id === ask.id),
       10_000,
@@ -1247,7 +1250,9 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
     await sleep(300);
     expect(await approvalStatus(askId)).toBe("pending");
     // denied outside the IM; the guest finishes the run
-    await k.app.get(ApprovalsService).decide(orgId, askId, owner, { decision: "deny" });
+    await withOrgScope(orgId, () =>
+      k.app.get(ApprovalsService).decide(orgId, askId, owner, { decision: "deny" }),
+    );
     await finish(anonId, "u-anon-a", echoId, cardMsg);
     await settled(conversationId);
   });

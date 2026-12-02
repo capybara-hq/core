@@ -12,6 +12,7 @@ import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import type { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { type KernelEventMap, KernelEvents } from "../../src/infra/events/kernel-events.js";
 import { KERNEL_BUS } from "../../src/infra/tokens.js";
@@ -114,20 +115,22 @@ async function member(loginName: string, role: "admin" | "member" | "guest") {
 const svc = () => ka.app.get(ApprovalsService);
 
 function request(over: Partial<ApprovalRequestInput> = {}): Promise<ApprovalRecord> {
-  return svc().request({
-    orgId,
-    conversationId,
-    runId,
-    step: 1,
-    callId: `c-${randomUUID().slice(0, 8)}`,
-    toolKey: "mcp__docs__create_doc",
-    specHash: "hash-1",
-    connectorId,
-    input: { title: "Q3 plan" },
-    requestedFor: initiator.account.id,
-    approverRole: null,
-    ...over,
-  });
+  return withOrgScope(over.orgId ?? orgId, () =>
+    svc().request({
+      orgId,
+      conversationId,
+      runId,
+      step: 1,
+      callId: `c-${randomUUID().slice(0, 8)}`,
+      toolKey: "mcp__docs__create_doc",
+      specHash: "hash-1",
+      connectorId,
+      input: { title: "Q3 plan" },
+      requestedFor: initiator.account.id,
+      approverRole: null,
+      ...over,
+    }),
+  );
 }
 
 beforeEach(async () => {
@@ -535,7 +538,9 @@ describe("决定", () => {
     expect((list.json() as { approvals: unknown[] }).approvals).toMatchObject([
       { id: a.id, denyReason: "too risky" },
     ]);
-    expect((await svc().forCall(runId, a.callId))?.denyReason).toBe("too risky");
+    expect((await withOrgScope(orgId, () => svc().forCall(runId, a.callId)))?.denyReason).toBe(
+      "too risky",
+    );
 
     const b = await request();
     for (const payload of [
@@ -756,10 +761,12 @@ describe("Review Focus 1：两个副本并发处理同一审批", () => {
       );
     const [s1, s2] = [mk(ka), mk(kb)];
     const a = await request();
-    const results = await Promise.allSettled([
-      s1.decide(orgId, a.id, initiator.account.id, { decision: "approve" }),
-      s2.decide(orgId, a.id, initiator.account.id, { decision: "approve", scope: "session" }),
-    ]);
+    const results = await withOrgScope(orgId, () =>
+      Promise.allSettled([
+        s1.decide(orgId, a.id, initiator.account.id, { decision: "approve" }),
+        s2.decide(orgId, a.id, initiator.account.id, { decision: "approve", scope: "session" }),
+      ]),
+    );
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     const rejected = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
     expect(rejected.reason).toMatchObject({ code: "approval.already_decided" });
@@ -774,44 +781,50 @@ describe("network asks: only the device owner decides, in a signed-in session", 
   /** A device of `accountId` in the org. */
   const deviceOf = async (accountId: string) => {
     const id = randomUUID();
-    await ka.app
-      .get(KernelDb)
-      .db.insertInto("devices")
-      .values({
-        id,
-        org_id: orgId,
-        owner_kind: "personal",
-        owner_account_id: accountId,
-        name: `Box ${id.slice(0, 8)}`,
-        provider: "device-fake",
-      })
-      .execute();
+    await withOrgScope(orgId, () =>
+      ka.app
+        .get(KernelDb)
+        .db.insertInto("devices")
+        .values({
+          id,
+          org_id: orgId,
+          owner_kind: "personal",
+          owner_account_id: accountId,
+          name: `Box ${id.slice(0, 8)}`,
+          provider: "device-fake",
+        })
+        .execute(),
+    );
     return id;
   };
 
   /** A network ask about a device of `deviceOwner` (default: the run's initiator). */
-  const ask = async (scopes: "once"[] = ["once"], deviceOwner: string = initiator.account.id) =>
-    svc().requestNetwork({
-      orgId,
-      conversationId,
-      runId,
-      step: 1,
-      toolKey: "Bash",
-      callId: `c-${randomUUID().slice(0, 8)}`,
-      requestedFor: deviceOwner,
-      detail: {
-        deviceId: await deviceOf(deviceOwner),
-        hosts: [
-          { host: "files.slack.com", port: 443 },
-          { host: "api.github.com", port: 443 },
-        ],
-        command: "curl https://files.slack.com/x",
-        description: "Download the file",
-        appliesAt: "next-command",
-        result: KEPT,
-      },
-      scopes,
-    });
+  const ask = async (scopes: "once"[] = ["once"], deviceOwner: string = initiator.account.id) => {
+    const deviceId = await deviceOf(deviceOwner);
+    return withOrgScope(orgId, () =>
+      svc().requestNetwork({
+        orgId,
+        conversationId,
+        runId,
+        step: 1,
+        toolKey: "Bash",
+        callId: `c-${randomUUID().slice(0, 8)}`,
+        requestedFor: deviceOwner,
+        detail: {
+          deviceId,
+          hosts: [
+            { host: "files.slack.com", port: 443 },
+            { host: "api.github.com", port: 443 },
+          ],
+          command: "curl https://files.slack.com/x",
+          description: "Download the file",
+          appliesAt: "next-command",
+          result: KEPT,
+        },
+        scopes,
+      }),
+    );
+  };
 
   const status = async (id: string) =>
     (
@@ -893,11 +906,15 @@ describe("network asks: only the device owner decides, in a signed-in session", 
       scopes: ["once" as const],
     };
     await expect(
-      svc().requestNetwork({ ...base, callId: "c-not-owner", requestedFor: other.account.id }),
+      withOrgScope(orgId, () =>
+        svc().requestNetwork({ ...base, callId: "c-not-owner", requestedFor: other.account.id }),
+      ),
     ).rejects.toThrow(/owner of a live device/);
     await sql`UPDATE capybara.devices SET deleted_at = now() WHERE id = ${deviceId}`.execute(raw);
     await expect(
-      svc().requestNetwork({ ...base, callId: "c-deleted", requestedFor: initiator.account.id }),
+      withOrgScope(orgId, () =>
+        svc().requestNetwork({ ...base, callId: "c-deleted", requestedFor: initiator.account.id }),
+      ),
     ).rejects.toThrow(/owner of a live device/);
     expect(
       await db.selectFrom("approvals").select("id").where("kind", "=", "network").execute(),

@@ -12,6 +12,7 @@ import { ConversationsService } from "../../src/conversations/conversations.serv
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   OUTBOX_DISPATCH_FAILS,
   OutboxDispatcher,
@@ -391,17 +392,19 @@ describe("offboarding and a reply's skips lock conversation trees root first", (
     const rootRun = await insertRun(rootId, author.id, "waiting");
     const childRun = await insertRun(childId, author.id, "waiting");
     // the reply skips the root's question and the child's network ask (the author's runs)
-    const question = await k.app.get(QuestionsService).ask({
-      orgId,
-      conversationId: rootId,
-      runId: rootRun,
-      step: 1,
-      callId: "q1",
-      attempt: 1,
-      toolKey: "AskUserQuestion",
-      form: { title: "Q", fields: [{ key: "x", label: "X", schema: { type: "string" } }] },
-      state: null,
-    });
+    const question = await withOrgScope(orgId, () =>
+      k.app.get(QuestionsService).ask({
+        orgId,
+        conversationId: rootId,
+        runId: rootRun,
+        step: 1,
+        callId: "q1",
+        attempt: 1,
+        toolKey: "AskUserQuestion",
+        form: { title: "Q", fields: [{ key: "x", label: "X", schema: { type: "string" } }] },
+        state: null,
+      }),
+    );
     await insertApproval(
       { orgId, conversationId: childId, runId: childRun, requestedFor: author.id },
       "network",
@@ -433,16 +436,18 @@ describe("offboarding and a reply's skips lock conversation trees root first", (
     });
     const holderPid = await holding;
 
-    const reply = kernelTransaction(k, async () => {
-      const conversations = k.app.get(ConversationsService);
-      await sql`SELECT id FROM capybara.conversations WHERE id = ${rootId} FOR UPDATE`.execute(
-        k.app.get(KernelDb).db,
-      );
-      return conversations.skipWaitsIn(rootId, author.id, 100);
-    });
+    const reply = withOrgScope(orgId, () =>
+      kernelTransaction(k, async () => {
+        const conversations = k.app.get(ConversationsService);
+        await sql`SELECT id FROM capybara.conversations WHERE id = ${rootId} FOR UPDATE`.execute(
+          k.app.get(KernelDb).db,
+        );
+        return conversations.skipWaitsIn(rootId, author.id, 100);
+      }),
+    );
     await waitFor(async () => (await waitersOn(holderPid)) >= 1, 10_000, "the reply waits");
-    const offboard = kernelTransaction(k, () =>
-      k.app.get(Offboarding).offboard(orgId, leaver.id, "directory"),
+    const offboard = withOrgScope(orgId, () =>
+      kernelTransaction(k, () => k.app.get(Offboarding).offboard(orgId, leaver.id, "directory")),
     );
     await waitFor(async () => (await waitersOn(holderPid)) >= 2, 10_000, "the offboarding waits");
     release();

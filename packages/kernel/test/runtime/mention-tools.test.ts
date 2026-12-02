@@ -9,6 +9,7 @@ import {
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { CONNECTOR_TOOLS_QUEUE } from "../../src/tools/connector-tools-jobs.js";
 import { ConnectorsService } from "../../src/tools/connectors.service.js";
@@ -154,12 +155,14 @@ async function sendMention(conv: string, connectorId = slack) {
 
 // model-fake calls a lone tool by default: `echo:` messages keep each run to one request
 const toolNames = (i: number) => (capture.sent[i]?.tools ?? []).map((t) => t.name);
+const waitDone = (conv: string, n = 1) =>
+  withOrgScope(orgId, () => waitForTerminal(db().db, conv, n, 30_000));
 
 describe("connector mentions load their tools", () => {
   it("next request carries mention-loaded tools", async () => {
     const conv = await createConv(req, orgId, agentId);
     await sendMention(conv);
-    await waitForTerminal(db().db, conv, 1, 30_000);
+    await waitDone(conv, 1);
     expect(capture.sent).toHaveLength(1);
     expect(toolNames(0)).toEqual(["ToolSearch", ...SLACK_KEYS]);
     // the connector's tools stay in the deferred catalog, the loaded ones get full definitions
@@ -169,9 +172,9 @@ describe("connector mentions load their tools", () => {
   it("mention-loaded tools stay loaded on later turns", async () => {
     const conv = await createConv(req, orgId, agentId);
     await sendMention(conv);
-    await waitForTerminal(db().db, conv, 1, 30_000);
+    await waitDone(conv, 1);
     await postMessage(req, orgId, conv, "echo:and then?");
-    await waitForTerminal(db().db, conv, 2, 30_000);
+    await waitDone(conv, 2);
     expect(capture.sent).toHaveLength(2);
     expect(toolNames(1)).toEqual(["ToolSearch", ...SLACK_KEYS]);
   });
@@ -179,7 +182,7 @@ describe("connector mentions load their tools", () => {
   it("a conversation without a mention loads nothing", async () => {
     const conv = await createConv(req, orgId, agentId);
     await postMessage(req, orgId, conv, "echo:hello");
-    await waitForTerminal(db().db, conv, 1, 30_000);
+    await waitDone(conv, 1);
     expect(toolNames(0)).toEqual(["ToolSearch"]);
   });
 
@@ -188,7 +191,7 @@ describe("connector mentions load their tools", () => {
     const agent = await createAgent(req, orgId);
     const conv = await createConv(req, orgId, agent);
     await sendMention(conv, many);
-    await waitForTerminal(db().db, conv, 1, 30_000);
+    await waitDone(conv, 1);
     expect(toolNames(0)).toEqual(["ToolSearch"]);
     expect(capture.sent[0]?.system[1]?.text).toContain("- mcp__big__t20: Tool 20");
   });
@@ -197,7 +200,7 @@ describe("connector mentions load their tools", () => {
     await toolSearch("off");
     const conv = await createConv(req, orgId, agentId);
     await sendMention(conv);
-    await waitForTerminal(db().db, conv, 1, 30_000);
+    await waitDone(conv, 1);
     expect(toolNames(0)).toEqual(SLACK_KEYS);
     expect(capture.sent[0]?.system).toHaveLength(1);
   });
@@ -205,11 +208,11 @@ describe("connector mentions load their tools", () => {
   it("keys of a connector no longer offered are ignored", async () => {
     const conv = await createConv(req, orgId, agentId);
     await sendMention(conv);
-    await waitForTerminal(db().db, conv, 1, 30_000);
+    await waitDone(conv, 1);
     const owner = (await db().db.selectFrom("accounts").select("id").executeTakeFirstOrThrow()).id;
     await k.app.get(ConnectorsService).remove(orgId, slack, owner);
     await postMessage(req, orgId, conv, "echo:and then?");
-    await waitForTerminal(db().db, conv, 2, 30_000);
+    await waitDone(conv, 2);
     expect(toolNames(0)).toEqual(["ToolSearch", ...SLACK_KEYS]);
     expect(toolNames(1)).toEqual([]);
   });
