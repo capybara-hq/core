@@ -1,6 +1,6 @@
 # Table pagination and audit filters
 
-Date: 2026-12-02. Status: proposed by the maintainer during launch acceptance (tracker item #40):
+Date: 2026-12-02. Status: decided by the maintainer during launch acceptance (tracker item #40, §6):
 "审计页面的筛选要做，表格也应该有分页的。应该形成一种规范". This document is that convention and the
 audit log's filters.
 
@@ -23,10 +23,10 @@ audit log's filters.
 |---|---|---|
 | A **DataTable** whose rows can outgrow one page (records: accounts, members, audit events, agents, connectors, trajectories, eval runs, tokens, automation runs, …) | **Pagination** under the table | Infinite scroll at the end of the grouped rows (unchanged, mobile interaction model D6) |
 | A DataTable that never outgrows one page (a plugin's versions, a skill's files, health checks) | No pagination, no load-more (the whole list) | The whole list |
-| **ObjectList / CardGrid / ItemList** (plugins, marketplace entries, files grid) | Load more (unchanged) | Infinite scroll (unchanged) |
+| **Card layouts: ObjectList / CardGrid / ItemList** (plugins, marketplace entries, files grid) | Load more (unchanged) | Infinite scroll (unchanged) |
 | **Feeds** (the conversation list, the inbox, a conversation's thread) | Infinite scroll / load more (unchanged) | Unchanged |
 
-Rule of thumb: a table is something people search, sort and come back to a place in, so it pages;
+Rule of thumb (maintainer, Q3): a table is something people search, sort and come back to a place in, so it pages;
 a list of objects or a feed is browsed, so it continues. Below 600 every list continues, as decided
 for the mobile interaction model (D6); the size class picks the form inside DataTable, never the
 page (AGENTS.md, Mobile and shells).
@@ -36,37 +36,45 @@ page on the client when it holds more than one page (§2.4).
 
 ### 2.2 What pagination looks like
 
-Unchanged from §6.4: 「共 N 个 · 第 x / y 页」 at the left (`small`, `muted`, tabular figures), the
-per-page select (20 / 50 / 100, default 20), previous / next at the right edge. No page-number
-buttons (they would need offset reads, §2.3). Additions:
+From §6.4: 「共 N 个 · 第 x / y 页」 at the left (`small`, `muted`, tabular figures), the per-page
+select (20 / 50 / 100, default 20), previous / next at the right edge. Additions:
 
-- A total over the count cap (§2.3) reads 「超过 10,000 个 · 第 x 页」 / "Over 10,000 · page x"; next is
-  enabled while the server says there is a next page.
+- A total over the count cap (§2.3) reads 「超过 10,000 个 · 第 x 页」 / "Over 10,000 · page x"; next
+  is enabled while the server says there is a next page.
 - While a page loads, the table keeps the previous rows dimmed with the loading bar (no skeleton
   flash between pages); a failed page shows the table's error state with 重试.
 - Changing the page scrolls the table's head into view when it is above the viewport.
-- The page head's count chip (「审计日志 20+」) shows the total (「审计日志 1,284」), or nothing when
-  the total is over the cap.
+- The page head's count chip (「审计日志 20+」) shows the total (「审计日志 1,284」), or 「10,000+」 over
+  the cap.
+- When rows were added since the snapshot (§2.3), a quiet line above the table says 「有 N 条新记录」
+  with 刷新, which reads page 1 of a new snapshot.
 
-### 2.3 How a page is read (kernel)
+### 2.3 How a page is read (kernel): page numbers on a snapshot
 
-Keyset paging stays: it does not drift when rows are added while someone reads (an audit log gains
-rows all the time) and it is cheap on large tables. A paged list route answers:
+A paged route is read by page number (maintainer decision 2026-12-02, Q2: "第三页刷新就应该在第三
+页呀，分页查询，后端分页"). It takes `page` (1-based, default 1), `size` (20, 50 or 100; other
+values 400 `validation_failed`), the filters, and `asOf`, and answers:
 
 ```ts
-{ items: T[]; next: string | null; total: number | null; totalCapped: boolean }
+{ items: T[]; page: number; size: number; total: number; totalCapped: boolean;
+  asOf: string; newer: number }
 ```
 
-- `next` is the opaque cursor of the next page (today's `after` / `nextCursor`, renamed to one
-  name across routes; before 0.1.0, no compatibility path).
-- `total` is the count of rows matching the filters, counted only on the first page request of a
-  filter set (`cursor` absent) and returned as `null` on later pages (the client keeps the first
-  page's). The count stops at 10,000 (`SELECT count(*) FROM (… LIMIT 10001)`): above it `total` is
-  10,000 and `totalCapped` is true.
-- `limit` is 20, 50 or 100 (other values: 400 `validation_failed`).
-
-Previous needs no `before` cursor: the client keeps the cursors of the pages it has visited (page 1
-has none) and goes back by them. Page x / y is computed from that stack and the total.
+- **Snapshot.** Rows are ordered newest first by a stable key (the id for append-only tables such
+  as audit events; `(sort column, id)` for a sortable table). The first read (no `asOf`) fixes
+  `asOf` to the newest key it saw and returns it; later reads pass it back and see only rows at or
+  below it, so page 3 stays the same page 3 while new rows arrive (an audit log gains rows all the
+  time). `newer` counts rows above `asOf` matching the filters (capped at 1,000) for the line in
+  §2.2. Tables whose rows are edited or deleted in place (accounts, agents) read without `asOf`:
+  a removed row shifts later pages by one, which is acceptable for them.
+- **Offset.** `OFFSET (page - 1) * size LIMIT size` under the snapshot condition, served by the
+  same indexes as today's keyset reads. Pages past the cap are refused (`page` beyond
+  `ceil(10,000 / size)`: 400 `validation_failed`, message: narrow the filters).
+- **Total.** `count(*)` of the matching rows under the snapshot, stopped at 10,000
+  (`SELECT count(*) FROM (… LIMIT 10001)`): above it `total` is 10,000 and `totalCapped` true.
+  Counted on every read (pages are small; the count is what makes 「第 x / y 页」 true).
+- Today's `after` / `nextCursor` parameters on these routes are removed (before 0.1.0, no
+  compatibility path). Feeds and object lists (§2.1) keep their cursors.
 
 ### 2.4 Pages that load whole
 
@@ -76,24 +84,26 @@ change. A route that may return more than 1,000 rows moves to §2.3 instead of l
 
 ### 2.5 State in the URL
 
-The page and filters live in the URL query so a reload, the back button and a shared link keep
-them: `?q=…&actor=…&action=…&from=…&to=…&size=50&cursor=<c>&page=3`. `cursor` and `page` are
-written together. A reload on page 3 has the cursor but not the stack: it shows 「第 3 / 9 页」, next
-works, and previous goes to page 1 (open question Q2). Any filter or size change resets to page 1.
+The page, size, snapshot and filters live in the URL query, so a reload, the back button and a
+shared link land on the same page: `?page=3&size=50&asOf=<key>&actor=…&action=…&from=…&to=…&q=…`.
+A reload on page 3 is page 3 with the same rows; previous is page 2. Any filter or size change
+resets to page 1 and drops `asOf`. A shared link with an `asOf` older than the retention of the
+table simply reads what is left.
 
 ### 2.6 Design system and checks
 
-- DataTable gets one paging prop for both forms: `paging={{ total, totalCapped, page, size,
-  hasNext, onPage, onSize, loading, error }}`. From 600 up it draws Pagination; below 600 it draws
-  the infinite-scroll end and calls `onPage(page + 1)` when the sentinel arms, appending rows (the
-  client hook keeps the pages). The four `ListMoreProps` stay on ObjectList, CardGrid and ItemList
-  and are removed from DataTable.
-- A web hook `usePagedQuery(def, filters)` replaces `useCursorPages` for tables: cursor stack, URL
-  sync, total kept from the first page, prefetch of the next page.
+- DataTable gets one paging prop for both forms: `paging={{ page, size, total, totalCapped,
+  onPage, onSize, loading, error }}`. From 600 up it draws Pagination; below 600 it draws the
+  infinite-scroll end (D6) and calls `onPage(page + 1)` when the sentinel arms, appending rows (the
+  client hook keeps the pages it read). The four `ListMoreProps` stay on ObjectList, CardGrid and
+  ItemList and are removed from DataTable.
+- A web hook `usePagedQuery(def, filters)` replaces `useCursorPages` for tables: URL sync, the
+  snapshot, prefetch of the next page, appending below 600.
 - `web-ui-load-more` (the check that forbids a hand-drawn load-more button) gains a sibling rule:
-  a DataTable fed by a paged query passes `paging`, never `onLoadMore`.
-- `/dev/ui` shows the table with pagination, with a capped total, loading between pages and the
-  compact infinite-scroll form; visual baselines are regenerated by `visual-update`.
+  a DataTable never takes `onLoadMore`; a table that reads more than one page passes `paging`.
+- `/dev/ui` shows the table with pagination, with a capped total, loading between pages, the
+  new-rows line and the compact infinite-scroll form; visual baselines are regenerated by
+  `visual-update`.
 
 ## 3. Audit log filters
 
@@ -130,27 +140,27 @@ object shows its id and 「已删除」.
 
 ## 4. What does not change
 
-- Keyset reads, newest first, on every paged route.
-- Infinite scroll below 600 (D6) and load-more on object lists and feeds.
+- Infinite scroll below 600 (D6) and load-more on card layouts (ObjectList, CardGrid, ItemList)
+  and feeds, with their cursor reads.
 - The audit events table itself and what is audited.
 
 ## 5. Rollout
 
-One design-system change (DataTable `paging`, Pagination states, the check), then the routes and
-pages in two batches:
+The audit filter bar is a visible layout change: mockups at expanded, medium and compact go to the
+maintainer before it is built. Then one design-system change (DataTable `paging`, Pagination
+states, the check), and the routes and pages in two batches:
 
-1. Kernel paged-response shape and audit filters + names; the audit pages (platform and org) with
-   filters and pagination.
+1. Kernel paged-route shape (§2.3) and audit filters + names; the audit pages (platform and org)
+   with filters and pagination.
 2. The other server-paged tables (accounts, agents, connectors, trajectories, eval runs) and the
    client-paged ones (§2.4).
 
-## 6. Open questions for the maintainer
+## 6. Decisions (maintainer, 2026-12-02)
 
-- **Q1.** Below 600, keep infinite scroll for tables (recommended: it is the D6 decision and suits
-  thumbs) or show the same pagination?
-- **Q2.** A reload on page 3: show page 3 with previous jumping to page 1 (recommended, no extra
-  reads), or re-read pages 1–2 to rebuild the stack?
-- **Q3.** Object lists (plugins, marketplace, files): keep load-more (recommended) or page them too?
+- **Q1.** Below 600, tables keep infinite scroll (「保持自动加载」).
+- **Q2.** A reload on page 3 is page 3: the server pages by page number (「第三页刷新就应该在第三页呀，
+  分页查询，后端分页」); §2.3's snapshot keeps the pages still while rows arrive.
+- **Q3.** Card layouts load more, table components page (「卡片布局可以加载更多，表格组件可以分页」).
 
 ## AGENTS.md rules touched
 
