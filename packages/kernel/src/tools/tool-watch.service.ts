@@ -5,6 +5,7 @@ import { sql } from "kysely";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { attachCallScope } from "./call-scope.js";
 import { OrgToolSwitches } from "./org-tool-switches.js";
@@ -66,13 +67,28 @@ export class ToolWatchService {
   async process(job: Job<ToolWatchJobData>, token: string | undefined): Promise<void> {
     let failures = job.data.failures;
     try {
-      const decision = await this.decide(job.data);
-      if (decision === "done") return;
-      failures = decision === "failure" ? job.data.failures + 1 : 0;
-      if (decision === "wake" || failures >= TOOL_WATCH_MAX_FAILURES) {
-        await this.questions.wake(job.data.questionId);
-        return;
-      }
+      // org-filter: deployment-wide lookup of a watched question's conversation owner
+      const owner = await asPlatform("resolve the org of a watched question", () =>
+        this.db
+          .selectFrom("questions as q")
+          .innerJoin("conversations as c", "c.id", "q.conversation_id")
+          .select("c.org_id")
+          .where("q.id", "=", job.data.questionId)
+          .executeTakeFirst(),
+      );
+      if (!owner) return;
+      const next = await withOrgScope(owner.org_id, async () => {
+        const decision = await this.decide({ ...job.data, orgId: owner.org_id });
+        if (decision === "done") return;
+        const count = decision === "failure" ? failures + 1 : 0;
+        if (decision === "wake" || count >= TOOL_WATCH_MAX_FAILURES) {
+          await this.questions.wake(job.data.questionId);
+          return;
+        }
+        return count;
+      });
+      if (next === undefined) return;
+      failures = next;
     } catch (err) {
       this.log.warn("a tool watch poll failed in the kernel; polling again", {
         questionId: job.data.questionId,
@@ -87,7 +103,7 @@ export class ToolWatchService {
 
   /** What one poll of the question's watcher says (no writes). */
   async decide(data: ToolWatchJobData): Promise<ToolWatchDecision> {
-    // the question of the kernel-written job payload, in the job's org (runJob's scope)
+    // The poll is scoped to the persisted question's conversation.
     const row = await this.db
       .selectFrom("questions as q")
       .innerJoin("runs as r", "r.id", "q.run_id")

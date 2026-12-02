@@ -2,6 +2,5 @@
 "@capybara-hq/kernel": patch
 ---
 
-Bind the verified org scope (`withOrgScope`) inside `ConversationStream` SSE bus and timer
-callbacks (`Connection.enqueue` and `Connection.recheck`) so async stream reads and re-checks
-never query org-scoped tables unscoped.
+Preserve the authorized organization scope across conversation stream callbacks and resolve
+idle compaction and evaluation worker scopes from their persisted runs.
