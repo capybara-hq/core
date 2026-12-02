@@ -60,10 +60,16 @@ export type DeviceOp =
  * carry `network`; `projects` means the device serves `list` and `scan` (the provider never sends
  * `list` or `scan` to a device that did not announce `projects`); `loopbackPorts` means the device
  * accepts `service.ensure` `network.loopbackPorts` (the provider never sends that key to a device
- * that did not announce it).
+ * that did not announce it); `hostServices` means the device runs host services (`service.ensure` with
+ * `host`) outside its sandbox.
  */
-export type DeviceFeature = "networkReport" | "projects" | "loopbackPorts";
-const DEVICE_FEATURES: readonly DeviceFeature[] = ["networkReport", "projects", "loopbackPorts"];
+export type DeviceFeature = "networkReport" | "projects" | "loopbackPorts" | "hostServices";
+const DEVICE_FEATURES: readonly DeviceFeature[] = [
+  "networkReport",
+  "projects",
+  "loopbackPorts",
+  "hostServices",
+];
 
 /**
  * What a device knows of its local policy and reports (in the hello or a `policy` event). The owner

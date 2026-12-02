@@ -74,7 +74,16 @@ export interface ExtensionPermissions {
    * (`ctx.deviceAccess.grantLoopbackPort`, and the loopback ask raised from `reportBlockedHosts`);
    * without it a loopback refusal only gets a note.
    */
-  deviceAccess?: { services: string[]; loopbackPorts?: boolean; siteAccess?: boolean };
+  deviceAccess?: {
+    services: string[];
+    loopbackPorts?: boolean;
+    siteAccess?: boolean;
+    /**
+     * The services (each also listed in `services`) that may run on the owner's personal machine
+     * outside the device sandbox (`DeviceServiceSpec.host`).
+     */
+    hostServices?: string[];
+  };
   /**
    * `ctx.triggers`: the event types this extension may emit (at most {@link TRIGGER_MAX_TYPES},
    * each matching {@link TRIGGER_TYPE_RE}). An emit of another type is refused.
@@ -358,14 +367,15 @@ export function validatePermissions(
     if (
       !isObj(p.deviceAccess) ||
       Object.keys(p.deviceAccess).some(
-        (k) => k !== "services" && k !== "loopbackPorts" && k !== "siteAccess",
+        (k) =>
+          k !== "services" && k !== "loopbackPorts" && k !== "siteAccess" && k !== "hostServices",
       ) ||
       (p.deviceAccess.loopbackPorts !== undefined &&
         typeof p.deviceAccess.loopbackPorts !== "boolean") ||
       (p.deviceAccess.siteAccess !== undefined && typeof p.deviceAccess.siteAccess !== "boolean")
     ) {
       errs.push(
-        "permissions.deviceAccess must be { services: string[], loopbackPorts?: boolean, siteAccess?: boolean }",
+        "permissions.deviceAccess must be { services: string[], loopbackPorts?: boolean, siteAccess?: boolean, hostServices?: string[] }",
       );
     } else {
       const names = strList("permissions.deviceAccess.services", p.deviceAccess.services, errs);
@@ -381,6 +391,19 @@ export function validatePermissions(
           errs.push(
             `permissions.deviceAccess.services entry "${name}" must match ${DEVICE_SERVICE_NAME_RE}`,
           );
+      }
+      if (p.deviceAccess.hostServices !== undefined) {
+        const hosts = strList(
+          "permissions.deviceAccess.hostServices",
+          p.deviceAccess.hostServices,
+          errs,
+        );
+        for (const h of hosts) {
+          if (!names.includes(h))
+            errs.push(
+              `permissions.deviceAccess.hostServices "${h}" is not in deviceAccess.services`,
+            );
+        }
       }
     }
   }

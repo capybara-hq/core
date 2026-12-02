@@ -355,6 +355,16 @@ export interface DevicesCtx {
    * approval is invalidated.
    */
   reportChanged(deviceId: string): Promise<void>;
+  /**
+   * A host service on the device emitted an event (a `service.event` message of the dial-in
+   * protocol). Resolves once the kernel stored it; the provider acks the device only then.
+   */
+  serviceEvent(args: {
+    deviceId: string;
+    service: string;
+    seq: number;
+    body: Uint8Array;
+  }): Promise<void>;
 }
 
 /** No machine serves the device (it is not connected, and did not reconnect within the grace). */

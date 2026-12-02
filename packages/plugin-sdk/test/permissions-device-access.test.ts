@@ -42,7 +42,7 @@ describe("permissions.deviceAccess.loopbackPorts", () => {
     expect(check({ services: ["browser"], loopbackPorts: false })).toEqual([]);
     expect(check({ services: ["browser"], loopbackPorts: "yes" })).not.toEqual([]);
     expect(check({ services: ["browser"], ports: [1] }).join("\n")).toContain(
-      "permissions.deviceAccess must be { services: string[], loopbackPorts?: boolean, siteAccess?: boolean }",
+      "permissions.deviceAccess must be { services: string[], loopbackPorts?: boolean, siteAccess?: boolean, hostServices?: string[] }",
     );
   });
 });
@@ -53,5 +53,15 @@ describe("permissions.deviceAccess.siteAccess", () => {
     expect(check({ services: ["browser"], loopbackPorts: true, siteAccess: false })).toEqual([]);
     expect(check({ services: ["browser"], siteAccess: "yes" })).not.toEqual([]);
     expect(check({ services: [], siteAccess: true })).not.toEqual([]);
+  });
+
+  it("accepts hostServices that are also declared services", () => {
+    expect(check({ services: ["agents"], hostServices: ["agents"] })).toEqual([]);
+  });
+
+  it("refuses a hostServices name missing from services", () => {
+    expect(check({ services: ["a"], hostServices: ["b"] }).join("\n")).toMatch(
+      /hostServices "b" is not in deviceAccess.services/,
+    );
   });
 });

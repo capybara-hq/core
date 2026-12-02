@@ -191,6 +191,27 @@ export interface ExtensionModels {
 export type DeviceAccessScope = { orgId: string; conversationId: string; accountId: string };
 
 /**
+ * The person and personal device a host service call is for, from outside a tool call (`orgId` and
+ * `accountId` must be the device's org and owner).
+ */
+export interface DevicePersonScope {
+  orgId: string;
+  accountId: string;
+  deviceId: string;
+}
+
+/** One personal device of a person as {@link DeviceAccessCtx.personalDevices} lists it. */
+export interface PersonalDeviceView {
+  deviceId: string;
+  name: string;
+  online: boolean;
+  /** The device announced the `hostServices` feature. */
+  hostServices: boolean;
+  /** Running outside the sandbox is allowed for the device (all ceilings and the owner's setting). */
+  outsideSandbox: boolean;
+}
+
+/**
  * `ctx.deviceAccess` (requires `permissions.deviceAccess`): the extension's services in the
  * conversation's device. Every call works on the device of the conversation it names (a tool
  * call's, or `scope.conversationId`), only for a service listed in
@@ -214,6 +235,40 @@ export interface DeviceAccessCtx {
     call: ToolCallContext,
     req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean },
   ): Promise<Uint8Array>;
+  /**
+   * Starts a host service (`spec.host`, listed in `permissions.deviceAccess.hostServices`) on the
+   * owner's personal machine outside the device sandbox, or finds it running. `at` is a tool call
+   * or a {@link DevicePersonScope}; the account must own the personal device. Refuses with
+   * `host_not_declared`, `host_gate_closed`, `host_consent_missing` or `not_personal_device`.
+   */
+  ensureHostService(
+    at: ToolCallContext | DevicePersonScope,
+    spec: DeviceServiceSpec,
+  ): Promise<DeviceServiceStatus>;
+  /** One request to a running host service; `ifRunning` as in {@link request}. */
+  hostRequest(
+    at: ToolCallContext | DevicePersonScope,
+    req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean },
+  ): Promise<Uint8Array>;
+  /**
+   * Registers the handler of the events a host service of this extension emits (the service
+   * writes frames to the socket named by `DEVICE_SERVICE_EVENT_SOCKET_ENV`; the kernel delivers
+   * each stored event, at least once, in `seq` order per device and service).
+   */
+  onServiceEvent(
+    service: string,
+    handler: (e: {
+      orgId: string;
+      deviceId: string;
+      accountId: string;
+      body: Uint8Array;
+      seq: number;
+    }) => Promise<void>,
+  ): void;
+  /** Stops the host service on the personal device; succeeds when it is not running. */
+  stopHostService(at: ToolCallContext | DevicePersonScope, service: string): Promise<void>;
+  /** The person's personal devices in the org. */
+  personalDevices(args: { orgId: string; accountId: string }): Promise<PersonalDeviceView[]>;
   /**
    * The service saw requests to `hosts` refused by the device's network during this call, each
    * with the layer that refused it (`sandboxProxyRefusalLayer` reads it from the device's
@@ -350,7 +405,15 @@ export type DeviceAccessErrorCode =
   /** The service already holds `LOOPBACK_MAX_PORTS_PER_SERVICE` live loopback port grants. */
   | "loopback_limit"
   /** A malformed argument (a loopback port that is not an integer from 1 to 65535). */
-  | "invalid_request";
+  | "invalid_request"
+  /** A host service call for a service the extension did not list in `hostServices`. */
+  | "host_not_declared"
+  /** The platform or org switch for host services is off. */
+  | "host_gate_closed"
+  /** The device owner has not consented to host services on this device. */
+  | "host_consent_missing"
+  /** A host service call for a device that is not the person's own personal device. */
+  | "not_personal_device";
 
 /** A {@link DeviceAccessCtx} call was refused; the message is actionable English for the model. */
 export class DeviceAccessError extends Error {

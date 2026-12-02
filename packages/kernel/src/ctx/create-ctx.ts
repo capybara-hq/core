@@ -733,6 +733,10 @@ export function createExtensionContext(
     DEVICE_PROVIDER_EXTENSION_POINT,
   )
     ? {
+        // stub until the kernel stores service events (host device services, later task)
+        serviceEvent: async () => {
+          throw new Error(`plugin ${name}: ctx.devices.serviceEvent is not available yet`);
+        },
         reportChanged: async (deviceId) => {
           const reports = deps.devices;
           if (!reports) throw new Error(`plugin ${name}: ctx.devices is not available`);
@@ -768,6 +772,8 @@ export function createExtensionContext(
           loopbackPorts: perms.deviceAccess?.loopbackPorts === true,
           siteAccess: perms.deviceAccess?.siteAccess === true,
         };
+        const hostNotAvailable = () =>
+          new DeviceAccessError("host_not_declared", "Host device services are not available yet.");
         const backend = (): DeviceAccessBackend => {
           const b = deps.deviceAccess?.();
           if (!b)
@@ -791,6 +797,22 @@ export function createExtensionContext(
           requestSiteAccess: (call, ask) => backend().requestSiteAccess(caller, call, ask),
           siteGrants: async (scope) => backend().siteGrants(caller, scope),
           revokeSiteGrant: async (scope) => backend().revokeSiteGrant(caller, scope),
+          // stubs until the kernel implements host services (later tasks)
+          ensureHostService: async () => {
+            throw hostNotAvailable();
+          },
+          hostRequest: async () => {
+            throw hostNotAvailable();
+          },
+          onServiceEvent: () => {
+            throw hostNotAvailable();
+          },
+          stopHostService: async () => {
+            throw hostNotAvailable();
+          },
+          personalDevices: async () => {
+            throw hostNotAvailable();
+          },
         } satisfies DeviceAccessCtx;
       })()
     : undefined;
