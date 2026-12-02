@@ -118,6 +118,8 @@ let orgId: string;
 let reviewSpy: MockInstance<ToolAskReview["review"]>;
 /** Conversations whose asks the decision seam turns into a role escalation. */
 const escalated = new Set<string>();
+/** Conversations that exercise a tool with a real minimum role check. */
+const adminTool = new Set<string>();
 /** Conversations whose asks the decision seam addresses to another account. */
 const elsewhere = new Map<string, string>();
 
@@ -143,6 +145,7 @@ beforeAll(async () => {
           provide: TOOL_PIPELINE_HOOKS,
           useValue: {
             decidePolicy: async (tool, def, c) => {
+              if (adminTool.has(c.conversationId) && tool.key === ASK) tool.requiredRole = "admin";
               const d = await decide(tool, def, c);
               if (typeof d !== "object" || !("ask" in d)) return d;
               if (escalated.has(c.conversationId)) {
@@ -182,6 +185,7 @@ beforeEach(async () => {
   scriptRules([]);
   reviewSpy.mockClear();
   escalated.clear();
+  adminTool.clear();
   elsewhere.clear();
   const accounts = accountsFor(db);
   ownerId = (await accounts.createLocal({ login: "owner", password: PW, displayName: "O" })).id;
@@ -740,6 +744,53 @@ describe("what the profile never decides", () => {
     await settled(conv);
     expect((await resultsOf(conv))[0]?.payload.isError).toBe(false);
     expect(await decisionsOf(conv)).toEqual([]);
+  });
+
+  it("a demotion between fixed approval and durable start requires a higher-role approval", async () => {
+    const agentId = await createAgent();
+    const roleUrl = `/api/v1/orgs/${orgId}/members/${memberId}`;
+    const promoted = await owner({ method: "PATCH", url: roleUrl, payload: { role: "admin" } });
+    expect(promoted.statusCode, promoted.body).toBe(200);
+    await db
+      .insertInto("org_tool_policies")
+      .values({ org_id: orgId, tool_key: ASK, policy: "ask", unattended_policy: "allow" })
+      .execute();
+    const conv = await createConv(member, orgId, agentId);
+    adminTool.add(conv);
+    script("org-role-demotion", ASK, { note: "still needs an administrator" });
+    await postMessage(member, orgId, conv, "org-role-demotion");
+    const ask = await pendingApproval(conv);
+    expect(ask).toMatchObject({ requested_for: memberId, approver_role: null });
+
+    const log = k.app.get(EventLog);
+    const append = log.append.bind(log);
+    const entered = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    const spy = vi.spyOn(log, "append").mockImplementation(async (conversationId, events) => {
+      if (conversationId === conv && events.some((event) => event.type === "tool_call_started")) {
+        entered.resolve();
+        await released.promise;
+      }
+      return append(conversationId, events);
+    });
+    try {
+      expect((await decide(ask.id, { decision: "approve" }, member)).statusCode).toBe(200);
+      await entered.promise;
+      const demoted = await owner({ method: "PATCH", url: roleUrl, payload: { role: "member" } });
+      expect(demoted.statusCode, demoted.body).toBe(200);
+      released.resolve();
+
+      const escalation = await pendingApproval(conv);
+      expect(escalation.id).not.toBe(ask.id);
+      expect(escalation).toMatchObject({ requested_for: null, approver_role: "admin" });
+      expect(await startedOf(conv)).toEqual([]);
+      expect((await decide(escalation.id, { decision: "approve" })).statusCode).toBe(200);
+      await settled(conv);
+      expect((await resultsOf(conv))[0]?.payload.isError).toBe(false);
+    } finally {
+      released.resolve();
+      spy.mockRestore();
+    }
   });
 
   it("a newly denied operation cannot run on secure input resumption", async () => {

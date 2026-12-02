@@ -10,10 +10,14 @@ import type { KernelConfig } from "../config/schema.js";
 import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { NetDeniedError } from "../net/public-address.js";
 import { safeFetch } from "../net/safe-fetch.js";
+import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
 import { type ConnectorAuth, CredentialMissing, Credentials } from "../tools/credentials.js";
 import {
   gitAskedNote,
@@ -326,6 +330,8 @@ export class GitGateway {
     @Inject(Credentials)
     private readonly credentials: Pick<Credentials, "gitAuthorization" | "gitUnauthorized">,
     @Inject(KernelDb) private readonly db: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(PermissionAuthorityLock) private readonly authority: PermissionAuthorityLock,
     @Inject(REDIS) private readonly redis: Redis,
     /** Read per request: `tools.git.*` is read live. */
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
@@ -380,6 +386,25 @@ export class GitGateway {
     if (!repoAllowed(binding.repos, target.repo)) {
       return this.done(text(403, repoRefused(target.repo)), fields, started);
     }
+    return withOrgScope(binding.orgId, () =>
+      this.handleBound(req, reply, binding, target, { started, fields, body, text, said }),
+    );
+  }
+
+  private async handleBound(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    binding: GitTicketBinding,
+    target: GitGatewayTarget,
+    request: {
+      started: number;
+      fields: LogFields;
+      body: Readable | undefined;
+      text: (status: number, message: string) => FastifyReply;
+      said: (message: string) => string;
+    },
+  ): Promise<void> {
+    const { started, fields, body, text, said } = request;
     // the source is looked up on every request (the ticket's hosts are only an upper bound)
     const source = (await this.sources.sourcesFor(binding.orgId, binding.accountId)).find(
       (s) => s.host === target.host,
@@ -569,6 +594,7 @@ export class GitGateway {
     };
     const { meter, touch, ac } = transfer;
     let upstreamBody: Readable | undefined = c.body;
+    let refusePush: ((decision: GitPushDecision) => Promise<void>) | undefined;
 
     // pushes: the policy decides before any byte reaches the host
     if (target.service === "git-receive-pack") {
@@ -614,9 +640,8 @@ export class GitGateway {
         // a flush-only request updates nothing: not an attempt, not an error
         push.result = refs.length === 0 ? "empty" : "error";
         if (refs.length > 0) {
-          const decision = await this.decide(binding, source, target);
-          fields.push = decision.reason;
-          if (decision.decision !== "allow") {
+          refusePush = async (decision) => {
+            fields.push = decision.reason;
             await this.recordRefusal(binding, source, target, refs, decision);
             push.result = `refused:${decision.reason}`;
             const note = refusalNote(target.repo, refs, decision);
@@ -638,8 +663,10 @@ export class GitGateway {
                   decision.decision === "ask" ? "needs approval" : "not allowed",
                 ),
               );
-            return;
-          }
+          };
+          const decision = await this.decide(binding, source, target);
+          fields.push = decision.reason;
+          if (decision.decision !== "allow") return refusePush(decision);
         }
         // the bytes already read go first, then the rest of the body as it arrives
         upstreamBody = Readable.from(
@@ -709,6 +736,11 @@ export class GitGateway {
     let value = "";
     try {
       value = await authorization();
+      if (refusePush !== undefined) {
+        const decision = await this.admitPush(binding, source, target, push.refs, ac.signal);
+        fields.push = decision.reason;
+        if (decision.decision !== "allow") return refusePush(decision);
+      }
       res = await send(value);
       if (res.status === 401 && req.method === "GET") {
         // one forced refresh and one retry; a POST body is not replayable
@@ -796,6 +828,44 @@ export class GitGateway {
     await done;
     // `ok`: the host took the pack (its per-ref report is not parsed); a cut stream is an error
     if (fields.broken === undefined && push.result !== "empty") pushResult("ok");
+  }
+
+  /** Commit the push intent under the same authority lock as an org security edit. */
+  @Transactional()
+  private async admitPush(
+    binding: GitTicketBinding,
+    source: GitSourceFor,
+    target: GitGatewayTarget,
+    refs: string[],
+    signal: AbortSignal,
+  ): Promise<GitPushDecision> {
+    const org = await this.db.db
+      .selectFrom("orgs")
+      .select("id")
+      .where("id", "=", binding.orgId)
+      .where("deleted_at", "is", null)
+      .forKeyShare()
+      .executeTakeFirst();
+    if (org === undefined) return { decision: "deny", reason: "unavailable", repo: target.repo };
+    await this.authority.acquire({ orgId: binding.orgId }, { kind: "admit" });
+    signal.throwIfAborted();
+    const decision = await this.decide(binding, source, target);
+    if (decision.decision === "allow") {
+      signal.throwIfAborted();
+      await audit(this.db.db, {
+        actorAccountId: binding.accountId,
+        orgId: binding.orgId,
+        action: "git.push_admitted",
+        target: `${target.host}/${target.repo}`,
+        detail: {
+          runId: binding.runId,
+          connectorId: source.connectorId,
+          refs,
+          reason: decision.reason,
+        },
+      });
+    }
+    return decision;
   }
 
   /** The push decision for this target (spec §7). */

@@ -209,7 +209,7 @@ describe("extension tools by conversation source", () => {
         runId: randomUUID(),
         signal: new AbortController().signal,
       };
-      return ((await op.run({}, ctx)) as { tools: string[] }).tools;
+      return ((await withOrgScope(orgId, () => op.run({}, ctx))) as { tools: string[] }).tools;
     };
     expect(await me("web")).toContain(KEY);
     expect(await me("channel_group")).not.toContain(KEY);

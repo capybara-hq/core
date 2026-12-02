@@ -2797,8 +2797,21 @@ export class ToolPipeline {
     const locks = this.permissionLocks;
     if (locks === undefined) return commit();
     return withTransactionFencePrelude(async () => {
-      await locks.acquire({ orgId: ctx.orgId }, { kind: "admit" });
       const db = this.deps.db;
+      // Stabilize the recorded approver's membership before taking the authority lock.
+      const member =
+        approval?.status === "approved" &&
+        approval.orgAskRevisions !== undefined &&
+        approval.decidedBy !== null
+          ? await db
+              .selectFrom("memberships")
+              .select("role")
+              .where("org_id", "=", ctx.orgId)
+              .where("account_id", "=", approval.decidedBy)
+              .forShare()
+              .executeTakeFirst()
+          : undefined;
+      await locks.acquire({ orgId: ctx.orgId }, { kind: "admit" });
       const unattended = unattendedRules(ctx.unattended);
       const current = await readOrgToolPolicy(db, ctx.orgId, tool.key, policyKey, unattended);
       if (current.policy === "deny") throw new OrgToolDenied();
@@ -2815,21 +2828,19 @@ export class ToolPipeline {
         canonicalJson(approval.input) !== canonicalJson(input ?? {})
       )
         throw new OrgToolPolicyChanged();
-      const member = await db
-        .selectFrom("memberships")
-        .select("role")
-        .where("org_id", "=", ctx.orgId)
-        .where("account_id", "=", approval.decidedBy)
-        .executeTakeFirst();
-      if (
-        !member ||
-        (approval.requestedFor === null
-          ? approval.approverRole === null ||
-            approval.decidedBy === ctx.accountId ||
-            !roleAtLeast(member.role, approval.approverRole)
-          : approval.decidedBy !== approval.requestedFor)
-      )
-        throw new OrgToolDenied();
+      if (!member) throw new OrgToolDenied();
+      if (approval.requestedFor === null) {
+        if (
+          approval.approverRole === null ||
+          approval.decidedBy === ctx.accountId ||
+          !roleAtLeast(member.role, approval.approverRole)
+        )
+          throw new OrgToolDenied();
+      } else {
+        if (approval.decidedBy !== approval.requestedFor) throw new OrgToolDenied();
+        if (tool.requiredRole !== undefined && !roleAtLeast(member.role, tool.requiredRole))
+          throw new OrgToolPolicyChanged();
+      }
     }, commit);
   }
 

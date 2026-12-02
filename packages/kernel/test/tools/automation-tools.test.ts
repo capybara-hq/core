@@ -160,14 +160,18 @@ const callCtx = (accountId: string, conversationId: string): BuiltinCallContext 
   callId: randomUUID(),
   signal: new AbortController().signal,
 });
+const runTool = (name: string, input: unknown, ctx: BuiltinCallContext) =>
+  withOrgScope(ctx.orgId, () => tool(name).run(input, ctx));
 const policyOf = async (name: string, input: unknown, accountId: string, conv: string) =>
-  (await tool(name).callPolicy?.(input, {
-    orgId,
-    accountId,
-    agentId,
-    conversationId: conv,
-    runId: null,
-  })) as CallPolicy;
+  (await withOrgScope(orgId, () =>
+    tool(name).callPolicy?.(input, {
+      orgId,
+      accountId,
+      agentId,
+      conversationId: conv,
+      runId: null,
+    }),
+  )) as CallPolicy;
 const textOf = (r: Awaited<ReturnType<BuiltinTool["run"]>>) =>
   "content" in r ? r.content.map((c) => (c.type === "text" ? c.text : "")).join("") : "";
 async function refusal(p: Promise<unknown>): Promise<string> {
@@ -205,15 +209,17 @@ async function seedDm(conv: string, accountId: string): Promise<string> {
 }
 
 const dailyTask = (accountId: string, name = "Digest"): Promise<Automation> =>
-  svc().create(orgId, accountId, {
-    agentId,
-    name,
-    prompt: "Summarize yesterday.",
-    trigger: { kind: "cron", expr: "0 9 * * *" },
-    timeZone: "UTC",
-    mode: "new",
-    grants: [{ toolKey: "CurrentTime" }],
-  });
+  withOrgScope(orgId, () =>
+    svc().create(orgId, accountId, {
+      agentId,
+      name,
+      prompt: "Summarize yesterday.",
+      trigger: { kind: "cron", expr: "0 9 * * *" },
+      timeZone: "UTC",
+      mode: "new",
+      grants: [{ toolKey: "CurrentTime" }],
+    }),
+  );
 
 describe("automation tools (spec §11)", () => {
   it("AutomationCreate asks and the created task matches the approved input", async () => {
@@ -302,7 +308,7 @@ describe("automation tools (spec §11)", () => {
     expect(p.summary?.en).toContain("one conversation per event subject");
     expect(p.summary?.en).toContain("waits for the user");
     expect(p.summary?.zh).toContain("每个事项一条会话");
-    const r = await tool("AutomationCreate").run(input, callCtx(aliceId, conv));
+    const r = await runTool("AutomationCreate", input, callCtx(aliceId, conv));
     expect(textOf(r)).toContain('Created automation "Triage"');
     const [task] = await tasksOf(aliceId);
     expect(task).toMatchObject({
@@ -328,7 +334,7 @@ describe("automation tools (spec §11)", () => {
       trigger: { ...event, filter: [{ fact: "internalNote", op: "eq", value: "x" }] },
       mode: "new",
     };
-    const msg = await refusal(tool("AutomationCreate").run(filtered, callCtx(aliceId, conv)));
+    const msg = await refusal(runTool("AutomationCreate", filtered, callCtx(aliceId, conv)));
     expect(msg).toContain("cannot be filtered on");
     expect(msg).toContain("filterable facts");
     // chat mode is a time automation's
@@ -339,7 +345,7 @@ describe("automation tools (spec §11)", () => {
       mode: "chat",
       chat: { connectionId: "c", chatId: "x" },
     };
-    expect(await refusal(tool("AutomationCreate").run(chat, callCtx(aliceId, conv)))).toContain(
+    expect(await refusal(runTool("AutomationCreate", chat, callCtx(aliceId, conv)))).toContain(
       "cannot post into an IM chat",
     );
   });
@@ -356,7 +362,7 @@ describe("automation tools (spec §11)", () => {
     const p = await policyOf("AutomationCreate", input, aliceId, conv);
     expect(p.summary?.en).toContain("runs in the direct chat on Team bot");
     expect(p.summary?.zh).toContain("运行位置：Team bot 的私聊");
-    const r = await tool("AutomationCreate").run(input, callCtx(aliceId, conv));
+    const r = await runTool("AutomationCreate", input, callCtx(aliceId, conv));
     expect(textOf(r)).toContain("the direct chat on Team bot");
     const [task] = await tasksOf(aliceId);
     expect(task).toMatchObject({
@@ -380,7 +386,7 @@ describe("automation tools (spec §11)", () => {
     const p = await policyOf("AutomationCreate", input, aliceId, conv);
     expect(p).toMatchObject({ key: "AutomationCreate", policy: "ask", remember: false });
     expect(p.summary?.en).toContain("runs in the direct chat on Team bot");
-    const r = await tool("AutomationCreate").run(input, callCtx(aliceId, conv));
+    const r = await runTool("AutomationCreate", input, callCtx(aliceId, conv));
     expect(textOf(r)).toContain("the direct chat on Team bot");
     const [task] = await tasksOf(aliceId);
     expect(task).toMatchObject({
@@ -411,7 +417,7 @@ describe("automation tools (spec §11)", () => {
     const p = await policyOf("AutomationCreate", input, aliceId, conv);
     expect(p.summary?.en).not.toContain("Other org bot");
     expect(p.summary?.en).toContain(`the direct chat on ${foreign}`);
-    expect(await refusal(tool("AutomationCreate").run(input, callCtx(aliceId, conv)))).toBeTruthy();
+    expect(await refusal(runTool("AutomationCreate", input, callCtx(aliceId, conv)))).toBeTruthy();
     expect(await tasksOf(aliceId)).toEqual([]);
   });
 
@@ -434,12 +440,12 @@ describe("automation tools (spec §11)", () => {
       chat: { connectionId, chatId: "chat-dm-1" },
       agentId,
     };
-    expect(await refusal(tool("AutomationCreate").run(old, callCtx(aliceId, conv)))).toContain(
+    expect(await refusal(runTool("AutomationCreate", old, callCtx(aliceId, conv)))).toContain(
       "Invalid input",
     );
     const task = await dailyTask(aliceId);
     expect(
-      await refusal(tool("AutomationUpdate").run({ id: task.id, agentId }, callCtx(aliceId, conv))),
+      await refusal(runTool("AutomationUpdate", { id: task.id, agentId }, callCtx(aliceId, conv))),
     ).toContain("Invalid input");
     expect((await tasksOf(aliceId)).map((t) => t.id)).toEqual([task.id]);
   });
@@ -464,7 +470,7 @@ describe("automation tools (spec §11)", () => {
       mode: "chat",
       chat: { connectionId, chatId: "chat-dm-1", agentId: otherAgentId },
     };
-    expect(await refusal(tool("AutomationCreate").run(input, callCtx(aliceId, conv)))).toContain(
+    expect(await refusal(runTool("AutomationCreate", input, callCtx(aliceId, conv)))).toContain(
       "The chat belongs to another agent",
     );
     expect(await tasksOf(aliceId)).toEqual([]);
@@ -484,9 +490,9 @@ describe("automation tools (spec §11)", () => {
       VALUES (${randomUUID()}, ${connectionId}, 'chat-dm-bob', 'dm:ext-bob', ${bobId}, ${conv})`.execute(
       raw,
     );
-    const expected = await svc().chatTargets(orgId, aliceId);
+    const expected = await withOrgScope(orgId, () => svc().chatTargets(orgId, aliceId));
     expect(expected.map((t) => t.chatId)).toEqual(["chat-dm-1"]);
-    const r = await tool("AutomationTargets").run({}, callCtx(aliceId, conv));
+    const r = await runTool("AutomationTargets", {}, callCtx(aliceId, conv));
     const text = textOf(r);
     expect(text).toContain(`connectionId=${connectionId}`);
     expect(text).toContain("chatId=chat-dm-1");
@@ -504,7 +510,7 @@ describe("automation tools (spec §11)", () => {
     const connectionId = await seedDm(conv, aliceId);
     await sql`UPDATE capybara.extension_org_configs SET enabled = false
       WHERE org_id = ${orgId} AND plugin = 'fake-im'`.execute(raw);
-    const listed = textOf(await tool("AutomationTargets").run({}, callCtx(aliceId, conv)));
+    const listed = textOf(await runTool("AutomationTargets", {}, callCtx(aliceId, conv)));
     expect(listed).toContain("no IM chats");
     const input = {
       name: "Hidden",
@@ -513,7 +519,7 @@ describe("automation tools (spec §11)", () => {
       mode: "chat",
       chat: { connectionId, chatId: "chat-dm-1" },
     };
-    expect(await refusal(tool("AutomationCreate").run(input, callCtx(aliceId, conv)))).toContain(
+    expect(await refusal(runTool("AutomationCreate", input, callCtx(aliceId, conv)))).toContain(
       "extension is disabled in this organization",
     );
     expect(await tasksOf(aliceId)).toEqual([]);
@@ -532,7 +538,7 @@ describe("automation tools (spec §11)", () => {
     expect(p.summary?.en).toContain(
       "runs in a new conversation for every run → the direct chat on Team bot",
     );
-    await tool("AutomationUpdate").run(input, callCtx(aliceId, conv));
+    await runTool("AutomationUpdate", input, callCtx(aliceId, conv));
     expect(await store.getTask(db, orgId, task.id)).toMatchObject({
       mode: "chat",
       conversationId: null,
@@ -550,7 +556,7 @@ describe("automation tools (spec §11)", () => {
     };
     const p = await policyOf("AutomationCreate", input, aliceId, conv);
     expect(p.summary?.en).toContain("runs in this conversation");
-    await tool("AutomationCreate").run(input, callCtx(aliceId, conv));
+    await runTool("AutomationCreate", input, callCtx(aliceId, conv));
     const [task] = await tasksOf(aliceId);
     expect(task).toMatchObject({ mode: "conversation", conversationId: conv, chat: null });
     // no run_context yet: the org's zone, else UTC
@@ -573,7 +579,9 @@ describe("automation tools (spec §11)", () => {
       connectorId: null,
     });
     const input = { name: "X", prompt: "Y", cron: "0 9 * * *", mode: "new" };
-    const decide = createDecidePolicy(db);
+    const decidePolicy = createDecidePolicy(db);
+    const decide: typeof decidePolicy = (...args) =>
+      withOrgScope(orgId, () => decidePolicy(...args));
     const ctx = async (t: ResolvedTool, unattendedAsk: "fail" | "wait" | null) => ({
       orgId,
       accountId: aliceId,
@@ -617,14 +625,14 @@ describe("automation tools (spec §11)", () => {
     const conv = await createConv(owner, orgId, agentId);
     // the owner is an org admin, and still cannot delete bob's task through the tool
     expect(
-      await refusal(tool("AutomationDelete").run({ id: bobs.id }, callCtx(ownerId, conv))),
+      await refusal(runTool("AutomationDelete", { id: bobs.id }, callCtx(ownerId, conv))),
     ).toBe(notYoursText(bobs.id));
     expect(await store.getTask(db, orgId, bobs.id)).not.toBeNull();
     const aliceConv = await createConv(alice, orgId, agentId);
     expect(
-      await refusal(tool("AutomationDelete").run({ id: bobs.id }, callCtx(aliceId, aliceConv))),
+      await refusal(runTool("AutomationDelete", { id: bobs.id }, callCtx(aliceId, aliceConv))),
     ).toBe(notYoursText(bobs.id));
-    const r = await tool("AutomationDelete").run({ id: mine.id }, callCtx(aliceId, aliceConv));
+    const r = await runTool("AutomationDelete", { id: mine.id }, callCtx(aliceId, aliceConv));
     expect(textOf(r)).toContain('Deleted automation "Alice\'s digest"');
     expect(await store.getTask(db, orgId, mine.id)).toBeNull();
   });
@@ -643,7 +651,7 @@ describe("automation tools (spec §11)", () => {
       "修改自动化「Digest」：时间 每天 09:00（UTC） → 每周一 10:00（UTC）；" +
         "预先批准的工具：AutomationList（新增 AutomationList；移除 CurrentTime）",
     );
-    await tool("AutomationUpdate").run(input, callCtx(aliceId, conv));
+    await runTool("AutomationUpdate", input, callCtx(aliceId, conv));
     expect(await grantsOf(task.id)).toEqual(["AutomationList"]);
     expect((await store.getTask(db, orgId, task.id))?.trigger).toEqual({
       kind: "cron",
@@ -652,7 +660,7 @@ describe("automation tools (spec §11)", () => {
     });
     // a refused grant rolls the whole change back
     const bad = { id: task.id, name: "Renamed", approvedTools: ["AutomationCreate"] };
-    expect(await refusal(tool("AutomationUpdate").run(bad, callCtx(aliceId, conv)))).toContain(
+    expect(await refusal(runTool("AutomationUpdate", bad, callCtx(aliceId, conv)))).toContain(
       "Remove it from approvedTools",
     );
     expect((await store.getTask(db, orgId, task.id))?.name).toBe("Digest");
@@ -720,11 +728,11 @@ describe("automation tools (spec §11)", () => {
     await sql`DELETE FROM capybara.memberships WHERE org_id = ${orgId} AND account_id = ${aliceId}`.execute(
       raw,
     );
-    expect(await refusal(tool("AutomationList").run({}, callCtx(aliceId, conv)))).toBe(
+    expect(await refusal(runTool("AutomationList", {}, callCtx(aliceId, conv)))).toBe(
       NOT_A_MEMBER_TEXT,
     );
     expect(
-      await refusal(tool("AutomationDelete").run({ id: task.id }, callCtx(aliceId, conv))),
+      await refusal(runTool("AutomationDelete", { id: task.id }, callCtx(aliceId, conv))),
     ).toBe(NOT_A_MEMBER_TEXT);
     expect(await store.getTask(db, orgId, task.id)).not.toBeNull();
   });
@@ -733,7 +741,7 @@ describe("automation tools (spec §11)", () => {
     const mine = await dailyTask(aliceId, "Alice's digest");
     await dailyTask(bobId, "Bob's digest");
     const conv = await createConv(alice, orgId, agentId);
-    const text = textOf(await tool("AutomationList").run({}, callCtx(aliceId, conv)));
+    const text = textOf(await runTool("AutomationList", {}, callCtx(aliceId, conv)));
     expect(text).toContain(`- ${mine.id}: "Alice's digest", every day at 09:00 (UTC), active`);
     expect(text).not.toContain("Bob's digest");
   });
