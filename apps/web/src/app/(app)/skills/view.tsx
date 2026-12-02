@@ -19,7 +19,7 @@ import { useComponentState, useComponentSwitch } from "../../../components/Compo
 import { ErrorFrame } from "../../../components/ErrorFrame";
 import { FormError } from "../../../components/form-error";
 import { NoAccess } from "../../../components/NoAccess";
-import { cardActions } from "../../../components/PluginSwitch";
+import { cardActions, useOnStateLabel } from "../../../components/PluginSwitch";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
 import { useSession } from "../../../components/shell/session";
 import { type OwnerSide, ownerSide } from "../../../lib/catalog";
@@ -78,6 +78,7 @@ function Skills({ orgId }: { orgId: string }) {
     retryOnMount: retryOnMountOf(catalogQuery.queryKey),
   });
   const stateOf = useComponentState();
+  const onStateLabel = useOnStateLabel();
   const { actionsOf, dialog, error } = useComponentSwitch({ orgId, admin });
   const ownerLabel = useOwnerLabel(orgId);
   if (list.kind === "notFound") return <NotFound />;
@@ -188,7 +189,7 @@ function Skills({ orgId }: { orgId: string }) {
                   t("version", { version: s.currentVersion }),
                   formatDateTime(s.updatedAt, "full", timeZone),
                 ]}
-                state={{ label: tc("state.on"), tone: "ok" }}
+                state={onStateLabel("on")}
               />
             );
           }
@@ -212,7 +213,7 @@ function Skills({ orgId }: { orgId: string }) {
                 fromOf(s?.plugin ?? c?.plugin, ownerSide(owner, orgId)),
                 t("version", { version: s?.currentVersion ?? c?.version ?? "" }),
               ]}
-              state={c !== undefined ? stateOf(c) : { label: tc("state.on"), tone: "ok" }}
+              state={c !== undefined ? stateOf(c) : onStateLabel("on")}
               {...(c !== undefined ? cardActions(actionsOf(c)) : {})}
             />
           );

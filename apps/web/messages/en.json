@@ -1740,6 +1740,8 @@
         "waiting": "Waiting for a super admin",
         "enableDescription": "The platform offers model services, but none is ready in this organization yet. Turn one on or finish its configuration under Settings → Models so agents can answer.",
         "askOrgAdmin": "The platform offers model services. You can use them once an org admin turns one on or configures it for this organization.",
+        "ownKeyDescription": "No model service is ready in this organization, and the platform has not configured one for it. Turn one on under Settings → Models and enter the organization's own API key so agents can answer.",
+        "askOrgAdminOwnKey": "No model service is ready in this organization yet. You can use one once an org admin turns it on under Settings → Models and enters the organization's own API key.",
         "enableAction": "Turn on",
         "noModelsOrgFix": "{problem}. Enter this organization's own configuration or turn a chat model on under Settings → Models so agents can answer.",
         "noModelsAdminFix": "{problem}. Check this model service's configuration and key under Admin → Models so agents can answer.",
@@ -3001,6 +3003,7 @@
       "preferences": "Preferences",
       "appearance": "Appearance",
       "automations": "Automations",
+      "automationsNeedAgent": "Available once the org has an agent",
       "audit": "Audit log",
       "shares": "Shares",
       "myShares": "My shares",
@@ -3301,6 +3304,9 @@
       "pluginPlaceholder": "Choose an extension",
       "noExtensions": "Enable a channel extension first.",
       "openExtensions": "Open extensions",
+      "noChannelPluginSuperAdmin": "The platform has no channel plugin yet. Import one from the plugin market, then come back to connect it.",
+      "noChannelPluginAskSuperAdmin": "The platform has no channel plugin yet. Ask a super admin to import one from the plugin market.",
+      "openMarket": "Open the plugin market",
       "nameLabel": "Name",
       "configSection": "Bot credentials",
       "configHint": "The credentials are verified with the platform when you save.",
@@ -6886,10 +6892,7 @@
   },
   "orgComponents": {
     "state": {
-      "on": "On",
       "off": "Off",
-      "platform": "On · set by the platform",
-      "platformDefault": "On by default for all orgs",
       "pluginOff": "Plugin off"
     },
     "origin": {

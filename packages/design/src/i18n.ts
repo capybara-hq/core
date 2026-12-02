@@ -227,6 +227,7 @@ const zh = {
   "shell.filter": "筛选",
   "shell.filterActive": "已启用 {n} 项",
   "settings.nav": "设置导航",
+  "settings.navDisabled": "{label}，{reason}",
   "shell.skipToContent": "跳到主要内容",
   "safeMode.message": "安全模式：插件界面代码已停用，只显示内置界面。",
   "safeMode.exit": "退出安全模式",
@@ -1000,6 +1001,7 @@ const en: Record<DesignKey, string> = {
   "shell.filter": "Filters",
   "shell.filterActive": "{n} active",
   "settings.nav": "Settings navigation",
+  "settings.navDisabled": "{label}, {reason}",
   "shell.skipToContent": "Skip to main content",
   "safeMode.message":
     "Safe mode: plugin interface code is off; only the built-in interface is shown.",

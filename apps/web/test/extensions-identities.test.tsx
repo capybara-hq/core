@@ -373,7 +373,7 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
       });
       await renderRouteWithCache("/extensions", lastStubRoutes(), { locale, me: MEMBER });
       expect(await screen.findByText(m.disabled)).toBeTruthy();
-      expect(screen.getByText(m.enabled)).toBeTruthy();
+      expect(screen.getByText(msgs[locale].plugins.state.on)).toBeTruthy();
       expect(screen.queryByRole("switch")).toBeNull();
       const tabs = screen.getByRole("tablist");
       const tab = (id: keyof typeof m.tabs) =>
@@ -478,6 +478,34 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
       expect(within(sheet).getByText(m.platformHint)).toBeTruthy();
     },
   );
+
+  it("on states read as on the plugins page: a builtin plugin's extension is 已启用 · 平台统一, an `all` one 平台默认启用 (#1226)", async () => {
+    api({
+      [`GET ${BASE}/extensions`]: () =>
+        json(200, {
+          extensions: [
+            // a builtin plugin's extension: locked on by its plugin, not required
+            {
+              ...FAKE_IM_SET,
+              enabled: true,
+              required: false,
+              switchable: false,
+              catalogItem: { itemId: "i1", scope: "all" },
+            },
+            { ...CORE, switchable: true, catalogItem: { itemId: "i2", scope: "all" } },
+          ],
+        }),
+    });
+    await renderRouteWithCache("/extensions", lastStubRoutes(), { locale: "zh" });
+    const rowOf = async (name: string) =>
+      (await screen.findByText(name, { selector: ".cb-cell-title-name" })).closest(
+        "tr",
+      ) as HTMLElement;
+    expect(within(await rowOf("fake-im")).getByText(zh.plugins.state.platform)).toBeTruthy();
+    expect(
+      within(await rowOf("core-dir")).getByText(zh.plugins.state.platformDefault),
+    ).toBeTruthy();
+  });
 
   it("missing dependency (extension.dependency_missing): the Sheet opens with the missing points", async () => {
     api({

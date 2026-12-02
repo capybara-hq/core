@@ -356,9 +356,10 @@ describe("新建渠道连接（FormPage）", () => {
     expect(await screen.findByText(`${zh.errors.channel.verify_failed}`)).toBeTruthy();
   });
 
-  it("没有启用的渠道插件：只有空状态和去扩展设置的入口，没有表单", async () => {
+  it("a channel extension that is off: only the empty state pointing at 扩展, no form", async () => {
     stubApi({
-      [`GET ${BASE}/extensions`]: () => json(200, { extensions: [PLUGINS[1]] }),
+      [`GET ${BASE}/extensions`]: () =>
+        json(200, { extensions: [{ ...PLUGINS[0], enabled: false }, PLUGINS[1]] }),
       [`GET ${BASE}/agents`]: () => json(200, { agents: AGENTS }),
     });
     const { container } = await renderNew({ locale: "zh" });
@@ -376,6 +377,33 @@ describe("新建渠道连接（FormPage）", () => {
     expect(container.querySelector('[data-part="action-row"]')).toBeNull();
     expect(screen.getByRole("heading", { level: 1, name: f.title })).toBeTruthy();
   });
+
+  it.each(["zh", "en"] as const)(
+    "no channel extension at all (%s): a super admin gets the plugin market, an org admin is told to ask one (#1226)",
+    async (locale) => {
+      const f = msgs[locale].channels.form;
+      const routes = {
+        [`GET ${BASE}/extensions`]: () => json(200, { extensions: [PLUGINS[1]] }),
+        [`GET ${BASE}/agents`]: () => json(200, { agents: AGENTS }),
+      };
+      stubApi(routes);
+      const { container } = await renderNew({ locale });
+      let empty = container.querySelector('[data-part="empty-state"]') as HTMLElement;
+      expect(empty.textContent).toContain(f.noChannelPluginSuperAdmin);
+      expect(within(empty).getByRole("link", { name: f.openMarket }).getAttribute("href")).toBe(
+        "/admin/plugins/market",
+      );
+      expect(within(empty).queryByRole("link", { name: f.openExtensions })).toBeNull();
+      cleanup();
+      stubApi(routes);
+      const orgAdmin = { ...ME, account: { ...ME.account, isSuperAdmin: false } };
+      const again = await renderNew({ locale, me: orgAdmin });
+      empty = again.container.querySelector('[data-part="empty-state"]') as HTMLElement;
+      expect(empty.textContent).toContain(f.noChannelPluginAskSuperAdmin);
+      expect(within(empty).queryByRole("link")).toBeNull();
+      expect(screen.queryByRole("textbox")).toBeNull();
+    },
+  );
 });
 
 describe("the channel form opened from an agent page", () => {

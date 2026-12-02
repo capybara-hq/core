@@ -117,6 +117,8 @@ describe("/skills: own and platform skills with their org state", () => {
     "rows carry 本组织 / 平台 and the state; `all` reads 已启用 · 平台统一 with no switch (%s)",
     async (locale) => {
       const m = { zh, en }[locale].orgComponents;
+      // the on states are the plugins' words (#1226: one vocabulary)
+      const on = { zh, en }[locale].plugins.state;
       const browser = expectNoFirstPaintFetch();
       await renderRouteWithCache("/skills", skillRoutes(), { locale });
       const rowOfL = (name: string) => rowOf(name, locale);
@@ -124,9 +126,9 @@ describe("/skills: own and platform skills with their org state", () => {
       expect(within(mine).getByText(m.origin.org)).toBeTruthy();
       const pdf = await rowOfL("pdf");
       expect(within(pdf).getByText(m.origin.platform)).toBeTruthy();
-      expect(within(pdf).getByText(m.state.on)).toBeTruthy();
+      expect(within(pdf).getByText(on.on)).toBeTruthy();
       const web = await rowOfL("web");
-      expect(within(web).getByText(m.state.platform)).toBeTruthy();
+      expect(within(web).getByText(on.platform)).toBeTruthy();
       expect(within(web).queryByRole("button")).toBeNull();
       const notes = await rowOfL("notes");
       expect(within(notes).getByText(m.state.off)).toBeTruthy();
@@ -209,7 +211,7 @@ describe("/skills: own and platform skills with their org state", () => {
         expect.arrayContaining([`GET ${ORG}/components?kind=skill`, `GET ${ORG}/skills`]),
       ),
     );
-    expect(within(await rowOf("notes")).getByText(C.state.on)).toBeTruthy();
+    expect(within(await rowOf("notes")).getByText(en.plugins.state.on)).toBeTruthy();
   });
 
   it("a platform-default skill reads 平台默认启用 with a working switch; a builtin one stays 平台统一", async () => {
@@ -234,8 +236,8 @@ describe("/skills: own and platform skills with their org state", () => {
     const calls = stubApi(routes);
     await renderRouteWithCache("/skills", routes);
     const ride = await rowOf("ride");
-    expect(within(ride).getByText(en.orgComponents.state.platformDefault)).toBeTruthy();
-    expect(within(await rowOf("web")).getByText(en.orgComponents.state.platform)).toBeTruthy();
+    expect(within(ride).getByText(en.plugins.state.platformDefault)).toBeTruthy();
+    expect(within(await rowOf("web")).getByText(en.plugins.state.platform)).toBeTruthy();
     // the org may turn it off: 停用 is in the row's menu and sends the switch
     const user = userEvent.setup();
     await user.click(within(ride).getByRole("button", { name: /More actions|更多操作/ }));
@@ -772,7 +774,7 @@ describe("/plugins/[itemId]: components and 补充配置", () => {
     await renderRouteWithCache(`/plugins/${ITEM}`, r);
     const s = await section();
     expect(within(s).getByText("pdf")).toBeTruthy();
-    expect(within(s).getByText(C.state.platform)).toBeTruthy();
+    expect(within(s).getByText(en.plugins.state.platform)).toBeTruthy();
     const buttons = within(s).getAllByRole("button");
     expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([`${C.action.disable} pdf`]);
     await userEvent.setup().click(buttons[0] as HTMLElement);

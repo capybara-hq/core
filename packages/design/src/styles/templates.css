@@ -271,6 +271,28 @@
   color: var(--cb-ink);
   font-weight: 600;
 }
+/* An item that cannot open yet: muted, no hover, its reason under the label. */
+.cb-settings-nav-item[data-disabled="true"] {
+  height: auto;
+  min-height: 30px;
+  padding-block: var(--cb-space-1);
+  color: var(--cb-faint);
+  cursor: default;
+}
+.cb-settings-nav-item[data-disabled="true"]:hover {
+  background: none;
+  color: var(--cb-faint);
+}
+.cb-settings-nav-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.cb-settings-nav-reason {
+  font-size: var(--cb-type-micro-size);
+  line-height: var(--cb-type-micro-line);
+  color: var(--cb-faint);
+}
 .cb-settings-nav-count {
   font-size: var(--cb-type-micro-size);
   font-weight: 400;
@@ -336,6 +358,16 @@
     height: var(--cb-touch-hit);
     padding: 0 var(--cb-space-4);
     white-space: nowrap;
+  }
+  /* In the row a disabled item keeps the row's height: its reason beside the label. */
+  .cb-settings-nav-item[data-disabled="true"] {
+    height: var(--cb-touch-hit);
+    padding-block: 0;
+  }
+  .cb-settings-nav-text {
+    flex-direction: row;
+    align-items: baseline;
+    gap: var(--cb-space-2);
   }
   /* The row clips (it scrolls), so the focus ring is drawn inside the item, as on tabs. */
   .cb-settings-nav-item:focus-visible {

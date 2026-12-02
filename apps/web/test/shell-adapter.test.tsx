@@ -336,6 +336,9 @@ describe("the root layout", () => {
     const ssr = renderToStaticMarkup(first);
     expect(ssr).toContain('<script nonce="n0nce">');
     expect(ssr).toContain(SHELL_ENVIRONMENT_SCRIPT.slice(0, 40));
+    // and the first visit's scheme script with the same nonce (#1226)
+    expect(ssr.match(/<script nonce="n0nce">/g)).toHaveLength(2);
+    expect(ssr).toContain("prefers-color-scheme: light");
     expect(renderToStaticMarkup(<ShellEnvironmentHead nonce="" />)).not.toContain("nonce");
   });
 

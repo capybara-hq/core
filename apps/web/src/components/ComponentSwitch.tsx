@@ -23,7 +23,12 @@ import { useAppMutation } from "../lib/query/mutation";
 import { useErrorMessage } from "../lib/use-error-message";
 import { useCatalogErrorLines } from "./CatalogParts";
 import { FormError } from "./form-error";
-import type { PluginAction, PluginStateLabel } from "./PluginSwitch";
+import {
+  onStateOf,
+  type PluginAction,
+  type PluginStateLabel,
+  useOnStateLabel,
+} from "./PluginSwitch";
 import { useThemeImpactGroup } from "./ThemeImpact";
 
 /** One action on a component: 启用, 停用 (`danger`, a row's menu) or 查看插件 (a link). */
@@ -37,13 +42,10 @@ export interface ComponentAction extends Omit<PluginAction, "id"> {
  */
 export function useComponentState(): (c: OrgComponent) => PluginStateLabel {
   const t = useTranslations("orgComponents.state");
+  const onStateLabel = useOnStateLabel();
   return (c) =>
     c.on
-      ? c.locked
-        ? { label: t("platform"), tone: "ok" }
-        : c.platformDefault === true
-          ? { label: t("platformDefault"), tone: "ok" }
-          : { label: t("on"), tone: "ok" }
+      ? onStateLabel(onStateOf({ locked: c.locked, platformDefault: c.platformDefault === true }))
       : c.pluginOn
         ? { label: t("off"), tone: "muted" }
         : { label: t("pluginOff"), tone: "muted" };

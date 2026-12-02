@@ -23,7 +23,7 @@ vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 const NOT_ENABLED: OrgReadiness = {
   ...NOT_READY,
   modelProvider: "org_fixable",
-  orgFixableProviders: [{ provider: "anthropic", reason: "not_enabled" }],
+  orgFixableProviders: [{ provider: "anthropic", reason: "not_enabled", needsOrgConfig: false }],
   unusableProviders: [],
   agents: 0,
 };

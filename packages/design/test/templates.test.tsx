@@ -731,6 +731,32 @@ describe("其他模板行为", () => {
     expect(screen.getByRole("link", { name: "组织" }).getAttribute("aria-current")).toBeNull();
   });
 
+  it("SettingsPage: an item that cannot open yet is a disabled link with its reason, no href", () => {
+    zh(
+      <SettingsPage
+        header={header}
+        nav={[
+          {
+            group: "g",
+            items: [
+              { id: "org", label: "组织", href: "/org" },
+              { id: "auto", label: "自动化", href: "/auto", disabled: "先新建一个智能体" },
+            ],
+          },
+        ]}
+        activeNav="org"
+      >
+        x
+      </SettingsPage>,
+    );
+    const item = screen.getByRole("link", { name: "自动化，先新建一个智能体" });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(item.hasAttribute("href")).toBe(false);
+    expect(item.querySelector('[data-part="settings-nav-reason"]')?.textContent).toBe(
+      "先新建一个智能体",
+    );
+  });
+
   it("OnboardingPage marks done and to-do steps; a to-do step shows only its action", () => {
     zh(
       <OnboardingPage

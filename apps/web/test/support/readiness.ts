@@ -29,7 +29,7 @@ export const NOT_READY: OrgReadiness = {
 /** No model yet, but the platform offers one an org admin can switch on here. */
 export const ORG_FIXABLE: OrgReadiness = {
   modelProvider: "org_fixable",
-  orgFixableProviders: [{ provider: "anthropic", reason: "not_enabled" }],
+  orgFixableProviders: [{ provider: "anthropic", reason: "not_enabled", needsOrgConfig: false }],
   unusableProviders: [],
   agents: 0,
   optional: OPTIONAL_PENDING,
