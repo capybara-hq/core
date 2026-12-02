@@ -134,9 +134,9 @@ services:
         \getenv runtime_pw CAPYBARA_DB_RUNTIME_PASSWORD
         \getenv extensions_pw CAPYBARA_DB_EXTENSIONS_PASSWORD
         BEGIN;
-        SELECT set_config('capybara.bootstrap_owner_password', :'owner_pw', true) IS NOT NULL AS configured \gset
-        SELECT set_config('capybara.bootstrap_runtime_password', :'runtime_pw', true) IS NOT NULL AS configured \gset
-        SELECT set_config('capybara.bootstrap_extensions_password', :'extensions_pw', true) IS NOT NULL AS configured \gset
+        SELECT pg_catalog.set_config('capybara.bootstrap_owner_password', :'owner_pw', true) IS NOT NULL AS configured \gset
+        SELECT pg_catalog.set_config('capybara.bootstrap_runtime_password', :'runtime_pw', true) IS NOT NULL AS configured \gset
+        SELECT pg_catalog.set_config('capybara.bootstrap_extensions_password', :'extensions_pw', true) IS NOT NULL AS configured \gset
         PSQL
           cat /db-roles.sql
           printf '\nCOMMIT;\n'

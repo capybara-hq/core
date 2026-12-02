@@ -8,6 +8,7 @@ import { AccountsModule, AccountsService } from "../../src/identity/accounts.js"
 import { openKernelCli } from "../../src/infra/cli/kernel-cli.module.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { migrateAll, prepareKernelDatabase } from "../../src/kernel.js";
+import { createLogger } from "../../src/log.js";
 import { runConfig, startKernel } from "../helpers/runs.js";
 
 const bootstrap = await readFile(
@@ -67,8 +68,19 @@ it.each([
       INSERT INTO plugin_legacy.items VALUES (1);
       GRANT USAGE ON SCHEMA plugin_legacy TO PUBLIC;
       GRANT SELECT ON plugin_legacy.items TO PUBLIC`.execute(admin);
+      if (populated) {
+        await sql`ALTER TABLE plugin_legacy.items ADD COLUMN fallback real[];
+          UPDATE plugin_legacy.items SET fallback = ARRAY[1,2,3]::real[]`.execute(admin);
+        if (vector)
+          await sql`ALTER TABLE plugin_legacy.items ADD COLUMN indexed public.vector(3);
+            UPDATE plugin_legacy.items SET indexed = '[1,2,3]'`.execute(admin);
+      }
 
       await configure(admin);
+      if (populated) {
+        await sql`GRANT CREATE ON SCHEMA capybara, public TO capybara_runtime;
+          GRANT TRUNCATE ON capybara._migrations TO capybara_runtime`.execute(admin);
+      }
       await configure(admin);
       const runtimeConfig = config({ url: runtimeUrl, extensionsUrl });
       if (!populated) {
@@ -91,7 +103,11 @@ it.each([
               extensions: [],
             },
           );
-          const cli = await openKernelCli(cfg, { modules: [AccountsModule], redis: false });
+          const cli = await openKernelCli(cfg, {
+            logger: createLogger("error", { write: () => {} }),
+            modules: [AccountsModule],
+            redis: false,
+          });
           try {
             const account = await cli.get(AccountsService).createLocal({
               login: "role-smoke",
@@ -119,6 +135,17 @@ it.each([
         expect(
           (await sql`SELECT id FROM capybara.orgs WHERE id = 'old'`.execute(runtime)).rows,
         ).toEqual([{ id: "old" }]);
+        expect((await sql`SELECT fallback FROM plugin_legacy.items`.execute(admin)).rows).toEqual([
+          { fallback: [1, 2, 3] },
+        ]);
+        if (vector)
+          expect(
+            (
+              await sql`SELECT indexed <=> '[1,2,3]' AS distance FROM plugin_legacy.items`.execute(
+                admin,
+              )
+            ).rows,
+          ).toEqual([{ distance: 0 }]);
       }
 
       await sql`CREATE TABLE capybara.future (id serial PRIMARY KEY, title text);
@@ -138,10 +165,12 @@ it.each([
       await sql`DELETE FROM capybara.future`.execute(runtime);
       for (const statement of [
         "CREATE TABLE capybara.forbidden (x int)",
+        "CREATE TABLE public.forbidden (x int)",
         "CREATE TEMP TABLE forbidden (x int)",
         "CREATE SCHEMA forbidden",
         "ALTER TABLE capybara.future ADD COLUMN forbidden int",
         "DELETE FROM capybara._migrations",
+        "TRUNCATE capybara._migrations",
         "SELECT * FROM plugin_legacy.items",
       ]) {
         await expect(sql.raw(statement).execute(runtime)).rejects.toThrow(
@@ -185,9 +214,14 @@ it.each([
 
       await sql`CREATE TABLE public.operator_table (id integer)`.execute(admin);
       await expect(configure(admin)).rejects.toThrow("public.operator_table");
-      await sql`DROP TABLE public.operator_table; CREATE EXTENSION pgcrypto SCHEMA public`.execute(
-        admin,
-      );
+      await sql`DROP TABLE public.operator_table;
+        CREATE TABLE public.column_grant_table (id integer);
+        ALTER EXTENSION plpgsql ADD TABLE public.column_grant_table;
+        GRANT SELECT (id) ON public.column_grant_table TO PUBLIC`.execute(admin);
+      await expect(configure(admin)).rejects.toThrow("public.column_grant_table");
+      await sql`ALTER EXTENSION plpgsql DROP TABLE public.column_grant_table;
+        DROP TABLE public.column_grant_table;
+        CREATE EXTENSION pgcrypto SCHEMA public`.execute(admin);
       // PostgreSQL's PUBLIC routine EXECUTE grant counts even without a direct grant.
       await expect(configure(admin)).rejects.toThrow(/public\.digest/);
     } finally {

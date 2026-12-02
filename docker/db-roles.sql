@@ -1,4 +1,5 @@
 -- Run in one transaction as the database bootstrap administrator, before capybara migrate.
+SET LOCAL search_path TO pg_catalog;
 SELECT pg_advisory_xact_lock(hashtext('capybara-migrate:capybara'));
 
 DO $roles$
@@ -42,7 +43,7 @@ BEGIN
 END
 $roles$;
 
-REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC, capybara_runtime;
 GRANT USAGE ON SCHEMA public TO capybara_extensions;
 
 DO $vector$
@@ -82,6 +83,7 @@ BEGIN
             CASE (SELECT relkind FROM pg_class WHERE oid = namespace.objid)
               WHEN 'S' THEN has_sequence_privilege('capybara_extensions', namespace.objid, 'USAGE,SELECT,UPDATE')
               ELSE has_table_privilege('capybara_extensions', namespace.objid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                OR has_any_column_privilege('capybara_extensions', namespace.objid, 'SELECT,INSERT,UPDATE,REFERENCES')
             END
           WHEN 'pg_proc'::regclass THEN has_function_privilege('capybara_extensions', namespace.objid, 'EXECUTE')
           WHEN 'pg_type'::regclass THEN has_type_privilege('capybara_extensions', namespace.objid, 'USAGE')
@@ -95,8 +97,9 @@ BEGIN
   IF unexpected IS NOT NULL THEN
     RAISE EXCEPTION 'Unexpected public objects for the extension login: %', unexpected;
   END IF;
-  IF has_schema_privilege('capybara_extensions', 'public', 'CREATE') THEN
-    RAISE EXCEPTION 'The extension login must not have CREATE on public';
+  IF has_schema_privilege('capybara_extensions', 'public', 'CREATE')
+    OR has_schema_privilege('capybara_runtime', 'public', 'CREATE') THEN
+    RAISE EXCEPTION 'Serving logins must not have CREATE on public';
   END IF;
 END
 $inventory$;
@@ -143,16 +146,17 @@ BEGIN
 END
 $ownership$;
 
-REVOKE ALL ON SCHEMA capybara FROM PUBLIC, capybara_extensions;
-REVOKE ALL ON ALL TABLES IN SCHEMA capybara FROM PUBLIC, capybara_extensions;
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA capybara FROM PUBLIC, capybara_extensions;
-REVOKE ALL ON ALL ROUTINES IN SCHEMA capybara FROM PUBLIC, capybara_extensions;
+REVOKE ALL ON SCHEMA capybara FROM PUBLIC, capybara_extensions, capybara_runtime;
+REVOKE ALL ON ALL TABLES IN SCHEMA capybara FROM PUBLIC, capybara_extensions, capybara_runtime;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA capybara FROM PUBLIC, capybara_extensions, capybara_runtime;
+REVOKE ALL ON ALL ROUTINES IN SCHEMA capybara FROM PUBLIC, capybara_extensions, capybara_runtime;
 
 GRANT USAGE ON SCHEMA capybara TO capybara_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA capybara TO capybara_runtime;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA capybara TO capybara_runtime;
 GRANT EXECUTE ON ALL ROUTINES IN SCHEMA capybara TO capybara_runtime;
-REVOKE INSERT, UPDATE, DELETE ON capybara._migrations FROM capybara_runtime;
+REVOKE ALL ON capybara._migrations FROM capybara_runtime;
+GRANT SELECT ON capybara._migrations TO capybara_runtime;
 
 -- PostgreSQL grants EXECUTE on new routines to PUBLIC by default. That default is global for
 -- the creating role, so revoke it globally before granting runtime execution in capybara.
