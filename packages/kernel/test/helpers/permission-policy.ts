@@ -13,6 +13,7 @@ import { kernelDb } from "../../src/db/kernel-schema.js";
 import type { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
 import type { ExecutionClaim } from "../../src/runtime/run-execution.js";
 import { ManagedDeviceContextRecorder } from "../../src/sandbox/managed-device-context.js";
@@ -298,18 +299,20 @@ export async function permissionFixture(
     role: "admin",
     signal: new AbortController().signal,
   };
-  await eventLog.append(seed.conversationId, [
-    {
-      type: "assistant_message",
-      runId,
-      idemKey: assistantIdemKey(runId, 1),
-      payload: {
-        step: 1,
-        stopReason: "tool_use",
-        content: [{ type: "tool_call", id: callId, name: toolKey, input }],
+  await withOrgScope(seed.orgId, () =>
+    eventLog.append(seed.conversationId, [
+      {
+        type: "assistant_message",
+        runId,
+        idemKey: assistantIdemKey(runId, 1),
+        payload: {
+          step: 1,
+          stopReason: "tool_use",
+          content: [{ type: "tool_call", id: callId, name: toolKey, input }],
+        },
       },
-    },
-  ]);
+    ]),
+  );
   await db
     .insertInto("agent_versions")
     .values({

@@ -481,7 +481,9 @@ describe("prompt suggestions end to end", () => {
     );
     await idle();
 
-    expect(await store.isFresh(id, { runId, afterSeq: end?.seq as number })).toBe(true);
+    expect(
+      await withOrgScope(orgId, () => store.isFresh(id, { runId, afterSeq: end?.seq as number })),
+    ).toBe(true);
     const back = await open(id);
     await back.until((m) => m.some((x) => x.event === "suggestion"), 10_000, "suggestion frame");
     expect(suggestionsIn(back.messages)).toEqual([
@@ -533,7 +535,11 @@ describe("prompt suggestions end to end", () => {
     // the held call was sent and billed, but its text was never stored or sent
     expect((await suggestionUsage(id)).length).toBeGreaterThanOrEqual(1);
     const store = k.app.get(PromptSuggestionStore);
-    expect(await store.isFresh(id, { runId: oldRun, afterSeq: first?.seq as number })).toBe(false);
+    expect(
+      await withOrgScope(orgId, () =>
+        store.isFresh(id, { runId: oldRun, afterSeq: first?.seq as number }),
+      ),
+    ).toBe(false);
     const stored = await store.get(id);
     if (stored !== null) expect(stored.runId).not.toBe(oldRun);
     await drained(id, live);

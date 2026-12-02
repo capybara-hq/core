@@ -8,6 +8,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
 import type { PersonFieldSpec } from "../../src/platform/person-fields.js";
@@ -135,21 +136,23 @@ const svc = () => k.app.get(ApprovalsService);
 function requestSecureInput(
   over: { callId?: string; attempt?: number; fields?: PersonFieldSpec[] } = {},
 ): Promise<ApprovalRecord> {
-  return svc().requestSecureInput({
-    attempt: over.attempt ?? 1,
-    orgId,
-    conversationId,
-    runId,
-    step: 1,
-    callId: over.callId ?? `c-${randomUUID().slice(0, 8)}`,
-    toolKey: "Platform:platform.probe",
-    specHash: "hash-1",
-    connectorId: null,
-    input: { action: "call", operation: "platform.probe", params: { askPerson: ["apiKey"] } },
-    requestedFor: person.account.id,
-    target: TARGET,
-    personFields: over.fields ?? FIELDS,
-  });
+  return withOrgScope(orgId, () =>
+    svc().requestSecureInput({
+      attempt: over.attempt ?? 1,
+      orgId,
+      conversationId,
+      runId,
+      step: 1,
+      callId: over.callId ?? `c-${randomUUID().slice(0, 8)}`,
+      toolKey: "Platform:platform.probe",
+      specHash: "hash-1",
+      connectorId: null,
+      input: { action: "call", operation: "platform.probe", params: { askPerson: ["apiKey"] } },
+      requestedFor: person.account.id,
+      target: TARGET,
+      personFields: over.fields ?? FIELDS,
+    }),
+  );
 }
 
 const base = () => `/api/v1/orgs/${orgId}/approvals`;
@@ -221,23 +224,27 @@ describe("requesting a secure input", () => {
     expect(again.id).toBe(first.id);
     expect(ofType(await eventsOf(db, conversationId), "approval_requested")).toHaveLength(1);
     // a tool approval of the same call is not a secure input
-    await svc().request({
-      orgId,
-      conversationId,
-      runId,
-      step: 1,
-      callId,
-      attempt: 3,
-      toolKey: "Platform:platform.probe",
-      specHash: "hash-1",
-      connectorId: null,
-      input: {},
-      requestedFor: person.account.id,
-      approverRole: null,
-    });
+    await withOrgScope(orgId, () =>
+      svc().request({
+        orgId,
+        conversationId,
+        runId,
+        step: 1,
+        callId,
+        attempt: 3,
+        toolKey: "Platform:platform.probe",
+        specHash: "hash-1",
+        connectorId: null,
+        input: {},
+        requestedFor: person.account.id,
+        approverRole: null,
+      }),
+    );
     const second = await requestSecureInput({ callId, attempt: 2 });
-    expect((await svc().secureInputForCall(runId, callId))?.id).toBe(second.id);
-    expect(await svc().secureInputForCall(runId, "c-none")).toBeNull();
+    expect((await withOrgScope(orgId, () => svc().secureInputForCall(runId, callId)))?.id).toBe(
+      second.id,
+    );
+    expect(await withOrgScope(orgId, () => svc().secureInputForCall(runId, "c-none"))).toBeNull();
     // an attempt another kind already holds is never returned as a secure input
     await expect(requestSecureInput({ callId, attempt: 3 })).rejects.toThrow();
   });
@@ -377,19 +384,21 @@ describe("submitting and cancelling a secure input", () => {
   });
 
   it("a tool approval without person fields still refuses inputs", async () => {
-    const t = await svc().request({
-      orgId,
-      conversationId,
-      runId,
-      step: 1,
-      callId: "c-tool",
-      toolKey: "Platform:platform.probe",
-      specHash: "hash-1",
-      connectorId: null,
-      input: {},
-      requestedFor: person.account.id,
-      approverRole: null,
-    });
+    const t = await withOrgScope(orgId, () =>
+      svc().request({
+        orgId,
+        conversationId,
+        runId,
+        step: 1,
+        callId: "c-tool",
+        toolKey: "Platform:platform.probe",
+        specHash: "hash-1",
+        connectorId: null,
+        input: {},
+        requestedFor: person.account.id,
+        approverRole: null,
+      }),
+    );
     const res = await submit(t.id, { apiKey: value("np") });
     expect(res.statusCode, res.body).toBe(400);
     expect(errorOf(res).code).toBe("approval.inputs_not_expected");

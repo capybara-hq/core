@@ -101,10 +101,12 @@ async function escalated(
       .where("id", "=", f.conversationId)
       .execute();
   const step = () =>
-    k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep(f.ctx),
+    withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep(f.ctx),
+      ),
     );
   const results = async () =>
     (
@@ -121,23 +123,25 @@ async function escalated(
   /** A second call of the same run, at the next step (the model's next tool call). */
   const nextCall = async (next: Record<string, unknown>) => {
     const callId = randomUUID();
-    await k.app.get(EventLog).append(f.conversationId, [
-      {
-        type: "assistant_message",
-        runId: f.runId,
-        idemKey: assistantIdemKey(f.runId, 2),
-        payload: {
-          step: 2,
-          stopReason: "tool_use",
-          content: [{ type: "tool_call", id: callId, name: "Bash", input: next }],
+    return withOrgScope(f.orgId, async () => {
+      await k.app.get(EventLog).append(f.conversationId, [
+        {
+          type: "assistant_message",
+          runId: f.runId,
+          idemKey: assistantIdemKey(f.runId, 2),
+          payload: {
+            step: 2,
+            stopReason: "tool_use",
+            content: [{ type: "tool_call", id: callId, name: "Bash", input: next }],
+          },
         },
-      },
-    ]);
-    return k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep({ ...f.ctx, step: 2 }),
-    );
+      ]);
+      return k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep({ ...f.ctx, step: 2 }),
+      );
+    });
   };
   return { ...f, step, results, nextCall };
 }
@@ -973,10 +977,12 @@ it("another member's run in the owner's conversation never escalates on the owne
     .set({ trigger_account_id: other })
     .where("id", "=", f.runId)
     .execute();
-  await k.app.get(RunExecution).withClaim(
-    f.claim,
-    () => true,
-    () => k.app.get(ToolPipeline).runStep({ ...f.ctx, accountId: other, role: "member" }),
+  await withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      f.claim,
+      () => true,
+      () => k.app.get(ToolPipeline).runStep({ ...f.ctx, accountId: other, role: "member" }),
+    ),
   );
   expect(f.effects()).toBe(0);
   expect(await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId)).toBeNull();
@@ -1019,35 +1025,39 @@ async function subAgentCall(f: Awaited<ReturnType<typeof escalated>>) {
       trigger_seq: 0,
     })
     .execute();
-  await k.app.get(EventLog).append(childId, [
-    {
-      type: "assistant_message",
-      runId: childRunId,
-      idemKey: assistantIdemKey(childRunId, 1),
-      payload: {
-        step: 1,
-        stopReason: "tool_use",
-        content: [{ type: "tool_call", id: childCall, name: "Bash", input: ESCALATED }],
+  await withOrgScope(f.orgId, () =>
+    k.app.get(EventLog).append(childId, [
+      {
+        type: "assistant_message",
+        runId: childRunId,
+        idemKey: assistantIdemKey(childRunId, 1),
+        payload: {
+          step: 1,
+          stopReason: "tool_use",
+          content: [{ type: "tool_call", id: childCall, name: "Bash", input: ESCALATED }],
+        },
       },
-    },
-  ]);
+    ]),
+  );
   const step = () =>
-    k.app.get(RunExecution).withClaim(
-      { ...f.claim, conversationId: childId, runId: childRunId, executionId: childExecution },
-      () => true,
-      () =>
-        k.app.get(ToolPipeline).runStep({
-          ...f.ctx,
-          conversationId: childId,
-          runId: childRunId,
-          parent: {
-            conversationId: f.conversationId,
-            runId: f.runId,
-            callId: f.callId,
-            depth: 0,
-            rootConversationId: f.conversationId,
-          },
-        }),
+    withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        { ...f.claim, conversationId: childId, runId: childRunId, executionId: childExecution },
+        () => true,
+        () =>
+          k.app.get(ToolPipeline).runStep({
+            ...f.ctx,
+            conversationId: childId,
+            runId: childRunId,
+            parent: {
+              conversationId: f.conversationId,
+              runId: f.runId,
+              callId: f.callId,
+              depth: 0,
+              rootConversationId: f.conversationId,
+            },
+          }),
+      ),
     );
   return { conversationId: childId, runId: childRunId, callId: childCall, step };
 }

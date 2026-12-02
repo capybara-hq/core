@@ -11,6 +11,7 @@ import { createDb } from "../../src/db/pool.js";
 import { FileDeliveries } from "../../src/files/deliveries.js";
 import { LibraryFilesService } from "../../src/files/library-files.service.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { FileCardDetail, ResolvedFile } from "../../src/platform/file-ref.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
@@ -263,26 +264,28 @@ describe("acceptance: files instead of uploads", () => {
       .where("conversation_id", "=", conv)
       .executeTakeFirstOrThrow();
     // what Deliver stores for /workspace/out/weekly-report.zip (the zip extension's type)
-    const [delivered] = await storeArtifacts(
-      { deliveries: k.app.get(FileDeliveries), eventLog: k.app.get(EventLog) },
-      {
-        orgId,
-        accountId: rootId,
-        agentId,
-        conversationId: conv,
-        rootConversationId: conv,
-        runId: runRow.id,
-        callId: `call-${randomUUID().slice(0, 8)}`,
-        signal: new AbortController().signal,
-      } as unknown as BuiltinCallContext,
-      [
+    const [delivered] = await withOrgScope(orgId, () =>
+      storeArtifacts(
+        { deliveries: k.app.get(FileDeliveries), eventLog: k.app.get(EventLog) },
         {
-          name: "weekly-report.zip",
-          contentType: "application/zip",
-          data: skillZip("weekly-report"),
-          sourcePath: "/workspace/out/weekly-report.zip",
-        },
-      ],
+          orgId,
+          accountId: rootId,
+          agentId,
+          conversationId: conv,
+          rootConversationId: conv,
+          runId: runRow.id,
+          callId: `call-${randomUUID().slice(0, 8)}`,
+          signal: new AbortController().signal,
+        } as unknown as BuiltinCallContext,
+        [
+          {
+            name: "weekly-report.zip",
+            contentType: "application/zip",
+            data: skillZip("weekly-report"),
+            sourcePath: "/workspace/out/weekly-report.zip",
+          },
+        ],
+      ),
     );
     const { file, summary, result } = await confirmed(conv, 2, "skills.create-from-file", {
       file: { fileId: delivered?.artifactId },
@@ -502,19 +505,21 @@ describe("files.add: a conversation file into the person's files", () => {
       .select("id")
       .where("conversation_id", "=", conv)
       .executeTakeFirstOrThrow();
-    const [out] = await storeArtifacts(
-      { deliveries: k.app.get(FileDeliveries), eventLog: k.app.get(EventLog) },
-      {
-        orgId,
-        accountId: rootId,
-        agentId,
-        conversationId: conv,
-        rootConversationId: conv,
-        runId: runRow.id,
-        callId: `call-${randomUUID().slice(0, 8)}`,
-        signal: new AbortController().signal,
-      } as unknown as BuiltinCallContext,
-      [{ name, contentType, data: bytes, sourcePath: `/workspace/out/${name}` }],
+    const [out] = await withOrgScope(orgId, () =>
+      storeArtifacts(
+        { deliveries: k.app.get(FileDeliveries), eventLog: k.app.get(EventLog) },
+        {
+          orgId,
+          accountId: rootId,
+          agentId,
+          conversationId: conv,
+          rootConversationId: conv,
+          runId: runRow.id,
+          callId: `call-${randomUUID().slice(0, 8)}`,
+          signal: new AbortController().signal,
+        } as unknown as BuiltinCallContext,
+        [{ name, contentType, data: bytes, sourcePath: `/workspace/out/${name}` }],
+      ),
     );
     return { conv, fileId: out?.artifactId as string };
   }

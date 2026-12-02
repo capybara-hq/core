@@ -314,15 +314,15 @@ async function dispatch(
   prompt: string,
   description = "Helper",
 ): Promise<{ childId: string; childRunId: string }> {
-  const out = await k.app
-    .get(SubagentsService)
-    .dispatch({ ctx, callId, input: { description, prompt } });
+  const out = await withOrgScope(ctx.orgId, () =>
+    k.app.get(SubagentsService).dispatch({ ctx, callId, input: { description, prompt } }),
+  );
   if (out.kind !== "dispatched") throw new Error(out.content);
   return { childId: out.childConversationId, childRunId: out.childRunId };
 }
 
 const send = (ctx: ToolStepContext, callId: string, to: string, text: string) =>
-  k.app.get(SubagentMessages).toChild(ctx, callId, to, text);
+  withOrgScope(ctx.orgId, () => k.app.get(SubagentMessages).toChild(ctx, callId, to, text));
 
 type RunRow = { id: string; status: string; trigger_seq: string; budget_run_id: string | null };
 const runRows = (conversationId: string): Promise<RunRow[]> =>
@@ -667,7 +667,9 @@ describe("SendMessage to a sub-agent", () => {
       },
     };
     const callId = ofType(child, "tool_result")[0]?.payload.callId as string;
-    await k.app.get(SubagentMessages).toParent(childCtx, "note", "NOTE: halfway", callId);
+    await withOrgScope(childCtx.orgId, () =>
+      k.app.get(SubagentMessages).toParent(childCtx, "note", "NOTE: halfway", callId),
+    );
     expect(ofType(await eventsOf(db, conv), "subagent_delivery")).toHaveLength(2);
     // the child was offered both message tools; the audit names SendMessage
     const req = childRequests("note-task: go")[0];
@@ -766,12 +768,12 @@ describe("SendMessage to a sub-agent", () => {
       redis.disconnect();
     }
     // the job's body, when its delay ends
-    expect(await k.app.get(RunQueue).ensureRun(childId)).not.toBeNull();
+    expect(await withOrgScope(orgId, () => k.app.get(RunQueue).ensureRun(childId))).not.toBeNull();
     const rows = await settled(childId, 2);
     expect(Number(rows[1]?.trigger_seq)).toBe(message?.seq);
     expect(finalText(await eventsOf(db, childId), rows[1]?.id as string)).toBe("late seen");
     // consumed now: a second firing starts nothing
-    expect(await k.app.get(RunQueue).ensureRun(childId)).toBeNull();
+    expect(await withOrgScope(orgId, () => k.app.get(RunQueue).ensureRun(childId))).toBeNull();
   });
 
   it("a run started from a message holds its sub-agent's concurrency slot", async () => {
@@ -784,9 +786,13 @@ describe("SendMessage to a sub-agent", () => {
     // the message's run (no dispatch row of its own) is working now
     await waiting("late-hold");
     expect((await runRows(childId)).map((r) => r.status)).toEqual(["completed", "running"]);
-    const out = await k.app
-      .get(SubagentsService)
-      .dispatch({ ctx, callId: "c2", input: { description: "Another", prompt: "quick-task: x" } });
+    const out = await withOrgScope(ctx.orgId, () =>
+      k.app.get(SubagentsService).dispatch({
+        ctx,
+        callId: "c2",
+        input: { description: "Another", prompt: "quick-task: x" },
+      }),
+    );
     expect(out).toEqual({ kind: "refused", content: AGENT_REFUSALS.tooManyConcurrent(1) });
     release("late-hold");
     await settled(childId, 2);
@@ -922,11 +928,13 @@ describe("SubagentHandback", () => {
   /** Dispatches the reporting child and waits for its finish (`subagent_finished`). */
   async function reported() {
     const { conv, ctx } = await parentRun();
-    const out = await k.app.get(SubagentsService).dispatch({
-      ctx,
-      callId: "c1",
-      input: { description: "Reporter", prompt: "hb-task: report back" },
-    });
+    const out = await withOrgScope(ctx.orgId, () =>
+      k.app.get(SubagentsService).dispatch({
+        ctx,
+        callId: "c1",
+        input: { description: "Reporter", prompt: "hb-task: report back" },
+      }),
+    );
     if (out.kind !== "dispatched") throw new Error(out.content);
     await subagentFinishes(db, conv, 1);
     return { conv, childId: out.childConversationId, childRunId: out.childRunId };
@@ -994,11 +1002,13 @@ describe("SubagentHandback", () => {
 
   it("a fork invocation's child is refused a handback: its final reply is the report", async () => {
     const { conv, ctx } = await parentRun();
-    const out = await k.app.get(SubagentsService).dispatch({
-      ctx,
-      callId: "c1",
-      input: { description: "Forked", prompt: "plain task" },
-    });
+    const out = await withOrgScope(ctx.orgId, () =>
+      k.app.get(SubagentsService).dispatch({
+        ctx,
+        callId: "c1",
+        input: { description: "Forked", prompt: "plain task" },
+      }),
+    );
     if (out.kind !== "dispatched") throw new Error(out.content);
     await finishedDeliveries(db, conv, 1);
     // mark its dispatch a fork invocation's (phase D `for_skill`)
@@ -1022,13 +1032,21 @@ describe("SubagentHandback", () => {
       },
     };
     const messages = k.app.get(SubagentMessages);
-    expect(await messages.toParent(childCtx, "report", "REPORT", "h1")).toEqual({
+    expect(
+      await withOrgScope(childCtx.orgId, () =>
+        messages.toParent(childCtx, "report", "REPORT", "h1"),
+      ),
+    ).toEqual({
       content: HANDBACK_FORK_TEXT,
       isError: true,
     });
-    expect((await messages.toChild(childCtx, "h2", "parent", "a note")).content).toBe(
-      HANDBACK_FORK_TEXT,
-    );
+    expect(
+      (
+        await withOrgScope(childCtx.orgId, () =>
+          messages.toChild(childCtx, "h2", "parent", "a note"),
+        )
+      ).content,
+    ).toBe(HANDBACK_FORK_TEXT);
     expect(ofType(await eventsOf(db, conv), "subagent_delivery")).toHaveLength(before);
     // and it is offered neither tool to reach its parent
     const tools = await withOrgScope(orgId, () =>
@@ -1050,7 +1068,9 @@ describe("SubagentHandback", () => {
     ).toEqual([[childRunId, "completed"]]);
     expect(ofType(events, "subagent_delivery").map((d) => d.payload.kind)).toEqual(["report"]);
     // a second finisher (a stop, the sweep) writes nothing more
-    expect(await k.app.get(SubagentDeliveries).childFinished(childRunId)).toBe(false);
+    expect(
+      await withOrgScope(orgId, () => k.app.get(SubagentDeliveries).childFinished(childRunId)),
+    ).toBe(false);
     expect((await eventsOf(db, conv)).length).toBe(events.length);
     const report = ofType(await eventsOf(db, conv), "subagent_delivery").find(
       (d) => d.payload.kind === "report",

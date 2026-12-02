@@ -161,16 +161,18 @@ describe("extension tools by conversation source", () => {
     await setSource(conv, "channel_dm");
     // Seed the already-authorized channel message directly. The HTTP entrance always checks
     // conversation ownership; this test exercises the runtime's independent trigger identity.
-    await k.app.get(EventLog).append(conv, [
-      {
-        type: "user_message",
-        payload: {
-          content: [{ type: "text", text: CALL }],
-          authorAccountId: memberId,
+    await withOrgScope(orgId, async () => {
+      await k.app.get(EventLog).append(conv, [
+        {
+          type: "user_message",
+          payload: {
+            content: [{ type: "text", text: CALL }],
+            authorAccountId: memberId,
+          },
         },
-      },
-    ]);
-    await k.app.get(RunQueue).ensureRun(conv);
+      ]);
+      await k.app.get(RunQueue).ensureRun(conv);
+    });
     await waitForTerminal(db, conv, 1, 20_000);
     const result = (await eventsOf(db, conv)).find(
       (e) => e.type === "tool_result" && e.payload.toolKey === KEY,

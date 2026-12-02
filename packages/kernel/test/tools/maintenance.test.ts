@@ -263,7 +263,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       { flush: async (d) => void calls.push(["automation-coalesce", d]) },
       {
         fire: async (d) => {
-          calls.push(["idle-compaction", d]);
+          calls.push(["idle-compaction", d, currentScope()]);
           return "obsolete";
         },
       },
@@ -299,9 +299,9 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     const pair = { orgId: "o", automationId: "a1", subjectKey: "item-0123456789abcdef" };
     await processor.process(job("automation-coalesce", pair));
     const idle = {
-      orgId: "o",
-      conversationId: "c5",
-      runId: "r5",
+      orgId: "stale-owner",
+      conversationId: conv,
+      runId: run,
       armedSeq: 9,
       cacheCallSeq: 7,
       expiresAt: 1,
@@ -341,7 +341,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       ["conversation-notice", "o", "n1", 5_000],
       ["trigger-dispatch", { orgId: "o", eventId: "e1" }],
       ["automation-coalesce", pair],
-      ["idle-compaction", idle],
+      ["idle-compaction", { ...idle, orgId: seed.orgId }, { kind: "org", orgId: seed.orgId }],
       ["loopback-refresh", loopback],
       ["periodic", "sandbox-suspend-idle"],
     ]);

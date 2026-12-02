@@ -23,6 +23,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { FileDeliveries } from "../../src/files/deliveries.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { openBarrier, scriptRules } from "../fixtures/plugins/model-script/index.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -422,42 +423,44 @@ describe("automation channel delivery (spec §8)", () => {
     const artifactId = randomUUID();
     const png = Buffer.from(FAKE_PNG_BASE64, "base64");
     const deliveries = k.app.get(FileDeliveries);
-    const blob = await deliveries.ensureBlob(
-      orgId,
-      createHash("sha256").update(png).digest("hex"),
-      png,
-      { contentType: "image/png", signal: AbortSignal.timeout(10_000) },
-    );
-    const [ev] = await deliveries.appendDelivered(
-      orgId,
-      conv,
-      [
-        {
-          type: "artifact_created",
-          payload: {
-            artifactId,
-            fileId: artifactId,
+    const [ev] = await withOrgScope(orgId, async () => {
+      const blob = await deliveries.ensureBlob(
+        orgId,
+        createHash("sha256").update(png).digest("hex"),
+        png,
+        { contentType: "image/png", signal: AbortSignal.timeout(10_000) },
+      );
+      return deliveries.appendDelivered(
+        orgId,
+        conv,
+        [
+          {
+            type: "artifact_created",
+            payload: {
+              artifactId,
+              fileId: artifactId,
+              name: "chart.png",
+              contentType: "image/png",
+              size: png.byteLength,
+              objectKey: blob.objectKey,
+              sourcePath: "/workspace/chart.png",
+              callId: "call-chart",
+            },
+          },
+        ],
+        [
+          {
+            id: artifactId,
+            blobId: blob.id,
             name: "chart.png",
             contentType: "image/png",
             size: png.byteLength,
-            objectKey: blob.objectKey,
+            origin: "delivered",
             sourcePath: "/workspace/chart.png",
-            callId: "call-chart",
           },
-        },
-      ],
-      [
-        {
-          id: artifactId,
-          blobId: blob.id,
-          name: "chart.png",
-          contentType: "image/png",
-          size: png.byteLength,
-          origin: "delivered",
-          sourcePath: "/workspace/chart.png",
-        },
-      ],
-    );
+        ],
+      );
+    });
     const seq = (ev as { seq: number }).seq;
     const file = await waitFor(
       async () => im.sentFiles.slice(filesBefore).find((f) => f.target.chatId === "grp-files"),

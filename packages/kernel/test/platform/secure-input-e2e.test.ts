@@ -8,6 +8,7 @@ import { z } from "zod";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { FILE_CHANGED_TEXT, FileRefSchema } from "../../src/platform/file-ref.js";
 import { defineOperation, type PlatformOperation } from "../../src/platform/operation.js";
@@ -567,7 +568,7 @@ describe("secure input outcomes", () => {
     const si = await pending(convId, "secure_input");
     await sql`UPDATE capybara.approvals SET expires_at = now(), created_at = now() - interval '24 hours'
       WHERE id = ${si.id}`.execute(db);
-    await k.app.get(Waits).expire("approval", si.id);
+    await withOrgScope(orgId, () => k.app.get(Waits).expire("approval", si.id));
     await settled(convId);
     const result = await lastResult(convId);
     expect(result).toMatchObject({ isError: true, content: secureInputExpiredText(si.id, 24) });
@@ -701,7 +702,7 @@ describe("leaked values", () => {
     const { convId, si } = await leakedRequest("sk-leak-expire-Bt63Wn18");
     await sql`UPDATE capybara.approvals SET expires_at = now(), created_at = now() - interval '24 hours'
       WHERE id = ${si.id}`.execute(db);
-    await k.app.get(Waits).expire("approval", si.id);
+    await withOrgScope(orgId, () => k.app.get(Waits).expire("approval", si.id));
     await waitForTerminal(db, convId, 2, 30_000);
     expect(await lastResult(convId)).toMatchObject({
       isError: true,

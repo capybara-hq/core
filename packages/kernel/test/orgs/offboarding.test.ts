@@ -202,29 +202,32 @@ beforeEach(async () => {
     connectorId,
     input: {},
   };
-  const approval = await k.app.get(ApprovalsService).request({
-    ...base,
-    callId: "c1",
-    requestedFor: leaver.id,
-    approverRole: null,
-  });
-  // 按角色升级的审批不是「其作为 requested_for」的：事务内不取消，随运行中止才取消
-  const roleApproval = await k.app.get(ApprovalsService).request({
-    ...base,
-    callId: "c2",
-    requestedFor: null,
-    approverRole: "admin",
-  });
-  const question = await k.app.get(QuestionsService).ask({
-    orgId,
-    conversationId,
-    runId,
-    step: 1,
-    callId: "c3",
-    attempt: 1,
-    toolKey: "AskUserQuestion",
-    form: { title: "Q", fields: [{ key: "x", label: "X", schema: { type: "string" } }] },
-    state: null,
+  const [approval, roleApproval, question] = await withOrgScope(orgId, async () => {
+    const a = await k.app.get(ApprovalsService).request({
+      ...base,
+      callId: "c1",
+      requestedFor: leaver.id,
+      approverRole: null,
+    });
+    // Role-escalated approvals are not requested_for this user: left pending in the tx and cancelled when the run stops
+    const r = await k.app.get(ApprovalsService).request({
+      ...base,
+      callId: "c2",
+      requestedFor: null,
+      approverRole: "admin",
+    });
+    const q = await k.app.get(QuestionsService).ask({
+      orgId,
+      conversationId,
+      runId,
+      step: 1,
+      callId: "c3",
+      attempt: 1,
+      toolKey: "AskUserQuestion",
+      form: { title: "Q", fields: [{ key: "x", label: "X", schema: { type: "string" } }] },
+      state: null,
+    });
+    return [a, r, q] as const;
   });
   await sql`UPDATE capybara.runs SET status = 'waiting' WHERE id = ${runId}`.execute(raw);
   // 此人在另一组织里等待中的运行：离职处理不碰
@@ -441,10 +444,14 @@ describe("离职处理", () => {
     expect(await isMember(f.orgId, f.owner.id)).toBe(true);
   });
 
-  it("offboard：非成员 → member.not_found", async () => {
+  it("offboard: non-member → member.not_found", async () => {
     const off = k.app.get(Offboarding);
     expect(
-      await codeOf(kernelTransaction(k, () => off.offboard(f.orgId, randomUUID(), "directory"))),
+      await codeOf(
+        withOrgScope(f.orgId, () =>
+          kernelTransaction(k, () => off.offboard(f.orgId, randomUUID(), "directory")),
+        ),
+      ),
     ).toBe("member.not_found");
   });
 });
@@ -524,16 +531,18 @@ describe("修复轮 1：离职中止此人在该组织进行中的运行", () =>
   it("the offboard transaction owes the stop; the run-stop job stops the run once", async () => {
     // read in the transaction: after the commit the fast path delivers the row at once. Only this
     // org's rows: an earlier test's row stays until the pass that added its job commits
-    const owed = await kernelTransaction(k, async () => {
-      await k.app.get(Offboarding).offboard(f.orgId, f.leaver.id, "directory");
-      return k.app
-        .get(KernelDb)
-        .selectFrom("outbox")
-        .select(["job_name", "job_id", "data"])
-        .where("job_name", "=", RUN_STOP_JOB)
-        .where("org_id", "=", f.orgId)
-        .execute();
-    });
+    const owed = await withOrgScope(f.orgId, () =>
+      kernelTransaction(k, async () => {
+        await k.app.get(Offboarding).offboard(f.orgId, f.leaver.id, "directory");
+        return k.app
+          .get(KernelDb)
+          .selectFrom("outbox")
+          .select(["job_name", "job_id", "data"])
+          .where("job_name", "=", RUN_STOP_JOB)
+          .where("org_id", "=", f.orgId)
+          .execute();
+      }),
+    );
     // only the approvals the person decides are cancelled in the transaction
     expect(await status("approvals", f.approvalId)).toBe("cancelled");
     expect(owed).toEqual([
@@ -636,10 +645,12 @@ describe("修复波 W1：离职补漏", () => {
     await sql`INSERT INTO capybara.tool_grants (org_id, account_id, agent_id, tool_key, spec_hash)
       VALUES (${f.orgId}, ${f.leaver.id}, ${f.agentId}, 'mcp__docs__create_doc', 'h')`.execute(raw);
     await expect(
-      kernelTransaction(k, async () => {
-        await k.app.get(Offboarding).offboard(f.orgId, f.leaver.id, "removed");
-        throw new Error("boom");
-      }),
+      withOrgScope(f.orgId, () =>
+        kernelTransaction(k, async () => {
+          await k.app.get(Offboarding).offboard(f.orgId, f.leaver.id, "removed");
+          throw new Error("boom");
+        }),
+      ),
     ).rejects.toThrow("boom");
     expect(await archived(t1)).toBe(false);
     expect(await db.selectFrom("tool_grants").select("account_id").execute()).toHaveLength(1);
@@ -676,23 +687,27 @@ describe("修复波 W1：通讯录排除（Ruling A20）", () => {
     expect(await exclusions(f.otherOrgId)).toEqual([]);
   });
 
-  it("通讯录同步自己判定离职（reason = directory）不写排除", async () => {
+  it("directory-initiated offboarding (reason = directory) writes no exclusion", async () => {
     await fromDirectory(f.leaver.id);
-    await kernelTransaction(k, () =>
-      k.app.get(Offboarding).offboard(f.orgId, f.leaver.id, "directory"),
+    await withOrgScope(f.orgId, () =>
+      kernelTransaction(k, () =>
+        k.app.get(Offboarding).offboard(f.orgId, f.leaver.id, "directory"),
+      ),
     );
     expect(await exclusions(f.orgId)).toEqual([]);
   });
 
-  it("离职事务回滚 → 排除也不写", async () => {
+  it("offboarding transaction rollback writes no exclusion", async () => {
     await fromDirectory(f.leaver.id);
     await expect(
-      kernelTransaction(k, async () => {
-        await k.app.get(Offboarding).offboard(f.orgId, f.leaver.id, "removed", {
-          actorAccountId: f.owner.id,
-        });
-        throw new Error("boom");
-      }),
+      withOrgScope(f.orgId, () =>
+        kernelTransaction(k, async () => {
+          await k.app.get(Offboarding).offboard(f.orgId, f.leaver.id, "removed", {
+            actorAccountId: f.owner.id,
+          });
+          throw new Error("boom");
+        }),
+      ),
     ).rejects.toThrow("boom");
     expect(await exclusions(f.orgId)).toEqual([]);
   });

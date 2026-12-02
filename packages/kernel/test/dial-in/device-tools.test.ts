@@ -255,34 +255,35 @@ describe("a dial-in device through the sandbox tools", () => {
       managedDeviceContext: k.app.get(ManagedDeviceContextRecorder),
     };
     const tools = sandboxTools(deps);
-    return async (name: string, input: Record<string, unknown>): Promise<unknown> => {
-      const tool = tools.find((t) => t.spec.name === name) as BuiltinTool;
-      const callId = randomUUID();
-      await k.app.get(EventLog).append(conversationId, [
-        {
-          type: "tool_call_started",
-          runId,
-          idemKey: `started:${callId}`,
-          payload: { step: 1, callId, toolKey: name, specHash: "test" },
-        } as never,
-      ]);
-      return k.app.get(RunExecution).withClaim(
-        claim,
-        () => true,
-        () =>
-          tool.run(input, {
-            orgId,
-            conversationId,
-            rootConversationId: conversationId,
+    return async (name: string, input: Record<string, unknown>): Promise<unknown> =>
+      withOrgScope(orgId, async () => {
+        const tool = tools.find((t) => t.spec.name === name) as BuiltinTool;
+        const callId = randomUUID();
+        await k.app.get(EventLog).append(conversationId, [
+          {
+            type: "tool_call_started",
             runId,
-            callId,
-            accountId: m.accountId,
-            agentId,
-            signal: AbortSignal.timeout(60_000),
-            executionClaim: claim,
-          } as BuiltinCallContext),
-      );
-    };
+            idemKey: `started:${callId}`,
+            payload: { step: 1, callId, toolKey: name, specHash: "test" },
+          } as never,
+        ]);
+        return k.app.get(RunExecution).withClaim(
+          claim,
+          () => true,
+          () =>
+            tool.run(input, {
+              orgId,
+              conversationId,
+              rootConversationId: conversationId,
+              runId,
+              callId,
+              accountId: m.accountId,
+              agentId,
+              signal: AbortSignal.timeout(60_000),
+              executionClaim: claim,
+            } as BuiltinCallContext),
+        );
+      });
   }
 
   const toolError = async (p: Promise<unknown>): Promise<string> => {

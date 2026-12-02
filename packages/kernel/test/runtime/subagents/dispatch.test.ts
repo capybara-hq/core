@@ -744,18 +744,20 @@ describe("dispatch idempotency under the parent run lock", () => {
       return true;
     }),
   });
+  const dispatchIn = (args: Parameters<typeof dispatchSubagent>[1]) =>
+    withOrgScope(orgId, () => dispatchSubagent(deps(), args));
   const input = { description: "Task", prompt: "gp-task: twice" };
 
   it("the same call dispatched twice, in turn and at once: one child, the same childRunId", async () => {
     owed.length = 0;
     const { conv, ctx } = await parentRun();
-    const first = await dispatchSubagent(deps(), { ctx, callId: "c1", input });
-    const again = await dispatchSubagent(deps(), { ctx, callId: "c1", input });
+    const first = await dispatchIn({ ctx, callId: "c1", input });
+    const again = await dispatchIn({ ctx, callId: "c1", input });
     expect(first.kind).toBe("dispatched");
     expect(again).toEqual(first);
     const both = await Promise.all([
-      dispatchSubagent(deps(), { ctx, callId: "c2", input }),
-      dispatchSubagent(deps(), { ctx, callId: "c2", input }),
+      dispatchIn({ ctx, callId: "c2", input }),
+      dispatchIn({ ctx, callId: "c2", input }),
     ]);
     expect(both[0].kind).toBe("dispatched");
     expect(both[1]).toEqual(both[0]);
@@ -818,14 +820,14 @@ describe("dispatch idempotency under the parent run lock", () => {
       stopped.abort();
       const before = (await children(ctx.conversationId)).length;
       expect(
-        await dispatchSubagent(deps(), {
+        await dispatchIn({
           ctx: { ...ctx, agent, signal: stopped.signal },
           callId: "c-stopped",
           input,
         }),
       ).toEqual({ kind: "refused", content: AGENT_REFUSALS.notAvailableHere });
       expect(await children(ctx.conversationId)).toHaveLength(before);
-      const out = await dispatchSubagent(deps(), {
+      const out = await dispatchIn({
         ctx: { ...ctx, agent },
         callId: "c-skill",
         input,
@@ -900,14 +902,14 @@ describe("dispatch idempotency under the parent run lock", () => {
       })
       .execute();
     const call = { toolKey: "agent", authorization: { policy: "allow" }, startedAt: Date.now() };
-    const out = await dispatchSubagent(deps(), { ctx, callId: "old-1", input, call });
+    const out = await dispatchIn({ ctx, callId: "old-1", input, call });
     expect(out).toEqual({
       kind: "dispatched",
       childRunId: childRun,
       childConversationId: childConv,
       content: agentStartedText(childConv),
     });
-    const again = await dispatchSubagent(deps(), { ctx, callId: "old-1", input, call });
+    const again = await dispatchIn({ ctx, callId: "old-1", input, call });
     expect(again).toEqual(out);
     const results = toolResults(await eventsOf(db, conv));
     expect(results.map((r) => r.payload)).toEqual([
@@ -975,43 +977,46 @@ describe("dispatch idempotency under the parent run lock", () => {
       .execute();
     // the child's log as the rc wrote it, and the rc finisher's subagent_finished in the parent
     const log = k.app.get(EventLog);
-    await log.append(childConv, [
-      {
-        type: "user_message",
-        payload: { content: [{ type: "text", text: "task" }], authorAccountId: ownerId },
-      },
-      {
-        type: "run_started",
-        runId: childRun,
-        payload: {
-          agentVersion: 1,
-          model: { provider: "model-script", model: "script-1" },
-          triggerAccountId: ownerId,
+    const r = await withOrgScope(orgId, async () => {
+      await log.append(childConv, [
+        {
+          type: "user_message",
+          payload: { content: [{ type: "text", text: "task" }], authorAccountId: ownerId },
         },
-      },
-      {
-        type: "assistant_message",
-        runId: childRun,
-        payload: {
-          step: 1,
-          content: [{ type: "text", text: "the rc child's report" }],
-          stopReason: "end_turn",
+        {
+          type: "run_started",
+          runId: childRun,
+          payload: {
+            agentVersion: 1,
+            model: { provider: "model-script", model: "script-1" },
+            triggerAccountId: ownerId,
+          },
         },
-      },
-      {
-        type: "run_finished",
-        runId: childRun,
-        payload: { reason: "completed", consumedUpToSeq: 1 },
-      },
-    ] as AppendEvent[]);
-    const r = await childResult(log, row);
-    if (!r) throw new Error("no child result");
-    await log.append(conv, [finishedEvent(row, r.finished)]);
+        {
+          type: "assistant_message",
+          runId: childRun,
+          payload: {
+            step: 1,
+            content: [{ type: "text", text: "the rc child's report" }],
+            stopReason: "end_turn",
+          },
+        },
+        {
+          type: "run_finished",
+          runId: childRun,
+          payload: { reason: "completed", consumedUpToSeq: 1 },
+        },
+      ] as AppendEvent[]);
+      const res = await childResult(log, row);
+      if (!res) throw new Error("no child result");
+      await log.append(conv, [finishedEvent(row, res.finished)]);
+      return res;
+    });
     const call = { toolKey: "agent", authorization: { policy: "allow" }, startedAt: Date.now() };
-    const out = await dispatchSubagent(deps(), { ctx, callId: "old-2", input, call });
+    const out = await dispatchIn({ ctx, callId: "old-2", input, call });
     expect(out).toMatchObject({ kind: "dispatched", childRunId: childRun, content: r.content });
     expect(r.content).toContain("the rc child's report");
-    expect(await dispatchSubagent(deps(), { ctx, callId: "old-2", input, call })).toEqual(out);
+    expect(await dispatchIn({ ctx, callId: "old-2", input, call })).toEqual(out);
     const events = await eventsOf(db, conv);
     expect(toolResults(events).map((e) => e.payload.content)).toEqual([r.content]);
     expect(ofType(events, "subagent_finished")).toHaveLength(1);
@@ -1063,52 +1068,54 @@ describe("dispatch idempotency under the parent run lock", () => {
       .execute();
     const log = k.app.get(EventLog);
     // a background dispatch: the call's immediate result is logged
-    await log.append(conv, [
-      {
-        type: "tool_result",
-        runId,
-        idemKey: `tool_result:${runId}:bg-1`,
-        payload: {
-          step: 1,
-          callId: "bg-1",
-          toolKey: "Agent",
-          content: agentStartedText(childConv),
-          isError: false,
+    await withOrgScope(orgId, async () => {
+      await log.append(conv, [
+        {
+          type: "tool_result",
+          runId,
+          idemKey: `tool_result:${runId}:bg-1`,
+          payload: {
+            step: 1,
+            callId: "bg-1",
+            toolKey: "Agent",
+            content: agentStartedText(childConv),
+            isError: false,
+          },
         },
-      },
-    ] as AppendEvent[]);
-    // the child ended, its delivery not written yet (lost or in flight)
-    await log.append(childConv, [
-      {
-        type: "user_message",
-        payload: { content: [{ type: "text", text: "task" }], authorAccountId: ownerId },
-      },
-      {
-        type: "run_started",
-        runId: childRun,
-        payload: {
-          agentVersion: 1,
-          model: { provider: "model-script", model: "script-1" },
-          triggerAccountId: ownerId,
+      ] as AppendEvent[]);
+      // the child ended, its delivery not written yet (lost or in flight)
+      await log.append(childConv, [
+        {
+          type: "user_message",
+          payload: { content: [{ type: "text", text: "task" }], authorAccountId: ownerId },
         },
-      },
-      {
-        type: "assistant_message",
-        runId: childRun,
-        payload: {
-          step: 1,
-          content: [{ type: "text", text: "the background report" }],
-          stopReason: "end_turn",
+        {
+          type: "run_started",
+          runId: childRun,
+          payload: {
+            agentVersion: 1,
+            model: { provider: "model-script", model: "script-1" },
+            triggerAccountId: ownerId,
+          },
         },
-      },
-      {
-        type: "run_finished",
-        runId: childRun,
-        payload: { reason: "completed", consumedUpToSeq: 1 },
-      },
-    ] as AppendEvent[]);
+        {
+          type: "assistant_message",
+          runId: childRun,
+          payload: {
+            step: 1,
+            content: [{ type: "text", text: "the background report" }],
+            stopReason: "end_turn",
+          },
+        },
+        {
+          type: "run_finished",
+          runId: childRun,
+          payload: { reason: "completed", consumedUpToSeq: 1 },
+        },
+      ] as AppendEvent[]);
+    });
     const call = { toolKey: "Agent", authorization: { policy: "allow" }, startedAt: Date.now() };
-    const out = await dispatchSubagent(deps(), { ctx, callId: "bg-1", input, call });
+    const out = await dispatchIn({ ctx, callId: "bg-1", input, call });
     expect(out).toMatchObject({ kind: "dispatched", content: agentStartedText(childConv) });
     const events = await eventsOf(db, conv);
     expect(toolResults(events).map((e) => e.payload.content)).toEqual([
@@ -1144,7 +1151,7 @@ describe("dispatch idempotency under the parent run lock", () => {
       await held;
     });
     await holding;
-    const dispatch = dispatchSubagent(deps(), { ctx, callId: "c1", input });
+    const dispatch = dispatchIn({ ctx, callId: "c1", input });
     await blockedBy(blockerPid);
     // while the dispatch waits for the conversation row it holds no lock on the run row
     const free = await db.transaction().execute(async (t) =>
@@ -1162,7 +1169,7 @@ describe("dispatch idempotency under the parent run lock", () => {
   it("a parent run that is no longer running dispatches nothing", async () => {
     const { conv, runId, ctx } = await parentRun();
     await db.updateTable("runs").set({ status: "aborted" }).where("id", "=", runId).execute();
-    const out = await dispatchSubagent(deps(), { ctx, callId: "c1", input });
+    const out = await dispatchIn({ ctx, callId: "c1", input });
     expect(out).toEqual({ kind: "refused", content: AGENT_REFUSALS.notAvailableHere });
     expect(await children(conv)).toEqual([]);
   });
@@ -1171,7 +1178,7 @@ describe("dispatch idempotency under the parent run lock", () => {
   // gates and the roster are checked at every message, and an idle child starts again narrowed.
 
   const send = (ctx: ToolStepContext, callId: string, to: string, text: string) =>
-    k.app.get(SubagentMessages).toChild(ctx, callId, to, text);
+    withOrgScope(orgId, () => k.app.get(SubagentMessages).toChild(ctx, callId, to, text));
 
   /** Marks the child run of `out` finished, so a message starts it again. */
   const settle = async (out: { kind: string; childRunId?: string }) => {
@@ -1204,7 +1211,7 @@ describe("dispatch idempotency under the parent run lock", () => {
 
   it("a message to a child that is appending its usage waits for it without a lock cycle (review I1)", async () => {
     const { conv, runId, ctx } = await parentRun();
-    const first = await dispatchSubagent(deps(), { ctx, callId: "c1", input });
+    const first = await dispatchIn({ ctx, callId: "c1", input });
     if (first.kind !== "dispatched") throw new Error("not dispatched");
     const [child] = await children(conv);
     const childId = (child as { id: string }).id;
@@ -1265,7 +1272,7 @@ describe("dispatch idempotency under the parent run lock", () => {
       // a general-purpose child takes the parent's turned-off skills
       disabledSkills: [{ kind: "skill" as const, skillId: "s-kept" }],
     };
-    const first = await dispatchSubagent(deps(), {
+    const first = await dispatchIn({
       ctx: { ...ctx, agent: v1 },
       callId: "c1",
       input,
@@ -1303,7 +1310,7 @@ describe("dispatch idempotency under the parent run lock", () => {
 
   it("a follow-up runs with the tools the parent's current version still has, after its earlier history (final review I1)", async () => {
     const { conv, ctx } = await parentRun();
-    const first = await dispatchSubagent(deps(), { ctx, callId: "c1", input });
+    const first = await dispatchIn({ ctx, callId: "c1", input });
     await settle(first);
     const [child] = await children(conv);
     const childId = (child as { id: string }).id;
@@ -1338,13 +1345,13 @@ describe("dispatch idempotency under the parent run lock", () => {
     const { conv, ctx } = await parentRun();
     const inline = { name: "rev", description: "Reviews", instructions: "Review it." };
     const v1 = { ...ctx.agent, subagents: { inline: [inline] } };
-    const first = await dispatchSubagent(deps(), {
+    const first = await dispatchIn({
       ctx: { ...ctx, agent: v1 },
       callId: "c1",
       input: { ...input, subagent_type: "rev" },
     });
     await settle(first);
-    const general = await dispatchSubagent(deps(), {
+    const general = await dispatchIn({
       ctx: { ...ctx, agent: v1 },
       callId: "c2",
       input,
@@ -1372,8 +1379,8 @@ describe("dispatch idempotency under the parent run lock", () => {
     // P1 with its child C1; P2 (same owner) with its child C2; C3 belongs to another person
     const p1 = await parentRun();
     const p2 = await parentRun();
-    await settle(await dispatchSubagent(deps(), { ctx: p1.ctx, callId: "c1", input }));
-    await settle(await dispatchSubagent(deps(), { ctx: p2.ctx, callId: "c1", input }));
+    await settle(await dispatchIn({ ctx: p1.ctx, callId: "c1", input }));
+    await settle(await dispatchIn({ ctx: p2.ctx, callId: "c1", input }));
     const c1 = ((await children(p1.conv))[0] as { id: string }).id;
     const c2 = ((await children(p2.conv))[0] as { id: string }).id;
     const otherConv = randomUUID();

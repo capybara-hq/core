@@ -686,11 +686,13 @@ it("a platform host list that grows resets Full consent; one that only shrinks k
     activation: { expectedActiveHash: permissionConfigFingerprint(config("allowed", [])) },
   });
   expect((await f.row()).permission_profile).toBe("approve-for-me");
-  const changed = await db
-    .selectFrom("conversation_events")
-    .select("payload")
-    .where("conversation_id", "=", f.conversationId)
-    .where("type", "=", "permission_profile_changed")
-    .execute();
+  const changed = await withOrgScope(f.orgId, () =>
+    db
+      .selectFrom("conversation_events")
+      .select("payload")
+      .where("conversation_id", "=", f.conversationId)
+      .where("type", "=", "permission_profile_changed")
+      .execute(),
+  );
   expect(changed.at(-1)?.payload).toMatchObject({ newProfile: "approve-for-me" });
 });

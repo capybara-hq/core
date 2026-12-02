@@ -151,7 +151,9 @@ describe("reads", () => {
   it("reads the events of a conversation and refuses after together with before", async () => {
     const agent = await agentOf(env.memId);
     const conv = await createConversation(env.memId, agent);
-    await conversations.postUserMessage(env.orgId, conv.id, env.memId, { text: "hello there" });
+    await withOrgScope(env.orgId, () =>
+      conversations.postUserMessage(env.orgId, conv.id, env.memId, { text: "hello there" }),
+    );
     const c = ctxOf(env.memId, agent);
     const out = (await run("conversations.events", { conversationId: conv.id }, c)) as {
       events: { type: string }[];
@@ -182,7 +184,9 @@ describe("personal writes", () => {
       en: `Rename conversation "${conv.id}" to "Q3 report"`,
     });
     await run("conversations.rename", input, c);
-    expect((await conversations.get(env.orgId, conv.id, env.memId)).title).toBe("Q3 report");
+    expect(
+      (await withOrgScope(env.orgId, () => conversations.get(env.orgId, conv.id, env.memId))).title,
+    ).toBe("Q3 report");
   });
 
   it("archive and unarchive move the conversation out of and back into the list", async () => {
@@ -227,7 +231,9 @@ describe("delete", () => {
   it("is never remembered, names the target, and hides the conversation", async () => {
     const agent = await agentOf(env.memId);
     const conv = await createConversation(env.memId, agent);
-    await conversations.rename(env.orgId, conv.id, env.memId, "Old chat");
+    await withOrgScope(env.orgId, () =>
+      conversations.rename(env.orgId, conv.id, env.memId, "Old chat"),
+    );
     const c = ctxOf(env.memId, agent);
     const input = { conversationId: conv.id };
     expect(await classOf("conversations.delete", input, c)).toBe("personal");
@@ -331,7 +337,9 @@ describe("conversation detail reads and abort", () => {
   it("abort asks every time, names the target, and reports no active run", async () => {
     const agent = await agentOf(env.memId);
     const conv = await createConversation(env.memId, agent);
-    await conversations.rename(env.orgId, conv.id, env.memId, "Busy chat");
+    await withOrgScope(env.orgId, () =>
+      conversations.rename(env.orgId, conv.id, env.memId, "Busy chat"),
+    );
     const c = ctxOf(env.memId, agent);
     const input = { conversationId: conv.id };
     expect(await classOf("conversations.abort", input, c)).toBe("personal");

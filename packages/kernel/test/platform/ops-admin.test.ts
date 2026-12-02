@@ -30,6 +30,7 @@ import {
   startKernel,
   type TestKernel,
 } from "../helpers/runs.js";
+import { inTestOperationScope } from "./operation-scope.js";
 
 /**
  * Task 7 of Platform phase 2: the accounts, orgs, admin and models operations against PG with the
@@ -126,19 +127,24 @@ const ctxOf = (accountId: string): OperationContext => ({
 
 const run = (id: string, input: unknown, ctx: OperationContext = ctxOf(rootId)) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
-    throw toToolError(e, (code) => nextStepFor(o.errors, code, "superAdmin"));
-  });
+  return inTestOperationScope(o, ctx, () => o.run(o.input.parse(input), ctx)).catch(
+    (e: unknown) => {
+      throw toToolError(e, (code) => nextStepFor(o.errors, code, "superAdmin"));
+    },
+  );
 };
 
 const precheck = (id: string, input: unknown, ctx: OperationContext = ctxOf(rootId)) => {
   const o = op(id);
-  if (o.precheck === undefined) throw new Error(`${id} has no precheck`);
-  return o.precheck(o.input.parse(input), ctx);
+  const check = o.precheck;
+  if (check === undefined) throw new Error(`${id} has no precheck`);
+  return inTestOperationScope(o, ctx, () => check(o.input.parse(input), ctx));
 };
 
-const summarize = async (id: string, input: unknown, ctx: OperationContext = ctxOf(rootId)) =>
-  op(id).summary?.(op(id).input.parse(input), ctx);
+const summarize = async (id: string, input: unknown, ctx: OperationContext = ctxOf(rootId)) => {
+  const o = op(id);
+  return inTestOperationScope(o, ctx, () => o.summary?.(o.input.parse(input), ctx));
+};
 
 const auditOf = async (action: string, operation: string) => {
   const rows = await db

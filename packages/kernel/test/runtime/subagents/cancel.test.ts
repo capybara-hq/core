@@ -610,7 +610,9 @@ describe("a person's stop of the root stops its whole tree", () => {
       .execute();
     expect(runs).toEqual([{ status: "aborted" }]);
     // the root run's end, seen again (a redelivered job, the failure path), finds nothing to stop
-    expect(await k.app.get(Waits).stopDescendantsOfStopped(parentRun.id)).toBe(0);
+    expect(
+      await withOrgScope(orgId, () => k.app.get(Waits).stopDescendantsOfStopped(parentRun.id)),
+    ).toBe(0);
   });
 
   it("a root run a person stopped stops, at its end, the sub-agents only it knew of; never a later run's", async () => {
@@ -631,7 +633,9 @@ describe("a person's stop of the root stops its whole tree", () => {
       "the next run's child",
     );
     await childrenIn([next], {});
-    expect(await k.app.get(Waits).stopDescendantsOfStopped(parentRun.id)).toBe(0);
+    expect(
+      await withOrgScope(orgId, () => k.app.get(Waits).stopDescendantsOfStopped(parentRun.id)),
+    ).toBe(0);
     expect(await runStatus(db, next.runId)).toBe("running");
   });
 });

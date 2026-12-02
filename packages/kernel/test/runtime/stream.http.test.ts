@@ -18,6 +18,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { reconstructRequest } from "../../src/evals/reconstruct.js";
 import { takeSnapshot, toEvents } from "../../src/evals/snapshot.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { RunDrafts } from "../../src/runtime/run-drafts.js";
 import { ConversationStreams } from "../../src/runtime/stream.js";
@@ -442,12 +443,14 @@ describe("会话 SSE（单副本 api+worker）", () => {
       const ended = once(reader, "end");
       reader.disconnect(false);
       await ended;
-      const [event] = await k.app.get(EventLog).append(convId, [
-        {
-          type: "run_failed",
-          payload: { error: { code: "run.internal", message: "terminal while disconnected" } },
-        },
-      ]);
+      const [event] = await withOrgScope(orgId, () =>
+        k.app.get(EventLog).append(convId, [
+          {
+            type: "run_failed",
+            payload: { error: { code: "run.internal", message: "terminal while disconnected" } },
+          },
+        ]),
+      );
       await reader.connect();
       expect(chunks.join("")).not.toContain("terminal while disconnected");
       await vi.advanceTimersByTimeAsync(100);

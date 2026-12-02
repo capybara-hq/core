@@ -214,13 +214,15 @@ async function seed(opts: { project?: string } = {}) {
     await sql`UPDATE capybara.conversations SET project_name = 'app',
       project_path = ${opts.project} WHERE id = ${s.conversationId}`.execute(raw);
     // the run start's usable snapshot: the binding is the working root only once it is read
-    await k.app.get(EventLog).append(s.conversationId, [
-      {
-        type: "project_root",
-        idemKey: `test_project_root:${s.conversationId}`,
-        payload: { project: "app", root: opts.project, skills: [] },
-      },
-    ]);
+    await withOrgScope(s.orgId, () =>
+      k.app.get(EventLog).append(s.conversationId, [
+        {
+          type: "project_root",
+          idemKey: `test_project_root:${s.conversationId}`,
+          payload: { project: "app", root: opts.project, skills: [] },
+        },
+      ]),
+    );
   }
   const run = await startRun(k, raw, s.conversationId, s.accountId);
   return { ...s, db, deviceId, generation, ...run };
@@ -298,20 +300,22 @@ async function call(
   claim: ExecutionClaim = f.claim,
   stage: Preparation = SKILLS_STAGE,
 ): Promise<SandboxSession> {
-  const { value } = await k.app.get(RunExecution).withClaim(
-    claim,
-    () => true,
-    () =>
-      inSandboxOperations(
-        deps,
-        ctxOf(f, claim),
-        async (s) => {
-          order.push("callback");
-          return s;
-        },
-        // a trusted preparation stage: the provider's prepare runs before the user callback
-        stage,
-      ),
+  const { value } = await withOrgScope(f.orgId, () =>
+    k.app.get(RunExecution).withClaim(
+      claim,
+      () => true,
+      () =>
+        inSandboxOperations(
+          deps,
+          ctxOf(f, claim),
+          async (s) => {
+            order.push("callback");
+            return s;
+          },
+          // a trusted preparation stage: the provider's prepare runs before the user callback
+          stage,
+        ),
+    ),
   );
   return value;
 }
@@ -385,17 +389,19 @@ describe("managed device context writer in the real common.ts route", () => {
 
   it("the same device roots with a different working directory append the current paths", async () => {
     const f = await seed();
-    await k.app.get(EventLog).append(f.conversationId, [
-      {
-        type: "device_paths",
-        payload: {
-          permissionContextVersion: 1,
-          deviceId: f.deviceId,
-          roots: ROOTS,
-          workingRoot: "/previous",
+    await withOrgScope(f.orgId, () =>
+      k.app.get(EventLog).append(f.conversationId, [
+        {
+          type: "device_paths",
+          payload: {
+            permissionContextVersion: 1,
+            deviceId: f.deviceId,
+            roots: ROOTS,
+            workingRoot: "/previous",
+          },
         },
-      },
-    ]);
+      ]),
+    );
     await call(f);
     const paths = await managedPaths(f);
     expect(paths).toHaveLength(2);
@@ -557,16 +563,18 @@ describe("managed device context writer in the real common.ts route", () => {
   it("refuses a claimed call without the run's inherited fence (its org row would follow the authority locks)", async () => {
     const f = await seed();
     const err = await failure(
-      k.app.get(RunExecution).withClaim(
-        f.claim,
-        () => true,
-        () =>
-          // the claim stays in context, the fence does not
-          runOutsideTransaction(() =>
-            inSandboxOperations(depsOf(), ctxOf(f), async () => {
-              order.push("callback");
-            }),
-          ),
+      withOrgScope(f.orgId, () =>
+        k.app.get(RunExecution).withClaim(
+          f.claim,
+          () => true,
+          () =>
+            // the claim stays in context, the fence does not
+            runOutsideTransaction(() =>
+              inSandboxOperations(depsOf(), ctxOf(f), async () => {
+                order.push("callback");
+              }),
+            ),
+        ),
       ),
     );
     expect((err as ToolError).message).toBe(MANAGED_DEVICE_CONTEXT_FAILED_TEXT);
@@ -1049,13 +1057,15 @@ describe("cloud installed evidence in the real lifecycle", () => {
       .where("id", "=", f.conversationId)
       .execute();
     const err = await failure(
-      k.app.get(RunExecution).withClaim(
-        f.claim,
-        () => true,
-        () =>
-          inSandboxOperations(depsOf(), callCtx, async (s) =>
-            s.p.stat(s.h, `${s.roots.workspace}/probe`, s.signal),
-          ),
+      withOrgScope(f.orgId, () =>
+        k.app.get(RunExecution).withClaim(
+          f.claim,
+          () => true,
+          () =>
+            inSandboxOperations(depsOf(), callCtx, async (s) =>
+              s.p.stat(s.h, `${s.roots.workspace}/probe`, s.signal),
+            ),
+        ),
       ),
     );
     // the tool route maps the typed refusal to its kernel-written text (nothing ran; safe to retry)
@@ -1136,13 +1146,15 @@ describe("cloud installed evidence in the real lifecycle", () => {
         .set({ last_seq: seq })
         .where("id", "=", f.conversationId)
         .execute();
-      return k.app.get(RunExecution).withClaim(
-        f.claim,
-        () => true,
-        () =>
-          inSandboxOperations(depsOf(), callCtx, async (s) =>
-            s.p.stat(s.h, `${s.roots.workspace}/probe`, s.signal),
-          ),
+      return withOrgScope(f.orgId, () =>
+        k.app.get(RunExecution).withClaim(
+          f.claim,
+          () => true,
+          () =>
+            inSandboxOperations(depsOf(), callCtx, async (s) =>
+              s.p.stat(s.h, `${s.roots.workspace}/probe`, s.signal),
+            ),
+        ),
       );
     };
     const err = await failure(statCall());

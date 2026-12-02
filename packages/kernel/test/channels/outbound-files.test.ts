@@ -20,6 +20,7 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { FileDeliveries } from "../../src/files/deliveries.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -293,48 +294,50 @@ async function deliverArtifacts(
   conv: string,
   files: Upload[],
 ): Promise<{ artifactId: string; seq: number; objectKey: string }[]> {
-  const deliveries = k.app.get(FileDeliveries);
-  const made = [];
-  for (const f of files) {
-    const blob = await deliveries.ensureBlob(orgId, sha256(f.bytes), f.bytes, {
-      contentType: f.type,
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (f.deleted) await k.app.get(StorageService).kernel(orgId).delete(blob.objectKey);
-    made.push({ artifactId: randomUUID(), blob, f });
-  }
-  const logged = await deliveries.appendDelivered(
-    orgId,
-    conv,
-    made.map(({ artifactId, blob, f }) => ({
-      type: "artifact_created" as const,
-      payload: {
-        artifactId,
-        fileId: artifactId,
+  return withOrgScope(orgId, async () => {
+    const deliveries = k.app.get(FileDeliveries);
+    const made = [];
+    for (const f of files) {
+      const blob = await deliveries.ensureBlob(orgId, sha256(f.bytes), f.bytes, {
+        contentType: f.type,
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (f.deleted) await k.app.get(StorageService).kernel(orgId).delete(blob.objectKey);
+      made.push({ artifactId: randomUUID(), blob, f });
+    }
+    const logged = await deliveries.appendDelivered(
+      orgId,
+      conv,
+      made.map(({ artifactId, blob, f }) => ({
+        type: "artifact_created" as const,
+        payload: {
+          artifactId,
+          fileId: artifactId,
+          name: f.name,
+          contentType: f.type,
+          size: f.bytes.byteLength,
+          objectKey: blob.objectKey,
+          sourcePath: `/workspace/${f.name}`,
+          callId: `call-${f.name}`,
+          sha256: sha256(f.bytes),
+        },
+      })),
+      made.map(({ artifactId, blob, f }) => ({
+        id: artifactId,
+        blobId: blob.id,
         name: f.name,
         contentType: f.type,
         size: f.bytes.byteLength,
-        objectKey: blob.objectKey,
+        origin: "delivered" as const,
         sourcePath: `/workspace/${f.name}`,
-        callId: `call-${f.name}`,
-        sha256: sha256(f.bytes),
-      },
-    })),
-    made.map(({ artifactId, blob, f }) => ({
-      id: artifactId,
-      blobId: blob.id,
-      name: f.name,
-      contentType: f.type,
-      size: f.bytes.byteLength,
-      origin: "delivered" as const,
-      sourcePath: `/workspace/${f.name}`,
-    })),
-  );
-  return made.map((m, i) => ({
-    artifactId: m.artifactId,
-    seq: logged[i]?.seq as number,
-    objectKey: m.blob.objectKey,
-  }));
+      })),
+    );
+    return made.map((m, i) => ({
+      artifactId: m.artifactId,
+      seq: logged[i]?.seq as number,
+      objectKey: m.blob.objectKey,
+    }));
+  });
 }
 
 const deliverArtifact = async (conv: string, name: string, bytes: Buffer, type: string) =>
@@ -450,21 +453,23 @@ describe("channel file delivery", () => {
     const before = textsTo(chat).length;
     const sentBefore = im.sentFiles.length;
     // an event naming that file in this conversation (no conversation_files row here)
-    const [logged] = await k.app.get(EventLog).append(conv, [
-      {
-        type: "artifact_created",
-        payload: {
-          artifactId: theirs.artifactId,
-          fileId: theirs.artifactId,
-          name: "theirs.pdf",
-          contentType: "application/pdf",
-          size: bytes.byteLength,
-          objectKey: theirs.objectKey,
-          sourcePath: "/workspace/theirs.pdf",
-          callId: "call-theirs",
+    const [logged] = await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(conv, [
+        {
+          type: "artifact_created",
+          payload: {
+            artifactId: theirs.artifactId,
+            fileId: theirs.artifactId,
+            name: "theirs.pdf",
+            contentType: "application/pdf",
+            size: bytes.byteLength,
+            objectKey: theirs.objectKey,
+            sourcePath: "/workspace/theirs.pdf",
+            callId: "call-theirs",
+          },
         },
-      },
-    ]);
+      ]),
+    );
     await caughtUp(conv);
     expect(filesTo(chat)).toHaveLength(0);
     expect(im.sentFiles.slice(sentBefore).filter((f) => f.target.chatId === chat)).toEqual([]);

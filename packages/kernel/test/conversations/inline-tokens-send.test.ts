@@ -14,6 +14,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { DeviceProjectFilesService } from "../../src/devices/device-project-files.service.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { SkillInvoker } from "../../src/skills/invoke.js";
 import { CONNECTOR_TOOLS_QUEUE } from "../../src/tools/connector-tools-jobs.js";
@@ -243,7 +244,9 @@ const errOf = (res: { json(): unknown }) =>
 
 type UserMessage = Extract<ConversationEvent, { type: "user_message" }>;
 const userMessages = async (conv: string) =>
-  (await eventsOf(db().db, conv)).filter((e): e is UserMessage => e.type === "user_message");
+  (await withOrgScope(orgId, () => eventsOf(db().db, conv))).filter(
+    (e): e is UserMessage => e.type === "user_message",
+  );
 
 const texts = (m: UserMessage | undefined) =>
   (m?.payload.content ?? []).map((b) => (b.type === "text" ? b.text : `<${b.type}>`));
@@ -251,20 +254,22 @@ const texts = (m: UserMessage | undefined) =>
 /** A second conversation of the owner with one exchange, titled `title`. */
 async function referenced(title: string | null) {
   const id = await createConv(req, orgId, agentId);
-  await db().updateTable("conversations").set({ title }).where("id", "=", id).execute();
-  await db()
-    .insertInto("conversation_events")
-    .values({
-      conversation_id: id,
-      seq: 1,
-      type: "user_message",
-      payload: JSON.stringify({
-        content: [{ type: "text", text: "what about the EU plan?" }],
-        authorAccountId: ownerId,
-      }),
-    })
-    .execute();
-  await db().updateTable("conversations").set({ last_seq: 1 }).where("id", "=", id).execute();
+  await withOrgScope(orgId, async () => {
+    await db().updateTable("conversations").set({ title }).where("id", "=", id).execute();
+    await db()
+      .insertInto("conversation_events")
+      .values({
+        conversation_id: id,
+        seq: 1,
+        type: "user_message",
+        payload: JSON.stringify({
+          content: [{ type: "text", text: "what about the EU plan?" }],
+          authorAccountId: ownerId,
+        }),
+      })
+      .execute();
+    await db().updateTable("conversations").set({ last_seq: 1 }).where("id", "=", id).execute();
+  });
   return id;
 }
 
@@ -545,7 +550,7 @@ describe("connector mentions", () => {
     const conv = await createConv(req, orgId, agentId);
     const c = await connector(chat, { name: "Slack", slug: "slack" });
     await k.app.get(ConnectorsService).remove(orgId, c, ownerId);
-    const before = (await eventsOf(db().db, conv)).length;
+    const before = (await withOrgScope(orgId, () => eventsOf(db().db, conv))).length;
     const res = await send(conv, {
       text: `${M} hi`,
       tokens: [{ type: "connector", connectorId: c }],
@@ -553,7 +558,7 @@ describe("connector mentions", () => {
     });
     expect(res.statusCode, res.body).toBe(422);
     expect(errOf(res)?.details).toEqual([{ connectorId: c, reason: "not_found" }]);
-    expect(await eventsOf(db().db, conv)).toHaveLength(before);
+    expect(await withOrgScope(orgId, () => eventsOf(db().db, conv))).toHaveLength(before);
   });
 });
 

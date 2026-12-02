@@ -334,17 +334,19 @@ describe("Platform per-operation policy keys (Platform tool spec §6.2)", () => 
 });
 
 describe("运行时：工具带入请求，不可用工具写提醒（Review Focus 4）", () => {
-  /** 建会话行并写一条用户消息；返回会话 id。 */
+  /** Create a conversation row and write one user message; return the conversation id. */
   async function conversation(agentId: string, text: string): Promise<string> {
     const id = randomUUID();
     await sql`INSERT INTO capybara.conversations (id, org_id, agent_id, account_id)
       VALUES (${id}, ${orgId}, ${agentId}, ${ownerId})`.execute(raw);
-    await k.app.get(EventLog).append(id, [
-      {
-        type: "user_message",
-        payload: { content: [{ type: "text", text }], authorAccountId: ownerId },
-      },
-    ]);
+    await withOrgScope(orgId, () =>
+      k.app.get(EventLog).append(id, [
+        {
+          type: "user_message",
+          payload: { content: [{ type: "text", text }], authorAccountId: ownerId },
+        },
+      ]),
+    );
     return id;
   }
 
@@ -352,30 +354,31 @@ describe("运行时：工具带入请求，不可用工具写提醒（Review Foc
    * One model step of a running run claimed for execution, triggered by the owner: on the
    * activated tree the step records the run's permission context for its actor first.
    */
-  const step = async (agent: AgentDefinition, conversationId: string, n: number) => {
-    const { runId, claim } = await startClaimedRun(k, raw, conversationId, ownerId);
-    return k.app.get(RunExecution).withClaim(
-      claim,
-      () => true,
-      () =>
-        runModelStep(k.app.get(RunSteps).deps, {
-          source: "web",
-          orgId,
-          conversationId,
-          runId,
-          accountId: ownerId,
-          step: n,
-          agent,
-          agentVersion: 1,
-          absorbedUpToSeq: 1_000_000,
-          signal: new AbortController().signal,
-          sink: () => {},
-        }),
-    );
-  };
+  const step = async (agent: AgentDefinition, conversationId: string, n: number) =>
+    withOrgScope(orgId, async () => {
+      const { runId, claim } = await startClaimedRun(k, raw, conversationId, ownerId);
+      return k.app.get(RunExecution).withClaim(
+        claim,
+        () => true,
+        () =>
+          runModelStep(k.app.get(RunSteps).deps, {
+            source: "web",
+            orgId,
+            conversationId,
+            runId,
+            accountId: ownerId,
+            step: n,
+            agent,
+            agentVersion: 1,
+            absorbedUpToSeq: 1_000_000,
+            signal: new AbortController().signal,
+            sink: () => {},
+          }),
+      );
+    });
 
   const ofType = async <T extends ConversationEvent["type"]>(id: string, type: T) =>
-    (await k.app.get(EventLog).readAfter(id, 0, 1000)).filter(
+    (await withOrgScope(orgId, () => k.app.get(EventLog).readAfter(id, 0, 1000))).filter(
       (e) => e.type === type,
     ) as (ConversationEvent & {
       payload: EventPayload<T>;

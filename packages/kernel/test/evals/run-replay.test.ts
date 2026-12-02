@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { getQueueToken } from "@nestjs/bullmq";
+import type { Queue } from "bullmq";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { EventLog } from "../../src/conversations/event-log.js";
 import type {
@@ -16,6 +18,7 @@ import type {
 import { PermissionProfileStore } from "../../src/conversations/permission-profile-store.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { EVAL_QUEUE_NAME, type EvalJobData } from "../../src/evals/jobs.js";
 import { casePlans } from "../../src/evals/plan.js";
 import { REPLAY_NO_RECORDING } from "../../src/evals/recorded-tools.js";
 import type { EvalReplayHooks, RunReplayResult } from "../../src/evals/run-replay.js";
@@ -24,6 +27,7 @@ import type { EvalSetView } from "../../src/evals/sets.service.js";
 import { takeSnapshot } from "../../src/evals/snapshot.js";
 import type { TrajectoryDetail, TrajectoryListItem } from "../../src/evals/trajectory.service.js";
 import { EVAL_REPLAY_HOOKS } from "../../src/evals/worker.js";
+import { currentScope } from "../../src/infra/database/org-scope.js";
 import { permissionContextHistory } from "../../src/runtime/context/permission-profile.js";
 import type { PermissionContextPort } from "../../src/runtime/model-call.js";
 import { PermissionContextRecorder } from "../../src/runtime/permission-context.service.js";
@@ -696,6 +700,41 @@ describe("整轮回放", () => {
       ).items.map((i) => i.conversationId);
     expect(await traj("?kind=eval")).toContain(cand.conversationId);
     expect(await traj("")).not.toContain(cand.conversationId);
+  });
+
+  it("replays in the stored eval run's org when the queued org is stale", async () => {
+    const conv = await createConv(admin, orgId, agentId);
+    await postMessage(admin, orgId, conv, "echo:owner scope");
+    await waitForTerminal(db, conv);
+    const source = await db
+      .selectFrom("runs")
+      .select("id")
+      .where("conversation_id", "=", conv)
+      .executeTakeFirstOrThrow();
+    const setId = await createSet();
+    await addCase(setId, conv, source.id);
+
+    const queue = k.app.get<Queue<EvalJobData>>(getQueueToken(EVAL_QUEUE_NAME));
+    const add = queue.addBulk.bind(queue);
+    const stale = vi
+      .spyOn(queue, "addBulk")
+      .mockImplementation((jobs) =>
+        add(jobs.map((job) => ({ ...job, data: { ...job.data, orgId: "stale-owner" } }))),
+      );
+    let scope: ReturnType<typeof currentScope>;
+    onSeeded = async () => {
+      scope = currentScope();
+    };
+    try {
+      const run = await startRun(setId, {});
+      expect((await finished(run.id)).status).toBe("completed");
+      expect((await results(run.id)).map((result) => result.status)).toEqual(["done"]);
+      expect(stale).toHaveBeenCalledOnce();
+      expect(scope).toEqual({ kind: "org", orgId });
+    } finally {
+      onSeeded = undefined;
+      stale.mockRestore();
+    }
   });
 
   it("preserves seed prices and captures new prices for live replay usage", async () => {

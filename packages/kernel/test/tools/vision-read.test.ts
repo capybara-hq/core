@@ -14,6 +14,7 @@ import { createDb } from "../../src/db/pool.js";
 import { usageTokens } from "../../src/evals/budget.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ModelPurposesService } from "../../src/models/purposes.js";
 import { StepLog } from "../../src/runtime/step-log.js";
 import {
@@ -212,13 +213,15 @@ async function callContext(callId = "vision-call"): Promise<BuiltinCallContext> 
 }
 
 const read = (ctx: BuiltinCallContext, prompt?: string, signal = ctx.signal) =>
-  readImageWithVisionModel(deps, ctx, {
-    name: "cat.png",
-    mediaType: "image/png",
-    data: PNG,
-    ...(prompt !== undefined && { prompt }),
-    signal,
-  });
+  withOrgScope(ctx.orgId, () =>
+    readImageWithVisionModel(deps, ctx, {
+      name: "cat.png",
+      mediaType: "image/png",
+      data: PNG,
+      ...(prompt !== undefined && { prompt }),
+      signal,
+    }),
+  );
 
 describe("vision read", () => {
   it("the vision model answers; the request holds the fixed system prompt and one image", async () => {
