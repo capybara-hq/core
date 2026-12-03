@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { KernelConfig } from "../config/schema.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { readOrgSettings } from "../orgs/settings.service.js";
@@ -143,32 +144,36 @@ export class GitTickets {
     const binding = parseBinding(stored);
     if (binding === null) return refuse("invalid binding");
 
-    const run = await this.db
-      .selectFrom("runs")
-      .innerJoin("conversations", "conversations.id", "runs.conversation_id")
-      .innerJoin("orgs", "orgs.id", "conversations.org_id")
-      .select(["runs.status", "conversations.org_id"])
-      .where("runs.id", "=", binding.runId)
-      .where("orgs.deleted_at", "is", null)
-      .executeTakeFirst();
-    if (run === undefined || run.org_id !== binding.orgId) return refuse("run not in org");
-    if (!(ACTIVE_RUN_STATUSES as readonly string[]).includes(run.status)) {
-      return refuse("run not active");
-    }
+    // The binding is issued by the kernel. Re-check its run and membership under that org's scope.
+    return withOrgScope(binding.orgId, async () => {
+      const run = await this.db
+        .selectFrom("runs")
+        .innerJoin("conversations", "conversations.id", "runs.conversation_id")
+        .innerJoin("orgs", "orgs.id", "conversations.org_id")
+        .select("runs.status")
+        .where("runs.id", "=", binding.runId)
+        .where("conversations.org_id", "=", binding.orgId)
+        .where("orgs.deleted_at", "is", null)
+        .executeTakeFirst();
+      if (run === undefined) return refuse("run not in org");
+      if (!(ACTIVE_RUN_STATUSES as readonly string[]).includes(run.status)) {
+        return refuse("run not active");
+      }
 
-    const member = await this.db
-      .selectFrom("memberships")
-      .innerJoin("accounts", "accounts.id", "memberships.account_id")
-      .select("memberships.account_id")
-      .where("memberships.org_id", "=", binding.orgId)
-      .where("memberships.account_id", "=", binding.accountId)
-      .where("accounts.status", "=", "active")
-      .executeTakeFirst();
-    if (member === undefined) return refuse("not an active member");
+      const member = await this.db
+        .selectFrom("memberships")
+        .innerJoin("accounts", "accounts.id", "memberships.account_id")
+        .select("memberships.account_id")
+        .where("memberships.org_id", "=", binding.orgId)
+        .where("memberships.account_id", "=", binding.accountId)
+        .where("accounts.status", "=", "active")
+        .executeTakeFirst();
+      if (member === undefined) return refuse("not an active member");
 
-    const settings = await readOrgSettings(this.db.db, binding.orgId);
-    if (settings.gitGateway?.enabled === false) return refuse("gateway off for the org");
-    return binding;
+      const settings = await readOrgSettings(this.db.db, binding.orgId);
+      if (settings.gitGateway?.enabled === false) return refuse("gateway off for the org");
+      return binding;
+    });
   }
 
   /**

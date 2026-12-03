@@ -34,6 +34,7 @@ import {
   gitTicketKey,
   hashGitTicket,
 } from "../../src/git/tickets.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { REDIS } from "../../src/infra/tokens.js";
 import { createLogger } from "../../src/log.js";
 import { RunFinish } from "../../src/runtime/run-finish.js";
@@ -153,15 +154,17 @@ beforeAll(async () => {
       git_hosts: JSON.stringify(GH),
     })
     .execute();
-  await k.app
-    .get(Credentials)
-    .setStatic(
-      orgId,
-      connectorId,
-      PERSONAL,
-      { kind: "user", accountId: aliceId },
-      { token: TOKEN },
-    );
+  await withOrgScope(orgId, () =>
+    k.app
+      .get(Credentials)
+      .setStatic(
+        orgId,
+        connectorId,
+        PERSONAL,
+        { kind: "user", accountId: aliceId },
+        { token: TOKEN },
+      ),
+  );
 });
 
 afterAll(async () => {
@@ -910,9 +913,9 @@ async function finishRun(
       : status === "failed"
         ? ({ type: "run_failed", payload: { error: { code: "x", message: "m" } } } as const)
         : ({ type: "run_aborted", payload: { reason: "user", byAccountId: ownerId } } as const);
-  const seq = await k.app
-    .get(RunFinish)
-    .finish({ conversationId, runId, status, consumed: null, event });
+  const seq = await withOrgScope(orgId, () =>
+    k.app.get(RunFinish).finish({ conversationId, runId, status, consumed: null, event }),
+  );
   expect(seq).not.toBeNull();
 }
 
@@ -1100,7 +1103,9 @@ describe("the next gateway request fails once access is revoked", () => {
       })
       .execute();
     made.push(id);
-    await k.app.get(Credentials).setStatic(orgId, id, auth, { kind: "org" }, { token: TOKEN });
+    await withOrgScope(orgId, () =>
+      k.app.get(Credentials).setStatic(orgId, id, auth, { kind: "org" }, { token: TOKEN }),
+    );
     return id;
   }
 
@@ -1147,7 +1152,9 @@ describe("the next gateway request fails once access is revoked", () => {
 
   it("a credential cleared", async () => {
     const { ticket, connector } = await working();
-    await k.app.get(Credentials).clear(orgId, connector, { kind: "org" });
+    await withOrgScope(orgId, () =>
+      k.app.get(Credentials).clear(orgId, connector, { kind: "org" }),
+    );
     expect((await get(ticket)).statusCode).toBe(403);
   });
 
@@ -1178,14 +1185,16 @@ describe("the next gateway request fails once access is revoked", () => {
       })
       .execute();
     made.push(id);
-    await k.app
-      .get(Credentials)
-      .setOAuthTokens(
-        orgId,
-        id,
-        { kind: "user", accountId: bob },
-        { access_token: TOKEN, expires_at: Date.now() + 3_600_000, token_type: "Bearer" },
-      );
+    await withOrgScope(orgId, () =>
+      k.app
+        .get(Credentials)
+        .setOAuthTokens(
+          orgId,
+          id,
+          { kind: "user", accountId: bob },
+          { access_token: TOKEN, expires_at: Date.now() + 3_600_000, token_type: "Bearer" },
+        ),
+    );
     const { ticket } = await ticketFor({ accountId: bob, hosts: [BOT_HOST] });
     const res = await get(ticket);
     expect(res.statusCode).toBe(403);

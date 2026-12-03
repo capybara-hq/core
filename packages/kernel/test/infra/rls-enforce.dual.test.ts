@@ -1,32 +1,23 @@
-import {
-  createDualReplicaHarness,
-  type Harness,
-  replicaOf,
-  startTestPostgres,
-  type TestContainer,
-} from "@capybara-hq/testing";
-import { type Kysely, sql } from "kysely";
+import { createDualReplicaHarness, type Harness, replicaOf } from "@capybara-hq/testing";
+import { Queue } from "bullmq";
+import { Redis } from "ioredis";
+import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { kernelDb } from "../../src/db/kernel-schema.js";
-import { createDb } from "../../src/db/pool.js";
+import { createDb, KERNEL_APPLICATION_NAME } from "../../src/db/pool.js";
 import { rlsEnforceProblem } from "../../src/infra/database/rls-role.js";
+import { RUN_QUEUE_NAME, type RunJobData, runJobId } from "../../src/runtime/run-jobs.js";
+import { builtinsOff } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
-import { enableRlsForTest } from "../helpers/rls.js";
-import { PW } from "../helpers/runs.js";
-
-// RLS phase 3 across replicas (spec §5.2): two kernel processes with `db.rls: enforce`, connected
-// as a role that is neither superuser nor BYPASSRLS (RLS never applies to those), serve two orgs'
-// people at once. Every replica's pool carries one org's scope and then another's on the same
-// connections; no response ever shows the other org's rows, whichever replica served it.
+import { MODEL_FAKE } from "../helpers/model-plugins.js";
+import { enableExtensions, PW, waitFor, waitForTerminal } from "../helpers/runs.js";
 
 const ORG_A = "rls-dual-a";
 const ORG_B = "rls-dual-b";
 
 describe("RLS enforced on two replicas", () => {
-  let pgc: TestContainer;
   let h: Harness;
-  // biome-ignore lint/suspicious/noExplicitAny: raw pool without schema types
-  let raw: Kysely<any>;
+  let raw: ReturnType<typeof createDb>;
   let alice: string;
   let bob: string;
   const jars = new Map<string, Map<string, string>>();
@@ -53,25 +44,12 @@ describe("RLS enforced on two replicas", () => {
   }
 
   beforeAll(async () => {
-    pgc = await startTestPostgres();
-    // a role that may create the harness's database (and so owns it) but bypasses nothing
-    const admin = createDb(pgc.url, 1);
-    const role = `rls_dual_${process.pid}`;
-    await sql
-      .raw(`create role ${role} login password 'rls' createdb nosuperuser nobypassrls`)
-      .execute(admin);
-    await admin.destroy();
-    const u = new URL(pgc.url);
-    u.username = role;
-    u.password = "rls";
     h = await createDualReplicaHarness({
-      extensions: [],
-      pgUrl: u.toString(),
       config: { db: { rls: "enforce" } },
+      extensions: [MODEL_FAKE],
+      roles: [["api"], ["api", "worker"]],
     });
-    raw = createDb(h.dbUrl, 2);
-    // the shipped migration leaves RLS disabled; turn it on as phase 5 will (the owner role)
-    await enableRlsForTest(raw);
+    raw = createDb(h.dbUrl, 1);
     const accounts = accountsFor(kernelDb(raw));
     alice = (await accounts.createLocal({ login: "alice", password: PW, displayName: "Alice" })).id;
     bob = (await accounts.createLocal({ login: "bob", password: PW, displayName: "Bob" })).id;
@@ -91,23 +69,29 @@ describe("RLS enforced on two replicas", () => {
   afterAll(async () => {
     await raw?.destroy();
     await h?.stop();
-    await pgc?.stop();
   });
 
-  it("the replicas' role is subject to the policies, which fail closed unscoped", async () => {
-    // a superuser would pass every case below with no policy at all
-    expect(await rlsEnforceProblem(raw)).toBeUndefined();
-    const probe = createDb(h.dbUrl, 1, () => {}, { rls: "enforce" });
-    try {
-      const rows = await probe
-        .withSchema("capybara")
-        .selectFrom("memberships")
-        .selectAll()
-        .execute();
+  it("the replicas connect as the non-owner runtime role and its unscoped reads fail closed", async () => {
+    const sessions = await sql<{ login: string }>`
+      SELECT DISTINCT usename AS login
+      FROM pg_stat_activity
+      WHERE datname = current_database() AND application_name = ${KERNEL_APPLICATION_NAME}
+        AND pid <> pg_backend_pid()
+    `.execute(raw);
+    expect(sessions.rows).toContainEqual({ login: "capybara_runtime" });
+    expect(sessions.rows).not.toContainEqual({ login: "capybara_owner" });
+    await raw.transaction().execute(async (tx) => {
+      await sql`SET LOCAL ROLE capybara_runtime`.execute(tx);
+      const ownership = await sql<{ owns: boolean }>`
+        SELECT pg_has_role(relowner, 'MEMBER') AS owns
+        FROM pg_class WHERE oid = 'capybara.memberships'::regclass
+      `.execute(tx);
+      expect(ownership.rows).toEqual([{ owns: false }]);
+      expect(await rlsEnforceProblem(tx)).toBeUndefined();
+      await sql`SELECT set_config('capybara.rls', 'enforce', true)`.execute(tx);
+      const rows = await kernelDb(tx).selectFrom("memberships").select("org_id").execute();
       expect(rows).toEqual([]);
-    } finally {
-      await probe.destroy();
-    }
+    });
   });
 
   it("each org's people see only their org's rows, on both replicas, interleaved", async () => {
@@ -128,10 +112,104 @@ describe("RLS enforced on two replicas", () => {
     }
   });
 
-  it("another org's route stays closed on either replica", async () => {
+  it("both replicas deny cross-org reads and member writes", async () => {
     for (const i of [0, 1]) {
-      expect((await at(i, "alice", "GET", `/api/v1/orgs/${ORG_B}/members`)).status).toBe(404);
-      expect((await at(i, "bob", "GET", `/api/v1/orgs/${ORG_A}/members`)).status).toBe(404);
+      for (const [who, ownOrg, otherOrg, otherMember] of [
+        ["alice", ORG_A, ORG_B, bob],
+        ["bob", ORG_B, ORG_A, alice],
+      ] as const) {
+        const denied = await at(i, who, "GET", `/api/v1/orgs/${otherOrg}/members`);
+        expect(denied.status, denied.text).toBe(404);
+        expect(JSON.parse(denied.text)).toMatchObject({ error: { code: "org.not_found" } });
+        const write = await at(i, who, "PATCH", `/api/v1/orgs/${ownOrg}/members/${otherMember}`, {
+          role: "guest",
+        });
+        expect(write.status, write.text).toBe(404);
+        expect(JSON.parse(write.text)).toMatchObject({ error: { code: "member.not_found" } });
+      }
+    }
+    const membership = await kernelDb(raw)
+      .selectFrom("memberships")
+      .select(["org_id", "account_id", "role"])
+      .orderBy("org_id")
+      .execute();
+    expect(membership).toEqual([
+      { org_id: ORG_A, account_id: alice, role: "owner" },
+      { org_id: ORG_B, account_id: bob, role: "owner" },
+    ]);
+  });
+
+  it("the worker uses persisted ownership for jobs with an absent or stale orgId", async () => {
+    const redis = new Redis(h.redisUrl, { maxRetriesPerRequest: null });
+    const queue = new Queue<RunJobData & { orgId?: string }>(RUN_QUEUE_NAME, { connection: redis });
+    const db = kernelDb(raw);
+    const queued: { org: string; conversationId: string; runId: string; reply: string }[] = [];
+    try {
+      await queue.pause();
+      for (const [who, org, staleOrg] of [
+        ["alice", ORG_A, undefined],
+        ["bob", ORG_B, ORG_A],
+      ] as const) {
+        await enableExtensions(raw, org, "model-fake");
+        const base = `/api/v1/orgs/${org}`;
+        const agent = await at(0, who, "POST", `${base}/agents`, {
+          definition: {
+            name: "Helper",
+            instructions: "Be helpful.",
+            model: { provider: "model-fake", model: "fake-1" },
+            disabledTools: builtinsOff(),
+          },
+          visibility: "org",
+        });
+        expect(agent.status, agent.text).toBe(201);
+        const {
+          agent: { id: agentId },
+        } = JSON.parse(agent.text);
+        const created = await at(0, who, "POST", `${base}/conversations`, { agentId });
+        expect(created.status, created.text).toBe(201);
+        const {
+          conversation: { id: conversationId },
+        } = JSON.parse(created.text);
+        const reply = `Reply for ${who}`;
+        const posted = await at(
+          0,
+          who,
+          "POST",
+          `${base}/conversations/${conversationId}/messages`,
+          {
+            text: `echo:${reply}`,
+          },
+        );
+        expect(posted.status, posted.text).toBe(202);
+        const {
+          event: { seq },
+        } = JSON.parse(posted.text);
+        const id = runJobId(conversationId, seq);
+        const job = await waitFor(() => queue.getJob(id), 10_000, `queued job ${id}`);
+        const { runId } = job.data;
+        // Keep the original run and conversation ids and simulate the payloads left by peers.
+        await job.updateData({ runId, conversationId, ...(staleOrg && { orgId: staleOrg }) });
+        queued.push({ org, conversationId, runId, reply });
+      }
+    } finally {
+      try {
+        await queue.resume();
+      } finally {
+        await queue.close();
+        redis.disconnect();
+      }
+    }
+
+    for (const { org, conversationId, runId, reply } of queued) {
+      const terminal = await waitForTerminal(db, conversationId);
+      expect(terminal).toMatchObject([{ type: "run_finished", runId }]);
+      const replies = await sql<{ org_id: string; content: unknown }>`
+        SELECT org_id, payload -> 'content' AS content
+        FROM capybara.conversation_events
+        WHERE conversation_id = ${conversationId} AND run_id = ${runId}
+          AND type = 'assistant_message'
+      `.execute(raw);
+      expect(replies.rows).toEqual([{ org_id: org, content: [{ type: "text", text: reply }] }]);
     }
   });
 });
