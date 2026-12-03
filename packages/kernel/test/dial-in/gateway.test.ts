@@ -609,6 +609,31 @@ describe("GET /device/connect", () => {
     }
   });
 
+  it("admits an authenticated hello under platform scope for pre-bind connection rows", async () => {
+    const signed = await connected();
+    const handler = k.app.get(DeviceProviders).forDevice("fake-dial-in")?.impl.dialIn;
+    if (!handler) throw new Error("The fixture has no dial-in handler");
+    const onHello = handler.onHello.bind(handler);
+    const scopes: unknown[] = [];
+    const spy = vi.spyOn(handler, "onHello").mockImplementation((...args) => {
+      scopes.push(currentScope());
+      return onHello(...args);
+    });
+    const machine = new EnvelopeMachine(url, signed.credential);
+    try {
+      await machine.ready;
+      expect(scopes).toEqual([
+        {
+          kind: "platform",
+          reason: "initialize a connection for an authenticated dial-in device",
+        },
+      ]);
+    } finally {
+      spy.mockRestore();
+      machine.close();
+    }
+  });
+
   it("stopping the kernel closes the socket with 1001 and releases the lease", async () => {
     const m = await connected();
     const machine = new EnvelopeMachine(url, m.credential);

@@ -147,6 +147,10 @@ work. Establish platform scope on startup and migration sessions explicitly. Re-
 connection checkout and through transactions, including savepoint rollback. An unscoped session
 and a nullable org never pass an enforcing org policy. Platform-only bootstrap rows, including
 a device-local connection before binding, use the host's authenticated platform path.
+The gateway admits the verified device's hello under platform scope, including its first
+report, which binds the row to the verified organization. Later frames and disconnects
+enter the device's organization scope. Lifecycle hook workers recover the organization from
+the original queued payload before calling an extension.
 Before enabling policy on that plugin, test the null-to-org bind and prove another org cannot
 read or update the result.
 

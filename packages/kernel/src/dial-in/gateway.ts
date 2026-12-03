@@ -531,7 +531,11 @@ class DeviceConnection {
     const signal = AbortSignal.any([this.ended.signal, AbortSignal.timeout(HELLO_TIMEOUT_MS)]);
     let timer: NodeJS.Timeout | undefined;
     try {
-      const answer = serving.handler.onHello(this.deviceId, body, signal, this.info());
+      // The credential and serving provider were verified before the upgrade. The hello can
+      // create a platform-only connection; its synchronous report binds that row to this device.
+      const answer = asPlatform("initialize a connection for an authenticated dial-in device", () =>
+        serving.handler.onHello(this.deviceId, body, signal, this.info()),
+      );
       const r = await Promise.race([
         answer,
         new Promise<never>((_, reject) => {
