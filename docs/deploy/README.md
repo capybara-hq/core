@@ -1021,6 +1021,7 @@ is read. Set these on each replica whose telemetry you want to collect.
 | `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Enables tracing over OTLP HTTP/protobuf |
 | `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | Enables metrics independently, with a signal-specific endpoint such as `http://otel-collector:4318/v1/metrics` |
 | `OTEL_METRICS_EXPORTER=otlp` | Enables metrics using the standard shared endpoint or the SDK default when the signal endpoint is absent |
+| `OTEL_METRICS_EXPORTER=console` or `OTEL_METRICS_EXPORTER=prometheus` | Preserves the explicitly selected SDK exporter. The Prometheus exporter runs its configured scrape listener |
 | `OTEL_METRICS_EXPORTER=none` or `OTEL_TRACES_EXPORTER=none` | Disables the selected signal |
 | `OTEL_SERVICE_NAME` | Service name, default `capybara` |
 | `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER`, `OTEL_METRIC_EXPORT_INTERVAL` | Standard SDK settings |
@@ -1059,8 +1060,9 @@ client IP for anonymous public API requests. The deployment can change the limit
 `CAPYBARA_HTTP__PRINCIPAL_REQUESTS_PER_MINUTE` and
 `CAPYBARA_HTTP__ANONYMOUS_REQUESTS_PER_MINUTE` with a restart. Configure `http.trustProxy` to match
 the actual trusted proxy addresses. A limited client receives `429 rate_limited` with `Retry-After`.
-A Redis outage opens the default quota and records an unavailable decision. Credential checks retain
-their stricter limits.
+The default quota allows requests when the Redis connection is unavailable or the check takes
+more than 250 ms. The kernel counts every unavailable decision and logs at most one warning
+per policy per minute on each replica. Credential checks retain their stricter limits.
 
 ## Kubernetes
 

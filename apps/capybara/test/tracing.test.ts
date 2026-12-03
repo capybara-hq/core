@@ -42,6 +42,9 @@ it("enables metrics independently from tracing and respects SDK disablement", ()
   expect(metricsEnabled({ ...env, OTEL_METRICS_EXPORTER: "none" })).toBe(false);
   expect(metricsEnabled({ ...env, OTEL_SDK_DISABLED: "true" })).toBe(false);
   expect(metricsEnabled({})).toBe(false);
+  expect(metricsEnabled({ OTEL_METRICS_EXPORTER: "console" })).toBe(true);
+  expect(metricsEnabled({ OTEL_METRICS_EXPORTER: "prometheus" })).toBe(true);
+  expect(metricsEnabled({ ...env, OTEL_METRICS_EXPORTER: "console,none" })).toBe(false);
 });
 
 describe("tracingEnabled", () => {
@@ -225,4 +228,21 @@ it("sends metrics-only OTLP to a receiver and flushes on shutdown", async () => 
   } finally {
     await new Promise<void>((resolve) => receiver.close(() => resolve()));
   }
+});
+
+it("keeps an explicitly selected console metrics exporter", async () => {
+  const result = await run(
+    "pnpm",
+    [
+      "exec",
+      "tsx",
+      "--tsconfig",
+      "tsconfig.base.json",
+      "--conditions=@capybara-hq/source",
+      "apps/capybara/test/support/metrics-fixture.ts",
+    ],
+    { ...baseEnv(), OTEL_METRICS_EXPORTER: "console" },
+  );
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout).toContain("capybara.test.probe");
 });

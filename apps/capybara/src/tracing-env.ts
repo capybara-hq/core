@@ -16,6 +16,10 @@ export function tracingEnabled(env: NodeJS.ProcessEnv): boolean {
 /** Metrics opt in separately, even on a process that exports no spans. */
 export function metricsEnabled(env: NodeJS.ProcessEnv): boolean {
   if (env.OTEL_SDK_DISABLED?.trim().toLowerCase() === "true") return false;
-  const exporter = env.OTEL_METRICS_EXPORTER?.trim();
-  return exporter ? exporter === "otlp" : Boolean(env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT?.trim());
+  const exporters = env.OTEL_METRICS_EXPORTER?.split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  return exporters?.length
+    ? !exporters.includes("none")
+    : Boolean(env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT?.trim());
 }

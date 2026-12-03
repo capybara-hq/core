@@ -65,7 +65,7 @@ export async function startTracing(opts: StartTracingOptions): Promise<{
 }> {
   const env = opts.env;
   const traces = opts.spanProcessors !== undefined || tracingEnabled(env);
-  env.OTEL_METRICS_EXPORTER = metricsEnabled(env) ? "otlp" : "none";
+  env.OTEL_METRICS_EXPORTER ??= metricsEnabled(env) ? "otlp" : "none";
   env.OTEL_LOGS_EXPORTER ??= "none";
   if (traces) {
     register("@opentelemetry/instrumentation/hook.mjs", import.meta.url, {

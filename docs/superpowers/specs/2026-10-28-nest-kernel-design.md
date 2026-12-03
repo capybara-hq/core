@@ -342,8 +342,9 @@ end as transitional.
   `http.anonymousRequestsPerMinute`. SSE and API WebSocket handshakes count once. Health, native
   gateway and plugin dispatch routes use their own controls. The Redis store answers
   `429 rate_limited` with `Retry-After` when the quota is exhausted. A storage outage allows the
-  request, records an unavailable decision and logs a warning. Credential and route-specific limits
-  still apply separately.
+  request. The default Redis check has a 250 ms deadline. The kernel records each unavailable
+  decision and warns at most once per policy per minute on each replica. Credential and
+  route-specific limits still apply separately.
 - **N4. Credential limits use `CredentialThrottler`.** It works over the same `NAMED_THROTTLERS`
   table and `RedisThrottlerStorage`: `reserve(names, req)` takes all of them or none in one EVAL,
   with the largest TTL, and `succeeded(names, req)` refunds. The credential routes call it at the

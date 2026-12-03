@@ -11,6 +11,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { waitWithin } from "../../src/infra/close-within.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import {
@@ -38,7 +39,8 @@ class InMemoryReader extends MetricReader {
 }
 const reader = new InMemoryReader();
 const meterProvider = new MeterProvider({ readers: [reader] });
-const log = createLogger("error", { write: () => {} });
+const logLines: Record<string, unknown>[] = [];
+const log = createLogger("warn", { write: (line) => logLines.push(JSON.parse(line)) });
 
 beforeAll(async () => {
   [pg, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -125,27 +127,6 @@ it("counts the client IP from trusted proxies and ignores untrusted forwarded ad
   expect((await request(a, "192.0.2.5", "198.51.100.9", "/healthz")).statusCode).toBe(200);
 });
 
-it("fails open when the default Redis counter is unavailable", async () => {
-  const redis = a.app.get<Redis>(REDIS);
-  const evalScript = redis.eval.bind(redis);
-  const fault = vi.spyOn(redis, "eval").mockImplementation((script, count, ...args) => {
-    if (String(args[0]).endsWith(":api-default"))
-      return Promise.reject(new Error("Redis unavailable"));
-    return evalScript(script, count, ...args);
-  });
-  try {
-    const result = await a.http.inject({
-      method: "GET",
-      url: "/api/v1/auth/sources",
-      remoteAddress: "192.0.2.40",
-    });
-    expect(result.statusCode).toBe(200);
-    expect(fault).toHaveBeenCalled();
-  } finally {
-    fault.mockRestore();
-  }
-});
-
 async function instruments() {
   const { resourceMetrics, errors } = await reader.collect();
   expect(errors).toEqual([]);
@@ -156,16 +137,55 @@ async function instruments() {
   );
 }
 
-it("reports bounded throttle measurements for allows, rejections and Redis failure", async () => {
-  const metric = (await instruments()).get("capybara.http.throttle");
-  expect(metric?.descriptor.unit).toBe("{decision}");
-  expect(metric?.dataPoints.map(({ attributes }) => attributes)).toEqual(
-    expect.arrayContaining([
-      { policy: "default", outcome: "allowed" },
-      { policy: "default", outcome: "limited" },
-      { policy: "default", outcome: "unavailable" },
-    ]),
-  );
+it("fails open promptly on Redis errors, meters each decision and logs one outage warning", async () => {
+  const getThrottle = async () => (await instruments()).get("capybara.http.throttle");
+  const before = await getThrottle();
+  const count = (metric: Awaited<ReturnType<typeof getThrottle>>, outcome: string) =>
+    Number(
+      metric?.dataPoints.find(
+        ({ attributes }) => attributes.policy === "default" && attributes.outcome === outcome,
+      )?.value ?? 0,
+    );
+  const request = () =>
+    a.http.inject({
+      method: "GET",
+      url: "/api/v1/auth/sources",
+      remoteAddress: "192.0.2.40",
+    });
+  expect((await request()).statusCode).toBe(200);
+  expect((await request()).statusCode).toBe(429);
+
+  const redis = a.app.get<Redis>(REDIS);
+  const evalScript = redis.eval.bind(redis);
+  const logStart = logLines.length;
+  let attempts = 0;
+  const fault = vi.spyOn(redis, "eval").mockImplementation((script, keys, ...args) => {
+    if (!String(args[0]).endsWith(":api-default")) return evalScript(script, keys, ...args);
+    attempts++;
+    return attempts === 1 ? new Promise(() => {}) : Promise.reject(new Error("Redis unavailable"));
+  });
+  try {
+    const hung = request();
+    expect(await waitWithin(hung, 2000)).toBe(true);
+    expect((await hung).statusCode).toBe(200);
+    expect((await request()).statusCode).toBe(200);
+    expect(attempts).toBe(2);
+
+    const metric = await getThrottle();
+    expect(metric?.descriptor.unit).toBe("{decision}");
+    expect(count(metric, "allowed") - count(before, "allowed")).toBe(1);
+    expect(count(metric, "limited") - count(before, "limited")).toBe(1);
+    expect(count(metric, "unavailable") - count(before, "unavailable")).toBe(2);
+    expect(logLines.slice(logStart).filter((line) => line.policy === "default")).toEqual([
+      expect.objectContaining({
+        msg: "throttler storage unavailable, request allowed (fail-open)",
+        throttler: "api-default",
+        err: expect.objectContaining({ message: "Default API quota Redis request timed out" }),
+      }),
+    ]);
+  } finally {
+    fault.mockRestore();
+  }
 });
 
 it("publishes one fresh shared sample per tick and distinguishes empty and failed reads", async () => {
