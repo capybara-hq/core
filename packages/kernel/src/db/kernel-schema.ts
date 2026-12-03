@@ -562,6 +562,8 @@ export interface ExternalRef {
   targetKey: string;
   /** The target's label as written at creation. */
   label: string;
+  /** The options chosen for the start on the new conversation page (absent: none recorded). */
+  options?: { model?: string; effort?: string; mode?: string };
 }
 
 /** 0060: an org's order of file-preview@1 previewers (UI refresh B Task 11). */

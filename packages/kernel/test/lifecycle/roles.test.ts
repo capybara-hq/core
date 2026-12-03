@@ -254,6 +254,7 @@ describe("role modules", () => {
       "ConversationNoticeSweepJob",
       "DirectoryScanJob",
       "ErasureSweep",
+      "ExternalCallsSweepJob",
       "FileDraftCleanupJob",
       "FileLibraryKickoffJob",
       "GatewayCheckJob",
@@ -279,7 +280,7 @@ describe("role modules", () => {
   it("all roles in one process: the same crons and consumers, once each", async () => {
     const a = await start(["api", "worker", "gateway"]);
     const { jobHosts, processors } = scan(a);
-    expect(jobHosts).toHaveLength(27);
+    expect(jobHosts).toHaveLength(28);
     // the same cron jobs and intervals as the worker-only process, each registered once
     expect(workerSchedules).toBeDefined();
     expect(schedulesOf(a)).toEqual(workerSchedules);

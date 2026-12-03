@@ -221,6 +221,8 @@
       "reference_self": "A conversation can't reference itself. Remove that reference.",
       "target_unavailable": "This local agent can't be used right now. Check that its plugin is on and the agent is set up on your device, then try again.",
       "target_fields": "These options don't fit the chosen agent. Reload the page and try again.",
+      "target_device": "This local agent isn't set up on a device you can use. Add it on one of your devices, then try again.",
+      "external_ended": "The local agent never started this conversation. Start a new conversation.",
       "external_fields": "A local agent's conversation takes text only. Remove attachments, references, skills and model changes, then send again.",
       "request_not_found": "This request no longer exists. Reload the conversation.",
       "request_answered": "This request has already been answered.",

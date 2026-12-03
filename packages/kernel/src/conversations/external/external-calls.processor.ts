@@ -1,7 +1,9 @@
 import { OnWorkerEvent, Processor, WorkerHost } from "@nestjs/bullmq";
 import { Inject, Injectable, Module } from "@nestjs/common";
 import type { Job, Worker } from "bullmq";
+import { LockService } from "../../infra/lock/lock.service.js";
 import { runJob } from "../../infra/queue/run-job.js";
+import { LockedCron } from "../../infra/schedule/locked-cron.decorator.js";
 import { KERNEL_LOGGER } from "../../infra/tokens.js";
 import type { KernelLogger } from "../../log.js";
 import {
@@ -100,10 +102,38 @@ export class ExternalCallsProcessor extends WorkerHost<Worker<ExternalCallJobDat
   }
 }
 
-/** The external calls' consumer; imported only by the worker role (`WorkerModule`). */
+/** The stall sweep's scheduler key and lock (no `:`). */
+export const EXTERNAL_CALLS_SWEEP_JOB = "external-calls-sweep";
+
+/**
+ * The external calls' stall sweep, every minute (a `@LockedCron`, once per tick across replicas,
+ * under `WorkerModule`): owes again the next delivery of every conversation stalled for longer
+ * than `EXTERNAL_STALL_MS` ({@link ExternalConversationsService.resumeStalled}).
+ */
+@Injectable()
+export class ExternalCallsSweepJob {
+  constructor(
+    @Inject(ExternalConversationsService)
+    private readonly external: Pick<ExternalConversationsService, "resumeStalled">,
+    @Inject(LockService) readonly lockService: LockService,
+    @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
+  ) {}
+
+  @LockedCron("* * * * *", { name: EXTERNAL_CALLS_SWEEP_JOB })
+  async sweep(signal?: AbortSignal): Promise<void> {
+    await this.runOnce(signal);
+  }
+
+  /** One sweep (the test seam): how many stalled conversations were owed again. */
+  runOnce(signal?: AbortSignal): Promise<number> {
+    return this.external.resumeStalled(signal);
+  }
+}
+
+/** The external calls' consumer and stall sweep; imported only by the worker role (`WorkerModule`). */
 @Module({
   imports: [ExternalConversationsModule],
-  providers: [ExternalCallsProcessor],
+  providers: [ExternalCallsProcessor, ExternalCallsSweepJob],
   exports: [ExternalCallsProcessor],
 })
 export class ExternalCallWorkersModule {}

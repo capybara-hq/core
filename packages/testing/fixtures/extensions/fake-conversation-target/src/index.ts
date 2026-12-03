@@ -2,11 +2,12 @@ import {
   type ConversationsCtx,
   type ConversationTarget,
   defineExtension,
+  type TargetDeviceOptions,
 } from "@capybara-hq/plugin-sdk";
 
 /**
  * Test fake of a `conversation-target@1` provider (local agents spec, part 2). It offers one
- * target, `echo`, with no per-device options. `start` and `send` set the conversation `running`,
+ * target, `echo`, on the devices a test sets ({@link setFakeTargetDevices}; none by default). `start` and `send` set the conversation `running`,
  * append an `external_message` (assistant, `"echo: <text>"`, message id `<messageId>-echo`) and an
  * `external_turn` `ended`, then set it `idle`; `answer` appends an `external_message`
  * `"answered <optionId>"` (message id `<requestId>-answer`); `stop` and `deleted` only record.
@@ -27,6 +28,8 @@ interface FakeTargetProbe {
   onCall?: ((method: FakeTargetCall["method"], args: Record<string, unknown>) => void) | undefined;
   /** When set, the named methods throw this message instead of answering. */
   fail?: Partial<Record<FakeTargetCall["method"], string>> | undefined;
+  /** The devices `targets()` lists for `echo` (default none). */
+  devices?: TargetDeviceOptions[] | undefined;
   /** The extension's `ctx.conversations` (set at setup), for tests that mirror by hand. */
   conversations?: ConversationsCtx;
 }
@@ -48,6 +51,11 @@ export function fakeTargetCalls(): FakeTargetCall[] {
  */
 export function setFakeTargetOnCall(fn: FakeTargetProbe["onCall"]): void {
   probe().onCall = fn;
+}
+
+/** Sets the devices `targets()` lists for `echo` (`undefined`: none). */
+export function setFakeTargetDevices(devices: TargetDeviceOptions[] | undefined): void {
+  probe().devices = devices;
 }
 
 /** Makes the named methods throw `message` (after recording the call), or clears that. */
@@ -100,7 +108,7 @@ function target(conversations: ConversationsCtx): ConversationTarget {
         {
           key: "echo",
           label: { zh: "回声", en: "Echo" },
-          devices: [],
+          devices: probe().devices ?? [],
         },
       ];
     },

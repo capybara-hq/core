@@ -42,8 +42,6 @@ export interface ExternalCallJobData {
   /** `answer`: the request and the chosen option. */
   requestId?: string;
   optionId?: string;
-  /** `start`: the options chosen on the new conversation page. */
-  options?: { model?: string; effort?: string; mode?: string };
 }
 
 /** A part of a job id taken from a target's own id: kept when plain, else a digest (no `:`). */
@@ -53,12 +51,14 @@ const idPart = (s: string): string =>
     : `h${createHash("sha256").update(s).digest("hex").slice(0, 32)}`;
 
 /**
- * The outbox job of an owed call, under `ext-<call>-<conversationId>-<seq or requestId>` (a
- * chained send adds `-next`: see `ExternalConversationsService.deliver`).
+ * The outbox job of an owed call, under `ext-<call>-<conversationId>-<seq or requestId>`; a
+ * message owed again adds a suffix: `next` (chained by the delivery before it), `tail` (after a
+ * delivery released the conversation's lock) or `stall<window>` (the stall sweep). See
+ * `ExternalConversationsService.deliver`.
  */
 export function externalCallJob(
   d: ExternalCallJobData,
-  suffix?: "next",
+  suffix?: "next" | "tail" | `stall${number}`,
 ): OutboxJob<ExternalCallJobData> {
   const key = d.call === "answer" ? idPart(d.requestId ?? "") : String(d.seq ?? 0);
   return {

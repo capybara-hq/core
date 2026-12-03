@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { EXTERNAL_EVENT_LIMITS } from "@capybara-hq/plugin-sdk";
 import {
   fakeExtensionEntry,
@@ -13,6 +17,7 @@ import {
   type FakeTargetCall,
   fakeTargetCalls,
   fakeTargetConversations,
+  setFakeTargetDevices,
   setFakeTargetFail,
   setFakeTargetOnCall,
 } from "../../../testing/fixtures/extensions/fake-conversation-target/src/index.js";
@@ -22,13 +27,16 @@ import {
   EXTERNAL_CALLS_QUEUE,
   TARGET_POINT,
 } from "../../src/conversations/external/external-calls.js";
+import { ExternalCallsSweepJob } from "../../src/conversations/external/external-calls.processor.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { personOf } from "../../src/device-access/person-handles.js";
+import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { LockService } from "../../src/infra/lock/lock.service.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -45,6 +53,7 @@ import {
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
+import { seedDevice } from "../helpers/sandbox.js";
 
 /**
  * External conversations (local agents spec Part 2): one api + worker kernel with the
@@ -70,14 +79,36 @@ let orgId: string;
 let otherOrgId: string;
 /** The `OUTBOX_DISPATCH_FAILS` seam: while true, nothing owed on the external queue is added. */
 let hold = false;
+/** The fake device provider's root directory. */
+let root: string | undefined;
+/** The owner's default device in `orgId`. */
+let device: string;
+
+const DEVICE_FAKE = fileURLToPath(
+  new URL("../fixtures/plugins/device-fake/index.ts", import.meta.url),
+);
+
+/** A device of the target's list. */
+const onDevice = (deviceId: string, ready: boolean | null = true) => ({
+  deviceId,
+  ready,
+  models: [],
+  efforts: [],
+  modes: [],
+  defaults: {},
+});
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   raw = createDb(pgc.url, 3);
   db = kernelDb(raw);
-  const base = runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api", "worker"] });
+  root = await mkdtemp(join(tmpdir(), "cap-external-"));
+  const base = runConfig(
+    { pg: pgc.url, redis: rd.url },
+    { roles: ["api", "worker"], extensionConfig: { "device-fake": { root } } },
+  );
   k = await startKernel(
-    { ...base, extensions: [...base.extensions, fakeExtensionEntry(EXT)] },
+    { ...base, extensions: [...base.extensions, DEVICE_FAKE, fakeExtensionEntry(EXT)] },
     {
       overrides: [
         {
@@ -106,6 +137,11 @@ beforeAll(async () => {
   otherOrgId = await createOrgWithProviders(k, other, "Other");
   await enableExtensions(raw, orgId, EXT);
   await enableExtensions(raw, otherOrgId, EXT);
+  // the owner's default device (on the fake device provider), the one the echo target lists
+  device = await withOrgScope(orgId, () =>
+    k.app.get(ConversationDevices).forNew(orgId, ownerId, {}),
+  ).then((id) => id as string);
+  setFakeTargetDevices([onDevice(device)]);
   const points = k.app.get(ExtensionPointDefaults);
   await waitFor(
     () => withOrgScope(orgId, () => points.serves(orgId, TARGET_POINT, EXT)),
@@ -117,12 +153,14 @@ beforeAll(async () => {
 afterEach(async () => {
   hold = false;
   setFakeTargetOnCall(undefined);
+  setFakeTargetDevices([onDevice(device)]);
   setFakeTargetFail(undefined);
   await enableExtensions(raw, orgId, EXT);
 });
 
 afterAll(async () => {
   await k?.close();
+  if (root) await rm(root, { recursive: true, force: true });
   await raw?.destroy();
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
@@ -231,7 +269,7 @@ describe("targets and the first message", () => {
       expect.objectContaining({
         extension: EXT,
         label: expect.any(String),
-        target: { key: "echo", label: { zh: "回声", en: "Echo" }, devices: [] },
+        target: { key: "echo", label: { zh: "回声", en: "Echo" }, devices: [onDevice(device)] },
       }),
     ]);
     expect(fakeTargetCalls().at(-1)).toEqual({
@@ -279,7 +317,7 @@ describe("targets and the first message", () => {
       orgId,
       accountId: ownerId,
       conversationId: id,
-      deviceId: null,
+      deviceId: device,
       targetKey: "echo",
       project: null,
       model: "m1",
@@ -356,7 +394,7 @@ describe("targets and the first message", () => {
         queue: EXTERNAL_CALLS_QUEUE,
         job_name: "external-start",
         job_id: `ext-start-${id}-1`,
-        data: { orgId, conversationId: id, call: "start", seq: 1, options: {} },
+        data: { orgId, conversationId: id, call: "start", seq: 1 },
         org_id: orgId,
       },
     ]);
@@ -379,7 +417,7 @@ describe("targets and the first message", () => {
     await waitFor(async () => (await deliveredSeq(id)) === "1", 30_000, "the start settled");
     const start = seen.find((s) => s.method === "start");
     // live during the call, for the owner and bound to the conversation's device (none here)
-    expect(start?.live).toEqual({ orgId, accountId: ownerId, deviceId: null });
+    expect(start?.live).toEqual({ orgId, accountId: ownerId, deviceId: device });
     expect(personOf(start?.person)).toBeNull();
     // the targets route's handle: the caller's, bound to no device in particular, also ended
     seen.length = 0;
@@ -501,7 +539,7 @@ describe("later calls", () => {
         orgId,
         accountId: ownerId,
         conversationId: id,
-        deviceId: null,
+        deviceId: device,
         requestId: "req-1",
         optionId: "yes",
       },
@@ -528,7 +566,7 @@ describe("later calls", () => {
       orgId,
       accountId: ownerId,
       conversationId: id,
-      deviceId: null,
+      deviceId: device,
     });
   });
 
@@ -566,6 +604,142 @@ describe("later calls", () => {
     const created = await firstMessage("new one");
     expect(created.statusCode).toBe(409);
     expect(errCode(created)).toBe("conversation.target_unavailable");
+  });
+});
+
+describe("delivery reliability", () => {
+  const external = () => k.app.get(ExternalConversationsService);
+  const deliver = (data: Record<string, unknown>, last = false) =>
+    withOrgScope(orgId, () =>
+      external().deliver(
+        { orgId, ...data } as Parameters<ExternalConversationsService["deliver"]>[0],
+        last,
+        new AbortController().signal,
+      ),
+    );
+  const stateOf = async (id: string) =>
+    (
+      await db
+        .selectFrom("conversations")
+        .select("external_state")
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow()
+    ).external_state;
+  /** Forgets the owed calls of `id` (a job lost with its row). */
+  const loseOwed = (id: string) =>
+    asPlatform("test: lose the owed calls", () =>
+      k.app
+        .get(TransactionHost)
+        .run(() =>
+          db
+            .deleteFrom("outbox")
+            .where("queue", "=", EXTERNAL_CALLS_QUEUE)
+            .where("job_id", "like", `%-${id}-%`)
+            .execute(),
+        ),
+    );
+
+  it("a dropped start ends the conversation: no later send reaches the target and sends are refused", async () => {
+    hold = true;
+    const id = await startConversation("never starts");
+    // a message written while the start was still owed
+    expect((await send(id, { text: "queued" })).statusCode).toBe(202);
+    setFakeTargetFail({ start: "the agent is not installed" });
+    await deliver({ conversationId: id, call: "start", seq: 1 }, true);
+    setFakeTargetFail(undefined);
+    const turn = (await eventsOf(id)).filter((e) => e.type === "external_turn").at(-1);
+    expect(turn?.payload).toEqual({
+      state: "failed",
+      error: "The local agent could not start this conversation.",
+    });
+    expect(await stateOf(id)).toBe("ended");
+    expect(await deliveredSeq(id)).toBe("0");
+    const refused = await send(id, { text: "hello?" });
+    expect(refused.statusCode).toBe(409);
+    expect(errCode(refused)).toBe("conversation.external_ended");
+    // the owed send of the queued message never reaches the session
+    await release();
+    await deliver({ conversationId: id, call: "send", seq: 2 });
+    expect(callsOf(id, "send")).toEqual([]);
+    // nor does the stall sweep owe it
+    await sql`UPDATE capybara.conversation_events SET created_at = now() - interval '5 minutes'
+      WHERE conversation_id = ${id}`.execute(raw);
+    await withOrgScope(orgId, () => k.app.get(ExternalCallsSweepJob).runOnce());
+    expect(await owedRows(id)).toEqual([]);
+  });
+
+  it("a delivery that finds the conversation's lock held ends without a call; the holder owes the tail", async () => {
+    const id = await startConversation("busy");
+    hold = true;
+    expect((await send(id, { text: "after the lock" })).statusCode).toBe(202);
+    await loseOwed(id);
+    const lock = await k.app.get(LockService).acquire(`external-calls-${id}`, { ttlMs: 30_000 });
+    expect(lock).toBeDefined();
+    try {
+      // resolves (no attempt spent) and calls nothing
+      await deliver({ conversationId: id, call: "send", seq: 2 });
+      expect(callsOf(id, "send")).toEqual([]);
+    } finally {
+      await lock?.release();
+    }
+    // a delivery that holds the lock (here a repeat of the start) looks again after releasing it
+    await deliver({ conversationId: id, call: "start", seq: 1 });
+    expect((await owedRows(id)).map((o) => o.job_id)).toEqual([`ext-send-${id}-2-tail`]);
+    await release();
+    await waitFor(async () => callsOf(id, "send").length === 1, 30_000, "the tail delivered");
+    expect(callsOf(id, "send")[0]?.args.text).toBe("after the lock");
+  });
+
+  it("the stall sweep owes again a delivery whose job was lost", async () => {
+    hold = true;
+    const id = await startConversation("lost start");
+    await loseOwed(id);
+    // fresh messages are not stalled yet
+    await withOrgScope(orgId, () => k.app.get(ExternalCallsSweepJob).runOnce());
+    expect(await owedRows(id)).toEqual([]);
+    await sql`UPDATE capybara.conversation_events SET created_at = now() - interval '3 minutes'
+      WHERE conversation_id = ${id}`.execute(raw);
+    await withOrgScope(orgId, () => k.app.get(ExternalCallsSweepJob).runOnce());
+    const owed = await owedRows(id);
+    expect(owed.map((o) => o.job_id)).toEqual([
+      expect.stringMatching(new RegExp(`^ext-start-${id}-1-stall\\d+$`)),
+    ]);
+    expect(owed[0]?.data).toEqual({ orgId, conversationId: id, call: "start", seq: 1 });
+    // the same window owes nothing more
+    await withOrgScope(orgId, () => k.app.get(ExternalCallsSweepJob).runOnce());
+    expect(await owedRows(id)).toHaveLength(1);
+    await release();
+    await waitFor(async () => (await echoes(id)).length === 1, 30_000, "the start delivered");
+    expect(callsOf(id, "start")).toHaveLength(1);
+  });
+
+  it("the device is one the target lists", async () => {
+    const second = await seedDevice(raw, orgId, ownerId);
+    const deviceOf = async (r: { json(): unknown }) =>
+      (r.json() as { conversation: { deviceId: string | null } }).conversation.deviceId;
+    // the default device is not listed: the first ready listed one is taken
+    setFakeTargetDevices([onDevice(second, null)]);
+    const firstReady = await firstMessage("on the second");
+    expect(firstReady.statusCode, firstReady.body).toBe(201);
+    expect(await deviceOf(firstReady)).toBe(second);
+    // the default device listed (even not ready) is kept
+    setFakeTargetDevices([onDevice(second), onDevice(device, false)]);
+    const kept = await firstMessage("on the default");
+    expect(await deviceOf(kept)).toBe(device);
+    // only a device that is not ready: refused
+    setFakeTargetDevices([onDevice(second, false)]);
+    const notReady = await firstMessage("nowhere");
+    expect(notReady.statusCode).toBe(409);
+    expect(errCode(notReady)).toBe("conversation.target_device");
+    // no device at all: refused
+    setFakeTargetDevices([]);
+    const none = await firstMessage("nowhere");
+    expect(errCode(none)).toBe("conversation.target_device");
+    // a chosen device the target does not list: refused
+    setFakeTargetDevices([onDevice(device)]);
+    const chosen = await firstMessage("there", { deviceId: second });
+    expect(chosen.statusCode).toBe(409);
+    expect(errCode(chosen)).toBe("conversation.target_device");
   });
 });
 

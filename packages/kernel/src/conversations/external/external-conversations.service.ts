@@ -11,6 +11,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module, Optional } from "@nestjs/common";
 import { sql } from "kysely";
+import type { ExternalRef } from "../../db/kernel-schema.js";
 import { issuePersonHandle, revokePersonHandle } from "../../device-access/person-handles.js";
 import { ConversationDevices } from "../../devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../devices/device-projects.service.js";
@@ -21,6 +22,7 @@ import { ExtensionsModule } from "../../extensions/extensions.module.js";
 import { ExtensionPointDefaults, type PointProvider } from "../../extensions/point-defaults.js";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
 import { TransactionHost } from "../../infra/database/transaction-host.js";
 import { Transactional } from "../../infra/database/transactional.decorator.js";
 import { LockService } from "../../infra/lock/lock.service.js";
@@ -92,9 +94,35 @@ export const EXTERNAL_TITLE_CHARS = 80;
 /** What a failed turn says when a call could not reach the target within its retries. */
 export const TARGET_UNAVAILABLE_TEXT = "The local agent is unavailable";
 
+/** What the failed turn says when the conversation's `start` was dropped after its retries. */
+export const START_FAILED_TEXT = "The local agent could not start this conversation.";
+
+/**
+ * How old a conversation's next undelivered message may get before the stall sweep owes its
+ * delivery again (a lost job, or one whose retries ran out before its cursor moved).
+ */
+export const EXTERNAL_STALL_MS = 2 * 60_000;
+
+/** Stalled conversations owed again per sweep (the next sweep takes the rest). */
+const STALL_BATCH = 1_000;
+
+/**
+ * Whether the conversation's `start` was dropped: it is `ended` with nothing delivered. Nothing is
+ * delivered to it any more but its `deleted`, and the person's sends are refused.
+ */
+const startDropped = (c: { external_state: string; external_delivered_seq: string }) =>
+  c.external_state === "ended" && Number(c.external_delivered_seq) === 0;
+
 const notFound = () => new ApiError("conversation.not_found", "Conversation not found");
 const targetUnavailable = (why: string) =>
   new ApiError("conversation.target_unavailable", `The conversation target is unavailable: ${why}`);
+const targetDevice = (why: string) =>
+  new ApiError("conversation.target_device", `No device for the conversation target: ${why}`);
+const externalEnded = () =>
+  new ApiError(
+    "conversation.external_ended",
+    "The local agent never started this conversation; start a new one",
+  );
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** The idempotency key of an event a target appends: its own id (an activity's per status). */
@@ -299,8 +327,8 @@ export class ExternalConversationsService {
 
   /**
    * Creates an external conversation with its first message: the target must be listed by its
-   * provider serving the org now (`conversation.target_unavailable`), and a chosen device must be
-   * one the target lists. The device and project bind as for a chat conversation. Writes the row
+   * provider serving the org now (`conversation.target_unavailable`), and the device is one the
+   * target lists ({@link deviceFor}). The project binds as for a chat conversation. Writes the row
    * (`kind = 'external'`, the title from the prompt), the `external_user_message` (deliverySeq 1)
    * and the owed `start` in one transaction; a retry with the same `clientMessageId` answers with
    * the conversation it created (`created: false`).
@@ -320,17 +348,21 @@ export class ExternalConversationsService {
       req.extension,
     );
     if (!provider) throw targetUnavailable("its extension does not serve the organization");
-    const deviceId = await this.devices.forNew(
-      orgId,
-      accountId,
-      req.deviceId === undefined ? {} : { deviceId: req.deviceId },
-    );
+    // a chosen device is checked for the person first; without one, the target's list decides
+    const chosen =
+      req.deviceId === undefined
+        ? undefined
+        : await this.devices.forNew(orgId, accountId, { deviceId: req.deviceId });
     let listed: ConversationTargetInfo[];
     try {
       listed = this.validTargets(
         req.extension,
-        // the handle reaches only the device the conversation will be bound to
-        await this.call(provider, { orgId, accountId, deviceId }, (a) => provider.impl.targets(a)),
+        // a chosen device bounds the handle; otherwise it is the person's, as on the targets route
+        await this.call(
+          provider,
+          { orgId, accountId, ...(chosen !== undefined && { deviceId: chosen }) },
+          (a) => provider.impl.targets(a),
+        ),
       );
     } catch (err) {
       this.log.warn("conversation target did not list its targets", {
@@ -342,8 +374,7 @@ export class ExternalConversationsService {
     }
     const target = listed.find((t) => t.key === req.targetKey);
     if (!target) throw targetUnavailable("its extension does not list it");
-    if (req.deviceId !== undefined && !target.devices.some((d) => d.deviceId === req.deviceId))
-      throw targetUnavailable("it is not added on that device");
+    const deviceId = await this.deviceFor(orgId, accountId, target, chosen);
     const label = target.label[req.locale ?? "en"] || target.label.en || req.targetKey;
     const id = randomUUID();
     let event: ConversationEvent | undefined;
@@ -365,23 +396,51 @@ export class ExternalConversationsService {
     return { conversation: await this.view(orgId, id), event, events: [event], created: true };
   }
 
+  /**
+   * The device a new external conversation binds to: always one the target lists. A chosen one
+   * must be listed; without a choice, the device the kernel would pick when the target lists it,
+   * else the target's first listed device that is not `ready: false` (checked for the person as a
+   * choice would be). None → `conversation.target_device`.
+   */
+  private async deviceFor(
+    orgId: string,
+    accountId: string,
+    target: ConversationTargetInfo,
+    chosen: string | null | undefined,
+  ): Promise<string> {
+    const listed = (id: string | null) => target.devices.some((d) => d.deviceId === id);
+    if (chosen !== undefined) {
+      if (chosen !== null && listed(chosen)) return chosen;
+      throw targetDevice("the target is not added on that device");
+    }
+    const fallback = await this.devices.forNew(orgId, accountId, {});
+    if (fallback !== null && listed(fallback)) return fallback;
+    const ready = target.devices.find((d) => d.ready !== false);
+    if (!ready)
+      throw targetDevice("the target is not ready on any of your devices; add it on one first");
+    const id = await this.devices.forNew(orgId, accountId, { deviceId: ready.deviceId });
+    if (id === null) throw targetDevice("the target's device cannot be used");
+    return id;
+  }
+
   /** The row, its first message and the owed `start` (undefined: a concurrent retry was first). */
   @Transactional({ propagation: "requires_new" })
   private async createIn(
-    conv: { id: string; orgId: string; accountId: string; deviceId: string | null; label: string },
+    conv: { id: string; orgId: string; accountId: string; deviceId: string; label: string },
     req: ExternalFirstMessage,
   ): Promise<ConversationEvent | undefined> {
     const { id, orgId, accountId, deviceId } = conv;
     let project: { name: string; path: string } | undefined;
     if (req.project !== undefined) {
-      if (deviceId === null)
-        throw new ApiError(
-          "device.projects_unsupported",
-          "This conversation has no device, so it cannot be bound to a project; choose one of your devices, or start it without a project",
-        );
       project = await this.projects.resolveForBinding(orgId, deviceId, accountId, req.project);
     }
     const title = titleOf(req.text);
+    // kept with the target: every delivery of the start (a retry, the stall sweep's) reads them
+    const options = {
+      ...(req.model !== undefined && { model: req.model }),
+      ...(req.effort !== undefined && { effort: req.effort }),
+      ...(req.mode !== undefined && { mode: req.mode }),
+    };
     const row = await this.db
       .insertInto("conversations")
       .values({
@@ -401,7 +460,8 @@ export class ExternalConversationsService {
           extension: req.extension,
           targetKey: req.targetKey,
           label: conv.label,
-        }),
+          options,
+        } satisfies ExternalRef),
       })
       .onConflict((oc) =>
         oc
@@ -419,14 +479,7 @@ export class ExternalConversationsService {
         payload: { messageId: randomUUID(), text: req.text, interrupt: false, deliverySeq: 1 },
       },
     ]);
-    const options = {
-      ...(req.model !== undefined && { model: req.model }),
-      ...(req.effort !== undefined && { effort: req.effort }),
-      ...(req.mode !== undefined && { mode: req.mode }),
-    };
-    await this.outbox.add(
-      externalCallJob({ orgId, conversationId: id, call: "start", seq: 1, options }),
-    );
+    await this.outbox.add(externalCallJob({ orgId, conversationId: id, call: "start", seq: 1 }));
     return event;
   }
 
@@ -518,7 +571,9 @@ export class ExternalConversationsService {
     input: { text: string; interrupt: boolean; clientMessageId?: string },
   ): Promise<{ event: ConversationEvent; fresh: boolean }> {
     // the row lock orders the delivery seqs (and the delivery's cursor move, which takes it too)
-    await this.lockLive(orgId, conversationId);
+    const live = await this.lockLive(orgId, conversationId);
+    // a session that never started takes no messages: none would reach it as a `send`
+    if (startDropped(live)) throw externalEnded();
     const { max } = await this.db
       .selectFrom("conversation_events")
       .select(sql<string | null>`max((payload->>'deliverySeq')::bigint)`.as("max"))
@@ -613,15 +668,18 @@ export class ExternalConversationsService {
 
   @Transactional()
   private async stopIn(orgId: string, conversationId: string): Promise<void> {
-    const seq = await this.lockLive(orgId, conversationId);
+    const { lastSeq: seq } = await this.lockLive(orgId, conversationId);
     await this.outbox.add(externalCallJob({ orgId, conversationId, call: "stop", seq }));
   }
 
-  /** Locks the live external conversation's row; returns its last event seq. */
-  private async lockLive(orgId: string, conversationId: string): Promise<number> {
+  /** Locks the live external conversation's row; returns its last event seq and delivery state. */
+  private async lockLive(
+    orgId: string,
+    conversationId: string,
+  ): Promise<{ lastSeq: number; external_state: string; external_delivered_seq: string }> {
     const row = await this.db
       .selectFrom("conversations")
-      .select("last_seq")
+      .select(["last_seq", "external_state", "external_delivered_seq"])
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
       .where("kind", "=", "external")
@@ -629,40 +687,109 @@ export class ExternalConversationsService {
       .forUpdate()
       .executeTakeFirst();
     if (!row) throw notFound();
-    return Number(row.last_seq);
+    return { ...row, lastSeq: Number(row.last_seq) };
   }
 
   // ---- delivery (the worker's `ExternalCallsProcessor`) ----
 
   /**
-   * One owed call. `start` / `send` go one at a time per conversation (a lock, waited for), and
-   * only when their `deliverySeq` is the next after the conversation's cursor: an earlier one is a
-   * repeat (done), a later one waits (the delivery of the one before owes it again). `answer` and
-   * `stop` wait for the start. Only `deleted` goes to
-   * a deleted conversation. A provider that does not serve the org, or a call that fails, fails
-   * the job (retried); on the `last` attempt the call is dropped (logged) and, but for `deleted`,
-   * the log gets an `external_turn` `failed`.
+   * One owed call. `start` / `send` go one at a time per conversation (a lock, only tried: a
+   * delivery that finds it held ends at once without spending an attempt; the holder looks again
+   * after releasing it and owes the next message as a `-tail` job), and only when their
+   * `deliverySeq` is the next after the conversation's cursor: an earlier one is a repeat (done),
+   * a later one waits (the delivery of the one before owes it again; the stall sweep backs that
+   * up). `answer` and `stop` wait for the start. Only `deleted` goes to a deleted conversation or
+   * one whose start was dropped. A provider that does not serve the org, or a call that fails,
+   * fails the job (retried); on the `last` attempt the call is dropped (logged) and, but for
+   * `deleted`, the log gets an `external_turn` `failed` ({@link dropIn}).
    */
   async deliver(d: ExternalCallJobData, last: boolean, signal: AbortSignal): Promise<void> {
     if (d.call !== "start" && d.call !== "send") return this.deliverOne(d, last, signal);
-    // the deliveries of one conversation's messages take turns (each reads the cursor under the
-    // lock), so a message owed twice (its own job and a chained one) reaches the target once
     const lock = await this.locks.acquire(deliveryLockKey(d.conversationId), {
       ttlMs: DELIVERY_LOCK_TTL_MS,
-      waitMs: this.config.get().tools.timeoutMs + DELIVERY_LOCK_TTL_MS,
+      waitMs: 0,
       signal,
     });
-    if (!lock) {
-      // another delivery of the conversation held it all along: it delivers this message or
-      // owes it when done; a retry looks again
-      if (last) return;
-      throw new Error("another delivery of the conversation is in progress");
-    }
+    // another delivery of the conversation holds it: that one looks again once it releases it
+    if (!lock) return;
     try {
       await this.deliverOne(d, last, AbortSignal.any([signal, lock.lost]));
     } finally {
       await lock.release();
     }
+    await this.oweTailIfDeliverable(d);
+  }
+
+  /**
+   * After a delivery released the conversation's lock: when the next message after the cursor is
+   * written (a delivery of it may have found the lock held and ended), owes it once more as a
+   * `-tail` job. Nothing for a deleted conversation or one whose start was dropped.
+   */
+  private async oweTailIfDeliverable(d: ExternalCallJobData): Promise<void> {
+    const conv = await this.db
+      .selectFrom("conversations")
+      .select(["external_delivered_seq", "external_state"])
+      .where("id", "=", d.conversationId)
+      .where("org_id", "=", d.orgId)
+      .where("kind", "=", "external")
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    if (!conv || startDropped(conv)) return;
+    const next = Number(conv.external_delivered_seq) + 1;
+    if (!(await this.userMessage(d.orgId, d.conversationId, next))) return;
+    await this.oweMessage(d.orgId, d.conversationId, next, "tail");
+  }
+
+  /** Owes the delivery of message `seq` (the start for seq 1) under the given id suffix. */
+  @Transactional()
+  private async oweMessage(
+    orgId: string,
+    conversationId: string,
+    seq: number,
+    suffix: "tail" | `stall${number}`,
+  ): Promise<void> {
+    await this.outbox.add(
+      externalCallJob({ orgId, conversationId, call: seq === 1 ? "start" : "send", seq }, suffix),
+    );
+  }
+
+  /**
+   * The stall sweep (`ExternalCallsSweepJob`): every live external conversation whose next
+   * undelivered message is older than {@link EXTERNAL_STALL_MS} (its job lost, or failed for good
+   * before the cursor moved) gets that delivery owed again, under one id per stall window. Returns
+   * how many were owed.
+   */
+  async resumeStalled(signal?: AbortSignal): Promise<number> {
+    // org-filter: deployment-wide scan for stalled external deliveries, in every org; each one is
+    // owed again in its own org's scope
+    const stalled = await asPlatform("find stalled external conversation deliveries", () =>
+      sql<{ org_id: string; id: string; next: string }>`
+        SELECT c.org_id, c.id, c.external_delivered_seq + 1 AS next
+        FROM capybara.conversations c
+        WHERE c.kind = 'external' AND c.deleted_at IS NULL
+          AND NOT (c.external_state = 'ended' AND c.external_delivered_seq = 0)
+          AND EXISTS (
+            SELECT 1 FROM capybara.conversation_events e
+            WHERE e.conversation_id = c.id AND e.org_id = c.org_id
+              AND e.type = 'external_user_message'
+              AND (e.payload->>'deliverySeq')::bigint = c.external_delivered_seq + 1
+              AND e.created_at < now() - make_interval(secs => ${EXTERNAL_STALL_MS / 1000}))
+        ORDER BY c.id
+        LIMIT ${STALL_BATCH}`.execute(this.db.db),
+    );
+    const windowId = Math.floor(Date.now() / EXTERNAL_STALL_MS);
+    for (const r of stalled.rows) {
+      signal?.throwIfAborted();
+      await withOrgScope(r.org_id, () =>
+        this.oweMessage(r.org_id, r.id, Number(r.next), `stall${windowId}`),
+      );
+      this.log.warn("external conversation delivery stalled; owed again", {
+        orgId: r.org_id,
+        conversationId: r.id,
+        seq: Number(r.next),
+      });
+    }
+    return stalled.rows.length;
   }
 
   private async deliverOne(
@@ -679,6 +806,7 @@ export class ExternalConversationsService {
         "project_path",
         "external",
         "external_delivered_seq",
+        "external_state",
         "deleted_at",
       ])
       .where("id", "=", d.conversationId)
@@ -691,6 +819,10 @@ export class ExternalConversationsService {
       return;
     }
     if (d.call !== "deleted" && conv.deleted_at !== null) return;
+    if (d.call !== "deleted" && startDropped(conv)) {
+      this.log.info("external call dropped: the conversation never started", fields);
+      return;
+    }
     const cursor = Number(conv.external_delivered_seq);
     const seq = d.seq ?? 0;
     let message: { messageId: string; text: string; interrupt: boolean } | undefined;
@@ -734,7 +866,7 @@ export class ExternalConversationsService {
                   conv.project_name !== null && conv.project_path !== null
                     ? { name: conv.project_name, path: conv.project_path }
                     : null,
-                ...d.options,
+                ...ext.options,
                 text: m.text,
                 messageId: m.messageId,
               });
@@ -823,13 +955,17 @@ export class ExternalConversationsService {
   }
 
   /**
-   * A call dropped after its retries: a dropped `start` / `send` still moves the cursor (the next
-   * message is not held behind it); the log gets an `external_turn` `failed` and the state goes
-   * back to `idle`. Returns the seq to notify (null: nothing written).
+   * A call dropped after its retries. A dropped `send` still moves the cursor (the next message is
+   * not held behind it), the state goes back to `idle`. A dropped `start` leaves the cursor at 0
+   * and ends the conversation (`ended`): no later message is ever delivered as a `send` to a
+   * session that never started, and the person's sends are refused (`conversation.external_ended`).
+   * The log gets an `external_turn` `failed` saying which. Returns the seq to notify (null:
+   * nothing written).
    */
   @Transactional()
   private async dropIn(d: ExternalCallJobData, seq: number): Promise<number | null> {
-    if (d.call === "start" || d.call === "send") await this.markDelivered(d, seq);
+    const started = d.call !== "start";
+    if (d.call === "send") await this.markDelivered(d, seq);
     const row = await this.db
       .selectFrom("conversations")
       .select("id")
@@ -840,12 +976,18 @@ export class ExternalConversationsService {
     if (!row) return null;
     await this.db
       .updateTable("conversations")
-      .set({ external_state: "idle" })
+      .set({ external_state: started ? "idle" : "ended" })
       .where("id", "=", d.conversationId)
       .where("org_id", "=", d.orgId)
       .execute();
     const [event] = await this.eventLog.appendIn(d.conversationId, [
-      { type: "external_turn", payload: { state: "failed", error: TARGET_UNAVAILABLE_TEXT } },
+      {
+        type: "external_turn",
+        payload: {
+          state: "failed",
+          error: started ? TARGET_UNAVAILABLE_TEXT : START_FAILED_TEXT,
+        },
+      },
     ]);
     return event?.seq ?? null;
   }

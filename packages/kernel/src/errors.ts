@@ -433,6 +433,13 @@ export const ERROR_CODES = {
    */
   "conversation.target_fields": 400,
   /**
+   * No device for an external conversation: the chosen one is not among the target's devices, or
+   * without a choice neither the default device nor any ready device the target lists fits.
+   */
+  "conversation.target_device": 409,
+  /** The local agent never started this external conversation (its `start` was dropped). */
+  "conversation.external_ended": 409,
+  /**
    * A message to an external conversation carries more than its text (tokens, files, a model or
    * effort switch, a skill, a retry); `interrupt` is for external conversations only.
    */
