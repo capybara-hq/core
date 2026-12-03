@@ -541,7 +541,9 @@ describe("managed device context writer in the real common.ts route", () => {
     const managed = call(f);
     await held.promise;
     // offboarding: org admission, the org row, then the org permission lock exclusively
-    const removal = k.app.get(MembersService).remove(f.orgId, member, f.accountId);
+    const removal = withOrgScope(f.orgId, () =>
+      k.app.get(MembersService).remove(f.orgId, member, f.accountId),
+    );
     await expect
       .poll(async () =>
         Number(

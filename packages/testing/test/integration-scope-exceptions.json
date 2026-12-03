@@ -3127,16 +3127,6 @@
   "packages/kernel/src/devices/devices.service.ts|DevicesService.recentChanges|audit_events|5cb7a8f0e92206b9": [
     "platform/ops-devices-skills.test.ts"
   ],
-  "packages/kernel/src/devices/devices.service.ts|DevicesService.removeIn|device_defaults|5fd51e45e21ec9fc": [
-    "platform/ops-devices-skills.test.ts",
-    "platform/permission-lock-order.test.ts",
-    "sandbox/loopback-grants.test.ts"
-  ],
-  "packages/kernel/src/devices/devices.service.ts|DevicesService.removeIn|devices|6f250a17b58225e1": [
-    "platform/ops-devices-skills.test.ts",
-    "platform/permission-lock-order.test.ts",
-    "sandbox/loopback-grants.test.ts"
-  ],
   "packages/kernel/src/devices/devices.service.ts|DevicesService.renameLocked|devices|dcc2046138f21fde": [
     "platform/ops-devices-skills.test.ts"
   ],
@@ -4565,11 +4555,6 @@
     "orgs/offboarding.test.ts"
   ],
   "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|memberships|47468dd393259cfe": [
-    "orgs/offboarding-outbox.test.ts",
-    "orgs/offboarding.test.ts",
-    "sandbox/managed-device-context.test.ts"
-  ],
-  "packages/kernel/src/orgs/offboarding.ts|Offboarding.offboard|memberships|717a136f364c1699": [
     "orgs/offboarding-outbox.test.ts",
     "orgs/offboarding.test.ts",
     "sandbox/managed-device-context.test.ts"

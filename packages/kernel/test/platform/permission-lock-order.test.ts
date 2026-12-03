@@ -182,7 +182,9 @@ describe("ceiling writers reached from a tool step lock in the ordered prelude",
   it("devices.delete: the device write lock precedes the run's root row", async () => {
     const f = await seed();
     await againstReader(f, treeSubject(f, true), () =>
-      k.app.get(DevicesService).remove(f.orgId, f.accountId, f.deviceId),
+      withOrgScope(f.orgId, () =>
+        k.app.get(DevicesService).remove(f.orgId, f.accountId, f.deviceId),
+      ),
     );
     const row = await f.db
       .selectFrom("devices")
@@ -528,7 +530,9 @@ describe("more fenced ceiling writes commit", () => {
       })
       .execute();
     await againstReader(f, treeSubject(f, true), () =>
-      k.app.get(DevicesService).remove(f.orgId, f.accountId, f.deviceId),
+      withOrgScope(f.orgId, () =>
+        k.app.get(DevicesService).remove(f.orgId, f.accountId, f.deviceId),
+      ),
     );
     const machine = await f.db
       .selectFrom("device_machines")
@@ -574,7 +578,9 @@ describe("the fenced lock order guard", () => {
   it("an HTTP caller (no fence) keeps its order: the prelude runs first in its transaction", async () => {
     const f = await seed();
     // no run fence in context: the device write commits as before
-    await k.app.get(DevicesService).remove(f.orgId, f.accountId, f.deviceId);
+    await withOrgScope(f.orgId, () =>
+      k.app.get(DevicesService).remove(f.orgId, f.accountId, f.deviceId),
+    );
     const row = await f.db
       .selectFrom("devices")
       .select("deleted_at")
