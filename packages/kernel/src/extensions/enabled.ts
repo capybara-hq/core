@@ -1,4 +1,4 @@
-import { sql } from "kysely";
+import { type Expression, sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 
 /**
@@ -49,7 +49,7 @@ export function alwaysOnExtensionsQuery(db: KernelSchemaDb) {
 }
 
 /** The names of the extensions enabled in `orgId` (a subquery with one column, `plugin`). */
-export function enabledExtensionsQuery(db: KernelSchemaDb, orgId: string) {
+export function enabledExtensionsQuery(db: KernelSchemaDb, orgId: string | Expression<string>) {
   return db
     .selectFrom("extension_org_configs as eoc")
     .select("eoc.plugin as plugin")

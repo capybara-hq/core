@@ -1,37 +1,16 @@
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import { requestable, visibleTo, wantedOn } from "./scope.js";
+import { orgPluginDirectIntent, orgSees } from "./org-intent.js";
 
-/**
- * Whether the item's own scope wants it on in the org (`wantedOn` over the item's scope, builtin
- * and disabled flags, the org's list membership and its switch), read through `db` (the caller's
- * transaction under the org row lock, or the pool). A deleted or missing item is not wanted.
- */
+/** Whether the item's own scope wants it on in the org, independent of dependencies. */
 export async function wantedByScope(
   db: KernelSchemaDb,
   orgId: string,
   itemId: string,
 ): Promise<boolean> {
-  const item = await db
-    .selectFrom("catalog_items")
-    .select(["scope", "builtin", "disabled"])
-    .where("id", "=", itemId)
-    .where("deleted_at", "is", null)
+  const item = await orgPluginDirectIntent(db, orgId, false)
+    .where("item.id", "=", itemId)
     .executeTakeFirst();
-  if (!item) return false;
-  // one after the other: `db` may be a transaction's single connection
-  const listed = await db
-    .selectFrom("catalog_item_scope_orgs")
-    .select("item_id")
-    .where("item_id", "=", itemId)
-    .where("org_id", "=", orgId)
-    .executeTakeFirst();
-  const sw = await db
-    .selectFrom("catalog_item_org_switches")
-    .select("enabled")
-    .where("item_id", "=", itemId)
-    .where("org_id", "=", orgId)
-    .executeTakeFirst();
-  return wantedOn(item, listed !== undefined, sw?.enabled ?? null);
+  return item?.directIntent === true;
 }
 
 /**
@@ -77,29 +56,9 @@ export async function itemsSeenBy(
   itemIds: readonly string[],
 ): Promise<Set<string>> {
   if (itemIds.length === 0) return new Set();
-  const items = await db
-    .selectFrom("catalog_items")
-    .select(["id", "scope", "builtin", "shown_to_others", "owner_org_id", "shareable"])
-    .where("id", "in", [...itemIds])
-    .where("deleted_at", "is", null)
+  const items = await orgSees(db, orgId, true)
+    .select("item.id")
+    .where("item.id", "in", [...itemIds])
     .execute();
-  const listed = new Set(
-    (
-      await db
-        .selectFrom("catalog_item_scope_orgs")
-        .select("item_id")
-        .where("org_id", "=", orgId)
-        .where("item_id", "in", [...itemIds])
-        .execute()
-    ).map((r) => r.item_id),
-  );
-  return new Set(
-    items
-      .filter(
-        (i) =>
-          visibleTo({ scope: i.builtin ? "all" : i.scope }, listed.has(i.id)) ||
-          requestable(i, listed.has(i.id)),
-      )
-      .map((i) => i.id),
-  );
+  return new Set(items.map((item) => item.id));
 }

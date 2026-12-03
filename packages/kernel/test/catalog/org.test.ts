@@ -1015,6 +1015,13 @@ describe("条目详情与图标（安装向导、网页只以 <img> 显示）", 
     };
     const iconUrl = `/api/v1/orgs/${env.orgId}/catalog/${itemId}/icon`;
     const directIcon = (viewer: OrgEnv["boss"]) => viewer({ method: "GET", url: iconUrl });
+    const catalogListsItem = async () => {
+      const result = await env.boss({ method: "GET", url: `/api/v1/orgs/${env.orgId}/catalog` });
+      expect(result.statusCode, result.body).toBe(200);
+      return (result.json() as { items: { id: string }[] }).items.some(
+        (item) => item.id === itemId,
+      );
+    };
     // Disabled items remain visible to admins. A member cannot load their icon directly.
     await setPolicy(env, itemId, "disabled");
     expect((await directIcon(env.mem)).statusCode).toBe(404);
@@ -1053,13 +1060,30 @@ describe("条目详情与图标（安装向导、网页只以 <img> 显示）", 
       .where("id", "=", itemId)
       .execute();
     expect(await has(orgAdmin)).toBe(false);
+    expect((await directIcon(env.boss)).statusCode).toBe(404);
     expect(await has({ kind: "org", orgId: otherOrg, isAdmin: false })).toBe(true);
+    // A stale named association cannot override the share gate.
+    await env.db
+      .updateTable("catalog_items")
+      .set({ scope: "named" })
+      .where("id", "=", itemId)
+      .execute();
+    await env.db
+      .insertInto("catalog_item_scope_orgs")
+      .values({ item_id: itemId, org_id: env.orgId })
+      .onConflict((oc) => oc.doNothing())
+      .execute();
+    expect(await has(orgAdmin)).toBe(false);
+    expect(await catalogListsItem()).toBe(false);
+    expect((await directIcon(env.boss)).statusCode).toBe(404);
     await env.db
       .updateTable("catalog_items")
       .set({ shareable: true })
       .where("id", "=", itemId)
       .execute();
     expect(await has(member)).toBe(true);
+    expect(await catalogListsItem()).toBe(true);
+    expect((await directIcon(env.boss)).statusCode).toBe(200);
   });
 
   it("connector templates show their own icons, else the plugin's; connectors follow their template", async () => {

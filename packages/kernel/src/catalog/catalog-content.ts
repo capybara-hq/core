@@ -32,6 +32,7 @@ import type { ConnectorAuth } from "../tools/credentials.js";
 import { mergeEditableEndpoint } from "../tools/editable-endpoint.js";
 import type { CatalogItemView } from "./catalog.service.js";
 import { readDisplayFiles } from "./catalog-files.js";
+import { orgSees } from "./org-intent.js";
 import type {
   ConnectorInstallInput,
   PluginInstallInput,
@@ -243,25 +244,28 @@ export function dirDigest(row: CatalogVersionFiles, dir: string): string {
  * The item's latest version row; item missing, deleted or (when `includeDisabled` is false)
  * disabled -> `catalog.item_not_found`.
  */
-async function latestVersionRow(db: KernelSchemaDb, itemId: string, includeDisabled: boolean) {
+async function latestVersionRow(
+  db: KernelSchemaDb,
+  itemId: string,
+  includeDisabled: boolean,
+  orgId?: string,
+) {
   if (!UUID_RE.test(itemId)) throw itemNotFound();
-  const item = await db
-    .selectFrom("catalog_items")
-    .select(["latest_version", "disabled"])
-    .where("id", "=", itemId)
-    .where("deleted_at", "is", null)
-    .executeTakeFirst();
-  // An item the caller cannot see is "not found" before any version / storage is read, so "no icon"
-  // never reveals that it exists
-  if (!item || (!includeDisabled && item.disabled)) throw itemNotFound();
-  const v = await db
-    .selectFrom("catalog_item_versions")
-    .select(["manifest", "object_prefix", "files"])
-    .where("item_id", "=", itemId)
-    .where("version", "=", item.latest_version)
-    .executeTakeFirst();
-  if (!v) throw itemNotFound();
-  return { item, v };
+  const query = db
+    .selectFrom("catalog_items as item")
+    .innerJoin("catalog_item_versions as v", (join) =>
+      join.onRef("v.item_id", "=", "item.id").onRef("v.version", "=", "item.latest_version"),
+    )
+    .select(["v.manifest", "v.object_prefix", "v.files"])
+    .where("item.id", "=", itemId)
+    .where("item.deleted_at", "is", null)
+    .$if(!includeDisabled, (q) => q.where("item.disabled", "=", false));
+  const version = await (orgId === undefined
+    ? query
+    : query.where("item.id", "in", orgSees(db, orgId, includeDisabled).select("item.id"))
+  ).executeTakeFirst();
+  if (version === undefined) throw itemNotFound();
+  return version;
 }
 
 /** The icon's path in the version's files (undefined without an icon). */
@@ -273,7 +277,7 @@ const iconPath = (v: CatalogVersionFiles): string | undefined => {
 /** Whether the item's latest version has an icon; unreadable counts as none. */
 export async function catalogHasIcon(db: KernelSchemaDb, itemId: string): Promise<boolean> {
   try {
-    const { v } = await latestVersionRow(db, itemId, true);
+    const v = await latestVersionRow(db, itemId, true);
     const path = iconPath(v);
     return path !== undefined && v.files.some((f) => f.path === path);
   } catch {
@@ -292,8 +296,9 @@ export async function readCatalogIcon(
   db: KernelSchemaDb,
   itemId: string,
   includeDisabled: boolean,
+  orgId?: string,
 ): Promise<CatalogIcon> {
-  const { v } = await latestVersionRow(db, itemId, includeDisabled);
+  const v = await latestVersionRow(db, itemId, includeDisabled, orgId);
   const path = iconPath(v);
   const f = path === undefined ? undefined : v.files.find((x) => x.path === path);
   if (path === undefined || !f) throw iconNotFound();

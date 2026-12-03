@@ -37,6 +37,7 @@ import {
 import { itemView, ownerOnlyFacts, versionUsable } from "./catalog-items.js";
 import { connectorTemplatesOn } from "./component-state.js";
 import { LIVE_INSTALL_STATUSES } from "./install-status.js";
+import { orgPluginDirectIntent, orgSees } from "./org-intent.js";
 import { ownerOf, ownersOf } from "./ownership.js";
 import {
   PluginInstaller,
@@ -46,7 +47,7 @@ import {
   upsertOrgSwitch,
 } from "./plugin-install.js";
 import { schemaPathTitle } from "./schema-path.js";
-import { type OrgPluginState, requestable, switchable, visibleTo, wantedOn } from "./scope.js";
+import { type OrgPluginState, requestable, switchable, visibleTo } from "./scope.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const itemNotFound = () => new ApiError("catalog.item_not_found", "Catalog item not found");
@@ -118,37 +119,13 @@ export class OrgCatalogService {
    */
   async list(orgId: string, accountId: string, itemId?: string): Promise<OrgCatalogItem[]> {
     const isAdmin = await this.isOrgAdmin(orgId, accountId);
-    let q = this.db
-      .selectFrom("catalog_items")
-      .selectAll()
-      .where("deleted_at", "is", null)
-      .orderBy("name")
-      .orderBy("id");
-    if (itemId !== undefined) q = q.where("id", "=", itemId);
-    if (!isAdmin) q = q.where("disabled", "=", false);
-    const all = await q.execute();
-    const [listed, switches] = await Promise.all([
-      this.db
-        .selectFrom("catalog_item_scope_orgs")
-        .select("item_id")
-        .where("org_id", "=", orgId)
-        .execute(),
-      this.db
-        .selectFrom("catalog_item_org_switches")
-        .select(["item_id", "enabled"])
-        .where("org_id", "=", orgId)
-        .execute(),
-    ]);
-    const inList = new Set(listed.map((r) => r.item_id));
-    // Hidden `named` items (not listed, not shown to other orgs) are absent; shown ones are
-    // `not_offered`
-    const items = all.filter(
-      (i) =>
-        visibleTo({ scope: i.builtin ? "all" : i.scope }, inList.has(i.id)) ||
-        requestable(i, inList.has(i.id)),
-    );
+    const q = orgPluginDirectIntent(this.db, orgId, isAdmin)
+      .selectAll("item")
+      .select("named.item_id as namedItemId")
+      .orderBy("item.name")
+      .orderBy("item.id");
+    const items = await (itemId === undefined ? q : q.where("item.id", "=", itemId)).execute();
     if (items.length === 0) return [];
-    const sw = new Map(switches.map((r) => [r.item_id, r.enabled]));
     const ids = items.map((i) => i.id);
     const [versions, pluginInstalls, requests] = await Promise.all([
       this.db
@@ -236,7 +213,6 @@ export class OrgCatalogService {
       const latest = vs.find((v) => v.version === i.latest_version);
       const a = pluginInstalls.find((x) => x.item_id === i.id);
       const scope = i.builtin ? "all" : i.scope;
-      const wanted = wantedOn(i, inList.has(i.id), sw.get(i.id) ?? null);
       let state: OrgPluginState;
       let reason: PluginUnavailableReason | undefined;
       const extName = extensionOf(i);
@@ -250,7 +226,7 @@ export class OrgCatalogService {
       if (i.disabled) {
         state = "unavailable";
         reason = "plugin_disabled";
-      } else if (requestable(i, inList.has(i.id))) state = "not_offered";
+      } else if (requestable(i, i.namedItemId !== null)) state = "not_offered";
       // not installed here and its extension cannot run: switching it on would fail (spec §14.2
       // problem 1); an installed one keeps its state (an org admin can still switch it off)
       else if (!a && why !== undefined) {
@@ -259,7 +235,7 @@ export class OrgCatalogService {
       } else if (a) {
         state = (await configInvalid()) ? "needs_config" : "on";
       } else if (i.builtin) state = "on";
-      else if (!wanted) state = "off";
+      else if (!i.directIntent) state = "off";
       else {
         // Wanted but not installed: the sync has not installed it (yet, or its install failed);
         // `off`, so an org admin can switch it on (the worker start retries it), unless its
@@ -404,26 +380,7 @@ export class OrgCatalogService {
    * (the super admin) every item.
    */
   async icon(itemId: string, isAdmin: boolean, orgId?: string): Promise<CatalogIcon> {
-    if (orgId === undefined) return readCatalogIcon(this.db, itemId, isAdmin);
-    if (!UUID_RE.test(itemId)) throw itemNotFound();
-    // A hidden `named` item stays absent here too
-    const item = await this.db
-      .selectFrom("catalog_items")
-      .select(["scope", "builtin", "shown_to_others", "owner_org_id", "shareable"])
-      .where("id", "=", itemId)
-      .where("deleted_at", "is", null)
-      .executeTakeFirst();
-    // Not requestable from outside its list (hidden, or held back by the share gate): only listed orgs
-    if (item && !item.builtin && item.scope === "named" && !requestable(item, false)) {
-      const listed = await this.db
-        .selectFrom("catalog_item_scope_orgs")
-        .select("item_id")
-        .where("item_id", "=", itemId)
-        .where("org_id", "=", orgId)
-        .executeTakeFirst();
-      if (listed === undefined) throw itemNotFound();
-    }
-    return readCatalogIcon(this.db, itemId, isAdmin);
+    return readCatalogIcon(this.db, itemId, isAdmin, orgId);
   }
 
   /** For the admin item detail: whether the latest version has an icon. */
@@ -515,24 +472,13 @@ export class OrgCatalogService {
 
   /** The item when the org may see it (scope), else `catalog.item_not_found`. */
   private async visibleItem(orgId: string, itemId: string) {
-    const item = await this.db
-      .selectFrom("catalog_items")
-      .selectAll()
-      .where("id", "=", itemId)
-      .where("deleted_at", "is", null)
+    const item = await orgSees(this.db, orgId, true)
+      .selectAll("item")
+      .select("named.item_id as namedItemId")
+      .where("item.id", "=", itemId)
       .executeTakeFirst();
-    if (!item) throw itemNotFound();
-    const listed = await this.db
-      .selectFrom("catalog_item_scope_orgs")
-      .select("item_id")
-      .where("item_id", "=", itemId)
-      .where("org_id", "=", orgId)
-      .executeTakeFirst();
-    if (!visibleTo({ scope: item.builtin ? "all" : item.scope }, listed !== undefined)) {
-      // Shown to other orgs: the org sees it and may request access, but cannot switch it on
-      if (requestable(item, false)) throw notOffered();
-      throw itemNotFound();
-    }
+    if (item === undefined) throw itemNotFound();
+    if (requestable(item, item.namedItemId !== null)) throw notOffered();
     return item;
   }
 
