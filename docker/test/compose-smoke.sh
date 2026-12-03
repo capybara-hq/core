@@ -7,8 +7,8 @@
 #      it), every service becomes healthy, two worker replicas (--scale worker=2);
 #   2. `up` again with the password file: init creates the super admin (bootstrap is already
 #      done and does nothing); log in through web;
-#   3. install model-fake from a local tgz with `compose run api extensions install`, enable it, and
-#      without restarting anything both workers load it and a conversation turn completes;
+#   3. both workers refuse a model provider installed from a local tgz. The shipped bootstrap
+#      provider openai-compatible completes conversation turns against a local echo service;
 #   4. the upgrade order (`run --rm init`, then `up -d`): a failing one-off init exits with its
 #      code and leaves api running untouched, a passing one skips the done bootstrap; then a third
 #      `up`: init exits 0 again, bootstrap still ran only once, and there is still exactly
@@ -34,6 +34,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 pin() { node -p "require(process.argv[1]).plugins.find((p) => p.name === process.argv[2]).version" "$ROOT/packages/kernel/bootstrap.json" "$1"; }
 COMPOSE="$ROOT/docker/compose.yaml"
 COMPOSE_BUILD="$ROOT/docker/compose.build.yaml"
+SMOKE_MODEL="$ROOT/docker/test/compose-model.yaml"
 PROJECT="capybara-smoke-$$"
 PROJECT14="$PROJECT-pg14"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/capybara-compose-smoke.XXXXXX")"
@@ -42,7 +43,7 @@ PW_FILE="$TMP/admin_password"
 PW="compose-smoke-password-123"
 ADMIN="root"
 
-dc() { docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE" "$@"; }
+dc() { docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE" -f "$SMOKE_MODEL" "$@"; }
 dc14() { CAPYBARA_DB__MIGRATION_URL= docker compose -p "$PROJECT14" --env-file "$ENV_FILE" -f "$COMPOSE" -f "$TMP/pg14.yaml" "$@"; }
 
 cleanup() {
@@ -245,7 +246,7 @@ out="$(api POST /api/v1/auth/login "{\"login\":\"$ADMIN\",\"password\":\"$PW\"}"
 [ "${out%% *}" = "200" ] || fail "admin login through web: $out"
 echo "    admin login through web: 200"
 
-echo "==> install model-fake from a local tgz, approve and enable it, no restarts"
+echo "==> both workers refuse a locally installed model provider after approval and enablement"
 mkdir -p "$TMP/pkg"
 if [ -n "${MODEL_FAKE_TGZ:-}" ]; then
   [ -f "$MODEL_FAKE_TGZ" ] || fail "MODEL_FAKE_TGZ=$MODEL_FAKE_TGZ does not exist"
@@ -266,23 +267,25 @@ for id in $WORKERS_BEFORE; do
   host="$(docker inspect -f '{{.Config.Hostname}}' "$id")"
   ok=""
   for _ in $(seq 1 90); do
-    st="$(psql_q "SELECT state FROM capybara.extension_replica_status WHERE plugin = 'model-fake' AND replica_id LIKE '$host-%' ORDER BY heartbeat_at DESC LIMIT 1")"
-    [ "$st" = "loaded" ] && ok=1 && break
+    st="$(psql_q "SELECT state FROM capybara.extension_replica_status WHERE plugin = 'model-fake' AND reason = 'import_failed' AND detail LIKE '%requires trusted execution%' AND serving_sha256 IS NULL AND replica_id LIKE '$host-%' ORDER BY heartbeat_at DESC LIMIT 1")"
+    [ "$st" = "failed" ] && ok=1 && break
     sleep 1
   done
-  [ -n "$ok" ] || fail "worker $host did not load model-fake (state: ${st:-none})"
-  echo "    worker $host: model-fake loaded"
+  [ -n "$ok" ] || fail "worker $host did not refuse the local model provider"
+  echo "    worker $host: local model provider refused"
 done
 
-echo "==> one conversation turn through web"
+echo "==> conversations through the shipped openai-compatible bootstrap pin"
 out="$(api POST /api/v1/orgs '{"name":"Smoke"}')"
 [ "${out%% *}" = "201" ] || fail "create org: $out"
 ORG="$(json_get org.id)"
 BASE="/api/v1/orgs/$ORG"
-# a model provider is on only in the orgs that enabled it
-out="$(api PUT "$BASE/extensions/model-fake" '{"enabled":true}')"
-[ "${out%% *}" = "200" ] || fail "enable model-fake in the org: $out"
-out="$(api POST "$BASE/agents" '{"definition":{"name":"Echo","instructions":"Echo.","model":{"provider":"model-fake","model":"fake-1"}},"visibility":"private"}')"
+# Switch the optional bootstrap item on through its catalog route.
+MODEL_ITEM="$(psql_q "SELECT id FROM capybara.catalog_items WHERE name = 'openai-compatible' AND owner_org_id IS NULL AND deleted_at IS NULL")"
+[ -n "$MODEL_ITEM" ] || fail "the bootstrap catalog item openai-compatible is missing"
+out="$(api PUT "$BASE/catalog/$MODEL_ITEM/switch" '{"enabled":true}')"
+[ "${out%% *}" = "200" ] || fail "enable openai-compatible in the org: $out"
+out="$(api POST "$BASE/agents" '{"definition":{"name":"Echo","instructions":"Echo.","model":{"provider":"openai-compatible","model":"smoke/echo"}},"visibility":"private"}')"
 [ "${out%% *}" = "201" ] || fail "create agent: $out"
 AGENT="$(json_get agent.id)"
 # Several conversations so both worker replicas are likely to run a turn.
@@ -301,7 +304,7 @@ for n in 1 2 3 4; do
   done
   [ -n "$ok" ] || fail "turn $n did not finish: $out"
   echo "$out" | grep -q '"assistant_message"' || fail "turn $n: no assistant message: $out"
-  echo "$out" | grep -q "hello compose $n" || fail "turn $n: the reply is not the echo: $out"
+  echo "$out" | grep -q "Smoke reply $n" || fail "turn $n: the reply is not the echo: $out"
 done
 echo "    4 turns finished with the echoed reply"
 

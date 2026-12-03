@@ -837,7 +837,11 @@ Use the local image ID and the following kernel configuration fields.
   database as the dedicated logins. The kernel verifies that database and mounts only its
   per-lane gateway socket into each workload.
 - `extensionHost.dir` must be visible to the daemon at the same absolute path. The mapped
-  sandbox user needs read access to the verified package tree.
+  sandbox user needs read access to the verified package tree. Give write access to the kernel
+  operator and kernel process only. The runtime trusts this cache and mounts each snapshot read-only.
+
+For a local declaration, set `extensions` to the intentionally packaged `.tgz` paths or file URLs.
+The kernel captures the archive bytes and stages reviewed files in its digest-addressed package cache.
 
 Provision each dedicated login and schema with the tenancy operator procedure before activation.
 Without a healthy supervisor or a verified dedicated database identity, third-party code remains

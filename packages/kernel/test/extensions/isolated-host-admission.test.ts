@@ -1,54 +1,100 @@
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defineExtension, SDK_VERSION, staticManifestOf } from "@capybara-hq/plugin-sdk";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { expect, it } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import {
+  readConfiguredExtensionPackage,
+  stageConfiguredExtensionPackage,
+} from "../../src/extensions/isolated/configured-package.js";
 import { createLogger } from "../../src/log.js";
+import { pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
+
+it("stages a validated snapshot after its source archive is replaced", async () => {
+  const root = await mkdtemp(join(tmpdir(), "capybara-isolated-snapshot-"));
+  const archive = join(root, "fixture.tgz");
+  const code = 'throw new Error("The static archive must not be evaluated");';
+  try {
+    await writeFile(
+      archive,
+      await pluginTgz({
+        manifest: { name: "archive-fixture" },
+        extension: { entry: code },
+      }),
+    );
+    const snapshot = await readConfiguredExtensionPackage(pathToFileURL(archive).href, root);
+    expect(snapshot.archiveUrl).toBe(pathToFileURL(archive).href);
+    expect(snapshot.review.section.name).toBe("archive-fixture");
+    snapshot.bytes().fill(0);
+    await writeFile(archive, "replacement");
+    const staged = await stageConfiguredExtensionPackage(snapshot, join(root, "cache"));
+    expect(staged.root).toMatch(/cache[/\\]archive-fixture/);
+    expect(await readFile(fileURLToPath(staged.entryUrl), "utf8")).toBe(code);
+    await expect(readConfiguredExtensionPackage("fixture.tgz", root)).rejects.toThrow();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("limits archive size and refuses symlinks, live entries, and network URLs", async () => {
+  const root = await mkdtemp(join(tmpdir(), "capybara-isolated-source-"));
+  try {
+    const archive = join(root, "fixture.tgz");
+    await writeFile(archive, "larger than limit");
+    await symlink(archive, join(root, "symlink.tgz"));
+    await expect(readConfiguredExtensionPackage("fixture.tgz", root, 1)).rejects.toThrow(
+      "package size limit",
+    );
+    await expect(readConfiguredExtensionPackage("symlink.tgz", root)).rejects.toThrow();
+    await expect(readConfiguredExtensionPackage("fixture.mjs", root)).rejects.toThrow(
+      "packed .tgz",
+    );
+    await expect(
+      readConfiguredExtensionPackage("https://example.test/fixture.tgz", root),
+    ).rejects.toThrow("local");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it("refuses unavailable isolation without evaluating configured third-party code or stopping startup", async () => {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-isolated-admission-"));
-  const entry = join(root, "fixture.mjs");
+  const archive = join(root, "fixture.tgz");
   const evaluated = join(root, "evaluated");
+  const name = "isolated-fixture";
   try {
-    await mkdir(join(root, ".capybara-plugin"));
-    const extension = defineExtension({
-      name: "isolated-fixture",
-      version: "0.0.1",
-      sdk: `^${SDK_VERSION}`,
-      provides: [],
-      setup() {},
-    });
     await writeFile(
-      join(root, ".capybara-plugin/plugin.json"),
-      JSON.stringify({
-        schemaVersion: 1,
-        name: extension.name,
-        version: extension.version,
-        publisher: "Fixture",
-        description: "Exercise isolated startup admission",
-        extension: { entry: "./fixture.mjs", manifest: staticManifestOf(extension) },
-      }),
-    );
-    await writeFile(
-      entry,
-      `import { writeFileSync } from "node:fs";
+      archive,
+      await pluginTgz({
+        manifest: { name },
+        extension: {
+          entry: `import { writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(evaluated)}, "loaded");
-export default ${JSON.stringify(staticManifestOf(extension))};`,
+throw new Error("The fixture must be supervised before execution");`,
+        },
+      }),
     );
     const seen: string[] = [];
     const app = await startKernelApp(
-      runConfig({ pg: postgres.url, redis: redis.url }, { extensions: [entry], roles: ["api"] }),
+      runConfig(
+        { pg: postgres.url, redis: redis.url },
+        {
+          extensions: [archive],
+          extensionHost: { dir: join(root, "cache") },
+          roles: ["api"],
+        },
+      ),
       { env: {}, logger: createLogger("warn", { write: (line) => seen.push(line) }) },
       { signals: new EventEmitter() },
     );
     try {
-      expect(app.get(ExtensionHost).current(extension.name)).toBeUndefined();
+      expect(app.get(ExtensionHost).current(name)).toBeUndefined();
       expect(
         seen.some((line) => line.includes("isolated extension supervisor is not configured")),
       ).toBe(true);

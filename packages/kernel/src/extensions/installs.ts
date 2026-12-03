@@ -108,6 +108,7 @@ export interface DesiredExtension {
    * The reviewed extension section of the plugin (the migrations path is taken only from here).
    */
   section: PluginExtensionSection;
+  marketplaceId?: string | null;
   catalogEvidence?: {
     marketplaceId: string | null;
     npmName: string | null;
@@ -549,6 +550,7 @@ export class ExtensionInstalls {
       migratedSha: r.migrated_sha,
       blobStore: r.blob_store,
       section: r.section as PluginExtensionSection,
+      marketplaceId: r.marketplace_id,
       ...(r.catalog_version !== null &&
         r.catalog_source !== null && {
           catalogEvidence: {

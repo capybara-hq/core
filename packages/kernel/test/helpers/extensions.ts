@@ -9,6 +9,7 @@ import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import type { Kysely } from "kysely";
 import type { core } from "zod";
 import { ClientBuilds } from "../../src/client/client-builds.service.js";
+import { PACKAGES_MAX_BYTES_DEFAULT } from "../../src/config/schema.js";
 import type { KernelDeps } from "../../src/ctx/create-ctx.js";
 import { ExtensionApprovals } from "../../src/extensions/approvals.js";
 import { ExtensionBlobs } from "../../src/extensions/blobs.js";
@@ -87,7 +88,9 @@ export function testHost(
       http: {},
       extensionConfig,
       extensionPermissions: { autoApprove: opts.autoApprove === true },
+      packages: { maxBytes: PACKAGES_MAX_BYTES_DEFAULT },
       extensionHost: {
+        dir: "extensions",
         drainSeconds: (opts.drainMs?.() ?? 30_000) / 1000,
         disposeTimeoutSeconds: (opts.disposeTimeoutMs?.() ?? 10_000) / 1000,
         reloadSetupTimeoutSeconds: (opts.reloadSetupTimeoutMs?.() ?? 60_000) / 1000,

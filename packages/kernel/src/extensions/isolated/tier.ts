@@ -31,10 +31,12 @@ export async function installedExtensionTier(
     return "isolated";
   }
   const evidence = extension.catalogEvidence;
-  if (extension.source !== "catalog" || evidence?.marketplaceId !== OFFICIAL_MARKETPLACE_ID) {
+  const marketplace = extension.marketplaceId ?? evidence?.marketplaceId;
+  if (extension.source !== "catalog" || marketplace !== OFFICIAL_MARKETPLACE_ID) {
     return "isolated";
   }
   if (
+    !evidence ||
     evidence.source !== "marketplace" ||
     evidence.version !== extension.version ||
     !evidence.npmName ||

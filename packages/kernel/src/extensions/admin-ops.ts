@@ -74,6 +74,14 @@ export interface ExtensionOpsOwner {
  */
 export type InstallView = AdminExtensionView & { leftDisabled?: SingleProviderNote };
 
+type InstallOptions = {
+  catalogItemId?: string;
+  liveItem?: true;
+  owner?: ExtensionOpsOwner;
+  /** Used only by the bootstrap loader after verifying the pinned artifact. */
+  bootstrap?: true;
+};
+
 @Injectable()
 export class ExtensionAdminOps {
   constructor(
@@ -157,7 +165,7 @@ export class ExtensionAdminOps {
     sha256: string,
     actor: string | null,
     actorTokenId?: string,
-    opts: { catalogItemId?: string; liveItem?: true; owner?: ExtensionOpsOwner } = {},
+    opts: InstallOptions = {},
   ): Promise<InstallView> {
     this.assertInstallable(name);
     const pkg = await this.db
@@ -215,7 +223,7 @@ export class ExtensionAdminOps {
     target: { migrationSql: { file: string; sql: string }[]; section: PluginExtensionSection },
     actor: string | null,
     actorTokenId: string | undefined,
-    opts: { catalogItemId?: string; liveItem?: true; owner?: ExtensionOpsOwner },
+    opts: InstallOptions,
   ): Promise<{
     changed: boolean;
     state: "enabled" | "disabled";
@@ -241,6 +249,26 @@ export class ExtensionAdminOps {
       }
     }
     const row = await this.lockRow(name);
+    // Blob metadata records the first upload of these bytes. Admission follows this install
+    // and, for a catalog install, the exact catalog revision selected by its caller.
+    const catalogRevision =
+      opts.catalogItemId === undefined
+        ? undefined
+        : await db
+            .selectFrom("catalog_item_versions")
+            .select("source")
+            .where("item_id", "=", opts.catalogItemId)
+            .where("version", "=", pkg.version)
+            .where("extension_sha256", "=", sha256)
+            .executeTakeFirst();
+    const source =
+      opts.bootstrap || catalogRevision?.source === "bootstrap"
+        ? "bootstrap"
+        : catalogRevision
+          ? "catalog"
+          : pkg.source === "npm"
+            ? "npm"
+            : "file";
     // 不经目录重装时保留原来的来源条目（不清空，C22）
     const catalogItemId = opts.catalogItemId ?? row?.catalog_item_id ?? null;
     if (opts.catalogItemId !== undefined) {
@@ -286,13 +314,12 @@ export class ExtensionAdminOps {
         `Extension name ${name} was previously used by package ${owner.package_name}; its data, secrets and permission approval are retained for that package, so package ${pkg.package_name} cannot take over the name`,
       );
     }
-    // 已指向同一个包：什么都不改，降级视图仍给出真实的期望状态
+    // The same bytes can be selected through a different source.
     if (row?.sha256 === sha256) {
-      if (row.catalog_item_id !== catalogItemId) {
-        // 包没变、只有来源条目变了：照样留审计（来源变化影响 T26 的目录策略约束）
+      if (row.catalog_item_id !== catalogItemId || row.source !== source) {
         await db
           .updateTable("extension_installs")
-          .set({ catalog_item_id: catalogItemId })
+          .set({ catalog_item_id: catalogItemId, source })
           .where("name", "=", name)
           .execute();
         await this.audit(
@@ -302,8 +329,14 @@ export class ExtensionAdminOps {
           name,
           pkg.version,
           sha256,
-          { catalogItemId, previousCatalogItemId: row.catalog_item_id },
+          {
+            catalogItemId,
+            previousCatalogItemId: row.catalog_item_id,
+            source,
+            previousSource: row.source,
+          },
         );
+        afterCommit(() => this.notify(name));
       }
       return { changed: false, state: row.desired_state };
     }
@@ -349,7 +382,7 @@ export class ExtensionAdminOps {
         name,
         sha256,
         version: pkg.version,
-        source: pkg.source,
+        source,
         desired_state: "disabled",
         installed_by: actor,
         updated_by: actor,
@@ -359,7 +392,7 @@ export class ExtensionAdminOps {
         oc.column("name").doUpdateSet({
           sha256,
           version: pkg.version,
-          source: pkg.source,
+          source,
           updated_by: actor,
           catalog_item_id: catalogItemId,
           updated_at: sql<Date>`now()` as unknown as Date,

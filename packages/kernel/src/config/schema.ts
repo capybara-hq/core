@@ -524,7 +524,7 @@ export const KernelConfigSchema = z.strictObject({
   extensions: z
     .array(z.string())
     .default([])
-    .meta(meta({ description: "Extension names to load" })),
+    .meta(meta({ description: "Local packed extension tarball paths or file URLs to load" })),
   extensionConfig: z
     .record(z.string(), z.unknown())
     .default({})

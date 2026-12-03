@@ -1,9 +1,12 @@
 import { expect, it } from "vitest";
+import { OFFICIAL_MARKETPLACE_ID } from "../../src/catalog/publisher-policy.js";
+import type { DesiredExtension } from "../../src/extensions/installs.js";
 import {
   assertIsolatedToolSchema,
   isolatedDeploymentSchema,
   isTrustedPublisherRevision,
 } from "../../src/extensions/isolated/admission.js";
+import { installedExtensionTier } from "../../src/extensions/isolated/tier.js";
 
 it("only trusts publisher evidence for the exact approved official version", () => {
   const integrity = `sha512-${Buffer.alloc(64).toString("base64")}`;
@@ -60,4 +63,39 @@ it("refuses executable or recursive tool schema features before kernel registrat
       properties: { name: { type: "string", minLength: 1 } },
     }),
   ).not.toThrow();
+});
+
+it("requires array secrets to be marked on the reachable field", () => {
+  expect(() =>
+    isolatedDeploymentSchema({
+      type: "object",
+      properties: {
+        tokens: { type: "array", items: { type: "string", "x-secret": true } },
+      },
+    }),
+  ).toThrow("Unsupported isolated extension config schema");
+  expect(() =>
+    isolatedDeploymentSchema({
+      type: "object",
+      properties: {
+        tokens: { type: "array", "x-secret": true, items: { type: "string" } },
+      },
+    }),
+  ).not.toThrow();
+});
+
+it("refuses official marketplace installs whose revision evidence is absent", async () => {
+  const revision = {
+    name: "official-fixture",
+    source: "catalog",
+    marketplaceId: OFFICIAL_MARKETPLACE_ID,
+    sha256: "a".repeat(64),
+    version: "1.0.0",
+  } as DesiredExtension;
+  const unavailable = async (): Promise<never> => {
+    throw new Error("No package bytes should be read");
+  };
+  await expect(
+    installedExtensionTier(revision, unavailable, { get: unavailable }, true),
+  ).resolves.toBe("refused");
 });

@@ -20,6 +20,7 @@ import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import {
   BOOTSTRAP_LOCK_TTL,
   BootstrapFailedError,
@@ -392,6 +393,31 @@ describe("a fresh deployment", () => {
     expect(
       (await admin({ method: "POST", url: "/api/v1/admin/extensions/beta/enable" })).statusCode,
     ).toBe(200);
+  });
+
+  it("records the selected install source when the same package bytes are reused", async () => {
+    const read = () =>
+      db
+        .selectFrom("extension_installs")
+        .select(["source", "sha256", "catalog_item_id"])
+        .where("name", "=", "beta")
+        .executeTakeFirstOrThrow();
+    const pinned = await read();
+    expect(pinned.source).toBe("bootstrap");
+    const ops = k.app.get(ExtensionAdminOps);
+    try {
+      await ops.install("beta", pinned.sha256, null);
+      expect(await read()).toEqual({ ...pinned, source: "file" });
+      const stored = await db
+        .selectFrom("extension_packages")
+        .select("source")
+        .where("sha256", "=", pinned.sha256)
+        .executeTakeFirstOrThrow();
+      expect(stored.source).toBe("bootstrap");
+    } finally {
+      await ops.install("beta", pinned.sha256, null, undefined, { bootstrap: true });
+    }
+    expect(await read()).toEqual(pinned);
   });
 });
 

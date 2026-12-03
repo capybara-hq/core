@@ -292,6 +292,7 @@ export class KernelLifecycle
     if (opts.bootstrap !== undefined) {
       this.registry.declare(
         await ExtensionHost.declaredNames(config.extensions, {
+          maxPackageBytes: config.packages.maxBytes,
           ...(opts[KERNEL_FIXTURE_TRUST] && { [KERNEL_FIXTURE_TRUST]: true }),
           ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
         }),

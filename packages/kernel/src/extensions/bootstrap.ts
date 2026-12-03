@@ -1040,13 +1040,10 @@ export class BootstrapService {
       .where("owner_org_id", "is", null)
       .where("deleted_at", "is", null)
       .executeTakeFirst();
-    const installed = await this.ops.install(
-      e.name,
-      review.sha256,
-      null,
-      undefined,
-      item ? { catalogItemId: item.id } : {},
-    );
+    const installed = await this.ops.install(e.name, review.sha256, null, undefined, {
+      bootstrap: true,
+      ...(item && { catalogItemId: item.id }),
+    });
     // An upgrade newly providing a held single-provider point is left disabled by the install
     if (installed.leftDisabled !== undefined) return this.leftDisabled(e, installed.leftDisabled);
     return enable ? this.enableOrWarn(e) : undefined;

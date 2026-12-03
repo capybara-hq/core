@@ -1,5 +1,6 @@
 import type { PluginExtensionSection } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
+import { unreachableSecrets } from "../../config/fields.js";
 import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
 
 const publisherProof = z.object({
@@ -162,7 +163,9 @@ function compile(input: unknown, depth: number): z.ZodType {
 /** Compile the deliberately bounded, executable-code-free subset used for kernel config gates. */
 export function isolatedDeploymentSchema(input: unknown): z.ZodType {
   if (object(input).type !== "object") return unsupported();
-  return compile(input, 0);
+  const schema = compile(input, 0);
+  if (unreachableSecrets(schema).length > 0) return unsupported();
+  return schema;
 }
 
 /** The kernel must never compile executable or unbounded schema features from a child. */

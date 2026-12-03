@@ -86,6 +86,8 @@ export async function migrateAll(
     }),
     connectTimeoutMs,
     migrationTimeoutMs: config.extensionHost.migrationTimeoutSeconds * 1000,
+    packageCacheDir: config.extensionHost.dir,
+    maxPackageBytes: config.packages.maxBytes,
     autoApprove: config.extensionPermissions.autoApprove,
     ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
     ...(opts.onPending !== undefined && { onPending: opts.onPending }),

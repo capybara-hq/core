@@ -44,38 +44,42 @@ export function fixturePublisherProof(revision: {
   };
 }
 
-/** CLI review must use the package metadata without evaluating the server entry. */
+/** Packs an inert artifact so CLI review must use metadata without evaluating the server entry. */
 export async function writeStaticReviewFixture(entry: string, root: string): Promise<string> {
   const { default: manifest } = (await import(pathToFileURL(entry).href)) as {
     default: ExtensionManifest;
   };
-  const path = join(root, PLUGIN_MANIFEST_FILE);
-  await mkdir(dirname(path), { recursive: true });
+  const files: Record<string, Uint8Array> = {};
   if (manifest.migrations) {
-    await cp(resolve(dirname(entry), manifest.migrations), join(root, "migrations"), {
-      recursive: true,
-    });
+    const dir = resolve(dirname(entry), manifest.migrations);
+    for (const file of await readdir(dir, { withFileTypes: true })) {
+      if (file.isFile() && file.name.endsWith(".sql")) {
+        files[`migrations/${file.name}`] = await readFile(join(dir, file.name));
+      }
+    }
   }
   const schema = manifest.config?.deployment;
-  await writeFile(
-    path,
-    JSON.stringify({
-      schemaVersion: 1,
+  const bytes = await pluginTgz({
+    manifest: {
       name: manifest.name,
       version: manifest.version,
       publisher: "Test fixtures",
       description: "A repository test fixture",
-      extension: {
-        entry: "./index.mjs",
-        manifest: staticManifestOf(manifest),
+    },
+    files,
+    extension: {
+      manifest: { ...staticManifestOf(manifest) },
+      section: {
         ...(manifest.migrations && { migrations: "./migrations" }),
         ...(schema && { configSchemas: { deployment: configJsonSchema(schema) } }),
       },
-    }),
-  );
-  const packed = join(root, "index.mjs");
-  await writeFile(packed, 'throw new Error("CLI review evaluated a plugin entry");\n');
-  return packed;
+      entry: 'throw new Error("CLI review evaluated a plugin entry");\n',
+    },
+  });
+  await mkdir(root, { recursive: true });
+  const path = join(root, `${manifest.name}.tgz`);
+  await writeFile(path, bytes);
+  return path;
 }
 
 /** 用 tar-stream 拼一个 gzip 后的 tar（文件条目都在 `package/` 下由调用方写明）。 */
