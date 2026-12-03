@@ -255,7 +255,7 @@ export {
   type PushOutcome,
   type PushVendorRequest,
 } from "./push-conformance.js";
-export { prepareRlsTestDb, testMigrationUrl } from "./rls-test-db.js";
+export { prepareRlsTestDb, registerTestExtensionNames, testMigrationUrl } from "./rls-test-db.js";
 export {
   type NativeFixtureEntry,
   runSandboxNativeConformance,

@@ -1,4 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createFreshDatabase, startPostgresContainer, startTestRedis } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -97,7 +99,7 @@ describe.each([
     }
     await configure(admin, legacyRole);
     await expect(migrateAll(config({ url: pg.url }))).rejects.toThrow("CAPYBARA_DB__MIGRATION_URL");
-    await migrateAll(config({ url: runtimeUrl, migrationUrl: ownerUrl, extensionsUrl }));
+    await migrateAll(config({ url: runtimeUrl, migrationUrl: ownerUrl }));
   });
 
   afterAll(async () => {
@@ -111,11 +113,18 @@ describe.each([
   });
 
   it("checks readiness with the runtime login and rejects owner configuration in a serving process", async () => {
+    const extensionCredentialsDir = await mkdtemp(join(tmpdir(), "capybara-role-bootstrap-"));
+    try {
+      await expect(
+        prepareKernelDatabase(
+          config({ url: runtimeUrl, extensionsUrl, extensionCredentialsDir }).db,
+        ),
+      ).resolves.toBeUndefined();
+    } finally {
+      await rm(extensionCredentialsDir, { recursive: true, force: true });
+    }
     await expect(
-      prepareKernelDatabase(config({ url: runtimeUrl, extensionsUrl }).db),
-    ).resolves.toBeUndefined();
-    await expect(
-      prepareKernelDatabase(config({ url: runtimeUrl, migrationUrl: ownerUrl, extensionsUrl }).db),
+      prepareKernelDatabase(config({ url: runtimeUrl, migrationUrl: ownerUrl }).db),
     ).rejects.toThrow("only be set for capybara migrate");
   });
 
@@ -140,7 +149,7 @@ describe.each([
         const cfg = runConfig(
           { pg: runtimeUrl, redis: redis.url },
           {
-            db: { url: runtimeUrl, extensionsUrl, rls: "enforce" },
+            db: { url: runtimeUrl, rls: "enforce" },
             roles: ["api"],
             extensions: [],
           },

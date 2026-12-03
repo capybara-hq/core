@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
-import { prepareRlsTestDb } from "@capybara-hq/testing";
+import { prepareRlsTestDb, registerTestExtensionNames } from "@capybara-hq/testing";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import { type Kysely, sql } from "kysely";
 import { expect } from "vitest";
@@ -109,7 +109,18 @@ export function runConfig(
 }
 
 /** Give serving test applications the prepared runtime login for their disposable database. */
-export async function prepareRlsTestConfig(config: KernelConfig): Promise<KernelConfig> {
+export async function prepareRlsTestConfig(
+  config: KernelConfig,
+  resolveFrom?: string,
+): Promise<KernelConfig> {
+  if (process.env.CAPYBARA_TEST_RLS === "enforce" && config.extensions.length > 0) {
+    await registerTestExtensionNames(
+      await ExtensionHost.declaredNames(
+        config.extensions,
+        resolveFrom === undefined ? {} : { resolveFrom },
+      ),
+    );
+  }
   return { ...config, db: await prepareRlsTestDb(config.db) };
 }
 
@@ -190,7 +201,7 @@ export async function buildKernel(
   config: KernelConfig,
   opts: TestKernelOptions = {},
 ): Promise<BuiltKernel> {
-  return buildKernelWithConfig(await prepareRlsTestConfig(config), opts);
+  return buildKernelWithConfig(await prepareRlsTestConfig(config, opts.resolveFrom), opts);
 }
 
 /** Tests of migration login and connection startup supply the precise config being exercised. */
@@ -226,7 +237,7 @@ export async function startKernel(
   const { allowOfficialMarketplace, ...appOpts } = opts;
   assertOffline(config, allowOfficialMarketplace);
   const app = await startKernelApp(
-    await prepareRlsTestConfig(config),
+    await prepareRlsTestConfig(config, opts.resolveFrom),
     { env: {}, logger: silent(), ...strictOutbox(appOpts) },
     { signals: new EventEmitter() },
   );

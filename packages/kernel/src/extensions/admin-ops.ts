@@ -6,6 +6,7 @@ import { itemRemovedError } from "../catalog/ownership.js";
 import { oweDeployedExtensionSync } from "../catalog/scope-jobs.js";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
 import { ConfiguredExtensionDbIdentity, type ExtensionDbIdentity } from "../db/extension-db.js";
+import { EMPTY_EXTENSION_SCHEMA_COMMENT } from "../db/extension-role-provision.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { oweHostServicesStop } from "../device-access/host-service-stop.js";
 import { revokeSiteGrantsOfExtensionEverywhere } from "../device-access/site-grants.js";
@@ -14,6 +15,7 @@ import { audit } from "../identity/audit.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { afterCommit } from "../infra/database/after-commit.js";
+import { EXTENSION_EFFECT_HANDOFF } from "../infra/database/extension-handoff.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -710,7 +712,21 @@ async function hasRetainedData(db: KernelSchemaDb, name: string): Promise<boolea
   return asPlatform("whether any org kept config for a plugin", async () => {
     const schema = await sql<{
       x: number;
-    }>`SELECT 1 AS x FROM pg_namespace WHERE nspname = ${pluginSchemaName(name)}`.execute(db);
+    }>`SELECT 1 AS x FROM pg_catalog.pg_namespace n
+      WHERE n.nspname = ${pluginSchemaName(name)} AND (
+        pg_catalog.obj_description(n.oid, 'pg_namespace') IS DISTINCT FROM ${EMPTY_EXTENSION_SCHEMA_COMMENT}
+        OR EXISTS (
+          SELECT FROM pg_catalog.pg_depend d
+          WHERE d.refclassid = 'pg_catalog.pg_namespace'::regclass AND d.refobjid = n.oid
+            AND d.deptype = 'n'
+            AND NOT EXISTS (
+              SELECT FROM pg_catalog.pg_class c
+              WHERE d.classid = 'pg_catalog.pg_class'::regclass AND c.oid = d.objid
+                AND c.relname = ${EXTENSION_EFFECT_HANDOFF} AND c.relkind = 'r'
+                AND c.relowner <> n.nspowner
+            )
+        )
+      )`.execute(db);
     if (schema.rows.length > 0) return true;
     // org-filter: whether any org kept config for the plugin name (a deployment-wide existence check)
     const hit = await db
