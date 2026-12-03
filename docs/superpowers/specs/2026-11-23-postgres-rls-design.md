@@ -196,8 +196,9 @@ Rollback at any step: `database.rls: off` (phase 5) or not deploying the phase.
 Setting scope takes a statement at the start of each scoped transaction, or after a nested scope
 change. The kernel sends it with `BEGIN` or with the standalone query (§5.2). A policy still
 filters each scanned row. `rls_admits` is `STABLE` and its SQL body is eligible for inlining.
-For the conversation and event policies, the scope-setting reads are uncorrelated subqueries
-that PostgreSQL evaluates through InitPlans. Caller predicates let PostgreSQL use the existing
+For the conversation and event policies, uncorrelated subqueries pass the settings into
+`rls_admits`. PostgreSQL evaluates the lookups through InitPlans and inlines the shared row
+predicate. Caller predicates let PostgreSQL use the existing
 indexes. Forced generic plans for a page of events used `conversation_events_pkey` with
 `(conversation_id, seq)` and both policy InitPlans. The conversation list keeps its fixed
 `kind = 'chat'` predicate literal so generic plans can use the partial

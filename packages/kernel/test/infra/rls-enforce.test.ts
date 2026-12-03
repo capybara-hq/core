@@ -151,6 +151,7 @@ it("evaluates conversation and event policy settings once per statement", async 
     ]) {
       const plan = (await query.execute(enforce)).rows.map((row) => row["QUERY PLAN"]).join("\n");
       expect(plan).toContain("InitPlan");
+      expect(plan).not.toContain("rls_admits(");
     }
   });
 });
