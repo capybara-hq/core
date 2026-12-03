@@ -23,6 +23,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { enabledExtensionsQuery } from "../../src/extensions/enabled.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -669,20 +670,13 @@ describe("M6 第三段双副本验收（平台目录）", () => {
       skillVersion: null,
       dropped: false,
     });
-    const enabled = await db
-      .selectFrom("component_org_switches")
-      .where("kind", "=", "extension")
-      .select("component_id as plugin")
-      .where("org_id", "=", orgId)
-      .where("enabled", "=", true)
-      .where("component_id", "!=", "model-fake")
-      .orderBy("component_id")
-      .execute();
-    expect(enabled.map((r) => r.plugin)).toEqual([
-      "fake-connector",
-      "fake-dep-provider",
-      "fake-tools-ui",
-    ]);
+    const enabled = await enabledExtensionsQuery(db, orgId).execute();
+    expect(
+      enabled
+        .map((r) => r.plugin)
+        .filter((plugin) => plugin !== "model-fake")
+        .sort(),
+    ).toEqual(["fake-connector", "fake-dep-provider", "fake-tools-ui"]);
     const conn = await db
       .selectFrom("connectors")
       .select(["id", "slug", "catalog_item_id"])
@@ -757,15 +751,14 @@ describe("M6 第三段双副本验收（平台目录）", () => {
       { kind: "extension", ref: "fake-tools-ui" },
       { kind: "plugin", ref: counterInstallId },
     ]);
-    const enabled = await db
-      .selectFrom("component_org_switches")
-      .where("kind", "=", "extension")
-      .select("component_id as plugin")
-      .where("org_id", "=", orgId)
-      .where("enabled", "=", true)
-      .where("component_id", "!=", "model-fake")
-      .execute();
-    expect(enabled.map((r) => r.plugin).sort()).toEqual(["fake-connector", "fake-dep-provider"]);
+    const enabled = await enabledExtensionsQuery(db, orgId).execute();
+    expect(
+      enabled
+        .map((r) => r.plugin)
+        .filter((plugin) => plugin !== "model-fake")
+        .sort()
+        .sort(),
+    ).toEqual(["fake-connector", "fake-dep-provider"]);
     const listed = (await ok("boss", 1, "GET", `${base}/skills`)).skills as { id: string }[];
     expect(listed.map((x) => x.id)).not.toContain(appSkillId);
     expect((await ok("boss", 1, "GET", `${base}/plugin-installs`)).installs).toEqual([]);

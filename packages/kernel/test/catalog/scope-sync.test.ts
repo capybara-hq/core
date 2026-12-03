@@ -296,6 +296,29 @@ describe("plugin scope sync", () => {
     await sync().syncPair(itemId, env.orgId);
     expect(await liveOrgs(itemId)).toEqual([env.orgId]);
     expect(await enabled()).toBe(false);
+
+    const url = `/api/v1/orgs/${env.orgId}/catalog/${itemId}/switch`;
+    const preview = await env.boss({ method: "PUT", url, payload: { enabled: false } });
+    expect(preview.statusCode, preview.body).toBe(200);
+    const off = await env.boss({
+      method: "PUT",
+      url,
+      payload: { enabled: false, confirm: preview.json().confirm },
+    });
+    expect(off.statusCode, off.body).toBe(200);
+    expect(
+      await env.db
+        .selectFrom("component_org_switches")
+        .select("enabled")
+        .where("kind", "=", "extension")
+        .where("org_id", "=", env.orgId)
+        .where("component_id", "=", name)
+        .executeTakeFirst(),
+    ).toBeUndefined();
+
+    const on = await env.boss({ method: "PUT", url, payload: { enabled: true } });
+    expect(on.statusCode, on.body).toBe(200);
+    expect(await enabled()).toBe(true);
   });
 
   it("named [A, B] with B switched off: A installed, B and C not", async () => {

@@ -620,7 +620,7 @@ describe("a required entry that becomes optional (core#720)", () => {
         .where("org_id", "=", orgId)
         .where("component_id", "=", "alpha")
         .executeTakeFirst(),
-    ).toEqual({ enabled: true });
+    ).toBeUndefined();
   });
 });
 

@@ -1253,7 +1253,13 @@ export class PluginInstaller {
     orgId: string,
     actor: string | null,
     plan: InstallPlan,
-    ctx: { actions: OrgAction[]; approvedBy?: string; via?: "scope" },
+    ctx: {
+      actions: OrgAction[];
+      approvedBy?: string;
+      via?: "scope";
+      parent?: string;
+      switchOn?: boolean;
+    },
     installId: string,
   ): Promise<void> {
     const { itemId, version } = plan;
@@ -1306,6 +1312,10 @@ export class PluginInstaller {
       if (isUniqueViolation(e)) throw alreadyInstalled();
       throw e;
     }
+    // The connector and extension setup reads the committed bundle choice.
+    if (ctx.switchOn === true && ctx.parent === undefined) {
+      await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, true, actor);
+    }
   }
 
   /** The install `installed` and its `plugin.org_installed` audit, under the org row lock (its own transaction). */
@@ -1316,7 +1326,7 @@ export class PluginInstaller {
     installId: string,
     plan: InstallPlan,
     done: Component[],
-    ctx: { parent?: string; switchOn?: boolean; via?: "scope" },
+    ctx: { parent?: string; via?: "scope" },
     opts: { actorTokenId?: string; auditDetail?: AuditDetail },
   ): Promise<void> {
     const { itemId, version } = plan;
@@ -1349,10 +1359,6 @@ export class PluginInstaller {
       );
     }
     await resolveRequestsByInstall(t, orgId, itemId, actor, opts);
-    // The org switch is written with the install, in one transaction under the org lock
-    if (ctx.switchOn === true && ctx.parent === undefined) {
-      await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, true, actor);
-    }
     // The org's choice of connector templates is written with the install too: the chosen ones on,
     // the ones left out off (they stay available on the connectors page)
     for (const sw of plan.templateSwitches) {

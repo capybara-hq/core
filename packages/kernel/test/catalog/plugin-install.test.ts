@@ -9,6 +9,7 @@ import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { InstallFailure, PluginInstaller, planActions } from "../../src/catalog/plugin-install.js";
 import { ApiError } from "../../src/errors.js";
+import { enabledExtensionsQuery } from "../../src/extensions/enabled.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { runOutsideTransaction } from "../../src/infra/database/transaction-host.js";
@@ -81,17 +82,11 @@ function failNextConnectorCreate(): void {
  * (every test org has them on).
  */
 async function enabledPlugins(withConnector = false): Promise<string[]> {
-  const rows = await env.db
-    .selectFrom("component_org_switches")
-    .where("kind", "=", "extension")
-    .select("component_id as plugin")
-    .where("org_id", "=", env.orgId)
-    .where("enabled", "=", true)
-    .$if(!withConnector, (q) => q.where("component_id", "!=", "fake-connector"))
-    .where("component_id", "!=", "model-fake")
-    .orderBy("component_id")
-    .execute();
-  return rows.map((r) => r.plugin);
+  const rows = await enabledExtensionsQuery(env.db, env.orgId).execute();
+  return rows
+    .map((r) => r.plugin)
+    .filter((name) => name !== "model-fake" && (withConnector || name !== "fake-connector"))
+    .sort();
 }
 
 const liveConnectors = () =>
@@ -228,7 +223,7 @@ describe("org plugin install", () => {
     expect(again.json().error.code).toBe("plugin.already_installed");
   });
 
-  it("the connector step fails: the extension it enabled is undone, the install is failed (step and code only), it can be installed again", async () => {
+  it("a connector setup failure retains bundle intent and records the failed install", async () => {
     await enable("fake-tools-ui");
     const appId = await seedPlugin(env, { name: "fake-dep-provider", extension: true });
     failNextConnectorCreate();
@@ -240,8 +235,8 @@ describe("org plugin install", () => {
       code: "connector.connect_failed",
       rolledBack: true,
     });
-    // fake-tools-ui was enabled before and stays; fake-dep-provider enabled by this install is undone
-    expect(await enabledPlugins()).toEqual(["fake-tools-ui"]);
+    // The failed effect preserves the administrator's bundle choice for the next attempt.
+    expect(await enabledPlugins()).toEqual(["fake-dep-provider", "fake-tools-ui"]);
     expect(await liveConnectors()).toHaveLength(0);
     expect(await liveSkills()).toHaveLength(0);
     const row = await env.db
@@ -309,7 +304,7 @@ describe("org plugin install", () => {
 });
 
 describe("org plugin uninstall", () => {
-  it("disables the connector it created (keeping its config), keeps the connector extension a connector still uses, removes the rest", async () => {
+  it("switch-off cuts extension access and retains the connector and its configuration", async () => {
     const a = await seedPlugin(env, { name: "fake-connector", extension: true });
     const b = await seedPlugin(env, { name: "notes", templates: false, skills: ["notes"] });
     // The install under test is what enables the connector extension here
@@ -357,7 +352,7 @@ describe("org plugin uninstall", () => {
       ]),
     );
     expect(report.kept).toHaveLength(2);
-    expect(await enabledPlugins(true)).toEqual(["fake-connector"]);
+    expect(await enabledPlugins(true)).toEqual([]);
     expect(await usableNames()).toEqual(["platform:notes"]);
     // Kept, but switched off with its plugin: endpoint and credentials stay for the next switch-on
     expect(await liveConnectors()).toHaveLength(1);
@@ -666,7 +661,7 @@ describe("org plugin uninstall", () => {
     expect(await liveConnectors()).toHaveLength(0);
   });
 
-  it("中途崩溃留下的 installing：未超时 409；超过 catalog.staleInstallMinutes 后经卸载回滚清理；failed 随时可清", async () => {
+  it("cleans stale and failed install effects without clearing bundle intent", async () => {
     const appId = await seedPlugin(env, {
       name: "fake-tools-ui",
       extension: true,
@@ -701,7 +696,8 @@ describe("org plugin uninstall", () => {
     });
     expect(stale.statusCode, stale.body).toBe(200);
     expect(stale.json().removed).toEqual([{ kind: "extension", ref: "fake-tools-ui" }]);
-    expect(await enabledPlugins()).toEqual([]);
+    // Cleaning stale effects preserves the bundle choice.
+    expect(await enabledPlugins()).toEqual(["fake-tools-ui"]);
     expect(await liveSkills()).toEqual([]);
     // 清理后可以重新安装；失败的安装记录随时可清
     const again = await install(env.boss, env, appId);
@@ -876,7 +872,12 @@ describe("org plugin install: implied providers, scope and state", () => {
     });
     const first = await install(env.boss, env, prov);
     expect(first.statusCode, first.body).toBe(201);
-    await offConnector();
+    const stop = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/extensions/fake-connector`,
+      payload: { enabled: false },
+    });
+    expect(stop.statusCode, stop.body).toBe(200);
     const p = await seedPlugin(env, { name: "bridge", skills: [] });
     const r = await installConfigured(env.boss, env, p);
     expect(r.statusCode, r.body).toBe(409);

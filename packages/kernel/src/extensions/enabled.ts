@@ -42,15 +42,34 @@ function extensionIntent(db: KernelSchemaDb, orgId: Key, plugin: Key) {
     .select("id")
     .where("id", "=", orgId)
     .where("deleted_at", "is", null);
+  const required = db
+    .selectFrom("extension_installs")
+    .select("name")
+    .where("name", "=", plugin)
+    .where("required", "=", true);
   const direct = orgPluginDirectIntent(db, orgId, false).select("item.id");
   const sources = db
     .selectFrom(extensionSourcesQuery(db, plugin).as("source"))
-    .innerJoin("catalog_items as source_item", "source_item.id", "source.item_id")
+    .crossJoinLateral((eb) =>
+      db
+        .selectFrom("catalog_items")
+        .select(["id", "deleted_at", "disabled", "owner_org_id", "shareable", "scope", "builtin"])
+        .where("id", "=", eb.ref("source.item_id"))
+        .limit(1)
+        .as("source_item"),
+    )
     .leftJoin("catalog_item_scope_orgs as source_org", (join) =>
       join.onRef("source_org.item_id", "=", "source.item_id").on("source_org.org_id", "=", orgId),
     )
     .select((eb) => [
       eb("source_item.deleted_at", "is", null).as("live"),
+      eb
+        .and([
+          eb("source_item.builtin", "=", true),
+          eb("source_item.disabled", "=", false),
+          eb("source_item.owner_org_id", "is", null),
+        ])
+        .as("builtin"),
       eb
         .and([
           eb("source_item.disabled", "=", false),
@@ -74,19 +93,24 @@ function extensionIntent(db: KernelSchemaDb, orgId: Key, plugin: Key) {
     ]);
   return sql<boolean>`
     exists (${org}) AND (
-      exists (${alwaysOnExtensionsQuery(db, plugin)})
+      exists (${required})
       OR (
         SELECT CASE
-          WHEN count(*) = 0 THEN (${extensionSwitch(db, orgId, plugin)}) IS TRUE
-          WHEN count(*) FILTER (WHERE live) = 1 THEN
-            coalesce(bool_or(follows) FILTER (WHERE live), false)
-            AND (${extensionSwitch(db, orgId, plugin)}) IS NOT FALSE
-          WHEN count(*) FILTER (WHERE live) > 1 THEN
-            bool_and(authorized) FILTER (WHERE live)
-            AND (${extensionSwitch(db, orgId, plugin)}) IS TRUE
+          WHEN summary.builtin THEN true
+          WHEN summary.all_sources = 0 THEN choice.enabled IS TRUE
+          WHEN summary.live_sources = 1 THEN summary.follows AND choice.enabled IS NOT FALSE
+          WHEN summary.live_sources > 1 THEN summary.authorized AND choice.enabled IS TRUE
           ELSE false
         END
-        FROM (${sources}) AS source_intent
+        FROM (
+          SELECT count(*) AS all_sources,
+            count(*) FILTER (WHERE live) AS live_sources,
+            bool_or(builtin) FILTER (WHERE live) AS builtin,
+            bool_or(follows) FILTER (WHERE live) AS follows,
+            bool_and(authorized) FILTER (WHERE live) AS authorized
+          FROM (${sources}) AS source_intent
+        ) AS summary
+        LEFT JOIN (${extensionSwitch(db, orgId, plugin)}) AS choice ON true
       )
     )`;
 }
