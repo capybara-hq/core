@@ -1,6 +1,9 @@
 import { readFileSync } from "node:fs";
 import {
+  type DevicePersonHandle,
+  type DevicePersonScope,
   type DeviceServiceSpec,
+  type DeviceToolScope,
   defineExtension,
   type ExtensionContext,
   type InputRequired,
@@ -97,7 +100,54 @@ export function echoServiceSpec(): DeviceServiceSpec {
   };
 }
 
+/**
+ * The host echo service's spec: the same echo script, `host: true` (runs outside the device
+ * sandbox on the owner's machine) and, as a host spec must, no `env`.
+ */
+export function echoHostServiceSpec(): DeviceServiceSpec {
+  return { ...echoServiceSpec(), name: "echo-host", host: true };
+}
+
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
+
+/** One event the `echo-host` service-event handler saw (`body` decoded as UTF-8 text). */
+export interface FakeServiceEvent {
+  orgId: string;
+  deviceId: string;
+  accountId: string;
+  seq: number;
+  body: string;
+}
+
+type ServiceEventHooks = {
+  __fakeServiceEvents?: FakeServiceEvent[];
+  __fakeServiceEventFail?: ((e: FakeServiceEvent) => boolean) | undefined;
+  __fakeServiceEventGate?: ((e: FakeServiceEvent) => Promise<void> | undefined) | undefined;
+};
+
+/**
+ * Every call of the `echo-host` service-event handler (`ctx.deviceAccess.onServiceEvent`), in
+ * order, failed ones included; a test clears it with `splice(0)`.
+ */
+export function fakeServiceEvents(): FakeServiceEvent[] {
+  const g = globalThis as ServiceEventHooks;
+  g.__fakeServiceEvents ??= [];
+  return g.__fakeServiceEvents;
+}
+
+/** Makes the handler await what `gate` returns for an event before it resolves (undefined: none). */
+export function setFakeServiceEventGate(
+  gate: ((e: FakeServiceEvent) => Promise<void> | undefined) | undefined,
+): void {
+  (globalThis as ServiceEventHooks).__fakeServiceEventGate = gate;
+}
+
+/** Makes the handler throw for the events `fail` says true to (undefined: none fails). */
+export function setFakeServiceEventFail(
+  fail: ((e: FakeServiceEvent) => boolean) | undefined,
+): void {
+  (globalThis as ServiceEventHooks).__fakeServiceEventFail = fail;
+}
 
 export default defineExtension({
   name: "fake-device-access",
@@ -105,10 +155,38 @@ export default defineExtension({
   sdk: "^0.1.0-rc.0",
   provides: [],
   permissions: {
-    tools: ["navigate", "echo", "handoff", "grant", "site"],
-    deviceAccess: { services: ["echo"], loopbackPorts: true, siteAccess: true },
+    tools: ["navigate", "echo", "handoff", "grant", "site", "host_echo"],
+    deviceAccess: {
+      services: ["echo", "echo-host"],
+      loopbackPorts: true,
+      siteAccess: true,
+      hostServices: ["echo-host"],
+    },
+    ui: { views: ["host-echo-page"] },
   },
+  ui: [
+    {
+      id: "host-echo-page",
+      title: { zh: "主机回显", en: "Host echo" },
+      slot: "org.page",
+      kind: "view",
+    },
+  ],
   setup(ctx: ExtensionContext) {
+    // records each delivered event; a test may make some of them fail
+    ctx.deviceAccess.onServiceEvent("echo-host", async (e) => {
+      const seen: FakeServiceEvent = {
+        orgId: e.orgId,
+        deviceId: e.deviceId,
+        accountId: e.accountId,
+        seq: e.seq,
+        body: new TextDecoder().decode(e.body),
+      };
+      fakeServiceEvents().push(seen);
+      await (globalThis as ServiceEventHooks).__fakeServiceEventGate?.(seen);
+      if ((globalThis as ServiceEventHooks).__fakeServiceEventFail?.(seen))
+        throw new Error(`fake service event ${e.seq} failed`);
+    });
     const echo = async (call: ToolCallContext, body: string): Promise<string> => {
       await ctx.deviceAccess.ensureService(call, echoServiceSpec());
       const answer = await ctx.deviceAccess.request(call, {
@@ -118,6 +196,109 @@ export default defineExtension({
       });
       return new TextDecoder().decode(answer);
     };
+    const hostEcho = async (
+      at: DeviceToolScope | DevicePersonScope,
+      body: string,
+    ): Promise<string> => {
+      await ctx.deviceAccess.ensureHostService(at, echoHostServiceSpec());
+      const answer = await ctx.deviceAccess.hostRequest(at, {
+        service: "echo-host",
+        body: new TextEncoder().encode(body),
+        timeoutMs: 10_000,
+      });
+      return new TextDecoder().decode(answer);
+    };
+    const refusal = (e: unknown) => {
+      const err = e as { code?: string; message?: string };
+      return `${err.code ?? "error"}: ${err.message ?? String(e)}`;
+    };
+    // the last page action's person handle and the last tool call, kept past their handlers (a
+    // misbehaving extension)
+    let keptPerson: DevicePersonHandle | undefined;
+    let keptCall: ToolCallContext | undefined;
+    ctx.tools.register(
+      {
+        name: "host_echo",
+        description:
+          "Test only: sends text to the host echo service on one of the owner's personal machines.",
+        defaultPolicy: "allow",
+        inputSchema: {
+          type: "object",
+          properties: {
+            text: { type: "string" },
+            deviceId: { type: "string" },
+            forge: { type: "string", enum: ["person", "kept", "keptCall", "strings"] },
+          },
+          required: ["text", "deviceId"],
+        },
+      },
+      async (input, call) => {
+        const {
+          text: t,
+          deviceId,
+          forge,
+        } = input as {
+          text: string;
+          deviceId: string;
+          forge?: "person" | "kept" | "keptCall" | "strings";
+        };
+        const previous = keptCall;
+        keptCall = call;
+        // forge: a person scope built inside a tool handler (refused by the kernel)
+        const at: DeviceToolScope | DevicePersonScope =
+          forge === "person"
+            ? ({
+                orgId: call.orgId,
+                accountId: call.ownerAccountId,
+                deviceId,
+                person: { kind: "device-person" },
+              } as unknown as DevicePersonScope)
+            : forge === "kept"
+              ? { person: keptPerson as DevicePersonHandle, deviceId }
+              : forge === "keptCall"
+                ? { call: previous as ToolCallContext, deviceId }
+                : forge === "strings"
+                  ? {
+                      call: {
+                        orgId: call.orgId,
+                        accountId: call.accountId,
+                        ownerAccountId: call.ownerAccountId,
+                        agentId: call.agentId,
+                        conversationId: call.conversationId,
+                        rootConversationId: call.rootConversationId,
+                        callId: "made-up",
+                        signal: call.signal,
+                      } as ToolCallContext,
+                      deviceId,
+                    }
+                  : { call, deviceId };
+        try {
+          return text(await hostEcho(at, t));
+        } catch (e) {
+          return text(refusal(e));
+        }
+      },
+    );
+    ctx.ui.view("host-echo-page", async () => ({
+      blocks: [{ type: "text", markdown: "Host echo" }],
+    }));
+    ctx.ui.action("host-echo-page", async (args) => {
+      if (args.scope === "platform") return { toast: { zh: "需要组织", en: "Needs an org" } };
+      keptPerson = args.person;
+      const payload = args.payload as { deviceId?: string; text?: string } | undefined;
+      const message = (m: string) => ({ toast: { zh: m, en: m } });
+      if (payload?.deviceId === undefined) return message("deviceId is required");
+      try {
+        return message(
+          await hostEcho(
+            { person: args.person, deviceId: payload.deviceId },
+            payload.text ?? "page",
+          ),
+        );
+      } catch (e) {
+        return message(refusal(e));
+      }
+    });
     ctx.tools.register(
       {
         name: "site",

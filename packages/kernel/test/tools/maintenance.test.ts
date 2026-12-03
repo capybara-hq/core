@@ -269,6 +269,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       },
       kernelDbFor(raw),
       { refresh: async (d) => void calls.push(["loopback-refresh", d]) },
+      { deliverOwedStops: async (d) => void calls.push(["host-services-stop", d]) },
       { run: async (workId, jobId) => void calls.push(["retention", workId, jobId]) },
       { run: async (requestId, jobId) => void calls.push(["data-erasure", requestId, jobId]) },
     );
@@ -313,6 +314,8 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     await processor.process(job("idle-compaction", idle));
     const loopback = { orgId: "o", deviceId: "d1", serviceId: "browser.daemon" };
     await processor.process(job("device-loopback-refresh", loopback));
+    const hostStop = { orgId: "o", extension: "local-agents" };
+    await processor.process(job("device-host-services-stop", hostStop));
     await processor.process(job("sandbox-suspend-idle", {}));
     // an unknown name fails (BullMQ retries it, a newer replica knows it), never completes unrun
     for (const name of ["no-such-job", "share-object-delete", "file-library-backfill"]) {
@@ -349,6 +352,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       ["automation-coalesce", pair],
       ["idle-compaction", { ...idle, orgId: seed.orgId }, { kind: "org", orgId: seed.orgId }],
       ["loopback-refresh", loopback],
+      ["host-services-stop", hostStop],
       ["periodic", "sandbox-suspend-idle"],
     ]);
     expect(warned).toEqual([]);

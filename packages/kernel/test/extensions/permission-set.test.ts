@@ -357,6 +357,20 @@ describe("permissions.deviceAccess", () => {
     expect(isSensitivePermissionKey("permissions.deviceaccess:browser")).toBe(true);
   });
 
+  it("a host service adds its own blocking key", () => {
+    const s = buildPermissionSet({
+      provides: [],
+      config: { deployment: [] },
+      tables: [],
+      permissions: { deviceAccess: { services: ["agents"], hostServices: ["agents"] } },
+    });
+    expect(permissionKeys(s).filter((k) => k.startsWith("permissions.deviceaccess"))).toEqual([
+      "permissions.deviceaccess.host:agents",
+      "permissions.deviceaccess:agents",
+    ]);
+    expect(s.permissions.deviceAccess).toEqual({ services: ["agents"], hostServices: ["agents"] });
+  });
+
   const withLoopback = (loopbackPorts?: boolean) =>
     buildPermissionSet({
       provides: [],

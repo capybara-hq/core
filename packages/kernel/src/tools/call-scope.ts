@@ -113,6 +113,32 @@ export function callScopeOf(ctx: ToolCallContext): CallScope | null {
 }
 
 /**
+ * The tool call contexts whose extension handler (or watcher) the kernel is running now: the tool
+ * registry marks the very object it passes to the extension before the call and ends the mark
+ * when the handler settles or the kernel gives up on it (its signal aborts); each watcher run of a
+ * watched wait gets its own mark the same way. A
+ * copy of a context (`{ ...call }`), one kept past its handler, or one built from strings is not
+ * live. Host device services admit a tool scope only for a live call. A `WeakSet` keyed by the
+ * object: per call and per process, like the scope itself.
+ */
+const liveCalls = new WeakSet<object>();
+
+/** Marks `ctx` live while the kernel runs its handler ({@link isLiveCall}). */
+export function markCallLive(ctx: ToolCallContext): void {
+  liveCalls.add(ctx);
+}
+
+/** Ends the live mark of `ctx`: its handler settled, or the kernel gave up on it. */
+export function endCall(ctx: ToolCallContext): void {
+  liveCalls.delete(ctx);
+}
+
+/** Whether `ctx` is a call context the kernel issued and whose handler is running now. */
+export function isLiveCall(ctx: unknown): boolean {
+  return typeof ctx === "object" && ctx !== null && liveCalls.has(ctx);
+}
+
+/**
  * Runs `fn` as a device start of the call ({@link CallScope.starting}); a context without a scope
  * runs it as it is.
  */

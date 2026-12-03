@@ -21,6 +21,7 @@ import { credentialIdentity, type InstanceBinder } from "./exec/instance-binding
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
 import { DrainPendingError } from "./exec/operation-supervisor.js";
 import { type StagedOwnerPolicy, serveOperationV3 } from "./server-ops.js";
+import type { ServiceEventMessage } from "./services/host-events.js";
 import { isServiceOpBody, serveServiceOp } from "./services/ops.js";
 import { DialInStreamBridge, isKernelStreamFrame } from "./services/stream-bridge.js";
 import type { ServiceSupervisor } from "./services/supervisor.js";
@@ -197,7 +198,7 @@ export interface StagedSession {
    * Sends an event body on this connection once it is ready. False when it is not ready or the
    * frame does not fit the connection's capacity (nothing is sent).
    */
-  event(body: DevicePolicyChanged): boolean;
+  event(body: DevicePolicyChanged | ServiceEventMessage): boolean;
 }
 
 /** The program facts a hello's envelope carries (`DialInMachineFrame`'s `program`). */
@@ -368,6 +369,15 @@ export function serveStagedSession(
     body: report.body,
   } satisfies DialInMachineFrame;
   let ready: { connectionId: string; maxFrameBytes: number; binary: boolean } | undefined;
+  /** Sends an event body once the connection is ready; false when it is not or does not fit. */
+  const sendEvent = (body: DevicePolicyChanged | ServiceEventMessage): boolean => {
+    if (ready === undefined || socket.readyState !== socket.OPEN) return false;
+    const raw = JSON.stringify({ type: "event", body });
+    if (Buffer.byteLength(raw) > limit()) return false;
+    socket.send(raw);
+    return true;
+  };
+  const eventSink = (m: ServiceEventMessage) => sendEvent(m);
   /** This connection's capacity: the kernel's effective one once ready, the credential's before. */
   const limit = () => ready?.maxFrameBytes ?? cap;
   const send = (value: unknown) => {
@@ -483,6 +493,8 @@ export function serveStagedSession(
           binary: envelope.binaryStreamData === true,
         };
         state.current = deliverHere;
+        // host service events go on this connection now, the ones not yet acknowledged first
+        services?.setEventSink(eventSink);
         // answers produced while no socket was ready, within the grace
         const now = state.now();
         for (const [id, p] of [...state.pending]) {
@@ -634,6 +646,7 @@ export function serveStagedSession(
     }
   });
   socket.on("close", () => {
+    services?.clearEventSink(eventSink);
     streams.closeAll("connection closed");
     state.sockets.delete(credentialChanged);
     ready = undefined;
@@ -652,12 +665,6 @@ export function serveStagedSession(
   }
   return {
     ready: () => ready && { connectionId: ready.connectionId, maxFrameBytes: ready.maxFrameBytes },
-    event(body) {
-      if (ready === undefined || socket.readyState !== socket.OPEN) return false;
-      const raw = JSON.stringify({ type: "event", body });
-      if (Buffer.byteLength(raw) > limit()) return false;
-      socket.send(raw);
-      return true;
-    },
+    event: sendEvent,
   };
 }

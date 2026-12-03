@@ -96,7 +96,14 @@ export function configOf(cfg: unknown): Pick<KernelConfigService, "get"> {
 
 export function accountsFor(db: Kysely<any>): AccountsService {
   const h = handlesFor(db);
-  return new AccountsService(h.db, h.txHost, h.adminLock, h.setupLock, ceilingWritesFor(db));
+  return new AccountsService(
+    h.db,
+    h.txHost,
+    h.adminLock,
+    h.setupLock,
+    ceilingWritesFor(db),
+    new OutboxService(h.txHost, h.db, async () => {}),
+  );
 }
 
 export function orgLockFor(db: Kysely<any>): OrgLock {

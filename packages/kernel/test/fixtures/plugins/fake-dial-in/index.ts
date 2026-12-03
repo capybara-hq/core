@@ -1,9 +1,12 @@
 import {
   DEVICE_PROVIDER_EXTENSION_POINT,
+  DeviceAccessError,
   DeviceOfflineError,
   type DeviceProvider,
   type DeviceReport,
+  type DeviceServiceStatus,
   defineExtension,
+  deviceServiceFilesDigest,
   type ExecResult,
   FileSystemGoneError,
   type FileSystemHandle,
@@ -66,6 +69,15 @@ import {
  * `{ ok: false, error: { name, message, code? } }`. The dual-replica tests drive the relay with
  * them. The provider's `openStream(h, { service })` opens a dial-in stream with the open body
  * `{ service }` (the viewer endpoint's path to a local device's service).
+ *
+ * Device services are relayed as `capybara-device` takes them (the body is the service op itself,
+ * not `{ op, args }`): `service.ensure` (`{ spec: { name, entry, args, files (base64), env? },
+ * filesDigest, host?, ifRunning? }`), `service.stop`, `service.status` and `service.request`
+ * (`{ name, body (base64), timeoutMs }`); the machine answers `{ ok: true, result }` or
+ * `{ ok: false, error: { kind, message } }`. A `consent_needed` answer (a host service the owner
+ * has not allowed on the machine) is thrown as `DeviceAccessError("host_consent_missing")`, any
+ * other refusal as an ordinary error with its message. `FakeDialInMachine` answers them with
+ * `fakeHostServiceHandler` from `@capybara-hq/testing`.
  *
  * Handles are the device id: the device's file system and its instance are both named
  * `cap-device-<deviceId>`, so every operation can address its machine.
@@ -180,6 +192,27 @@ export default defineExtension({
     };
     const relayHandle = (h: SandboxHandle, op: string, args: unknown, signal: AbortSignal) =>
       relay(h.id, op, args, signal);
+
+    /** A device service op as the machine takes it; its `result`, or its refusal thrown. */
+    const serviceCall = async (
+      deviceId: string,
+      body: Record<string, unknown>,
+      signal: AbortSignal,
+      timeoutMs = DEFAULT_TIMEOUT_MS,
+    ): Promise<unknown> => {
+      const answer = await ctx.dialIn.request(deviceId, body, {
+        timeoutMs: timeoutMs + SLACK_MS,
+        signal,
+      });
+      if (!isRecord(answer)) throw new Error("the machine sent no service answer");
+      if (answer.ok === true) return answer.result;
+      const error = isRecord(answer.error) ? answer.error : {};
+      const message = typeof error.message === "string" ? error.message : "refused";
+      if (error.kind === "consent_needed")
+        throw new DeviceAccessError("host_consent_missing", message);
+      throw new Error(message);
+    };
+    const b64 = (b: Uint8Array): string => Buffer.from(b).toString("base64");
 
     type Output = { data: string } & Record<string, unknown>;
     const output = (r: unknown) => {
@@ -436,6 +469,52 @@ export default defineExtension({
           path: string;
           suggestedName: string;
         }[];
+      },
+      async ensureService(h, spec, signal, opts) {
+        if (opts?.ifRunning === true)
+          return (await serviceCall(
+            h.id,
+            { op: "service.ensure", spec: { name: spec.name }, ifRunning: true },
+            signal,
+          )) as DeviceServiceStatus;
+        const files: Record<string, string> = {};
+        for (const [path, data] of Object.entries(spec.files)) files[path] = b64(data);
+        return (await serviceCall(
+          h.id,
+          {
+            op: "service.ensure",
+            spec: {
+              name: spec.name,
+              entry: spec.entry,
+              args: spec.args,
+              files,
+              ...(spec.env !== undefined && { env: spec.env }),
+            },
+            filesDigest: deviceServiceFilesDigest(spec.files),
+            ...(spec.host === true && { host: true }),
+          },
+          signal,
+        )) as DeviceServiceStatus;
+      },
+      async stopService(h, name, signal) {
+        await serviceCall(h.id, { op: "service.stop", name }, signal);
+      },
+      async serviceStatus(h, name, signal) {
+        return (await serviceCall(
+          h.id,
+          { op: "service.status", name },
+          signal,
+        )) as DeviceServiceStatus;
+      },
+      async serviceRequest(h, name, body, opts) {
+        const result = (await serviceCall(
+          h.id,
+          { op: "service.request", name, body: b64(body), timeoutMs: opts.timeoutMs },
+          opts.signal,
+          opts.timeoutMs,
+        )) as { body?: unknown } | null;
+        if (typeof result?.body !== "string") throw new Error("the machine sent no answer body");
+        return bytes(result.body);
       },
       // a stream to a device service rides the dial-in channel: the machine gets the open body
       // `{ service }` (only the gateway replica holding the machine's socket opens it)

@@ -11,6 +11,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
 import type { SandboxOperationIntentsTable } from "../db/kernel-schema.js";
+import { oweHostServicesStopOnDevices } from "../device-access/host-service-stop.js";
 import { revokeSiteGrantsOfDevice } from "../device-access/site-grants.js";
 import { DialInHandlers } from "../dial-in/handlers.js";
 import { DialInMachines } from "../dial-in/machines.js";
@@ -1169,6 +1170,8 @@ export class DevicesService {
     // its loopback port grants end with it (browser loopback port grants design §4)
     await revokeLoopbackGrantsOfDevice(this.db.db, this.outbox, { orgId, deviceId: id });
     await revokeSiteGrantsOfDevice(this.db.db, { orgId, deviceId: id });
+    // its host services end with it (local agents spec, call 5): a removal and an erasure alike
+    await oweHostServicesStopOnDevices(this.db.db, this.outbox, { orgId, deviceIds: [id] });
     await oweDeviceDestroy(this.outbox, id, orgId);
   }
 

@@ -72,11 +72,30 @@ Commands: `login --url <url> [--no-browser] [--dir <path>] [--mode os|docker]`, 
 `status [--json]`, `start`, `stop`,
 `drain [--wait] [--timeout <seconds>]`,
 `ceiling show | ceiling set [--outside-sandbox on|off] [--network open|allowlist] [--project-reach machine|paths|workspace] [--yes]`,
-`policy [show | set <key> <value> | add|remove <key> <value>]` and
-`service install|uninstall|start|stop|restart|status`.
+`policy [show | set <key> <value> | add|remove <key> <value>]`,
+`service install|uninstall|start|stop|restart|status` and
+`services list | allow <extension>.<service> [--yes] | revoke <extension>.<service>`.
 `ceiling set` is the only way to change the owner ceiling (`policy set mode` points there); a
 widening prints the risk text and asks for confirmation unless `--yes` is given. The old daily
 `mode auto|sandbox` command is gone.
+
+Host services (macOS host devices) are plugin services that run outside the device sandbox as
+you, with your login environment, for platform plugins that declare them. One starts only after
+you allowed it on this machine: a start that is not allowed is noted as waiting, `services list`
+shows it with the digest of its files, and `services allow <extension>.<service>` allows exactly
+those files (an upgrade that changes them asks again). Consent is per connection (device
+registration): it lives in the connection directory (`host-services.json`, 0600), and the
+`services` commands take `-c` like the others. `services revoke` removes it: the running program
+stops the service at once (it watches the file, connected or not). A host service takes no
+environment from the deployment (only your login environment) and keeps its state and installs
+in `svc-host/` and `svc-host-install/` of the working directory, apart from sandboxed services and
+the shared install cache. Host services keep running through idle suspensions and new instances,
+and never outlive the program: each is tied to it by a pipe and ends when the program ends, even
+when it is killed, and each running one is recorded in the connection directory
+(`host-services-run/`) so the next start stops any that were left. The program stops every host
+service and exits when its connection ends for good: the device was deleted or disconnected, its
+credential is refused, another machine replaced it, a new login, `stop`, `drain`, SIGTERM or
+SIGINT. A lost network connection keeps them running while the program reconnects.
 
 State lives in `$XDG_CONFIG_HOME/capybara-device` (default `~/.config/capybara-device`), the
 machine directory: `machine.json` (format version), `run/` (the control sockets, 0700) and one

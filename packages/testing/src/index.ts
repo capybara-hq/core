@@ -77,6 +77,9 @@ export {
   FakeDialInMachine,
   type FakeDialInMachineOptions,
   FakeMachineStream,
+  fakeHostServiceHandler,
+  fakeHostServiceRunning,
+  setFakeHostConsent,
   signInFakeMachine,
 } from "./fake-dial-in-machine.js";
 export {

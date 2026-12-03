@@ -21,6 +21,7 @@ import {
   type Route,
 } from "../ctx/create-ctx.js";
 import type { extensionDbPool } from "../db/extension-db.js";
+import type { ServiceEventHandler } from "../device-access/service-events.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import type { UiActionHandler, UiQueryHandler, UiRender } from "../ui/registry.js";
 import type { RegisteredHook } from "./hooks.js";
@@ -197,6 +198,10 @@ export class ExtensionInstance {
   /** Setup checks registered through `ctx.setup.check` (empty after revocation). */
   get setupChecks(): ReadonlyMap<string, RegisteredSetupCheck> {
     return this.ctx.setupChecks;
+  }
+  /** Handlers registered through `ctx.deviceAccess.onServiceEvent` (empty after revocation). */
+  get serviceEventHandlers(): ReadonlyMap<string, ServiceEventHandler> {
+    return this.ctx.serviceEventHandlers;
   }
   /** The instance's `ctx.signal`: aborted when it is revoked or disposed. */
   get signal(): AbortSignal {

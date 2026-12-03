@@ -56,6 +56,11 @@ capybara-plugin guide <id> [--locale en|zh] [--mode <mode>] [--audience <audienc
   has no `zh`). Warnings are printed under `passed with N warning(s)`. `--base <ref>` also fails when the diff edits, deletes or renames an applied
   migration, or adds one numbered at or below the highest number of its directory at `<ref>`. No plugin found is an error. A plugin may list `@capybara-hq/plugin-tools` (like
   `@capybara-hq/testing`) in its devDependencies.
+  Plugin migration SQL rejects qualified references to foreign schemas in reads, writes and
+  DDL (`migration-foreign-schema`). Use unqualified names or qualify names with the schema
+  derived from your plugin name. PostgreSQL catalog lookups are allowed. Use pgvector through
+  the search path with unqualified types and operators. Package review also covers sensitive
+  statements and procedural or dynamically assembled SQL.
 - **guide**: prints a setup guide of the plugin in the current directory as the kernel renders
   it for one locale (`en` default, `zh` falling back to English), mode (default: the place's
   first) and audience (default: the place's first), with `--var name=value` for the place's

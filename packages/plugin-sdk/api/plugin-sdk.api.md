@@ -1026,6 +1026,12 @@ export const DEVICE_SCAN_SKIPPED_BASE_DIRS: readonly string[];
 export const DEVICE_SCAN_SKIPPED_DIRS: readonly string[];
 
 // @public
+export const DEVICE_SERVICE_EVENT_MAX_BODY: number;
+
+// @public
+export const DEVICE_SERVICE_EVENT_SOCKET_ENV = "CAPYBARA_SERVICE_EVENT_SOCKET";
+
+// @public
 export const DEVICE_SERVICE_FILES_DIGEST_VECTOR: {
     readonly files: Readonly<Record<string, string>>;
     readonly digest: string;
@@ -1083,14 +1089,32 @@ export interface DeviceAccessCtx {
         handoffConversationId: string;
         done: boolean;
     }): Promise<void>;
+    ensureHostService(at: DeviceToolScope | DevicePersonScope, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>;
     ensureService(call: ToolCallContext, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>;
     grantLoopbackPort(scope: DeviceAccessScope & {
         service: string;
         port: number;
     }): Promise<LoopbackGrantView>;
+    hostRequest(at: DeviceToolScope | DevicePersonScope, req: {
+        service: string;
+        body: Uint8Array;
+        timeoutMs: number;
+        ifRunning?: boolean;
+    }): Promise<Uint8Array>;
     loopbackPorts(scope: DeviceAccessScope & {
         service: string;
     }): Promise<LoopbackGrantView[]>;
+    onServiceEvent(service: string, handler: (e: {
+        orgId: string;
+        deviceId: string;
+        accountId: string;
+        body: Uint8Array;
+        seq: number;
+    }) => Promise<void>): void;
+    personalDevices(args: {
+        orgId: string;
+        accountId: string;
+    }): Promise<PersonalDeviceView[]>;
     reportBlockedHosts(call: ToolCallContext, hosts: ServiceBlockedHost[], opts?: {
         url?: string;
         service?: string;
@@ -1114,6 +1138,7 @@ export interface DeviceAccessCtx {
     siteGrants(scope: DeviceAccessScope & {
         service: string;
     }): Promise<SiteGrantView[]>;
+    stopHostService(at: DeviceToolScope | DevicePersonScope, service: string): Promise<void>;
     streamTicket(scope: DeviceAccessScope & {
         service: string;
     }): Promise<{
@@ -1146,7 +1171,18 @@ export type DeviceAccessErrorCode = "no_device" | "provider_unavailable" | "capa
 /** The service already holds `LOOPBACK_MAX_PORTS_PER_SERVICE` live loopback port grants. */
 | "loopback_limit"
 /** A malformed argument (a loopback port that is not an integer from 1 to 65535). */
-| "invalid_request";
+| "invalid_request"
+/** A host service call for a service the extension did not list in `hostServices`. */
+| "host_not_declared"
+/**
+* The host gate is closed for the device: a platform or org project reach cap is below
+* `machine`, or running outside the sandbox is off (platform, org or the machine's owner).
+*/
+| "host_gate_closed"
+/** The device owner has not consented to host services on this device. */
+| "host_consent_missing"
+/** A host service call for a device that is not the person's own personal device. */
+| "not_personal_device";
 
 // @public
 export type DeviceAccessScope = {
@@ -1166,6 +1202,17 @@ export class DeviceOfflineError extends Error {
         cause?: unknown;
     });
     readonly code = "device.offline";
+}
+
+// @public
+export interface DevicePersonHandle {
+    readonly kind: "device-person";
+}
+
+// @public
+export interface DevicePersonScope {
+    deviceId: string;
+    person: DevicePersonHandle;
 }
 
 // @public
@@ -1293,6 +1340,12 @@ export class DeviceRequestNotSentError extends SandboxScopeDeniedError {
 // @public
 export interface DevicesCtx {
     reportChanged(deviceId: string): Promise<void>;
+    serviceEvent(args: {
+        deviceId: string;
+        service: string;
+        seq: number;
+        body: Uint8Array;
+    }): Promise<void>;
 }
 
 // @public
@@ -1326,6 +1379,7 @@ export interface DeviceServiceSpec {
     entry: string;
     env?: Record<string, string>;
     files: Record<string, Uint8Array>;
+    host?: true;
     name: string;
     runtime: "node";
 }
@@ -1361,6 +1415,12 @@ export interface DeviceStream {
 export interface DeviceText {
     en: string;
     zh?: string;
+}
+
+// @public
+export interface DeviceToolScope {
+    call: ToolCallContext;
+    deviceId: string;
 }
 
 // @public
@@ -1737,6 +1797,12 @@ export function encodeConversationDeleted(conversationId: string): Uint8Array;
 export function encodeDialInStreamData(streamId: string, data: Uint8Array): Uint8Array;
 
 // @public
+export function encodeServiceEventFrame(e: {
+    seq: number;
+    body: Uint8Array;
+}): Uint8Array;
+
+// @public
 export function encodeServiceMessage(body: Uint8Array): Uint8Array;
 
 // @public
@@ -1995,6 +2061,7 @@ export interface ExtensionPermissions {
         services: string[];
         loopbackPorts?: boolean;
         siteAccess?: boolean;
+        hostServices?: string[];
     };
     dialIn?: {
         protocol: string;
@@ -3545,6 +3612,12 @@ export function parseSandboxOperationScope(value: unknown): SandboxOperationScop
 export function parseSandboxPreparationScope(value: unknown): SandboxPreparationScope;
 
 // @public
+export function parseServiceEventFrame(b: Uint8Array): {
+    seq: number;
+    body: Uint8Array;
+} | null;
+
+// @public
 export function parseSetupGuide(source: string): ParsedSetupGuide;
 
 // @public
@@ -3603,6 +3676,15 @@ export interface PeopleCtx {
 
 // @public
 export type PermissionProfile = "request-approval" | "approve-for-me" | "full-access";
+
+// @public
+export interface PersonalDeviceView {
+    deviceId: string;
+    hostServices: boolean | null;
+    name: string;
+    online: boolean;
+    outsideSandbox: boolean | null;
+}
 
 // @public
 export interface PersonView {
@@ -5709,10 +5791,12 @@ export interface UiOpen {
 
 // @public
 export interface UiOrgActionArgs extends UiOrgRenderArgs, UiActionInput {
+    person: DevicePersonHandle;
 }
 
 // @public
 export interface UiOrgQueryArgs extends UiOrgRenderArgs, UiQueryInput {
+    person: DevicePersonHandle;
 }
 
 // @public

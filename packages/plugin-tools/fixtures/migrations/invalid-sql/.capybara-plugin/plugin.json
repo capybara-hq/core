@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "publisher": "fixture",
+  "name": "fixture-plugin",
+  "version": "0.0.1",
+  "description": "Plugin migration lint fixture"
+}

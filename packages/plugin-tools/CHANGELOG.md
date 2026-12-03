@@ -1,5 +1,14 @@
 # @capybara-hq/plugin-tools
 
+## 0.1.0-rc.29
+
+### Patch Changes
+
+- febacdd: Report foreign-schema references in plugin migration SQL as errors in `capybara-plugin check`. Allow unqualified objects, the plugin's own schema and PostgreSQL catalog lookups. Keep pgvector unqualified so it resolves through the migration search path.
+- Updated dependencies [a999b74]
+- Updated dependencies [0201d75]
+  - @capybara-hq/kernel@0.1.0-rc.132
+
 ## 0.1.0-rc.28
 
 ### Patch Changes

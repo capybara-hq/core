@@ -130,6 +130,12 @@ export const rowRules: OrgRule[] = [
   rule("sessions", "id", "current_org_id = (SELECT id FROM subject)"),
   epochRule,
   rule("device_defaults", "org_id, account_id"),
+  // A deleted device's owed host service stops are settled on the device-side guarantee: its
+  // revoked machine is closed (4003) or refused (401) and capybara-device stops every host
+  // service at that terminal end. The machine revocation is verified before these rows go.
+  rule("device_service_events", "device_id, extension, service, seq"),
+  rule("device_service_event_cursors", "device_id, extension, service"),
+  rule("device_host_services", "device_id, extension, service"),
   rule(
     "device_generation_high_water",
     "device_id",
@@ -298,9 +304,12 @@ export const childReferences: Partial<Record<OrgTable, ReadonlyArray<[OrgTable, 
     ["automations", "child.device_id = parent.id"],
     ["device_conversation_notices", "child.device_id = parent.id"],
     ["device_defaults", "child.device_id = parent.id"],
+    ["device_host_services", "child.device_id = parent.id"],
     ["device_loopback_grants", "child.device_id = parent.id"],
     ["device_machines", "child.device_id = parent.id"],
     ["device_projects", "child.device_id = parent.id"],
+    ["device_service_event_cursors", "child.device_id = parent.id"],
+    ["device_service_events", "child.device_id = parent.id"],
     ["device_site_grants", "child.device_id = parent.id"],
   ],
   agent_templates: [["agent_template_versions", "child.template_id = parent.id"]],

@@ -4,6 +4,7 @@ import { sql } from "kysely";
 import { retargetSetupRequests } from "../agents/pending-connector-requests.js";
 import { EventLog } from "../conversations/event-log.js";
 import { lockConversationTrees } from "../conversations/tree.js";
+import { oweHostServicesStopOnDevices } from "../device-access/host-service-stop.js";
 import { revokeSiteGrantsOfDevice } from "../device-access/site-grants.js";
 import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
@@ -401,6 +402,11 @@ export class Offboarding {
       await revokeLoopbackGrantsOfDevice(this.db.db, this.outbox, { orgId, deviceId: d.id });
       await revokeSiteGrantsOfDevice(this.db.db, { orgId, deviceId: d.id });
     }
+    // the person's host services in the org end with their devices (local agents spec, call 5)
+    await oweHostServicesStopOnDevices(this.db.db, this.outbox, {
+      orgId,
+      deviceIds: devices.map((d) => d.id),
+    });
     await this.db
       .deleteFrom("device_defaults")
       .where("org_id", "=", orgId)

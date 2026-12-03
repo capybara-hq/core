@@ -515,6 +515,13 @@ export interface DeviceServiceSpec {
    * the provider sets them itself.
    */
   env?: Record<string, string>;
+  /**
+   * The service runs on the owner's personal machine outside the device sandbox (a host service),
+   * not in the device's sandbox. Only for a service the extension lists in
+   * `permissions.deviceAccess.hostServices`; the kernel refuses it otherwise
+   * (`host_not_declared`) and when the host gate is closed.
+   */
+  host?: true;
 }
 
 /** A device service's state ({@link DeviceProvider.ensureService}). */

@@ -19,6 +19,7 @@ export const KERNEL_QUEUES = [
   "cap-push-deliver",
   "cap-connector-tools",
   "cap-template-connectors",
+  "cap-device-service-events",
 ] as const;
 
 export type KernelQueueName = (typeof KERNEL_QUEUES)[number];

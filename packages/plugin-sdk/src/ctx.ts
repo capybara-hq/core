@@ -191,6 +191,54 @@ export interface ExtensionModels {
 export type DeviceAccessScope = { orgId: string; conversationId: string; accountId: string };
 
 /**
+ * The kernel's mark of the person a `ctx.ui.action` or `ctx.ui.query` handler runs for
+ * (`UiOrgActionArgs.person`, `UiOrgQueryArgs.person`): opaque, valid only while that handler runs.
+ * The kernel derives the org and account from it; a value built by the extension, kept past the
+ * handler or used inside a tool handler is refused.
+ */
+export interface DevicePersonHandle {
+  readonly kind: "device-person";
+}
+
+/**
+ * A host service call made for a person before a conversation exists (a page action or query):
+ * the handle the kernel passed to the handler, and one of the person's personal devices.
+ */
+export interface DevicePersonScope {
+  person: DevicePersonHandle;
+  deviceId: string;
+}
+
+/**
+ * A host service call made from a tool call: the call the kernel passed to the handler, and the
+ * device the tool chose, which must be a personal machine of the conversation's owner (the call's
+ * trigger account must be that owner).
+ */
+export interface DeviceToolScope {
+  call: ToolCallContext;
+  deviceId: string;
+}
+
+/** One personal device of a person as {@link DeviceAccessCtx.personalDevices} lists it. */
+export interface PersonalDeviceView {
+  deviceId: string;
+  name: string;
+  online: boolean;
+  /**
+   * The device can run host services: false when it cannot (not a machine of the person's, or its
+   * provider is off), null otherwise (the machine's announced features do not reach the kernel, so
+   * the kernel never reports true today; a start answers the rest), never false for unknown.
+   */
+  hostServices: boolean | null;
+  /**
+   * Running outside the sandbox is allowed for the device (all ceilings and the owner's setting):
+   * false when a ceiling or the owner's known setting keeps it off, null while the machine's own
+   * setting is not known yet (it is read once the device has run).
+   */
+  outsideSandbox: boolean | null;
+}
+
+/**
  * `ctx.deviceAccess` (requires `permissions.deviceAccess`): the extension's services in the
  * conversation's device. Every call works on the device of the conversation it names (a tool
  * call's, or `scope.conversationId`), only for a service listed in
@@ -214,6 +262,47 @@ export interface DeviceAccessCtx {
     call: ToolCallContext,
     req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean },
   ): Promise<Uint8Array>;
+  /**
+   * Starts a host service (`spec.host`, listed in `permissions.deviceAccess.hostServices`) on the
+   * owner's personal machine outside the device sandbox, or finds it running. `at` is a
+   * {@link DeviceToolScope} in a tool handler (always: never build a person scope there) or a
+   * {@link DevicePersonScope} in a page action or query. Refuses with `host_not_declared`,
+   * `capability_missing` (the extension is not enabled in the org, or the device's provider cannot
+   * run device services), `not_owner`, `not_personal_device`, `no_device`,
+   * `provider_unavailable`, `host_gate_closed`, `host_consent_missing` or `invalid_request` (a
+   * scope the kernel did not issue).
+   */
+  ensureHostService(
+    at: DeviceToolScope | DevicePersonScope,
+    spec: DeviceServiceSpec,
+  ): Promise<DeviceServiceStatus>;
+  /** One request to a running host service; `ifRunning` as in {@link request}. */
+  hostRequest(
+    at: DeviceToolScope | DevicePersonScope,
+    req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean },
+  ): Promise<Uint8Array>;
+  /**
+   * Registers the handler of the events a host service of this extension emits (the service
+   * writes frames to the socket named by `DEVICE_SERVICE_EVENT_SOCKET_ENV`; the kernel delivers
+   * each stored event, at least once, in `seq` order per device and service). `seq` is the
+   * device's numbering: it starts at 1 and rises by exactly 1 per (device, service), kept across
+   * restarts and a stop and start of the service; a seq missing for longer than a few minutes is
+   * skipped (logged), so a handler may see a jump but never an earlier seq after a later one.
+   */
+  onServiceEvent(
+    service: string,
+    handler: (e: {
+      orgId: string;
+      deviceId: string;
+      accountId: string;
+      body: Uint8Array;
+      seq: number;
+    }) => Promise<void>,
+  ): void;
+  /** Stops the host service on the personal device; succeeds when it is not running. */
+  stopHostService(at: DeviceToolScope | DevicePersonScope, service: string): Promise<void>;
+  /** The person's personal devices in the org. */
+  personalDevices(args: { orgId: string; accountId: string }): Promise<PersonalDeviceView[]>;
   /**
    * The service saw requests to `hosts` refused by the device's network during this call, each
    * with the layer that refused it (`sandboxProxyRefusalLayer` reads it from the device's
@@ -350,7 +439,18 @@ export type DeviceAccessErrorCode =
   /** The service already holds `LOOPBACK_MAX_PORTS_PER_SERVICE` live loopback port grants. */
   | "loopback_limit"
   /** A malformed argument (a loopback port that is not an integer from 1 to 65535). */
-  | "invalid_request";
+  | "invalid_request"
+  /** A host service call for a service the extension did not list in `hostServices`. */
+  | "host_not_declared"
+  /**
+   * The host gate is closed for the device: a platform or org project reach cap is below
+   * `machine`, or running outside the sandbox is off (platform, org or the machine's owner).
+   */
+  | "host_gate_closed"
+  /** The device owner has not consented to host services on this device. */
+  | "host_consent_missing"
+  /** A host service call for a device that is not the person's own personal device. */
+  | "not_personal_device";
 
 /** A {@link DeviceAccessCtx} call was refused; the message is actionable English for the model. */
 export class DeviceAccessError extends Error {

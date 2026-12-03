@@ -1,5 +1,18 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.132
+
+### Minor Changes
+
+- 0201d75: Use the configured extension login for plugin migrations, journal reads and scoped runtime pools.
+  The one-shot migrator transfers known plugin schemas to that login without rewriting their journals. Set `db.extensionPoolMax` to tune the connection limit per active extension instance.
+
+### Patch Changes
+
+- a999b74: Require an owning organization on every conversation event after the previous release's backfill
+  finishes. Validate the conversation ownership foreign key, retire the backfill worker, and remove
+  the unused connector tool declaration-policy column.
+
 ## 0.1.0-rc.131
 
 ### Minor Changes
