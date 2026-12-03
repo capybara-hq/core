@@ -39,6 +39,7 @@
   "dial-in/streams.dual.test.ts",
   "handoff/handoff.dual.test.ts",
   "identity/sso-link.dual.test.ts",
+  "infra/principal-throttle.dual.test.ts",
   "infra/rls-enforce.dual.test.ts",
   "migrations/0123.test.ts",
   "models/budget-admission.dual.test.ts",

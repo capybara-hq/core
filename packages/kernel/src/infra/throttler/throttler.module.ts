@@ -6,6 +6,7 @@ import type { KernelLogger } from "../../log.js";
 import { KERNEL_LOGGER, REDIS } from "../tokens.js";
 import { CredentialThrottler } from "./credential-throttler.js";
 import { NAMED_THROTTLERS, throttlerKey } from "./named-throttlers.js";
+import { PrincipalThrottlerGuard } from "./principal-throttler.guard.js";
 import { RedisThrottlerStorage } from "./redis-throttler-storage.js";
 import { KernelThrottlerGuard, selectedThrottlers } from "./throttler.guard.js";
 
@@ -41,7 +42,7 @@ import { KernelThrottlerGuard, selectedThrottlers } from "./throttler.guard.js";
       }),
     }),
   ],
-  providers: [KernelThrottlerGuard, CredentialThrottler],
-  exports: [KernelThrottlerGuard, CredentialThrottler],
+  providers: [KernelThrottlerGuard, CredentialThrottler, PrincipalThrottlerGuard],
+  exports: [KernelThrottlerGuard, CredentialThrottler, PrincipalThrottlerGuard],
 })
 export class KernelThrottlerModule {}

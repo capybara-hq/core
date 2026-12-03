@@ -4,6 +4,8 @@
 import type { ThrottlerStorage } from "@nestjs/throttler";
 import type { Redis } from "ioredis";
 import type { KernelLogger } from "../../log.js";
+import { recordThrottle } from "../metrics/kernel-metrics.js";
+import { API_DEFAULT_THROTTLER } from "./named-throttlers.js";
 
 // `@nestjs/throttler` does not export ThrottlerStorageRecord; declared locally to its shape.
 interface ThrottlerStorageRecord {
@@ -118,6 +120,7 @@ export class RedisThrottlerStorage implements ThrottlerStorage {
     _blockDuration: number,
     throttlerName: string,
   ): Promise<ThrottlerStorageRecord> {
+    const policy = throttlerName === API_DEFAULT_THROTTLER.name ? "default" : "route";
     try {
       const [hits, pttl, blocked] = (await this.redis.eval(
         INCREMENT_LUA,
@@ -128,16 +131,18 @@ export class RedisThrottlerStorage implements ThrottlerStorage {
       )) as [number, number, number];
       // seconds, at least 1 and at most the window: the Retry-After value
       const timeToExpire = Math.min(Math.max(Math.ceil(pttl / 1000), 1), Math.ceil(ttl / 1000));
+      recordThrottle(policy, blocked === 1 ? "limited" : "allowed");
       return {
         totalHits: hits,
         timeToExpire,
         isBlocked: blocked === 1,
         timeToBlockExpire: blocked === 1 ? timeToExpire : 0,
       };
-    } catch (err) {
+    } catch {
+      recordThrottle(policy, "unavailable");
       this.log.warn("throttler storage unavailable, request allowed (fail-open)", {
+        policy,
         throttler: throttlerName,
-        err,
       });
       return NOT_BLOCKED;
     }

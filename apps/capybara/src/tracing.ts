@@ -1,5 +1,5 @@
 /**
- * OpenTelemetry tracing for `capybara start`, loaded only when an OTLP endpoint is configured
+ * OpenTelemetry bootstrap for `capybara start`, loaded when tracing or metrics are enabled
  * (see tracing-env.ts and main.ts). Must run before any kernel module is imported.
  */
 import { readFileSync } from "node:fs";
@@ -15,6 +15,7 @@ import { resourceFromAttributes } from "@opentelemetry/resources";
 import { NodeSDK } from "@opentelemetry/sdk-node";
 import type { SpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { addShutdownHook } from "./shutdown.js";
+import { metricsEnabled, tracingEnabled } from "./tracing-env.js";
 
 /**
  * Modules the ESM loader hook (import-in-the-middle) wraps so the instrumentations can patch them
@@ -62,12 +63,14 @@ export async function startTracing(opts: StartTracingOptions): Promise<{
   shutdown(): Promise<void>;
 }> {
   const env = opts.env;
-  // tracing only, unless the operator asked for more
-  env.OTEL_METRICS_EXPORTER ??= "none";
+  const traces = opts.spanProcessors !== undefined || tracingEnabled(env);
+  env.OTEL_METRICS_EXPORTER = metricsEnabled(env) ? "otlp" : "none";
   env.OTEL_LOGS_EXPORTER ??= "none";
-  register("@opentelemetry/instrumentation/hook.mjs", import.meta.url, {
-    data: { include: ESM_HOOKED },
-  });
+  if (traces) {
+    register("@opentelemetry/instrumentation/hook.mjs", import.meta.url, {
+      data: { include: ESM_HOOKED },
+    });
+  }
   const roles = opts.roles?.join(",") ?? env.CAPYBARA_ROLES;
   const version = cliVersion();
   const sdk = new NodeSDK({
@@ -76,56 +79,60 @@ export async function startTracing(opts: StartTracingOptions): Promise<{
       ...(version !== undefined && { "service.version": version }),
       ...(roles !== undefined && roles !== "" && { "capybara.roles": roles }),
     }),
-    ...(opts.spanProcessors
-      ? { spanProcessors: opts.spanProcessors }
+    ...(opts.spanProcessors || !traces
+      ? { spanProcessors: opts.spanProcessors ?? [] }
       : { traceExporter: new OTLPTraceExporter() }),
-    instrumentations: [
-      new HttpInstrumentation({
-        ignoreIncomingRequestHook: (req) => PROBE.test(req.url ?? ""),
-      }),
-      new UndiciInstrumentation({
-        ignoreRequestHook: (req) => headersText(req.headers).includes(LOG_PUSH_HEADER),
-      }),
-      new NestInstrumentation(),
-      new PgInstrumentation({ requireParentSpan: true }),
-      new IORedisInstrumentation({ requireParentSpan: true }),
-    ],
+    instrumentations: traces
+      ? [
+          new HttpInstrumentation({
+            ignoreIncomingRequestHook: (req) => PROBE.test(req.url ?? ""),
+          }),
+          new UndiciInstrumentation({
+            ignoreRequestHook: (req) => headersText(req.headers).includes(LOG_PUSH_HEADER),
+          }),
+          new NestInstrumentation(),
+          new PgInstrumentation({ requireParentSpan: true }),
+          new IORedisInstrumentation({ requireParentSpan: true }),
+        ]
+      : [],
   });
   sdk.start();
 
-  // Imported only now: the kernel's modules must load after the instrumentations are in place.
-  const { setJobWrapper, setTraceContextSource } = await import("@capybara-hq/kernel");
-  setTraceContextSource(() => {
-    const ctx = trace.getActiveSpan()?.spanContext();
-    if (!ctx || !isSpanContextValid(ctx)) return undefined;
-    return { traceId: ctx.traceId, spanId: ctx.spanId };
-  });
-  const tracer = trace.getTracer("capybara");
-  setJobWrapper((queue, job, fn) =>
-    tracer.startActiveSpan(
-      `${queue} process`,
-      {
-        kind: SpanKind.CONSUMER,
-        attributes: {
-          "messaging.system": "bullmq",
-          "messaging.operation.type": "process",
-          "messaging.destination.name": queue,
-          ...(job.id !== undefined && { "messaging.message.id": job.id }),
+  if (traces) {
+    // Imported only now: the kernel's modules must load after the instrumentations are in place.
+    const { setJobWrapper, setTraceContextSource } = await import("@capybara-hq/kernel");
+    setTraceContextSource(() => {
+      const ctx = trace.getActiveSpan()?.spanContext();
+      if (!ctx || !isSpanContextValid(ctx)) return undefined;
+      return { traceId: ctx.traceId, spanId: ctx.spanId };
+    });
+    const tracer = trace.getTracer("capybara");
+    setJobWrapper((queue, job, fn) =>
+      tracer.startActiveSpan(
+        `${queue} process`,
+        {
+          kind: SpanKind.CONSUMER,
+          attributes: {
+            "messaging.system": "bullmq",
+            "messaging.operation.type": "process",
+            "messaging.destination.name": queue,
+            ...(job.id !== undefined && { "messaging.message.id": job.id }),
+          },
         },
-      },
-      async (span: Span) => {
-        try {
-          return await fn();
-        } catch (e) {
-          if (e instanceof Error) span.recordException(e);
-          span.setStatus({ code: SpanStatusCode.ERROR });
-          throw e;
-        } finally {
-          span.end();
-        }
-      },
-    ),
-  );
+        async (span: Span) => {
+          try {
+            return await fn();
+          } catch (e) {
+            if (e instanceof Error) span.recordException(e);
+            span.setStatus({ code: SpanStatusCode.ERROR });
+            throw e;
+          } finally {
+            span.end();
+          }
+        },
+      ),
+    );
+  }
 
   let stopped: Promise<void> | undefined;
   const shutdown = () => {
