@@ -118,24 +118,32 @@ describe("ApiTokenService personal", () => {
     expect(await codeOf(svc.revoke("missing", { accountId: a }))).toBe("token.not_found");
   });
 
-  it("last_used_at 连续两次 authenticate 只写一次", async () => {
+  it("touches only the authenticated token, at most once every five minutes", async () => {
     const acc = await account();
     const { token, record } = await svc.createPersonal(acc, { name: "t" });
+    const other = await svc.createPersonal(await account(), { name: "other" });
+    const stale = new Date("2020-01-01T00:00:00Z");
+    await db
+      .updateTable("api_tokens")
+      .set({ last_used_at: stale })
+      .where("id", "=", other.record.id)
+      .execute();
     expect(record.lastUsedAt).toBeNull();
     const first = await svc.authenticate(token);
-    const lastUsed = async () =>
+    const lastUsed = async (id: string) =>
       (
         await db
           .selectFrom("api_tokens")
           .select("last_used_at")
-          .where("id", "=", record.id)
+          .where("id", "=", id)
           .executeTakeFirstOrThrow()
       ).last_used_at;
-    const t1 = await lastUsed();
+    const t1 = await lastUsed(record.id);
     expect(t1).not.toBeNull();
     expect(first?.lastUsedAt).not.toBeNull();
     await svc.authenticate(token);
-    expect((await lastUsed())?.getTime()).toBe(t1?.getTime());
+    expect(await lastUsed(record.id)).toEqual(t1);
+    expect(await lastUsed(other.record.id)).toEqual(stale);
   });
 
   it("revokeAllPersonal 吊销该账号全部个人令牌", async () => {

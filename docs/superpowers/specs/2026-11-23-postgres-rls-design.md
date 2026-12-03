@@ -120,32 +120,28 @@ of `check:org-filter` can ask for that (open question 7).
 
 ### 5.2 Getting the setting onto the connection
 
-`SET LOCAL` (or `set_config(name, value, true)`) applies only inside a transaction. Today `KernelDb`
-resolves each query to the transaction in AsyncLocalStorage or, outside `@Transactional`, to the
-pool: most reads run outside a transaction (there are 506 `@Transactional(` methods, but the read
-paths of list and detail pages, the run loop's reads and the jobs' reads mostly are not in one).
+`SET LOCAL` (or `set_config(name, value, true)`) applies for the current transaction. The
+enforcing pool initializes each physical session with `capybara.rls = enforce` and empty
+org and platform settings. Each transaction supplies all three values again so session-level
+changes such as `RESET ALL` cannot affect the next transaction.
 
-Two mechanisms, both in `infra/database`, no change to services:
+- An explicit transaction gets the current scope with its `BEGIN`. `requires_new` starts another
+  transaction with the same rule. If work inside a transaction enters a different scope, statements
+  on that connection run in order with the scope change. After a savepoint rollback, the next
+  statement reapplies its scope because PostgreSQL can roll back a setting with the savepoint.
+- A standalone statement shares one extended-protocol transaction and one network round trip
+  with its scope prelude. Unscoped statements supply empty org and platform values with the
+  configured mode. PostgreSQL discards the transaction-local settings at `Sync` and skips the
+  application statement if the prelude fails. A missing prepared statement (SQLSTATE `26000`)
+  discards the connection when the checkout ends. SQL batches and cursors use explicit transactions.
+- Scoped connections can reuse prepared plans for recurring, parameterized reads with explicit
+  projections. Each connection caps the number of prepared queries at 64. PostgreSQL chooses a
+  custom or generic plan and reads the scope for the current execution in either case.
+- The workspace agent list and conversation detail and events group their database reads in
+  read-only transactions. The transactions cover only those reads.
 
-1. **Inside a transaction**: `TransactionHost` runs `SELECT set_config('capybara.org_id', $1,
-   true), set_config('capybara.scope', $2, true), set_config('capybara.rls', $3, true)` as the
-   first statement after `BEGIN` of every root transaction (one extra round trip per transaction).
-   A nested `requires_new` transaction does the same. A transaction joined under a different scope
-   than the one it was opened in is refused (a programming error).
-2. **Outside a transaction**: a Kysely driver wrapper on the pool sets the three values
-   session-level (`is_local = false`) on **every** connection checkout, before the query, from
-   the current scope (empty values when there is none). Because every checkout sets all three, a
-   connection returned to the pool carries no scope into the next user. One extra round trip per
-   pool query.
-
-Rejected: wrapping every pool read in its own transaction (`BEGIN`, `set_config`, query, `COMMIT`:
-three extra round trips per read, and it changes snapshot behaviour of multi-query reads that are
-not transactional today); a CTE that calls `set_config` in the query itself (Postgres does not
-guarantee the CTE is evaluated before the policy predicate).
-
-Constraint: mechanism 2 needs a session-capable connection, so a transaction-mode pooler
-(PgBouncer `pool_mode = transaction`) in front of the kernel is not supported with RLS on.
-Deployments today connect directly (`database.url`, `poolMax`); open question 2.
+The session defaults and named scope prelude require a session-capable PostgreSQL connection. A transaction-mode pooler (PgBouncer `pool_mode = transaction`) is unsupported with
+RLS on. [PostgreSQL extended-query protocol](https://www.postgresql.org/docs/17/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY)
 
 ### 5.3 Roles
 
@@ -198,18 +194,28 @@ Rollback at any step: `database.rls: off` (phase 5) or not deploying the phase.
 
 ## 8. Cost, and how to measure it
 
-Expected costs: one extra round trip per pool query and per transaction (§5.2); the policy
-predicate on every row an org-scoped scan touches (cheap: most queries already filter by `org_id`,
-and `rls_admits` is `STABLE`); the planner can no longer use some plans across joined org-scoped
-tables when a policy blocks predicate push-down (`leakproof` matters only for user functions in
-quals; Kysely queries use operators, which are leakproof).
+Setting scope takes a statement at the start of each scoped transaction, or after a nested scope
+change. The kernel sends it with `BEGIN` or with the standalone query (§5.2). A policy still
+filters each scanned row. `rls_admits` is `STABLE` and its SQL body is eligible for inlining.
+For the conversation and event policies, uncorrelated subqueries pass the settings into
+`rls_admits`. PostgreSQL evaluates the lookups through InitPlans and inlines the shared row
+predicate. Caller predicates let PostgreSQL use the existing
+indexes. Forced generic plans for a page of events used `conversation_events_pkey` with
+`(conversation_id, seq)` and both policy InitPlans. The conversation list keeps its fixed
+`kind = 'chat'` predicate literal so generic plans can use the partial
+`conversations_account_agent_idx`, which starts with `(org_id, account_id)`. In a scaled
+probe that restored the custom plan's buffer counts for both fixture orgs. In a warm
+PostgreSQL 17.12 probe, moving the event policy's setting reads to InitPlans reduced backend CPU
+from 73.3 to 53.3 µs per 200-event page using the same index and returning the same rows.
+The existing helper retains `STABLE PARALLEL SAFE`. Policy barriers can still block pushdown
+for some function predicates.
 
 Measurement plan, run after phase 2 and again after phase 4, against the same commit with the
 switch `off` and `enforce`:
 
 - **Round trips**: count statements per request with `pg_stat_statements` for four flows: open
   the workspace home, open a conversation with 200 events, one agent turn with three tool calls, a
-  sweep (`run-orphan-check`). Expect +1 per transaction and per pool query.
+  sweep (`run-orphan-check`). Count scope statements and identify which ones share a round trip.
 - **Latency**: a k6 (or autocannon) script over those flows, 50 virtual users, 5 minutes, on the
   dev stack with the database one network hop away (the prod layout); compare p50 / p95 / p99 of
   the HTTP flows and of a run turn's wall time.
@@ -241,11 +247,72 @@ Database execution time is the `pg_stat_statements.total_exec_time` CPU proxy. T
 database measurements exceed the phase 5 bars. Concurrent work on the shared benchmark host
 and the 20-turn sample make the observed turn improvement unreliable.
 
-Keep production enforcement off until a matched measurement on a quiet host with
-production-like database latency meets the phase 5 bars. The next step is the transaction-only
-fallback above. Set scope with `SET LOCAL` once per transaction, move org-scoped reads into
-read-only transactions, and flag any remaining org-scoped reads outside a transaction. Measure
-that path against `off` before production activation. CI enforcement proceeds independently.
+The first transaction-local candidate (`81644ba9a`) used the same scale on PostgreSQL 17.12
+with the restricted login. Two pairs ran in `off, enforce, enforce, off` order. The table reports
+the median of each mode's two runs. Another checkout's typecheck and integration jobs
+overlapped the first enforced run. These results describe a shared-host diagnostic.
+
+| Transaction-local diagnostic | Off | Enforce | Change |
+| --- | ---: | ---: | ---: |
+| Workspace home p95 | 156.06 ms | 188.90 ms | +21.0% |
+| Conversation open p95 | 110.26 ms | 131.00 ms | +18.8% |
+| Agent turn p95 | 232.68 ms | 246.51 ms | +5.9% |
+| PostgreSQL execution time per completed HTTP flow | 0.152 ms | 0.173 ms | +13.6% |
+| PostgreSQL planning and execution time per completed HTTP flow | 0.916 ms | 1.203 ms | +31.4% |
+| Database container CPU per completed HTTP flow | 1.823 ms | 2.216 ms | +21.6% |
+| Database container CPU per completed turn | 32.093 ms | 37.209 ms | +15.9% |
+
+The first prepared-read comparison (`08ecaa693`) used the shared policy helper, bounded prepared reads,
+and the partial conversation index under generic plans. A dedicated four-vCPU Linux runner
+replayed the same workloads with PostgreSQL 17.12, the restricted runtime login, 50 HTTP users
+for five minutes per mode, 200 fixture events per conversation page, and 20 turns with three tool
+calls each. Application-to-PostgreSQL p95 RTT over the Docker network was 0.198 ms off and
+0.167 ms enforced. [Prepared-read benchmark and raw results](https://github.com/capybara-hq/core/actions/runs/47083890577)
+
+| Prepared reads in enforce only | Off | Enforce | Change |
+| --- | ---: | ---: | ---: |
+| Workspace home p95 | 261.74 ms | 244.90 ms | −6.4% |
+| Conversation open p95 | 183.71 ms | 163.07 ms | −11.2% |
+| Agent turn p95 | 347.20 ms | 368.46 ms | +6.1% |
+| PostgreSQL execution time per completed HTTP flow | 0.536 ms | 0.426 ms | −20.4% |
+| PostgreSQL planning and execution time per completed HTTP flow | 2.994 ms | 0.744 ms | −75.1% |
+| Database container CPU per completed HTTP flow | 4.675 ms | 1.958 ms | −58.1% |
+| Database container CPU per completed turn | 81.297 ms | 72.647 ms | −10.6% |
+
+Database CPU uses the PostgreSQL container's cgroup CPU counter, which includes planning and
+background activity. An earlier pair with prepared reads and the partial-index fix cleared each
+bar. Workspace p95 fell 6.9%, conversation p95 fell 9.3%, turn p95 fell 0.7%, and database CPU per
+HTTP flow fell 58.8%. [Earlier hosted pair](https://github.com/capybara-hq/core/actions/runs/47079356797)
+
+These mode comparisons include the effect of enabling prepared reads only in the enforcing
+pool. Their deltas measure the combined effect of plan reuse and RLS. The five-minute run's
+20-turn sample exceeded the separate +3% turn p95 bar. A follow-up on the same revision ran two reversed-order pairs with
+80 turns per mode per pair, following a 30-second HTTP run. Turn p95 was 245.35 ms off and
+224.78 ms enforced in the first pair (−8.4%), and 199.91 ms off and 203.06 ms enforced in the
+second (+1.6%). Both pairs met the turn bar. [Larger turn sample and raw results](https://github.com/capybara-hq/core/actions/runs/47085996786)
+
+#### RLS overhead with equal prepared-read caching
+
+A dedicated four-vCPU Linux runner compared `off` and `enforce` on the hardened revision
+(`a6946bfb2`) with the same bounded `ReadPlans` cache in both pools. A benchmark-only pool
+wrapper enabled the cache in `off` without sending scope settings. The PostgreSQL 17.12
+runtime login, 50 HTTP users, five-minute window, 200-event page and 20 turns per mode matched
+the five-minute run above. PostgreSQL recorded 67 plans for the event page in each mode,
+across 33,912 off executions and 31,812 enforced executions. Application-to-PostgreSQL p95
+RTT was 0.190 ms off and 0.181 ms enforced. [Equal-cache benchmark and raw results](https://github.com/capybara-hq/core/actions/runs/47093910497)
+
+| Equal-cache measurement | Off | Enforce | Change | Phase 5 bar |
+| --- | ---: | ---: | ---: | ---: |
+| Workspace home p95 | 288.04 ms | 306.24 ms | +6.3% | +5% |
+| Conversation open p95 | 193.73 ms | 207.82 ms | +7.3% | +5% |
+| Agent turn p95 | 398.84 ms | 428.87 ms | +7.5% | +3% |
+| Database container CPU per completed HTTP flow | 2.233 ms | 2.705 ms | +21.1% | +10% |
+| Database container CPU per completed turn | 82.212 ms | 97.925 ms | +19.1% | +10% |
+
+The equal-cache comparison measures the added cost of scope setup and policy enforcement.
+All measured overheads exceeded the phase 5 bars. The turn comparison has 20 observations per
+mode, as in the preceding five-minute run where turn p95 rose 6.1%. Production enforcement
+remains gated by the equal-cache results and the rollout prerequisites in §10.
 
 ## 9. Open questions for the maintainer
 
@@ -312,11 +379,8 @@ Made while building phases 2–3 (within the decisions above):
   enforce`), which filters only once phase 5 has enabled RLS on the tables: until then the kernel
   logs an error at start (`rlsEnforceProblem`) and nothing is filtered. `enforce` stays in the enum
   so the enforce tests drive the real config. Not hot. Phase 5 changes the default, not the field.
-- **One mechanism on the driver** carries both cases of §5.2: a Kysely driver wrapper on the kernel
-  pool (`infra/database/scoped-dialect.ts`) sets the scope transaction-local as the first statement
-  after `BEGIN`, and session-level before the first query of a checkout outside a transaction. Every
-  checkout starts with an unknown scope, so its first statement always writes all three settings;
-  `TransactionHost` and the services do not change.
+- **The driver carries the scope** for both explicit and standalone transactions (§5.2).
+  TransactionHost keeps the same interface.
 - **A scope entered inside a transaction applies to the queries run in it** instead of being refused
   (§5.2 said "refused"): the connection is re-scoped (`set_config(…, true)`) before the first query
   in the new scope and again when the old one resumes. The deployment-wide markers inside org

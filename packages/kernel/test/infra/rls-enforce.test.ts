@@ -125,6 +125,37 @@ afterAll(async () => {
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
+it("reuses a prepared read across orgs without retaining the earlier scope", async () => {
+  const enforce = pool("enforce", 1);
+  await sql`set plan_cache_mode = force_generic_plan`.execute(enforce);
+  const query = () =>
+    sql<{ org_id: string }>`select org_id from capybara.memberships where org_id <> ${"unused"}
+  `.execute(enforce);
+  for (const org of [ORG_A, ORG_B, ORG_A, ORG_B, ORG_A, ORG_B, ORG_A, ORG_B]) {
+    const { rows } = await withOrgScope(org, query);
+    expect(orgsOf(rows)).toEqual([org]);
+  }
+  const names = await sql<{ uses: number }>`select generic_plans::int as uses
+      from pg_prepared_statements where name like 'capybara_read_%'`.execute(enforce);
+  expect(names.rows).toEqual([{ uses: 7 }]);
+});
+
+it("evaluates conversation and event policy settings once per statement", async () => {
+  const enforce = pool("enforce");
+  await withOrgScope(ORG_A, async () => {
+    for (const query of [
+      sql<{ "QUERY PLAN": string }>`explain (costs off) select id from capybara.conversations`,
+      sql<{
+        "QUERY PLAN": string;
+      }>`explain (costs off) select seq from capybara.conversation_events`,
+    ]) {
+      const plan = (await query.execute(enforce)).rows.map((row) => row["QUERY PLAN"]).join("\n");
+      expect(plan).toContain("InitPlan");
+      expect(plan).not.toContain("rls_admits(");
+    }
+  });
+});
+
 describe("RLS policies, dark", () => {
   it("ship a policy for every kernel table with an org_id column, with RLS left disabled", async () => {
     expect(shipped.length).toBeGreaterThanOrEqual(59);
@@ -166,6 +197,18 @@ describe("RLS policies, dark", () => {
 });
 
 describe("RLS policies, enforced", () => {
+  it("denies unscoped reads after the connection's session settings are reset", async () => {
+    const db = pool("enforce", 1);
+    await sql`reset all`.execute(db);
+    expect(await membersWithoutScope(db)).toEqual([]);
+    expect(await db.transaction().execute(membersWithoutScope)).toEqual([]);
+    await sql`select set_config('capybara.rls', 'off', false),
+      set_config('capybara.scope', 'platform', false)`.execute(db);
+    expect(await membersWithoutScope(db)).toEqual([]);
+    expect(await db.transaction().execute(membersWithoutScope)).toEqual([]);
+    expect(orgsOf(await withOrgScope(ORG_A, () => members(db)))).toEqual([ORG_A]);
+  });
+
   it("an unscoped connection sees no org row (fail closed)", async () => {
     const db = pool("enforce");
     await withUnscopedQueryCheck(undefined, async () => {

@@ -87,8 +87,13 @@ beforeAll(async () => {
     if (c) {
       const q = args[0] as string | { text?: string } | undefined;
       const text = typeof q === "string" ? q : (q?.text ?? "?");
-      // The integration guard adds PostgreSQL scope-control statements to the application path.
-      if (!text.startsWith("select set_config('capybara.org_id', $1, $4)")) c.pg.push(text);
+      // Count application statements. The RLS benchmark also counts the driver's
+      // standalone transaction boundaries and internal scope setup.
+      if (
+        !text.startsWith("/* scope transaction */") &&
+        !text.startsWith("select pg_catalog.set_config('capybara.org_id',")
+      )
+        c.pg.push(text);
     }
     return (pgQuery as (...a: unknown[]) => unknown).apply(this, args);
   };
