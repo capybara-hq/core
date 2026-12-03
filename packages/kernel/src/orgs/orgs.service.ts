@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
+import { EFFECT_CANDIDATES_LOCK } from "../catalog/effect-work.js";
 import { OwnedItems } from "../catalog/owned-items.js";
 import { cancelPendingRequests } from "../catalog/request-rules.js";
 import { PluginScopeSync } from "../catalog/scope-sync.js";
@@ -20,6 +21,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { XactLock } from "../infra/database/xact-lock.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
@@ -103,6 +105,7 @@ export class OrgsService {
     /** Cancels the deleted org's running eval runs (in the delete's transaction). */
     @Inject(EvalBudget) private readonly evalBudget: Pick<EvalBudget, "cancelRuns">,
     /** A new org gets the plugins its scope offers it (the scope sync, owed with the org). */
+    @Inject(XactLock) private readonly xactLock: XactLock,
     @Inject(PluginScopeSync) private readonly scopeSync: Pick<PluginScopeSync, "enqueueOrg">,
     /** What the deleted org owns is transferred or removed in the delete's transaction (P3-20). */
     @Inject(OwnedItems) private readonly ownedItems: Pick<OwnedItems, "onOrgDeleted">,
@@ -142,6 +145,7 @@ export class OrgsService {
     const name = checkName(input.name);
     const slug = input.slug ?? slugFromName(name);
     checkSlug(slug);
+    await this.xactLock.lock(EFFECT_CANDIDATES_LOCK);
     await lockAccountForAdmission(this.db, actor.id);
     const row = await this.db
       .insertInto("orgs")

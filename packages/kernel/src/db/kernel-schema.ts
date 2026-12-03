@@ -2515,6 +2515,7 @@ export interface KernelDatabase {
   org_notices: OrgNoticesTable;
   platform_notices: PlatformNoticesTable;
   plugin_scope_sync_failures: PluginScopeSyncFailuresTable;
+  plugin_effect_work: PluginEffectWorkTable;
   extension_client_builds: ExtensionClientBuildsTable;
   extension_client_reports: ExtensionClientReportsTable;
   outbox: OutboxTable;
@@ -2625,6 +2626,15 @@ export interface PluginScopeSyncFailuresTable {
   code: string;
   message: string;
   failed_at: Ts;
+}
+
+/** The latest owed or settled generation of a plugin's effects in one org. */
+export interface PluginEffectWorkTable {
+  item_id: string;
+  org_id: string;
+  generation: string;
+  state: "pending" | "settled";
+  updated_at: Ts;
 }
 
 /** 0050: one row per bootstrap manifest the bootstrap step completed. */

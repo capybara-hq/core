@@ -95,8 +95,9 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
 - [ ] Exercise inherited and fresh fixtures for interrupted effects, failure, and retained
   ownership. Run schema drift, migration and org-filter checks.
 - [ ] Document the cutover in the release instructions. Stop all kernel roles and writers,
-  take a full `pg_dump`, migrate the existing database, then start the new roles. Roll back
-  with the dump and previous images.
+  take a full `pg_dump`, and migrate the existing database with `CAPYBARA_DB__MIGRATION_URL`
+  pointing to `capybara_owner`. Start the new roles with `capybara_runtime` and the existing
+  `cap_ext_*` identities under `db.rls=enforce`. Roll back with the dump and previous images.
 
 ## B. Plugins management and requests where members use capabilities
 

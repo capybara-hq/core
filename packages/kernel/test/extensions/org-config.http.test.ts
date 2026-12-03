@@ -564,7 +564,7 @@ describe("org extension HTTP", () => {
       expect(errCode(on)).toBe("extension.plugin_not_installed");
     });
 
-    it("the admin list reports scope, enabledOrgs and builtin", async () => {
+    it("the admin list reports scope and the count page reports only requested extensions", async () => {
       const req = await session("owner");
       const orgId = await createOrg(req);
       const itemId = await seedItem("orgcfg", "optional");
@@ -584,13 +584,23 @@ describe("org extension HTTP", () => {
       const items = (res.json() as { extensions: Record<string, unknown>[] }).extensions;
       expect(items.find((e) => e.name === "orgcfg")).toMatchObject({
         scope: "optional",
-        enabledOrgs: 1,
         builtin: false,
       });
       expect(items.find((e) => e.name === "fixture")).toMatchObject({
         scope: null,
-        enabledOrgs: 0,
       });
+      expect(items.every((item) => !Object.hasOwn(item, "enabledOrgs"))).toBe(true);
+      const counts = await root({
+        method: "GET",
+        url: "/api/v1/admin/extensions/counts/orgs?names=orgcfg",
+      });
+      expect(counts.statusCode, counts.body).toBe(200);
+      expect(counts.json()).toEqual({ counts: [{ name: "orgcfg", enabledOrgs: 1 }] });
+      const tooMany = await root({
+        method: "GET",
+        url: `/api/v1/admin/extensions/counts/orgs?names=${Array(51).fill("orgcfg").join(",")}`,
+      });
+      expect(tooMany.statusCode).toBe(400);
     });
   });
 });

@@ -4,6 +4,7 @@ import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import semver from "semver";
 import { marketplaceGitSource, repoOwner } from "../catalog/catalog.service.js";
+import { oweEffectWork } from "../catalog/effect-work.js";
 import { gitTreeOidOf } from "../catalog/git-source.js";
 import { CONFIG_MARKETPLACE_PREFIX } from "../catalog/marketplaces.service.js";
 import { otherNameOwner } from "../catalog/ownership.js";
@@ -14,7 +15,6 @@ import {
 } from "../catalog/plugin-import.js";
 import { PluginPackageError, readPluginPackage } from "../catalog/plugin-package.js";
 import type { PlatformPluginUpdater } from "../catalog/plugin-upgrade.js";
-import { oweScopeItem } from "../catalog/scope-jobs.js";
 import type { KernelConfig } from "../config/schema.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError, type ErrorCode } from "../errors.js";
@@ -236,7 +236,7 @@ export class BootstrapService {
     @Inject(PluginApproveLock) private readonly approveLock: PluginApproveLock,
     @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
     @Inject(ExtensionAdminOps) private readonly ops: ExtensionAdminOps,
-    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
+    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
     /**
      * Config-declared extension names (an entry of the same name is kept, config wins, and no
      * install record is created): the start sequence records them before the bootstrap step, the
@@ -865,7 +865,7 @@ export class BootstrapService {
    */
   @Transactional({ propagation: "mandatory" })
   private async demoted(itemIds: string[]): Promise<void> {
-    for (const id of itemIds) await oweScopeItem(this.outbox, this.db, id);
+    await oweEffectWork(this.outbox, this.db, { itemIds });
   }
 
   /**

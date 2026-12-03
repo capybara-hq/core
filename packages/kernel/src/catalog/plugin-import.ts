@@ -106,6 +106,7 @@ import {
 } from "./claude/report.js";
 import { isClaudePluginTree, translateClaudePlugin } from "./claude/translate.js";
 import { refreshCatalogDependencyEdges } from "./dependency-edges.js";
+import { oweEffectWork } from "./effect-work.js";
 import { CatalogItemLock } from "./locks.js";
 import { requireMarketplacePublisher } from "./marketplace-fetch.js";
 import {
@@ -129,7 +130,6 @@ import { OFFICIAL_MARKETPLACE_ID, officialPublisherProofMode } from "./publisher
 import { hasImportRequests, importRequestOf, resolveImportRequests } from "./request-rules.js";
 import { assertNameNotReserved } from "./reserved-names.js";
 import type { PluginScope } from "./scope.js";
-import { oweScopeItem } from "./scope-jobs.js";
 import { addScopeOrg } from "./scope-orgs.js";
 import { writeScope } from "./scope-writer.js";
 import { templateDescriptionText } from "./template-description.js";
@@ -639,7 +639,7 @@ export class PluginImport {
     /** The platform rows of a new item's components, written in the confirm's transaction. */
     @Inject(PlatformComponents) private readonly platform: PlatformComponents,
     /** The item's scope sync, owed by the confirm's commit when it deploys no extension. */
-    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
+    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
   ) {
     this.files = storage;
   }
@@ -1733,7 +1733,7 @@ export class PluginImport {
         .where("id", "=", itemId)
         .executeTakeFirstOrThrow();
       if (item.scope !== "optional" || owner !== undefined) {
-        await oweScopeItem(this.outbox, t, itemId);
+        await oweEffectWork(this.outbox, t, { itemIds: [itemId] });
       }
     }
     if (selectedVersionChanged) await refreshCatalogDependencyEdges(t);

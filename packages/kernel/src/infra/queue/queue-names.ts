@@ -10,7 +10,7 @@ export const KERNEL_QUEUES = [
   "cap-kernel-channels",
   "cap-kernel-maintenance",
   "cap-kernel-tool-watch",
-  "cap-kernel-plugin-scope",
+  "cap-kernel-plugin-effects",
   "cap-kernel-titles",
   "cap-kernel-suggestions",
   "cap-kernel-usage-report",

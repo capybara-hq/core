@@ -279,6 +279,12 @@ export const getAdminExtension = (name: string) => apiFetch<AdminExtension>(one(
 export const listAdminExtensions = () =>
   apiFetch<{ extensions: AdminExtension[]; drainSeconds: number }>(base);
 
+export const extensionOrgCounts = (names: string[], signal: AbortSignal) =>
+  apiFetch<{ counts: { name: string; enabledOrgs: number; orgsNeedingConfig?: number }[] }>(
+    `${base}/counts/orgs?names=${encodeURIComponent(names.join(","))}`,
+    { signal },
+  );
+
 /** 批准权限；安装记录传审阅时的 sha256，配置声明的插件传 null。 */
 export const approveExtension = (
   name: string,

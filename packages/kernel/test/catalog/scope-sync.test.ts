@@ -6,7 +6,7 @@ import { LIVE_INSTALL_STATUSES } from "../../src/catalog/install-status.js";
 import { orgUsable } from "../../src/catalog/org-intent.js";
 import { PluginInstaller } from "../../src/catalog/plugin-install.js";
 import { ScopeNoLongerWanted, ScopeStillWanted } from "../../src/catalog/scope-state.js";
-import { PLUGIN_SCOPE_QUEUE, PluginScopeSync } from "../../src/catalog/scope-sync.js";
+import { PLUGIN_EFFECT_QUEUE, PluginScopeSync } from "../../src/catalog/scope-sync.js";
 import { isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
@@ -92,7 +92,7 @@ async function waitForLiveInEveryOrg(itemId: string): Promise<string[]> {
       "a live install of the item in every org",
     );
   } catch (e) {
-    const queue = env.k.app.get<Queue>(getQueueToken(PLUGIN_SCOPE_QUEUE));
+    const queue = env.k.app.get<Queue>(getQueueToken(PLUGIN_EFFECT_QUEUE));
     const state = {
       queue: await queue.getJobCounts(),
       failedJobs: (await queue.getFailed(0, 10)).map((j) => ({
@@ -103,7 +103,7 @@ async function waitForLiveInEveryOrg(itemId: string): Promise<string[]> {
       outbox: await env.db
         .selectFrom("outbox")
         .select(["id", "job_id", "attempts", "last_error", "dead_at"])
-        .where("queue", "=", PLUGIN_SCOPE_QUEUE)
+        .where("queue", "=", PLUGIN_EFFECT_QUEUE)
         .execute(),
       failures: await env.db
         .selectFrom("plugin_scope_sync_failures")

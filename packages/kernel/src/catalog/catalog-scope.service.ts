@@ -434,7 +434,7 @@ export class CatalogScopeService {
               ...opts.auditDetail,
             },
           });
-          await this.enqueue(itemId);
+          await this.enqueue(itemId, from);
         },
       };
     });
@@ -559,8 +559,8 @@ export class CatalogScopeService {
 
   /** Owes the item's scope sync in the transaction that changes its scope (outbox spec §8.1). */
   @Transactional({ propagation: "mandatory" })
-  private async enqueue(itemId: string): Promise<void> {
-    await this.sync.enqueueItem(itemId);
+  private async enqueue(itemId: string, previousOrgs: readonly string[] = []): Promise<void> {
+    await this.sync.enqueueItem(itemId, previousOrgs);
   }
 
   /**

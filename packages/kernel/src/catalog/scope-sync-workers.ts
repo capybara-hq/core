@@ -6,54 +6,27 @@ import { runJob } from "../infra/queue/run-job.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { CatalogModule } from "./catalog.module.js";
-import {
-  PLUGIN_SCOPE_CONCURRENCY,
-  PLUGIN_SCOPE_QUEUE,
-  PluginScopeSync,
-  SCOPE_CHUNK_JOB,
-  SCOPE_ITEM_JOB,
-  SCOPE_ORG_JOB,
-  type ScopeJob,
-  ScopeSyncDeferred,
-} from "./scope-sync.js";
+import { type EffectJob, PLUGIN_EFFECT_JOB, PLUGIN_EFFECT_QUEUE } from "./effect-work.js";
+import { PLUGIN_SCOPE_CONCURRENCY, PluginScopeSync } from "./scope-sync.js";
 
-/**
- * The consumer of {@link PLUGIN_SCOPE_QUEUE}: {@link PluginScopeSync} runs the `scope-item`,
- * `scope-item-chunk` and `scope-org` jobs the outbox delivers (any other name fails the job). A
- * chunk or org job with a pair whose extension this replica has not loaded yet throws, so BullMQ
- * retries it with the registry's backoff; its last attempt installs anyway.
- */
+/** Runs one generation of effects for one org and item. */
 @Injectable()
-export class PluginScopeSyncProcessor extends WorkerHost<Worker<ScopeJob>> {
+export class PluginScopeSyncProcessor extends WorkerHost<Worker<EffectJob>> {
   private readonly stopping = new AbortController();
 
   constructor(
     @Inject(PluginScopeSync) private readonly sync: PluginScopeSync,
-    @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "error" | "warn">,
+    @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "error">,
   ) {
     super();
   }
 
-  process(job: Job<ScopeJob>): Promise<void> {
-    return runJob(
-      PLUGIN_SCOPE_QUEUE,
-      job,
-      () => {
-        if (!([SCOPE_ITEM_JOB, SCOPE_CHUNK_JOB, SCOPE_ORG_JOB] as string[]).includes(job.name)) {
-          throw new Error(`unknown plugin scope job ${job.name}`);
-        }
-        if (job.id === undefined) throw new Error("a plugin scope job has no id");
-        return this.sync.process(job.data, {
-          jobId: job.id,
-          finalAttempt: job.attemptsMade + 1 >= (job.opts.attempts ?? 1),
-          signal: this.stopping.signal,
-        });
-      },
-      {
-        // an item or chunk job spans the orgs of a platform item; an org job carries its orgId
-        platform: "plugin scope sync of a platform item",
-      },
-    );
+  process(job: Job<EffectJob>): Promise<void> {
+    return runJob(PLUGIN_EFFECT_QUEUE, job, () => {
+      if (job.name !== PLUGIN_EFFECT_JOB) throw new Error(`unknown plugin effect job ${job.name}`);
+      if (job.id === undefined) throw new Error("a plugin effect job has no id");
+      return this.sync.process(job.data, job.id, this.stopping.signal);
+    });
   }
 
   /** Starts consuming (worker role, after the extensions loaded; built with `autorun: false`). */
@@ -68,11 +41,9 @@ export class PluginScopeSyncProcessor extends WorkerHost<Worker<ScopeJob>> {
   }
 
   @OnWorkerEvent("failed")
-  failed(job: Job<ScopeJob> | undefined, err: Error): void {
+  failed(job: Job<EffectJob> | undefined, err: Error): void {
     const meta = { name: job?.name, jobId: job?.id, attempt: job?.attemptsMade, err };
-    // waiting for a replica to load an extension is expected: retried with the backoff
-    if (err instanceof ScopeSyncDeferred) this.log.warn("plugin scope job deferred", meta);
-    else this.log.error("plugin scope job failed", meta);
+    this.log.error("plugin effect job failed", meta);
   }
 
   @OnWorkerEvent("error")
@@ -89,7 +60,7 @@ export class PluginScopeSyncProcessor extends WorkerHost<Worker<ScopeJob>> {
 @Module({
   imports: [CatalogModule],
   providers: [
-    configuredProcessor(PluginScopeSyncProcessor, PLUGIN_SCOPE_QUEUE, {
+    configuredProcessor(PluginScopeSyncProcessor, PLUGIN_EFFECT_QUEUE, {
       concurrency: PLUGIN_SCOPE_CONCURRENCY,
     }),
   ],

@@ -28,14 +28,23 @@ the admin console or with `capybara extensions install`. See
 
 ### Organization extension switches
 
-An upgrade that applies `0228_extension_org_switches.sql` and `0229_catalog_dependency_edges.sql` requires a maintenance window.
+An upgrade that applies `0228_extension_org_switches.sql` and
+`0229_catalog_dependency_edges.sql` requires a maintenance window.
 Pull the new images, stop the API, worker and gateway and any other kernel writers, and
-take a full PostgreSQL dump. With all old roles stopped, run migration and bootstrap using
-the new image, then start the new roles together. Keep the existing PostgreSQL database,
+take a full PostgreSQL dump using the [RLS backup instructions](README.md#upgrade-to-migration-0226).
+With all old roles stopped, run migration and bootstrap using the new image, then start the new
+roles together. Keep the existing PostgreSQL database,
 Redis and object storage. The migration copies eligible extension switches into the component
 switch table. Migration also backfills the resolved dependency edges before startup. The new
 roles use these records immediately. The unused legacy column remains until the contract
 migration.
+
+With enforced RLS and split roles, keep `db.rls=enforce`. Set `CAPYBARA_DB__MIGRATION_URL` to
+the `capybara_owner` connection for the one-shot `capybara migrate` command. It applies the kernel
+migrations and backfills the dependency projection before returning. Keep `CAPYBARA_DB__URL` on
+`capybara_runtime` and retain the configured `cap_ext_*` extension identities. Follow the
+[split-role deployment instructions](README.md#row-level-security-dbrls) for bootstrap and for
+starting the serving roles with their runtime credentials.
 
 For rollback, stop the new roles and other writers, restore the pre-upgrade dump, and
 start the previous images. The retained column contains the pre-upgrade snapshot and

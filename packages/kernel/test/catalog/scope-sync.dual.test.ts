@@ -9,26 +9,12 @@ import {
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-  PLUGIN_SCOPE_QUEUE,
-  SCOPE_CHUNK_JOB,
-  SCOPE_ITEM_JOB,
-  scopeChunkJobId,
-  scopeItemJobId,
-} from "../../src/catalog/scope-sync.js";
+import { PLUGIN_EFFECT_JOB, PLUGIN_EFFECT_QUEUE } from "../../src/catalog/effect-work.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { PW, waitFor } from "../helpers/runs.js";
-
-/**
- * Dual replica: the scope sync of one `all` item is enqueued from both replicas at once (org
- * creations on each replica enqueue their org's job; item jobs of several transactions, each
- * fanning out to its chunk jobs, and chunk jobs with overlapping orgs are added besides), and both
- * replicas' workers converge the same orgs concurrently. Exactly one live install per org, no
- * failed install.
- */
 
 let pgc: TestContainer;
 let rdc: TestContainer;
@@ -60,7 +46,7 @@ describe("plugin scope sync (dual replica)", () => {
     const harness = h;
     raw = createDb(harness.dbUrl, 3);
     const db: KernelSchemaDb = kernelDb(raw);
-    queue = new Queue(PLUGIN_SCOPE_QUEUE, {
+    queue = new Queue(PLUGIN_EFFECT_QUEUE, {
       connection: new Redis(rdc.url, { maxRetriesPerRequest: null }),
     });
 
@@ -154,25 +140,12 @@ describe("plugin scope sync (dual replica)", () => {
       expect(r.status).toBe(201);
       orgIds.push((r.json.org as { id: string }).id);
     }
-    // ...and item jobs of several transactions (each fans out to its chunk), plus chunk jobs
-    // whose orgs overlap, picked up by both replicas' workers
     const opts = { removeOnComplete: true, removeOnFail: true };
-    await Promise.all([
-      ...["1", "2", "3", "4"].map((xact) =>
-        queue?.add(
-          SCOPE_ITEM_JOB,
-          { kind: "item", itemId },
-          { jobId: scopeItemJobId(itemId, xact), ...opts },
-        ),
-      ),
-      ...[0, 1, 2, 3, 4, 5].map((n) =>
-        queue?.add(
-          SCOPE_CHUNK_JOB,
-          { kind: "chunk", itemId, orgIds: [orgIds[n], orgIds[(n + 1) % 6], orgIds[(n + 3) % 6]] },
-          { jobId: scopeChunkJobId(scopeItemJobId(itemId, "9"), n), ...opts },
-        ),
-      ),
-    ]);
+    for (const orgId of orgIds) {
+      const data = { kind: "chunk", itemId, orgIds: [orgId] };
+      await queue.add(PLUGIN_EFFECT_JOB, data, { jobId: `${itemId}-${orgId}-1`, ...opts });
+      await queue.add(PLUGIN_EFFECT_JOB, data, { jobId: `${itemId}-${orgId}-2`, ...opts });
+    }
 
     await waitFor(
       async () => {
@@ -180,7 +153,7 @@ describe("plugin scope sync (dual replica)", () => {
         const owed = await db
           .selectFrom("outbox")
           .select("id")
-          .where("queue", "=", PLUGIN_SCOPE_QUEUE)
+          .where("queue", "=", PLUGIN_EFFECT_QUEUE)
           .where("dead_at", "is", null)
           .execute();
         if (owed.length > 0) return false;
@@ -189,6 +162,19 @@ describe("plugin scope sync (dual replica)", () => {
       },
       60_000,
       "scope queue idle",
+    );
+    const work = await db
+      .selectFrom("plugin_effect_work")
+      .select(["org_id", "generation", "state"])
+      .where("item_id", "=", itemId)
+      .orderBy("org_id")
+      .execute();
+    expect(work).toEqual(
+      [...orgIds].sort().map((org_id) => ({
+        org_id,
+        generation: "1",
+        state: "settled",
+      })),
     );
     const installs = await db
       .selectFrom("plugin_installs")

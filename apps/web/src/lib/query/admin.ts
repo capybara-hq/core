@@ -15,6 +15,7 @@ import {
   listPlatformAuditActors,
 } from "../admin";
 import {
+  extensionOrgCounts,
   getAdminExtension,
   getExtensionConfig,
   listAdminExtensions,
@@ -228,6 +229,13 @@ export const adminExtensionsQuery = () =>
   defineQuery({
     key: d().extensions(),
     fn: () => listAdminExtensions(),
+    freshness: "deployment",
+  });
+
+export const adminExtensionOrgCountsQuery = (names: string[]) =>
+  defineQuery({
+    key: [...d().extensions(), "org-counts", names],
+    fn: ({ signal }) => extensionOrgCounts(names, signal),
     freshness: "deployment",
   });
 

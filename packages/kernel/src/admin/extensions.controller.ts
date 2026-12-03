@@ -9,7 +9,7 @@ import {
 } from "../extensions/deployment-config.js";
 import { ExtensionInstalls, type PackageReview } from "../extensions/installs.js";
 import { type OrgOverrideSummary, OrgOverrides } from "../extensions/org-overrides.js";
-import type { AdminExtensionView } from "../extensions/permission-view.js";
+import type { AdminExtensionView, ExtensionOrgCounts } from "../extensions/permission-view.js";
 import { PluginGuides, type RenderedSetupGuide } from "../extensions/plugin-guides.js";
 import {
   CurrentPrincipal,
@@ -31,7 +31,7 @@ import {
   DeploymentGuidesQuery,
 } from "../setup/setup-checks.schemas.js";
 import { SetupChecksService } from "../setup/setup-checks.service.js";
-import { AdminExtensionConfigBody } from "./extensions.schemas.js";
+import { AdminExtensionConfigBody, AdminExtensionOrgCountsQuery } from "./extensions.schemas.js";
 
 const ApproveSchema = z.object({
   /** 安装记录的包（审阅时的 sha256）；配置声明的插件为 null。 */
@@ -55,6 +55,10 @@ const NpmSchema = z.object({
 class ExtensionApproveBody extends createZodDto(ApproveSchema, "ExtensionApproveBody") {}
 class ExtensionInstallBody extends createZodDto(InstallSchema, "ExtensionInstallBody") {}
 class ExtensionConfigBody extends createZodDto(AdminExtensionConfigBody, "ExtensionConfigBody") {}
+class ExtensionOrgCountsQuery extends createZodDto(
+  AdminExtensionOrgCountsQuery,
+  "ExtensionOrgCountsQuery",
+) {}
 class ExtensionNpmImportBody extends createZodDto(NpmSchema, "ExtensionNpmImportBody") {}
 /** The `:name` route parameter of the org-overrides list (decision R20). */
 const NameParams = z.object({ name: z.string().min(1).max(64) });
@@ -113,6 +117,13 @@ export class AdminExtensionsController {
       extensions: await this.admin.list(),
       drainSeconds: this.kernelConfig.get().extensionHost.drainSeconds,
     };
+  }
+
+  @Get("counts/orgs")
+  async counts(
+    @ZQuery(ExtensionOrgCountsQuery) query: z.infer<typeof AdminExtensionOrgCountsQuery>,
+  ): Promise<{ counts: ExtensionOrgCounts[] }> {
+    return { counts: await this.admin.orgCounts(query.names.split(",")) };
   }
 
   /** A single extension; unknown -> 404 `extension.not_found`. */

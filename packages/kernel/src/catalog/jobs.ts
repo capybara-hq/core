@@ -14,6 +14,7 @@ import {
 } from "./job-ids.js";
 import { MARKETPLACES_REFRESH_DEADLINE_MS, MarketplacesService } from "./marketplaces.service.js";
 import { PluginImport } from "./plugin-import.js";
+import { PluginScopeSync } from "./scope-sync.js";
 import { TemplateConnectorEnsurer } from "./template-connector-ensure.js";
 
 /**
@@ -29,6 +30,7 @@ export class CatalogJobs {
     @Inject(MarketplacesService) private readonly marketplaces: MarketplacesService,
     @Inject(PluginImport) private readonly imports: PluginImport,
     @Inject(TemplateConnectorEnsurer) private readonly templateConnectors: TemplateConnectorEnsurer,
+    @Inject(PluginScopeSync) private readonly pluginEffects: PluginScopeSync,
     @Inject(KernelConfigService) readonly config: KernelConfigService,
     @Inject(LockService) readonly lockService: LockService,
     @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
@@ -62,6 +64,11 @@ export class CatalogJobs {
       ...(stop !== undefined && { signal: stop }),
     });
     if (r.created > 0) this.log.info("template connector sweep created connectors", r);
+  }
+
+  @LockedInterval("plugin-effect-recovery", () => 60_000)
+  async recoverPluginEffects(): Promise<void> {
+    await this.pluginEffects.recover();
   }
 
   /** Deletes expired staging rows and their objects. */

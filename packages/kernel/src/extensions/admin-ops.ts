@@ -2,8 +2,8 @@ import { type PluginExtensionSection, SDK_VERSION } from "@capybara-hq/plugin-sd
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import semver from "semver";
+import { oweDeployedExtensionSync } from "../catalog/effect-work.js";
 import { itemRemovedError } from "../catalog/ownership.js";
-import { oweDeployedExtensionSync } from "../catalog/scope-jobs.js";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
 import { ConfiguredExtensionDbIdentity, type ExtensionDbIdentity } from "../db/extension-db.js";
 import { EMPTY_EXTENSION_SCHEMA_COMMENT } from "../db/extension-role-provision.js";
@@ -119,7 +119,7 @@ export class ExtensionAdminOps {
     /** One enabled provider per single-provider extension point (checked in the enable). */
     @Inject(SingleProviderGuard) private readonly singleProvider: SingleProviderGuard,
     /** The plugin scope sync a deploy owes (`oweDeployedExtensionSync`). */
-    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
+    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
   ) {}
 
   private get db(): KernelSchemaDb {

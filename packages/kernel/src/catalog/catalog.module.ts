@@ -11,6 +11,7 @@ import { ToolsModule } from "../tools/tools.module.js";
 import { CatalogImportModule } from "./catalog-import.module.js";
 import { CatalogScopeService } from "./catalog-scope.service.js";
 import { ComponentScopeService } from "./component-scope.service.js";
+import { PLUGIN_EFFECT_QUEUE } from "./effect-work.js";
 import { OrgCatalogService } from "./org-catalog.service.js";
 import { OrgPluginUploads } from "./org-plugin-uploads.js";
 import { OwnedItems } from "./owned-items.js";
@@ -18,7 +19,7 @@ import { PlatformImportUpdate } from "./platform-import-update.js";
 import { PluginInstaller } from "./plugin-install.js";
 import { PlatformPluginUpdater } from "./plugin-upgrade.js";
 import { CatalogRequestsService } from "./requests.service.js";
-import { PLUGIN_SCOPE_QUEUE, PluginScopeSync } from "./scope-sync.js";
+import { PluginScopeSync } from "./scope-sync.js";
 import { ScopeWriter } from "./scope-writer.js";
 import { TemplateConnectorEnsurer } from "./template-connector-ensure.js";
 import { TemplateConnectorsQueueModule } from "./template-connector-jobs.js";
@@ -26,7 +27,7 @@ import { TemplateConnectorsQueueModule } from "./template-connector-jobs.js";
 export { CatalogImportModule };
 
 /** The plugin scope sync's queue registration (re-exported: the admin health reads its counts). */
-const PLUGIN_SCOPE_QUEUE_MODULE = QueueModule.registerQueue(PLUGIN_SCOPE_QUEUE);
+const PLUGIN_EFFECT_QUEUE_MODULE = QueueModule.registerQueue(PLUGIN_EFFECT_QUEUE);
 /** This module's maintenance queue registration (re-exported for the admin health). */
 const MAINTENANCE_QUEUE_MODULE = QueueModule.registerQueue(MAINTENANCE_QUEUE_NAME);
 
@@ -51,7 +52,7 @@ const MAINTENANCE_QUEUE_MODULE = QueueModule.registerQueue(MAINTENANCE_QUEUE_NAM
     ToolsModule,
     // the plugin scope sync's queue: the outbox dispatcher adds the owed jobs through it
     // (`PluginScopeWorkersModule` consumes it)
-    PLUGIN_SCOPE_QUEUE_MODULE,
+    PLUGIN_EFFECT_QUEUE_MODULE,
     // the queue of a removed org plugin's owed cleanup job (`OwnedItems`, `CatalogScopeService`;
     // consumed by the worker role's `MaintenanceProcessor`)
     MAINTENANCE_QUEUE_MODULE,
@@ -74,7 +75,7 @@ const MAINTENANCE_QUEUE_MODULE = QueueModule.registerQueue(MAINTENANCE_QUEUE_NAM
     TemplateConnectorEnsurer,
   ],
   exports: [
-    PLUGIN_SCOPE_QUEUE_MODULE,
+    PLUGIN_EFFECT_QUEUE_MODULE,
     TemplateConnectorsQueueModule,
     MAINTENANCE_QUEUE_MODULE,
     CatalogImportModule,

@@ -20,25 +20,6 @@ export interface OutboxJobSpec {
 }
 
 /**
- * The plugin scope queue's one retry policy (`scope-item`, `scope-item-chunk`, `scope-org`): 7
- * attempts, 5 s doubling, so the retries wait 5 + 10 + 20 + 40 + 80 + 160 = 315 s (about five
- * minutes) before the last attempt. That is the window a replica has to load an extension its
- * deploy enabled: the enable's `kernel.plugins.changed` message reconciles every replica at once,
- * and if a replica misses it, its periodic reconcile does within
- * `extensionHost.reconcileIntervalSeconds` (default 60 s). An interval longer than the window (it
- * is not capped: tests set an hour to keep the periodic reconcile out of the way) leaves such a
- * replica's chunk to its last attempt, which records `catalog.not_deployed` for the pair until the
- * next sync of the item.
- * Removed once done, so the next add of the same id is not swallowed.
- */
-const SCOPE_JOB_OPTS = {
-  attempts: 7,
-  backoff: { type: "exponential", delay: 5_000 },
-  removeOnComplete: true,
-  removeOnFail: true,
-} as const satisfies OutboxJobSpec["opts"];
-
-/**
  * The external conversation calls' retry policy: 10 attempts from 2 s, doubling (about 17 min in
  * all) before the call is dropped with a failed turn; removed once done, so the same id owed again
  * (a chained send) is not deduped away.
@@ -408,41 +389,12 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
-  // `catalog/scope-jobs.ts` SCOPE_ITEM_JOB: owed by every transaction that changes what an item's
-  // sync converges to (its scope, disabled flag, list, owner or platform version, an import's
-  // commit deploying no extension) and by the deploy of its extension (enable, a new version of an
-  // enabled one, an approval), under `scopeItemJobId` (one per owing transaction, spec §8.1)
-  "scope-item": {
-    queue: "cap-kernel-plugin-scope",
+  "plugin-effect": {
+    queue: "cap-kernel-plugin-effects",
     idempotent:
-      "the fan-out owes the same chunk job ids again (`<item job id>-c<n>`), which the outbox and BullMQ dedupe, and each chunk converges from what it reads",
+      "one organization lock and a pending generation check fence each effect; the recovery tick re-owes that generation",
     processedIn: "packages/kernel/src/catalog/scope-sync-workers.ts",
-    // the plugin scope queue's one retry policy (a PG or Redis blip); removed once done, so the
-    // next add of the same id is not swallowed
-    opts: SCOPE_JOB_OPTS,
-  },
-  // `catalog/scope-jobs.ts` SCOPE_CHUNK_JOB: owed by a scope-item job, one per chunk of orgs, under
-  // `scopeChunkJobId`
-  "scope-item-chunk": {
-    queue: "cap-kernel-plugin-scope",
-    idempotent:
-      "the sync converges each (item, org) from the scope, switches and installs it reads under the org's lock, and the installer re-checks under the org row lock, so a second run changes nothing",
-    processedIn: "packages/kernel/src/catalog/scope-sync-workers.ts",
-    // retried while the item's extension is enabled but not loaded on the replica (the job throws
-    // after its other pairs, P3-38): 5 s doubling, about five minutes in all; the last attempt
-    // installs anyway and records what fails. A pair's own failure is recorded and does not fail
-    // the job; a retry of a deferred chunk attempts every pair again, a failed one included
-    // (idempotent: it converges from what it reads)
-    opts: SCOPE_JOB_OPTS,
-  },
-  // `catalog/scope-jobs.ts` SCOPE_ORG_JOB: owed by an org's creation, under `scopeOrgJobId`
-  "scope-org": {
-    queue: "cap-kernel-plugin-scope",
-    idempotent:
-      "the sync converges each (item, org) of the org from what it reads, so a second run changes nothing",
-    processedIn: "packages/kernel/src/catalog/scope-sync-workers.ts",
-    // as a chunk job: retried while one of its items' extensions is not loaded on the replica
-    opts: SCOPE_JOB_OPTS,
+    opts: { removeOnComplete: true, removeOnFail: true },
   },
   // `automations/job-ids.ts` AUTOMATION_FIRE_JOB: owed by the transaction that writes a pending task run
   // (the scan's tick, a person's "run now"), under `automationFireJobId` (spec §8.1)
