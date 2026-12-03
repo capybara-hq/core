@@ -7,6 +7,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ModelPurposesService } from "../../src/models/purposes.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { truncateTables } from "../helpers/db.js";
@@ -453,13 +454,17 @@ describe("kinds", () => {
 
   it("chat callers never resolve an embedding model; an embedding caller does", async () => {
     const registry = k.app.get(ProviderRegistry);
-    expect(await codeOf(registry.resolve(org1, FAKE_EMBED))).toBe("agent.model_unavailable");
-    const r = await registry.resolve(org1, FAKE_EMBED, { kind: "embedding" });
-    expect(r.info.kind).toBe("embedding");
-    expect(typeof r.provider.embed).toBe("function");
-    expect(await codeOf(registry.resolve(org1, FAKE_1, { kind: "embedding" }))).toBe(
+    expect(await codeOf(withOrgScope(org1, () => registry.resolve(org1, FAKE_EMBED)))).toBe(
       "agent.model_unavailable",
     );
+    const r = await withOrgScope(org1, () =>
+      registry.resolve(org1, FAKE_EMBED, { kind: "embedding" }),
+    );
+    expect(r.info.kind).toBe("embedding");
+    expect(typeof r.provider.embed).toBe("function");
+    expect(
+      await codeOf(withOrgScope(org1, () => registry.resolve(org1, FAKE_1, { kind: "embedding" }))),
+    ).toBe("agent.model_unavailable");
   });
 });
 
@@ -590,15 +595,19 @@ describe("a provider is on only in orgs that enabled it", () => {
     expect(await bIds(org1)).toBeUndefined();
     expect((await catalog(admin, org1)).map((p) => p.provider)).not.toContain("model-fake-b");
     const registry = k.app.get(ProviderRegistry);
-    expect(await codeOf(registry.resolve(org1, B1))).toBe("agent.model_unavailable");
+    expect(await codeOf(withOrgScope(org1, () => registry.resolve(org1, B1)))).toBe(
+      "agent.model_unavailable",
+    );
     expect((await agent(owner, org1, "New", B1)).code).toBe("agent.model_unavailable");
 
     await switchB(org1, true);
     expect(await bIds(org1)).toEqual(["b-1", "b-2"]);
-    expect((await registry.resolve(org1, B1)).info.id).toBe("b-1");
+    expect((await withOrgScope(org1, () => registry.resolve(org1, B1))).info.id).toBe("b-1");
     // org 2 still never enabled it
     expect(await bIds(org2)).toBeUndefined();
-    expect(await codeOf(registry.resolve(org2, B1))).toBe("agent.model_unavailable");
+    expect(await codeOf(withOrgScope(org2, () => registry.resolve(org2, B1)))).toBe(
+      "agent.model_unavailable",
+    );
   });
 
   it("switched off in org 1: absent from its list, catalog and purposes; runs fall back or fail; org 2 keeps it", async () => {
@@ -613,9 +622,13 @@ describe("a provider is on only in orgs that enabled it", () => {
     expect(await bIds(org2)).toEqual(["b-1", "b-2"]);
     expect((await catalog(admin, org1)).map((p) => p.provider)).not.toContain("model-fake-b");
     const registry = k.app.get(ProviderRegistry);
-    expect(await codeOf(registry.resolve(org1, B1))).toBe("agent.model_unavailable");
-    expect((await registry.resolve(org2, B1)).info.id).toBe("b-1");
-    await expect(k.app.get(ModelPurposesService).resolve(org1, "title")).rejects.toMatchObject({
+    expect(await codeOf(withOrgScope(org1, () => registry.resolve(org1, B1)))).toBe(
+      "agent.model_unavailable",
+    );
+    expect((await withOrgScope(org2, () => registry.resolve(org2, B1))).info.id).toBe("b-1");
+    await expect(
+      withOrgScope(org1, () => k.app.get(ModelPurposesService).resolve(org1, "title")),
+    ).rejects.toMatchObject({
       code: "model.unconfigured",
     });
     // saving an agent on it is refused in org 1 only
@@ -648,7 +661,7 @@ describe("org config copies", () => {
       values: { fail: true },
     });
     const registry = k.app.get(ProviderRegistry);
-    const status = (await registry.listWithStatus(org1)).find(
+    const status = (await withOrgScope(org1, () => registry.listWithStatus(org1))).find(
       (p) => p.provider === "model-copy-fail",
     );
     expect(status?.status).toBe("error");
@@ -661,12 +674,14 @@ describe("org config copies", () => {
     expect(markers).toHaveLength(1);
     expect(markers).not.toContain(platformMarker);
     expect(
-      (await registry.list(org2))
+      (await withOrgScope(org2, () => registry.list(org2)))
         .find((p) => p.provider === "model-copy-fail")
         ?.models.map((m) => m.id),
     ).toEqual(["cf-1"]);
     expect(
-      (await registry.listWithStatus()).find((p) => p.provider === "model-copy-fail")?.status,
+      (await asPlatform("Read the platform model list", () => registry.listWithStatus())).find(
+        (p) => p.provider === "model-copy-fail",
+      )?.status,
     ).toBe("ok");
   });
 });

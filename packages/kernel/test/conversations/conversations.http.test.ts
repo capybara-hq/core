@@ -536,12 +536,14 @@ describe("工具输出存档（GET .../conversations/:id/outputs/:outputId）", 
     const agentId = await createAgent(req, orgId);
     const conv = await createConv(req, orgId, agentId);
     const content = Array.from({ length: 50 }, (_, i) => `line ${i}`).join("\n");
-    const saved = await k.app.get(ToolOutputs).save({
-      orgId,
-      conversationId: conv.id,
-      callId: "call_1",
-      content,
-    });
+    const saved = await withOrgScope(orgId, () =>
+      k.app.get(ToolOutputs).save({
+        orgId,
+        conversationId: conv.id,
+        callId: "call_1",
+        content,
+      }),
+    );
     const all = await req({ method: "GET", url: outputsUrl(orgId, conv.id, saved.id) });
     expect(all.statusCode).toBe(200);
     expect((all.json() as OutputJson).output).toEqual({
@@ -585,12 +587,14 @@ describe("工具输出存档（GET .../conversations/:id/outputs/:outputId）", 
     const orgId = await createOrg(req);
     const agentId = await createAgent(req, orgId);
     const conv = await createConv(req, orgId, agentId);
-    const saved = await k.app.get(ToolOutputs).save({
-      orgId,
-      conversationId: conv.id,
-      callId: "call_1",
-      content: "old output",
-    });
+    const saved = await withOrgScope(orgId, () =>
+      k.app.get(ToolOutputs).save({
+        orgId,
+        conversationId: conv.id,
+        callId: "call_1",
+        content: "old output",
+      }),
+    );
     await kernelDb(raw)
       .updateTable("tool_outputs")
       .set({ expires_at: new Date(Date.now() - 1000) })
@@ -608,12 +612,14 @@ describe("工具输出存档（GET .../conversations/:id/outputs/:outputId）", 
     const agentId = await createAgent(ownerReq, orgId);
     const conv = await createConv(ownerReq, orgId, agentId);
     const otherConv = await createConv(ownerReq, orgId, agentId);
-    const saved = await k.app.get(ToolOutputs).save({
-      orgId,
-      conversationId: conv.id,
-      callId: "call_1",
-      content: "secret output",
-    });
+    const saved = await withOrgScope(orgId, () =>
+      k.app.get(ToolOutputs).save({
+        orgId,
+        conversationId: conv.id,
+        callId: "call_1",
+        content: "secret output",
+      }),
+    );
     const other = await memberSession(orgId, "other", "admin");
     const theirs = await other.req({ method: "GET", url: outputsUrl(orgId, conv.id, saved.id) });
     expect(theirs.statusCode).toBe(404);
