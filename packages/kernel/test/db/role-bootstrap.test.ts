@@ -10,7 +10,7 @@ import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { migrateAll, prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { enableRlsForTest } from "../helpers/rls.js";
-import { runConfig, startKernel } from "../helpers/runs.js";
+import { buildKernelWithConfig, runConfig } from "../helpers/runs.js";
 
 const bootstrap = await readFile(
   new URL("../../../../docker/db-roles.sql", import.meta.url),
@@ -161,8 +161,9 @@ describe.each([
           await cli.close();
         }
         await enableRlsForTest(admin);
-        const kernel = await startKernel(cfg);
+        const kernel = await buildKernelWithConfig(cfg);
         try {
+          await kernel.start();
           const query = sql`SELECT current_user AS role`;
           expect((await query.execute(kernel.app.get(KernelDb).db)).rows).toEqual([
             { role: "capybara_runtime" },
