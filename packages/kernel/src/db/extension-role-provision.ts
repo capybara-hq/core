@@ -47,7 +47,7 @@ function matchesCredential(password: string, stored: string | null): boolean {
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
-/** Runs on the one-shot administrator connection while serving replicas are drained. */
+/** Runs in the operator transaction under the extension provisioning lock. */
 export async function provisionExtensionRole(
   admin: pg.ClientBase,
   name: string,
@@ -62,9 +62,6 @@ export async function provisionExtensionRole(
   const database = await admin.query<{ db: string }>("select current_database() as db");
   if (database.rows[0]?.db !== client.database)
     throw new Error(`The provisioner and extension ${name} must use the same PostgreSQL database`);
-  await admin.query("select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))", [
-    `capybara-extension-role:${identity.login}`,
-  ]);
   const login = pg.escapeIdentifier(identity.login);
   const defaults = {
     statement_timeout: `${limits.extensionStatementTimeoutMs}ms`,
