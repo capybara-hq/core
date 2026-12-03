@@ -230,8 +230,11 @@ storage phase if verification confirms the prefix is empty. Turn on the new dest
 only after all prior workers and API roles drain and the replacement prerequisites are enabled.
 The SQL changes and bounded discovery can ship with the destructive gate off. For conversation
 purge and age-based sweeps, this gate is `retention.destructiveEnabled`, which defaults to false.
-Enable it on workers after older API and worker replicas have drained. A sweep enrolls tombstones
-from earlier replicas independently of age-policy parsing. The super admin health overview shows
+After older API and worker replicas drain, enable it on model-serving replicas as well as purge
+workers. The setting also enables durable usage delivery obligations at the producer. Upgraded
+reporters clear them only when delivery settles. Outbox and queue checks protect outstanding work
+written before tracking was enabled. A sweep enrolls earlier tombstones independently of age-policy
+parsing. The super admin health overview shows
 blocked work IDs and reasons, excluding ordinary recovery holds.
 
 Conversation purge removes event detail and owned dependents from leaves toward the root. Each

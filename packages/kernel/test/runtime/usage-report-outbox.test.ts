@@ -117,6 +117,14 @@ const owed = () =>
     .orderBy("id")
     .execute();
 
+const marker = (jobId: string) =>
+  db
+    .selectFrom("usage_report_obligations")
+    .select("job_id")
+    .where("org_id", "=", orgId)
+    .where("job_id", "=", jobId)
+    .executeTakeFirst();
+
 /** The owed usage report rows of one conversation's events. */
 const owedOf = async (conv: string) =>
   (await owed()).filter((r) => (r.data as { conversationId?: string }).conversationId === conv);
@@ -261,6 +269,7 @@ describe("no subscriber, then one", () => {
         org_id: orgId,
       },
     ]);
+    expect(await marker(usageReportJobId(conv, next.seq))).toBeUndefined();
     // PLUGINS_CHANGED clears the cache at once: the subscriber's removal counts for the next event
     await ghostSubscriber(false);
     expect(await subs.any()).toBe(true);
@@ -281,6 +290,7 @@ describe("a subscriber is enabled", () => {
     sub = await startKernel(
       runConfig(urls(), {
         roles: ["api", "worker"],
+        retention: { destructiveEnabled: true },
         extensions: [MODEL_FAKE, fx("usage-b"), fx("model-embed-probe"), fx("embed-consumer")],
       }),
       seams(),
@@ -317,11 +327,13 @@ describe("a subscriber is enabled", () => {
       data: { conversationId: conv, seq: step.seq },
       org_id: orgId,
     });
+    expect(await marker(jobId)).toEqual({ job_id: jobId });
     expect(await usageQueue.getJob(jobId)).toBeUndefined();
     failUsage = false;
     await relayUntilSent(sub, jobId);
     const id = `${conv}/${step.seq}`;
     await waitFor(async () => (await seenB(id)) === 1, 15_000, "usage-b delivery");
+    await expect.poll(() => marker(jobId)).toBeUndefined();
   });
 
   it("an embedding's model_usage row is reported with the fast path disabled", async () => {
@@ -343,6 +355,7 @@ describe("a subscriber is enabled", () => {
       .where("org_id", "=", orgId)
       .executeTakeFirstOrThrow();
     const jobId = modelUsageJobId(row.id);
+    expect(await marker(jobId)).toEqual({ job_id: jobId });
     expect((await owed()).find((r) => r.job_id === jobId)).toEqual({
       queue: USAGE_REPORT_QUEUE,
       job_name: "usage-report",
@@ -365,6 +378,7 @@ describe("a subscriber is enabled", () => {
       10_000,
       "reported_at",
     );
+    expect(await marker(jobId)).toBeUndefined();
   });
 
   it("events written while no plugin subscribed are not reported later", async () => {

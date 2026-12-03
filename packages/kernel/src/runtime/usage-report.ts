@@ -23,14 +23,18 @@ import { queryUsageSubscribers } from "../extensions/usage-subscribers.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { deliveryRowOfChildRun } from "./subagents/child.js";
 import {
+  modelUsageJobId,
   USAGE_REPORT_QUEUE,
   type UsageReportJob,
   UsageReportJobsModule,
+  usageReportJobId,
 } from "./usage-report-jobs.js";
 
 export { queryUsageSubscribers } from "../extensions/usage-subscribers.js";
@@ -171,6 +175,7 @@ export class UsageReporter {
     /** The warning throttle's markers (`capk:usage-warn:<plugin>:<kind>`, SET NX PX). */
     @Inject(LockService) private readonly locks: Pick<LockService, "lease">,
     @Inject(KERNEL_LOGGER) private readonly log: Logger,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
   ) {
     queue.on("error", (err) => this.log.error("usage report queue error", { err }));
   }
@@ -327,16 +332,29 @@ export class UsageReporter {
     };
   }
 
-  /** A `model_usage` job is done (delivered, or nothing left to deliver to): marks the row. */
-  // org-filter: marks the model_usage row of a kernel-written usage job id
-  private async markReported(data: UsageReportJob): Promise<void> {
-    if (data.usageId === undefined) return;
-    await this.db
-      .updateTable("model_usage")
-      .set({ reported_at: sql<Date>`now()` as unknown as Date })
-      .where("id", "=", data.usageId)
-      .where("reported_at", "is", null)
-      .execute();
+  /** A definite drop keeps its durable obligation for manual retry. A full delivery settles it. */
+  @Transactional()
+  private async markReported(orgId: string, data: UsageReportJob, settled: boolean): Promise<void> {
+    if (data.usageId !== undefined) {
+      await this.db
+        .updateTable("model_usage")
+        .set({ reported_at: sql<Date>`now()` })
+        .where("id", "=", data.usageId)
+        .where("org_id", "=", orgId)
+        .where("reported_at", "is", null)
+        .execute();
+    }
+    if (settled) {
+      const jobId =
+        data.usageId === undefined
+          ? usageReportJobId(data.conversationId, data.seq)
+          : modelUsageJobId(data.usageId);
+      await this.db
+        .deleteFrom("usage_report_obligations")
+        .where("org_id", "=", orgId)
+        .where("job_id", "=", jobId)
+        .execute();
+    }
   }
 
   /** A `model_usage` job gave up after its last attempt: the row records it. */
@@ -480,8 +498,11 @@ export class UsageReporter {
     }
     // plugins the organization disabled meanwhile are dropped (not a failure)
     const targets = (j.data.pending ?? []).filter((p) => subscribers.has(p));
-    if (targets.length === 0) {
-      await this.markReported(j.data);
+    const pendingDrops = Object.keys(j.data.dropped ?? {}).some((plugin) =>
+      subscribers.has(plugin),
+    );
+    if (targets.length === 0 && !pendingDrops) {
+      await this.markReported(payload.orgId, j.data, true);
       return;
     }
     const byPlugin = new Map<string, HookHandler<"usage.report">[]>();
@@ -560,9 +581,8 @@ export class UsageReporter {
     // m-1: pending = the dropped plugins only, so a manual retry reaches them and never the
     // plugins already served
     await this.writePending(j, [...allDropped.keys()], allDropped);
-    // delivered to every target still servable (a definite drop is final too): the row is done
-    await this.markReported(j.data);
     const traced = new Map([...allDropped].filter(([p]) => j.data.dropped?.[p] !== undefined));
+    await this.markReported(payload.orgId, j.data, traced.size === 0);
     if (traced.size === 0) return;
     // N-3: a definite drop leaves a durable trace: the job ends failed (kept under the failed-job
     // cap, visible in queue tooling) with the dropped plugins in failedReason; no more retries

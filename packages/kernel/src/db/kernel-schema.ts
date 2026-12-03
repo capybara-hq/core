@@ -2221,6 +2221,11 @@ export interface PermissionConfigPublicationTable {
   updated_at: Ts;
 }
 
+export interface UsageReportObligationsTable {
+  org_id: string;
+  job_id: string;
+}
+
 export interface RetentionWorkTable {
   id: Generated<string>;
   org_id: string | null;
@@ -2244,6 +2249,7 @@ export interface RetentionCoverageTable {
 
 export interface KernelDatabase {
   retention_work: RetentionWorkTable;
+  usage_report_obligations: UsageReportObligationsTable;
   retention_coverage: RetentionCoverageTable;
   permission_authority_epochs: PermissionAuthorityEpochsTable;
   accounts: AccountsTable;

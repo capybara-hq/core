@@ -33,3 +33,12 @@ CREATE INDEX IF NOT EXISTS retention_roots ON conversations (org_id,id) WHERE pa
 CREATE INDEX IF NOT EXISTS retention_audit ON audit_events (org_id,at,id);
 CREATE INDEX IF NOT EXISTS retention_usage ON model_usage (org_id,occurred_at,id)
   WHERE reported_at IS NOT NULL OR report_failed_at IS NULL;
+
+-- Failed report jobs may leave Redis before the source's recovery hold expires.
+CREATE TABLE IF NOT EXISTS usage_report_obligations (
+  org_id text NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  job_id text NOT NULL,
+  PRIMARY KEY (org_id,job_id)
+);
+DROP POLICY IF EXISTS org_scope ON usage_report_obligations;
+CREATE POLICY org_scope ON usage_report_obligations USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id));

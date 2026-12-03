@@ -333,3 +333,55 @@ it("rejects an expiry when a competing delivery advances the scan generation bef
   ).toEqual([]);
   expect(changed).not.toHaveBeenCalled();
 });
+
+it("commits one batch for competing deliveries and resumes after the continuation is lost", async () => {
+  const { seed, db, sweep, work, worker } = await fixture();
+  await db
+    .updateTable("conversations")
+    .set({ deleted_at: new Date(Date.now() - 40 * 86_400_000) })
+    .where("id", "=", seed.conversationId)
+    .execute();
+  await sql`INSERT INTO capybara.conversation_events (conversation_id,org_id,seq,type,payload)
+    SELECT ${seed.conversationId},${seed.orgId},seq,'user_message','{}'
+    FROM generate_series(1,131) seq`.execute(pool);
+  await sweep.discover();
+  const started = await work("purge");
+  const id = retentionJobId(started.id, started.generation);
+  const otherPool = createDb(server.url, 2);
+  try {
+    const other = handlesFor(otherPool);
+    const secondWorker = new RetentionWorker(
+      other.db,
+      other.txHost,
+      new OutboxService(other.txHost, other.db, async () => {}),
+      configFrom(() => ({ retention: { destructiveEnabled: true } })) as never,
+      {} as never,
+      { clear: async () => true } as never,
+    );
+    await Promise.all([worker.run(started.id, id), secondWorker.run(started.id, id)]);
+    const firstBatch = await work("purge");
+    expect(firstBatch.generation).toBe(started.generation + 1);
+    expect(await db.selectFrom("conversation_events").select("seq").execute()).toHaveLength(3);
+
+    // The durable generation survives a job lost after commit.
+    await db
+      .deleteFrom("outbox")
+      .where("job_id", "=", retentionJobId(firstBatch.id, firstBatch.generation))
+      .execute();
+    await db
+      .updateTable("retention_work")
+      .set({ due_at: new Date(0) })
+      .where("id", "=", firstBatch.id)
+      .execute();
+    await sweep.discover();
+    const resumed = await work("purge");
+    expect(resumed.generation).toBe(firstBatch.generation + 1);
+    await secondWorker.run(resumed.id, retentionJobId(resumed.id, resumed.generation));
+    expect(await db.selectFrom("conversation_events").select("seq").execute()).toEqual([]);
+    const finish = await work("purge");
+    await secondWorker.run(finish.id, retentionJobId(finish.id, finish.generation));
+    expect((await work("purge")).state).toBe("done");
+  } finally {
+    await otherPool.destroy();
+  }
+});

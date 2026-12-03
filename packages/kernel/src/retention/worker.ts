@@ -245,6 +245,8 @@ export class RetentionWorker {
         DELETE FROM capybara.model_usage u USING (
           SELECT id FROM capybara.model_usage WHERE org_id=${orgId} AND id=ANY(${usageIds}::uuid[])
           AND occurred_at<${cutoff(policy.usageDays)} AND (reported_at IS NOT NULL OR report_failed_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM capybara.usage_report_obligations o WHERE o.org_id=${orgId}
+            AND o.job_id=('usage-model-' || model_usage.id::text))
           AND NOT EXISTS (SELECT 1 FROM capybara.outbox b WHERE b.org_id=${orgId}
             AND b.queue=${USAGE_REPORT_QUEUE} AND b.job_id=('usage-model-' || model_usage.id::text))
           ORDER BY id FOR UPDATE SKIP LOCKED

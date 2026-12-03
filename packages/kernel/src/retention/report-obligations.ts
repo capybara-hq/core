@@ -13,6 +13,14 @@ export async function hasOwedUsageReports(
   jobIds: readonly string[],
 ): Promise<boolean> {
   if (!jobIds.length) return false;
+  const tracked = await db
+    .selectFrom("usage_report_obligations")
+    .select("job_id")
+    .where("org_id", "=", orgId)
+    .where("job_id", "in", jobIds)
+    .limit(1)
+    .executeTakeFirst();
+  if (tracked) return true;
   const owed = await db
     .selectFrom("outbox")
     .select("id")

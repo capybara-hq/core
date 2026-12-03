@@ -16,6 +16,10 @@ import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.j
 import { OUTBOX_JOBS } from "../../src/infra/outbox/registry.js";
 import { createLogger } from "../../src/log.js";
 import {
+  hasOwedUsageReports,
+  RetentionReportObligations,
+} from "../../src/retention/report-obligations.js";
+import {
   modelUsageJobId,
   narrowPending,
   queryUnservable,
@@ -25,7 +29,7 @@ import {
   usageReportJobId,
 } from "../../src/runtime/usage-report.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
-import { accountsFor } from "../helpers/identity.js";
+import { accountsFor, handlesFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
   createConv,
@@ -642,6 +646,11 @@ describe("UsageReporter (standalone, own Valkey)", () => {
   });
 
   it("a dropped job keeps only the dropped plugins pending: a manual retry reaches them, not the served ones (m-1)", async () => {
+    const jobId = usageReportJobId(ev.conv, ev.seq);
+    await db
+      .insertInto("usage_report_obligations")
+      .values({ org_id: orgId, job_id: jobId })
+      .execute();
     const { c, y } = yCounter();
     const first = reporter({ y }, ["x", "y"], { attempts: 3, active: ["x", "y"] });
     first.startWorker();
@@ -650,6 +659,7 @@ describe("UsageReporter (standalone, own Valkey)", () => {
     expect(out).toMatchObject({ state: "failed", pending: ["x"] });
     expect((await jobOf())?.data.dropped).toEqual({ x: "registered no usage.report handler" });
     await first.stop();
+    expect(await hasOwedUsageReports(db, orgId, [jobId])).toBe(true);
     // x now has a handler: a manual retry delivers to x only
     let x = 0;
     const second = reporter(
@@ -673,6 +683,7 @@ describe("UsageReporter (standalone, own Valkey)", () => {
     const j = await jobOf();
     expect(j?.data.pending).toEqual([]);
     expect(j?.data.dropped).toBeUndefined();
+    expect(await hasOwedUsageReports(db, orgId, [jobId])).toBe(false);
     await second.stop();
   });
 
@@ -1139,6 +1150,36 @@ describe("usage.report for model usage outside conversations (spec B §5.4)", ()
       await waitFor(async () => (await reportedAt(id)) !== null, 10_000, "reported_at");
     } finally {
       await probe({});
+    }
+  });
+
+  it("a failed standalone report remains owed after BullMQ evicts its retry record", async () => {
+    const id = await usageRow();
+    const jobId = modelUsageJobId(id);
+    await db
+      .insertInto("usage_report_obligations")
+      .values({ org_id: orgId, job_id: jobId })
+      .execute();
+    const r = usageReporterFor({
+      pool: raw,
+      redisUrl: rd2.url,
+      hooks: { handlers: () => [], has: () => true },
+      isActive: () => true,
+      subscribers: async () => new Set(["missing-handler"]),
+      config: () => k.app.get(KernelConfigService).get(),
+      log: createLogger("error", { write: () => {} }),
+    });
+    try {
+      r.startWorker();
+      await r.enqueueUsage(id);
+      await expect.poll(() => queue2.getJobState(jobId)).toBe("failed");
+      expect(await reportedAt(id)).not.toBeNull();
+      await queue2.remove(jobId);
+      expect(await queue2.getJobState(jobId)).toBe("unknown");
+      const obligations = new RetentionReportObligations(handlesFor(raw).db, queue2);
+      expect(await obligations.clear(orgId, [jobId])).toBe(false);
+    } finally {
+      await r.stop();
     }
   });
 

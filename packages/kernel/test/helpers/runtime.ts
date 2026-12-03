@@ -170,6 +170,7 @@ export function usageReporterFor(d: UsageReporterTestDeps): TestUsageReporter {
     { get: d.config },
     new LockService(conn(), quiet),
     d.log,
+    h.txHost,
   );
   r.subscribers = d.subscribers;
   const { opts } = OUTBOX_JOBS[USAGE_REPORT_JOB];
