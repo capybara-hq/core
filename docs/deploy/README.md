@@ -820,30 +820,42 @@ other plugins) go through the catalog:
 
 ### Supervised third-party extensions
 
-Third-party executable plugins require the Linux extension runner and dedicated PostgreSQL roles.
-Build the `extension-runtime` target from the exact core revision used for the kernel. Load it into
-a dedicated local Linux Engine with cgroup v2, the built-in seccomp profile, and either user
-namespace remapping or rootless Docker with systemd. When building on a different host, match the
-Engine's architecture and transfer the image with `docker save` and `docker load`. Resolve the
-image ID on the target Engine after loading.
+Third-party executable plugins require the released `capybara-extension-runtime` image, a
+dedicated Linux Engine, and dedicated PostgreSQL roles. The Release workflow publishes the
+runtime for amd64 and arm64 at the same version as the serving images. Use the release's tagged
+Compose file. Configure the Engine with cgroup v2, the built-in seccomp profile, and either user
+namespace remapping or rootless Docker with systemd.
 
-```sh
-docker build -f docker/kernel.Dockerfile --target extension-runtime -t capybara-extension-runtime .
-docker image inspect --format '{{.Id}}' capybara-extension-runtime
-```
+The first publish of the runtime GHCR package requires the existing manual Release workflow on
+main. Make that package public and grant the core repository Actions write access, just as for
+the serving images. Later release runs publish it automatically.
 
-Use the local image ID and the following kernel configuration fields.
+With the operator's separate Engine access, pull the release image onto the dedicated Engine by
+the reviewed manifest digest and inspect the local image ID for that Engine's architecture.
+Set `CAPYBARA_VERSION` to the release version and `CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID` to that
+local `sha256:…` image ID. Keep the proxy's own Compose runtime image on the same release version.
 
-- `extensionHost.isolation.dockerSocket` is the supervisor's local Engine API proxy socket.
-- `extensionHost.isolation.image` is the immutable image ID.
-- `extensionHost.isolation.socketDir` is a short absolute directory writable by the kernel
-  and visible at the same path to the daemon. The kernel creates private per-lane socket paths.
+The Compose `extension-isolation` profile starts the released guard and HAProxy frontend on
+internal networks. Only the guard mounts the dedicated Engine Unix socket. Set
+`CAPYBARA_EXTENSION_ENGINE_SOCKET` and `CAPYBARA_EXTENSION_ENGINE_SOCKET_GID` to its host
+path and group. Start the proxy with `docker compose --profile extension-isolation up -d
+extension-engine-proxy`. It publishes no host port. The existing device sandbox proxy remains
+a separate service on its own network.
+
+Set these fields on the serving roles through the deployment override.
+
+- `extensionHost.isolation.engineUrl` is the private HTTP origin `http://extension-engine-proxy:2375`.
+- `extensionHost.isolation.image` is the same immutable image ID the guard uses.
+- `extensionHost.isolation.socketDir` is a short absolute directory writable by the kernel and
+  visible at the same path to the daemon. Configure its parent with
+  `CAPYBARA_EXTENSION_LANE_DIRECTORY` for the guard. The kernel creates private per-lane socket paths.
 - `extensionHost.isolation.postgresSocket` is the upstream PostgreSQL Unix socket on the same
   database as the dedicated logins. The kernel verifies that database and mounts only its
   per-lane gateway socket into each workload.
-- `extensionHost.dir` must be visible to the daemon at the same absolute path. The mapped
-  sandbox user needs read access to the verified package tree. Give write access to the kernel
-  operator and kernel process only. The runtime trusts this cache and mounts each snapshot read-only.
+- `extensionHost.dir` is a per-replica cache at the same absolute path on the kernel and daemon,
+  under `CAPYBARA_EXTENSION_PACKAGE_DIRECTORY`. The mapped sandbox user needs read access to
+  the verified package tree. Give write access to the kernel operator and kernel process only.
+  The guard reads the two provisioned roots and the runtime mounts each snapshot read-only.
 
 For a local declaration, set `extensions` to the intentionally packaged `.tgz` paths or file URLs.
 The kernel captures the archive bytes and stages reviewed files in its digest-addressed package cache.
@@ -864,18 +876,18 @@ gates. Periodic reconciliation revalidates cached grants, including idle ones.
 
 #### Engine API policy
 
-Expose a Unix socket only to the trusted kernel control plane. Restrict its filesystem permissions
-to the proxy and kernel identities. Use a default-deny proxy that can validate request bodies and
-track the kernel identity, generated container names, and full container IDs. A read-only mount of
-the underlying Engine socket still allows writes through the API. Use the dedicated Engine for
-extension workloads only. Preload images with the operator's separate Engine access.
+The HAProxy frontend admits the versioned HTTP methods and paths below. The guard checks request
+parameters, reconstructs the fixed sandbox create request and verifies Engine ownership before
+container operations. The supervisor keeps a private process capability. Its digest lives in
+the container labels so a guard restart preserves ownership checks. The Engine socket is local
+to the guard, and the dedicated Engine runs extension workloads only.
 
 | Engine API v1.44 operation | Proxy policy |
 | --- | --- |
 | `GET /info`, `GET /images/<image>/json` | Allow the daemon capability probe and inspection of the configured image ID or digest. |
 | `GET /containers/json` | Require `all=true`, the `com.capybara.extension-sandbox=1` label filter, and the `exited` and `dead` status filters. |
 | `POST /containers/create` | Require the generated `capybara-extension-<uuid>` name and sandbox labels. Allow the pinned runtime image, fixed entrypoint and UID, and the runner's namespaces, read-only filesystem, seccomp, resource limits and no network. Allow only the read-only, non-recursive reviewed package and exact per-lane PostgreSQL socket binds under operator-provisioned roots. Reject extra mounts, devices, capabilities, host namespaces, restart policies and environment overrides. |
-| `POST /containers/<id>/attach`, `POST /containers/<id>/start` | Allow only IDs created by the requesting supervisor. Forward the attach upgrade and its private stdin, stdout and stderr stream. |
+| `POST /containers/<id>/attach`, `POST /containers/<id>/start`, `POST /containers/<id>/wait` | Allow only IDs owned by the requesting supervisor. Forward the private attach upgrade. Wait allows the `not-running` condition. |
 | `DELETE /containers/<id>` | Permit `force=true&v=true` only for the requesting supervisor's own sandbox ID or the generated name if the create response was lost. Allow `v=true` without force for labelled terminal sandboxes during startup cleanup. |
 
 Use the [Docker Engine v1.44 API reference](https://docs.docker.com/reference/api/engine/version/v1.44/)
@@ -891,16 +903,15 @@ stopped. A live supervisor can own a `created` container while it attaches.
 
 #### Linux resource smoke test
 
-After building the immutable image above, run this on a test Linux Engine with the same cgroup
-and user namespace requirements. Set `engine_socket` to its Unix socket, `fixture_dir` to an
-absolute directory visible at the same path to the daemon and its local client, and `image_id`
-to the full runtime image ID printed above. The smoke runs against a disposable Engine with direct
-socket access. It needs no PostgreSQL server or deployment credentials.
+Use a disposable Linux Engine with the release's runtime image, guard and HAProxy configuration.
+Set `engine_url` to the test proxy HTTP origin, `fixture_dir` to an absolute directory under
+the guard's package root, and `image_id` to the local runtime image ID. The test needs no
+PostgreSQL server or deployment credentials.
 
 ```sh
 pnpm --filter @capybara-hq/kernel build
 node docker/test/extension-resource-smoke.mjs \
-  packages/kernel/dist/extensions/isolated "$engine_socket" "$image_id" "$fixture_dir"
+  packages/kernel/dist/extensions/isolated "$engine_url" "$image_id" "$fixture_dir"
 ```
 
 The test uses the real OCI runner and RPC transport. It checks cgroup CPU throttling, the cgroup

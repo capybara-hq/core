@@ -1093,7 +1093,7 @@ export class ExtensionHost {
     this.installLoader = p.installs;
     const isolation = this.config.get().extensionHost.isolation;
     if (isolation) {
-      await sweepExtensionSandboxOrphans(isolation.dockerSocket).catch(() => {
+      await sweepExtensionSandboxOrphans(isolation.engineUrl).catch(() => {
         this.log.error("Could not sweep exited isolated extension sandboxes");
       });
     }
@@ -2547,7 +2547,7 @@ export class ExtensionHost {
           section: spec.isolated.section,
           identity,
           sandbox: {
-            dockerSocket: isolation.dockerSocket,
+            engineUrl: isolation.engineUrl,
             image: isolation.image,
             postgresSocket: isolation.postgresSocket,
             packageRoot: spec.isolated.root,

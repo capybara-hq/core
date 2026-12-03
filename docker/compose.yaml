@@ -302,6 +302,7 @@ services:
     # "sandbox": plugin UI routes call the sandbox provider.
     networks:
       - default
+      - extension-engine
       - frontend
       - sandbox
 
@@ -313,6 +314,7 @@ services:
     # "sandbox": only kernel roles can reach sandbox-proxy (worker: tool calls).
     networks:
       - default
+      - extension-engine
       - sandbox
 
   gateway:
@@ -345,6 +347,7 @@ services:
     # into the device through the sandbox provider.
     networks:
       - default
+      - extension-engine
       - devices
       - sandbox
 
@@ -430,7 +433,60 @@ services:
     restart: "no"
     network_mode: none
 
+  # Optional isolated extension control plane. Only the guard receives the dedicated Engine socket.
+  extension-engine-proxy:
+    profiles: ["extension-isolation"]
+    image: haproxy:3.2-alpine
+    restart: unless-stopped
+    depends_on: [extension-engine-guard]
+    environment:
+      EXTENSION_ENGINE_GUARD: extension-engine-guard:2376
+    configs:
+      - source: extension-engine-proxy-haproxy
+        target: /usr/local/etc/haproxy/haproxy.cfg
+    networks: [extension-engine, extension-engine-backend]
+
+  extension-engine-guard:
+    profiles: ["extension-isolation"]
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-extension-runtime:${CAPYBARA_VERSION:-0.1.0-rc.164}
+    entrypoint: ["node", "/app/dist/extensions/isolated/engine-proxy-main.js"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    group_add: ["${CAPYBARA_EXTENSION_ENGINE_SOCKET_GID:-0}"]
+    environment:
+      EXTENSION_ENGINE_SOCKET: /run/extension-engine/engine.sock
+      EXTENSION_RUNTIME_IMAGE_ID: ${CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID:-}
+      EXTENSION_PACKAGE_DIRECTORY: ${CAPYBARA_EXTENSION_PACKAGE_DIRECTORY:-/opt/capybara/isolation/cache}
+      EXTENSION_LANE_DIRECTORY: ${CAPYBARA_EXTENSION_LANE_DIRECTORY:-/opt/capybara/isolation/lanes}
+    volumes:
+      - type: bind
+        source: ${CAPYBARA_EXTENSION_ENGINE_SOCKET:-/run/capybara-extension-docker/docker.sock}
+        target: /run/extension-engine/engine.sock
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CAPYBARA_EXTENSION_PACKAGE_DIRECTORY:-/opt/capybara/isolation/cache}
+        target: ${CAPYBARA_EXTENSION_PACKAGE_DIRECTORY:-/opt/capybara/isolation/cache}
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CAPYBARA_EXTENSION_LANE_DIRECTORY:-/opt/capybara/isolation/lanes}
+        target: ${CAPYBARA_EXTENSION_LANE_DIRECTORY:-/opt/capybara/isolation/lanes}
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [extension-engine-backend]
+
+
 networks:
+  extension-engine:
+    internal: true
+  extension-engine-backend:
+    internal: true
   # Backend: datastores, init and the kernel services.
   default: {}
   # web and api only.
@@ -442,6 +498,7 @@ networks:
   # No route out: only api, worker, gateway and sandbox-proxy are on it.
   sandbox:
     internal: true
+
 
 secrets:
   admin_password:
@@ -608,3 +665,38 @@ configs:
 
       backend dockerd
         server dockerd /var/run/docker.sock
+
+  # Checked against docker/extension-engine-proxy/haproxy.cfg.
+  extension-engine-proxy-haproxy:
+    content: |
+      global
+        log stdout format raw local0 info
+        maxconn 512
+
+      defaults
+        mode http
+        log global
+        option httplog
+        timeout connect 3s
+        timeout client 30s
+        timeout server 30s
+        timeout tunnel 1h
+
+      frontend extension_engine
+        bind :2375
+        acl read method GET
+        acl writer method POST
+        acl delete method DELETE
+        acl probe path_reg ^/v1\.44/(info|images/[^/]+/json|containers/json)$$
+        acl create path -m str /v1.44/containers/create
+        acl task path_reg ^/v1\.44/containers/[a-f0-9]{64}/(attach|start|wait)$$
+        acl remove path_reg ^/v1\.44/containers/([a-f0-9]{64}|capybara-extension-[a-f0-9-]{36})$$
+        http-request allow if read probe
+        http-request allow if writer create
+        http-request allow if writer task
+        http-request allow if delete remove
+        http-request deny deny_status 403
+        default_backend extension_engine_guard
+
+      backend extension_engine_guard
+        server guard "$$EXTENSION_ENGINE_GUARD"

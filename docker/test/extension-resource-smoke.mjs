@@ -5,10 +5,10 @@ import { join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
-const [isolatedRuntime, dockerSocket, image, sharedDirectory] = process.argv.slice(2);
+const [isolatedRuntime, engineUrl, image, sharedDirectory] = process.argv.slice(2);
 assert(
-  isolatedRuntime && dockerSocket && image && sharedDirectory && process.platform === "linux",
-  "Run with the compiled isolated-runtime directory, Engine socket, image ID and shared directory on Linux",
+  isolatedRuntime && engineUrl && image && sharedDirectory && process.platform === "linux",
+  "Run with the compiled isolated-runtime directory, private Engine proxy URL, image ID and guard package directory on Linux",
 );
 const { startExtensionSandbox } = await import(
   pathToFileURL(resolve(isolatedRuntime, "sandbox.js")).href
@@ -21,7 +21,7 @@ const sandboxes = [];
 let sequence = 0;
 
 async function launch(handle, entry = "index.mjs") {
-  const sandbox = await startExtensionSandbox({ dockerSocket, image, packageRoot });
+  const sandbox = await startExtensionSandbox({ engineUrl, image, packageRoot });
   sandboxes.push(sandbox);
   sandbox.stderr.on("data", (chunk) => process.stderr.write(chunk));
   const peer = new IsolatedRpcPeer(sandbox.output, sandbox.input, {

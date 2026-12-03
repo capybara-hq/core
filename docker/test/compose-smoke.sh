@@ -98,7 +98,7 @@ printf '%s\n' "$PW" >"$PW_FILE"
 printf 'services:\n  postgres:\n    image: postgres:14\n' >"$TMP/pg14.yaml"
 
 echo "==> compose config: published ports and networks"
-dc config --format json >"$TMP/config.json"
+dc --profile extension-isolation config --format json >"$TMP/config.json"
 # Only web publishes a port in the default deployment.
 PUBLISHED="$(node -e '
 const cfg = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
@@ -123,6 +123,24 @@ for (const role of ["api", "worker", "gateway"]) {
 console.log(`${on("frontend")} | ${on("objectstore")} | ${on("devices")} | ${nets(cfg.services.web).join(",")} | ${on("sandbox")}`);
 ' "$TMP/config.json")"
 [ "$NETS" = "api web | seaweedfs-s3 web | gateway web | devices,frontend,objectstore | api gateway sandbox-proxy worker" ] || fail "networks: $NETS"
+# The guard is on an isolated backend network. Only it receives the extension Engine socket.
+node -e '
+const assert = require("node:assert/strict");
+const { services } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+const on = (network) => Object.entries(services)
+  .filter(([, service]) => Object.hasOwn(service.networks ?? {}, network))
+  .map(([name]) => name).sort();
+assert.deepEqual(on("extension-engine"), ["api", "extension-engine-proxy", "gateway", "worker"]);
+assert.deepEqual(on("extension-engine-backend"), ["extension-engine-guard", "extension-engine-proxy"]);
+assert.match(services["extension-engine-guard"].image, /capybara-extension-runtime:test$/);
+for (const [name, service] of Object.entries(services)) {
+  const ownsSocket = (service.volumes ?? []).some(
+    ({ target }) => target === "/run/extension-engine/engine.sock",
+  );
+  assert.equal(ownsSocket, name === "extension-engine-guard", name);
+}
+' "$TMP/config.json"
+
 
 if [ "${SKIP_BUILD:-}" != "1" ]; then
   echo "==> building the images (compose.build.yaml)"

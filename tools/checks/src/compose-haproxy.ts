@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Finding } from "./source.js";
 
 /** Name of the compose config that inlines the sandbox-proxy haproxy config. */
@@ -48,15 +49,19 @@ function inlineBlock(
  * would be interpolated by compose. (The device-docker plugin's test copy of the file, in
  * capybara-hq/plugins, is compared by `check:bootstrap --network`, rule `bootstrap-haproxy`.)
  */
-export function checkComposeHaproxy(composeFile: string, cfgFile: string): Finding[] {
-  const block = inlineBlock(readFileSync(composeFile, "utf8"), COMPOSE_HAPROXY_CONFIG);
+export function checkComposeHaproxy(
+  composeFile: string,
+  cfgFile: string,
+  config = COMPOSE_HAPROXY_CONFIG,
+): Finding[] {
+  const block = inlineBlock(readFileSync(composeFile, "utf8"), config);
   if (!block) {
     return [
       {
         file: composeFile,
         line: 1,
         rule: "compose-haproxy-missing",
-        message: `configs.${COMPOSE_HAPROXY_CONFIG}.content (a "|" block) not found`,
+        message: `configs.${config}.content (a "|" block) not found`,
       },
     ];
   }
@@ -94,4 +99,16 @@ export function checkComposeHaproxy(composeFile: string, cfgFile: string): Findi
     break;
   }
   return findings;
+}
+
+export function checkComposeHaproxyRepo(root: string): Finding[] {
+  const compose = join(root, "docker/compose.yaml");
+  return [
+    ...checkComposeHaproxy(compose, join(root, "docker/sandbox-proxy/haproxy.cfg")),
+    ...checkComposeHaproxy(
+      compose,
+      join(root, "docker/extension-engine-proxy/haproxy.cfg"),
+      "extension-engine-proxy-haproxy",
+    ),
+  ];
 }

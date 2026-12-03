@@ -18,7 +18,7 @@ const ID = "b".repeat(64);
 let root: string;
 let daemon: Server;
 let postgres: ReturnType<typeof createSocket>;
-let daemonSocket: string;
+let engineUrl: string;
 let packageRoot: string;
 let postgresSocket: string;
 let attached: Duplex | undefined;
@@ -43,7 +43,6 @@ function dockerFrame(type: number, value: string): Buffer {
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "cap-isolated-"));
-  daemonSocket = join(root, "docker.sock");
   packageRoot = join(root, "package");
   await mkdir(packageRoot);
   postgresSocket = join(root, ".s.PGSQL.5432");
@@ -117,8 +116,11 @@ beforeEach(async () => {
     socket.on("data", (bytes: Buffer) => received.push(bytes));
     socket.write("HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n");
   });
-  daemon.listen(daemonSocket);
+  daemon.listen(0, "127.0.0.1");
   await Promise.all([once(postgres, "listening"), once(daemon, "listening")]);
+  const address = daemon.address();
+  if (!address || typeof address === "string") throw new Error("Missing test daemon listener");
+  engineUrl = `http://127.0.0.1:${address.port}`;
 });
 
 afterEach(async () => {
@@ -132,7 +134,7 @@ afterEach(async () => {
 
 const start = (db = true) =>
   startExtensionSandbox({
-    dockerSocket: daemonSocket,
+    engineUrl,
     image: IMAGE,
     packageRoot,
     ...(db && { postgresSocket }),
@@ -273,7 +275,7 @@ describe("isolated extension OCI runner", () => {
       { ...sandbox("1", "exited"), Id: "../unrelated" },
     ];
     sweepConflict = true;
-    await sweepExtensionSandboxOrphans(daemonSocket);
+    await sweepExtensionSandboxOrphans(engineUrl);
     const list = new URL(requests[0]?.slice(4) ?? "", "http://docker");
     expect(list.pathname).toBe("/containers/json");
     expect(list.searchParams.get("all")).toBe("true");

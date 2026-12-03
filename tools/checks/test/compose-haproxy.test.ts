@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { checkComposeHaproxy } from "../src/compose-haproxy.js";
+import { checkComposeHaproxy, checkComposeHaproxyRepo } from "../src/compose-haproxy.js";
 
 const dir = fileURLToPath(new URL("../fixtures/compose-haproxy/", import.meta.url));
 const cfg = join(dir, "haproxy.cfg");
@@ -28,12 +28,12 @@ describe("checkComposeHaproxy", () => {
     expect(f.map((x) => x.rule)).toEqual(["compose-haproxy-missing"]);
   });
 
-  it("passes on the repository's compose.yaml", () => {
+  it("requires both copies in the repository's compose file", () => {
     expect(
-      checkComposeHaproxy(
-        join(repoRoot, "docker/compose.yaml"),
-        join(repoRoot, "docker/sandbox-proxy/haproxy.cfg"),
+      checkComposeHaproxy(join(dir, "clean.yaml"), cfg, "extension-engine-proxy-haproxy").map(
+        (finding) => finding.rule,
       ),
-    ).toEqual([]);
+    ).toEqual(["compose-haproxy-missing"]);
+    expect(checkComposeHaproxyRepo(repoRoot)).toEqual([]);
   });
 });

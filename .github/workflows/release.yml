@@ -306,6 +306,7 @@ jobs:
         with:
           context: .
           file: ${{ matrix.target.dockerfile }}
+          target: ${{ matrix.target.target }}
           platforms: linux/${{ matrix.arch }}
           build-args: ${{ matrix.target.roles != '' && format('ROLES={0}', matrix.target.roles) || '' }}
           labels: |
@@ -432,6 +433,7 @@ jobs:
             args+=(--latest=false)
           fi
           notes="Images: ghcr.io/capybara-hq/capybara-{api,worker,gateway,web}:$VERSION
+          Isolated extension runtime: ghcr.io/capybara-hq/capybara-extension-runtime:$VERSION
           Compose: https://github.com/$REPO/blob/$tag/docker/compose.yaml
           Changes: see the CHANGELOG.md of each package at this tag."
           gh release create "$tag" "${args[@]}" --notes "$notes"

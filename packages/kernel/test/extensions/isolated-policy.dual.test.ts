@@ -197,7 +197,7 @@ it("both replicas enforce an approved policy through startup, reclassification a
     });
     for (const _host of hosts) {
       const lane = new IsolatedLanes({
-        sandbox: { dockerSocket: "/engine", image: "test", packageRoot: root },
+        sandbox: { engineUrl: "http://engine-proxy", image: "test", packageRoot: root },
         entry: "index.mjs",
         manifest: staticManifest,
         credential: { login: "unused", url: "postgresql:///db", database: "db" },
