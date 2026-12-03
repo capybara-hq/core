@@ -18,6 +18,7 @@ export { IsolatedRpcError, type IsolatedRpcErrorCode, RpcByteChunk } from "./rpc
 export interface RpcBudget {
   /** Charge a frame before allocating its body or dispatching its method. */
   take(bytes: number): boolean;
+  retryAfter?(bytes: number): number;
 }
 
 /** Bound the number and size of frames admitted over time. */
@@ -35,6 +36,15 @@ export function createRpcBudget({
   let bytes = bytesPerSecond;
   let updated = now();
   return {
+    retryAfter(size) {
+      if (size > bytesPerSecond) return Infinity;
+      return Math.max(
+        1,
+        Math.ceil(
+          Math.max((1 - frames) / framesPerSecond, (size - bytes) / bytesPerSecond) * 1_000,
+        ),
+      );
+    },
     take(size) {
       const current = now();
       const elapsed = Math.max(0, current - updated) / 1_000;
@@ -69,12 +79,14 @@ export type RpcHandler = (
   signal: AbortSignal,
 ) => unknown | Promise<unknown>;
 
+type RpcCloseCause = "transport" | "supervisor" | "grace" | "protocol" | "pressure";
+
 export interface IsolatedRpcOptions {
   limits?: Partial<RpcLimits>;
   budget?: RpcBudget;
   requestBudget?: RpcBudget;
   handle?: RpcHandler;
-  onClose?: (error: IsolatedRpcError) => void;
+  onClose?: (error: IsolatedRpcError, cause: RpcCloseCause) => void;
 }
 
 export interface RpcCallOptions {
@@ -106,6 +118,7 @@ export class IsolatedRpcPeer {
   private lastSent = 0;
   private lastReceived = 0;
   private failure?: IsolatedRpcError;
+  private readTimer?: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly input: Readable,
@@ -120,14 +133,15 @@ export class IsolatedRpcPeer {
     }
     this.budget = options.budget ?? createRpcBudget();
     input.on("data", (bytes: unknown) => this.read(bytes));
-    input.on("end", () => this.close());
-    input.on("close", () => this.close());
-    input.on("error", () => this.close());
-    output.on("finish", () => this.close());
-    output.on("close", () => this.close());
-    output.on("error", () => this.close());
+    const disconnected = () => this.terminate(new IsolatedRpcError("closed"), "transport");
+    input.on("end", disconnected);
+    input.on("close", disconnected);
+    input.on("error", disconnected);
+    output.on("finish", disconnected);
+    output.on("close", disconnected);
+    output.on("error", disconnected);
     if (input.destroyed || input.readableEnded || output.destroyed || output.writableEnded) {
-      this.close();
+      disconnected();
     }
   }
 
@@ -177,7 +191,12 @@ export class IsolatedRpcPeer {
   }
 
   close(error = new IsolatedRpcError("closed")): void {
+    this.terminate(error, "supervisor");
+  }
+
+  private terminate(error: IsolatedRpcError, cause: RpcCloseCause): void {
     if (this.failure) return;
+    clearTimeout(this.readTimer);
     this.failure = error;
     this.body = undefined;
     for (const pending of this.outgoing.values()) {
@@ -190,7 +209,7 @@ export class IsolatedRpcPeer {
     this.input.destroy();
     this.output.destroy();
     try {
-      void Promise.resolve(this.options.onClose?.(error)).catch(() => {});
+      void Promise.resolve(this.options.onClose?.(error, cause)).catch(() => {});
     } catch {
       // A failed supervisor notification cannot reopen the closed channel.
     }
@@ -215,21 +234,23 @@ export class IsolatedRpcPeer {
     } else {
       pending.cancellation = cancellation;
       pending.cleanup();
-      pending.graceTimer = setTimeout(() => this.close(), graceMs);
+      pending.graceTimer = setTimeout(
+        () => this.terminate(new IsolatedRpcError("closed"), "grace"),
+        graceMs,
+      );
       pending.graceTimer.unref();
     }
     this.writeOrClose({ v: VERSION, t: "cancel", id });
   }
 
-  private read(chunk: unknown): void {
+  private read(chunk: unknown, offset = 0): void {
     if (this.closed) return;
     if (!Buffer.isBuffer(chunk)) {
-      this.close(new IsolatedRpcError("invalid"));
+      this.terminate(new IsolatedRpcError("invalid"), "protocol");
       return;
     }
     try {
-      let offset = 0;
-      while (offset < chunk.length && !this.closed) {
+      while (!this.closed && (offset < chunk.length || this.headerLength === HEADER_BYTES)) {
         if (!this.body) {
           const copied = chunk.copy(
             this.header,
@@ -244,7 +265,23 @@ export class IsolatedRpcPeer {
           this.bodyIsBinary = binary;
           if (length === 0 || length > this.limits.frameBytes)
             throw new IsolatedRpcError("invalid");
-          if (!this.budget.take(length + HEADER_BYTES)) throw new IsolatedRpcError("overloaded");
+          const size = length + HEADER_BYTES;
+          if (!this.budget.take(size)) {
+            const wait = this.budget.retryAfter?.(size) ?? Infinity;
+            if (!Number.isFinite(wait)) {
+              this.terminate(new IsolatedRpcError("overloaded"), "pressure");
+              return;
+            }
+            // Keep one unread chunk and let the stream apply backpressure to the attachment.
+            this.input.pause();
+            this.readTimer = setTimeout(() => {
+              this.readTimer = undefined;
+              this.read(chunk, offset);
+              if (!this.readTimer && !this.closed) this.input.resume();
+            }, wait);
+            this.readTimer.unref();
+            return;
+          }
           // Exposed byte views must have an exact-length backing buffer outside Node's slab.
           this.body = this.bodyIsBinary
             ? Buffer.allocUnsafeSlow(length)
@@ -268,7 +305,7 @@ export class IsolatedRpcPeer {
         }
       }
     } catch (error) {
-      this.close(safeError(error, "invalid"));
+      this.terminate(safeError(error, "invalid"), "protocol");
     }
   }
 
@@ -336,7 +373,7 @@ export class IsolatedRpcPeer {
     try {
       this.write(frame);
     } catch (error) {
-      this.close(safeError(error, "failed"));
+      this.terminate(safeError(error, "failed"), "pressure");
     }
   }
 

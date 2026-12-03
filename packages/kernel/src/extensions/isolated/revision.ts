@@ -354,7 +354,7 @@ async function bind(
       throw new IsolatedRpcError("refused");
     }
     // Reserve against the same callback quota before decrypted config or grant queries can queue.
-    const releaseAdmission = quota.admitPreflight(orgId);
+    const releaseAdmission = quota.admitPreflight(orgId, role, setupCheck);
     let config: unknown;
     let grant: IsolatedInvocationGrant | undefined;
     try {

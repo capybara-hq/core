@@ -31,12 +31,23 @@ const CHUNK_BYTES = 64 * 1024;
 const STREAMS_PER_CALL = 4;
 const LOG_INPUT_MAX = 8_192;
 const LOG_MESSAGE_MAX = 1_024;
+const LOG_WINDOW_MS = 1_000;
+const LOG_ORGS_PER_WINDOW = 64;
 
 const LOG_METHODS = {
   "log.info": "info",
   "log.warn": "warn",
   "log.error": "error",
 } as const;
+
+const ACKNOWLEDGED_WRITES = new Set([
+  "kv.set",
+  "kv.del",
+  "kv.incr",
+  "storage.delete",
+  "storage.deletePrefix",
+  "storage.finishPut",
+]);
 
 interface Reader {
   reader: ReadableStreamDefaultReader<Uint8Array>;
@@ -147,7 +158,7 @@ export interface BrokerOptions {
 /** The only route from an isolated process to kernel services. Authority comes from the live call. */
 export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
   const { ctx } = options;
-  let loggedAt = -Infinity;
+  const loggedAt = new Map<string | undefined, number>();
   let modelRequests = 0;
   const readers = new Handles();
   const leases = new Handles();
@@ -456,18 +467,22 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         if (typeof message !== "string" || message.length > LOG_INPUT_MAX || args.length > 2)
           return refuse();
         const now = performance.now();
-        if (now - loggedAt >= 1_000) {
-          loggedAt = now;
-          const level = LOG_METHODS[name as keyof typeof LOG_METHODS];
-          const redacted = options.redactLog?.(message, scope.config) ?? message;
-          // The logger redacts organization secrets in structured values. Keep child text under a
-          // fixed field and discard arbitrary fields that could spoof kernel metadata.
-          ctx.log[level]("Isolated extension log event", {
-            extensionMessage: redacted
-              .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")
-              .slice(0, LOG_MESSAGE_MAX),
-          });
+        if (now - (loggedAt.get(org) ?? -Infinity) < LOG_WINDOW_MS) return;
+        for (const [loggedOrg, at] of loggedAt) {
+          if (now - at < LOG_WINDOW_MS) break;
+          loggedAt.delete(loggedOrg);
         }
+        if (loggedAt.size >= LOG_ORGS_PER_WINDOW) return;
+        loggedAt.set(org, now);
+        const level = LOG_METHODS[name as keyof typeof LOG_METHODS];
+        const redacted = options.redactLog?.(message, scope.config) ?? message;
+        // The logger redacts organization secrets in structured values. Keep child text under a
+        // fixed field and discard arbitrary fields that could spoof kernel metadata.
+        ctx.log[level]("Isolated extension log event", {
+          extensionMessage: redacted
+            .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")
+            .slice(0, LOG_MESSAGE_MAX),
+        });
         return;
       }
       if (scope.mode === "setupCheck") {
@@ -483,7 +498,9 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     const result = await (org === undefined
       ? asPlatform("Dispatch an isolated deployment callback", run)
       : withOrgScope(org, run));
-    if (!options.current() || signal.aborted) return refuse();
+    // The scope was checked before dispatch. Reporting a completed write as refused can cause
+    // the caller to repeat it. Reads and live handles still require current authority.
+    if (!ACKNOWLEDGED_WRITES.has(name) && (!options.current() || signal.aborted)) return refuse();
     return result;
   };
 }

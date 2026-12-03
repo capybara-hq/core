@@ -1955,12 +1955,21 @@ export class ExtensionHost {
     let manifest = a.manifest;
     const name = manifest.name;
     const base = { plugin: name, version: manifest.version, sha256: a.sha256, source: a.source };
-    const failSoft = async (reason: InstallFailureReason, e: unknown): Promise<undefined> => {
+    // Install records are reconciled from PostgreSQL, while declarations need a local retry.
+    const retryLater = () => {
+      if (a.source !== "install") this.pendingActivations.set(name, a);
+    };
+    const failSoft = async (
+      reason: InstallFailureReason,
+      e: unknown,
+      refusedDeclaration = false,
+    ): Promise<undefined> => {
       this.logFailure(name, a.sha256, reason, e, { version: manifest.version });
       await this.writeStatus({ ...base, state: "failed", reason, detail: errMsg(e) });
-      if (a.fatal && a.isolated) {
+      if (a.fatal && a.isolated && refusedDeclaration) {
         throw new Error(`Configured extension ${name} was refused: ${errMsg(e)}`, { cause: e });
       }
+      if (a.isolated) retryLater();
       return undefined;
     };
     // Approved trusted installs may import here. Pending installs use only their static manifest.
@@ -1980,14 +1989,10 @@ export class ExtensionHost {
         assertIsolatedSection(a.isolated.section);
         manifest = isolatedManifestOf(a.isolated.section);
       } catch (error) {
-        return failSoft("import_failed", error);
+        return failSoft("import_failed", error, true);
       }
     }
     const schema = manifest.config?.deployment;
-    // 安装记录每次 converge 都按 PG 重新判定，不进 pendingActivations
-    const retryLater = () => {
-      if (a.source !== "install") this.pendingActivations.set(name, a);
-    };
     const readConfig = !((a.importModule || a.isolated) && decision.action === "pending");
     let raw: unknown;
     try {
@@ -2094,6 +2099,7 @@ export class ExtensionHost {
       return failSoft(
         "setup_failed",
         new Error("The isolated extension supervisor is not configured"),
+        true,
       );
     }
     if (a.isolated) {
@@ -2516,6 +2522,7 @@ export class ExtensionHost {
           !this.closed &&
           this.registry.current(name) === active;
         const authorize = (orgId?: string) => {
+          if (!current()) return Promise.resolve(undefined);
           const scope = orgId === undefined ? { plugin: name } : { plugin: name, orgId };
           const check = async () =>
             current() &&
@@ -2530,6 +2537,7 @@ export class ExtensionHost {
             scope,
             () => (orgId === undefined ? check() : withOrgScope(orgId, check)),
             () => lanes?.revokeOrg(orgId),
+            authority.signal,
           );
         };
         const declared = spec.manifest.permissions?.network ?? [];

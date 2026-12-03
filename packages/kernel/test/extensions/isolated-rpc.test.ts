@@ -69,7 +69,7 @@ describe("isolated extension RPC", () => {
     expect(peer.closed).toBe(false);
     input.write(length.subarray(2));
     await closed.done;
-    expect(onClose).toHaveBeenCalledWith(expect.objectContaining({ code: "invalid" }));
+    expect(onClose).toHaveBeenCalledWith(expect.objectContaining({ code: "invalid" }), "protocol");
     expect(handle).not.toHaveBeenCalled();
   });
 
@@ -162,6 +162,24 @@ describe("isolated extension RPC", () => {
     if (!(result instanceof RpcByteChunk)) throw new Error("Expected bytes");
     expect(result.metadata).toEqual({ eof: false });
     expect(Buffer.from(result.bytes)).toEqual(Buffer.from(original.subarray(1)));
+  });
+
+  it("backpressures binary replies while the ingress bucket refills", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const reply = new RpcByteChunk({ eof: false }, new Uint8Array(220));
+    const budget = createRpcBudget({ framesPerSecond: 32, bytesPerSecond: 400 });
+    const { caller, one } = pair(() => reply, { budget });
+    await expect(caller.call("test.first", null)).resolves.toMatchObject({
+      metadata: reply.metadata,
+    });
+    const second = caller.call("test.second", null);
+    const expected = expect(second).resolves.toMatchObject({ metadata: reply.metadata });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(one.isPaused()).toBe(true);
+    expect(caller.closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expected;
+    expect(one.isPaused()).toBe(false);
   });
 
   it("rejects deeply nested payloads before dispatch", () => {

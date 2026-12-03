@@ -55,7 +55,7 @@ export class ExtensionSandboxError extends Error {
 
 /** The daemon may have accepted create or start before its response arrived. */
 export class ExtensionSandboxUnconfirmedCleanupError extends ExtensionSandboxError {
-  constructor() {
+  constructor(readonly retryRemove: () => Promise<void>) {
     super("The isolated sandbox could not be confirmed removed");
   }
 }
@@ -469,7 +469,7 @@ export async function startExtensionSandbox(
     try {
       await engine.remove(id);
     } catch {
-      throw new ExtensionSandboxUnconfirmedCleanupError();
+      throw new ExtensionSandboxUnconfirmedCleanupError(() => engine.remove(id));
     }
     throw error;
   }

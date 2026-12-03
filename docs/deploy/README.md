@@ -849,10 +849,15 @@ Provision each dedicated login and schema with the tenancy operator procedure be
 Without a healthy supervisor or a verified dedicated database identity, third-party code remains
 unavailable. The bundled bootstrap pins and verified official marketplace packages run through
 the existing trusted path. An approved policy remains required even when its extension cannot
-activate. Broker grants are checked once per invocation. Replacement and revocation fence
-in-flight broker work immediately on replicas that receive the change and retire the affected
-lanes, including their database gates. Periodic reconcile revalidates active grants to recover
-missed notifications.
+activate. A newly enabled policy denies protected calls during the extension's cold isolated
+start and continues denying if admission refuses the isolated revision. An Engine outage, missing
+image or failed sandbox registration marks a configured extension failed and schedules it for
+retry on reconciliation. A refused declaration still fails startup.
+
+Each replica caches broker grants by running instance and org. A cold grant checks PostgreSQL.
+Effective config is resolved separately for each call. Replacement and revocation fence in-flight
+broker work on replicas that receive the change and retire affected lanes and their database
+gates. Periodic reconciliation revalidates cached grants, including idle ones.
 
 #### Engine API policy
 

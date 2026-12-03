@@ -119,6 +119,7 @@ Only `capybara migrate` checks the PostgreSQL version, though, so keep the Job.
 The startup config's `extensions` (`CAPYBARA_EXTENSIONS`) accepts local packed `.tgz` paths and file
 URLs. These declarations use the [isolated tier](README.md#supervised-third-party-extensions) and appear read-only
 in the admin console. A refused approved declaration fails startup and identifies the extension.
+A runtime sandbox failure marks the extension failed and retries it on reconciliation.
 Changing the list requires a restart. An install record for a declared name returns
 `extension.config_declared`. To move one:
 

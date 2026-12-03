@@ -263,6 +263,36 @@ it("keeps a sibling callback and serving lane alive when a cancelled callback se
   expect(created.filter((lane) => lane.org === "a")).toHaveLength(1);
 });
 
+it("opens a cold lane after another organization's cancellation grace expires", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const onCrash = vi.fn();
+  const lanes = supervisor(new IsolatedExtensionQuota(), "revision-a", onCrash);
+  await lanes.register();
+  const started = gate();
+  const release = gate();
+  handleInvocation = async (_method, payload) => {
+    const [name] = (payload as Request).args;
+    if (name === "hung") {
+      started.resolve();
+      await release.promise;
+    }
+    return name;
+  };
+  const stop = new AbortController();
+  const hung = lanes.invoke("run", ["hung"], org("a", "api", stop.signal));
+  const cancelled = expect(hung).rejects.toMatchObject({ code: "cancelled" });
+  await started.promise;
+  try {
+    stop.abort();
+    await vi.advanceTimersByTimeAsync(250);
+    await cancelled;
+    await expect(lanes.invoke("run", ["cold"], org("b"))).resolves.toBe("cold");
+    expect(onCrash).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+  }
+});
+
 it("backs off a crashed revision without blocking a different revision", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const quota = new IsolatedExtensionQuota();
@@ -282,7 +312,7 @@ it("backs off a crashed revision without blocking a different revision", async (
   await expect(retry.register()).resolves.toEqual([]);
 });
 
-it("bounds each organization's queue and rotates admission across organizations", async () => {
+it("bounds each role queue and rotates admission across organizations", async () => {
   const lanes = supervisor();
   await lanes.register();
   const ready = gate();
@@ -305,6 +335,7 @@ it("bounds each organization's queue and rotates admission across organizations"
   const first = lanes.invoke("run", ["e-api"], org("e"));
   const second = lanes.invoke("run", ["e-worker"], org("e", "worker"));
   const third = lanes.invoke("run", ["e-worker-2"], org("e", "worker"));
+  const sameRole = Array.from({ length: 3 }, (_, index) => lanes.invoke("run", [index], org("e")));
   const other = lanes.invoke("run", ["f"], org("f"));
   try {
     await expect(lanes.invoke("run", ["overflow"], org("e"))).rejects.toMatchObject({
@@ -319,8 +350,105 @@ it("bounds each organization's queue and rotates admission across organizations"
     expect(newcomers.slice(0, 2).map((lane) => lane.org)).toEqual(["e", "f"]);
   } finally {
     for (const held of active.values()) held.resolve();
-    await Promise.allSettled([...running, first, second, third, other]);
+    await Promise.allSettled([...running, first, second, third, ...sameRole, other]);
   }
+});
+
+it("admits eight simultaneous calls to a warm lane without consuming its queue", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  await lanes.invoke("run", ["warm"], org("a"));
+  const args = Array.from({ length: 8 }, (_, index) => index);
+  const wave = args.map((index) => lanes.invoke("run", [index], org("a")));
+  await expect(Promise.all(wave)).resolves.toEqual(args);
+});
+
+it("admits an organization's worker call behind an API waiter", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const lanes = supervisor();
+  await lanes.register();
+  await lanes.invoke("run", ["worker"], org("a", "worker"));
+  const started = Array.from({ length: 8 }, gate);
+  const reset = gate();
+  handleInvocation = async (_method, payload) => {
+    const [arg] = (payload as Request).args;
+    if (typeof arg === "number") {
+      started[arg]?.resolve();
+      await reset.promise;
+    }
+    return arg;
+  };
+  const active = [];
+  for (const [index, entered] of started.entries()) {
+    active.push(lanes.invoke("run", [index], org("a")));
+    await entered.promise;
+  }
+  const waiting = lanes.invoke("run", ["api"], org("a"));
+  let reply: unknown;
+  const worker = lanes.invoke("run", ["worker"], org("a", "worker")).then((value) => {
+    reply = value;
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reply).toBe("worker");
+  } finally {
+    reset.resolve();
+    await Promise.allSettled([...active, waiting, worker]);
+  }
+});
+
+it("queues concurrent setup checks in the reserved process slot", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const lanes = supervisor();
+  await lanes.register();
+  const started = gate();
+  const release = gate();
+  handleInvocation = async (_method, payload) => {
+    const [name] = (payload as Request).args;
+    if (name === "first") {
+      started.resolve();
+      await release.promise;
+    }
+    return name;
+  };
+  const first = lanes.invoke("check", ["first"], { orgId: "a", mode: "setupCheck" });
+  await started.promise;
+  const queued = lanes.invoke("check", ["second"], { orgId: "b", mode: "setupCheck" });
+  void queued.catch(() => {});
+  release.resolve();
+  await expect(first).resolves.toBe("first");
+  await vi.advanceTimersByTimeAsync(500);
+  await expect(queued).resolves.toBe("second");
+});
+
+it("returns the control process allowance after a failed removal recovers", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const start = vi.mocked(startExtensionSandbox).getMockImplementation();
+  if (!start) throw new Error("Expected a sandbox fixture");
+  const remove = vi.fn<() => Promise<void>>();
+  remove
+    .mockRejectedValueOnce(new Error("Engine unavailable"))
+    .mockRejectedValueOnce(new Error("Engine unavailable"))
+    .mockRejectedValueOnce(new Error("Engine unavailable"))
+    .mockResolvedValue(undefined);
+  vi.mocked(startExtensionSandbox).mockImplementationOnce(async (options) => {
+    const sandbox = await start(options);
+    return {
+      ...sandbox,
+      close: async () => {
+        await sandbox.close();
+        await remove();
+      },
+    };
+  });
+  const lanes = supervisor();
+  await lanes.register();
+  const setup = lanes.invoke("check", ["ready"], { orgId: "a", mode: "setupCheck" });
+  const completed = expect(setup).resolves.toBe("ready");
+  void completed.catch(() => {});
+  await vi.advanceTimersByTimeAsync(2_001);
+  await completed;
+  expect(remove).toHaveBeenCalledTimes(4);
 });
 
 it("rejects excess ingress on its own lane and preserves another organization's capacity", async () => {
@@ -471,7 +599,7 @@ it("rechecks a queued cold organization when an abandoned startup becomes idle",
   }
 });
 
-it("inherits the ingress allowance of a reused serving slot", async () => {
+it("gives a reused serving slot its own ingress allowance", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const lanes = supervisor();
   await lanes.register();
@@ -502,7 +630,7 @@ it("inherits the ingress allowance of a reused serving slot", async () => {
   for (const name of ["a", "b", "c", "d"]) await lanes.invoke("run", [name], org(name));
   const replacement = lanes.invoke("run", ["e"], org("e"));
   await vi.advanceTimersByTimeAsync(250);
-  await expect(replacement).resolves.toBe("overloaded");
+  await expect(replacement).resolves.toBe("e");
 });
 
 it("revokes an idle organization's gate immediately and leaves other lanes available", async () => {

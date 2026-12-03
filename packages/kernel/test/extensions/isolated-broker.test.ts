@@ -6,6 +6,7 @@ import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { currentScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
+import { MemoryObjectStore } from "../storage/memory-store.js";
 
 const current = new AbortController();
 const lookup = vi.fn(async () => currentScope());
@@ -34,25 +35,26 @@ const ctx = {
   hasEffectQueue: (name: string) => name === "registered",
   outbox: { add: owe },
 } as unknown as KernelExtensionContext;
-const broker = createIsolatedBroker({
-  ctx,
-  plugin: "isolated-fixture",
-  current: allow,
-  network,
-  effects: () => {
-    throw new Error("No effects in this fixture");
-  },
-  keys: () => {
-    throw new Error("No keyring in this fixture");
-  },
-});
 const org: Invocation = { mode: "org", orgId: "org-a" };
+let broker: ReturnType<typeof createIsolatedBroker>;
 
 beforeEach(() => {
   vi.clearAllMocks();
   allow.mockReturnValue(true);
   network.mockResolvedValue(false);
   logs.length = 0;
+  broker = createIsolatedBroker({
+    ctx,
+    plugin: "isolated-fixture",
+    current: allow,
+    network,
+    effects: () => {
+      throw new Error("No effects in this fixture");
+    },
+    keys: () => {
+      throw new Error("No keyring in this fixture");
+    },
+  });
 });
 
 it("uses the admitted organization and refuses an organization supplied by the child", async () => {
@@ -94,6 +96,54 @@ it("denies setup writes, stale admission and undeclared network calls", async ()
 it("keeps keys scoped to the admitted organization", async () => {
   await broker("broker.kv.set", ["key", "value", { ttlSeconds: 10 }], org, current.signal);
   expect(put).toHaveBeenCalledWith("org-a:key", "value", { ttlSeconds: 10 });
+});
+
+it("acknowledges a completed KV write when its revision is revoked during the write", async () => {
+  put.mockImplementationOnce(async () => {
+    allow.mockReturnValue(false);
+  });
+  await expect(
+    broker("broker.kv.set", ["key", "value", { ttlSeconds: 10 }], org, current.signal),
+  ).resolves.toBeUndefined();
+  await expect(
+    broker("broker.kv.set", ["key", "new value", { ttlSeconds: 10 }], org, current.signal),
+  ).rejects.toMatchObject({ code: "refused" });
+  expect(put).toHaveBeenCalledTimes(1);
+});
+
+it("returns the storage receipt when cancellation races with a completed upload", async () => {
+  const finish = new AbortController();
+  const store = new MemoryObjectStore();
+  putObject.mockImplementationOnce(async (_orgId, key, body, options) => {
+    const receipt = await store.put(key, body, options);
+    finish.abort();
+    return receipt;
+  });
+  const contentType = "application/octet-stream";
+  const bytes = new Uint8Array([1, 2, 3]);
+  const id = await broker(
+    "broker.storage.openPut",
+    ["org-a", "key", { contentType }],
+    org,
+    current.signal,
+  );
+  await broker("broker.storage.write", [id, bytes], org, current.signal);
+  await expect(broker("broker.storage.finishPut", [id], org, finish.signal)).resolves.toEqual({
+    key: "key",
+    size: 3,
+    contentType,
+  });
+  expect(store.objects.get("key")?.data).toEqual(bytes);
+});
+
+it("withholds read data if the revision is revoked before the read returns", async () => {
+  lookup.mockImplementationOnce(async () => {
+    allow.mockReturnValue(false);
+    return currentScope();
+  });
+  await expect(
+    broker("broker.people.get", [{ orgId: "org-a" }], org, current.signal),
+  ).rejects.toMatchObject({ code: "refused" });
 });
 
 it("returns large model results using bounded binary pulls under the admitted handle", async () => {
@@ -180,6 +230,20 @@ it("logs bounded, redacted messages at their reported severity", async () => {
   expect(entry.extensionMessage.length).toBeLessThanOrEqual(1024);
   expect(entry.extensionMessage).not.toContain("\n");
   expect(logs[0]).not.toMatch(/arbitrary|spoofed|org-credential-value/);
+});
+
+it("throttles repeated logs for one organization without suppressing another organization's logs", async () => {
+  for (const [orgId, message] of [
+    ["log-org-a", "First organization's log"],
+    ["log-org-a", "Repeated log"],
+    ["log-org-b", "Second organization's log"],
+  ] as const) {
+    await broker("broker.log.info", [message], { mode: "org", orgId }, current.signal);
+  }
+  expect(logs.map((line) => JSON.parse(line).extensionMessage)).toEqual([
+    "First organization's log",
+    "Second organization's log",
+  ]);
 });
 
 it("refuses malformed log entries without recording child data", async () => {

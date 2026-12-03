@@ -56,62 +56,145 @@ export interface IsolatedRevocation {
   orgId?: string;
 }
 
-interface ActiveGrant extends IsolatedRevocation {
+interface CachedGrant {
   abort: AbortController;
   check: () => Promise<boolean>;
-  admitted: boolean;
   onRevoked: () => void;
+  pending?: Promise<boolean>;
+  checkedUntil: number;
+  calls: number;
 }
 
-/** Replica-local authority for callbacks that passed the deployment and org checks. */
+interface InstanceGrants {
+  plugin: string | undefined;
+  orgs: Map<string | undefined, CachedGrant>;
+}
+
+const MAX_GRANTS_PER_INSTANCE = 128;
+const GRANT_TTL_MS = 60_000;
+const REVALIDATION_BATCH = 8;
+
+/** Replica-local cache of authority checked against deployment and org state. */
 export class IsolatedInvocationGrants {
-  private readonly active = new Set<ActiveGrant>();
+  private readonly instances = new Map<AbortSignal, InstanceGrants>();
+  private revalidating: Promise<void> | undefined;
 
   async issue(
-    scope: IsolatedRevocation,
-    check: ActiveGrant["check"],
-    onRevoked: () => void = () => {},
+    { plugin, orgId }: IsolatedRevocation,
+    check: CachedGrant["check"],
+    onRevoked: CachedGrant["onRevoked"] | undefined,
+    instance: AbortSignal,
   ): Promise<IsolatedInvocationGrant | undefined> {
-    const entry = { ...scope, abort: new AbortController(), check, admitted: false, onRevoked };
-    this.active.add(entry);
-    const release = () => {
-      this.active.delete(entry);
-      entry.abort.abort();
-    };
-    try {
-      if ((await check()) && !entry.abort.signal.aborted) {
-        entry.admitted = true;
-        return { signal: entry.abort.signal, release };
-      }
-    } catch (error) {
-      release();
-      throw error;
+    if (instance.aborted) return undefined;
+    let bucket = this.instances.get(instance);
+    if (!bucket) {
+      bucket = { plugin, orgs: new Map() };
+      const { orgs } = bucket;
+      this.instances.set(instance, bucket);
+      instance.addEventListener(
+        "abort",
+        () => {
+          this.instances.delete(instance);
+          for (const grant of orgs.values()) grant.abort.abort();
+          orgs.clear();
+        },
+        { once: true },
+      );
     }
-    release();
-    return undefined;
+    const { orgs } = bucket;
+    let entry = orgs.get(orgId);
+    if (entry) {
+      // Move it to the back so an idle least recently used grant is the first eviction candidate.
+      orgs.delete(orgId);
+    } else {
+      if (orgs.size >= MAX_GRANTS_PER_INSTANCE) {
+        for (const [key, idle] of orgs) {
+          if (idle.calls !== 0 || idle.pending) continue;
+          orgs.delete(key);
+          break;
+        }
+        if (orgs.size >= MAX_GRANTS_PER_INSTANCE) return undefined;
+      }
+      entry = {
+        abort: new AbortController(),
+        check,
+        onRevoked: onRevoked ?? (() => {}),
+        checkedUntil: 0,
+        calls: 0,
+      };
+    }
+    orgs.set(orgId, entry);
+    if (Date.now() >= entry.checkedUntil && !(await this.validate(orgs, orgId, entry))) {
+      return undefined;
+    }
+    if (entry.abort.signal.aborted) return undefined;
+    const call = new AbortController();
+    entry.calls += 1;
+    return {
+      signal: AbortSignal.any([entry.abort.signal, call.signal]),
+      release: () => {
+        if (call.signal.aborted) return;
+        entry.calls -= 1;
+        call.abort();
+      },
+    };
   }
 
   revoke({ plugin, orgId }: IsolatedRevocation): void {
-    for (const entry of this.active) {
-      if (
-        (plugin === undefined || entry.plugin === plugin) &&
-        (orgId === undefined || entry.orgId === orgId)
-      ) {
+    for (const bucket of this.instances.values()) {
+      if (plugin !== undefined && plugin !== bucket.plugin) continue;
+      for (const [key, entry] of bucket.orgs) {
+        if (orgId !== undefined && orgId !== key) continue;
+        bucket.orgs.delete(key);
         entry.abort.abort();
-        this.active.delete(entry);
       }
     }
   }
 
-  /** Recover from missed bus notifications without querying on every broker frame. */
-  async revalidate(): Promise<void> {
-    await Promise.all(
-      [...this.active].map(async (entry) => {
-        if (!entry.admitted || (await entry.check().catch(() => false))) return;
-        entry.abort.abort();
-        this.active.delete(entry);
-        entry.onRevoked();
-      }),
+  /** Recheck retained grants, including idle lanes, when periodic reconciliation fires. */
+  revalidate(): Promise<void> {
+    this.revalidating ??= this.revalidateRetained().finally(() => {
+      this.revalidating = undefined;
+    });
+    return this.revalidating;
+  }
+
+  private async revalidateRetained(): Promise<void> {
+    const entries = [...this.instances.values()].flatMap(({ orgs }) =>
+      [...orgs].map(([orgId, entry]) => ({ orgs, orgId, entry })),
     );
+    for (let i = 0; i < entries.length; i += REVALIDATION_BATCH) {
+      await Promise.all(
+        entries.slice(i, i + REVALIDATION_BATCH).map(({ orgs, orgId, entry }) => {
+          if (entry.checkedUntil === 0 || orgs.get(orgId) !== entry) return false;
+          return this.validate(orgs, orgId, entry);
+        }),
+      );
+    }
+  }
+
+  private validate(
+    orgs: InstanceGrants["orgs"],
+    orgId: string | undefined,
+    entry: CachedGrant,
+  ): Promise<boolean> {
+    if (entry.pending) return entry.pending;
+    const checkedUntil = Date.now() + GRANT_TTL_MS;
+    entry.pending = Promise.resolve()
+      .then(entry.check)
+      .catch(() => false)
+      .then((allowed) => {
+        delete entry.pending;
+        if (entry.abort.signal.aborted) return false;
+        if (allowed) {
+          entry.checkedUntil = checkedUntil;
+          return true;
+        }
+        orgs.delete(orgId);
+        entry.abort.abort();
+        entry.onRevoked();
+        return false;
+      });
+    return entry.pending;
   }
 }

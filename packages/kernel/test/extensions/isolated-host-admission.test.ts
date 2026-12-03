@@ -4,15 +4,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
-import { expect, it } from "vitest";
-import { startKernelApp } from "../../src/app.js";
+import { expect, it, vi } from "vitest";
+import { closeKernelApp, startKernelApp } from "../../src/app.js";
+import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import {
   readConfiguredExtensionPackage,
   stageConfiguredExtensionPackage,
 } from "../../src/extensions/isolated/configured-package.js";
+import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { createLogger } from "../../src/log.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
+
+vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
 
 it("stages a validated snapshot after its source archive is replaced", async () => {
   const root = await mkdtemp(join(tmpdir(), "capybara-isolated-snapshot-"));
@@ -99,6 +105,69 @@ throw new Error("The fixture must be supervised before execution");`,
     ).toBe(true);
     await expect(readFile(evaluated)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
+    await Promise.all([postgres.stop(), redis.stop(), rm(root, { recursive: true, force: true })]);
+  }
+});
+
+it("starts the kernel when a declared extension's sandbox fails and retries on reconcile", async () => {
+  const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  const root = await mkdtemp(join(tmpdir(), "capybara-isolated-retry-"));
+  const archive = join(root, "fixture.tgz");
+  const name = "isolated-retry";
+  const resolve = ConfiguredExtensionDbIdentity.prototype.resolve;
+  const identity = vi
+    .spyOn(ConfiguredExtensionDbIdentity.prototype, "resolve")
+    .mockImplementation(function (this: ConfiguredExtensionDbIdentity, plugin) {
+      const resolved = resolve.call(this, plugin);
+      return plugin === name ? { ...resolved, dedicated: true } : resolved;
+    });
+  let engineReady = false;
+  const revision = vi.mocked(isolatedRevision).mockImplementation(async ({ manifest }) => {
+    if (!engineReady) throw new Error("Engine temporarily unavailable");
+    return { ...manifest, setup() {} };
+  });
+  let app: Awaited<ReturnType<typeof startKernelApp>> | undefined;
+  try {
+    await writeFile(archive, await pluginTgz({ manifest: { name }, extension: { entry: "" } }));
+    app = await startKernelApp(
+      runConfig(
+        { pg: postgres.url, redis: redis.url },
+        {
+          extensions: [archive],
+          extensionHost: {
+            dir: join(root, "cache"),
+            isolation: {
+              dockerSocket: join(root, "engine.sock"),
+              postgresSocket: join(root, "postgres"),
+              socketDir: join(root, "sockets"),
+              image: `sha256:${"0".repeat(64)}`,
+            },
+          },
+          roles: ["api"],
+        },
+      ),
+      { env: {} },
+      { signals: new EventEmitter() },
+    );
+    const { db } = app.get(KernelDb);
+    const status = () =>
+      db
+        .selectFrom("extension_replica_status")
+        .select(["state", "reason", "detail"])
+        .where("plugin", "=", name)
+        .executeTakeFirstOrThrow();
+    expect(await status()).toMatchObject({
+      state: "failed",
+      reason: "setup_failed",
+      detail: "Engine temporarily unavailable",
+    });
+    engineReady = true;
+    await app.get(ExtensionHost).converge();
+    expect(await status()).toMatchObject({ state: "loaded" });
+  } finally {
+    if (app) await closeKernelApp(app);
+    identity.mockRestore();
+    revision.mockRestore();
     await Promise.all([postgres.stop(), redis.stop(), rm(root, { recursive: true, force: true })]);
   }
 });
