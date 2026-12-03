@@ -286,7 +286,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
               ).rows,
           )
           .toEqual(
-            ["context", "event", "queue", "route", "tool"].map((boundary) => ({
+            ["context", "durable-queue", "event", "queue", "route", "tool"].map((boundary) => ({
               boundary,
               label,
             })),

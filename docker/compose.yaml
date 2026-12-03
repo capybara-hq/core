@@ -416,7 +416,7 @@ services:
   # CAPYBARA_SANDBOX__IMAGE and the plugin's egressProxyImage.
   sandbox-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#51e2cc85e7d660867500f23259d883459bd2609f:plugins/device-docker/image
+    build: https://github.com/capybara-hq/plugins.git#d5b799da18c7ca44e3b97f9bc13dae6b61495dfd:plugins/device-docker/image
     image: capybara-sandbox:latest
     command: ["true"]
     restart: "no"
@@ -424,7 +424,7 @@ services:
 
   sandbox-egress-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#51e2cc85e7d660867500f23259d883459bd2609f:plugins/device-docker/egress-proxy
+    build: https://github.com/capybara-hq/plugins.git#d5b799da18c7ca44e3b97f9bc13dae6b61495dfd:plugins/device-docker/egress-proxy
     image: capybara-sandbox-egress:latest
     command: ["node", "-e", "0"]
     restart: "no"
