@@ -1,5 +1,14 @@
 # @capybara-hq/plugin-model-fake
 
+## 0.1.0-rc.101
+
+### Patch Changes
+
+- 32508f2: Publish the remaining core packages through npm trusted publishing.
+- Updated dependencies [5a1a152]
+- Updated dependencies [32508f2]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.100
+
 ## 0.1.0-rc.100
 
 ### Patch Changes

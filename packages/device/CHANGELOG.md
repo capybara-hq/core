@@ -1,5 +1,11 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.56
+
+### Patch Changes
+
+- 32508f2: Publish the remaining core packages through npm trusted publishing.
+
 ## 0.1.0-rc.55
 
 ### Patch Changes

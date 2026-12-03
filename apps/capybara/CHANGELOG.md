@@ -1,5 +1,19 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.164
+
+### Minor Changes
+
+- 27fcc44: Hold conversations with local agents on the web: the new conversation page picks a local agent
+  with its device and options, the conversation page renders the mirrored messages, activity,
+  requests (answered in place; more than two choices stack on compact) and turns, and the sidebar
+  groups them per target with their working and waiting state.
+
+### Patch Changes
+
+- Updated dependencies [27fcc44]
+  - @capybara-hq/kernel@0.1.0-rc.136
+
 ## 0.1.0-rc.163
 
 ### Patch Changes
