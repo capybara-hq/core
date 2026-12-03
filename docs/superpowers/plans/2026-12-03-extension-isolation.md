@@ -1,7 +1,8 @@
 # Extension isolation and durable delivery implementation plan
 
-> **Approval gate.** Execute only after the coordinator and maintainer approve the
-> [design](../specs/2026-12-03-extension-isolation-design.md) and this plan.
+> **Review status.** Draft incorporating the maintainer decisions of 2026-12-03.
+> Batch 4 includes implementation of the isolated host after approval of this
+> [design](../specs/2026-12-03-extension-isolation-design.md) and plan.
 
 **Goal.** Admit official extensions in process based on verified release identity, isolate
 third-party code, and give extensions durable kernel effects that can follow their own commits.
@@ -13,16 +14,16 @@ extension-local commit handoff and the existing kernel outbox for delivery.
 
 ## Global constraints
 
-- Base identity work on [tenancy plan §3–5](2026-12-01-db-roles-tenancy.md). #1251 is merged.
-  Confirm §3b's resolver, scope-aware pools and migration sessions plus §3c's migration lint
-  before taking over schema ownership. Schedule this work against the official policy releases
-  in §4 and enforcement in §5.
+- Base identity work on [tenancy plan §3–5](2026-12-01-db-roles-tenancy.md). #1251 (§3a) is
+  merged. Batch 2 owns §3b's shared login, `ExtensionDbIdentity` and scope-aware pools, then
+  §3c's migration lint and §4's policy releases and bootstrap pins. Task 3 builds on §3b and
+  coordinates with §3c and §4. Run final enforcement under §5 with the new identities.
 - Edit applied migrations only by adding later migration files. Allocate migration numbers
   against freshly fetched main. Use the published SDK and plugin toolchain across repositories.
   Update the SDK API report and include the changeset when publishing the durable surface.
 - Keep existing job payloads readable with zero new required fields. Carry receipts,
   scheduling and authority in durable records and the RPC envelope. Use stable BullMQ IDs
-  without colons. Remove superseded workers after the fenced conversion.
+  without colons. Remove superseded workers after the fenced switch.
 - No new route is required for this design. If one is added, pair its exported schemas with
   the corresponding Platform operation or record a reasoned exclusion. Reuse the existing
   extension status, audit and dead-letter surfaces. Run `pnpm check:platform-ops` and
@@ -32,44 +33,43 @@ extension-local commit handoff and the existing kernel outbox for delivery.
   mechanical changes. Each PR runs `pnpm verify --fast` and affected tests. Register new unit
   and container tests in the portfolio. Run cross-replica coverage in the container project.
 
-## 1. Publish official packages from an approved publisher
+## 1. Keep official releases automatic with OIDC
 
-**Repo and files.** Plugins `.github/workflows/release.yml`, release workflow tests, marketplace
-release metadata and release documentation. Core verifier work in Task 2 can proceed against
-captured fixture bundles.
+**Repo and files.** Core and plugins `.github/workflows/release.yml`, workflow tests, package
+publishing settings and release documentation. Task 2 can use fixture bundles from this workflow.
 
-- Require protected main review of code and version PRs by two distinct authorized reviewers.
-  Require protected environment approval for the publishing job for the exact main SHA.
-  The versioning and dry-run jobs get no publish authority. Restrict the npm trusted publisher
-  to the official workflow and environment and retire broad publish tokens. Record the
-  package-specific enrollment process for new packages.
-- Capture successful verification fixtures from the protected workflow. Record repository and
-  owner IDs, workflow identity and ref, issuer, npm package identity, subject digest and publish
-  attestation. Identify pinned packages that need a republish before enforcement.
-- Verify workflow tests forbid alternate refs and token or environment bypasses. Use an
-  authorized dry run and a subsequent planned release to confirm the environment approval
-  and evidence. Require review of repository and npm settings as well as workflow YAML.
+- Remove the `NPM_TOKEN` and `NODE_AUTH_TOKEN` fallback from both workflows and retire the
+  relevant publish token and access. Keep the automatic protected-main publication path with
+  provenance. Bind npm trusted publishers to the official repo and workflow for each package.
+  Require a working OIDC enrollment before a package enters automated official publishing.
+- Record the 2026-12-03 governance decision. Two-reviewer protection for code and
+  release-version PRs takes effect when a second maintainer exists.
+- Capture signed provenance and publish attestation fixtures. Verify workflow tests reject
+  publish from another ref, missing provenance or any token fallback. Confirm the next
+  authorized automatic release produces verifiable publisher proof.
 
-## 2. Verify publisher proof at every admission path
+## 2. Verify publisher proof when pins are made and at marketplace admission
 
-**Repo and files.** Core `packages/kernel/src/packages/provenance.ts`, extension installs and
-bootstrap loaders, catalog import/upgrade and package review types, bootstrap checks and tests.
+**Repo and files.** Core `packages/kernel/src/packages/provenance.ts`, catalog import and
+upgrade services, package review types, bootstrap loader, `tools/checks/src/cli/bootstrap.ts`
+and the bootstrap network CI step in `.github/workflows/ci.yml`.
 
-- Introduce an internal verified publisher result bound to package name/version, SHA-512,
-  attestation subject, signed workflow identity and policy version. Verify with a maintained
-  Sigstore verifier and trusted npm publish identity. Fetch through existing bounded registry
-  networking. Keep the existing static review and compare the review digest and trust proof again
-  at confirmation. Audit admission by exact revision.
-- Identify trusted official sources in kernel-owned policy. Send extra-manifest, local
-  declarations and other marketplace code to isolated admission. Reject a failed protected
-  official proof before loading SQL or code. Keep code-free org imports at the existing gate.
-  Land verification and fixture checks before switching bootstrap and the trusted loader
-  to require verified proof.
-- Test correct signed fixtures, tampered bytes/envelopes, wrong repository ID, issuer, workflow,
-  ref, version, registry publish identity, absent or unreachable proof, and official-name
-  impersonation through alternate imports. Confirm the previous verified upgrade stays live
-  when permitted. Run bootstrap checks and fresh application startup with every pinned
-  artifact after Task 7 updates the pins.
+- Verify publisher result against the bundled trusted root with signed npm package identity,
+  SHA-512, attestation subject, signed workflow identity and policy version. Fetch online
+  evidence through the existing bounded registry networking at official marketplace import
+  and upgrade. Bind proof to the reviewed revision and recheck the candidate at confirmation.
+  Preserve code-free org imports.
+- Use the same verifier in `check:bootstrap` pin creation and CI. Require verification for
+  new or changed official pins, including pins generated by release automation. Keep the
+  offline manifest check. At runtime, require approved bootstrap pins and matching artifact
+  bytes, including from configured mirrors or caches. Preserve required/later-builtin
+  startup behavior. Extra-manifest, local and other marketplace code use isolated admission.
+- Test tampered bytes/envelopes, wrong issuer, repository ID, workflow, ref, version, registry
+  publish identity, absent or unreachable proof, and official-name impersonation. CI must
+  block a changed pin without proof. Verify marketplace upgrade fails before code or SQL
+  runs when proof is missing and leaves the previous verified release active where permitted.
+  Verify bootstrap startup from mirrored or cached artifacts with the attestation endpoint
+  unreachable.
 
 ## 3. Transfer extension database identities
 
@@ -78,8 +78,11 @@ bootstrap loaders, catalog import/upgrade and package review types, bootstrap ch
 database tests. Use the tenancy plan's deployed prerequisites and operator workflow.
 
 - Implement individually authenticated `ExtensionDbIdentity.resolve(extensionName)` with
-  one-shot provisioning and a restricted credential resolver. Update catalog, config-declared,
-  journal and downgrade paths. Keep coordination, migration and scoped runtime connections
+  one-shot provisioning and a restricted credential resolver for both trust tiers. Set each
+  login's `CONNECTION LIMIT`, `statement_timeout`, `idle_in_transaction_session_timeout`
+  and `temp_file_limit`. Coordinate aggregate pool sizing across replicas, roles and org lanes.
+  Enforce the external session watchdog independently of SQL defaults. Update catalog,
+  config-declared, journal and downgrade paths. Keep coordination, migration and scoped runtime connections
   distinct. Reserve an operator-owned outbox contract table in each plugin schema and only narrow
   insert and relay grants for the identities that need them.
 - Fence and drain installs, sessions and pools across roles before transfer. Transfer schema,
@@ -89,8 +92,9 @@ database tests. Use the tenancy plan's deployed prerequisites and operator workf
 - Container coverage uses real independent logins and an existing shared-owned schema. Prove
   only the selected schema and journal transfer, both other plugin and kernel data are refused,
   expected pgvector usage succeeds, and pooled scopes work under FORCE RLS. Include failed
-  migration, unexpected owner, stale sessions, rotation and resource release. Test sanctioned
-  privileges separately from trust-tier checks.
+  migration, unexpected owner, stale sessions, rotation, provisioned limits, independent
+  session budget enforcement and resource release. Test sanctioned privileges separately
+  from trust-tier checks.
 
 ## 4. Ship the durable SDK contract and kernel relay
 
@@ -105,19 +109,24 @@ and admin outbox tests. Land this on the trusted tier before the isolated runner
   optional absolute `runAt`, and inbox resolution by recipient and post key. Define both
   runtime validation and public SDK type coverage. Update existing direct callers in core
   to supply a key and release the SDK without an old-format overload.
-- Add bounded effect preparation, kernel-signed handoff envelopes, independent append on
-  the caller's local transaction, worker ingestion and the kernel receipt keyed by extension,
-  org, kind and idempotency key. Reserve a kernel migration authorization for Task 6,
-  bound to the reviewed Collab revision and migration, with no general actor impersonation
-  capability. Reuse trigger cause validation, existing delivery services and outbox
-  dead-letter/redrive. Derive a stable destination ID from the scoped key. Guard key reuse
-  with a canonical payload hash. Make resolution and delayed post order independent.
-- Test direct results, rollback, process loss before and after handoff and kernel commits,
-  duplicate replica claims and ack loss, forged or cross-scope envelope, missing or revoked
-  permission, expired cause at preparation versus delayed delivery, stale inbox actions,
-  mismatched key reuse, redrive and two-org RLS. Verify that transient failures leave an
-  observable receipt or staged obligation with no age-based loss. Run API generation and
-  `pnpm check:sdk-api`. Publish the SDK and any tooling it requires.
+- Add bounded effect preparation, signed handoff envelopes, independent append in the caller's
+  local transaction, worker ingestion and a receipt keyed by extension, org, kind and
+  idempotency key. Store the kernel-only `extension-outbox-signing-key` keyring under
+  `_deployment` / `kernel` in the existing secret store. Sign the key ID, `issuedAt` and
+  verified cause interval from stored `created_at` and `expires_at`. Validate issuance
+  against that interval and allowed
+  clock skew. Keep old verification keys until their obligations settle. Reuse the verified
+  cause snapshot on delayed delivery, existing delivery services and dead-letter/redrive.
+  Derive stable destination IDs from scoped keys, guard reuse with a canonical payload hash,
+  and make resolution and delayed post order independent.
+- Test direct results, rollback, process loss around both commits, duplicate replica claims,
+  ack loss, cross-scope or forged envelopes, revoked permission, out-of-window issuance,
+  rotation across replicas, valid issuance followed by delivery after handle expiry, stale
+  inbox actions, mismatched key reuse, redrive and two-org RLS. Verify transient failures leave
+  a visible obligation. Run API generation and `pnpm check:sdk-api`.
+- Release the SDK, matching kernel and Task 6 caller changes in the same train. Publish the SDK
+  before packaging its callers. Promote the train once the published versions pass joint
+  cutover tests with the old drain still using its old kernel/SDK pair until the switch.
 
 ## 5. Add the supervised isolated host and its internal RPC
 
@@ -128,7 +137,10 @@ harness. Depends on Tasks 2 and 3 for admission and Task 4 for durable capabilit
 - Add supervisor launch, private IPC and mandatory isolation readiness. Run minimal credential
   bootstrap, load the reviewed package only inside the child, compare metadata and register
   typed callback IDs. For org config, scope a lane to one org and generation, with bounded
-  concurrency and eviction. Keep setup checks disposable and without an extension DB login.
+  concurrency and eviction. Enforce hard sandbox memory and CPU budgets, process file descriptor
+  limits, and aggregate per-extension quotas across lanes. Enforce bounded RPC concurrency,
+  queue depth and request/byte rates in the kernel broker. Keep setup checks disposable
+  and without an extension DB login.
 - Implement the allowlist and broker guard from the design. Protect the private channel,
   handle IDs and admission generation. Pass deadlines, cancellation, typed errors and credit
   for byte streams. Reject client code, unsupported extension points and policy hook
@@ -137,7 +149,10 @@ harness. Depends on Tasks 2 and 3 for admission and Task 4 for durable capabilit
 - Test that an isolated fixture activates only under supported isolation, sees only its own
   identity and invocation data, and cannot reach raw network, sibling sockets, host mounts
   or credentials. Check stale generation fencing, malformed or oversized message handling,
-  org/role spoofing rejection, deadline/EOF cancellation, teardown and broker limits.
+  org/role spoofing rejection, deadline/EOF cancellation and teardown. Saturate one extension's
+  CPU, memory, descriptors and RPC budget in turn and verify the kernel and a sibling
+  extension continue serving. Verify unsupported declarative schemas block the revision
+  and invalid config leaves startup running.
   In two-replica tests verify worker/gateway ownership and fail-closed required policy on
   startup, reclassification and revocation. Confirm setup checks have no write path.
 - Publish Linux measurements in the implementing PR. Include local control, one and 32
@@ -145,68 +160,76 @@ harness. Depends on Tasks 2 and 3 for admission and Task 4 for durable capabilit
   control and cancellation. Require the design's unary RPC target before isolated
   rollout. Stream results inform a later provider gate.
 
-## 6. Convert Collab and remove its local delivery machinery
+## 6. Drain Collab on the old release, then switch
 
-**Repo and files.** Plugins `plugins/collab/src/events/{outbox,emitter}.ts`,
-`decisions-queue.ts`, `notices.ts`, `notify.ts`, mutation callers, `store/types.ts`,
-migrations and Collab tests. Depends on Task 4 being published and deployed.
-Coordinate with tenancy plan §4 so these migrations carry the agreed org policies.
+**Repo and files.** Plugins `plugins/collab/src/{notices,decisions-queue,notify}.ts`,
+`events/{outbox,emitter}.ts`, mutation callers, `store/types.ts`, migrations and Collab tests.
+Release in the same train as Task 4. Coordinate tenancy §4 policy migrations.
 
-- Pin the released SDK and minimum runtime contract. Stage triggers and assignment,
-  handoff and watcher posts with mutation commits, preserving effect keys. Replace
-  decision notify and resolve with transaction-bound posts and resolutions keyed by
-  decision, generation, recipient and step as appropriate. Keep actual reminder,
-  escalation and expiry jobs with their existing payloads and stable IDs. Ensure
-  decision re-address/close and concurrent reminder never leave stale actionable posts.
-- Add a one-time journaled converter and separate contract migration. Quiesce old
-  Collab traffic and consumers, inventory persisted owed rows and supported existing
-  jobs, and convert using the signed migration capability. Recover partial notices and
-  decisions from existing state, including legacy posted IDs. Require a reconciliation
-  report before removing old delivery queues, handlers, sweeps and table. Remove
-  `event_outbox`, drain/retry logic, follow-up notify/resolve, `sweepNotices` and their
-  obsolete state. Keep applied migrations and the real domain timers.
-- Test fresh install and upgrade from a seeded old schema. Seed emitted, pending,
-  failed, partially posted, already deduped and parked work. Stop and resume midway
-  and repeat after commit to prove no duplicate deliveries. Test rollback produces
-  no notice/event, re-address and close race with delivery, and disabled/deleted
-  recipients settle visibly. Verify old Collab consumers are fenced before deletion,
-  and existing reminder/escalate/expire payloads execute after cutover. Publish Collab
-  and update the marketplace through the protected release path.
+- Update every plugins-repo caller of the required key in `notices.ts`, `decisions-queue.ts`
+  and `events/emitter.ts`. Move emits into the mutation path as the old emitter is removed.
+  Preserve existing effect keys. Replace decision notify/resolve with transaction-bound
+  posts and resolutions, including legacy posted IDs and generation changes. Keep real
+  reminder, escalation and expiry jobs on their existing payloads and stable IDs.
+- Stop new old-version writes and let the old release drain events, notices and decision
+  follow-ups using its existing code. Reconcile pending and failed rows before old pruning,
+  verify delivery using the same keys, and keep the rollout blocked if any outstanding
+  work remains. Fence all old workers before switching. Preserve the real timers.
+- Put the plain SQL guard first in the new release's migrations. Under explicit migrator
+  platform scope, add and validate a named CHECK on the legacy table requiring
+  `emitted_at IS NOT NULL AND failed_at IS NULL`. A violation rolls back the migration and
+  blocks activation. Keep the table for this release. Remove `event_outbox` writers, the
+  drain/retry ladder, decision notify/resolve jobs and `sweepNotices` in the switched code
+  and retire their remaining queue entries with the old workers fenced.
+- In a separate later release, verify no retained deployment, replica or job uses the
+  legacy storage. Drop the retired table and delivery-only columns with the reviewed
+  destructive exemption and reason. Amend the Extensions rule in AGENTS.md and the
+  skill to read “expand during overlap, contract in a later release after drain.”
+- Test fresh install and the old-release drain and upgrade. Seed delivered, pending and
+  failed rows across orgs. Verify pending or failed rows block activation, the guard
+  succeeds after verified drain, and no old writer can start again. Cover the notice
+  and decision drain, re-address/close racing with delayed delivery, and old timer payloads
+  running after the switch. Test the later contract release independently.
 
 ## 7. Refresh bootstrap pins and enforce
 
-**Repo and files.** Core `packages/kernel/bootstrap.json`, release and deployment instructions,
-bootstrap validation and enforcing test profiles. Plugins official release manifest and npm
-packages from Tasks 1 and 6 and tenancy §4.
+**Repo and files.** Core `packages/kernel/bootstrap.json`, bootstrap and enforcing test profiles,
+deployment documentation, and plugins official release and marketplace metadata.
 
-- Refresh pins from published npm tarballs with reviewed SHA-512 and verified provenance.
-  Include each required built-in and optional official pin. Collab's marketplace target
-  follows its release independently unless a bootstrap pin has been added. Test fresh
-  bootstrap, upgrade and refusal on a missing required proof. Re-audit archived or
-  config-declared installs before assigning tiers.
-- Execute tenancy plan §5 enforcing suite with the final per-extension identities and
-  policy packages. Measure the tenancy thresholds and Task 5 latency thresholds.
-  Drain older replicas during tier and credential cutover, then verify replacement
-  activation and revocation behavior. Run the Collab conversion before retiring its
-  queues and contract tables in deployments with existing activity. Require a verified
-  release and deployment readiness record before allowing isolated activation.
+- Refresh pins from published official npm tarballs. Use `check:bootstrap` and CI at pin
+  creation to verify provenance plus SHA-512. Verify startup from mirrored or cached artifacts
+  with the attestation endpoint unavailable and refusal of required artifacts with wrong
+  integrity. Collab's marketplace revision follows its release where it has no bootstrap pin.
+- Execute tenancy §5 with final per-extension identities and §4 policy packages. Measure the
+  tenancy and Task 5 latency gates. Drain replicas during credential and trust cutover and
+  verify activation and revocation. Complete the old Collab drain before promotion of the
+  new deployment and fence old workers before removing their jobs. Record release and
+  readiness evidence, then enable isolated execution as part of Batch 4.
 
 ## Review Focus
 
-- Task 2 verifies the signed publisher and the actual bytes before either code or migrations.
-- Tasks 3 and 5 keep provisioning, sibling plugin credentials and kernel secrets outside the child
-  and distinguish own-schema RLS from the boundary against malicious extension code.
-- Task 4 proves the post-commit handoff survives every crash window and rejects forged scope.
-- Task 6 recovers partially posted legacy effects without a duplicate and preserves actual timers.
-- Task 7 verifies every pinned artifact, mixed-replica fencing and final RLS enforcement before
-  isolated activation.
+- Tasks 1 and 2 enforce automatic OIDC-only publication, pin-time provenance, online marketplace
+  verification and startup with mirrored or cached artifacts.
+- Tasks 3 and 5 bound PostgreSQL, system and kernel RPC resources across org lanes.
+- Task 4 proves the handoff survives cross-replica rotation and delayed delivery with an issuance
+  time bound to the verified cause handle.
+- Task 6 proves the plain SQL block on pending or failed rows, preservation of real timers and
+  the later contract migration.
+- Task 7 verifies final tenancy enforcement and isolated admission.
 
 ## AGENTS.md rules touched
 
-- **Extensions** and **Terms** define the new trust tiers, registry admission and RPC surface.
+- **Terms** and **Extensions** define the host tiers and the trusted-only hot paths. Amend
+  “migrations expand-only” for a later reviewed contract after drain. Specify how builtin
+  imports “may fail without stopping the start” and how required builtins verify integrity
+  with a reviewed pin at runtime.
+- **Config**, keep “invalid extension config never fails startup” while requiring a valid
+  declarative schema for isolated extensions that declare config.
+- **Tests**, place new unit and container coverage in their portfolios and exercise the
+  multi-replica cases in the container project.
 - **Migrations** and **Multi-replica discipline** cover schema ownership, durable handoff and
-  worker-only delivery. **Tests** governs new container coverage and portfolio entries.
-- **Plugins and the catalog** verifies the official publisher as well as integrity.
-- **Model providers** keeps provider registration trusted-only.
+  worker-only delivery.
+- **Plugins and the catalog** verifies the publisher at pin creation and marketplace admission.
+- **Model providers** keeps registration trusted-only in the first isolated host release.
 - **Platform tool** and **Public API reports** govern any route and the public SDK report.
-- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
+- **Before 0.1.0**, applies to the SDK and old Collab delivery format.
