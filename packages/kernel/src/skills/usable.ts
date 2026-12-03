@@ -102,6 +102,28 @@ async function platformRowsOn(
       "p.shareable",
       orgUsable(db, orgId, eb.ref("p.catalog_item_id")).as("plugin_usable"),
       eb
+        .or([
+          eb.exists(
+            eb
+              .selectFrom("catalog_item_org_switches as ps")
+              .select("ps.item_id")
+              .whereRef("ps.item_id", "=", "p.catalog_item_id")
+              .where("ps.org_id", "=", orgId)
+              .where("ps.enabled", "=", true),
+          ),
+          eb.and([
+            eb("c.scope", "=", "named"),
+            eb.exists(
+              eb
+                .selectFrom("catalog_item_scope_orgs as pl")
+                .select("pl.item_id")
+                .whereRef("pl.item_id", "=", "p.catalog_item_id")
+                .where("pl.org_id", "=", orgId),
+            ),
+          ]),
+        ])
+        .as("plugin_associated"),
+      eb
         .exists(
           eb
             .selectFrom("component_scope_orgs as l")
@@ -122,21 +144,21 @@ async function platformRowsOn(
     .where("p.deleted_at", "is", null)
     .where("p.disabled", "=", false);
   if (ids !== undefined) q = q.where("p.id", "in", [...ids]);
-  // the share gate (ruling P3-1, as `usableBy` in catalog/ownership.ts): another org's skill
-  // while its owner shares it, or while this org is associated with it (listed, its plugin
-  // installed here, or switched on here: an org keeps what it has when sharing stops, P3-16)
+  // A foreign skill stays available after unsharing only through an explicit association.
+  // The parent plugin's implicit defaults cannot grant access to another org's skill.
   const gate = (r: {
     owner_org_id: string | null;
     shareable: boolean;
     listed: unknown;
     plugin_usable: boolean;
+    plugin_associated: boolean | null;
     switch: boolean | null;
   }) =>
     r.owner_org_id === null ||
     r.owner_org_id === orgId ||
     r.shareable ||
     Boolean(r.listed) ||
-    r.plugin_usable ||
+    (r.plugin_usable && r.plugin_associated === true) ||
     r.switch === true;
   // the predicate of component scope (catalog/component-state.ts); `disabled` is filtered above
   return (await q.execute()).filter(

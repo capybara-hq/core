@@ -166,25 +166,13 @@ async function catalogItem(
   return id;
 }
 
-/**
- * A live install of plugin `name` in the org (phase 1: the plugin is on there), with the org's
- * switch on so the scope sync (enqueued when the org was created) keeps it.
- */
-async function installPlugin(name: string, org = orgId): Promise<void> {
+/** Sets a platform plugin's org switch without seeding a setup record. */
+async function setPluginSwitch(name: string, enabled: boolean, org = orgId): Promise<void> {
   const itemId = await catalogItem(name);
   await db
     .insertInto("catalog_item_org_switches")
-    .values({ item_id: itemId, org_id: org, enabled: true })
-    .execute();
-  await db
-    .insertInto("plugin_installs")
-    .values({
-      id: randomUUID(),
-      org_id: org,
-      item_id: itemId,
-      version: "1.0.0",
-      status: "installed",
-    })
+    .values({ item_id: itemId, org_id: org, enabled })
+    .onConflict((oc) => oc.columns(["item_id", "org_id"]).doUpdateSet({ enabled }))
     .execute();
 }
 
@@ -347,7 +335,7 @@ describe("skills from platform components", () => {
       body: "Do alpha from the platform.",
       extra: { "scripts/run.sh": "echo platform-alpha" },
     });
-    await installPlugin("kit");
+    await setPluginSwitch("kit", true);
     const agentId = await agentWith();
     const conv = await createConv(owner, orgId, agentId);
 
@@ -397,7 +385,7 @@ describe("skills from platform components", () => {
     expect(inv.skill).toMatchObject({ id: alpha.id, source: `platform:${alpha.prefix}` });
   });
 
-  it("a plugin switched on in the org brings its skills to every agent; switched off or uninstalled it takes them away", async () => {
+  it("the org's plugin switch updates every agent's skill catalog", async () => {
     const alpha = await seedPlatformSkill({ name: "alpha", plugin: "kit", body: "A." });
     // the plugin is not on in the org: an entry turning it off names nothing there
     const refused = await createSkillAgent([{ kind: "plugin", plugin: "kit", skills: "all" }]);
@@ -411,13 +399,13 @@ describe("skills from platform components", () => {
     await say(conv, 1);
     expect(await catalogs(conv)).toEqual([]);
 
-    // installed in the org: on for the agent at its next run, with no change to the agent
-    await installPlugin("kit");
+    // The next run sees the skill after the org switches on the plugin.
+    await setPluginSwitch("kit", true);
     await say(conv, 2);
     expect((await catalogs(conv)).at(-1)?.payload.skills.map((s) => s.id)).toEqual([alpha.id]);
 
-    // uninstalled: gone at the next run
-    await db.deleteFrom("plugin_installs").where("org_id", "=", orgId).execute();
+    // The next run drops the skill after the org switches off the plugin.
+    await setPluginSwitch("kit", false);
     await say(conv, 3);
     expect((await catalogs(conv)).at(-1)?.payload.skills).toEqual([]);
   });
@@ -425,7 +413,7 @@ describe("skills from platform components", () => {
   it("an org's component switch takes a skill away from every agent; the agent's entry for it stays valid", async () => {
     const alpha = await seedPlatformSkill({ name: "alpha", plugin: "kit", body: "A." });
     const beta = await seedPlatformSkill({ name: "beta", plugin: "kit", body: "B." });
-    await installPlugin("kit");
+    await setPluginSwitch("kit", true);
     const agentId = await agentWith([{ kind: "plugin", plugin: "kit", skills: ["beta"] }]);
     const conv = await createConv(owner, orgId, agentId);
     await say(conv, 1);
@@ -459,7 +447,7 @@ describe("skills from platform components", () => {
   it("a plugin turned off as a whole stays off for the skills it gains later; a list covers only its names", async () => {
     const alpha = await seedPlatformSkill({ name: "alpha", plugin: "kit", body: "A." });
     await seedPlatformSkill({ name: "beta", plugin: "kit", body: "B." });
-    await installPlugin("kit");
+    await setPluginSwitch("kit", true);
     const whole = await agentWith([{ kind: "plugin", plugin: "kit", skills: "all" }]);
     const some = await agentWith([{ kind: "plugin", plugin: "kit", skills: ["beta"] }]);
     const convWhole = await createConv(owner, orgId, whole);
@@ -484,13 +472,13 @@ describe("skills from platform components", () => {
     const owner2 = await createOrgWithProviders(k, owner, "owner2");
     const other = await createOrgWithProviders(k, owner, "other");
     const alpha = await seedPlatformSkill({ name: "alpha", plugin: "kit", body: "A." });
-    // owned by another org and no longer shared; this org installed its plugin before
+    // The skill owner stopped sharing while this org kept its explicit plugin choice.
     await db
       .updateTable("platform_skills")
       .set({ owner_org_id: owner2, shareable: false })
       .where("id", "=", alpha.id)
       .execute();
-    await installPlugin("kit");
+    await setPluginSwitch("kit", true);
     expect((await usableSkills(db, orgId)).map((s) => s.id)).toEqual([alpha.id]);
     // an org that is not associated never gets it
     expect(await usableSkills(db, other)).toEqual([]);
@@ -621,8 +609,8 @@ describe("skills from platform components", () => {
     });
     await seedPlatformSkill({ name: "gone", plugin: "kit", body: "G.", disabled: true });
     await seedPlatformSkill({ name: "elsewhere", plugin: "other-kit", body: "E." });
-    await installPlugin("kit");
-    await installPlugin("other-kit", other);
+    await setPluginSwitch("kit", true);
+    await setPluginSwitch("other-kit", true, other);
     await db
       .insertInto("component_org_switches")
       .values({ kind: "skill", component_id: ownOptional.id, org_id: orgId, enabled: true })
@@ -692,7 +680,7 @@ describe("skills from platform components", () => {
   });
 
   it("a linked copy serves the platform version; a pinned copy keeps its own", async () => {
-    await installPlugin("kit");
+    await setPluginSwitch("kit", true);
     const copy = await seedOrgSkill({ name: "alpha", body: "Org copy of alpha.", plugin: "kit" });
     const agentId = await agentWith();
     const conv = await createConv(owner, orgId, agentId);
@@ -759,7 +747,7 @@ describe("skills from platform components", () => {
     expect(await library()).toEqual([[copy.id, "org"]]);
   });
   it("a pinned linked copy follows its platform skill's availability and counts as a reference (ruling P2-18)", async () => {
-    await installPlugin("kit");
+    await setPluginSwitch("kit", true);
     const p = await seedPlatformSkill({ name: "alpha", plugin: "kit", body: "Platform alpha." });
     const copy = await seedOrgSkill({ name: "alpha", body: "Org copy of alpha.", plugin: "kit" });
     await db
@@ -814,11 +802,16 @@ describe("skills from platform components", () => {
       .execute();
     expect(await usable()).toEqual([]);
     expect(await byId()).toEqual([]);
-    await db.deleteFrom("component_org_switches").execute();
+    await db
+      .deleteFrom("component_org_switches")
+      .where("kind", "=", "skill")
+      .where("component_id", "=", p.id)
+      .where("org_id", "=", orgId)
+      .execute();
     expect(await byId()).toEqual([copy.id]);
 
-    // its plugin uninstalled in the org
-    await db.deleteFrom("plugin_installs").where("org_id", "=", orgId).execute();
+    // The org switches off the plugin that provides the source.
+    await setPluginSwitch("kit", false);
     expect(await usable()).toEqual([]);
     expect(await byId()).toEqual([]);
   });
@@ -1073,7 +1066,12 @@ describe("skills of builtin plugins", () => {
       .execute();
     await say(conv, 2);
     expect((await catalogs(conv)).at(-1)?.payload.skills).toEqual([]);
-    await db.deleteFrom("component_org_switches").execute();
+    await db
+      .deleteFrom("component_org_switches")
+      .where("kind", "=", "skill")
+      .where("component_id", "=", guide.id)
+      .where("org_id", "=", orgId)
+      .execute();
 
     // a manual-only version never enters the model's catalog
     await db

@@ -78,10 +78,14 @@ hidden, offered and requestable. It applies the share gate before returning meta
 guides. A foreign non-shareable item is hidden even if an obsolete named row survives. A named
 item shown to others and allowed through the share gate is requestable outside the list. The
 dependency rule is the sole path that can make an otherwise out-of-scope dependency visible
-and usable, and it supplies the dependent label in its row. Pending uploads remain owner-only. Preserve role-based disabled diagnostics for
-admins and hide disabled rows from member projections. Org-owned content follows its existing
-owner policy. Use the same projection at discovery and the direct icon and guide routes. Member
-use of a capability and its icon is independent of access to management pages.
+and usable, and it supplies the dependent label in its row. Pending uploads remain owner-only.
+Preserve role-based disabled diagnostics for admins and hide disabled rows from member projections.
+Use the same projection at discovery and the direct icon and guide routes. Member use of a
+capability and its icon is independent of access to management pages.
+
+Org-owned content follows its existing owner policy. A non-shareable foreign skill requires an
+explicit association, through its own list or switch or through an explicit association with its
+usable parent plugin. A parent's implicit all-scope or builtin availability grants no association.
 
 Catalog publication resolves dependency ranges with the existing SemVer rules and writes a
 deployment-wide edge projection in its transaction. An edge names the selected source and

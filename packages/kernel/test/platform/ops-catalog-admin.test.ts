@@ -391,7 +391,7 @@ describe("platform extensions (super admin)", () => {
     ).toMatchObject({ ok: false, code: "extension.config_declared" });
   });
 
-  it("disable, uninstall: prechecks before the card, the audit says via agent; the org plugin keeps its state and gains the reason", async () => {
+  it("disable and uninstall audit the operation and preserve the org choice while access is unavailable", async () => {
     const { itemId } = await importDeployedPlugin(env, "deploy-me");
     // switched on in the org, then stopped on the platform
     const on = await env.boss({
@@ -416,16 +416,22 @@ describe("platform extensions (super admin)", () => {
       "unloaded",
     );
 
-    // deferred item (a): installed in the org, its extension stopped: state stays, reason and next added
+    const choice = await env.db
+      .selectFrom("catalog_item_org_switches")
+      .select("enabled")
+      .where("item_id", "=", itemId)
+      .where("org_id", "=", env.orgId)
+      .executeTakeFirstOrThrow();
+    expect(choice.enabled).toBe(true);
     type Row = { id: string; state: string; reason?: string; next?: string };
     const boss = ctxOf(env.bossId);
     const rows = (await run("plugins.list", {}, boss)) as { items: Row[] };
     const mine = rows.items.find((r) => r.id === itemId);
-    expect(mine).toMatchObject({ state: "on", reason: "deployment_disabled" });
+    expect(mine).toMatchObject({ state: "unavailable", reason: "deployment_disabled" });
     expect(mine?.next).toContain("super admin");
     expect(mine?.next).not.toContain("admin console");
     const got = (await run("plugins.get", { itemId }, boss)) as { item: Row };
-    expect(got.item).toMatchObject({ state: "on", reason: "deployment_disabled" });
+    expect(got.item).toMatchObject({ state: "unavailable", reason: "deployment_disabled" });
 
     expect(await precheck("extensions.uninstall", { name: "deploy-me" }, c)).toEqual({ ok: true });
     await run("extensions.uninstall", { name: "deploy-me" }, c);

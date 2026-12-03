@@ -165,11 +165,8 @@ async function sharedCrm(): Promise<string> {
   await env.k.app
     .get(TransactionHost)
     .run(() => env.k.app.get(CatalogScopeService).enqueueSync(itemId));
-  await waitFor(
-    async () => (await usable(orgB)).includes("crm-notes"),
-    15_000,
-    "crm-notes usable in org B",
-  );
+  // The update review includes applied setup. Wait for the owed effects after granting access.
+  await settleScope(env, itemId, async () => (await usable(orgB)).includes("crm-notes"));
   return itemId;
 }
 
