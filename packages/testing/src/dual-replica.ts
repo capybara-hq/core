@@ -292,10 +292,10 @@ async function startReplica(
   const exited = runner.exited;
 
   const port = await new Promise<number>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("replica start timed out")), START_TIMEOUT_MS);
+    const timer = setTimeout(() => fail("startup timed out"), START_TIMEOUT_MS);
     const fail = (why: string) => {
       clearTimeout(timer);
-      reject(new Error(`replica failed to start: ${why}\n${tail}`));
+      reject(new Error(`replica ${index} failed to start: ${why}\n${tail}`));
     };
     child.on("message", (m: { type: string; port?: number; error?: string }) => {
       if (m.type === "ready" && typeof m.port === "number") {

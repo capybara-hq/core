@@ -87,13 +87,15 @@ export async function prepareRlsTestDb(
   inspect?: InspectDarkPolicies,
 ): Promise<KernelConfig["db"]> {
   if (!inspect && db.rls !== "enforce" && !enforceTestRls()) return db;
-  if (db.rls === "enforce" && new URL(db.url).username === "capybara_runtime") return db;
-  if (!isDisposableTestDatabase(db.url)) {
-    throw new Error("RLS fixtures require a disposable database allocated by the test harness");
-  }
   let ready = setupByUrl.get(db.url);
   if (ready === undefined) {
-    ready = prepare(db.url, inspect);
+    if (!isDisposableTestDatabase(db.url)) {
+      throw new Error("RLS fixtures require a disposable database allocated by the test harness");
+    }
+    ready = prepare(db.url, inspect).then((runtime) => {
+      setupByUrl.set(runtime.url, Promise.resolve(runtime));
+      return runtime;
+    });
     setupByUrl.set(db.url, ready);
   }
   const { migrationUrl: _, ...options } = db;

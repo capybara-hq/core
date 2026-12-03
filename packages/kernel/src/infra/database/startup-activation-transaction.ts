@@ -1,12 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Socket } from "node:net";
-import { type ControlledTransaction, Kysely, PostgresDialect, type Transaction } from "kysely";
+import { type ControlledTransaction, Kysely, type Transaction } from "kysely";
 import pg from "pg";
 import { pgConnectOptions } from "../../db/pool.js";
+import { type RlsMode, ScopedPostgresDialect } from "./scoped-dialect.js";
 
 export interface StartupActivationOptions {
   connectionString: string;
   connectTimeoutMs?: number;
+  rls?: RlsMode;
   signal: AbortSignal;
   remainingMs: () => number;
   /**
@@ -221,7 +223,7 @@ export async function runOwnedStartupActivation<T>(
     identity = Object.freeze({ pid: original.processID, key: original.secretKey });
     if (closed) original.connection.stream.destroy();
   });
-  const db = new Kysely({ dialect: new PostgresDialect({ pool }) });
+  const db = new Kysely({ dialect: new ScopedPostgresDialect({ pool }, options.rls ?? "off") });
   let rollbackConfirmed = false;
   try {
     guard.check();

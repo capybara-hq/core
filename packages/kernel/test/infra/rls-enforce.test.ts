@@ -28,13 +28,8 @@ import { createLogger } from "../../src/log.js";
 import { accountsFor } from "../helpers/identity.js";
 import { PW, type Req, session, startKernel, type TestKernel } from "../helpers/runs.js";
 
-// RLS phase 3 (spec §4, §7): the policies of migration 0182, enforced. A kernel with
-// `db.rls: enforce` migrates the database and serves HTTP; the database-level cases use pools of
-// their own in each mode. Rows are seeded through a pool that sets nothing (admitted: the
-// policies are off unless a connection enforces them). Everything connects as a role that is not
-// a superuser and owns the database: Postgres never applies RLS to a superuser (spec §10). The
-// shipped migration leaves RLS disabled (truly dark); the setup records that state, then enables
-// and forces it on every org-scoped table as phase 5 will (`enableRlsForTest`).
+// Probe the shipped policies before and after enabling and forcing them. The application and
+// mode-comparison pools use the restricted runtime login. The fixture pool seeds as an admin.
 
 let pgc: TestContainer;
 /** The database URL for the non-owner runtime login. */
@@ -320,6 +315,26 @@ describe("RLS policies, enforced", () => {
     expect(seen).toEqual({ own: [ORG_A], all: [ORG_A, ORG_B], after: [ORG_A] });
     expect(await membersWithoutScope(db)).toEqual([]);
   });
+});
+
+it("applies the caller scope to the owned startup transaction", async () => {
+  const host = k.app.get(TransactionHost);
+  const db = k.app.get(KernelDb);
+  const options = {
+    connectionString: url,
+    rls: "enforce" as const,
+    signal: new AbortController().signal,
+    remainingMs: () => 30_000,
+  };
+  await asPlatform("Test the startup transaction", () =>
+    host.runStartupActivation(async () => {
+      const visible = async () => orgsOf(await members(db.db));
+      expect(await visible()).toEqual([ORG_A, ORG_B]);
+      expect(await withOrgScope(ORG_A, visible)).toEqual([ORG_A]);
+      expect(await withOrgScope(ORG_B, visible)).toEqual([ORG_B]);
+      expect(await visible()).toEqual([ORG_A, ORG_B]);
+    }, options),
+  );
 });
 
 describe("a kernel with db.rls enforce", () => {

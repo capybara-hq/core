@@ -63,12 +63,12 @@ import { kernelDb } from "../db/kernel-schema.js";
 import type { DeviceAccessService } from "../device-access/device-access.service.js";
 import type { DialInAccess } from "../dial-in/access.js";
 import { ApiError } from "../errors.js";
-import { enabledExtensionsQuery, isExtensionEnabled } from "../extensions/enabled.js";
+import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.js";
 import { RegistrationLedger } from "../extensions/ledger.js";
 import { audit } from "../identity/audit.js";
 import type { InboxItemsService } from "../inbox/inbox-items.service.js";
-import { withOrgScope } from "../infra/database/org-scope.js";
+import { currentScope, withOrgScope } from "../infra/database/org-scope.js";
 import type { LockService } from "../infra/lock/lock.service.js";
 import type { ModelEmbeddings } from "../models/embeddings.js";
 import type { ModelImages } from "../models/images.js";
@@ -347,7 +347,10 @@ export async function currentPlatformAccount(
   return row !== undefined;
 }
 
-/** `ui.invalidate` 目标的一条查询：插件在该组织启用，且（带对话时）对话属于该组织。 */
+/**
+ * An invalidation target must be in a live org where the extension is enabled. A supplied
+ * conversation must be live and belong to that same org.
+ */
 async function invalidateTargetOk(
   db: KernelDeps["db"],
   plugin: string,
@@ -355,15 +358,27 @@ async function invalidateTargetOk(
   conversationId: string | undefined,
 ): Promise<boolean> {
   const k = kernelDb(db);
-  if (!(await isExtensionEnabled(k, orgId, plugin))) return false;
-  if (conversationId === undefined) return true;
-  const conv = await k
-    .selectFrom("conversations")
-    .select("conversations.id")
-    .where("conversations.id", "=", conversationId)
-    .where("conversations.org_id", "=", orgId)
-    .executeTakeFirst();
-  return conv !== undefined;
+  let target = k
+    .selectFrom("orgs")
+    .innerJoin(enabledExtensionsQuery(k, orgId).as("en"), (join) =>
+      join.on("en.plugin", "=", plugin),
+    )
+    .select("orgs.id")
+    .where("orgs.id", "=", orgId)
+    .where("orgs.deleted_at", "is", null);
+  if (conversationId !== undefined) {
+    target = target.where((eb) =>
+      eb.exists(
+        eb
+          .selectFrom("conversations")
+          .select("conversations.id")
+          .where("conversations.id", "=", conversationId)
+          .where("conversations.org_id", "=", orgId)
+          .where("conversations.deleted_at", "is", null),
+      ),
+    );
+  }
+  return (await target.executeTakeFirst()) !== undefined;
 }
 
 /** 越权审计去重键的 TTL：同一插件同一项在此期间只记一次。 */
@@ -1320,9 +1335,7 @@ export function createExtensionContext(
           },
         });
       },
-      // 目标先核对（一条查询）：插件在 orgId 启用；带对话时对话属于 orgId。不满足就只记 debug、不发
-      // （插件拿着过期或别的组织的 id 调用不是错误，但不能借它往别的组织的流里发刷新）。A `platform.page`
-      // contribution takes no orgId and refreshes the platform stream (super admins only)
+      // Verify the target before publishing a refresh hint. Platform pages use their own stream.
       async invalidate(target) {
         const t = uiReg.target(target, platformUi);
         // `queries`: the contribution's component queries are refetched too (full pages spec §4.1)
@@ -1336,7 +1349,13 @@ export function createExtensionContext(
           await kernelBus.publish(PLATFORM_UI_TOPIC, msg);
           return;
         }
-        if (!(await invalidateTargetOk(deps.db, name, t.orgId, t.conversationId))) {
+        const scope = currentScope();
+        const allowed =
+          (scope?.kind !== "org" || scope.orgId === t.orgId) &&
+          (await withOrgScope(t.orgId, () =>
+            invalidateTargetOk(deps.db, name, t.orgId, t.conversationId),
+          ));
+        if (!allowed) {
           deps.log.debug?.(
             "plugin ui invalidate ignored: plugin not enabled or conversation not in org",
             {

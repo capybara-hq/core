@@ -31,6 +31,7 @@ import { createDb } from "../../src/db/pool.js";
 import { DeviceProjectFilesService } from "../../src/devices/device-project-files.service.js";
 import { ApiError } from "../../src/errors.js";
 import {
+  type ReconstructOptions,
   reconstructRequest,
   snapshotMediaRefs,
   subagentChanged,
@@ -483,7 +484,12 @@ async function modelInfo(provider: string, model: string): Promise<ModelInfo> {
 }
 
 /** 还原用的媒体：按快照里的引用取当前的附件行与字节（与运行时一样，只取该模型用得到的）。 */
-async function mediaFor(convId: string, snap: CaseSnapshot, seq: number, info: ModelInfo) {
+async function mediaFor(
+  convId: string,
+  snap: CaseSnapshot,
+  seq: number,
+  info: ModelInfo,
+): Promise<Pick<ReconstructOptions, "mediaInfo" | "media">> {
   const ids = snapshotMediaRefs(snap, seq, info);
   if (ids.length === 0) return {};
   const service = k.app.get(ConversationMedia);

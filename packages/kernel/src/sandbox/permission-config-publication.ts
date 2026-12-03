@@ -188,10 +188,11 @@ export class PermissionConfigPublication {
     const projection = permissionConfigProjection(this.config.get());
     const initialize = () => this.initializeLocked(projection, options.activation);
     if (options.startup) {
-      const { url, connectTimeoutMs } = this.config.get().db;
+      const { url, connectTimeoutMs, rls } = this.config.get().db;
       return this.txHost.runStartupActivation(initialize, {
         connectionString: url,
         connectTimeoutMs,
+        rls,
         ...options.startup,
       });
     }
