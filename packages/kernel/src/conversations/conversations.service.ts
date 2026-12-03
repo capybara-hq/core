@@ -210,11 +210,15 @@ export function escapeLike(s: string): string {
  * A run waiting on its sub-agents (status waiting with `wait_expires_at`, set only for a
  * `subagents` wait) is still working, so it reports `running`; only a wait for a person
  * (approval, input) reports `waiting`. An idle compact run is not activity (idle compaction spec
- * §6: quiet): the latest other run decides.
+ * §6: quiet): the latest other run decides. An external conversation has no runs: its target's
+ * reported `external_state` decides (`running` / `waiting`; `idle` and `ended` are no activity).
  */
 function activitySql(ref: string) {
   const id = sql.ref(`${ref}.id`);
-  return sql<"running" | "waiting" | null>`(
+  return sql<"running" | "waiting" | null>`CASE WHEN ${sql.ref(`${ref}.kind`)} = 'external'
+    THEN CASE WHEN ${sql.ref(`${ref}.external_state`)} IN ('running', 'waiting')
+      THEN ${sql.ref(`${ref}.external_state`)} END
+    ELSE (
     SELECT CASE
       WHEN lr.status IN ('queued', 'running') THEN 'running'
       WHEN lr.status = 'waiting' AND lr.wait_expires_at IS NOT NULL THEN 'running'
@@ -222,7 +226,7 @@ function activitySql(ref: string) {
     FROM capybara.runs lr
     WHERE lr.conversation_id = ${id} AND lr.compact_origin IS DISTINCT FROM 'idle'
     ORDER BY lr.created_at DESC, lr.id DESC LIMIT 1
-  )`;
+  ) END`;
 }
 
 /** A conversation target as the lists name it (`external.extension`, `external.targetKey`). */

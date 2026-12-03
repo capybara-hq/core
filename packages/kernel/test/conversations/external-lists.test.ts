@@ -347,6 +347,46 @@ describe("lists, reads and search", () => {
     expect(again.statusCode).toBe(200);
   });
 
+  it("lists, groups, the state filter and the Platform tool follow the target's reported state", async () => {
+    const ext = await external("Watch the build");
+    const setState = (state: "running" | "waiting" | "idle" | "ended") =>
+      withOrgScope(orgId, () =>
+        fakeTargetConversations().setExternalState({ orgId, conversationId: ext, state }),
+      );
+    const activityOf = async () =>
+      ((await list(owner)).find((r) => r.id === ext) as { activity?: string | null } | undefined)
+        ?.activity ?? null;
+    const grouped = async (query = "") =>
+      (await groups(owner, query)).groups
+        .flatMap((g) => g.conversations)
+        .find((c) => c.id === ext) as { activity?: string | null } | undefined;
+    const platformState = async () =>
+      (
+        (await runOp("conversations.list", { q: "Watch the build" })) as {
+          conversations: { id: string; state: string }[];
+        }
+      ).conversations.find((c) => c.id === ext)?.state;
+
+    await setState("waiting");
+    expect(await activityOf()).toBe("waiting");
+    expect((await grouped())?.activity).toBe("waiting");
+    expect((await list(owner, "?state=waiting")).map((r) => r.id)).toContain(ext);
+    expect((await list(owner, "?state=running")).map((r) => r.id)).not.toContain(ext);
+    expect((await grouped("?state=waiting"))?.activity).toBe("waiting");
+    expect(await platformState()).toBe("waiting");
+
+    await setState("running");
+    expect(await activityOf()).toBe("running");
+    expect((await list(owner, "?state=running")).map((r) => r.id)).toContain(ext);
+    expect(await platformState()).toBe("running");
+
+    // idle and ended are no activity
+    await setState("ended");
+    expect(await activityOf()).toBeNull();
+    expect((await list(owner, "?state=running")).map((r) => r.id)).not.toContain(ext);
+    expect(await platformState()).toBe("idle");
+  });
+
   it("another member gets not_found", async () => {
     const ext = await external("Only mine");
     const base = `/api/v1/orgs/${orgId}/conversations/${ext}`;
