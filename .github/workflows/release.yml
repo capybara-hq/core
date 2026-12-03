@@ -66,18 +66,15 @@ name: Release
 #   Packages PR; check:release-metadata enforces it).
 #
 # Least privilege: version-pr can write contents and PRs but has no id-token and no npm token;
-# publish can only read contents, gets id-token (provenance / trusted publishing) and the npm token;
+# publish reads contents and uses id-token for npm trusted publishing and provenance;
 # the images jobs get only `packages` (read to look up tags, write to push) and no npm token or
 # id-token (buildx attestations are pushed as registry manifests, not signed with OIDC).
 # release-tag gets only `contents: write` and checks nothing out.
 #
-# Secrets:
-# - NPM_TOKEN: a granular npm access token with read and write access to the @capybara-hq packages.
-#   Required for the first publish, because npm trusted publishing is configured per existing
-#   package. Later you may configure npm trusted publishing (OIDC) for each package with this
-#   repository and workflow file `release.yml`, then delete NPM_TOKEN: npm >= 11.5 (Node 24) uses the
-#   OIDC token when no NPM_TOKEN is set. Provenance needs a public repository whose URL matches each
-#   package's `repository` field (checked by check:release-metadata).
+# Configure npm trusted publishing for capybara-hq/core and release.yml.
+# Provenance requires public packages with matching repository metadata.
+#
+# Other credentials:
 # - Images use GITHUB_TOKEN only (`packages: write`), which needs: the org's Packages settings to
 #   allow public container packages; repository workflow permissions that let jobs request
 #   `packages: write`; this repository public (free ubuntu-24.04-arm runners). The first manual run
@@ -161,8 +158,16 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      id-token: write # npm provenance (and trusted publishing)
+      id-token: write # npm trusted publishing and provenance
     steps:
+      # A manual publish must come from main (provenance records the ref); a dry run may use any ref.
+      - name: Check the ref of a manual publish
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref != 'refs/heads/main'
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          echo "::error::publish from main only (got $REF); use dry_run on other refs"
+          exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
@@ -175,15 +180,6 @@ jobs:
           cache: pnpm
           registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
-
-      # A manual publish must come from main (provenance records the ref); a dry run may use any ref.
-      - name: Check the ref of a manual publish
-        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref != 'refs/heads/main'
-        env:
-          REF: ${{ github.ref }}
-        run: |
-          echo "::error::publish from main only (got $REF); use dry_run on other refs"
-          exit 1
 
       # The network half of check:bootstrap (npm entries published as pinned and listed in the
       # official marketplace at its commit): a released kernel downloads these entries on its first
@@ -207,13 +203,9 @@ jobs:
       - name: Publish to npm
         id: publish
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           EVENT: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::notice::NPM_TOKEN is not set: relying on npm trusted publishing (OIDC)"
-          fi
           args=(--provenance --out artifacts/release)
           if [ "$EVENT" = "push" ]; then
             args+=(--auto)

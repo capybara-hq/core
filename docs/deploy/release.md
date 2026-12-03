@@ -4,6 +4,7 @@ Releases come from `.github/workflows/release.yml`, which runs on push to `main`
 never on pull requests. One run publishes:
 
 - **npm:** `@capybara-hq/plugin-sdk`, `@capybara-hq/kernel`, `@capybara-hq/testing`,
+  `@capybara-hq/plugin-client`, `@capybara-hq/device`,
   `@capybara-hq/plugin-tools` (the `capybara-plugin` toolchain), and `@capybara-hq/plugin-model-fake`
   (the scripted model provider, which stays in core), each with npm provenance. The root `release`
   script passes `--plugins plugins/model-fake`, so no other plugin under `plugins/` is ever published
@@ -26,19 +27,26 @@ never on pull requests. One run publishes:
 - **Workflow artifact `npm-plugin-packages`:** the plugin tgz files published in that run (from core,
   only model-fake), with `SHA512SUMS` and `integrity.json`. It is kept for 90 days.
 
+## Official publishing policy
+
+The 2026-12-03 decision keeps npm releases automatic on protected `main`, with GitHub Actions OIDC
+and provenance on every official package. When a second maintainer exists, require two reviewers
+on official code and Version Packages PRs in both repositories.
+
 ## Prerequisites (once, before the first release)
 
 npm:
 
 1. The npm scope `@capybara-hq` exists and you control it. `npm org ls capybara-hq` and
    `npm access list packages @capybara-hq` work for the publishing account.
-2. **Repository secret `NPM_TOKEN`:** a granular access token with read and write on the
-   `@capybara-hq` packages that can publish without interactive 2FA.
-   - It is required for the first publish, because npm trusted publishing is configured per existing
-     package.
-   - Later you may set up trusted publishing (OIDC) for each package, with repository
-     `capybara-hq/core` and workflow `release.yml`, and then delete the secret. The workflow already
-     has `id-token: write`. This fallback hasn't been tested live yet.
+2. **Enroll every package in npm trusted publishing.** In each package's npm settings, select
+   GitHub Actions and bind `release.yml` to its publishing repository under `capybara-hq`. Use
+   `core` for the core packages and model-fake, and `plugins` for the other official plugins.
+   Complete and verify enrollment before including a package in automatic releases. On the next
+   authorized release, confirm that npm records both the GitHub build provenance and the registry
+   publish attestation for that exact version. Then use npm's publishing setting to disallow
+   tokens, revoke the old publish token, and remove the old repository secret in both repos.
+   [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
 3. **Repository secret `RELEASE_PR_TOKEN` (recommended):** a fine-grained PAT or GitHub App token with
    Contents and Pull requests read/write on the repository, set in **both** `capybara-hq/core` and
    `capybara-hq/plugins` (each repository's own secret; one token may cover both).
