@@ -32,7 +32,7 @@ import type { PagedQuery } from "../lib/query/paged";
  * `/settings/audit` (admin overview spec §6.4; table pagination spec §3.1): Time, Actor (the name,
  * System for the kernel, with "Through an agent" / "Personal token" under it), Action (its label,
  * or the raw action in mono when it has none) and Target (the object's name with its id on hover,
- * the id in mono when the kernel cannot name it, 已删除 under a deleted object). Below 600 the
+ * the id in mono when the kernel cannot name it, Deleted under a deleted object). Below 600 the
  * action leads, the actor under it, the target as meta and the time at the end.
  */
 export function useAuditColumns(): Column<AuditEvent>[] {
@@ -112,7 +112,7 @@ export function useAuditColumns(): Column<AuditEvent>[] {
   ];
 }
 
-/** The value of the 操作者 list's last, disabled line saying the kernel cut the list. */
+/** The value of the Actor list's last, disabled line saying the kernel cut the list. */
 const ACTORS_CUT = "(truncated)";
 
 /** The search box's debounce (a browser timer; no server state involved). */
@@ -126,11 +126,11 @@ const zoneOr = (tz: string | undefined): string =>
 export interface AuditFilterBar {
   /** The controls for ListPage `filters` (a fragment: each control is one item of its row). */
   controls: ReactNode;
-  /** How many filters are set, the search aside (the compact 筛选 button's count). */
+  /** How many filters are set, the search aside (the compact Filter button's count). */
   count: number;
-  /** The page head's 对象 search, written to the address after typing stops. */
+  /** The page head's Target search, written to the address after typing stops. */
   search: { label: string; value: string; onChange(v: string): void };
-  /** The filters set, named ("操作者：Grant · 时间：最近 7 天"): the no-results state's text. */
+  /** The filters set, named ("Actor: Grant · Time: Last 7 days"): the no-results state's text. */
   summary: string;
   /** Clears every filter, the search too. */
   clear(): void;
@@ -139,10 +139,10 @@ export interface AuditFilterBar {
 /**
  * The audit logs' filter bar A (table pagination spec §3; maintainer pick 2026-12-02): unlabelled
  * selects whose values name themselves, each with its accessible name: the time (presets, all time,
- * 自定义 with two date fields after it), the actor (系统, the accounts with their avatars, the
+ * Custom with two date fields after it), the actor (System, the accounts with their avatars, the
  * tokens), the action (all, then one group per area, each led by its whole-area choice), the org
- * on the platform page (`orgs` given: 仅平台 is the platform's own log), then 清除筛选 while any
- * filter or the search is set. The 对象 search is the page head's.
+ * on the platform page (`orgs` given: Platform only is the platform's own log), then Clear filters while any
+ * filter or the search is set. The Target search is the page head's.
  */
 export function useAuditFilterBar<F extends AuditFilters & { orgId?: string }>({
   filters,
@@ -155,7 +155,7 @@ export function useAuditFilterBar<F extends AuditFilters & { orgId?: string }>({
   setFilters(next: F): void;
   blank: F;
   actors: AuditActors | undefined;
-  /** The orgs of the platform page's 组织 filter; absent on an org's own page. */
+  /** The orgs of the platform page's Org filter; absent on an org's own page. */
   orgs?: { id: string; name: string }[];
 }): AuditFilterBar {
   const t = useTranslations("admin.audit");
@@ -382,7 +382,7 @@ export function useAuditFilterBar<F extends AuditFilters & { orgId?: string }>({
   };
 }
 
-/** The head's count chip: the total, or 「10,000+」 over the count's cap; none before an answer. */
+/** The head's count chip: the total, or "10,000+" over the count's cap; none before an answer. */
 export function useAuditCount(): (
   answer: { total: number; totalCapped: boolean } | undefined,
 ) => string | undefined {
@@ -398,7 +398,7 @@ export function useAuditCount(): (
 
 /**
  * An audit log's table read page by page (table pagination spec §2.2): Pagination from 600, the
- * rows' end below; the quiet line 「有 N 条新记录 · 刷新」 above it while rows arrived since the
+ * rows' end below; the quiet line "N new events · Refresh" above it while rows arrived since the
  * snapshot; with a filter set, an empty answer is the no-results state naming the filters.
  */
 export function AuditTable<F extends AuditFilters>({

@@ -26,7 +26,7 @@ import NotFound from "../../not-found";
 
 /**
  * `/admin/audit`: the platform's audit log (super admins, ListPage; admin overview spec §6.4,
- * decision D2), or with the 组织 filter an org's, newest first, read page by page on a snapshot
+ * decision D2), or with the Org filter an org's, newest first, read page by page on a snapshot
  * with the filter bar (table pagination spec §2, §3). The page, size, snapshot and filters live in
  * the address (`initial` is what the server props read), so a reload or a shared link lands on
  * the same page; the layout prefetched that page, the log's actors and the orgs on a first load.

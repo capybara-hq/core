@@ -1,5 +1,5 @@
 // SettingsPage `filters` (design spec §5.8 "Filters"): the field filters ListPage takes, through
-// the same shared parts: one wrapping row in the content column from 600, the 筛选 button with
+// the same shared parts: one wrapping row in the content column from 600, the Filter button with
 // the active count and its bottom sheet below 600.
 import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";

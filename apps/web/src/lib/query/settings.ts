@@ -88,7 +88,7 @@ export const orgAuditQuery = (orgId: string, args: PagedArgs<AuditFilters>) =>
     freshness: "live",
   });
 
-/** Who acted in the org's audit log: the 操作者 filter's options. */
+/** Who acted in the org's audit log: the Actor filter's options. */
 export const orgAuditActorsQuery = (orgId: string) =>
   defineQuery({
     key: keys.org(orgId).orgAuditActors(),

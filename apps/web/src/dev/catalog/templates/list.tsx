@@ -124,7 +124,7 @@ function ListBody() {
       rail={<Facets />}
       scope={{ label: "来源", value: source, options: SOURCES, onChange: setSource }}
       // several field filters in one row after the scope (spec §5.1 "Filters"): unlabelled
-      // selects whose values name themselves, a grouped one, and 清除筛选
+      // selects whose values name themselves, a grouped one, and Clear filters
       filters={
         <>
           <Select

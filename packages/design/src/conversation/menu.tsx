@@ -30,7 +30,7 @@ export type ConvMenuItem = {
   label: string;
   /** An icon before the label, or a node (a type badge). */
   icon?: IconName | ReactNode;
-  /** A tag after the label ("agent 默认"). */
+  /** A tag after the label ("agent default"). */
   tag?: string;
   /** More text the filter matches besides the label (a model's provider name). */
   keywords?: string;
@@ -39,7 +39,7 @@ export type ConvMenuItem = {
    * to two lines and takes it as its accessible description.
    */
   description?: string;
-  /** An attention mark after the tag, as a `warn` Badge ("开放"). */
+  /** An attention mark after the tag, as a `warn` Badge ("Open"). */
   badge?: string;
   /** The badge's tone: `fail` for a danger mark; default `warn`. */
   badgeTone?: "default" | "warn" | "fail";

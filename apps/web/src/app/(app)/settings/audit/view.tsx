@@ -28,7 +28,7 @@ import NotFound from "../../not-found";
  * filter bar (table pagination spec §2, §3): Pagination from 600, the rows' end below. The page,
  * size, snapshot and filters live in the address (`initial` is what the server props read); the
  * layout prefetched that page and the log's actors on a first load. The filters are the
- * template's `filters` (a row above the table from 600, the 筛选 sheet below); the 对象 search is
+ * template's `filters` (a row above the table from 600, the Filter sheet below); the Target search is
  * the head's.
  */
 export default function OrgAuditView({ initial }: { initial: PagedUrl<AuditFilters> }) {

@@ -29,7 +29,7 @@ export type SelectOption = {
  * A titled group of options (spec §6.2 "Option groups"): the list draws the title, small and
  * muted, over its options; the title is not an option (never picked, skipped by the arrows and
  * the typeahead), the filter matches it as well as the labels (a matching title keeps the whole
- * group), and the compact sheet draws one group per title. A whole-group choice ("全部插件操作")
+ * group), and the compact sheet draws one group per title. A whole-group choice ("All plugin actions")
  * is an ordinary first option of the group, given by the caller.
  */
 export type SelectOptionGroup = { group: string; options: SelectOption[] };

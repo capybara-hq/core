@@ -374,7 +374,7 @@ export const keys = {
       orgAuditAll: (): readonly unknown[] => [...all, "orgAudit"],
       /** A page of the org's audit log: its number, size, snapshot and filters. */
       orgAudit: (args: object): readonly unknown[] => [...all, "orgAudit", "page", args],
-      /** Who acted in the org's audit log (the 操作者 filter's options). */
+      /** Who acted in the org's audit log (the Actor filter's options). */
       orgAuditActors: (): readonly unknown[] => [...all, "orgAudit", "actors"],
       /** The org's eval sets. */
       evalSets: (): readonly unknown[] => [...all, "evalSets"],
@@ -763,7 +763,7 @@ export const keys = {
       platformAuditAll: (): readonly unknown[] => [...all, "platformAudit"],
       /** A page of the platform audit log: its number, size, snapshot and filters (`orgId` too). */
       platformAudit: (args: object): readonly unknown[] => [...all, "platformAudit", "page", args],
-      /** Who acted in the platform's log (`orgId` "") or an org's (the 操作者 filter's options). */
+      /** Who acted in the platform's log (`orgId` "") or an org's (the Actor filter's options). */
       platformAuditActors: (orgId: string): readonly unknown[] => [
         ...all,
         "platformAudit",

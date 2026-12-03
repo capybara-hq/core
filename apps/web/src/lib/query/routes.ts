@@ -359,7 +359,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/admin/audit",
     // Super admins: the address's page of the platform log (or an org's) under its filters, the
-    // actors of that log and the orgs (the 操作者 and 组织 filters' options), so the filter bar
+    // actors of that log and the orgs (the Actor and Org filters' options), so the filter bar
     // names its values on the first paint.
     queries: ({ me, search }) => {
       if (!superAdmin(me)) return [];
@@ -1480,7 +1480,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/settings/audit",
     // Org admins (org.update): the address's page of the org's audit log under its filters, and
-    // the log's actors (the 操作者 filter's options).
+    // the log's actors (the Actor filter's options).
     queries: ({ orgId, me, search }) =>
       orgId === null || !atLeast(me, "admin")
         ? []

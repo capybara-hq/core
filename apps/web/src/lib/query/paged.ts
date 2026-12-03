@@ -66,9 +66,9 @@ export interface PagedQuery<T, F extends PagedFilters> {
   filters: F;
   /** Whether a filter is set (an empty answer is the no-results state). */
   filtered: boolean;
-  /** Rows added since the snapshot (the 「有 N 条新记录」 line); 0 for none. */
+  /** Rows added since the snapshot (the "N new events" line); 0 for none. */
   newer: number;
-  /** Reads page 1 of a new snapshot (the new-rows line's 刷新). */
+  /** Reads page 1 of a new snapshot (the new-rows line's Refresh). */
   refreshNewer(): void;
   /** New filters: page 1, the snapshot dropped (spec §2.5). */
   setFilters(next: F): void;

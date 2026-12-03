@@ -59,7 +59,7 @@ export type SettingsNavGroup = {
  * `filters` / `filterCount` (a section that is a filtered table, e.g. the org's audit log; spec
  * §5.1 "Filters"): the field filters ListPage takes, drawn the same way with the same parts: from
  * 600 one wrapping row in the content column (after the description, above the children), below
- * 600 the 筛选 button with the active count there, opening one bottom sheet with the filters one
+ * 600 the Filter button with the active count there, opening one bottom sheet with the filters one
  * per line. Kept while loading.
  */
 export function SettingsPage({

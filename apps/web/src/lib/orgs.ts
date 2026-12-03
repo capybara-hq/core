@@ -53,6 +53,6 @@ export const revokeServiceToken = (orgId: string, tokenId: string) =>
 export const listOrgAudit = (orgId: string, args: PagedArgs<AuditFilters>) =>
   apiFetch<AuditPage>(`${org(orgId)}/audit?${auditSearchOf(args, Date.now())}`);
 
-/** Who acted in the org's audit log (the 操作者 filter). */
+/** Who acted in the org's audit log (the Actor filter). */
 export const listOrgAuditActors = (orgId: string) =>
   apiFetch<AuditActors>(`${org(orgId)}/audit/actors`);

@@ -102,11 +102,11 @@ export const platformAuditQuery = (args: PagedArgs<PlatformAuditFilters>) =>
     freshness: "deployment",
   });
 
-/** The first page of the platform's own log, unfiltered (the admin overview's 最近的平台操作). */
+/** The first page of the platform's own log, unfiltered (the admin overview's Recent platform operations). */
 export const platformAuditFirstPage = (): PagedArgs<PlatformAuditFilters> =>
   pagedArgsOf(pagedUrlOf({}, PLATFORM_AUDIT_BLANK));
 
-/** Who acted in the platform's log (`orgId` "") or an org's: the 操作者 filter's options. */
+/** Who acted in the platform's log (`orgId` "") or an org's: the Actor filter's options. */
 export const platformAuditActorsQuery = (orgId: string) =>
   defineQuery({
     key: d().platformAuditActors(orgId),

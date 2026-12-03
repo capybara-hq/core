@@ -14,7 +14,7 @@ import type { PagedArgs } from "./paged-url";
  *   person picked, `to` exclusive: the midnight after the last day); used only with `custom`.
  * - `actor`: an account id, `system` or `token:<token id>`.
  * - `action`: an action name or a group's prefix (`plugin.`).
- * - `q`: the 对象 search (a target id, or a part of its name).
+ * - `q`: the Target search (a target id, or a part of its name).
  */
 export type AuditFilters = {
   range: string;
@@ -92,7 +92,7 @@ export function auditSearchOf(
   return s.toString();
 }
 
-/** How many filters are set, the 对象 search aside (the compact 筛选 button's count). */
+/** How many filters are set, the Target search aside (the compact Filter button's count). */
 export const auditFilterCount = (f: AuditFilters & { orgId?: string }): number =>
   [f.range, f.actor, f.action, f.orgId ?? ""].filter((v) => v !== "").length;
 

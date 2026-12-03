@@ -5,7 +5,7 @@ import { useDesignT } from "../provider";
 import { ClassForms, useClassForm } from "./class-forms";
 
 /**
- * The Filter button of a template's field filters (responsive system spec §2.2 level 3): 筛选
+ * The Filter button of a template's field filters (responsive system spec §2.2 level 3): Filter
  * with the count of active filters (0 or absent: none). Shared by `Body` (filters beside a rail)
  * and {@link FieldFilters}.
  */

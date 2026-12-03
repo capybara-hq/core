@@ -1,5 +1,5 @@
 // `/admin/audit` (spec 2026-11-11-admin-overview-design.md §6.4, decision D2; table pagination
-// spec §2, §3): the platform's audit log (or an org's through the 组织 filter), newest first, read
+// spec §2, §3): the platform's audit log (or an org's through the Org filter), newest first, read
 // page by page on a snapshot with the filter bar; the page and the filters live in the address;
 // super admins only; its sidebar entry.
 import { cleanup, render, screen, within } from "@testing-library/react";
@@ -123,7 +123,7 @@ describe("/admin/audit（ListPage）", () => {
     expect(screen.getByRole("combobox", { name: Z.filters.org }).textContent).toContain(
       Z.filters.platformOnly,
     );
-    // no filter set: no 清除筛选
+    // no filter set: no Clear filters
     expect(screen.queryByRole("button", { name: Z.filters.clear })).toBeNull();
   });
 
@@ -149,7 +149,7 @@ describe("/admin/audit（ListPage）", () => {
     // the preset became `from`, 7 days back
     const from = Date.parse(read.get("from") ?? "");
     expect(Math.abs(Date.now() - 7 * 86_400_000 - from)).toBeLessThan(60_000);
-    // the selects show the address's values; 清除筛选 is offered
+    // the selects show the address's values; Clear filters is offered
     const F = en.admin.audit.filters;
     expect(screen.getByRole("combobox", { name: F.actor }).textContent).toContain("Alice");
     expect(screen.getByRole("combobox", { name: F.action }).textContent).toContain(
@@ -186,7 +186,7 @@ describe("/admin/audit（ListPage）", () => {
     );
     await renderRouteWithCache("/admin/audit", r, { locale: "en" });
     const calls = stubApi(r);
-    // 「共 21 个 · 第 1 / 2 页」
+    // "21 total · page 1 / 2"
     await userEvent.setup().click(screen.getByRole("button", { name: /next/i }));
     const table = screen.getByRole("table", { name: en.admin.audit.listLabel });
     expect(await within(table).findByText("Alice")).toBeTruthy();
@@ -279,7 +279,7 @@ describe("/admin/audit（ListPage）", () => {
     ].join(" · ");
     expect(screen.getByText(names)).toBeTruthy();
     stubApi(r);
-    // the filter bar's 清除筛选 and the no-results state's: the latter
+    // the filter bar's Clear filters and the no-results state's: the latter
     const clear = screen.getAllByRole("button", { name: F.clear });
     expect(clear).toHaveLength(2);
     await userEvent.setup().click(clear[1] as HTMLElement);

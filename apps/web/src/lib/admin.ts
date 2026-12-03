@@ -274,7 +274,7 @@ export interface AuditPage {
   newer: number;
 }
 
-/** Who acted in an audit log (the 操作者 filter's options), at most 200 accounts and tokens each. */
+/** Who acted in an audit log (the Actor filter's options), at most 200 accounts and tokens each. */
 export interface AuditActors {
   accounts: { id: string; name: string | null; email: string | null; avatarUrl: string | null }[];
   /** The access tokens that acted (`actor=token:<id>`); `accountId` null for a service token. */
@@ -636,7 +636,7 @@ export const getAdminUsage = (tz: string) =>
 export const listPlatformAudit = (args: PagedArgs<PlatformAuditFilters>) =>
   apiFetch<AuditPage>(`/api/v1/admin/audit?${auditSearchOf(args, Date.now())}`);
 
-/** Who acted in the platform's log (`orgId` "") or in an org's (the 操作者 filter). */
+/** Who acted in the platform's log (`orgId` "") or in an org's (the Actor filter). */
 export const listPlatformAuditActors = (orgId: string) =>
   apiFetch<AuditActors>(
     `/api/v1/admin/audit/actors${orgId === "" ? "" : `?orgId=${encodeURIComponent(orgId)}`}`,

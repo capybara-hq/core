@@ -678,7 +678,7 @@ export const SELECT_PERSON_FIXTURE = {
 };
 
 /**
- * A select whose options stand in titled groups (spec §6.2 "Option groups"): the audit log's 操作
+ * A select whose options stand in titled groups (spec §6.2 "Option groups"): the audit log's Action
  * filter, each area's first option the whole group.
  */
 export const SELECT_GROUPS_FIXTURE = {

@@ -82,11 +82,11 @@ describe("/settings/audit (org admins)", () => {
     expect(within(table).getByText(A.viaAgent)).toBeTruthy();
     expect(within(table).getByText(A.system)).toBeTruthy();
     expect(browser).toEqual([]);
-    // the nav marks Audit log; the head counts the events; no 组织 filter on the org's page
+    // the nav marks Audit log; the head counts the events; no Org filter on the org's page
     expect(screen.getByRole("link", { name: zh.connections.nav.audit })).toBeTruthy();
     expect(screen.getByText("21")).toBeTruthy();
     expect(screen.queryByRole("combobox", { name: A.filters.org })).toBeNull();
-    // 下一页 reads page 2 under the snapshot
+    // Next reads page 2 under the snapshot
     const calls = stubApi({
       ...routes,
       [`GET ${O}/audit?page=2&size=20&asOf=9`]: () =>
