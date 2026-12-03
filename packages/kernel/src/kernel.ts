@@ -1,11 +1,13 @@
 import { fileURLToPath } from "node:url";
 import type { QueryExecutorProvider } from "kysely";
+import { initializeCatalogDependencyEdges } from "./catalog/dependency-edges.js";
 import type { KernelConfig } from "./config/schema.js";
 import { extensionDbIdentity, validateExtensionCredentials } from "./db/extension-db.js";
 import { canMigrateKernel, migrate, verifyMigrations } from "./db/migrator.js";
 import { createDb } from "./db/pool.js";
 import type { PendingExtension } from "./extensions/approvals.js";
 import { ExtensionHost } from "./extensions/host.js";
+import { runMigrationBackfill } from "./infra/database/kernel-db.js";
 
 /**
  * The kernel migrations directory. `src/` and `dist/` are both one level below the package root,
@@ -76,6 +78,14 @@ export async function migrateAll(
   const kernel = await migrate(config.db.migrationUrl ?? config.db.url, coreMigrations, {
     connectTimeoutMs,
   });
+  const pool = createDb(config.db.migrationUrl ?? config.db.url, 1, undefined, {
+    connectTimeoutMs,
+  });
+  try {
+    await runMigrationBackfill(pool, initializeCatalogDependencyEdges);
+  } finally {
+    await pool.destroy();
+  }
   const plugins = await ExtensionHost.migrateOnly(config.extensions, {
     dbUrl: config.db.url,
     ...(config.db.extensionsUrl !== undefined && {

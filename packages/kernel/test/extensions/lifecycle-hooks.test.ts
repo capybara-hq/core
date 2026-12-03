@@ -99,9 +99,9 @@ async function newMember(orgId: string, login: string): Promise<string> {
 
 /** Switches the fixture off in the org (its own switch row). */
 async function switchOff(orgId: string): Promise<void> {
-  await sql`INSERT INTO capybara.extension_org_configs (plugin, org_id, enabled)
-    VALUES (${PLUGIN}, ${orgId}, false)
-    ON CONFLICT (plugin, org_id) DO UPDATE SET enabled = false`.execute(raw);
+  await sql`INSERT INTO capybara.component_org_switches (kind, component_id, org_id, enabled)
+    VALUES ('extension', ${PLUGIN}, ${orgId}, false)
+    ON CONFLICT (kind, component_id, org_id) DO UPDATE SET enabled = false`.execute(raw);
 }
 
 /** Stores an org copy of the fixture's config that does not validate (label over 10 characters). */

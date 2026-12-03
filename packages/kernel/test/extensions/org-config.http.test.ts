@@ -11,11 +11,16 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { PluginInstallLock } from "../../src/extensions/locks.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
+import { captureSourceIntent, restoreSourceIntent } from "../../src/extensions/source-intent.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import type { ApiTokenService } from "../../src/identity/api-tokens.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
 import { truncateTables } from "../helpers/db.js";
@@ -326,8 +331,9 @@ describe("org extension HTTP", () => {
     expect(errCode(extra)).toBe("validation_failed");
     expect(
       await db
-        .selectFrom("extension_org_configs")
-        .select("plugin")
+        .selectFrom("component_org_switches")
+        .where("kind", "=", "extension")
+        .select("component_id as plugin")
         .where("org_id", "=", orgId)
         .execute(),
     ).toEqual([]);
@@ -392,7 +398,7 @@ describe("org extension HTTP", () => {
       expect((await list()).map((e) => e.plugin)).toEqual(["fixture", "orgcfg", "fake-web"]);
     });
 
-    it("enabled:false on an all plugin not installed here writes nothing (its plugin's switch is untouched), on a builtin one is plugin.scope_locked; an extension without an item is unchanged", async () => {
+    it("a usable bundle supports an independent extension stop before setup and builtin stays locked", async () => {
       const req = await session("owner");
       const orgId = await createOrg(req);
       const itemId = await seedItem("orgcfg", "all");
@@ -409,7 +415,7 @@ describe("org extension HTTP", () => {
       });
       expect(off.statusCode, off.body).toBe(200);
       expect(off.json()).toMatchObject({
-        extension: { plugin: "orgcfg", enabled: false, pluginInstall: "not_installed" },
+        extension: { plugin: "orgcfg", enabled: false, pluginUsable: true },
       });
       expect(
         await db
@@ -419,6 +425,15 @@ describe("org extension HTTP", () => {
           .where("org_id", "=", orgId)
           .executeTakeFirst(),
       ).toBeUndefined();
+      expect(
+        await db
+          .selectFrom("component_org_switches")
+          .select("enabled")
+          .where("kind", "=", "extension")
+          .where("component_id", "=", "orgcfg")
+          .where("org_id", "=", orgId)
+          .executeTakeFirst(),
+      ).toEqual({ enabled: false });
       await db
         .updateTable("catalog_items")
         .set({ builtin: true })
@@ -440,6 +455,44 @@ describe("org extension HTTP", () => {
       expect(direct.json()).toMatchObject({
         extension: { plugin: "fixture", enabled: true, catalogItem: null, switchable: true },
       });
+    });
+
+    it("preserves authorized intent when an extension gains or loses a source", async () => {
+      const req = await session("owner");
+      const orgId = await createOrg(req, "Included");
+      const excluded = await createOrg(req, "Excluded");
+      await seedItem("orgcfg", "all");
+      const itemId = await seedItem("fixture", "named", [orgId]);
+      const plugin = "orgcfg";
+      expect(await isExtensionEnabled(db, orgId, plugin)).toBe(true);
+      expect(await isExtensionEnabled(db, excluded, plugin)).toBe(true);
+
+      const changeSource = (attach: boolean) =>
+        k.app.get(TransactionHost).run(async () => {
+          const t = k.app.get(KernelDb).db;
+          await k.app.get(PluginInstallLock).lock(plugin);
+          const before = await captureSourceIntent(t, plugin, attach ? "add" : "retire");
+          if (attach) {
+            await t
+              .insertInto("extension_catalog_sources")
+              .values({ plugin, item_id: itemId })
+              .execute();
+          } else {
+            await t
+              .deleteFrom("extension_catalog_sources")
+              .where("plugin", "=", plugin)
+              .where("item_id", "=", itemId)
+              .execute();
+          }
+          await restoreSourceIntent(t, plugin, before, null);
+        });
+
+      await changeSource(true);
+      expect(await isExtensionEnabled(db, orgId, plugin)).toBe(true);
+      expect(await isExtensionEnabled(db, excluded, plugin)).toBe(false);
+      await changeSource(false);
+      expect(await isExtensionEnabled(db, orgId, plugin)).toBe(true);
+      expect(await isExtensionEnabled(db, excluded, plugin)).toBe(false);
     });
 
     it("an extension sourced from several items: a builtin item locks it on, an all one does not; any item offered makes it visible", async () => {
@@ -495,9 +548,10 @@ describe("org extension HTTP", () => {
       ).toBeUndefined();
       expect(
         await db
-          .selectFrom("extension_org_configs")
+          .selectFrom("component_org_switches")
+          .where("kind", "=", "extension")
           .select("enabled")
-          .where("plugin", "=", "orgcfg")
+          .where("component_id", "=", "orgcfg")
           .where("org_id", "=", orgId)
           .executeTakeFirst(),
       ).toBeUndefined();
@@ -513,10 +567,10 @@ describe("org extension HTTP", () => {
     it("the admin list reports scope, enabledOrgs and builtin", async () => {
       const req = await session("owner");
       const orgId = await createOrg(req);
-      await seedItem("orgcfg", "optional");
+      const itemId = await seedItem("orgcfg", "optional");
       await db
-        .insertInto("extension_org_configs")
-        .values({ plugin: "orgcfg", org_id: orgId, enabled: true })
+        .insertInto("catalog_item_org_switches")
+        .values({ item_id: itemId, org_id: orgId, enabled: true })
         .execute();
       await accounts.createLocal({
         login: "root",

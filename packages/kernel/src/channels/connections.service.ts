@@ -24,7 +24,7 @@ import {
   type JsonSchema,
   safeConfigFormSchema,
 } from "../extensions/config-json-schema.js";
-import { enabledExtensionsByOrg } from "../extensions/enabled.js";
+import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import type { InflightTracker } from "../extensions/inflight.js";
 import { type GuideAck, PluginGuides } from "../extensions/plugin-guides.js";
 import { type ExtensionPointEntry, ExtensionRegistry } from "../extensions/registry.js";
@@ -977,13 +977,11 @@ export class ChannelConnections implements OnApplicationShutdown {
    * `pluginEnabled` 为插件此刻是否在该组织启用（入站与卡片操作每次都实时复核）。
    */
   async row(id: string): Promise<ChannelConnectionRow | undefined> {
-    const r = await this.db
+    const db = this.db.db;
+    const r = await db
       .selectFrom("channel_connections as c")
       .innerJoin("orgs", "orgs.id", "c.org_id")
-      .leftJoin(enabledExtensionsByOrg(this.db.db).as("p"), (j) =>
-        j.onRef("p.plugin", "=", "c.plugin").onRef("p.org_id", "=", "c.org_id"),
-      )
-      .select([
+      .select(({ exists, ref }) => [
         "c.id",
         "c.org_id",
         "c.plugin",
@@ -992,7 +990,7 @@ export class ChannelConnections implements OnApplicationShutdown {
         "c.status",
         "c.inbound_mode",
         "c.tenant_id",
-        "p.plugin as enabled_plugin",
+        exists(enabledExtensionsQuery(db, ref("c.org_id"), ref("c.plugin"))).as("plugin_enabled"),
       ])
       .where("c.id", "=", id)
       .where("c.deleted_at", "is", null)
@@ -1008,7 +1006,7 @@ export class ChannelConnections implements OnApplicationShutdown {
         status: r.status,
         inboundMode: r.inbound_mode,
         tenantId: r.tenant_id,
-        pluginEnabled: r.enabled_plugin !== null,
+        pluginEnabled: Boolean(r.plugin_enabled),
       }
     );
   }

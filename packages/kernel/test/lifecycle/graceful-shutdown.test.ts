@@ -471,8 +471,10 @@ it.each(["staged", "commit-ack"])(
     const load = vi.spyOn(app.get(ExtensionHost), "load");
     const ceilings = app.get(PermissionCeilingWrites),
       originalWrite = ceilings.publishLocked.bind(ceilings);
+    let activationStaged = false;
     const write = vi.spyOn(ceilings, "publishLocked").mockImplementation(async (...args) => {
       await originalWrite(...args);
+      activationStaged = true;
       if (phase === "staged") {
         entered.resolve();
         await resume.promise;
@@ -484,7 +486,7 @@ it.each(["staged", "commit-ack"])(
       ...args: unknown[]
     ) {
       const result = Reflect.apply(originalQuery, this, args);
-      if (phase === "commit-ack" && args[0] === "commit")
+      if (phase === "commit-ack" && activationStaged && args[0] === "commit")
         return (result as Promise<unknown>).then(async (value) => {
           entered.resolve();
           await resume.promise;

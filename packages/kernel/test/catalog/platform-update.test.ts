@@ -976,10 +976,10 @@ describe("platform plugin update: the extension (fix round 1)", () => {
     const ext = async () =>
       (
         (await env.boss({ method: "GET", url: `/api/v1/orgs/${env.orgId}/extensions` })).json() as {
-          extensions: { plugin: string; enabled: boolean; pluginInstall: string | null }[];
+          extensions: { plugin: string; enabled: boolean; pluginUsable: boolean | null }[];
         }
       ).extensions.find((e) => e.plugin === "upd-off");
-    expect(await ext()).toMatchObject({ enabled: true, pluginInstall: "installed" });
+    expect(await ext()).toMatchObject({ enabled: true, pluginUsable: true });
     const off = await env.boss({
       method: "PUT",
       url: `/api/v1/orgs/${env.orgId}/extensions/upd-off`,
@@ -992,7 +992,7 @@ describe("platform plugin update: the extension (fix round 1)", () => {
     expect(await syncedVersion(item)).toBe("2.0.0");
     // the scope sync the update owes finds the plugin installed and changes nothing
     expect(await env.k.app.get(PluginScopeSync).syncPair(item, env.orgId)).toBe("unchanged");
-    expect(await ext()).toMatchObject({ enabled: false, pluginInstall: "installed" });
+    expect(await ext()).toMatchObject({ enabled: false, pluginUsable: true });
     expect(
       await env.db
         .selectFrom("plugin_installs")
@@ -1114,7 +1114,17 @@ describe("platform plugin update: storage, dependencies, missing connectors (fix
       dependencies: [{ name: "dep-a", version: "^1.0.0" }],
     });
     const installId = await installIn(env.orgId, app);
+    const dependencyEdges = () =>
+      env.db
+        .selectFrom("catalog_dependency_edges")
+        .select(["item_version", "dependency_item_id", "dependency_version"])
+        .where("item_id", "=", app)
+        .execute();
+    expect(await dependencyEdges()).toEqual([]);
     await updateTo(app, "2.0.0");
+    expect(await dependencyEdges()).toEqual([
+      { item_version: "2.0.0", dependency_item_id: dep, dependency_version: "1.0.0" },
+    ]);
     // The sync commits the child install and the parent's ledger row in two steps: wait for both
     // (the installed dep-a recorded on app's install), not for the child alone
     const depInstall = await waitFor(
@@ -1475,9 +1485,10 @@ describe("platform plugin update: template connectors (plugin pages spec §5.2.3
     await installIn(org2, item);
     // org2 switched the template's connector extension off
     await env.db
-      .deleteFrom("extension_org_configs")
+      .deleteFrom("component_org_switches")
+      .where("kind", "=", "extension")
       .where("org_id", "=", org2)
-      .where("plugin", "=", "fake-connector")
+      .where("component_id", "=", "fake-connector")
       .execute();
     const p = await previewOk(item, "1.1.0");
     const byOrg = new Map(p.connectorOrgs.map((o) => [o.orgId, o]));

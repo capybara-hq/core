@@ -313,14 +313,11 @@ export class EffectiveConfigs {
   async countNeedingConfig(plugin: string): Promise<number> {
     if (!this.registry.current(plugin)) return 0;
     const rows = await this.db
-      .selectFrom(enabledExtensionsByOrg(this.db).as("en"))
-      .innerJoin("orgs", "orgs.id", "en.org_id")
+      .selectFrom(enabledExtensionsByOrg(this.db, [plugin]).as("en"))
       .leftJoin("extension_org_overrides as ov", (j) =>
         j.onRef("ov.org_id", "=", "en.org_id").onRef("ov.plugin", "=", "en.plugin"),
       )
       .select(["en.org_id as orgId", "ov.org_id as copyOrg"])
-      .where("orgs.deleted_at", "is", null)
-      .where("en.plugin", "=", plugin)
       .execute();
     let n = 0;
     let following: boolean | undefined;

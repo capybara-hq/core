@@ -530,7 +530,14 @@ describe("channel long connections: fair share across gateway replicas", () => {
     const deps = {
       db: kernelDb(raw),
       redis,
-      locks: new LockService(redis, createLogger("error", { write: () => {} })),
+      locks: {
+        async lease(key: string, value: string, ttlMs: number) {
+          expect(key).toBe(gatewayMissingWarnedKey);
+          expect(ttlMs).toBe(500);
+          // The test clears the key at the boundary of each warning window.
+          return (await redis.set(key, value, "NX")) === "OK";
+        },
+      },
       config: { get: () => ({ channels }) },
       log: { warn: (msg: string, fields?: Record<string, unknown>) => warns.push({ msg, fields }) },
       everyMs: 1000,
@@ -562,13 +569,13 @@ describe("channel long connections: fair share across gateway replicas", () => {
     } finally {
       await sql`UPDATE capybara.channel_connections SET status = 'active'`.execute(raw);
     }
-    await sql`UPDATE capybara.extension_org_configs SET enabled = false WHERE plugin = 'chan-mini'`.execute(
+    await sql`UPDATE capybara.component_org_switches SET enabled = false WHERE kind = 'extension' AND component_id = 'chan-mini'`.execute(
       raw,
     );
     try {
       expect(await checkGatewayPresence(deps)).toBe(false);
     } finally {
-      await sql`UPDATE capybara.extension_org_configs SET enabled = true WHERE plugin = 'chan-mini'`.execute(
+      await sql`UPDATE capybara.component_org_switches SET enabled = true WHERE kind = 'extension' AND component_id = 'chan-mini'`.execute(
         raw,
       );
     }

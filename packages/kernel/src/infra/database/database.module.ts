@@ -67,8 +67,13 @@ export class DatabaseModule {
           inject: [KernelConfigService, KERNEL_LOGGER],
           useFactory: (config: KernelConfigService, log: KernelLogger) => {
             const { db } = config.get();
+            // Set the runtime planner option in the startup packet. JIT compilation can dominate
+            // short queries with correlated permission checks.
+            const url = new URL(db.url);
+            const options = url.searchParams.get("options") ?? process.env.PGOPTIONS;
+            url.searchParams.set("options", options ? `${options} -c jit=off` : "-c jit=off");
             return createDb(
-              db.url,
+              url.toString(),
               db.poolMax,
               (err) => log.error("pg idle client error", { err }),
               {

@@ -615,10 +615,11 @@ export class SetupChecksService {
         ? await this.channelRevision(op)
         : await this.connectorRevision(op, scoped);
     const org = await this.db
-      .selectFrom("extension_org_configs")
+      .selectFrom("component_org_switches")
       .select("updated_at")
+      .where("kind", "=", "extension")
       .where("org_id", "=", orgId)
-      .where("plugin", "=", p.plugin)
+      .where("component_id", "=", p.plugin)
       .executeTakeFirst();
     const copy = await this.db
       .selectFrom("extension_org_overrides")

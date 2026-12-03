@@ -9,7 +9,7 @@ import type { Redis } from "ioredis";
 import { secretValues } from "../config/fields.js";
 import type { KernelConfig } from "../config/schema.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import { enabledExtensionsByOrg } from "../extensions/enabled.js";
+import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { ReplicaStatusStore } from "../extensions/sources.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -424,10 +424,14 @@ export class ChannelSupervisor {
       let query = db
         .selectFrom("channel_connections")
         .innerJoin("orgs", "orgs.id", "channel_connections.org_id")
-        .innerJoin(enabledExtensionsByOrg(db).as("en"), (j) =>
-          j
-            .onRef("en.plugin", "=", "channel_connections.plugin")
-            .onRef("en.org_id", "=", "channel_connections.org_id"),
+        .where(({ exists, ref }) =>
+          exists(
+            enabledExtensionsQuery(
+              db,
+              ref("channel_connections.org_id"),
+              ref("channel_connections.plugin"),
+            ),
+          ),
         )
         .select([
           "channel_connections.id",
@@ -752,10 +756,14 @@ export async function checkGatewayPresence(deps: {
     deps.db
       .selectFrom("channel_connections")
       .innerJoin("orgs", "orgs.id", "channel_connections.org_id")
-      .innerJoin(enabledExtensionsByOrg(deps.db).as("en"), (j) =>
-        j
-          .onRef("en.plugin", "=", "channel_connections.plugin")
-          .onRef("en.org_id", "=", "channel_connections.org_id"),
+      .where(({ exists, ref }) =>
+        exists(
+          enabledExtensionsQuery(
+            deps.db,
+            ref("channel_connections.org_id"),
+            ref("channel_connections.plugin"),
+          ),
+        ),
       )
       .select(["channel_connections.plugin", (eb) => eb.fn.countAll<string>().as("n")])
       .where("channel_connections.status", "=", "active")

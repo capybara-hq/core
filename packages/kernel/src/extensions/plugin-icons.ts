@@ -5,8 +5,8 @@ import {
   readCatalogDisplayFiles,
   readCatalogIcon,
 } from "../catalog/catalog-content.js";
+import { visibleCatalogRows } from "../catalog/org-intent.js";
 import { iconProblem } from "../catalog/plugin-package.js";
-import { type PluginScope, requestable } from "../catalog/scope.js";
 import { type TemplateDescription, templateDescription } from "../catalog/template-description.js";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -38,56 +38,6 @@ export interface IconRef {
 /** Where a shown icon comes from: a template's own icon or a catalog item's (plugin) icon. */
 type IconSource = { kind: "template" | "item"; id: string; version: string };
 
-/** The catalog item columns {@link orgVisibleItems} reads. */
-export interface OrgVisibilityRow {
-  id: string;
-  scope: PluginScope;
-  builtin: boolean;
-  disabled: boolean;
-  shown_to_others: boolean;
-  owner_org_id: string | null;
-  shareable: boolean;
-}
-
-/**
- * The rows of live catalog items the org's catalog shows (one query for the org's list rows):
- * members never see disabled items, an upload waiting for confirmation only its owner, another
- * org's item only when shareable or listed here (the share gate), a `named` item only its listed
- * orgs or as requestable. Shared by the plugin icons and the setup guides.
- */
-export async function orgVisibleItems<T extends OrgVisibilityRow>(
-  db: KernelDb,
-  rows: T[],
-  orgId: string,
-  isAdmin: boolean,
-): Promise<T[]> {
-  if (rows.length === 0) return [];
-  const listed = new Set(
-    (
-      await db
-        .selectFrom("catalog_item_scope_orgs")
-        .select("item_id")
-        .where("org_id", "=", orgId)
-        .where(
-          "item_id",
-          "in",
-          rows.map((r) => r.id),
-        )
-        .execute()
-    ).map((r) => r.item_id),
-  );
-  return rows.filter((r) => {
-    const inList = listed.has(r.id);
-    const own = r.owner_org_id === orgId;
-    return (
-      (isAdmin || !r.disabled) &&
-      // the share gate: another org's item reaches this org only when shareable or listed here
-      (r.owner_org_id === null || own || r.shareable || inList) &&
-      (r.builtin || r.scope !== "named" || inList || requestable(r, inList))
-    );
-  });
-}
-
 /**
  * Plugin icons for the things a plugin brings (channels, extensions, model providers; maintainer
  * decision 2026-11-08): extension name -> the URL of its plugin's icon, the catalog item of the
@@ -97,7 +47,7 @@ export async function orgVisibleItems<T extends OrgVisibilityRow>(
  * its catalog shows (members never see disabled items, a `named` item only for its listed orgs or
  * as requestable, an org-owned item only for its owner or through the share gate, an upload
  * waiting for confirmation only for its owner). The URL carries the version, so a new icon is not
- * hidden by the browser cache. Stateless; one query per call (two for an org: its list rows).
+ * hidden by the browser cache. Stateless; one query for platform reads and a batched visibility projection for org reads.
  */
 @Injectable()
 export class PluginIcons {
@@ -230,8 +180,9 @@ export class PluginIcons {
     const [s] = await this.sources([ref], scope);
     if (!s) throw new ApiError("catalog.icon_not_found", "This connector has no icon");
     if (s.kind === "template") return this.readTemplateIcon(s.id, scope);
-    // the item's visibility was decided above (the same gate as the plugin icon route)
-    return readCatalogIcon(this.db.db, s.id, true);
+    return scope.kind === "org"
+      ? readCatalogIcon(this.db.db, s.id, scope.isAdmin, scope.orgId)
+      : readCatalogIcon(this.db.db, s.id, true);
   }
 
   /**
@@ -303,7 +254,7 @@ export class PluginIcons {
     );
   }
 
-  /** Live platform connector templates (of live items) with their item's visibility columns. */
+  /** Live platform connector templates and their parent item IDs. */
   private async templateRows(ids: string[]) {
     const unique = [...new Set(ids)].filter((id) => UUID_RE.test(id));
     if (unique.length === 0) return [];
@@ -322,12 +273,6 @@ export class PluginIcons {
         sql<unknown>`t.file->'description'`.as("description"),
         "v.files",
         "i.id",
-        "i.scope",
-        "i.builtin",
-        "i.disabled",
-        "i.shown_to_others",
-        "i.owner_org_id",
-        "i.shareable",
       ])
       .where("t.id", "in", unique)
       .where("t.deleted_at", "is", null)
@@ -347,11 +292,12 @@ export class PluginIcons {
 
   /**
    * The templates the reader may see: every one for the admin scope; for an org, those whose
-   * plugin its catalog shows ({@link orgVisibleItems}) and that pass the template's own share gate
+   * plugin its catalog shows ({@link visibleCatalogRows}) and that pass the template's own share gate
    * (the platform's, the org's own, or shared by its owner).
    */
   private async visibleTemplates<
-    T extends OrgVisibilityRow & {
+    T extends {
+      id: string;
       template_owner_org_id: string | null;
       template_shareable: boolean;
     },
@@ -363,7 +309,7 @@ export class PluginIcons {
         r.template_owner_org_id === scope.orgId ||
         r.template_shareable,
     );
-    return orgVisibleItems(this.db, shared, scope.orgId, scope.isAdmin);
+    return visibleCatalogRows(this.db.db, shared, scope.orgId, scope.isAdmin);
   }
 
   private async resolve(
@@ -382,12 +328,6 @@ export class PluginIcons {
       .select([
         "i.id",
         "i.name",
-        "i.scope",
-        "i.builtin",
-        "i.disabled",
-        "i.shown_to_others",
-        "i.owner_org_id",
-        "i.shareable",
 
         "i.latest_version",
         sql<string | null>`v.manifest->>'icon'`.as("icon"),
@@ -409,7 +349,7 @@ export class PluginIcons {
       }
       return out;
     }
-    for (const r of await orgVisibleItems(this.db, withIcon, scope.orgId, scope.isAdmin)) {
+    for (const r of await visibleCatalogRows(this.db.db, withIcon, scope.orgId, scope.isAdmin)) {
       const url = `/api/v1/orgs/${enc(scope.orgId)}/catalog/${enc(r.id)}/icon?v=${enc(r.latest_version)}`;
       out.push({ id: r.id, name: r.name, url, version: r.latest_version });
     }

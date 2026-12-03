@@ -16,7 +16,8 @@ import {
   pluginFactsOf,
   switchOf,
 } from "./component-state.js";
-import { type PluginScope, wantedOn } from "./scope.js";
+import { orgUsable } from "./org-intent.js";
+import type { PluginScope } from "./scope.js";
 
 /** Who owns an item or component: the platform, or one org (by id and name, deleted orgs too). */
 export type Owner = { kind: "platform" } | { kind: "org"; orgId: string; name: string };
@@ -307,8 +308,7 @@ export function ownerOf(ownerOrgId: string | null, owners: ReadonlyMap<string, O
 export type OwnedRef = { kind: "plugin" | "skill" | "agent_template"; id: string };
 
 /**
- * The live orgs an item is on in (ruling P3-18: listed and not switched off for `named`, switched
- * on for `optional`, any live org for `all`; a component by {@link componentOn}), minus
+ * The live orgs where the item is usable, minus
  * `except` (usually the owner), by name. One definition for the update notices and the
  * "used by another org" check of deletes. An item that is gone or disabled is on nowhere.
  */
@@ -319,43 +319,18 @@ export function orgsUsing(
 ): Promise<{ id: string; name: string }[]> {
   // org-filter: deployment-wide subscriber lookup, keyed by the shared item id.
   return asPlatform("find the live organizations using this shared item", async () => {
-    const orgs = await db
+    let query = db
       .selectFrom("orgs")
       .select(["id", "name"])
       .where("deleted_at", "is", null)
       .orderBy("name")
-      .orderBy("id")
-      .execute();
-    const others = orgs.filter((o) => o.id !== opts.except);
-    if (others.length === 0) return [];
+      .orderBy("id");
+    if (opts.except != null) query = query.where("id", "!=", opts.except);
     if (ref.kind === "plugin") {
-      const item = await db
-        .selectFrom("catalog_items")
-        .select(["scope", "builtin", "disabled"])
-        .where("id", "=", ref.id)
-        .where("deleted_at", "is", null)
-        .executeTakeFirst();
-      if (!item) return [];
-      const listed = new Set(
-        (
-          await db
-            .selectFrom("catalog_item_scope_orgs")
-            .select("org_id")
-            .where("item_id", "=", ref.id)
-            .execute()
-        ).map((r) => r.org_id),
-      );
-      const switches = new Map(
-        (
-          await db
-            .selectFrom("catalog_item_org_switches")
-            .select(["org_id", "enabled"])
-            .where("item_id", "=", ref.id)
-            .execute()
-        ).map((r) => [r.org_id, r.enabled] as const),
-      );
-      return others.filter((o) => wantedOn(item, listed.has(o.id), switches.get(o.id) ?? null));
+      return query.where(({ ref: column }) => orgUsable(db, column("orgs.id"), ref.id)).execute();
     }
+    const others = await query.execute();
+    if (others.length === 0) return [];
     const kind: ComponentKind = ref.kind;
     const [c] = await loadComponents(db, kind, { ids: [ref.id] });
     if (!c) return [];

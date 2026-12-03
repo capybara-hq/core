@@ -3,7 +3,6 @@
 // now, so the orgs already associated keep it and no new org can see, switch on or request it
 // (§14.1 item 3). A `named` scope is left as it is: the gate in `requestable` and the writers
 // already holds back new orgs there.
-import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { audit } from "../identity/audit.js";
 import { asPlatform } from "../infra/database/org-scope.js";
@@ -17,6 +16,7 @@ import {
 } from "./component-state.js";
 import { LIVE_INSTALL_STATUSES } from "./install-status.js";
 import type { PluginScope } from "./scope.js";
+import { writeScope } from "./scope-writer.js";
 
 async function liveOrgIds(db: KernelSchemaDb): Promise<string[]> {
   const rows = await db.selectFrom("orgs").select("id").where("deleted_at", "is", null).execute();
@@ -59,19 +59,7 @@ export async function narrowItemOnUnshare(
           ...[...installs, ...switches].map((r) => r.org_id).filter((o) => live.has(o)),
         ]),
       ].sort();
-      await db
-        .updateTable("catalog_items")
-        .set({
-          scope: "named",
-          updated_at: sql<Date>`now()` as unknown as Date,
-        })
-        .where("id", "=", item.id)
-        .execute();
-      await db.deleteFrom("catalog_item_scope_orgs").where("item_id", "=", item.id).execute();
-      await db
-        .insertInto("catalog_item_scope_orgs")
-        .values(kept.map((org_id) => ({ item_id: item.id, org_id })))
-        .execute();
+      await writeScope(db, { kind: "plugin", id: item.id, scope: "named", orgs: kept });
       return kept;
     },
   );
@@ -115,23 +103,13 @@ export async function narrowComponentOnUnshare(
         ),
       );
       const kept = [...new Set([ownerOrgId, ...on])].sort();
-      await db
-        .updateTable(TABLE[c.kind] as "platform_skills")
-        .set({
-          scope: "named",
-          updated_at: sql<Date>`now()` as unknown as Date,
-        })
-        .where("id", "=", c.id)
-        .execute();
-      await db
-        .deleteFrom("component_scope_orgs")
-        .where("kind", "=", c.kind)
-        .where("component_id", "=", c.id)
-        .execute();
-      await db
-        .insertInto("component_scope_orgs")
-        .values(kept.map((org_id) => ({ kind: c.kind, component_id: c.id, org_id })))
-        .execute();
+      await writeScope(db, {
+        kind: c.kind,
+        id: c.id,
+        scopeMode: "own",
+        scope: "named",
+        orgs: kept,
+      });
       return kept;
     },
   );
@@ -150,10 +128,3 @@ export async function narrowComponentOnUnshare(
   });
   return true;
 }
-
-const TABLE = {
-  skill: "platform_skills",
-  agent_template: "platform_agent_templates",
-  connector_template: "platform_connector_templates",
-  theme: "platform_themes",
-} as const;

@@ -19,6 +19,7 @@ import { PluginInstaller } from "./plugin-install.js";
 import { PlatformPluginUpdater } from "./plugin-upgrade.js";
 import { CatalogRequestsService } from "./requests.service.js";
 import { PLUGIN_SCOPE_QUEUE, PluginScopeSync } from "./scope-sync.js";
+import { ScopeWriter } from "./scope-writer.js";
 import { TemplateConnectorEnsurer } from "./template-connector-ensure.js";
 import { TemplateConnectorsQueueModule } from "./template-connector-jobs.js";
 
@@ -64,6 +65,7 @@ const MAINTENANCE_QUEUE_MODULE = QueueModule.registerQueue(MAINTENANCE_QUEUE_NAM
     PlatformPluginUpdater,
     OrgCatalogService,
     PluginScopeSync,
+    ScopeWriter,
     CatalogScopeService,
     ComponentScopeService,
     OrgPluginUploads,

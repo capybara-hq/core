@@ -143,8 +143,8 @@ const errCode = (r: { json(): unknown }) => (r.json() as { error?: { code?: stri
 /** Switches the target's extension on or off in the org. */
 const setTargetEnabled = (enabled: boolean) =>
   withOrgScope(orgId, () =>
-    sql`UPDATE capybara.extension_org_configs SET enabled = ${enabled}
-      WHERE plugin = ${EXT} AND org_id = ${orgId}`.execute(raw),
+    sql`UPDATE capybara.component_org_switches SET enabled = ${enabled}
+      WHERE kind = 'extension' AND component_id = ${EXT} AND org_id = ${orgId}`.execute(raw),
   );
 
 interface ConversationOut {

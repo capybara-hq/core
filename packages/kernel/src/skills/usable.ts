@@ -9,7 +9,7 @@
 import type { Logger, ObjectStore } from "@capybara-hq/plugin-sdk";
 import { type DisabledSkillRef, skillDisabled } from "../agents/definition.js";
 import { componentOn, platformBuiltin } from "../catalog/component-state.js";
-import { LIVE_INSTALL_STATUSES } from "../catalog/install-status.js";
+import { orgUsable } from "../catalog/org-intent.js";
 import type { KernelSchemaDb, SkillManifest, SourceFormat } from "../db/kernel-schema.js";
 
 /** The `source` prefix of a platform skill version in a snapshot or an invocation record. */
@@ -100,16 +100,29 @@ async function platformRowsOn(
       "c.owner_org_id as item_owner",
       "p.owner_org_id",
       "p.shareable",
+      orgUsable(db, orgId, eb.ref("p.catalog_item_id")).as("plugin_usable"),
       eb
-        .exists(
-          eb
-            .selectFrom("plugin_installs as a")
-            .select("a.id")
-            .whereRef("a.item_id", "=", "p.catalog_item_id")
-            .where("a.org_id", "=", orgId)
-            .where("a.status", "in", [...LIVE_INSTALL_STATUSES]),
-        )
-        .as("installed"),
+        .or([
+          eb.exists(
+            eb
+              .selectFrom("catalog_item_org_switches as ps")
+              .select("ps.item_id")
+              .whereRef("ps.item_id", "=", "p.catalog_item_id")
+              .where("ps.org_id", "=", orgId)
+              .where("ps.enabled", "=", true),
+          ),
+          eb.and([
+            eb("c.scope", "=", "named"),
+            eb.exists(
+              eb
+                .selectFrom("catalog_item_scope_orgs as pl")
+                .select("pl.item_id")
+                .whereRef("pl.item_id", "=", "p.catalog_item_id")
+                .where("pl.org_id", "=", orgId),
+            ),
+          ]),
+        ])
+        .as("plugin_associated"),
       eb
         .exists(
           eb
@@ -131,26 +144,18 @@ async function platformRowsOn(
     .where("p.deleted_at", "is", null)
     .where("p.disabled", "=", false);
   if (ids !== undefined) q = q.where("p.id", "in", [...ids]);
-  // the share gate (ruling P3-1, as `usableBy` in catalog/ownership.ts): another org's skill
-  // while its owner shares it, or while this org is associated with it (listed, its plugin
-  // installed here, or switched on here: an org keeps what it has when sharing stops, P3-16)
-  const gate = (r: {
-    owner_org_id: string | null;
-    shareable: boolean;
-    listed: unknown;
-    installed: unknown;
-    switch: boolean | null;
-  }) =>
-    r.owner_org_id === null ||
-    r.owner_org_id === orgId ||
-    r.shareable ||
-    Boolean(r.listed) ||
-    Boolean(r.installed) ||
-    r.switch === true;
-  // the predicate of component scope (catalog/component-state.ts); `disabled` is filtered above
-  return (await q.execute()).filter(
-    (r) =>
-      gate(r) &&
+  // A foreign skill stays available after unsharing only through an explicit association.
+  // The parent plugin's implicit defaults cannot grant access to another org's skill.
+  return (await q.execute()).filter((r) => {
+    const admitted =
+      r.owner_org_id === null ||
+      r.owner_org_id === orgId ||
+      r.shareable ||
+      Boolean(r.listed) ||
+      (r.plugin_usable && Boolean(r.plugin_associated)) ||
+      r.switch === true;
+    return (
+      admitted &&
       componentOn(
         { scopeMode: r.scope_mode, scope: r.scope, disabled: false, itemId: r.catalog_item_id },
         r.catalog_item_id === null
@@ -162,12 +167,13 @@ async function platformRowsOn(
               // the plugin's own scope and list do not decide whether a component is on
               scope: "optional",
               listed: false,
-              installed: Boolean(r.installed),
+              usable: r.plugin_usable,
             },
         Boolean(r.listed),
         r.switch ?? null,
-      ),
-  );
+      )
+    );
+  });
 }
 
 /**

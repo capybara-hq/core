@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,10 +41,16 @@ it("queues only existing owed stops and leaves previous destruction evidence unc
     ["bt_bbbbbb", "unrequested"],
     ["bt_cccccc", "other-org"],
   ] as const) {
+    const deviceId = randomUUID();
+    await sql`INSERT INTO capybara.devices (id, org_id, owner_kind, owner_account_id, provider)
+      VALUES (${deviceId}, ${seed.orgId}, 'personal', ${seed.accountId}, 'device-fake')`.execute(
+      db,
+    );
     await seedAcknowledgedTask(db, {
       ...seed,
       id,
       operationId,
+      deviceId,
       triggerAccountId: seed.accountId,
     });
   }

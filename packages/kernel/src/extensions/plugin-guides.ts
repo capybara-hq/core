@@ -14,6 +14,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { readCatalogDisplayFiles } from "../catalog/catalog-content.js";
 import { readDisplayFiles } from "../catalog/catalog-files.js";
+import { orgSees } from "../catalog/org-intent.js";
 import type { GuideAckJson } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -29,7 +30,6 @@ import {
   resolvePlace,
   type UnresolvedReason,
 } from "./guide-places.js";
-import { orgVisibleItems } from "./plugin-icons.js";
 
 export { PLACE_ACTIONS, type UnresolvedReason } from "./guide-places.js";
 
@@ -138,29 +138,29 @@ const invalidQuery = (path: string, message: string) =>
 type VersionFile = { path: string; size: number; sha256: string };
 
 /** The live items (with their latest version) by name or id. */
-function latestItems(db: KernelDb, by: "name" | "id", keys: string[]) {
-  return db
+function latestItems(
+  db: KernelDb,
+  by: "name" | "id",
+  keys: string[],
+  org?: { orgId: string; role: OrgRole },
+) {
+  const query = db
     .selectFrom("catalog_items as i")
     .innerJoin("catalog_item_versions as v", (j) =>
       j.onRef("v.item_id", "=", "i.id").onRef("v.version", "=", "i.latest_version"),
     )
-    .select([
-      "i.id",
-      "i.name",
-      "i.scope",
-      "i.builtin",
-      "i.disabled",
-      "i.shown_to_others",
-      "i.owner_org_id",
-      "i.shareable",
-
-      "i.latest_version",
-      "v.manifest",
-      "v.files",
-    ])
+    .select(["i.id", "i.name", "i.latest_version", "v.manifest", "v.files"])
     .where(by === "name" ? "i.name" : "i.id", "in", [...new Set(keys)])
-    .where("i.deleted_at", "is", null)
-    .execute();
+    .where("i.deleted_at", "is", null);
+  return (
+    org === undefined
+      ? query
+      : query.where(
+          "i.id",
+          "in",
+          orgSees(db.db, org.orgId, roleAtLeast(org.role, "admin")).select("item.id"),
+        )
+  ).execute();
 }
 
 /** A live item with its latest version, as {@link PluginGuides} reads it. */
@@ -223,7 +223,7 @@ const docMeta = (row: { files: unknown }, id: string, locale: "en" | "zh") => {
  * catalog item (the item of the same name, its latest version), renders a guide document for a
  * place, audience, mode and target with the place's safe variables (`guide-places.ts`; never a
  * secret), and computes the drift hashes targets record to tell when an upgrade changed their
- * setup. Org reads follow the catalog icon's visibility ({@link orgVisibleItems}), the platform
+ * setup. Org reads follow the catalog icon's visibility ({@link orgSees}), the platform
  * preview any live item. Stateless: everything comes from PG (version rows, target rows, the
  * documents in `catalog_files`).
  */
@@ -235,15 +235,8 @@ export class PluginGuides {
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
   ) {}
 
-  private latest(by: "name" | "id", keys: string[]) {
-    return latestItems(this.db, by, keys);
-  }
-
-  /** The rows the org's catalog shows ({@link orgVisibleItems}); all of them without an org. */
-  private visibleTo(rows: ItemRow[], org: { orgId: string; role: OrgRole } | undefined) {
-    return org === undefined
-      ? rows
-      : orgVisibleItems(this.db, rows, org.orgId, roleAtLeast(org.role, "admin"));
+  private latest(by: "name" | "id", keys: string[], org?: { orgId: string; role: OrgRole }) {
+    return latestItems(this.db, by, keys, org);
   }
 
   /** The English documents of guides, by `<itemId>/<guideId>` (one PG read); absent when not stored. */
@@ -291,7 +284,7 @@ export class PluginGuides {
     place: SetupGuidePlace,
     o: { mode: string | null; templateId?: string; org?: { orgId: string; role: OrgRole } },
   ): Promise<GuideAck | null> {
-    const [row] = await this.visibleTo(await this.latest("name", [plugin]), o.org);
+    const [row] = await this.latest("name", [plugin], o.org);
     const guide = row && guideFor(row.manifest, place, o.templateId);
     if (!row || !guide) return null;
     const en = (await this.englishSources([{ row, guide }])).get(`${row.id}/${guide.id}`);
@@ -336,7 +329,7 @@ export class PluginGuides {
     org?: { orgId: string; role: OrgRole },
   ): Promise<GuideAck | null> {
     if (!UUID_RE.test(itemId)) return null;
-    const [row] = await this.visibleTo(await this.latest("id", [itemId]), org);
+    const [row] = await this.latest("id", [itemId], org);
     const guide = row && guideFor(row.manifest, "connector-template", templateId);
     if (!row || !guide) return null;
     const en = (await this.englishSources([{ row, guide }])).get(`${row.id}/${guide.id}`);
@@ -391,15 +384,7 @@ export class PluginGuides {
         connectors.flatMap((c) => (c.itemId !== null && c.templateId !== null ? [c.itemId] : [])),
       ),
     ].filter((id) => UUID_RE.test(id));
-    const rows =
-      ids.length === 0
-        ? []
-        : await orgVisibleItems(
-            this.db,
-            await this.latest("id", ids),
-            org.orgId,
-            roleAtLeast(org.role, "admin"),
-          );
+    const rows = ids.length === 0 ? [] : await this.latest("id", ids, org);
     const byId = new Map(rows.map((r) => [r.id, r]));
     const guideOf = (c: (typeof connectors)[number]) => {
       const row = c.itemId === null ? undefined : byId.get(c.itemId);
@@ -544,12 +529,9 @@ export class PluginGuides {
   ): Promise<Map<string, SetupGuideRef & { guide: PluginSetupGuide; row: ItemRow }>> {
     const out = new Map<string, SetupGuideRef & { guide: PluginSetupGuide; row: ItemRow }>();
     if (names.length === 0) return out;
-    const rows = (await this.latest("name", names)).filter(
-      (r) => guideFor(r.manifest, place) !== undefined,
-    );
-    const visible = await orgVisibleItems(this.db, rows, org.orgId, roleAtLeast(org.role, "admin"));
-    for (const r of visible) {
-      const guide = guideFor(r.manifest, place) as PluginSetupGuide;
+    for (const r of await this.latest("name", names, org)) {
+      const guide = guideFor(r.manifest, place);
+      if (guide === undefined) continue;
       out.set(r.name, {
         itemId: r.id,
         guideId: guide.id,
@@ -679,8 +661,7 @@ export class PluginGuides {
     q: GuideQuery,
   ): Promise<RenderedSetupGuide> {
     if (!UUID_RE.test(itemId)) throw itemNotFound();
-    const rows = await this.latest("id", [itemId]);
-    const [row] = await orgVisibleItems(this.db, rows, org.orgId, roleAtLeast(org.role, "admin"));
+    const [row] = await this.latest("id", [itemId], org);
     if (!row) throw itemNotFound();
     this.warnSkipped(row);
     const guide = guidesOf(row.manifest).guides.find((g) => g.id === guideId);

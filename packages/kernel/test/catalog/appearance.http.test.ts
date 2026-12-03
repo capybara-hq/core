@@ -226,9 +226,10 @@ describe("suggested appearance", () => {
     expect(o.json().error.code).toBe("extension.not_found");
     // an extension that is not on in the org is 404 as well
     await env.db
-      .updateTable("extension_org_configs")
+      .updateTable("component_org_switches")
+      .where("kind", "=", "extension")
       .set({ enabled: false })
-      .where("plugin", "=", LOOK)
+      .where("component_id", "=", LOOK)
       .where("org_id", "=", env.orgId)
       .execute();
     try {

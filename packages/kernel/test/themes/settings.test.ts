@@ -188,17 +188,13 @@ describe("theme settings", () => {
       expect(stored).toEqual({ id: null });
     });
 
-    it("a follow theme of an all-scope plugin not installed in an org is refused", async () => {
+    it("a follow theme of an all-scope plugin can be set without an install record", async () => {
       const t = await importTheme(env, "glow", "glow");
-      await setScope(env, t.itemId, "all");
-      // no install in the org (the scope sync is not awaited here): the theme is off there
       await env.db.deleteFrom("plugin_installs").where("item_id", "=", t.itemId).execute();
+      await setScope(env, t.itemId, "all");
       const r = await adminSettings({ uiTheme: { id: t.id } });
-      expect(r.json().error.code).toBe("theme.not_available");
-      expect(r.json().error.details[0].orgs).toContainEqual({
-        orgId: env.orgId,
-        orgName: await orgName(env.orgId),
-      });
+      expect(r.statusCode, r.body).toBe(200);
+      expect(r.json().uiTheme).toEqual({ id: t.id });
     });
 
     it("setting the default and an org switch-off of it in parallel never deadlock", async () => {

@@ -190,10 +190,11 @@ describe("automation reads for the web", () => {
 
   it("a channel extension disabled in the org offers no chat target", async () => {
     await db
-      .updateTable("extension_org_configs")
+      .updateTable("component_org_switches")
+      .where("kind", "=", "extension")
       .set({ enabled: false })
       .where("org_id", "=", orgId)
-      .where("plugin", "=", "chan-mini")
+      .where("component_id", "=", "chan-mini")
       .execute();
     try {
       const res = await alice({ method: "GET", url: `${base()}/chat-targets` });
@@ -203,10 +204,11 @@ describe("automation reads for the web", () => {
       expect(items.some((t) => t.connectionId === plainId)).toBe(true);
     } finally {
       await db
-        .updateTable("extension_org_configs")
+        .updateTable("component_org_switches")
+        .where("kind", "=", "extension")
         .set({ enabled: true })
         .where("org_id", "=", orgId)
-        .where("plugin", "=", "chan-mini")
+        .where("component_id", "=", "chan-mini")
         .execute();
     }
   });

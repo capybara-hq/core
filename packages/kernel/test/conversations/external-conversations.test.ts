@@ -651,8 +651,8 @@ describe("later calls", () => {
     const id = await startConversation("soon off");
     const before = (await eventsOf(id)).length;
     await withOrgScope(orgId, () =>
-      sql`UPDATE capybara.extension_org_configs SET enabled = false
-        WHERE plugin = ${EXT} AND org_id = ${orgId}`.execute(raw),
+      sql`UPDATE capybara.component_org_switches SET enabled = false
+        WHERE kind = 'extension' AND component_id = ${EXT} AND org_id = ${orgId}`.execute(raw),
     );
     const r = await send(id, { text: "anyone?" });
     expect(r.statusCode).toBe(409);
@@ -893,8 +893,8 @@ describe("the mirror", () => {
     ).rejects.toMatchObject({ name: "CtxReadError", code: "invalid_args" });
     // an org where it is off
     await withOrgScope(orgId, () =>
-      sql`UPDATE capybara.extension_org_configs SET enabled = false
-        WHERE plugin = ${EXT} AND org_id = ${orgId}`.execute(raw),
+      sql`UPDATE capybara.component_org_switches SET enabled = false
+        WHERE kind = 'extension' AND component_id = ${EXT} AND org_id = ${orgId}`.execute(raw),
     );
     await expect(
       withOrgScope(orgId, () => ctx.appendExternal({ orgId, conversationId: id, events: [event] })),

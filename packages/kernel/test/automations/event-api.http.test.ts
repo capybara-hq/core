@@ -177,8 +177,8 @@ describe("GET event-sources", () => {
   });
 
   it("leaves out a source the org has not enabled and one it switched off", async () => {
-    await sql`UPDATE capybara.extension_org_configs SET enabled = false
-      WHERE org_id = ${orgId} AND plugin = ${PLUGIN}`.execute(raw);
+    await sql`UPDATE capybara.component_org_switches SET enabled = false
+      WHERE kind = 'extension' AND org_id = ${orgId} AND component_id = ${PLUGIN}`.execute(raw);
     let res = await alice({ method: "GET", url: `${base()}/event-sources` });
     expect((res.json() as { items: unknown[] }).items).toEqual([]);
     await enableExtensions(raw, orgId, PLUGIN);

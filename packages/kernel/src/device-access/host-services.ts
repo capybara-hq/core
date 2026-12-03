@@ -612,8 +612,8 @@ export class HostServiceAccess {
 
   /**
    * Whether the extension is on in the org and on the deployment now, read in a short transaction
-   * of its own that takes `FOR SHARE` on the org's `extension_org_configs` row and the
-   * `extension_installs` row: every switch-off writes one of them before it marks placements owed,
+   * of its own that takes `FOR SHARE` on the org row and the
+   * `extension_installs` row: an org switch-off locks the org and a deployment switch-off updates the install before it marks placements owed,
    * so a switch-off still open waits this read out and is then seen (never a stale "enabled" while
    * its placement UPDATE missed a row inserted meanwhile). Called with the placement lock held,
    * never the other way round.
@@ -621,10 +621,9 @@ export class HostServiceAccess {
   @Transactional()
   private async enabledNow(orgId: string, extension: string): Promise<boolean> {
     await this.db
-      .selectFrom("extension_org_configs")
-      .select("enabled")
-      .where("org_id", "=", orgId)
-      .where("plugin", "=", extension)
+      .selectFrom("orgs")
+      .select("id")
+      .where("id", "=", orgId)
       .forShare()
       .executeTakeFirst();
     // deployment-wide: the extension's install record (none for a dev-loaded extension)

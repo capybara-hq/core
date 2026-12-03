@@ -3,6 +3,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { audit } from "../identity/audit.js";
 import { notifyItemShared } from "../inbox/org-notices.js";
 import { assertShareable, shareGate } from "./ownership.js";
+import { addNamedPluginOrg } from "./scope-writer.js";
 
 /**
  * Adds one org to a `named` item's list in the caller's transaction (the caller holds the item row
@@ -38,13 +39,7 @@ export async function addScopeOrg(
     if (listed !== undefined) return false;
     assertShareable(item);
   }
-  const added = await db
-    .insertInto("catalog_item_scope_orgs")
-    .values({ item_id: item.id, org_id: orgId })
-    .onConflict((oc) => oc.doNothing())
-    .returning("org_id")
-    .executeTakeFirst();
-  if (added === undefined) return false;
+  if (!(await addNamedPluginOrg(db, item.id, orgId))) return false;
   await db
     .updateTable("catalog_items")
     .set({

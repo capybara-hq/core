@@ -16,7 +16,6 @@ import type { KernelLogger } from "../log.js";
 import { LIVE_INSTALL_STATUSES } from "./install-status.js";
 import { isUsable } from "./ownership.js";
 import { type InstallPlan, PluginInstaller } from "./plugin-install.js";
-import { wantedOn } from "./scope.js";
 import {
   oweScopeItem,
   PLUGIN_SCOPE_QUEUE,
@@ -28,7 +27,12 @@ import {
   scopeChunkJobId,
   scopeOrgJobId,
 } from "./scope-jobs.js";
-import { ScopeNoLongerWanted, ScopeStillWanted } from "./scope-state.js";
+import {
+  pluginEffectsWanted,
+  ScopeNoLongerWanted,
+  ScopeStillWanted,
+  wantedByScope,
+} from "./scope-state.js";
 import { TemplateConnectorEnsurer } from "./template-connector-ensure.js";
 
 /**
@@ -347,30 +351,14 @@ export class PluginScopeSync {
       .where("deleted_at", "is", null)
       .executeTakeFirst();
     if (!item || !org || item.builtin) return "unchanged";
-    const [listed, sw, live] = await Promise.all([
-      this.db
-        .selectFrom("catalog_item_scope_orgs")
-        .select("item_id")
-        .where("item_id", "=", itemId)
-        .where("org_id", "=", orgId)
-        .executeTakeFirst(),
-      this.db
-        .selectFrom("catalog_item_org_switches")
-        .select("enabled")
-        .where("item_id", "=", itemId)
-        .where("org_id", "=", orgId)
-        .executeTakeFirst(),
-      this.db
-        .selectFrom("plugin_installs")
-        .select(["id", "status"])
-        .where("org_id", "=", orgId)
-        .where("item_id", "=", itemId)
-        .where("status", "in", [...LIVE_INSTALL_STATUSES])
-        .executeTakeFirst(),
-    ]);
-    const wanted =
-      wantedOn(item, listed !== undefined, sw?.enabled ?? null) ||
-      (live !== undefined && (await this.dependedOn(orgId, live.id)));
+    const live = await this.db
+      .selectFrom("plugin_installs")
+      .select(["id", "status"])
+      .where("org_id", "=", orgId)
+      .where("item_id", "=", itemId)
+      .where("status", "in", [...LIVE_INSTALL_STATUSES])
+      .executeTakeFirst();
+    const wanted = await pluginEffectsWanted(this.db, orgId, itemId);
     if (wanted) {
       if (live) {
         // A platform update may have added dependencies: installed here (rule 9, Task 7)
@@ -389,7 +377,8 @@ export class PluginScopeSync {
         }
         return "unchanged";
       }
-      if (!isUsable(item)) return "unchanged";
+      // A dependency-only install is owned and recorded by the enabling root's effects.
+      if (!isUsable(item) || !(await wantedByScope(this.db, orgId, itemId))) return "unchanged";
       // The platform's version (one per deployment, Task 7); the latest import before the first sync
       const version = item.platform_synced_version ?? item.latest_version;
       try {
@@ -429,20 +418,6 @@ export class PluginScopeSync {
       if (dep !== itemId) await this.syncRecorded(dep, orgId);
     }
     return "removed";
-  }
-
-  /** Whether a live install of the org depends on this install (spec §5 rule 9). */
-  async dependedOn(orgId: string, installId: string): Promise<boolean> {
-    const row = await this.db
-      .selectFrom("plugin_install_components as c")
-      .innerJoin("plugin_installs as a", "a.id", "c.install_id")
-      .select("a.id")
-      .where("a.org_id", "=", orgId)
-      .where("a.status", "in", [...LIVE_INSTALL_STATUSES])
-      .where("c.kind", "=", "plugin")
-      .where("c.ref", "=", installId)
-      .executeTakeFirst();
-    return row !== undefined;
   }
 
   /** The items of the dependency installs this install (of `orgId`) created. */

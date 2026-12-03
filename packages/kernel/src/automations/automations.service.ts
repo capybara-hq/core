@@ -15,7 +15,7 @@ import { readMessageContext } from "../conversations/message-context.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { ExtensionDisplayNames } from "../extensions/display-name.js";
-import { enabledExtensionsByOrg, isExtensionEnabled } from "../extensions/enabled.js";
+import { enabledExtensionsQuery, isExtensionEnabled } from "../extensions/enabled.js";
 import { ExtensionPointDefaults } from "../extensions/point-defaults.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { loadPeople, type PersonRef } from "../identity/account-avatar.js";
@@ -956,14 +956,10 @@ export class AutomationsService {
    */
   async chatTargets(orgId: string, accountId: string): Promise<ChatTarget[]> {
     await this.liveRole(orgId, accountId);
-    const rows = await this.db.db
+    const db = this.db.db;
+    const rows = await db
       .selectFrom("channel_threads")
       .innerJoin("channel_connections", "channel_connections.id", "channel_threads.connection_id")
-      .innerJoin(enabledExtensionsByOrg(this.db.db).as("en"), (j) =>
-        j
-          .onRef("en.org_id", "=", "channel_connections.org_id")
-          .onRef("en.plugin", "=", "channel_connections.plugin"),
-      )
       .select([
         "channel_connections.id as connection_id",
         "channel_connections.name",
@@ -973,6 +969,15 @@ export class AutomationsService {
         "channel_threads.thread_key",
       ])
       .where("channel_connections.org_id", "=", orgId)
+      .where(({ exists, ref }) =>
+        exists(
+          enabledExtensionsQuery(
+            db,
+            ref("channel_connections.org_id"),
+            ref("channel_connections.plugin"),
+          ),
+        ),
+      )
       .where("channel_connections.status", "=", "active")
       .where("channel_connections.deleted_at", "is", null)
       .where("channel_threads.account_id", "=", accountId)

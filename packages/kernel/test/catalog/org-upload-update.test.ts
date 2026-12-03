@@ -165,11 +165,8 @@ async function sharedCrm(): Promise<string> {
   await env.k.app
     .get(TransactionHost)
     .run(() => env.k.app.get(CatalogScopeService).enqueueSync(itemId));
-  await waitFor(
-    async () => (await usable(orgB)).includes("crm-notes"),
-    15_000,
-    "crm-notes usable in org B",
-  );
+  // The update review includes applied setup. Wait for the owed effects after granting access.
+  await settleScope(env, itemId, async () => (await usable(orgB)).includes("crm-notes"));
   return itemId;
 }
 
@@ -207,6 +204,32 @@ describe("owner updates without an extension", () => {
       kind: "shared_item_updated",
       detail: { ref: { kind: "plugin", id: itemId }, name: "crm", from: "1.0.0", to: "2.0.0" },
     });
+  });
+
+  it("publishes resolved dependency edges with an owner's applied version", async () => {
+    const dependency = await importPlugin(env, await skillPlugin("owner-update-dependency"));
+    const item = await sharedCrm();
+    const upload = await prepared(
+      env.boss,
+      orgA,
+      await bundlePlugin({
+        name: "crm",
+        version: "2.0.0",
+        skills: ["crm-notes"],
+        dependencies: [{ name: "owner-update-dependency", version: "^1.0.0" }],
+      }),
+    );
+    const response = await confirm(env.boss, orgA, upload);
+    expect(response.statusCode, response.body).toBe(201);
+    expect((await itemRow("crm")).latest_version).toBe("2.0.0");
+    const edges = await env.db
+      .selectFrom("catalog_dependency_edges")
+      .select(["item_version", "dependency_item_id", "dependency_version"])
+      .where("item_id", "=", item)
+      .execute();
+    expect(edges).toEqual([
+      { item_version: "2.0.0", dependency_item_id: dependency, dependency_version: "1.0.0" },
+    ]);
   });
 
   it("the review hash covers the update preview", async () => {

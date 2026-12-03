@@ -255,8 +255,10 @@ describe("ctx.extensionPoints (through ExtensionHost)", () => {
     await expect(
       ctx.extensionPoints.get("channel@1", "cap-chan-a", { orgId: "org-cap" }),
     ).rejects.toThrow(ExtensionPointUnavailableError);
-    await sql`INSERT INTO capybara.extension_org_configs (plugin, org_id, enabled)
-      VALUES ('cap-chan-a', 'org-cap', true), ('cap-chan-b', 'org-cap', false)`.execute(deps.db);
+    await sql`INSERT INTO capybara.component_org_switches (kind, component_id, org_id, enabled)
+      VALUES ('extension', 'cap-chan-a', 'org-cap', true), ('extension', 'cap-chan-b', 'org-cap', false)`.execute(
+      deps.db,
+    );
     await expect(
       ctx.extensionPoints.get<{ id: string }>("channel@1", "cap-chan-a", { orgId: "org-cap" }),
     ).resolves.toEqual({ id: "a" });
@@ -267,7 +269,7 @@ describe("ctx.extensionPoints (through ExtensionHost)", () => {
       (await ctx.extensionPoints.list("channel@1", { orgId: "org-cap" })).map((e) => e.plugin),
     ).toEqual(["cap-chan-a"]);
     // 不缓存：组织停用后立即生效
-    await sql`UPDATE capybara.extension_org_configs SET enabled = false WHERE plugin = 'cap-chan-a'`.execute(
+    await sql`UPDATE capybara.component_org_switches SET enabled = false WHERE kind = 'extension' AND component_id = 'cap-chan-a'`.execute(
       deps.db,
     );
     await expect(ctx.extensionPoints.list("channel@1", { orgId: "org-cap" })).resolves.toEqual([]);

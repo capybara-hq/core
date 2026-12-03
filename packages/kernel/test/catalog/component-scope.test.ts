@@ -607,9 +607,13 @@ describe("fix round 1", () => {
     expect(r.statusCode, r.body).toBe(409);
     expect(r.json().error.code).toBe("plugin.skill_conflict");
     expect(r.json().error.details[0].skills).toEqual([aNotes]);
-    expect(await env.db.selectFrom("component_org_switches").select("org_id").execute()).toEqual(
-      [],
-    );
+    expect(
+      await env.db
+        .selectFrom("component_org_switches")
+        .select("org_id")
+        .where("kind", "=", "skill")
+        .execute(),
+    ).toEqual([]);
   });
 
   it("a component or plugin scope change offering a skill named like a platform skill on in the org lists the conflict and is refused", async () => {
@@ -662,9 +666,13 @@ describe("fix round 1", () => {
       const r = await sw(env.orgId, env.boss, p.id, { enabled });
       expect(r.statusCode, r.body).toBe(404);
     }
-    expect(await env.db.selectFrom("component_org_switches").select("org_id").execute()).toEqual(
-      [],
-    );
+    expect(
+      await env.db
+        .selectFrom("component_org_switches")
+        .select("org_id")
+        .where("kind", "=", "skill")
+        .execute(),
+    ).toEqual([]);
   });
 
   const templateId = () =>

@@ -277,8 +277,8 @@ describe("plugins in the org", () => {
     const rows = (await run("plugins.list", {}, ctxOf(env.bossId))) as {
       items: { id: string; state: string }[];
     };
-    // wanted by its scope, not installed by the sync yet: off, never needs_config for templates
-    expect(rows.items.find((r) => r.id === item)?.state).toBe("off");
+    // All scope gives the plugin on intent before its connector exists.
+    expect(rows.items.find((r) => r.id === item)?.state).toBe("on");
     expect(
       await precheck("plugins.set-enabled", { itemId: item, enabled: true }, ctxOf(env.bossId)),
     ).toEqual({ ok: true });
@@ -792,7 +792,7 @@ describe("an extension waiting for its deployment config", () => {
       available: false,
       status: "pending_config",
       reason: "needs_deployment_config",
-      pluginInstall: "not_installed",
+      pluginUsable: false,
     });
     expect(JSON.stringify(view)).not.toContain("apiKey");
   });

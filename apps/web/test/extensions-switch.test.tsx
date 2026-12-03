@@ -26,7 +26,7 @@ const TODO = {
   required: false,
   catalogItem: { itemId: "i1", scope: "optional" },
   switchable: true,
-  pluginInstall: "installed",
+  pluginUsable: true,
   overrideState: "none",
   needsConfig: false,
   provides: ["tool@1"],
@@ -39,9 +39,9 @@ const api = () =>
         extensions: [
           TODO,
           // offered, its plugin not installed here: the Plugins page enables it
-          { ...TODO, plugin: "crm", enabled: false, pluginInstall: "not_installed" },
+          { ...TODO, plugin: "crm", enabled: false, pluginUsable: false },
           // declared in the startup config: no plugin path
-          { ...TODO, plugin: "local-ext", catalogItem: null, pluginInstall: null },
+          { ...TODO, plugin: "local-ext", catalogItem: null, pluginUsable: null },
         ],
       }),
     [`PUT ${BASE}/extensions/todo`]: (c) =>
