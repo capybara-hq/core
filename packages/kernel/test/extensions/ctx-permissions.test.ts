@@ -563,8 +563,8 @@ describe("ctx 按权限清单构造", () => {
       return {
         calls,
         api: {
-          serves: async (plugin: string, deviceId: string) =>
-            plugin === "perm-dial-in" && deviceId === own,
+          servedOrg: async (plugin: string, deviceId: string) =>
+            plugin === "perm-dial-in" && deviceId === own ? "dial-in-org" : undefined,
           request: async (deviceId: string, body: unknown, opts: unknown) => {
             calls.push({ method: "request", deviceId, opts });
             return { echoed: body };

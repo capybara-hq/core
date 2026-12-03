@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
+import { DialInAccess } from "../../src/dial-in/access.js";
 import { DialInGateway } from "../../src/dial-in/gateway.js";
 import {
   deviceLeaseKey,
@@ -271,6 +272,19 @@ describe("GET /device/connect", () => {
     expect(await relay.capacity(m.deviceId)).toEqual({ maxFrameBytes });
     machine.close();
     await machine.closed;
+  });
+
+  it("resolves the device owner for its provider and refuses a different provider or org", async () => {
+    const { deviceId } = await connected();
+    const sibling = await createOrg(await session(k, "owner"), "Sibling");
+    await enableExtensions(raw, sibling, "fake-dial-in");
+    const access = k.app.get(DialInAccess);
+
+    expect(await access.servedOrg("fake-dial-in", deviceId)).toBe(orgId);
+    expect(await access.servedOrg("different-provider", deviceId)).toBeUndefined();
+    expect(
+      await withOrgScope(sibling, () => access.servedOrg("fake-dial-in", deviceId)),
+    ).toBeUndefined();
   });
 
   it("a result is stored with the grace + deadline TTL and a cancel is forwarded", async () => {

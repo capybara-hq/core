@@ -10,6 +10,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { LIFECYCLE_QUEUE, lifecycleJobId } from "../../src/extensions/lifecycle-hooks.js";
 import { AccountsService } from "../../src/identity/accounts.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { MembersService } from "../../src/orgs/members.service.js";
 import { OrgsService } from "../../src/orgs/orgs.service.js";
@@ -64,8 +65,10 @@ describe("lifecycle hooks across two replicas", () => {
     const member = await accounts.createLocal({ login: "member", password: PW, displayName: "M" });
     const org = await a.app.get(OrgsService).create({ name: "Dual" }, owner);
     const members = a.app.get(MembersService);
-    await members.add(org.id, member.id, "member", owner.id);
-    await members.remove(org.id, member.id, owner.id);
+    await withOrgScope(org.id, async () => {
+      await members.add(org.id, member.id, "member", owner.id);
+      await members.remove(org.id, member.id, owner.id);
+    });
     const payload = { orgId: org.id, accountId: member.id };
     const json = JSON.stringify(payload);
     const jobId = lifecycleJobId("org.member_removed", PLUGIN, payload);
