@@ -5,10 +5,11 @@ import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 
 /**
- * The stops of host services the kernel owes (local agents spec, call 5: a host service ends when
- * its extension is switched off in the org, disabled on the deployment or uninstalled). The owed
- * stop is state, `device_host_services.stop_owed_at`, set in the transaction that switches the
- * extension off and cleared only when the machine confirms the stop; the delivery is an outbox job
+ * The stops of host services the kernel owes (local agents spec, calls 1 and 5: a host service
+ * ends when its extension is switched off in the org, disabled on the deployment or uninstalled,
+ * and when a platform or org project reach cap narrows below `machine`). The owed stop is state,
+ * `device_host_services.stop_owed_at`, set in the transaction that switches the extension off (or
+ * narrows the cap) and cleared only when the machine confirms the stop; the delivery is an outbox job
  * on the maintenance queue (`HostServiceAccess.deliverOwedStops`), owed by the same transaction and
  * again by every connect of a machine that still has owed stops (`DialInMachines.recordConnect`),
  * so a machine offline at the switch-off gets the stop when it comes back. A file of its own (no
@@ -46,13 +47,15 @@ export async function oweHostServicesDelivery(
 }
 
 /**
- * Owes the stop of `extension`'s host services, in the caller's transaction (`db`): marks every
- * placement of it in `orgId` (every org when absent) as owed, and owes their delivery.
+ * Owes the stop of host services, in the caller's transaction (`db`): marks every placement of
+ * `extension` (of every extension when absent: a project reach cap narrowed below `machine`
+ * closes the host gate, `PermissionCeilingWrites.publishLocked`) in `orgId` (every org when
+ * absent) as owed, and owes their delivery.
  */
 export async function oweHostServicesStop(
   db: KernelSchemaDb,
   outbox: Pick<OutboxService, "add">,
-  data: { extension: string; orgId?: string },
+  data: { extension?: string; orgId?: string },
 ): Promise<void> {
   const { extension, orgId } = data;
   // always bumped: an earlier mark an ensure is clearing after its own stop never hides this one
@@ -62,16 +65,16 @@ export async function oweHostServicesStop(
       .updateTable("device_host_services")
       .set(owed)
       .where("org_id", "=", orgId)
-      .where("extension", "=", extension)
+      .$if(extension !== undefined, (q) => q.where("extension", "=", extension as string))
       .execute();
   else
-    await asPlatform("owe host service stops for a deployment extension change", async () => {
-      // org-filter: deployment-wide: an extension disabled on the deployment stops its host
-      // services in every organization
+    await asPlatform("owe host service stops for a deployment-wide change", async () => {
+      // org-filter: deployment-wide: an extension disabled on the deployment, or a platform
+      // project reach cap narrowed, stops host services in every organization
       await db
         .updateTable("device_host_services")
         .set(owed)
-        .where("extension", "=", extension)
+        .$if(extension !== undefined, (q) => q.where("extension", "=", extension as string))
         .execute();
     });
   await oweHostServicesDelivery(outbox, data);

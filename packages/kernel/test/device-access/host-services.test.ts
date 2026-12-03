@@ -27,6 +27,7 @@ import {
   type DeviceAccessCaller,
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
+import { HostServiceGate } from "../../src/device-access/host-gate.js";
 import { HOST_NOT_OWNER_TEXT, HOST_SCOPE_TEXT } from "../../src/device-access/host-services.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
@@ -35,7 +36,9 @@ import { DialInMachines } from "../../src/dial-in/machines.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
+import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { attachCallScope, markCallLive } from "../../src/tools/call-scope.js";
@@ -179,18 +182,19 @@ interface Machine {
 type Handler = ReturnType<typeof fakeHostServiceHandler>;
 
 /**
- * Connects a fake machine for the device; its hello says whether its owner allows outside work.
- * `wrap` wraps the machine's request handler (a test holding a start).
+ * Connects a fake machine for the device; its hello says whether its owner allows outside work,
+ * plus `extra` hello fields. `wrap` wraps the machine's request handler (a test holding a start).
  */
 async function connect(
   m: Machine,
   outsideSandbox = true,
   wrap: (h: Handler) => Handler = (h) => h,
+  extra: Record<string, unknown> = {},
 ): Promise<FakeDialInMachine> {
   const machine = await FakeDialInMachine.connect({
     url: wsUrl,
     credential: m.credential,
-    hello: { revision: "r1", outsideSandbox },
+    hello: { ...extra, revision: "r1", outsideSandbox },
   });
   open.push(machine);
   machine.onRequest(wrap(fakeHostServiceHandler(m.deviceId, EXT)));
@@ -221,7 +225,12 @@ async function connect(
  */
 async function machineOf(
   member: Member,
-  opts: { outsideSandbox?: boolean; connect?: boolean; wrap?: (h: Handler) => Handler } = {},
+  opts: {
+    outsideSandbox?: boolean;
+    connect?: boolean;
+    wrap?: (h: Handler) => Handler;
+    hello?: Record<string, unknown>;
+  } = {},
 ): Promise<Machine> {
   const device = await inOrg(() =>
     k.app.get(TransactionHost).run(async () => {
@@ -240,7 +249,8 @@ async function machineOf(
       return { deviceId, credential: issued.credential };
     }),
   );
-  if (opts.connect !== false) await connect(device, opts.outsideSandbox ?? true, opts.wrap);
+  if (opts.connect !== false)
+    await connect(device, opts.outsideSandbox ?? true, opts.wrap, opts.hello);
   return device;
 }
 
@@ -329,6 +339,44 @@ const echo = (at: DeviceToolScope | DevicePersonScope, text: string) =>
       timeoutMs: 10_000,
     })
     .then((b) => new TextDecoder().decode(b));
+
+/** Sets the org's project reach cap (null: follow the platform) as its owner, on the web route. */
+async function putOrgReach(projectReach: "workspace" | "paths" | "machine" | null) {
+  const req = await session(k, "owner");
+  const url = `/api/v1/orgs/${orgId}/settings/security`;
+  const current = await req({ method: "GET", url });
+  expect(current.statusCode, current.body).toBe(200);
+  const saved = await req({
+    method: "PATCH",
+    url,
+    payload: { expectedRevision: current.json().revision, projectReach },
+  });
+  expect(saved.statusCode, saved.body).toBe(200);
+}
+
+/** Sets the platform's project reach cap (null: the default) as a super admin. */
+async function putPlatformReach(ceiling: "workspace" | "paths" | "machine" | null) {
+  const res = await (await superAdmin())({
+    method: "PUT",
+    url: "/api/v1/admin/settings",
+    payload: { devicesProjectReach: { ceiling } },
+  });
+  expect(res.statusCode, res.body).toBe(200);
+}
+
+let superAdminLogin: string | undefined;
+async function superAdmin(): Promise<Req> {
+  if (superAdminLogin === undefined) {
+    superAdminLogin = `sa-${randomUUID().slice(0, 8)}`;
+    await accountsFor(db).createLocal({
+      login: superAdminLogin,
+      password: PW,
+      displayName: "Platform admin",
+      superAdmin: true,
+    });
+  }
+  return session(k, superAdminLogin);
+}
 
 const ofType = <T extends ConversationEvent["type"]>(evs: ConversationEvent[], type: T) =>
   evs.filter((e): e is Extract<ConversationEvent, { type: T }> => e.type === type);
@@ -744,6 +792,197 @@ describe("host device services", () => {
     expect(r.message).toMatch(/outside the sandbox/);
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
     expect(await placements(deviceId)).toEqual([]);
+  });
+
+  it("refuses when the org caps project reach at paths, and the narrowing stops running ones", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const at = person(me, deviceId);
+    await access.ensureHostService(CALLER, at, echoHostServiceSpec());
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
+    try {
+      await putOrgReach("paths");
+      // the narrowing owed the stop of the running service in its own transaction
+      await waitFor(
+        async () => !fakeHostServiceRunning(deviceId, KEY),
+        30_000,
+        "host service stopped",
+      );
+      await waitFor(
+        async () => (await placements(deviceId)).length === 0,
+        10_000,
+        "placement removed",
+      );
+      for (const call of [
+        () => access.ensureHostService(CALLER, at, echoHostServiceSpec()),
+        () => echo(at, "x"),
+      ]) {
+        const r = await refusal(call());
+        expect(r.code).toBe("host_gate_closed");
+        expect(r.message).toMatch(/whole machine in reach/);
+      }
+      expect(await inOrg(() => k.app.get(HostServiceGate).refusal(orgId, deviceId))).toBe(
+        "reach_capped",
+      );
+      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+      expect(await placements(deviceId)).toEqual([]);
+    } finally {
+      await putOrgReach(null);
+    }
+    // the cap lifted: the gate opens again
+    expect(await access.ensureHostService(CALLER, at, echoHostServiceSpec())).toMatchObject({
+      state: "running",
+    });
+  });
+
+  it("an owner reach of paths alone does not close the gate", async () => {
+    const me = await newMember();
+    // the machine's owner confines sandboxed work to the project paths (its owner ceiling, as
+    // capybara-device says it in its hello) and allows running outside the sandbox: a narrowing
+    // of the sandbox's own reach on the machine, not a cap of the platform or the org
+    const { deviceId } = await machineOf(me, {
+      hello: { ownerCeiling: { outsideSandbox: true, network: "open", projectReach: "paths" } },
+    });
+    setFakeHostConsent(deviceId, KEY, true);
+    // the org says machine explicitly (the platform keeps its default, machine)
+    await putOrgReach("machine");
+    try {
+      expect(
+        await access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec()),
+      ).toMatchObject({ state: "running" });
+      // read once the device has run (its support known)
+      expect(await inOrg(() => k.app.get(HostServiceGate).refusal(orgId, deviceId))).toBeNull();
+      expect(await echo(person(me, deviceId), "owner paths")).toBe("owner paths");
+    } finally {
+      await putOrgReach(null);
+    }
+  });
+
+  it("narrowing the platform cap stops a running host service", async () => {
+    const me = await newMember();
+    const online = await machineOf(me);
+    const away = await machineOf(me);
+    for (const m of [online, away]) {
+      setFakeHostConsent(m.deviceId, KEY, true);
+      await access.ensureHostService(CALLER, person(me, m.deviceId), echoHostServiceSpec());
+      expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
+    }
+    // the second machine goes away (its host service keeps running on it)
+    const awayMachine = open.pop() as FakeDialInMachine;
+    await awayMachine.close();
+    await waitFor(
+      async () => (await redis.get(deviceLeaseKey(away.deviceId))) === null,
+      15_000,
+      "away machine released",
+    );
+    try {
+      await putPlatformReach("paths");
+      await waitFor(
+        async () => !fakeHostServiceRunning(online.deviceId, KEY),
+        30_000,
+        "host service stopped",
+      );
+      await waitFor(
+        async () => (await placements(online.deviceId)).length === 0,
+        10_000,
+        "placement removed",
+      );
+      const r = await refusal(
+        access.ensureHostService(CALLER, person(me, online.deviceId), echoHostServiceSpec()),
+      );
+      expect(r.code).toBe("host_gate_closed");
+      expect(r.message).toMatch(/whole machine in reach/);
+      // the away machine's stop stays owed, and reaches it when it connects again
+      expect(fakeHostServiceRunning(away.deviceId, KEY)).toBe(true);
+      expect(await placements(away.deviceId)).toEqual([
+        expect.objectContaining({ stop_owed_at: expect.any(Date) }),
+      ]);
+      await connect(away);
+      await waitFor(
+        async () => !fakeHostServiceRunning(away.deviceId, KEY),
+        30_000,
+        "owed stop delivered on reconnect",
+      );
+      await waitFor(
+        async () => (await placements(away.deviceId)).length === 0,
+        10_000,
+        "owed placement removed",
+      );
+    } finally {
+      await putPlatformReach(null);
+    }
+  });
+
+  it("a reach narrowing held open across a start refuses it", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    // the narrowing's transaction holds the org's authority lock, writes the cap and owes the
+    // stops of the running host services (none yet), then stays open
+    let commit: () => void = () => {};
+    const committing = new Promise<void>((r) => {
+      commit = r;
+    });
+    let written: () => void = () => {};
+    const narrowed = new Promise<void>((r) => {
+      written = r;
+    });
+    const narrowing = inOrg(() =>
+      k.app.get(TransactionHost).run(async () => {
+        await k.app.get(PermissionCeilingWrites).lock({ orgId }, "org");
+        await k.app
+          .get(OrgSettingsService)
+          .updateSecurityCeilingsLocked(
+            orgId,
+            { projectReach: "paths" },
+            ownerId,
+            undefined,
+            false,
+            undefined,
+          );
+        written();
+        await committing;
+      }),
+    );
+    try {
+      await narrowed;
+      const start = access
+        .ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec())
+        .then(
+          (st) => ({ ok: true as const, st }),
+          (e: unknown) => ({ ok: false as const, e }),
+        );
+      let settled = false;
+      void start.then(() => {
+        settled = true;
+      });
+      // the admission's gate read waits for the open narrowing (its shared authority lock)
+      await waitFor(
+        async () =>
+          settled ||
+          Number(
+            (
+              await sql<{ n: string }>`SELECT count(*) AS n FROM pg_stat_activity
+                WHERE wait_event_type = 'Lock' AND wait_event = 'advisory'`.execute(raw)
+            ).rows[0]?.n ?? 0,
+          ) > 0,
+        30_000,
+        "the start waits for the narrowing",
+      );
+      expect(settled).toBe(false);
+      commit();
+      await narrowing;
+      const outcome = await start;
+      expect(outcome.ok).toBe(false);
+      expect((outcome as { e: DeviceAccessError }).e.code).toBe("host_gate_closed");
+      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+      expect(await placements(deviceId)).toEqual([]);
+    } finally {
+      commit();
+      await narrowing.catch(() => {});
+      await putOrgReach(null);
+    }
   });
 
   it("refuses an undeclared service or a spec that is not a host spec", async () => {

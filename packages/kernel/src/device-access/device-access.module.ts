@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { DevicesModule } from "../devices/devices.module.js";
 import { ExtensionRegistryModule } from "../extensions/registry.js";
+import { PermissionAuthorityModule } from "../sandbox/permission-authority.module.js";
 import { PermissionFactsModule } from "../sandbox/permission-facts.module.js";
 import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
@@ -20,7 +21,8 @@ import { DEVICE_ACCESS_BACKEND } from "./token.js";
   // SandboxModule: device services and the command review; DevicesModule: the conversation's
   // device, who may use it and its allowlist write; ToolsModule: the questions;
   // ExtensionRegistryModule: an extension's approved manifest when a viewer opens;
-  // PermissionFactsModule: the host gate's device sandbox
+  // PermissionFactsModule: the host gate's device sandbox; PermissionAuthorityModule: the locks and
+  // the published config its admission reads under
   imports: [
     SandboxModule,
     SandboxProviderRegistryModule,
@@ -29,6 +31,7 @@ import { DEVICE_ACCESS_BACKEND } from "./token.js";
     ExtensionRegistryModule,
     DeviceSiteGrantsModule,
     PermissionFactsModule,
+    PermissionAuthorityModule,
   ],
   providers: [
     HostServiceGate,

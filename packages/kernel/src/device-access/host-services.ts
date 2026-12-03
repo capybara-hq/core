@@ -130,14 +130,17 @@ function resolveAt(at: HostAt): Resolved {
  *    the owner, unattended runs included);
  * 4. `not_personal_device`: the device is not a live personal device of the person (the
  *    conversation's owner for a tool call) served by a dial-in provider (a machine of theirs);
- * 5. `host_gate_closed`: {@link HostServiceGate} (running outside the sandbox is off for the
- *    device), read inside the device's use;
+ * 5. `host_gate_closed`: {@link HostServiceGate} (a platform or org project reach cap below
+ *    `machine`, or running outside the sandbox is off for the device), read inside the device's
+ *    use under the shared permission authority locks, the provider call dispatched before they
+ *    are released (a cap narrowed meanwhile owes the stop of what this call starts);
  * 6. `host_consent_missing`: the machine's owner has not allowed these files of the service on the
  *    machine (`capybara-device services allow <extension>.<service>`), reported by the provider.
  * A start passes no command review: the on-machine consent to the exact files is the check, and
  * each new process is audited {@link HOST_SERVICE_STARTED_ACTION}. Where a host service runs is
  * state (`device_host_services`): the row is written before the machine is asked to start it and
- * deleted on a confirmed stop; a switch-off of the extension marks its rows owed and
+ * deleted on a confirmed stop; a switch-off of the extension, or a project reach cap narrowed
+ * below `machine` (`PermissionCeilingWrites.publishLocked`), marks its rows owed and
  * {@link deliverOwedStops} delivers them (again on the machine's next connect when it is away).
  * The provider gets each service by its id (`<extension>.<name>`). Every call goes through the
  * device's use ({@link SandboxService.withDeviceServices}: the instance is resumed, the lease and
@@ -153,7 +156,7 @@ export class HostServiceAccess {
     @Inject(DeviceAccess) private readonly access: Pick<DeviceAccess, "usable">,
     @Inject(DevicesService) private readonly devices: Pick<DevicesService, "list">,
     @Inject(DeviceProviders) private readonly providers: Pick<DeviceProviders, "forDevice">,
-    @Inject(HostServiceGate) private readonly gate: Pick<HostServiceGate, "refusal" | "known">,
+    @Inject(HostServiceGate) private readonly gate: Pick<HostServiceGate, "admit" | "known">,
     @Inject(KERNEL_LOGGER) private readonly log: Logger,
     /** The placement lock ({@link withPlacement}). */
     @Inject(LockService) private readonly locks: Pick<LockService, "run">,
@@ -691,7 +694,8 @@ export class HostServiceAccess {
    * Runs `fn` on the admitted device's provider (a silent use of the device), after the host gate
    * (step 5) when the call is gated: read inside the use, where the device's instance runs and its
    * provider's support (the machine owner's outside-sandbox setting) is known, and before anything
-   * reaches the machine's services.
+   * reaches the machine's services ({@link HostServiceGate.admit}: `fn` is dispatched under the
+   * gate's shared authority locks).
    */
   private async onDevice<T>(
     caller: DeviceAccessCaller,
@@ -703,13 +707,17 @@ export class HostServiceAccess {
       return await this.sandbox.withDeviceServices(
         a.use,
         requireHostServices,
-        async (h, p, sig) => {
-          if (a.gate) {
-            const closed = await this.gate.refusal(a.orgId, a.deviceId);
-            if (closed !== null) throw gateClosed(closed);
-          }
-          return fn(h, p, sig);
-        },
+        (h, p, sig) =>
+          a.gate
+            ? this.gate.admit(
+                a.orgId,
+                a.deviceId,
+                (closed) => {
+                  throw gateClosed(closed);
+                },
+                () => fn(h, p, sig),
+              )
+            : fn(h, p, sig),
         a.signal,
       );
     } catch (e) {
@@ -893,7 +901,7 @@ function gateClosed(why: "outside_sandbox_off" | "reach_capped"): DeviceAccessEr
     "host_gate_closed",
     why === "outside_sandbox_off"
       ? "Host services need running outside the sandbox, which is off for this device: the platform, the organization or the machine's owner keeps it off. A super admin, an org admin or the device's owner can allow it."
-      : "Host services need the whole machine in reach, which the platform or the organization caps for this device.",
+      : "Host services need the whole machine in reach, which the platform or the organization caps for this device: its project reach is below machine. A super admin or an org admin can set project reach to machine.",
   );
 }
 

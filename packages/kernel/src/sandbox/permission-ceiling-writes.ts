@@ -8,6 +8,7 @@ import {
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
 import type { KernelSchemaDb, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
+import { oweHostServicesStop } from "../device-access/host-service-stop.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
@@ -150,6 +151,17 @@ export class PermissionCeilingWrites {
         },
         `c${level}-${id}-${epoch}`,
         refreshStartedServices,
+      );
+    // a project reach narrowed at the platform or the org (the writers pass it as
+    // `refreshStartedServices`) leaves it below `machine` for every device under the subject:
+    // their host services, whole-machine escalations (local agents spec, call 1), are owed a stop
+    // in this transaction; the host gate refuses new ones once it commits, and its admission
+    // reads under the shared authority locks this writer holds exclusively (`HostServiceGate`)
+    if (refreshStartedServices && (level === "platform" || level === "org"))
+      await oweHostServicesStop(
+        this.db.db,
+        this.outbox,
+        level === "org" ? { orgId: required(subject.orgId) } : {},
       );
     if (!revoke) return;
     // Acknowledged background starts stay revocable by every actual revoking writer (deletion is
