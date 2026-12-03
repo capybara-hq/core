@@ -1465,8 +1465,9 @@ describe("owed host service stops", () => {
     // the deletion's transaction marked the placement owed and owed its delivery
     await waitFor(async () => seen.length > 0, 30_000, "delivery owed");
     expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
-    // the machine is closed as deleted (capybara-device ends with its host services), and the
-    // delivery settles the placement of the deleted device
+    // the machine is closed as deleted, and the delivery settles the placement of the deleted
+    // device: capybara-device stops every host service at that terminal close (packages/device,
+    // "start: the program's end stops host services")
     expect((await machine.closed).reason).toMatch(/deleted/);
     await waitFor(
       async () => (await placements(m.deviceId)).length === 0,
@@ -1513,6 +1514,39 @@ describe("owed host service stops", () => {
       10_000,
       "placement removed",
     );
+  });
+
+  it("disabling the account keeps the stop owed while the machine is away", async () => {
+    const { me, m, machine } = await running();
+    await machine.close();
+    open.pop();
+    await waitFor(
+      async () => (await redis.get(deviceLeaseKey(m.deviceId))) === null,
+      15_000,
+      "machine released",
+    );
+    const host = k.app.get(HostServiceAccess);
+    const deliver = host.deliverOwedStops.bind(host);
+    let delivered = 0;
+    vi.spyOn(host, "deliverOwedStops").mockImplementation(async (data) => {
+      try {
+        return await deliver(data);
+      } finally {
+        if (data.deviceId === m.deviceId) delivered++;
+      }
+    });
+    const res = await (await superAdmin())({
+      method: "PATCH",
+      url: `/api/v1/admin/accounts/${me.accountId}`,
+      payload: { status: "disabled" },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    await waitFor(async () => delivered > 0, 30_000, "delivery tried");
+    // the device is not deleted and no machine confirmed the stop: the row stays owed (its
+    // program stops the service itself when its next connect is refused)
+    expect(await placements(m.deviceId)).toEqual([
+      expect.objectContaining({ stop_owed_at: expect.any(Date) }),
+    ]);
   });
 
   it("refuses an extension from an org-owned catalog item", async () => {

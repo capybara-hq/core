@@ -34,7 +34,8 @@ const SWEEP_BATCH = 500;
  * replicas, under `WorkerModule`): owes the delivery again of every device whose stop has been
  * owed longer than {@link HOST_STOP_REOWE_AFTER_MS} while its machine stays connected (a delivery
  * job that ran out of retries, or a reconnect's delivery folded into a job still kept) and of
- * every deleted device that still has an owed stop (its delivery settles it). A machine that is
+ * every deleted device that still has an owed stop (its delivery settles it: the device's program
+ * stopped its host services when its machine was closed or refused). A machine that is
  * away gets its delivery on its next connect (`DialInMachines.recordConnect`).
  */
 @Injectable()
@@ -50,7 +51,10 @@ export class HostServiceStopSweepJob {
   @LockedCron("*/5 * * * *", { name: HOST_SERVICES_STOP_SWEEP_JOB })
   async sweep(signal?: AbortSignal): Promise<void> {
     const n = await this.runOnce(signal);
-    if (n > 0) this.log.warn("owed host service stops owed again", { devices: n });
+    // debug only: a stop the device's provider cannot deliver (`capability_missing`) stays owed
+    // and is owed again every window while its machine stays connected; each delivery logs its
+    // own failure (a warning the first time for such a stop)
+    if (n > 0) this.log.debug("owed host service stops owed again", { devices: n });
   }
 
   /** One sweep (the test seam): the number of devices whose delivery was owed again. */

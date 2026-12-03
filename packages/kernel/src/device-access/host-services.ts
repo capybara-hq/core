@@ -26,6 +26,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import type { KernelLogger } from "../log.js";
 import { rootConversationOf } from "../runtime/subagents/child.js";
 import { assertServiceSpec, nameOnlySpec } from "../sandbox/device-services.js";
 import { DeviceProviders, servesDialIn } from "../sandbox/providers.js";
@@ -42,6 +43,7 @@ import {
   owedMarkMicros,
   oweHostServicesDelivery,
 } from "./host-service-stop.js";
+import { HOST_STOP_REOWE_AFTER_MS } from "./host-service-stop-sweep.js";
 import { personOf } from "./person-handles.js";
 
 /** The audit action of a host service start (local agents spec, call 4). */
@@ -165,7 +167,7 @@ export class HostServiceAccess {
     @Inject(DevicesService) private readonly devices: Pick<DevicesService, "list">,
     @Inject(DeviceProviders) private readonly providers: Pick<DeviceProviders, "forDevice">,
     @Inject(HostServiceGate) private readonly gate: Pick<HostServiceGate, "admit" | "known">,
-    @Inject(KERNEL_LOGGER) private readonly log: Logger,
+    @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     /** The placement lock ({@link withPlacement}). */
     @Inject(LockService) private readonly locks: Pick<LockService, "run">,
     /** The delivery of a stop owed again after a start ({@link oweIfOff}). */
@@ -352,13 +354,20 @@ export class HostServiceAccess {
    * (`device_host_services.stop_owed_at`), each through the machine's provider; a confirmed stop
    * deletes the row. A machine that is away (offline, its provider off or unavailable) keeps its
    * rows owed: its next connect owes the delivery again. A provider that cannot run device
-   * services (`capability_missing`) keeps them owed without a retry. A deleted device's rows are
-   * settled (deleted): its machine credential no longer authenticates, the kernel closes its
-   * connection (at once on the deletion, at the connection's next credential check after a
-   * member's removal), and `capybara-device` ends with every host service it runs. Any other
-   * failure fails the job after the others were tried, so the queue retries it; the rows stay
-   * owed either way, and the sweep (`HostServiceStopSweepJob`) owes them again while the machine
-   * stays connected.
+   * services (`capability_missing`) keeps them owed without a retry. Any other failure fails the
+   * job after the others were tried, so the queue retries it; the rows stay owed either way, and
+   * the sweep (`HostServiceStopSweepJob`) owes them again while the machine stays connected.
+   *
+   * Only a confirmed stop clears a row, with one exception: a deleted device's rows are settled
+   * (deleted) without one, because the device record is gone and no machine can ever confirm
+   * them. That rests on the device side: the deletion revokes the machine and closes it with 4003
+   * "deleted" at once; a member's removal deletes their devices and the connection's credential
+   * re-check closes it with 4003 within a minute; a later connect is refused with 401. On each of
+   * those terminal ends (and on SIGTERM / SIGINT) `capybara-device` stops every service it runs,
+   * host services included, before it exits (`serveStaged` disposes the device; packages/device,
+   * "start: the program's end stops host services"); only a network loss keeps them running, and
+   * the next connect then ends that way. A disabled account's devices are not deleted: their rows
+   * stay owed until a machine confirms the stop.
    */
   async deliverOwedStops(data: HostServicesStopJobData): Promise<void> {
     let q = this.db
@@ -384,7 +393,8 @@ export class HostServiceAccess {
     const failed: unknown[] = [];
     for (const r of rows) {
       if (r.deleted_at !== null) {
-        // the machine of a deleted device is closed and its program ends with its host services
+        // the device is gone: its machine is closed (4003) or refused (401), and capybara-device
+        // stops its host services at that terminal end (see above); nothing can confirm it here
         await withOrgScope(r.org_id, () => this.settle(r));
         continue;
       }
@@ -458,14 +468,20 @@ export class HostServiceAccess {
         });
         return null;
       }
-      // a provider that cannot run device services never will: no retry, the stop stays owed
+      // a provider that cannot run device services never will: no retry, the stop stays owed.
+      // Said once per mark: the sweep owes the delivery again every window while the machine
+      // stays connected, and those deliveries log at debug only
       if (err instanceof DeviceAccessError && err.code === "capability_missing") {
-        this.log.warn("host service stop stays owed: the device's provider cannot stop it", {
+        const fields = {
           extension: r.extension,
           orgId: r.org_id,
           deviceId: r.device_id,
           service: r.service,
-        });
+        };
+        const msg = "host service stop stays owed: the device's provider cannot stop it";
+        if (Date.now() - still.stop_owed_at.getTime() < HOST_STOP_REOWE_AFTER_MS)
+          this.log.warn(msg, fields);
+        else this.log.debug(msg, fields);
         return null;
       }
       this.log.warn("owed host service stop not delivered", {

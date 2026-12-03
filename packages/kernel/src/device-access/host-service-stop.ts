@@ -12,8 +12,9 @@ import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
  * device is deleted, the person is removed from the org, or their account is disabled). The owed
  * stop is state, `device_host_services.stop_owed_at`, set in the transaction that makes the change
  * and cleared only when the machine confirms the stop (or, for a deleted device, when the delivery
- * finds the device gone: its machine credential no longer authenticates, the kernel closes its
- * connection, and `capybara-device` ends with every host service it runs). The delivery is an
+ * finds the device gone: its machine is closed with 4003 or refused with 401, and `capybara-device`
+ * stops every host service it runs at that terminal end before it exits; a disabled account's
+ * devices stay owed until a machine confirms). The delivery is an
  * outbox job on the maintenance queue (`HostServiceAccess.deliverOwedStops`), owed by the same
  * transaction, again by every connect of a machine that still has owed stops
  * (`DialInMachines.recordConnect`), so a machine offline at the change gets the stop when it comes

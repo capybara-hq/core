@@ -100,9 +100,10 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
  *
  * - **Store** ({@link record}, any role: the provider's dial-in handler runs on the gateway): the
  *   device must be bound to the reporting provider and the service must be a host service the
- *   kernel placed there (`device_host_services`); the row is inserted (a seq stored before is a
- *   no-op) with an outbox job owed in the same transaction, so the provider acks the machine only
- *   once both are committed.
+ *   kernel placed there (`device_host_services`) or one it already delivered events of there (a
+ *   delivery cursor, `device_service_event_cursors`: the events a stopped service sent before its
+ *   stop still arrive); the row is inserted (a seq stored before is a no-op) with an outbox job
+ *   owed in the same transaction, so the provider acks the machine only once both are committed.
  * - **Deliver** ({@link deliver}, worker role): under the service's lock, the undelivered rows in
  *   `seq` order go to the handler of the extension's instance loaded here, each marked delivered
  *   once it resolved. The first failure fails the job (BullMQ retries it) and the events after it
