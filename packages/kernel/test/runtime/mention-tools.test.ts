@@ -8,6 +8,7 @@ import {
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createDb } from "../../src/db/pool.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
@@ -49,6 +50,7 @@ const capture = captureProviderRequests();
 let pgc: TestContainer;
 let rd: TestContainer;
 let k: TestKernel;
+let raw: ReturnType<typeof createDb>;
 /** Tools `search` and `write`. */
 let chat: FakeMcpServer;
 /** 21 tools: over the mention load limit. */
@@ -98,11 +100,13 @@ beforeAll(async () => {
       ],
     },
   );
+  raw = createDb(pgc.url, 2);
 });
 
 afterAll(async () => {
   capture.restore();
   await k?.close();
+  await raw?.destroy();
   await Promise.all([chat?.stop(), big?.stop()]);
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
@@ -111,7 +115,7 @@ const db = () => k.app.get(KernelDb);
 
 beforeEach(async () => {
   capture.reset();
-  await truncateTables(db().pool, "capybara.accounts, capybara.orgs, capybara.audit_events");
+  await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.audit_events");
   await accountsFor(db().pool).createLocal({ login: "owner", password: PW, displayName: "O" });
   req = await session(k, "owner");
   orgId = await createOrgWithProviders(k, req);
@@ -132,14 +136,16 @@ async function toolSearch(mode: "on" | "off") {
 /** An org connector on `server` with its tools listed now. */
 async function connector(server: FakeMcpServer, name: string, slug: string): Promise<string> {
   const service = k.app.get(ConnectorsService);
-  const connectorId = await service.createDeferredIn(orgId, null, {
-    name,
-    slug,
-    connector: "fake",
-    endpoint: { url: server.url },
-    auth: { type: "bearer", ownership: "org" },
-    credential: { token: TOKEN },
-  });
+  const connectorId = await withOrgScope(orgId, () =>
+    service.createDeferredIn(orgId, null, {
+      name,
+      slug,
+      connector: "fake",
+      endpoint: { url: server.url },
+      auth: { type: "bearer", ownership: "org" },
+      credential: { token: TOKEN },
+    }),
+  );
   expect(await withOrgScope(orgId, () => service.listToolsForJob({ orgId, connectorId }))).toBe(
     "listed",
   );
@@ -212,7 +218,7 @@ describe("connector mentions load their tools", () => {
     await sendMention(conv);
     await waitDone(conv, 1);
     const owner = (await db().db.selectFrom("accounts").select("id").executeTakeFirstOrThrow()).id;
-    await k.app.get(ConnectorsService).remove(orgId, slack, owner);
+    await withOrgScope(orgId, () => k.app.get(ConnectorsService).remove(orgId, slack, owner));
     await postMessage(req, orgId, conv, "echo:and then?");
     await waitDone(conv, 2);
     expect(toolNames(0)).toEqual(["ToolSearch", ...SLACK_KEYS]);
