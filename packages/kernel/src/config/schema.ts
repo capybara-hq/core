@@ -772,6 +772,27 @@ export const KernelConfigSchema = z.strictObject({
         .max(65535)
         .default(8080)
         .meta(meta({ description: "HTTP listen port" })),
+      principalRequestsPerMinute: z
+        .number()
+        .int()
+        .positive()
+        .default(600)
+        .meta(
+          meta({
+            description: "Platform-wide API requests per minute for each authenticated principal",
+          }),
+        ),
+      anonymousRequestsPerMinute: z
+        .number()
+        .int()
+        .positive()
+        .default(600)
+        .meta(
+          meta({
+            description:
+              "Platform-wide public API requests per minute for each anonymous client IP",
+          }),
+        ),
       trustProxy: z
         .preprocess(
           // Also accept a comma-separated string of addresses / CIDRs (an env value that is not JSON
@@ -842,7 +863,7 @@ export const KernelConfigSchema = z.strictObject({
           }),
         ),
     })
-    .default({ port: 8080, trustProxy: false, swagger: false }),
+    .prefault({}),
   roles: z
     .preprocess(
       // Also accept a comma-separated string (CAPYBARA_ROLES=api,worker; env values that are not

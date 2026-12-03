@@ -2,9 +2,11 @@ import { Inject, Injectable, Module, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import { oweDelivery } from "../channels/deliver-job.js";
 import { ApiError } from "../errors.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { recordRun } from "../infra/metrics/kernel-metrics.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
@@ -676,6 +678,9 @@ export class EventLog {
       )
       .returning(EVENT_COLUMNS)
       .execute();
+    for (const row of inserted) {
+      if (row.type === "run_started") afterCommit(() => recordRun("started"));
+    }
     // Only the inserted rows count. Replay seeds bypass the live append, and an event
     // referencing a run of another conversation cannot settle usage for this conversation.
     const actors = new Map<string, { accountId: string | null } | undefined>();

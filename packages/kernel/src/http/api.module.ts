@@ -93,6 +93,7 @@ import {
 import { InboxModule } from "../inbox/inbox.module.js";
 import { InboxItemsController } from "../inbox/inbox-items.controller.js";
 import { PlatformInboxController } from "../inbox/platform-inbox.controller.js";
+import { PrincipalThrottlerGuard } from "../infra/throttler/principal-throttler.guard.js";
 import { ModelEnablementController } from "../models/enablement.controller.js";
 import { ModelsModule } from "../models/models.module.js";
 import { ModelPurposesController } from "../models/purposes.controller.js";
@@ -304,6 +305,9 @@ const CONTROLLERS: Type[] = [
     HandoffModule,
   ],
   controllers: CONTROLLERS,
-  providers: [{ provide: APP_GUARD, useClass: AuthGuard }],
+  providers: [
+    { provide: APP_GUARD, useClass: AuthGuard },
+    { provide: APP_GUARD, useExisting: PrincipalThrottlerGuard },
+  ],
 })
 export class ApiModule {}

@@ -32,8 +32,9 @@ import {
  * outside that context and is not counted.
  *
  * Before the outbox (main at 7cb12115f, measured once with this counter): 27 PG statements and 6
- * Redis commands. Now 35 and 4. The message row lock and deleted-org run gate add two
- * statements. PG: the ensure-run backstop's insert in the message transaction,
+ * Redis commands. Now 35 and 5, including one Redis EVAL for the default HTTP quota.
+ * The message row lock and deleted-org run gate add two statements.
+ * PG: the ensure-run backstop's insert in the message transaction,
  * the run job's insert and the duplicate-trigger count (R21, a PG read instead of a Redis one) in
  * `ensureRun`'s transaction, and one claim transaction of the fast path for the run job (BEGIN;
  * SELECT … FOR UPDATE SKIP LOCKED; DELETE; COMMIT). The backstop is delayed, so the relay delivers
@@ -135,7 +136,7 @@ describe("message → run job added", () => {
     expect([b.pg.length, b.redis.length]).toEqual([a.pg.length, a.redis.length]);
     expect({ pg: a.pg.length, redis: a.redis.length }, JSON.stringify(a, null, 1)).toEqual({
       pg: 27 + 6 + 2,
-      redis: 4,
+      redis: 5,
     });
     // the outbox's share: two inserts and one claim transaction (the run job's)
     const outbox = a.pg.filter((q) => /"capybara"\."outbox"/.test(q));

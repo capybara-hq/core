@@ -333,6 +333,18 @@ end as transitional.
   run lock, so a long run does not overlap the next tick. Reason: §2.4's "try once" must mean once
   per tick across replicas, as BullMQ's repeatable jobs did; releasing the lock alone would let two
   replicas run one tick. Cost: one Redis key per tick.
+- **Default API throttle (operations baseline §4).** The global principal throttle runs after
+  `AuthGuard` on Nest `/api` routes. It admits 600 requests per minute by default for each
+  authenticated principal, shared across routes and replicas. Sessions and personal API tokens share
+  the account counter. Service tokens use their stored organization and token IDs. Anonymous public
+  API requests have a separate 600-per-minute quota by Fastify client IP, subject to `http.trustProxy`.
+  The quotas are deployment configuration under `http.principalRequestsPerMinute` and
+  `http.anonymousRequestsPerMinute`. SSE and API WebSocket handshakes count once. Health, native
+  gateway and plugin dispatch routes use their own controls. The Redis store answers
+  `429 rate_limited` with `Retry-After` when the quota is exhausted. A storage outage allows the
+  request. The default Redis check has a 250 ms deadline. The kernel records each unavailable
+  decision and warns at most once per policy per minute on each replica. Credential and
+  route-specific limits still apply separately.
 - **N4. Credential limits use `CredentialThrottler`.** It works over the same `NAMED_THROTTLERS`
   table and `RedisThrottlerStorage`: `reserve(names, req)` takes all of them or none in one EVAL,
   with the largest TTL, and `succeeded(names, req)` refunds. The credential routes call it at the

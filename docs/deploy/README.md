@@ -1106,27 +1106,59 @@ before a record reaches any output.
   one note a minute. The settings take effect at start (restart to change them); only `log.level`
   is hot.
 
-## Tracing (OpenTelemetry)
+## Observability (OpenTelemetry)
 
-Off unless an OTLP endpoint is set; then `capybara start` exports traces over OTLP http/protobuf.
-It reads only the standard variables, because tracing starts before the kernel config (or Nacos) is
-read:
+`capybara start` initializes the OpenTelemetry SDK when tracing or metrics are enabled.
+Configuration uses standard environment variables because the SDK starts before kernel configuration
+is read. Set these on each replica whose telemetry you want to collect.
 
 | Variable | Effect |
 |---|---|
-| `OTEL_EXPORTER_OTLP_ENDPOINT` (e.g. `http://otel-collector:4318`) or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Turns tracing on |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Enables tracing over OTLP HTTP/protobuf |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | Enables metrics independently, with a signal-specific endpoint such as `http://otel-collector:4318/v1/metrics` |
+| `OTEL_METRICS_EXPORTER=otlp` | Enables metrics using the standard shared endpoint or the SDK default when the signal endpoint is absent |
+| `OTEL_METRICS_EXPORTER=console` or `OTEL_METRICS_EXPORTER=prometheus` | Preserves the explicitly selected SDK exporter. The Prometheus exporter runs its configured scrape listener |
+| `OTEL_METRICS_EXPORTER=none` or `OTEL_TRACES_EXPORTER=none` | Disables the selected signal |
 | `OTEL_SERVICE_NAME` | Service name, default `capybara` |
-| `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`, `OTEL_RESOURCE_ATTRIBUTES`, ... | Honored by the SDK as usual |
-| `OTEL_SDK_DISABLED=true` | Turns it off again |
+| `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER`, `OTEL_METRIC_EXPORT_INTERVAL` | Standard SDK settings |
+| `OTEL_SDK_DISABLED=true` | Disables the SDK |
 
-Without an endpoint no OpenTelemetry module is even loaded. With one, the spans cover incoming
-HTTP requests (not `/healthz` / `/readyz`), Nest handlers, outgoing HTTP and `fetch` (model
-providers, connectors, downloads; not the Loki pushes), PostgreSQL and Redis commands made inside
-another span, and one consumer span per BullMQ job (`<queue> process`). Resources carry
-`service.version` and `capybara.roles`. Metrics and OTel logs stay off unless
-`OTEL_METRICS_EXPORTER` / `OTEL_LOGS_EXPORTER` ask for them. While a span is active, log records
-carry `traceId` and `spanId` (the pretty console shows `[traceId=...]`). An unreachable collector
-never stops the kernel; buffered spans are flushed, errors ignored, on shutdown.
+For a metrics-only deployment, set just the metrics endpoint and enable an OTLP HTTP receiver and
+metrics pipeline in the collector. Verify that the collector sees the `capybara.kernel` meter and
+`service.name=capybara` on requests to `/v1/metrics`. The SDK flushes telemetry on shutdown.
+Export errors stay in the SDK. Health remains available on `/healthz` and `/readyz`.
+
+Traces cover HTTP requests, Nest handlers, outgoing HTTP and `fetch`, PostgreSQL and Redis commands
+inside an active span, and BullMQ consumers. Probe requests and Loki pushes are excluded. Log records
+written in an active span include `traceId` and `spanId`. Resources include `service.version` and
+`capybara.roles` and a unique `service.instance.id` for each replica process.
+
+| Kernel instrument | Unit and dimensions |
+|---|---|
+| `capybara.run.transitions` | Runs by outcome, including the initial start |
+| `capybara.model.tokens` | Tokens by model kind, purpose and token class |
+| `capybara.model.attempt.duration` | Seconds by model kind, purpose and outcome |
+| `capybara.http.throttle` | Decisions by policy and outcome |
+| `capybara.queue.depth` | Jobs by registered queue and state |
+| `capybara.outbox.oldest_due.age` | Seconds since the oldest live row became eligible by both schedule and next attempt |
+| `capybara.outbox.dead` | Dead rows |
+| `capybara.operations.sample.fresh` | Validity by source (`queue` or `outbox`), 1 for fresh and 0 otherwise |
+
+Sum process counters across replicas. A worker samples the shared gauges under the replica lock
+every 30 seconds. For each source, keep replica series whose freshness gauge is 1 and whose most
+recent export is within 90 seconds, then take the maximum. A cumulative reader can repeat its
+last gauge when it has no fresh measurement, so apply the freshness filter before aggregating.
+An empty successful sample exports zero with freshness 1. A failed or expired sample exports
+freshness 0. Metric attributes contain no tenant, account, request, run, or model identifiers.
+
+The default HTTP quota is 600 Nest API requests per minute per authenticated principal and 600 per
+client IP for anonymous public API requests. The deployment can change the limits through
+`CAPYBARA_HTTP__PRINCIPAL_REQUESTS_PER_MINUTE` and
+`CAPYBARA_HTTP__ANONYMOUS_REQUESTS_PER_MINUTE` with a restart. Configure `http.trustProxy` to match
+the actual trusted proxy addresses. A limited client receives `429 rate_limited` with `Retry-After`.
+The default quota allows requests when the Redis connection is unavailable or the check takes
+more than 250 ms. The kernel counts every unavailable decision and logs at most one warning
+per policy per minute on each replica. Credential checks retain their stricter limits.
 
 ## Kubernetes
 

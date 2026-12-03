@@ -4,6 +4,9 @@
 import type { ThrottlerStorage } from "@nestjs/throttler";
 import type { Redis } from "ioredis";
 import type { KernelLogger } from "../../log.js";
+import { waitWithin } from "../close-within.js";
+import { recordThrottle } from "../metrics/kernel-metrics.js";
+import { API_DEFAULT_THROTTLER } from "./named-throttlers.js";
 
 // `@nestjs/throttler` does not export ThrottlerStorageRecord; declared locally to its shape.
 interface ThrottlerStorageRecord {
@@ -87,6 +90,9 @@ return 0
 
 export type ReserveResult = { allowed: true } | { allowed: false; retryAfterSeconds: number };
 
+const DEFAULT_QUOTA_TIMEOUT_MS = 250;
+const THROTTLE_WARNING_INTERVAL_MS = 60_000;
+
 const NOT_BLOCKED: ThrottlerStorageRecord = {
   totalHits: 0,
   timeToExpire: 0,
@@ -105,6 +111,8 @@ export const throttlerRedisKey = (key: string, throttlerName: string) =>
  * throttled route into a 5xx (availability over limit precision).
  */
 export class RedisThrottlerStorage implements ThrottlerStorage {
+  private readonly lastWarning: Partial<Record<"default" | "route", number>> = {};
+
   constructor(
     private readonly redis: Redis,
     private readonly log: KernelLogger,
@@ -118,16 +126,25 @@ export class RedisThrottlerStorage implements ThrottlerStorage {
     _blockDuration: number,
     throttlerName: string,
   ): Promise<ThrottlerStorageRecord> {
+    const policy = throttlerName === API_DEFAULT_THROTTLER.name ? "default" : "route";
     try {
-      const [hits, pttl, blocked] = (await this.redis.eval(
+      if (policy === "default" && this.redis.status !== "ready") {
+        throw new Error("Default API quota Redis connection is unavailable");
+      }
+      const attempt = this.redis.eval(
         INCREMENT_LUA,
         1,
         throttlerRedisKey(key, throttlerName),
         ttl,
         limit,
-      )) as [number, number, number];
+      );
+      if (policy === "default" && !(await waitWithin(attempt, DEFAULT_QUOTA_TIMEOUT_MS))) {
+        throw new Error("Default API quota Redis request timed out");
+      }
+      const [hits, pttl, blocked] = (await attempt) as [number, number, number];
       // seconds, at least 1 and at most the window: the Retry-After value
       const timeToExpire = Math.min(Math.max(Math.ceil(pttl / 1000), 1), Math.ceil(ttl / 1000));
+      recordThrottle(policy, blocked === 1 ? "limited" : "allowed");
       return {
         totalHits: hits,
         timeToExpire,
@@ -135,10 +152,17 @@ export class RedisThrottlerStorage implements ThrottlerStorage {
         timeToBlockExpire: blocked === 1 ? timeToExpire : 0,
       };
     } catch (err) {
-      this.log.warn("throttler storage unavailable, request allowed (fail-open)", {
-        throttler: throttlerName,
-        err,
-      });
+      recordThrottle(policy, "unavailable");
+      const now = performance.now();
+      const previous = this.lastWarning[policy];
+      if (previous === undefined || now - previous >= THROTTLE_WARNING_INTERVAL_MS) {
+        this.lastWarning[policy] = now;
+        this.log.warn("throttler storage unavailable, request allowed (fail-open)", {
+          policy,
+          throttler: throttlerName,
+          err,
+        });
+      }
       return NOT_BLOCKED;
     }
   }

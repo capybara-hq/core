@@ -156,6 +156,7 @@ export async function authenticatePersonalToken(
  *    `@SuperAdmin` needs a super admin (`forbidden`).
  * 5. Unsafe methods of `@Public` routes need the CSRF header, cookie or not.
  * The account state is read live from PG on every request, never cached in the process.
+ * The default HTTP quota runs next and uses the principal placed on the request here.
  * Extension routes `/plugins/*` do not go through Nest or this guard: the plugin dispatch
  * authenticates them by their declared access (plugin-route-access.ts, personal tokens only).
  */
