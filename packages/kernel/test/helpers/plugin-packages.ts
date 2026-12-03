@@ -59,6 +59,18 @@ export async function writeStaticReviewFixture(entry: string, root: string): Pro
     }
   }
   const schema = manifest.config?.deployment;
+  const clientEntry = "./dist/client/client.mjs";
+  const clientBytes = Buffer.from("export default {};");
+  const client = manifest.permissions.client
+    ? {
+        entry: clientEntry,
+        apiVersion: 1,
+        integrity: {
+          [clientEntry]: `sha384-${createHash("sha384").update(clientBytes).digest("base64")}`,
+        },
+      }
+    : undefined;
+  if (client) files[clientEntry.slice(2)] = clientBytes;
   const bytes = await pluginTgz({
     manifest: {
       name: manifest.name,
@@ -70,6 +82,7 @@ export async function writeStaticReviewFixture(entry: string, root: string): Pro
     extension: {
       manifest: { ...staticManifestOf(manifest) },
       section: {
+        ...(client && { client }),
         ...(manifest.migrations && { migrations: "./migrations" }),
         ...(schema && { configSchemas: { deployment: configJsonSchema(schema) } }),
       },
