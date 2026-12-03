@@ -507,7 +507,7 @@ describe("AuditLogService.list (org scope)", () => {
     expect(plan).toContain("audit_events_org_id_idx");
   });
 
-  it("filters by actor through audit_events_actor_idx, by time through audit_events_org_at_idx", async () => {
+  it("filters by actor through audit_events_actor_idx, by time through an (org_id, at) index", async () => {
     await seedOrgs();
     const actor = await explain(sql`SELECT id FROM capybara.audit_events
         WHERE org_id = ${"org-1"} AND actor_account_id = ${"acc-admin"} ORDER BY id DESC LIMIT 20`);
@@ -517,7 +517,9 @@ describe("AuditLogService.list (org scope)", () => {
     expect(platformActor).toContain("audit_events_actor_idx");
     const time = await explain(sql`SELECT id FROM capybara.audit_events
         WHERE org_id IS NULL AND at >= ${"2026-01-01T00:00:00Z"} ORDER BY at DESC LIMIT 20`);
-    expect(time).toContain("audit_events_org_at_idx");
+    // audit_events_org_at_idx and retention_audit (0217) both lead with (org_id, at): either serves
+    expect(time).toMatch(/audit_events_org_at_idx|retention_audit/);
+    expect(time).not.toContain("Seq Scan");
   });
 });
 
