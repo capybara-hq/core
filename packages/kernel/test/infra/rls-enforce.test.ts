@@ -28,8 +28,8 @@ import { createLogger } from "../../src/log.js";
 import { accountsFor } from "../helpers/identity.js";
 import { PW, type Req, session, startKernel, type TestKernel } from "../helpers/runs.js";
 
-// Probe the shipped policies before and after enabling and forcing them. The application and
-// mode-comparison pools use the restricted runtime login. The fixture pool seeds as an admin.
+// The application and mode-comparison pools use the restricted runtime login. The fixture
+// pool seeds as an admin.
 
 let pgc: TestContainer;
 /** The database URL for the non-owner runtime login. */
@@ -46,10 +46,7 @@ let alice: string;
 let bob: string;
 let root: Req;
 let aliceReq: Req;
-/** What the shipped migration left, read before the setup enabled RLS. */
 let shipped: { table: string; enabled: boolean; forced: boolean; policies: number }[];
-let problemBefore: string | undefined;
-let darkEnforcedRows: number;
 
 // biome-ignore lint/suspicious/noExplicitAny: raw pools carry no schema types
 function pool(rls: "off" | "scoped" | "enforce", max = 2): Kysely<any> {
@@ -78,8 +75,8 @@ beforeAll(async () => {
     marketplaces: { official: { enabled: false } },
     http: { port: 0, publicUrl: "https://cap.example" },
   });
-  const db = await prepareRlsTestDb(config.db, async (dark) => {
-    url = dark.url;
+  const db = await prepareRlsTestDb(config.db, async (runtime) => {
+    url = runtime.url;
     const accounts = accountsFor(kernelDb(raw));
     alice = (await accounts.createLocal({ login: "alice", password: PW, displayName: "Alice" })).id;
     bob = (await accounts.createLocal({ login: "bob", password: PW, displayName: "Bob" })).id;
@@ -109,9 +106,6 @@ beforeAll(async () => {
       where col.table_schema = 'capybara' and col.column_name = 'org_id' and c.relkind = 'r'
       order by 1`.execute(raw)
     ).rows;
-    problemBefore = await rlsEnforceProblem(pool("off"));
-    // While the policies are dark, an enforcing, unscoped runtime connection sees every row.
-    darkEnforcedRows = (await membersWithoutScope(pool("enforce"))).length;
   });
   k = await startKernel({ ...config, db }, { logger: createLogger("error", { write: () => {} }) });
   root = await session(k, "root");
@@ -156,19 +150,14 @@ it("evaluates conversation and event policy settings once per statement", async 
   });
 });
 
-describe("RLS policies, dark", () => {
-  it("ship a policy for every kernel table with an org_id column, with RLS left disabled", async () => {
+describe("Shipped RLS policies", () => {
+  it("enable and force RLS on every kernel table with an org_id column", async () => {
     expect(shipped.length).toBeGreaterThanOrEqual(59);
     // the two tables whose platform defaults every org reads add a SELECT-only policy
     const expected = (t: string) =>
       t === "model_purpose_mappings" || t === "model_disabled" ? 2 : 1;
     expect(shipped.filter((t) => t.policies !== expected(t.table))).toEqual([]);
-    // phase 5 enables them in a migration of its own (maintainer decision 2026-11-24)
-    expect(shipped.filter((t) => t.enabled || t.forced)).toEqual([]);
-    expect(darkEnforcedRows).toBe(2);
-    expect(problemBefore).toMatch(
-      /^row level security is not enabled and forced on \d+ org-scoped/,
-    );
+    expect(shipped.filter((t) => !(t.enabled && t.forced))).toEqual([]);
     expect(await rlsEnforceProblem(pool("off"))).toBeUndefined();
   });
 

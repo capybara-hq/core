@@ -9,9 +9,9 @@ import { createDb } from "../../src/db/pool.js";
 import { AccountsModule, AccountsService } from "../../src/identity/accounts.js";
 import { openKernelCli } from "../../src/infra/cli/kernel-cli.module.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { rlsEnforceProblem } from "../../src/infra/database/rls-role.js";
 import { migrateAll, prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
-import { enableRlsForTest } from "../helpers/rls.js";
 import { buildKernelWithConfig, runConfig } from "../helpers/runs.js";
 
 const bootstrap = await readFile(
@@ -143,6 +143,49 @@ describe.each([
       }
     });
 
+    it("rejects unsafe roles and refuses to start with incomplete RLS activation", async () => {
+      expect(await rlsEnforceProblem(owner)).toMatch(/owns or is a member of the owner/);
+      await sql`ALTER ROLE capybara_runtime BYPASSRLS`.execute(admin);
+      try {
+        expect(await rlsEnforceProblem(runtime)).toBe("the database role has BYPASSRLS");
+      } finally {
+        await sql`ALTER ROLE capybara_runtime NOBYPASSRLS`.execute(admin);
+      }
+
+      await sql`ALTER SCHEMA capybara OWNER TO capybara_extensions`.execute(admin);
+      try {
+        expect(await rlsEnforceProblem(runtime)).toMatch(/unexpected owner capybara_extensions/);
+      } finally {
+        await sql`ALTER SCHEMA capybara OWNER TO capybara_owner`.execute(admin);
+      }
+
+      const redis = await startTestRedis();
+      await sql`ALTER TABLE capybara.memberships NO FORCE ROW LEVEL SECURITY`.execute(owner);
+      try {
+        const kernel = await buildKernelWithConfig(
+          runConfig(
+            { pg: runtimeUrl, redis: redis.url },
+            {
+              db: { url: runtimeUrl, extensionsUrl, rls: "enforce" },
+              roles: ["api"],
+              extensions: [],
+            },
+          ),
+        );
+        try {
+          await expect(kernel.start()).rejects.toThrow(
+            /Cannot start with db.rls=enforce: row level security is not enabled and forced on capybara.memberships/,
+          );
+          expect(kernel.port).toBeUndefined();
+        } finally {
+          await kernel.close();
+        }
+      } finally {
+        await sql`ALTER TABLE capybara.memberships FORCE ROW LEVEL SECURITY`.execute(owner);
+        await redis.stop();
+      }
+    });
+
     it("starts the API and administrative context with the restricted runtime login", async () => {
       const redis = await startTestRedis();
       try {
@@ -169,7 +212,6 @@ describe.each([
         } finally {
           await cli.close();
         }
-        await enableRlsForTest(admin);
         const kernel = await buildKernelWithConfig(cfg);
         try {
           await kernel.start();

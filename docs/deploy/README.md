@@ -1070,30 +1070,40 @@ plugin's `egressProxyImage` in **Admin → Extensions → device-docker** to the
 
 ## Row level security (`db.rls`)
 
-Every kernel table with an `org_id` column has a row level security policy (migration 0182; spec
-`docs/superpowers/specs/2026-11-23-postgres-rls-design.md`), shipped dark: no table enables row level
-security yet, so the policies apply to nothing (a later migration enables them). `db.rls`
-(`CAPYBARA_DB__RLS`) decides what the kernel's connections carry: `off` (default) sends nothing;
-`scoped` sets each request's, job's or run's org on its connection (one extra round trip per pool
-query and per transaction); `enforce` also asks the policies to filter by it, which takes effect
-only once row level security is enabled on the tables: until then the kernel logs an error at start.
+The kernel's owner migration enables and forces PostgreSQL row-level security on every
+`capybara` table with an `org_id` column. The migration requires an `org_scope` policy on each table.
+Use the [database roles setup](#prepare-separate-postgresql-logins) before switching enforcement on.
 
-- PostgreSQL never applies RLS to a **superuser** or a role with **BYPASSRLS**. The compose file's
-  `POSTGRES_USER` is a superuser, so `enforce` will need the kernel to connect as a role without
-  either (it may own the `capybara` schema); the kernel logs an error at start when it enforces on
-  such a role.
-- With `db.rls` other than `off`, no PgBouncer in transaction pooling mode in front of the kernel:
-  the scope of a read outside a transaction is a session setting.
+1. Run `docker/db-roles.sql` as the bootstrap administrator, or use the `db-roles` Compose
+   profile. The kernel schema and its tables must belong to `capybara_owner`.
+2. Set the serving `CAPYBARA_DB__URL` to the `capybara_runtime` URL and
+   `CAPYBARA_DB__EXTENSIONS_URL` to the `capybara_extensions` URL. Keep the owner URL in the
+   one-shot migration environment. Verify the serving roles can connect.
+3. Run `capybara migrate` with `CAPYBARA_DB__MIGRATION_URL` set to the owner URL. If active
+   traffic prevents the migration from taking its table locks, quiesce the traffic and run
+   the migration again before proceeding.
+4. Set `CAPYBARA_DB__RLS=enforce` and roll the API, worker and gateway replicas. The default is
+   `off`. Startup in enforce mode refuses a superuser, a BYPASSRLS login, a schema owner or
+   member of the owner role, unexpected kernel ownership, and missing or inactive policies.
+5. Check readiness and verify canaries in two orgs. Open a workspace and a conversation in
+   each org, complete an agent turn, and verify that a request in one org cannot read a
+   conversation from the other.
 
-The kernel integration and container projects rehearse enforcement in disposable databases.
-The test harness applies the kernel migrations as `capybara_owner`, enables and forces the
-kernel org policies on that database, and starts the kernel with `db.rls: enforce` as
-`capybara_runtime`. Extension sessions use `capybara_extensions`. The fixture administrator is
-available to test code for seeding and inspection. For a local off-versus-enforce comparison,
-set `CAPYBARA_TEST_RLS=off` for the control run of the same Vitest projects.
+For rollback during the observation period, set `CAPYBARA_DB__RLS=scoped` or
+`CAPYBARA_DB__RLS=off` and roll the replicas. The installed policies admit every row in
+these modes. PostgreSQL still treats the tables as RLS-enabled. Use a dedicated backup and
+restore identity that bypasses RLS to take a full dump and restore it with the planned
+restore procedure. Rehearse the restore before the rollout, since `COPY FROM` is unavailable
+to a role subject to RLS on those tables.
 
-Production activation is a separate release step. Wait for the plugin policy migrations and
-their multi-org checks before enabling or forcing policies in a deployment.
+In `scoped` and `enforce` modes, the kernel sets scope for each transaction and reuses prepared
+reads on the same session. Give its pool direct connections or a session-mode proxy.
+The integration and container tests apply the same owner migration to disposable databases
+and use the restricted runtime login. Set `CAPYBARA_TEST_RLS=off` for the control run of
+those test projects.
+
+This rollout covers the kernel schema. The collab, memory and todo plugin policies stay
+dark until their two-org enforce tests pass.
 
 ## Rotating the master key
 

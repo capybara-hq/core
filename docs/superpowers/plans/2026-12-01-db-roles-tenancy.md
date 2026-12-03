@@ -188,6 +188,8 @@ before finalizing the list.
       ownership, null event orgs or missing policies. Preserve the existing rollback mode
       through the initial observation period. After one clean release, retire it as specified.
       Update the Migrations RLS phase line in `AGENTS.md` when production sequencing changes.
+      Keep `db.rls` defaulted to `off` during the rollout. Set `enforce` explicitly after the
+      owner migration and verify canaries with both orgs.
 
 ## Review Focus
 

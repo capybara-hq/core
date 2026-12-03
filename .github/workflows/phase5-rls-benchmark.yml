@@ -1,0 +1,46 @@
+name: Kernel RLS benchmark
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/phase5-rls-benchmark.yml'
+      - 'tools/dev/phase5-benchmark/**'
+      - 'tools/dev/rls-measure.ts'
+      - 'packages/kernel/src/db/pool.ts'
+      - 'packages/kernel/src/infra/database/scoped-dialect.ts'
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Smoke-test the benchmark on pull requests
+        if: github.event_name == 'pull_request'
+        run: |
+          bash tools/dev/phase5-benchmark/run.sh "$RUNNER_TEMP/rls" 15 4 2 off enforce
+          python3 tools/dev/phase5-benchmark/compare.py --smoke "$RUNNER_TEMP/rls" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure and compare matched pairs
+        if: github.event_name != 'pull_request'
+        run: |
+          bash tools/dev/phase5-benchmark/run.sh "$RUNNER_TEMP/rls" 300 50 20 off enforce enforce off
+          python3 tools/dev/phase5-benchmark/compare.py "$RUNNER_TEMP/rls" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rls-benchmark
+          path: ${{ runner.temp }}/rls

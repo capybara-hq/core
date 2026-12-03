@@ -324,9 +324,9 @@ function compareRlsPolicies(
       problems.push(`${table}: missing pg_class RLS metadata`);
       continue;
     }
-    if (flags.enabled || flags.forced) {
+    if (hasOrgId && !(flags.enabled && flags.forced)) {
       problems.push(
-        `${table}: RLS flags must remain dark until phase 5 (enabled=${flags.enabled}, forced=${flags.forced})`,
+        `${table}: org_id table must enable and force RLS (enabled=${flags.enabled}, forced=${flags.forced})`,
       );
     }
     if (hasOrgId) {
@@ -453,7 +453,7 @@ describe("kernel-schema.ts matches the migrated database", () => {
     });
   });
 
-  it("ships dark org_scope policies on every org_id table", () => {
+  it("enables and forces org_scope policies on every org_id table", () => {
     expect(compareRlsPolicies(actual, rlsFlags, policies)).toEqual([]);
     expect(policies.get("conversation_events")?.some((p) => p.policyname === "org_scope")).toBe(
       true,
@@ -501,11 +501,12 @@ describe("kernel-schema.ts matches the migrated database", () => {
       ],
     ]);
     expect(compareRlsPolicies(sampleActual, sampleFlags, samplePolicies)).toEqual([
+      "unlisted_table: org_id table must enable and force RLS (enabled=false, forced=false)",
       "unlisted_table: org_scope USING clause does not call rls_admits(org_id)",
       "unlisted_table: org_scope WITH CHECK clause does not call rls_admits(org_id)",
       "unlisted_table: org_scope policy must apply to ALL commands, got SELECT",
-      "widgets: RLS flags must remain dark until phase 5 (enabled=true, forced=false)",
       "widgets: org_id table is missing org_scope RLS policy",
+      "widgets: org_id table must enable and force RLS (enabled=true, forced=false)",
     ]);
   });
 });

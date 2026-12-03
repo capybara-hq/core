@@ -66,14 +66,15 @@ the migration that adds such a table (or adds `org_id` to one) adds its policy t
 ```sql
 DROP POLICY IF EXISTS org_scope ON widgets;
 CREATE POLICY org_scope ON widgets USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id));
+ALTER TABLE widgets ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 ```
 
-Postgres has no `CREATE POLICY IF NOT EXISTS`, hence the `DROP POLICY IF EXISTS` first. The policies
-ship dark: no migration runs `ENABLE` / `FORCE ROW LEVEL SECURITY` until phase 5 does it for every
-table at once (maintainer decision 2026-11-24), so a new table does not enable it either. A table
-whose platform rows (`org_id` NULL) every org reads adds a second, read-only policy (`CREATE POLICY
-platform_defaults_read ON t FOR SELECT USING (org_id IS NULL)`), never an `OR org_id IS NULL` in
-`org_scope` (that would let an org delete them).
+Postgres has no `CREATE POLICY IF NOT EXISTS`, hence the `DROP POLICY IF EXISTS` first. Phase 5
+enables and forces the existing kernel policies. A new kernel table with an `org_id` column
+sets both flags in the migration that first adds its policy. Plugin policy activation depends
+on the plugin's two-org enforce tests. A table whose platform rows (`org_id` NULL) every org
+reads adds a second, read-only policy (`CREATE POLICY platform_defaults_read ON t FOR SELECT
+USING (org_id IS NULL)`), never an `OR org_id IS NULL` in `org_scope` (that would let an org delete them).
 
 ## Expand -> contract (two-step column drop)
 
