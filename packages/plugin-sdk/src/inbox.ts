@@ -1,3 +1,8 @@
+import type {
+  DirectEffectOptions,
+  StagedEffectOptions,
+  StagedExtensionEffect,
+} from "./durable-effects.js";
 import type { LocalizedName } from "./plugin-package.js";
 import type { LocalizedText } from "./tool.js";
 import { UI_LIMITS } from "./ui.js";
@@ -56,7 +61,8 @@ export interface InboxPost {
 /** `ctx.inbox` (requires `permissions.inbox`): personal inbox items. */
 export interface InboxCtx {
   /** Posts an item for one person (see {@link InboxPost}); the person's push settings apply. */
-  post(p: InboxPost): Promise<{ itemId: string }>;
+  post(p: InboxPost, options: StagedEffectOptions): Promise<StagedExtensionEffect>;
+  post(p: InboxPost, options: DirectEffectOptions): Promise<{ itemId: string }>;
   /** Resolves an open item this extension posted (an item already closed is left as it is). */
   resolve(args: { orgId: string; itemId: string }): Promise<void>;
 }

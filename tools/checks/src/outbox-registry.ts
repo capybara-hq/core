@@ -33,6 +33,15 @@ const RULE = "outbox-registry";
 /** A processor: a `@Processor(` class, or one registered through `configuredProcessor(`. */
 const PROCESSOR = /@Processor\(|\bconfiguredProcessor\(/;
 
+/** Direct workers retain the PostgreSQL outbox row until their work succeeds. */
+const DIRECT_PROCESSORS: Readonly<Record<string, readonly [string, RegExp]>> = {
+  "extension-queue-effect": [
+    "packages/kernel/src/infra/outbox/outbox.dispatcher.ts",
+    /class OutboxDispatcher/,
+  ],
+  "extension-effect-redrive": ["packages/kernel/src/ctx/durable-relay.ts", /@LockedInterval\(/],
+};
+
 const isNode = (v: unknown): v is Node =>
   typeof v === "object" && v !== null && typeof (v as Node).type === "string";
 
@@ -205,7 +214,9 @@ export function checkOutboxRegistry(root: string): Finding[] {
       continue;
     }
     const text = readFileSync(path, "utf8");
-    if (!PROCESSOR.test(text)) {
+    const direct = DIRECT_PROCESSORS[name];
+    const directWorker = direct?.[0] === processedIn && direct[1].test(text);
+    if (!PROCESSOR.test(text) && !directWorker) {
       report(
         entry,
         `job "${name}": ${processedIn} has no @Processor( class (nor a configuredProcessor( provider)`,

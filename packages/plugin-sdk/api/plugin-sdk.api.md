@@ -5,6 +5,7 @@
 ```ts
 
 import type { Kysely } from 'kysely';
+import type { Transaction } from 'kysely';
 import { z } from 'zod';
 import type { ZodTypeAny } from 'zod';
 
@@ -1582,6 +1583,11 @@ export type DialInStreamFrame = {
 };
 
 // @public
+export type DirectEffectOptions = DurableEffectOptions & {
+    tx?: undefined;
+};
+
+// @public
 export interface Directory {
     configured?(config: unknown): boolean;
     listMembers(args: {
@@ -1619,6 +1625,12 @@ export interface DroppedUiContribution {
     id: string;
     reason: UiDropReason;
     ref: string;
+}
+
+// @public
+export interface DurableEffectOptions {
+    idempotencyKey: string;
+    tx?: ExtensionTransaction;
 }
 
 // @public
@@ -1907,6 +1919,7 @@ export interface ExtensionContext {
     log: Logger;
     models: ExtensionModels;
     net: ExtensionNet;
+    outbox: ExtensionOutbox;
     people: PeopleCtx;
     provide(extensionPoint: ExtensionPointRef, impl: unknown): void;
     queue: {
@@ -2045,6 +2058,26 @@ export interface ExtensionNet {
 }
 
 // @public
+export interface ExtensionOutbox {
+    add(effect: ExtensionOutboxEffect, options: StagedEffectOptions): Promise<StagedExtensionEffect>;
+    add(effect: ExtensionOutboxEffect, options: DirectEffectOptions): Promise<void>;
+}
+
+// @public
+export type ExtensionOutboxEffect = {
+    kind: "queue";
+    orgId: string;
+    queue: string;
+    data: unknown;
+    runAt?: string;
+} | {
+    kind: "inbox.resolve";
+    orgId: string;
+    accountId: string;
+    postKey: string;
+};
+
+// @public
 export class ExtensionPermissionError extends Error {
     constructor(plugin: string, what: string);
 }
@@ -2156,6 +2189,9 @@ export interface ExtensionStorage {
 
 // @public
 export function extensionToolKey(plugin: string, tool: string): string;
+
+// @public
+export type ExtensionTransaction = Transaction<any>;
 
 // @public
 export interface ExternalIdentity {
@@ -2624,7 +2660,8 @@ export interface InboxAction {
 
 // @public
 export interface InboxCtx {
-    post(p: InboxPost): Promise<{
+    post(p: InboxPost, options: StagedEffectOptions): Promise<StagedExtensionEffect>;
+    post(p: InboxPost, options: DirectEffectOptions): Promise<{
         itemId: string;
     }>;
     resolve(args: {
@@ -4893,6 +4930,17 @@ export function skillSandboxDir(name: string, digest: string, root?: string): st
 export function skillSandboxPath(name: string, digest: string, path: string, root?: string): string;
 
 // @public
+export type StagedEffectOptions = DurableEffectOptions & {
+    tx: ExtensionTransaction;
+};
+
+// @public
+export interface StagedExtensionEffect {
+    idempotencyKey: string;
+    status: "staged";
+}
+
+// @public
 export class StaleFenceError extends Error {
     constructor(message: string, opts?: {
         cause?: unknown;
@@ -5593,7 +5641,8 @@ export type TriggerFactValue = string | number | boolean | string[];
 // @public
 export interface TriggersCtx {
     causeOf(call: ToolCallContext): Promise<string>;
-    emit(event: TriggerEvent): Promise<{
+    emit(event: TriggerEvent, options: StagedEffectOptions): Promise<StagedExtensionEffect>;
+    emit(event: TriggerEvent, options: DirectEffectOptions): Promise<{
         eventId: string;
         duplicate: boolean;
     }>;

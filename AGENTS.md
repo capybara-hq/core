@@ -79,6 +79,10 @@ boundary and the `device` edge are checked automatically (`pnpm check:deps`); th
   is harmless (bus publishes for SSE, cache evictions). An external call whose effect must match a
   record writes its intent first. Distributed locks are `LockService` / `@WithLock`, never taken
   inside a transaction.
+- Extension writes owe kernel effects through the extension's own `ctx.db` transaction:
+  `ctx.outbox.add`, `ctx.triggers.emit` and `ctx.inbox.post` take an idempotency key and
+  accept that transaction. The kernel relay consumes the committed handoff using separate
+  kernel transactions.
 
 Details (the outbox, tick gates, lock loss, `XactLock`, sub-agent waits, sandbox leases): the
 [writing-kernel-api](.agents/skills/writing-kernel-api/SKILL.md) skill and the area skills.

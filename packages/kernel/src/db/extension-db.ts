@@ -119,6 +119,7 @@ export function extensionDbPool(
     rls: config.rls,
     closeActiveOnDestroy: true,
     onConnect: async (client) => {
+      if (!identity.separate) return;
       await assertExtensionSession(client, identity.login);
       await assertExtensionSchemaOwner(client, schema, identity.login);
       await client.query("select pg_catalog.set_config('search_path', $1, false)", [searchPath]);

@@ -1,4 +1,5 @@
 import { Global, Module } from "@nestjs/common";
+import { ExtensionRegistryModule } from "../../extensions/registry.js";
 import { OutboxDispatcher } from "./outbox.dispatcher.js";
 import { OUTBOX_FAST_PATH, type OutboxFastPath, OutboxService } from "./outbox.service.js";
 
@@ -34,6 +35,7 @@ export const outboxFastPath =
  */
 @Global()
 @Module({
+  imports: [ExtensionRegistryModule],
   providers: [
     OutboxService,
     OutboxDispatcher,

@@ -229,7 +229,7 @@ describe("ctx.triggers (permissions.triggers)", () => {
   it("emits through the backend as this extension, with a frozen copy of the declared types, in the event's org scope", async () => {
     const seen: { plugin: string; declared: readonly string[]; scope: unknown }[] = [];
     const triggers = () => ({
-      emit: async (plugin: string, declared: readonly string[]) => {
+      emit: async (plugin: string, declared: readonly string[], _event: unknown) => {
         seen.push({ plugin, declared, scope: currentScope() });
         return { eventId: "e1", duplicate: false };
       },
@@ -237,18 +237,35 @@ describe("ctx.triggers (permissions.triggers)", () => {
     });
     const emit = ["item.created"];
     const ctx = createExtensionContext(
-      { ...deps, triggers },
+      {
+        ...deps,
+        triggers,
+        durableEffects: () => ({
+          prepare: async () => {
+            throw new Error("Unexpected staged effect");
+          },
+          commit: async (plugin, _org, _key, effect) => {
+            if (effect.kind !== "trigger") throw new Error("Unexpected effect");
+            return triggers().emit(plugin, Object.freeze(["item.created"]), effect.data);
+          },
+        }),
+      },
       mf({ permissions: { triggers: { emit } } }),
       {},
     );
     // the extension changes its manifest object after approval: the ctx keeps the approved copy
     emit.push("item.secret");
-    expect(await ctx.triggers.emit(event)).toEqual({ eventId: "e1", duplicate: false });
+    expect(await ctx.triggers.emit(event, { idempotencyKey: "test-key" })).toEqual({
+      eventId: "e1",
+      duplicate: false,
+    });
     expect(seen).toEqual([
       { plugin: "perm-test", declared: ["item.created"], scope: { kind: "org", orgId: "o1" } },
     ]);
     expect(Object.isFrozen(seen[0]?.declared)).toBe(true);
-    await expect(ctx.triggers.emit({ ...event, orgId: "" })).rejects.toMatchObject({
+    await expect(
+      ctx.triggers.emit({ ...event, orgId: "" }, { idempotencyKey: "test-key" }),
+    ).rejects.toMatchObject({
       code: "invalid_event",
     });
     await ctx.close();
@@ -264,7 +281,19 @@ describe("ctx.triggers (permissions.triggers)", () => {
       causeOf: async () => "h1",
     });
     const ctx = createExtensionContext(
-      { ...deps, triggers },
+      {
+        ...deps,
+        triggers,
+        durableEffects: () => ({
+          prepare: async () => {
+            throw new Error("Unexpected staged effect");
+          },
+          commit: async (plugin, _org, _key, effect) => {
+            if (effect.kind !== "trigger") throw new Error("Unexpected effect");
+            return triggers().emit(plugin, Object.freeze(["item.created"]), effect.data);
+          },
+        }),
+      },
       mf({ permissions: { triggers: { emit: ["item.created"] } } }),
       {},
     );
@@ -275,7 +304,7 @@ describe("ctx.triggers (permissions.triggers)", () => {
       enumerable: true,
       get: () => (reads++ === 0 ? "item.created" : "item.secret"),
     });
-    await ctx.triggers.emit(e);
+    await ctx.triggers.emit(e, { idempotencyKey: "test-key" });
     expect(reads).toBe(1);
     const snap = got[0] as typeof e;
     expect(snap).not.toBe(e);
@@ -283,7 +312,10 @@ describe("ctx.triggers (permissions.triggers)", () => {
     expect(snap.cause.call).toBe(call);
     // data that cannot be cloned is refused, never passed on
     await expect(
-      ctx.triggers.emit({ ...event, facts: { f: (() => 1) as never } }),
+      ctx.triggers.emit(
+        { ...event, facts: { f: (() => 1) as never } },
+        { idempotencyKey: "test-key" },
+      ),
     ).rejects.toMatchObject({ code: "invalid_event" });
     expect(got).toHaveLength(1);
     await ctx.close();
@@ -324,7 +356,9 @@ describe("ctx.triggers (permissions.triggers)", () => {
       mf({ permissions: { triggers: { emit: ["item.created"] } } }),
       {},
     );
-    await expect(ctx.triggers.emit(event)).rejects.toThrow("not available");
+    await expect(ctx.triggers.emit(event, { idempotencyKey: "test-key" })).rejects.toThrow(
+      "not available",
+    );
     await ctx.close();
   });
 });
@@ -352,11 +386,23 @@ describe("ctx.inbox (permissions.inbox)", () => {
       },
     });
     const ctx = createExtensionContext(
-      { ...deps, inbox } as never,
+      {
+        ...deps,
+        inbox,
+        durableEffects: () => ({
+          prepare: async () => {
+            throw new Error("Unexpected staged effect");
+          },
+          commit: async (plugin, _org, _key, effect) => {
+            if (effect.kind !== "inbox.post") throw new Error("Unexpected effect");
+            return inbox().post({ kind: "plugin", plugin }, effect.data);
+          },
+        }),
+      },
       mf({ permissions: { inbox: true } }),
       {},
     );
-    expect(await ctx.inbox.post(item)).toEqual({ itemId: "i1" });
+    expect(await ctx.inbox.post(item, { idempotencyKey: "test-key" })).toEqual({ itemId: "i1" });
     await ctx.inbox.resolve({ orgId: "o1", itemId: "i1" });
     expect(seen).toEqual([
       {
@@ -372,7 +418,9 @@ describe("ctx.inbox (permissions.inbox)", () => {
       },
     ]);
     expect(seen[0]?.args).not.toBe(item);
-    await expect(ctx.inbox.post({ ...item, orgId: "" })).rejects.toMatchObject({
+    await expect(
+      ctx.inbox.post({ ...item, orgId: "" }, { idempotencyKey: "test-key" }),
+    ).rejects.toMatchObject({
       code: "invalid_item",
     });
     await ctx.close();
@@ -380,7 +428,9 @@ describe("ctx.inbox (permissions.inbox)", () => {
 
   it("without a backend (a ctx built alone, the CLI) post rejects", async () => {
     const ctx = createExtensionContext(deps, mf({ permissions: { inbox: true } }), {});
-    await expect(ctx.inbox.post(item)).rejects.toThrow("not available");
+    await expect(ctx.inbox.post(item, { idempotencyKey: "test-key" })).rejects.toThrow(
+      "not available",
+    );
     await ctx.close();
   });
 });

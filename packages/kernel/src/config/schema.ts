@@ -382,6 +382,16 @@ export const KernelConfigSchema = z.strictObject({
             description: "PostgreSQL connection URL for the shared extension login",
           }),
         ),
+      extensionEffectRelayLogin: z
+        .string()
+        .min(1)
+        .optional()
+        .meta(
+          meta({
+            description:
+              "PostgreSQL runtime login granted access to extension handoffs by the one-shot schema transfer, default capybara_runtime",
+          }),
+        ),
       extensionPoolMax: z
         .number()
         .int()

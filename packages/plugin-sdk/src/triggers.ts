@@ -1,3 +1,8 @@
+import type {
+  DirectEffectOptions,
+  StagedEffectOptions,
+  StagedExtensionEffect,
+} from "./durable-effects.js";
 import type { ToolCallContext } from "./tool.js";
 
 /** The value of one fact on a trigger event: filters compare facts, never free text. */
@@ -45,7 +50,11 @@ export type EventFilter = EventFilterClause[];
 
 /** `ctx.triggers` (requires `permissions.triggers`). */
 export interface TriggersCtx {
-  emit(event: TriggerEvent): Promise<{ eventId: string; duplicate: boolean }>;
+  emit(event: TriggerEvent, options: StagedEffectOptions): Promise<StagedExtensionEffect>;
+  emit(
+    event: TriggerEvent,
+    options: DirectEffectOptions,
+  ): Promise<{ eventId: string; duplicate: boolean }>;
   /**
    * A serializable cause for an event emitted after the tool call returned: an opaque handle for
    * `call` (the context the kernel passed to the handler) that the kernel binds to the call's org

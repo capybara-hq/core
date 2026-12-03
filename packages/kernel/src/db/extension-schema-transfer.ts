@@ -1,11 +1,13 @@
 import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
+import { EXTENSION_EFFECT_HANDOFF } from "../infra/database/extension-handoff.js";
 import {
   assertExtensionSession,
   type ExtensionDbConnection,
   type ExtensionDbIdentity,
   pluginSchemaName,
 } from "./extension-db.js";
+import { provisionExtensionHandoff } from "./extension-handoff-schema.js";
 import { assertSameMigrationDatabase, lockMigrationSchema } from "./migrator.js";
 import { pgConnectOptions } from "./pool.js";
 
@@ -15,6 +17,7 @@ type ExtensionObject = {
   owner: string | null;
   attached_sequence: boolean;
   extension_member: boolean;
+  handoff: boolean;
 };
 
 async function transferExtensionSchema(
@@ -67,7 +70,8 @@ async function transferExtensionSchema(
       exists (
         select from pg_depend d where d.classid = o.classid and d.objid = o.objid
           and d.objsubid = 0 and d.refclassid = 'pg_extension'::regclass and d.deptype = 'e'
-      ) as extension_member
+      ) as extension_member,
+      (c.relname = $2 or (t.typname = $2 and t.typrelid <> 0)) as handoff
     from objects o
     cross join lateral pg_identify_object(o.classid, o.objid, 0) object
     left join pg_class c on o.classid = 'pg_class'::regclass and c.oid = o.objid
@@ -75,9 +79,10 @@ async function transferExtensionSchema(
     left join pg_type t on o.classid = 'pg_type'::regclass and t.oid = o.objid
     order by object.identity
   `,
-    [namespace.oid],
+    [namespace.oid, EXTENSION_EFFECT_HANDOFF],
   );
-  const unexpected = objects.filter(
+  const owned = objects.filter((object) => !object.handoff);
+  const unexpected = owned.filter(
     (object) =>
       !object.kind ||
       object.extension_member ||
@@ -95,7 +100,7 @@ async function transferExtensionSchema(
     await client.query(`alter schema ${pg.escapeIdentifier(schema)} owner to ${quotedTarget}`);
   }
   // PostgreSQL moves table-owned sequences, row types and indexes with their parent table.
-  for (const object of objects) {
+  for (const object of owned) {
     if (object.kind && object.owner !== target && !object.attached_sequence) {
       // Kind is from the fixed catalog mapping. PostgreSQL returns the quoted object identity.
       await client.query(`alter ${object.kind} ${object.identity} owner to ${quotedTarget}`);
@@ -136,6 +141,7 @@ export async function transferKnownExtensionSchemas(
   identity: ExtensionDbIdentity,
   declaredNames: Iterable<string>,
   connectTimeoutMs?: number,
+  runtimeLogin?: string,
 ): Promise<void> {
   const owner = new pg.Client({
     connectionString: bootstrapUrl,
@@ -172,6 +178,9 @@ export async function transferKnownExtensionSchemas(
       }
       for (const { schema, target } of targets) {
         await transferExtensionSchema(owner, schema, target.login, sources);
+        if (runtimeLogin !== undefined) {
+          await provisionExtensionHandoff(owner, schema, target.login, runtimeLogin);
+        }
       }
       await owner.query("commit");
     } catch (error) {

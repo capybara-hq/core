@@ -17,6 +17,7 @@ import { AttachmentCleanupJob } from "../conversations/attachments.service.js";
 import { EventLogModule } from "../conversations/event-log.js";
 import { PromptSuggestionsModule } from "../conversations/prompt-suggestions.js";
 import { TitlesModule } from "../conversations/titles.js";
+import { ExtensionEffectRelay } from "../ctx/durable-relay.js";
 import {
   ConversationNoticeSweepJob,
   ConversationNoticesModule,
@@ -137,6 +138,7 @@ export class WorkerModule {
         ConversationNoticesModule,
       ],
       providers: [
+        ExtensionEffectRelay,
         ...(operationalMetricsEnabled() ? [OperationalMetricsSampler] : []),
         // the one repair of a run nobody runs (transactional outbox spec §8.3)
         RunOrphanCheck,

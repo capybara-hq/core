@@ -211,7 +211,10 @@ describe("ctx.triggers.emit", () => {
 
   it("emit is idempotent on dedupeKey", async () => {
     const first = await emit({ dedupeKey: "k2" });
-    const again = await emit({ dedupeKey: "k2", summary: "Another text." });
+    const again = await emit({ dedupeKey: "k2" });
+    await expect(emit({ dedupeKey: "k2", summary: "Another text." })).rejects.toThrow(
+      "was reused with a different payload",
+    );
     expect(again).toEqual({ eventId: first.eventId, duplicate: true });
     expect(await countEvents("k2")).toBe(1);
     expect(await outboxJobs("trigger-dispatch")).toHaveLength(1);

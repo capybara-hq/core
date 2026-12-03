@@ -66,6 +66,7 @@ export async function migrateAll(
     dbUrl: config.db.url,
     ...(config.db.extensionsUrl !== undefined && {
       extensionIdentity: extensionDbIdentity(config.db),
+      handoffRuntimeLogin: config.db.extensionEffectRelayLogin ?? "capybara_runtime",
     }),
     connectTimeoutMs,
     autoApprove: config.extensionPermissions.autoApprove,
