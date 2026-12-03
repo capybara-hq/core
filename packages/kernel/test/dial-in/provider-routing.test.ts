@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type DeviceProvider,
+  type DialInConnectionInfo,
   ExtensionPermissionError,
   isDeviceOfflineError,
   type SandboxPermissionSupport,
@@ -352,9 +353,9 @@ describe("GET /device/connect routes by the device's provider", () => {
   });
 });
 
-describe("DialInHandler callbacks name the machine and the connection", () => {
+describe("DialInHandler callbacks identify the organization, machine and connection", () => {
   const connectionOf = async (key: string) =>
-    JSON.parse((await kv(key)) ?? "null") as { machineId: string; connectionId: string } | null;
+    JSON.parse((await kv(key)) ?? "null") as DialInConnectionInfo | null;
 
   it("a second machine of the device gets another machineId; the old onClose(replaced) names the old one", async () => {
     const d = await device();
@@ -363,7 +364,11 @@ describe("DialInHandler callbacks name the machine and the connection", () => {
       credential: d.credential,
       hello: { revision: "r1" },
     });
-    const firstConn = { machineId: d.machineId, connectionId: first.connectionId };
+    const firstConn: DialInConnectionInfo = {
+      orgId,
+      machineId: d.machineId,
+      connectionId: first.connectionId,
+    };
     expect(await connectionOf(`hello-connection:${d.deviceId}`)).toEqual(firstConn);
     await first.send({ revision: "r2" });
     await waitFor(async () => connectionOf(`frame-connection:${d.deviceId}`));
@@ -396,6 +401,7 @@ describe("DialInHandler callbacks name the machine and the connection", () => {
     });
     expect(next.connectionId).not.toBe(first.connectionId);
     expect(await connectionOf(`hello-connection:${d.deviceId}`)).toEqual({
+      orgId,
       machineId: second.machineId,
       connectionId: next.connectionId,
     });

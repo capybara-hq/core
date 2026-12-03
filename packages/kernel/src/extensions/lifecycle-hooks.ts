@@ -5,6 +5,7 @@ import type { Job, Worker } from "bullmq";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
@@ -255,9 +256,12 @@ export class LifecycleHooksProcessor extends WorkerHost<Worker<LifecycleQueueJob
   }
 
   process(job: Job<LifecycleQueueJob>): Promise<void> {
-    return runJob(LIFECYCLE_QUEUE, job, () => this.hooks.process(job.data, this.stopping.signal), {
-      platform: "extension lifecycle hook (deployment-wide)",
-    });
+    // The original job shape already carries the organization inside the durable payload.
+    return runJob(LIFECYCLE_QUEUE, job, () =>
+      withOrgScope(job.data.payload.orgId, () =>
+        this.hooks.process(job.data, this.stopping.signal),
+      ),
+    );
   }
 
   /** Starts consuming (worker role, after the extensions loaded). */

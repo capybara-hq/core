@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { type QueryExecutorProvider, sql } from "kysely";
 import pg from "pg";
 import { assertExtensionSchemaOwner, assertExtensionSession } from "./extension-db.js";
+import { EXTENSION_RLS_PREDICATE } from "./extension-rls-predicate.js";
 import { pgConnectOptions } from "./pool.js";
 
 /** 迁移文件名：`NNNN_<snake_desc>.sql`（其他文件忽略）。 */
@@ -14,16 +15,6 @@ export interface MigrationOwner {
   schema: string;
   dir: string;
 }
-
-// Keep this local to each extension schema so its login never needs USAGE on capybara.
-const extensionRlsPredicate = `
-  create or replace function rls_admits(row_org text) returns boolean
-  language sql stable parallel safe as $$
-    select coalesce(pg_catalog.current_setting('capybara.rls', true), '') <> 'enforce'
-        or pg_catalog.current_setting('capybara.scope', true) = 'platform'
-        or row_org = pg_catalog.current_setting('capybara.org_id', true)
-  $$
-`;
 
 const ident = (s: string) => `"${s.replaceAll('"', '""')}"`;
 const num = (name: string) => Number.parseInt(name.slice(0, 4), 10);
@@ -266,7 +257,7 @@ export async function migrate(
           await client.query(`select pg_catalog.set_config('capybara.scope', 'platform', true),
             pg_catalog.set_config('capybara.org_id', '', true),
             pg_catalog.set_config('capybara.rls', 'off', true)`);
-          if (applied.length === 0) await client.query(extensionRlsPredicate);
+          if (applied.length === 0) await client.query(EXTENSION_RLS_PREDICATE);
         }
         await client.query(f.content);
         await client.query(`insert into ${table} (name, checksum) values ($1, $2)`, [

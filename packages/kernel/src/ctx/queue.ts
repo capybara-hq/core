@@ -1,6 +1,7 @@
 import type { ExtensionContext, Logger } from "@capybara-hq/plugin-sdk";
-import { Queue, Worker } from "bullmq";
+import { type JobsOptions, Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
+import { currentScope, type OrgScope } from "../infra/database/org-scope.js";
 import { runJob } from "../infra/queue/run-job.js";
 import { assertNamespace } from "./namespace.js";
 
@@ -8,6 +9,9 @@ import { assertNamespace } from "./namespace.js";
 const consoleLog: Pick<Logger, "error"> = {
   error: (msg, fields) => console.error(`[queue] ${msg}`, fields ?? ""),
 };
+
+// Only the host writes this option. Job data and the public add options cannot select the scope.
+type ExtensionJobOptions = JobsOptions & { capybaraScope?: OrgScope | null };
 
 function assertNoColon(what: string, value: string): void {
   if (value.includes(":")) {
@@ -82,17 +86,22 @@ export function createQueue(
       active.set(name, st);
       const worker = new Worker(
         queueName(name),
-        // runJob: the log context and the org scope of the job (its data's `orgId`, else platform)
+        // A job from an older producer has no recorded scope and runs unscoped.
         (job) =>
-          runJob(queueName(name), job, async () => {
-            st.n += 1;
-            try {
-              await handler(job.data);
-            } finally {
-              st.n -= 1;
-              if (st.n === 0) for (const w of st.idle.splice(0)) w();
-            }
-          }),
+          runJob(
+            queueName(name),
+            job,
+            async () => {
+              st.n += 1;
+              try {
+                await handler(job.data);
+              } finally {
+                st.n -= 1;
+                if (st.n === 0) for (const w of st.idle.splice(0)) w();
+              }
+            },
+            { scope: (job.opts as ExtensionJobOptions).capybaraScope ?? null },
+          ),
         // 撤销插件实例时到点仍未完成的任务被强制留在队列里（锁过期后按 stalled 交回），新实例再执行一次：
         // 任务是至少一次。stalled 次数放宽到 3，连续几次撤销 / 升级不至于把任务判为失败
         { connection: newConn(), concurrency: o?.concurrency ?? 1, maxStalledCount: 3 },
@@ -107,14 +116,16 @@ export function createQueue(
       assertOpen();
       assertNoColon("queue name", name);
       if (o?.jobId !== undefined) assertNoColon("jobId", o.jobId);
-      await getQueue(name).add(name, data, {
+      const jobOptions: ExtensionJobOptions = {
+        capybaraScope: currentScope() ?? null,
         ...(o?.jobId !== undefined && { jobId: o.jobId }),
         ...(o?.delayMs !== undefined && { delay: o.delayMs }),
         attempts: 3,
         backoff: { type: "exponential", delay: 1000 },
         removeOnComplete: 1000,
         removeOnFail: 5000,
-      });
+      };
+      await getQueue(name).add(name, data, jobOptions);
     },
     async pauseWorkers() {
       await Promise.all([...workers.values()].map((w) => w.pause(true).catch(() => {})));
