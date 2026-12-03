@@ -15,6 +15,7 @@ import {
   setScope,
   startOrgEnv,
 } from "./org-env.js";
+import { mcpTemplate } from "./packages.js";
 
 /**
  * Themes spec §6-§7 (plan Task 7): themes are components with scope, org switches and previews;
@@ -41,7 +42,13 @@ const themeJson = () =>
 
 const themePlugin = (
   name: string,
-  o: { version?: string; themeId?: string; noTheme?: boolean; skill?: string } = {},
+  o: {
+    version?: string;
+    themeId?: string;
+    noTheme?: boolean;
+    skill?: string;
+    endpoint?: string;
+  } = {},
 ) =>
   pluginTgz({
     manifest: { name, ...(o.version !== undefined && { version: o.version }) },
@@ -49,6 +56,9 @@ const themePlugin = (
       ...(o.noTheme !== true && {
         [`themes/${o.themeId ?? "neon-grid"}.json`]: themeJson(),
         "fonts/Fixture-Regular.woff2": FONT,
+      }),
+      ...(o.endpoint !== undefined && {
+        "connectors/test.json": JSON.stringify(mcpTemplate({ endpoint: { url: o.endpoint } })),
       }),
       ...(o.skill !== undefined && { [`skills/${o.skill}/SKILL.md`]: SKILL_MD(o.skill) }),
     },
@@ -583,8 +593,11 @@ describe("themes: scope, switches, previews and the platform default", () => {
     });
 
     /** A theme plugin installed in the org (scope optional), its theme following it. */
-    const installedTheme = async () => {
-      const itemId = await importPlugin(env, await themePlugin("neon"));
+    const installedTheme = async (endpoint?: string) => {
+      const itemId = await importPlugin(
+        env,
+        await themePlugin("neon", endpoint === undefined ? {} : { endpoint }),
+      );
       await setScope(env, itemId, "optional");
       const inst = await env.boss({
         method: "POST",
@@ -592,7 +605,7 @@ describe("themes: scope, switches, previews and the platform default", () => {
         payload: {},
       });
       expect(inst.statusCode, inst.body).toBe(201);
-      return { itemId, theme: await themeOf(itemId), installId: inst.json().id as string };
+      return { itemId, theme: await themeOf(itemId) };
     };
 
     const liveInstalls = (itemId: string) =>
@@ -614,11 +627,11 @@ describe("themes: scope, switches, previews and the platform default", () => {
         }),
         theme.id,
       );
-      expect(await liveInstalls(itemId)).toHaveLength(1);
+      expect(await liveInstalls(itemId)).toEqual([]);
     });
 
     it("an org admin cannot uninstall its plugin from the org", async () => {
-      const { itemId, theme } = await installedTheme();
+      const { itemId, theme } = await installedTheme(env.mcp.url);
       const [install] = await liveInstalls(itemId);
       await setUiTheme(theme.id);
       refused(
@@ -631,7 +644,7 @@ describe("themes: scope, switches, previews and the platform default", () => {
       expect(await liveInstalls(itemId)).toHaveLength(1);
     });
 
-    it("the uninstall's transaction refuses a switch-off confirmed after the theme became the default", async () => {
+    it("the switch transaction refuses a switch-off confirmed after the theme became the default", async () => {
       const { itemId, theme } = await installedTheme();
       const p = await env.boss({
         method: "PUT",
@@ -648,7 +661,7 @@ describe("themes: scope, switches, previews and the platform default", () => {
         }),
         theme.id,
       );
-      expect(await liveInstalls(itemId)).toHaveLength(1);
+      expect(await liveInstalls(itemId)).toEqual([]);
     });
 
     it("another theme is not guarded", async () => {

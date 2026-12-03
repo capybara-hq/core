@@ -320,8 +320,12 @@ describe("plugins in the org", () => {
     ).toEqual({ zh: `在本组织启用插件「${zh}」`, en: `Enable plugin "${en}" in the org` });
     const on = await run("plugins.set-enabled", { itemId: item, enabled: true }, ctxOf(env.bossId));
     expect(on).toMatchObject({ item: { id: item, state: "on" } });
-    const [installed] = await audits("plugin.org_installed");
-    expect(installed?.detail).toMatchObject({ via: "agent", operation: "plugins.set-enabled" });
+    const [installed] = await audits("catalog.scope_changed");
+    expect(installed?.detail).toMatchObject({
+      enabled: true,
+      via: "agent",
+      operation: "plugins.set-enabled",
+    });
 
     const listed = (await run("plugins.list", {}, ctxOf(env.memId))) as {
       items: { id: string; state: string }[];
@@ -369,8 +373,17 @@ describe("plugins in the org", () => {
       ctxOf(env.bossId),
     );
     expect(off).toMatchObject({ item: { id: item, state: "off" } });
-    const [removed] = await audits("plugin.org_uninstalled");
-    expect(removed?.detail).toMatchObject({ via: "agent", operation: "plugins.set-enabled" });
+    expect(await audits("catalog.scope_changed")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          detail: expect.objectContaining({
+            enabled: false,
+            via: "agent",
+            operation: "plugins.set-enabled",
+          }),
+        }),
+      ]),
+    );
   });
 
   it("a member gets plugins.set-enabled unavailable, and the service refuses a member anyway", async () => {

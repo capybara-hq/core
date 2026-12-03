@@ -480,7 +480,7 @@ describe("a plugin with a template connector", () => {
       .where("org_id", "=", env.orgId)
       .where("item_id", "=", itemId)
       .executeTakeFirstOrThrow();
-    expect(install.status).toBe("installed");
+    expect(install.status).toBe("on");
     const connector = await env.db
       .selectFrom("connectors")
       .select(["id", "catalog_item_id"])

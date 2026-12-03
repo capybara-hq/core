@@ -605,10 +605,16 @@ export class OrgCatalogService {
   /** The switch-off impact even when there are no applied org resources. */
   async previewContentOff(orgId: string, itemId: string): Promise<UninstallPreview | null> {
     const preview = await this.pluginInstaller.previewContentOff(orgId, itemId);
-    if (preview && (preview.agents.length > 0 || (preview.themes?.length ?? 0) > 0)) {
-      return preview;
+    if (!preview) return null;
+    const themes = preview.themes ?? [];
+    if (themes.length > 0) {
+      await assertNotPlatformDefault(
+        this.db,
+        themes.map((theme) => theme.id),
+        () => "narrower",
+      );
     }
-    return null;
+    return preview.agents.length > 0 || themes.length > 0 ? preview : null;
   }
 
   private async itemOf(orgId: string, accountId: string, itemId: string): Promise<OrgCatalogItem> {

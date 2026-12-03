@@ -14,6 +14,7 @@ import { SkillsService } from "../../src/skills/skills.service.js";
 import {
   importDeployedPlugin,
   importSkill,
+  importTemplate,
   type OrgEnv,
   resetOrgCatalog,
   setScope,
@@ -737,7 +738,7 @@ describe("the org's models", () => {
 
 describe("the org's plugin installs and own plugins", () => {
   it("installs read, uninstall audited via agent", async () => {
-    const item = await importSkill(env);
+    const item = await importTemplate(env, { name: "template-bundle" });
     const on = await env.boss({
       method: "PUT",
       url: `/api/v1/orgs/${env.orgId}/catalog/${item}/switch`,
@@ -748,8 +749,8 @@ describe("the org's plugin installs and own plugins", () => {
     const list = (await run("plugins.installs", {}, boss)) as {
       items: { id: string; name: string; state: string }[];
     };
-    const row = list.items.find((i) => i.name === "pdf-tools");
-    expect(row).toMatchObject({ state: "installed" });
+    const row = list.items.find((i) => i.name === "template-bundle");
+    expect(row).toMatchObject({ state: "on" });
     const installId = row?.id as string;
     expect(await precheck("plugins.uninstall", { installId }, boss)).toEqual({ ok: true });
     expect(await precheck("plugins.uninstall", { installId: randomUUID() }, boss)).toMatchObject({

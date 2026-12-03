@@ -1162,7 +1162,7 @@ export class PluginInstaller {
     const { itemId } = plan;
     // The install row (role and item policy re-checked under the lock; one live install per org
     // and item)
-    const installId = await this.createInstallRow(orgId, actor, plan, ctx);
+    const installId = await this.createInstallRow(orgId, actor, plan, opts, ctx);
 
     if (installId === null) return null;
     const done: Component[] = [];
@@ -1301,6 +1301,7 @@ export class PluginInstaller {
     orgId: string,
     actor: string | null,
     plan: InstallPlan,
+    opts: { actorTokenId?: string; auditDetail?: AuditDetail },
     ctx: {
       actions: OrgAction[];
       approvedBy?: string;
@@ -1340,14 +1341,15 @@ export class PluginInstaller {
     }
     if (!appliesOrgEffects(plan)) {
       if (ctx.parent === undefined) {
-        await resolveRequestsByInstall(t, orgId, itemId, actor);
+        await resolveRequestsByInstall(t, orgId, itemId, actor, opts);
         if (ctx.switchOn === true) {
           await audit(t, {
             actorAccountId: actor,
+            ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
             orgId,
             action: "catalog.scope_changed",
             target: itemId,
-            detail: { enabled: true },
+            detail: { enabled: true, ...opts.auditDetail },
           });
         }
       }
