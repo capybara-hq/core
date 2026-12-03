@@ -10,6 +10,7 @@ import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { recordRun } from "../infra/metrics/kernel-metrics.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { ApprovalsService } from "../tools/approvals.service.js";
 import { QuestionsService } from "../tools/questions.service.js";
@@ -190,6 +191,7 @@ export class RunFinish {
       );
     }
     // the terminal status is committed first, then the tickets go (the one place runs end)
+    afterCommit(() => recordRun(a.status));
     afterCommit(() => this.gitRunEnd.onRunFinished(a.runId));
     // a failed or stopped run pauses the queued messages until the person resumes (spec §5.7);
     // an idle compact run never does (idle compaction spec §5.2, S3): preempted by input, that

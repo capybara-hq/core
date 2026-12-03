@@ -40,6 +40,7 @@ import { ExtensionStateModule } from "../extensions/state.module.js";
 import { CacheService } from "../infra/cache/cache.service.js";
 import { Cacheable } from "../infra/cache/cacheable.decorator.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { recordModelAttempt, recordModelTokens } from "../infra/metrics/kernel-metrics.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import { ModelBudgetAdmission, type ModelBudgetSite } from "../models/budget-admission.js";
 import { ModelEnablement, ModelEnablementModule, modelKey } from "../models/enablement.js";
@@ -282,7 +283,42 @@ export async function prepareModelStream(
   );
   await provider.checkBudget?.(budgetSite ?? scope ?? undefined);
   signal.throwIfAborted();
-  return (callSignal) => provider.stream(request, { signal: callSignal });
+  return async function* (callSignal) {
+    const finish = startModelAttempt("chat", purpose, callSignal);
+    let complete = false;
+    try {
+      for await (const event of provider.stream(request, { signal: callSignal })) {
+        if (event.type === "message_complete" && !complete) {
+          complete = true;
+          recordModelTokens("chat", purpose, event.usage);
+          finish("completed");
+        }
+        yield event;
+      }
+    } finally {
+      finish("failed");
+    }
+  };
+}
+
+/** Settle even an aborted attempt whose provider never responds or releases its iterator. */
+function startModelAttempt(
+  kind: Parameters<typeof recordModelAttempt>[0],
+  purpose: Parameters<typeof recordModelAttempt>[1],
+  signal: AbortSignal,
+) {
+  const start = performance.now();
+  let done = false;
+  const aborted = () => finish("aborted");
+  function finish(outcome: Parameters<typeof recordModelAttempt>[3]) {
+    if (done) return;
+    done = true;
+    signal.removeEventListener("abort", aborted);
+    recordModelAttempt(kind, purpose, (performance.now() - start) / 1000, outcome);
+  }
+  if (signal.aborted) aborted();
+  else signal.addEventListener("abort", aborted, { once: true });
+  return finish;
 }
 
 /** Wraps a stream for metering within the provider boundary. */
@@ -297,6 +333,23 @@ export function mapProviderStream(
     ...provider,
     stream: (request, opts) => map(request, () => provider.stream(request, opts)),
   };
+}
+
+async function measuredModelCall<T extends EmbedResult | ImageGenerateResult>(
+  kind: "embedding" | "image_generation",
+  signal: AbortSignal,
+  call: () => Promise<T>,
+): Promise<T> {
+  const purpose = kind === "embedding" ? "embedding" : "image";
+  const finish = startModelAttempt(kind, purpose, signal);
+  try {
+    const result = await call();
+    recordModelTokens(kind, purpose, result?.usage);
+    finish("completed");
+    return result;
+  } finally {
+    finish("failed");
+  }
 }
 
 export function supportsEmbedding(provider: BoundProvider): boolean {
@@ -317,7 +370,7 @@ export async function prepareEmbedding(
     options.signal.throwIfAborted();
     await provider.checkBudget?.();
     options.signal.throwIfAborted();
-    return embed(request, options);
+    return measuredModelCall("embedding", options.signal, () => embed(request, options));
   };
 }
 
@@ -339,7 +392,8 @@ export async function prepareImageGeneration(
   await authorizeModelRequest(hooks, payload, signal);
   await provider.checkBudget?.(budgetSite);
   signal.throwIfAborted();
-  return generate;
+  return (request, options) =>
+    measuredModelCall("image_generation", options.signal, () => generate(request, options));
 }
 
 export type PlatformProviderState = "ok" | "error" | "org_configured";

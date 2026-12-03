@@ -32,9 +32,8 @@ export function selectedThrottlers(context: ExecutionContext): readonly string[]
 
 /**
  * Opts a route (or controller) in to the named throttlers `names` (see `NAMED_THROTTLERS`).
- * Throttling is per-route opt-in because the kernel limits only credential-checking routes today;
- * health and SSE stay unlimited; extension routes are limited by the plugin dispatch itself
- * (public writes only).
+ * These route-specific limits run in addition to the authenticated API's default quota.
+ * Extension routes outside Nest keep the plugin dispatch's own limits.
  */
 export const Throttled = (...names: string[]) => {
   for (const n of names) {

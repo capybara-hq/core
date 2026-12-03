@@ -1,4 +1,5 @@
 import { type DynamicModule, Module } from "@nestjs/common";
+import { DiscoveryModule } from "@nestjs/core";
 import { AutomationFireModule } from "../automations/fire.js";
 import { BackgroundModule } from "../background/background.module.js";
 import { BackgroundTaskPollJob } from "../background/poll.job.js";
@@ -35,6 +36,10 @@ import { FileLibraryJobsModule } from "../files/library-jobs.module.js";
 import { AccountAvatarCleanupJob } from "../identity/account-avatars.service.js";
 import { IdentityModule } from "../identity/identity.module.js";
 import { InitialPasswordCleanupJob } from "../identity/initial-passwords.job.js";
+import {
+  OperationalMetricsSampler,
+  operationalMetricsEnabled,
+} from "../infra/metrics/operational-metrics.js";
 import { OutboxRelayModule } from "../infra/outbox/outbox-relay.module.js";
 import { KernelScheduleModule } from "../infra/schedule/schedule.module.js";
 import { DirectoryScanJob } from "../orgs/directory-sync.js";
@@ -76,6 +81,7 @@ export class WorkerModule {
     return {
       module: WorkerModule,
       imports: [
+        DiscoveryModule,
         DeviceSiteGrantsModule,
         KernelScheduleModule,
         // the outbox relay (`@LockedInterval`): delivers what the fast path did not
@@ -127,6 +133,7 @@ export class WorkerModule {
         ConversationNoticesModule,
       ],
       providers: [
+        ...(operationalMetricsEnabled() ? [OperationalMetricsSampler] : []),
         // the one repair of a run nobody runs (transactional outbox spec §8.3)
         RunOrphanCheck,
         AttachmentCleanupJob,

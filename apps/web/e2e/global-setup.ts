@@ -720,7 +720,14 @@ export default async function globalSetup(): Promise<Cleanup> {
       // /var/lib/capybara/plugins is not writable on a dev machine)
       extensionHost: { dir: join(dir, "plugins") },
       // publicUrl：机器人发的绑定链接指向 Web 层（`<publicUrl>/bind/<token>`）
-      http: { port: kernelPort, trustProxy: 1, publicUrl: `http://localhost:${webPort}` },
+      http: {
+        port: kernelPort,
+        trustProxy: 1,
+        publicUrl: `http://localhost:${webPort}`,
+        // Browser specs reuse accounts and a proxy while prefetching pages at test speed.
+        principalRequestsPerMinute: 10_000,
+        anonymousRequestsPerMinute: 10_000,
+      },
       auth: { cookieSecure: false },
       // 渠道长连接的扫描加快，建连接后很快连上
       channels: { leaseTtlMs: 3000, scanIntervalMs: 500 },
