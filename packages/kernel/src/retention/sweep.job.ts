@@ -43,12 +43,12 @@ export class RetentionSweep {
       UNION ALL SELECT 'platform-audit','platform',NULL
       ON CONFLICT (kind,target) DO NOTHING RETURNING id,org_id,generation`.execute(this.db.db);
     for (const row of created.rows) await enqueueRetention(this.outbox, row);
-    // An earlier replica may have tombstoned a conversation without owing purge.
+    // An earlier replica may have tombstoned a root without owing purge.
     // Explicit deletion remains actionable even when an age policy cannot be parsed.
     const untracked = await sql<{ id: string; org_id: string; generation: number }>`
       INSERT INTO capybara.retention_work (kind,target,org_id)
       SELECT 'purge', c.id, c.org_id FROM capybara.conversations c
-      WHERE c.deleted_at IS NOT NULL AND NOT EXISTS (
+      WHERE c.deleted_at IS NOT NULL AND c.parent_conversation_id IS NULL AND NOT EXISTS (
         SELECT 1 FROM capybara.retention_work w WHERE w.kind='purge' AND w.target=c.id
       )
       ORDER BY c.deleted_at,c.id LIMIT 32

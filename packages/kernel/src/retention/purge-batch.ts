@@ -85,7 +85,13 @@ async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string)
     .select("id")
     .where("org_id", "=", orgId)
     .where((eb) => eb.or([eb("conversation_id", "=", id), eb("sandbox_conversation_id", "=", id)]))
-    .where((eb) => eb.or([eb("status", "=", "running"), eb("stopping_at", "is not", null)]))
+    .where((eb) =>
+      eb.or([
+        eb("status", "=", "running"),
+        eb("stopping_at", "is not", null),
+        eb("launch_state", "!=", "terminal"),
+      ]),
+    )
     .limit(1)
     .executeTakeFirst();
   if (tasks) return false;
@@ -229,7 +235,8 @@ async function removeDependentBatch(
       db,
       "background_tasks",
       ["id"],
-      sql`org_id = ${orgId} AND (conversation_id = ${id} OR sandbox_conversation_id = ${id})`,
+      sql`org_id = ${orgId} AND launch_state = 'terminal' AND status <> 'running'
+        AND stopping_at IS NULL AND (conversation_id = ${id} OR sandbox_conversation_id = ${id})`,
     )
   )
     return true;
@@ -253,7 +260,23 @@ async function removeDependentBatch(
     .executeTakeFirst();
   if (files.numUpdatedRows > 0n) return true;
 
-  return false;
+  // A request belongs to the shared agent and remains reviewable without its source.
+  const requests = await db
+    .updateTable("skill_change_requests")
+    .set({ requested_in_conversation: null })
+    .where("org_id", "=", orgId)
+    .where("requested_in_conversation", "=", id)
+    .where("id", "in", (eb) =>
+      eb
+        .selectFrom("skill_change_requests")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("requested_in_conversation", "=", id)
+        .orderBy("id")
+        .limit(PURGE_BATCH_SIZE),
+    )
+    .executeTakeFirst();
+  return requests.numUpdatedRows > 0n;
 }
 
 async function removeRuns(db: KernelSchemaDb, orgId: string, leaf: { id: string; kind: string }) {

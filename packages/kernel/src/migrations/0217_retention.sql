@@ -28,7 +28,7 @@ DROP POLICY IF EXISTS org_scope ON retention_coverage;
 CREATE POLICY org_scope ON retention_coverage USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id));
 
 CREATE INDEX IF NOT EXISTS retention_tombstones ON conversations (deleted_at,id)
-  WHERE deleted_at IS NOT NULL;
+  WHERE deleted_at IS NOT NULL AND parent_conversation_id IS NULL;
 CREATE INDEX IF NOT EXISTS retention_roots ON conversations (org_id,id) WHERE parent_conversation_id IS NULL;
 CREATE INDEX IF NOT EXISTS retention_audit ON audit_events (org_id,at,id);
 CREATE INDEX IF NOT EXISTS retention_usage ON model_usage (org_id,occurred_at,id)

@@ -1332,7 +1332,9 @@ export class ConversationsService {
       rootConversationId: conversationId,
     });
     await revokeSiteGrantsOfConversation(this.db.db, { orgId, rootConversationId: conversationId });
-    await oweConversationPurge(this.db.db, this.outbox, { orgId, conversationId });
+    // Dispatches for a child still belong to the root's run history.
+    if (conversationId === subject.rootConversationId)
+      await oweConversationPurge(this.db.db, this.outbox, { orgId, conversationId });
     return true;
   }
 

@@ -112,7 +112,8 @@ export class RetentionWorker {
     return this.db
       .selectFrom("conversations")
       .where("org_id", "=", orgId)
-      .where("id", "=", conversationId);
+      .where("id", "=", conversationId)
+      .where("parent_conversation_id", "is", null);
   }
   private async advance(
     work: Work,

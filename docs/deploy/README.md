@@ -440,6 +440,55 @@ otherwise.
   and all clients share one login rate limit. If `api` is also reachable another way, use a list of
   trusted proxy addresses instead of a hop count, e.g. `CAPYBARA_HTTP__TRUST_PROXY='["10.0.0.0/8"]'`.
 
+### Disposing of irrecoverable usage reports
+
+When destructive retention is enabled, a durable delivery obligation keeps the source
+available after a failed job expires from BullMQ. Retry a failed job with the queue's
+remaining target list when delivery can still be recovered. For an irrecoverable report,
+a deployment database operator may abandon one exact obligation with a super admin's
+recorded approval and a reason. Abandonment releases the retention hold on the source
+and records the undelivered report in the org audit log.
+
+1. Identify the org and the exact `job_id` from `capybara.usage_report_obligations`.
+   Conversation report IDs are `usage-<conversation-id>-<seq>`; standalone usage
+   report IDs are `usage-model-<usage-id>`.
+2. Verify that the job is absent or terminally failed in `cap-kernel-usage-report`.
+   Remove that exact failed job from BullMQ if it still exists. Keep manual requeue
+   disabled for that job during the operation. Leave any waiting, active, delayed,
+   or outbox-owned delivery to its normal worker.
+3. Set the psql variables `org_id`, `job_id`, `actor_account_id` (the approving super
+   admin) and `reason` (a nonempty reason without report content). Run this transaction
+   using the deployment maintenance role. One returned row confirms abandonment and
+   the audit entry. Zero rows means no disposition was applied. The next eligible
+   retention batch rechecks its normal recovery, policy, and deletion conditions.
+
+```sql
+BEGIN;
+WITH abandoned AS (
+  DELETE FROM capybara.usage_report_obligations AS obligation
+  WHERE obligation.org_id = :'org_id' AND obligation.job_id = :'job_id'
+    AND btrim(:'reason') <> ''
+    AND NOT EXISTS (
+      SELECT 1 FROM capybara.outbox AS owed
+      WHERE owed.org_id = obligation.org_id AND owed.job_id = obligation.job_id
+        AND owed.queue = 'cap-kernel-usage-report'
+    )
+  RETURNING obligation.org_id, obligation.job_id
+), finished AS (
+  UPDATE capybara.model_usage AS usage
+  SET reported_at = COALESCE(usage.reported_at, now())
+  FROM abandoned
+  WHERE usage.org_id = abandoned.org_id
+    AND 'usage-model-' || usage.id::text = abandoned.job_id
+)
+INSERT INTO capybara.audit_events (org_id, actor_account_id, action, target, detail)
+SELECT org_id, :'actor_account_id', 'retention.usage_report_abandoned', job_id,
+  jsonb_build_object('reason', :'reason')
+FROM abandoned
+RETURNING id;
+COMMIT;
+```
+
 ## Extensions
 
 Every extension is installed from a plugin package (an npm-pack tgz with

@@ -70,10 +70,9 @@ async function batch() {
 
 it("purges a mixed-ownership tree in slices and preserves reusable file blobs and settled totals", async () => {
   await sql`INSERT INTO capybara.conversations
-    (id,org_id,account_id,agent_id,kind,parent_conversation_id)
-    VALUES ('leaf',${target.orgId},'owner','root-agent','subagent',${target.conversationId})`.execute(
-    raw,
-  );
+    (id,org_id,account_id,agent_id,kind,parent_conversation_id,deleted_at)
+    VALUES ('leaf',${target.orgId},'owner','root-agent','subagent',${target.conversationId},
+      now()-interval '40 days')`.execute(raw);
   await sql`INSERT INTO capybara.conversation_events (conversation_id,org_id,seq,type,payload,created_at)
     SELECT 'leaf',CASE WHEN seq % 2 = 0 THEN ${target.orgId} END,seq,
       CASE WHEN seq = 3 THEN 'usage' ELSE 'user_message' END,'{}',now()-interval '40 days'
@@ -288,4 +287,57 @@ it("can append to another conversation in the org while a purge batch holds its 
       .where("conversation_id", "=", "live")
       .execute(),
   ).toEqual([{ seq: "1" }]);
+});
+
+it("detaches pending skill change requests in slices before deleting their source", async () => {
+  await sql`INSERT INTO capybara.skill_change_requests
+    (id,org_id,agent_id,proposed_version,object_prefix,requested_by_account,requested_in_conversation)
+    SELECT 'request-' || n,${target.orgId},'root-agent',
+      jsonb_build_object('manifest',jsonb_build_object('name','skill-' || n)),
+      'draft-' || n,'owner',${target.conversationId}
+    FROM generate_series(1,${PURGE_BATCH_SIZE + 1}) n`.execute(raw);
+
+  expect(await batch()).toBe("more");
+  expect(
+    await db
+      .selectFrom("skill_change_requests")
+      .select("id")
+      .where("requested_in_conversation", "=", target.conversationId)
+      .execute(),
+  ).toHaveLength(1);
+  expect(await batch()).toBe("more");
+  expect(await batch()).toBe("done");
+  const requests = await db
+    .selectFrom("skill_change_requests")
+    .select(["status", "requested_in_conversation"])
+    .execute();
+  expect(requests).toHaveLength(PURGE_BATCH_SIZE + 1);
+  expect(
+    requests.every((row) => row.status === "pending" && row.requested_in_conversation === null),
+  ).toBe(true);
+});
+
+it("preserves a lost background task until its provider cancellation settles", async () => {
+  await sql`INSERT INTO capybara.background_tasks
+    (id,org_id,conversation_id,sandbox_conversation_id,run_id,call_id,trigger_account_id,
+      description,command,output_path,status,deadline_at,launch_state,operation_id,
+      working_root,retain_until,input_digest,run_execution_id,task_tag,instance_id,
+      instance_provider,instance_provider_version,instance_generation,profile_revision,ceiling_revision)
+    VALUES ('task',${target.orgId},${target.conversationId},${target.conversationId},
+      'run','call','owner','Example','example','/tmp/output','lost',now(),'cancel-pending','op',
+      '/tmp',now(),'digest','execution','tag','instance','provider','v1','1',1,'ceiling')`.execute(
+    raw,
+  );
+
+  expect(await batch()).toBe("blocked");
+  expect(await db.selectFrom("background_tasks").select("launch_state").execute()).toEqual([
+    { launch_state: "cancel-pending" },
+  ]);
+  await db
+    .updateTable("background_tasks")
+    .set({ launch_state: "terminal" })
+    .where("id", "=", "task")
+    .execute();
+  expect(await batch()).toBe("more");
+  expect(await batch()).toBe("done");
 });

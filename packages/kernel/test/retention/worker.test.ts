@@ -385,3 +385,48 @@ it("commits one batch for competing deliveries and resumes after the continuatio
     await otherPool.destroy();
   }
 });
+
+it("leaves a deleted child and its dispatch under a live root with a waiting run", async () => {
+  const { seed, db, sweep, worker } = await fixture();
+  await sql`INSERT INTO capybara.conversations
+    (id,org_id,account_id,agent_id,kind,parent_conversation_id,deleted_at)
+    VALUES ('child',${seed.orgId},${seed.accountId},${seed.agentId},'subagent',
+      ${seed.conversationId},now()-interval '40 days')`.execute(pool);
+  await sql`INSERT INTO capybara.runs (id,conversation_id,agent_version,trigger_account_id,status)
+    VALUES ('parent-run',${seed.conversationId},1,${seed.accountId},'waiting')`.execute(pool);
+  await db
+    .insertInto("subagent_dispatches")
+    .values({
+      parent_run_id: "parent-run",
+      budget_run_id: "parent-run",
+      parent_call_id: "call",
+      parent_conversation_id: seed.conversationId,
+      child_conversation_id: "child",
+      child_run_id: "child-run",
+      step: 1,
+    })
+    .execute();
+
+  await sweep.discover();
+  expect
+    .soft(
+      await db.selectFrom("retention_work").select("target").where("kind", "=", "purge").execute(),
+    )
+    .toEqual([]);
+
+  // Even an independently delivered work row cannot claim a child as its root.
+  const row = await db
+    .insertInto("retention_work")
+    .values({ kind: "purge", target: "child", org_id: seed.orgId })
+    .onConflict((oc) => oc.columns(["kind", "target"]).doUpdateSet({ target: "child" }))
+    .returning(["id", "generation"])
+    .executeTakeFirstOrThrow();
+  await worker.run(row.id, retentionJobId(row.id, row.generation));
+
+  expect(await db.selectFrom("subagent_dispatches").select("parent_run_id").execute()).toEqual([
+    { parent_run_id: "parent-run" },
+  ]);
+  expect(
+    await db.selectFrom("conversations").select("id").where("id", "=", "child").execute(),
+  ).toEqual([{ id: "child" }]);
+});
