@@ -25,6 +25,8 @@ export interface Provenance {
   workflow: string;
   /** The SLSA build type (which CI system's build definition). */
   buildType: string;
+  /** Present only when the official publisher attestations were verified. */
+  evidenceDigest?: string;
 }
 
 /** Provenance was not checked (no attestation, offline, or an answer that could not be read). */
