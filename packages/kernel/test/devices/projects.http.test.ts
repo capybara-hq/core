@@ -146,19 +146,21 @@ async function owned() {
     await accountsFor(db).createLocal({ login, password: PW, displayName: `Name ${login}` })
   ).id;
   await testMembers(db).add(orgId, accountId, "member", ownerId);
-  const d = await txHost.run(async () => {
-    const { id: deviceId } = await devices.createDialIn(orgId, accountId, "fake-dial-in", "Box");
-    const issued = await machines.issue({
-      orgId,
-      deviceId,
-      accountId,
-      name: "box",
-      os: "linux",
-      arch: "x64",
-      programVersion: "0.1.0",
-    });
-    return { deviceId, ...issued };
-  });
+  const d = await withOrgScope(orgId, () =>
+    txHost.run(async () => {
+      const { id: deviceId } = await devices.createDialIn(orgId, accountId, "fake-dial-in", "Box");
+      const issued = await machines.issue({
+        orgId,
+        deviceId,
+        accountId,
+        name: "box",
+        os: "linux",
+        arch: "x64",
+        programVersion: "0.1.0",
+      });
+      return { deviceId, ...issued };
+    }),
+  );
   return { accountId, login, req: await session(k, login), ...d };
 }
 
