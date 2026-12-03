@@ -142,8 +142,12 @@ async function pending(profile: "request-approval" | "approve-for-me" = "request
   );
   expect(result.kind).toBe("suspended");
   if (result.kind !== "suspended") throw new Error("Expected real pipeline wait");
-  await a.app.get(Waits).suspend(f.runId, f.conversationId, result.waitingFor);
-  const ask = (await a.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
+  await withOrgScope(f.orgId, () =>
+    a.app.get(Waits).suspend(f.runId, f.conversationId, result.waitingFor),
+  );
+  const ask = (await withOrgScope(f.orgId, () =>
+    a.app.get(ApprovalsService).commandForCall(f.runId, f.callId),
+  ))!;
   return { ...f, ask };
 }
 async function runOwed(f: Awaited<ReturnType<typeof pending>>) {
@@ -193,9 +197,11 @@ it("human decision survives loss immediately after commit without profile change
     store.hooks.push = () => 0; // Lose every process continuation after the human transaction.
     return grant;
   });
-  await a.app
-    .get(ApprovalsService)
-    .decide(f.orgId, f.ask.id, f.accountId, { decision: "approve", scope: "once" });
+  await withOrgScope(f.orgId, () =>
+    a.app
+      .get(ApprovalsService)
+      .decide(f.orgId, f.ask.id, f.accountId, { decision: "approve", scope: "once" }),
+  );
   expect(
     (await f.db.selectFrom("runs").select("status").where("id", "=", f.runId).executeTakeFirst())
       ?.status,
@@ -228,15 +234,19 @@ it("profile writer wins before late click", async () => {
     await release.promise;
     return acquire(subject, intent);
   });
-  const click = a.app
-    .get(ApprovalsService)
-    .decide(f.orgId, f.ask.id, f.accountId, { decision: "approve", scope: "once" });
+  const click = withOrgScope(f.orgId, () =>
+    a.app
+      .get(ApprovalsService)
+      .decide(f.orgId, f.ask.id, f.accountId, { decision: "approve", scope: "once" }),
+  );
   const outcome = click.catch((e) => e);
   await entered.promise;
-  await b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-    profile: "approve-for-me",
-    expectedRevision: 0,
-  });
+  await withOrgScope(f.orgId, () =>
+    b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+      profile: "approve-for-me",
+      expectedRevision: 0,
+    }),
+  );
   release.resolve();
   expect(await outcome).toMatchObject({ code: "approval.already_decided" });
   expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toEqual([]);
@@ -245,13 +255,17 @@ it("profile writer wins before late click", async () => {
 
 it("click wins but resume sees newer profile", async () => {
   const f = await pending();
-  await a.app
-    .get(ApprovalsService)
-    .decide(f.orgId, f.ask.id, f.accountId, { decision: "approve", scope: "once" });
-  await b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-    profile: "request-approval",
-    expectedRevision: 0,
-  });
+  await withOrgScope(f.orgId, () =>
+    a.app
+      .get(ApprovalsService)
+      .decide(f.orgId, f.ask.id, f.accountId, { decision: "approve", scope: "once" }),
+  );
+  await withOrgScope(f.orgId, () =>
+    b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+      profile: "request-approval",
+      expectedRevision: 0,
+    }),
+  );
   await runOwed(f);
   expect(f.effects()).toBe(0);
   const asks = await f.db
@@ -299,10 +313,12 @@ it("request insertion loses to supersession", async () => {
     )
     .catch((e) => e);
   await entered.promise;
-  await b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-    profile: "approve-for-me",
-    expectedRevision: 0,
-  });
+  await withOrgScope(f.orgId, () =>
+    b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+      profile: "approve-for-me",
+      expectedRevision: 0,
+    }),
+  );
   release.resolve();
   // the activated ask path fails closed: the superseded insertion refuses the call, not the run
   expect(await running).toMatchObject({ kind: "done" });
@@ -340,43 +356,45 @@ it("two different grant issuances race for one exact binding on distinct Postgre
   let count = 0;
   const pids: number[] = [];
   async function issue(kernel: TestKernel, proposed: PermissionCandidate) {
-    return kernel.app.get(TransactionHost).run(async () => {
-      const db = kernel.app.get(KernelDb);
-      await kernel.app
-        .get(PermissionAuthorityLock)
-        .acquire(
-          { orgId: f.orgId, deviceId: f.deviceId, rootConversationId: f.conversationId },
-          { kind: "admit" },
-        );
-      const { rows } = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(db.db);
-      if (!rows[0]) throw new Error("Missing PostgreSQL session");
-      pids.push(rows[0].pid);
-      if (++count === 2) ready.resolve();
-      await ready.promise;
-      const [event] = await kernel.app.get(EventLog).appendIn(f.conversationId, [
-        {
-          type: "permission_reviewed",
-          runId: f.runId,
-          payload: {
-            ...proposed,
-            outcome: "allow",
-            reason: "Exact scope reviewed",
-            decisionSource: "review-model",
+    return withOrgScope(f.orgId, () =>
+      kernel.app.get(TransactionHost).run(async () => {
+        const db = kernel.app.get(KernelDb);
+        await kernel.app
+          .get(PermissionAuthorityLock)
+          .acquire(
+            { orgId: f.orgId, deviceId: f.deviceId, rootConversationId: f.conversationId },
+            { kind: "admit" },
+          );
+        const { rows } = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(db.db);
+        if (!rows[0]) throw new Error("Missing PostgreSQL session");
+        pids.push(rows[0].pid);
+        if (++count === 2) ready.resolve();
+        await ready.promise;
+        const [event] = await kernel.app.get(EventLog).appendIn(f.conversationId, [
+          {
+            type: "permission_reviewed",
+            runId: f.runId,
+            payload: {
+              ...proposed,
+              outcome: "allow",
+              reason: "Exact scope reviewed",
+              decisionSource: "review-model",
+            },
           },
-        },
-      ]);
-      if (!event) throw new Error("Missing real review event");
-      const decision = {
-        source: "review-model" as const,
-        reviewEventSeq: event.seq,
-        decidedBy: null,
-      };
-      const grant = await kernel.app.get(PermissionCallGrants).issueLocked(proposed, decision);
-      expect(await kernel.app.get(PermissionCallGrants).issueLocked(proposed, decision)).toEqual(
-        grant,
-      );
-      return grant;
-    });
+        ]);
+        if (!event) throw new Error("Missing real review event");
+        const decision = {
+          source: "review-model" as const,
+          reviewEventSeq: event.seq,
+          decidedBy: null,
+        };
+        const grant = await kernel.app.get(PermissionCallGrants).issueLocked(proposed, decision);
+        expect(await kernel.app.get(PermissionCallGrants).issueLocked(proposed, decision)).toEqual(
+          grant,
+        );
+        return grant;
+      }),
+    );
   }
   const result = await Promise.allSettled([issue(a, candidate), issue(b, other)]);
   expect(new Set(pids).size).toBe(2);
@@ -385,22 +403,24 @@ it("two different grant issuances race for one exact binding on distinct Postgre
   const rows = await f.db.selectFrom("permission_call_grants").selectAll().execute();
   expect(rows).toHaveLength(1);
   for (const kernel of [a, b])
-    await kernel.app.get(TransactionHost).run(async () => {
-      await kernel.app
-        .get(PermissionAuthorityLock)
-        .acquire(
-          { orgId: f.orgId, deviceId: f.deviceId, rootConversationId: f.conversationId },
-          { kind: "admit" },
-        );
-      expect(
-        await kernel.app.get(PermissionCallGrants).findForAdmission(candidate.binding),
-      ).toEqual({
-        id: rows[0]?.id,
-        expansion: rows[0]?.expansion,
-        scopeKind: rows[0]?.scope_kind,
-        source: rows[0]?.source,
-      });
-    });
+    await withOrgScope(f.orgId, () =>
+      kernel.app.get(TransactionHost).run(async () => {
+        await kernel.app
+          .get(PermissionAuthorityLock)
+          .acquire(
+            { orgId: f.orgId, deviceId: f.deviceId, rootConversationId: f.conversationId },
+            { kind: "admit" },
+          );
+        expect(
+          await kernel.app.get(PermissionCallGrants).findForAdmission(candidate.binding),
+        ).toEqual({
+          id: rows[0]?.id,
+          expansion: rows[0]?.expansion,
+          scopeKind: rows[0]?.scope_kind,
+          source: rows[0]?.source,
+        });
+      }),
+    );
   await writeFile(
     "/tmp/capybara-task7-replica-provenance.json",
     JSON.stringify(
@@ -440,18 +460,28 @@ it("duplicate reordered recheck and lost response converge while a mandatory wai
       expires_at: new Date(Date.now() + 3600000),
     })
     .execute();
-  await b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-    profile: "approve-for-me",
-    expectedRevision: 0,
-  });
-  await b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-    profile: "request-approval",
-    expectedRevision: 1,
-  });
+  await withOrgScope(f.orgId, () =>
+    b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+      profile: "approve-for-me",
+      expectedRevision: 0,
+    }),
+  );
+  await withOrgScope(f.orgId, () =>
+    b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+      profile: "request-approval",
+      expectedRevision: 1,
+    }),
+  );
   const data = { orgId: f.orgId, rootConversationId: f.conversationId };
-  await b.app.get(PermissionApprovalJobs).recheck({ ...data, revision: 2 });
-  await a.app.get(PermissionApprovalJobs).recheck({ ...data, revision: 1 });
-  await b.app.get(PermissionApprovalJobs).recheck({ ...data, revision: 2 });
+  await withOrgScope(f.orgId, () =>
+    b.app.get(PermissionApprovalJobs).recheck({ ...data, revision: 2 }),
+  );
+  await withOrgScope(f.orgId, () =>
+    a.app.get(PermissionApprovalJobs).recheck({ ...data, revision: 1 }),
+  );
+  await withOrgScope(f.orgId, () =>
+    b.app.get(PermissionApprovalJobs).recheck({ ...data, revision: 2 }),
+  );
   expect(
     (await f.db.selectFrom("runs").select("status").where("id", "=", f.runId).executeTakeFirst())
       ?.status,
@@ -466,20 +496,30 @@ it("duplicate reordered recheck and lost response converge while a mandatory wai
         .executeTakeFirst()
     )?.status,
   ).toBe("pending");
-  await a.app.get(ApprovalsService).decide(f.orgId, "mandatory", f.accountId, {
-    decision: "deny",
-    reason: "Mandatory control settled",
-  });
+  await withOrgScope(f.orgId, () =>
+    a.app.get(ApprovalsService).decide(f.orgId, "mandatory", f.accountId, {
+      decision: "deny",
+      reason: "Mandatory control settled",
+    }),
+  );
   await runOwed(f);
-  const current = (await b.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
+  const current = (await withOrgScope(f.orgId, () =>
+    b.app.get(ApprovalsService).commandForCall(f.runId, f.callId),
+  ))!;
   expect(current.status).toBe("pending");
   expect(current.command?.permissionCandidate?.binding.profileRevision).toBe(2);
-  await b.app
-    .get(ApprovalsService)
-    .decide(f.orgId, current.id, f.accountId, { decision: "approve", scope: "once" });
+  await withOrgScope(f.orgId, () =>
+    b.app
+      .get(ApprovalsService)
+      .decide(f.orgId, current.id, f.accountId, { decision: "approve", scope: "once" }),
+  );
   await runOwed(f);
-  await a.app.get(PermissionApprovalJobs).recheck({ ...data, revision: 1 });
-  await b.app.get(PermissionApprovalJobs).recheck({ ...data, revision: 2 });
+  await withOrgScope(f.orgId, () =>
+    a.app.get(PermissionApprovalJobs).recheck({ ...data, revision: 1 }),
+  );
+  await withOrgScope(f.orgId, () =>
+    b.app.get(PermissionApprovalJobs).recheck({ ...data, revision: 2 }),
+  );
   expect(f.effects()).toBe(1);
   expect(
     await f.db
@@ -554,24 +594,26 @@ it.each(["instance", "selective-publication", "general-publication"] as const)(
         trigger_seq: 0,
       })
       .execute();
-    const childAsk = await a.app.get(ApprovalsService).requestCommand({
-      orgId: f.orgId,
-      conversationId: childId,
-      runId: childRunId,
-      callId: "child",
-      step: 1,
-      requestedFor: f.accountId,
-      scopes: ["once"],
-      detail: {
-        deviceId: f.deviceId,
-        deviceName: "Laptop",
-        mode: "auto",
-        kind: "command",
-        command: "python generated.py",
-        rule: null,
-        reason: "Requires review",
-      },
-    });
+    const childAsk = await withOrgScope(f.orgId, () =>
+      a.app.get(ApprovalsService).requestCommand({
+        orgId: f.orgId,
+        conversationId: childId,
+        runId: childRunId,
+        callId: "child",
+        step: 1,
+        requestedFor: f.accountId,
+        scopes: ["once"],
+        detail: {
+          deviceId: f.deviceId,
+          deviceName: "Laptop",
+          mode: "auto",
+          kind: "command",
+          command: "python generated.py",
+          rule: null,
+          reason: "Requires review",
+        },
+      }),
+    );
     // only a widening resets Full consent (approval-only profiles, "Consent fingerprint"): a
     // publication writer first narrows (outside the sandbox off, the egress kill switch closed),
     // the consent is given there, and the publication under test widens back to the app config
@@ -591,7 +633,9 @@ it.each(["instance", "selective-publication", "general-publication"] as const)(
         permission_consent: JSON.stringify({
           deviceId: f.deviceId,
           scopeRevision: (
-            await a.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId)
+            await withOrgScope(f.orgId, () =>
+              a.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
+            )
           ).scopeRevision,
         }),
       })
@@ -611,16 +655,18 @@ it.each(["instance", "selective-publication", "general-publication"] as const)(
     });
     const writing =
       writer === "instance"
-        ? b.app
-            .get(PermissionInstanceWrites)
-            .commitHandle(
-              f.orgId,
-              f.deviceId,
-              0,
-              { ...DEFAULT_SANDBOX_ROOTS, workspace: "/changed" },
-              {},
-              new AbortController().signal,
-            )
+        ? withOrgScope(f.orgId, () =>
+            b.app
+              .get(PermissionInstanceWrites)
+              .commitHandle(
+                f.orgId,
+                f.deviceId,
+                0,
+                { ...DEFAULT_SANDBOX_ROOTS, workspace: "/changed" },
+                {},
+                new AbortController().signal,
+              ),
+          )
         : b.app.get(PermissionConfigPublication).publish(narrow, config);
     await entered.promise;
     const locks = a.app.get(PermissionAuthorityLock),
@@ -730,10 +776,12 @@ it("profile writer versus inherited claim fence refuses replaced and cancelled w
     )
     .catch((e) => e);
   await entered.promise;
-  await b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-    profile: "request-approval",
-    expectedRevision: 0,
-  });
+  await withOrgScope(f.orgId, () =>
+    b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+      profile: "request-approval",
+      expectedRevision: 0,
+    }),
+  );
   // another execution takes the run on replica b. The paused prelude runs inside the fence after
   // its org row, so b's RunExecution.claim (which locks the org row too) would wait for it; the
   // replaced execution id is what a's fence then compares
@@ -759,9 +807,11 @@ it("system reset reaches scheduled child without lending interactive call author
   const f = await pending();
   const parentCandidate = f.ask.command?.permissionCandidate;
   if (!parentCandidate) throw new Error("Missing parent permission candidate");
-  await a.app
-    .get(ApprovalsService)
-    .decide(f.orgId, f.ask.id, f.accountId, { decision: "approve", scope: "once" });
+  await withOrgScope(f.orgId, () =>
+    a.app
+      .get(ApprovalsService)
+      .decide(f.orgId, f.ask.id, f.accountId, { decision: "approve", scope: "once" }),
+  );
   const childId = randomUUID(),
     childRunId = randomUUID(),
     taskId = randomUUID(),
@@ -824,50 +874,56 @@ it("system reset reaches scheduled child without lending interactive call author
     })
     .execute();
   const input = { file_path: "/outside/reports/report.txt" };
-  await a.app.get(EventLog).append(childId, [
-    {
-      type: "assistant_message",
-      runId: childRunId,
-      payload: {
-        step: 1,
-        stopReason: "tool_use",
-        content: [{ type: "tool_call", id: "child", name: "Write", input }],
+  await withOrgScope(f.orgId, () =>
+    a.app.get(EventLog).append(childId, [
+      {
+        type: "assistant_message",
+        runId: childRunId,
+        payload: {
+          step: 1,
+          stopReason: "tool_use",
+          content: [{ type: "tool_call", id: "child", name: "Write", input }],
+        },
       },
-    },
-  ]);
-  const childAsk = await a.app.get(ApprovalsService).requestCommand({
-    orgId: f.orgId,
-    conversationId: childId,
-    runId: childRunId,
-    callId: "child",
-    step: 1,
-    requestedFor: f.accountId,
-    scopes: ["once"],
-    detail: {
-      deviceId: f.deviceId,
-      deviceName: "Laptop",
-      mode: "auto",
-      kind: "command",
-      command: "python generated.py",
-      rule: null,
-      reason: "Existing discretionary wait",
-    },
-  });
+    ]),
+  );
+  const childAsk = await withOrgScope(f.orgId, () =>
+    a.app.get(ApprovalsService).requestCommand({
+      orgId: f.orgId,
+      conversationId: childId,
+      runId: childRunId,
+      callId: "child",
+      step: 1,
+      requestedFor: f.accountId,
+      scopes: ["once"],
+      detail: {
+        deviceId: f.deviceId,
+        deviceName: "Laptop",
+        mode: "auto",
+        kind: "command",
+        command: "python generated.py",
+        rule: null,
+        reason: "Existing discretionary wait",
+      },
+    }),
+  );
   await f.db
     .updateTable("conversations")
     .set({ permission_profile: "full-access" })
     .where("id", "=", f.conversationId)
     .execute();
-  await b.app
-    .get(PermissionInstanceWrites)
-    .commitHandle(
-      f.orgId,
-      f.deviceId,
-      0,
-      { ...DEFAULT_SANDBOX_ROOTS, workspace: "/changed" },
-      {},
-      new AbortController().signal,
-    );
+  await withOrgScope(f.orgId, () =>
+    b.app
+      .get(PermissionInstanceWrites)
+      .commitHandle(
+        f.orgId,
+        f.deviceId,
+        0,
+        { ...DEFAULT_SANDBOX_ROOTS, workspace: "/changed" },
+        {},
+        new AbortController().signal,
+      ),
+  );
   expect(
     (
       await f.db
@@ -877,15 +933,17 @@ it("system reset reaches scheduled child without lending interactive call author
         .executeTakeFirst()
     )?.status,
   ).toBe("superseded");
-  const snapshot = await b.app.get(SandboxOperationAuthority).previewCall(
-    {
-      orgId: f.orgId,
-      deviceId: f.deviceId,
-      holderConversationId: childId,
-      actor: { accountId: f.accountId, conversationId: childId, runId: childRunId },
-    },
-    { runId: childRunId, callId: "child" },
-    new AbortController().signal,
+  const snapshot = await withOrgScope(f.orgId, () =>
+    b.app.get(SandboxOperationAuthority).previewCall(
+      {
+        orgId: f.orgId,
+        deviceId: f.deviceId,
+        holderConversationId: childId,
+        actor: { accountId: f.accountId, conversationId: childId, runId: childRunId },
+      },
+      { runId: childRunId, callId: "child" },
+      new AbortController().signal,
+    ),
   );
   expect(snapshot).toMatchObject({
     unattended: true,
@@ -898,30 +956,32 @@ it("system reset reaches scheduled child without lending interactive call author
     snapshot,
   );
   if (built.kind !== "proposal") throw new Error("Expected explicit proposal");
-  await b.app.get(TransactionHost).run(async () => {
-    await b.app
-      .get(PermissionAuthorityLock)
-      .acquire(
-        { orgId: f.orgId, deviceId: f.deviceId, rootConversationId: f.conversationId },
-        { kind: "admit" },
-      );
-    const grants = b.app.get(PermissionCallGrants);
-    expect(
-      await grants.findForAdmission({
-        ...parentCandidate.binding,
-        conversationId: childId,
-        runId: childRunId,
-        callId: "child",
-      }),
-    ).toBeNull();
-    await expect(
-      grants.issueLocked(built.candidate, {
-        source: "review-model",
-        reviewEventSeq: 1,
-        decidedBy: null,
-      }),
-    ).rejects.toThrow("unattended");
-  });
+  await withOrgScope(f.orgId, () =>
+    b.app.get(TransactionHost).run(async () => {
+      await b.app
+        .get(PermissionAuthorityLock)
+        .acquire(
+          { orgId: f.orgId, deviceId: f.deviceId, rootConversationId: f.conversationId },
+          { kind: "admit" },
+        );
+      const grants = b.app.get(PermissionCallGrants);
+      expect(
+        await grants.findForAdmission({
+          ...parentCandidate.binding,
+          conversationId: childId,
+          runId: childRunId,
+          callId: "child",
+        }),
+      ).toBeNull();
+      await expect(
+        grants.issueLocked(built.candidate, {
+          source: "review-model",
+          reviewEventSeq: 1,
+          decidedBy: null,
+        }),
+      ).rejects.toThrow("unattended");
+    }),
+  );
   expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toHaveLength(1);
   expect(f.effects()).toBe(0);
 });
@@ -930,20 +990,24 @@ it.each(["request-approval", "approve-for-me", "full-access"] as const)(
   "terminal human refusal survives %s revision before replica resume",
   async (profile) => {
     const f = await pending();
-    await a.app.get(ApprovalsService).decide(f.orgId, f.ask.id, f.accountId, {
-      decision: "deny",
-      reason: "Do not grant this directory.",
-    });
-    const view = await b.app
-      .get(PermissionProfilesService)
-      .get(f.orgId, f.conversationId, f.accountId);
-    await b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-      profile,
-      expectedRevision: view.revision,
-      ...(profile === "full-access"
-        ? { consentScopeRevision: view.scopeRevision ?? undefined }
-        : {}),
-    });
+    await withOrgScope(f.orgId, () =>
+      a.app.get(ApprovalsService).decide(f.orgId, f.ask.id, f.accountId, {
+        decision: "deny",
+        reason: "Do not grant this directory.",
+      }),
+    );
+    const view = await withOrgScope(f.orgId, () =>
+      b.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
+    );
+    await withOrgScope(f.orgId, () =>
+      b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+        profile,
+        expectedRevision: view.revision,
+        ...(profile === "full-access"
+          ? { consentScopeRevision: view.scopeRevision ?? undefined }
+          : {}),
+      }),
+    );
     await runOwed(f);
     expect(f.effects()).toBe(0);
     expect(
@@ -984,23 +1048,27 @@ it("two replicas racing one Full access auto-grant record it exactly once", asyn
     true,
   );
   f.install(b);
-  const view = await a.app
-    .get(PermissionProfilesService)
-    .get(f.orgId, f.conversationId, f.accountId);
-  await a.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-    profile: "full-access",
-    expectedRevision: view.revision,
-    consentScopeRevision: view.scopeRevision ?? undefined,
-  });
+  const view = await withOrgScope(f.orgId, () =>
+    a.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
+  );
+  await withOrgScope(f.orgId, () =>
+    a.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+      profile: "full-access",
+      expectedRevision: view.revision,
+      consentScopeRevision: view.scopeRevision ?? undefined,
+    }),
+  );
   const use = {
     orgId: f.orgId,
     deviceId: f.deviceId,
     holderConversationId: f.conversationId,
     actor: { accountId: f.accountId, conversationId: f.conversationId, runId: f.runId },
   };
-  const facts = await a.app
-    .get(SandboxOperationAuthority)
-    .previewCall(use, { runId: f.runId, callId: f.callId }, new AbortController().signal);
+  const facts = await withOrgScope(f.orgId, () =>
+    a.app
+      .get(SandboxOperationAuthority)
+      .previewCall(use, { runId: f.runId, callId: f.callId }, new AbortController().signal),
+  );
   const [tool] = (
     await withOrgScope(f.orgId, () =>
       a.app.get(ToolRegistry).forAgent(f.orgId, f.ctx.agent as never),
@@ -1028,8 +1096,8 @@ it("two replicas racing one Full access auto-grant record it exactly once", asyn
   let outcomes: PromiseSettledResult<void>[];
   try {
     outcomes = await Promise.allSettled([
-      a.app.get(PermissionAutoGrants).record(built.candidate),
-      b.app.get(PermissionAutoGrants).record(built.candidate),
+      withOrgScope(f.orgId, () => a.app.get(PermissionAutoGrants).record(built.candidate)),
+      withOrgScope(f.orgId, () => b.app.get(PermissionAutoGrants).record(built.candidate)),
     ]);
   } finally {
     autoGrantBarrier = undefined;

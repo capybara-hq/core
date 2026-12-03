@@ -476,16 +476,22 @@ async function lastRunId(convId: string): Promise<string> {
 }
 
 async function modelInfo(provider: string, model: string): Promise<ModelInfo> {
-  return (await k.app.get(ProviderRegistry).resolve(orgId, { provider, model })).info;
+  const resolved = await withOrgScope(orgId, () =>
+    k.app.get(ProviderRegistry).resolve(orgId, { provider, model }),
+  );
+  return resolved.info;
 }
 
 /** 还原用的媒体：按快照里的引用取当前的附件行与字节（与运行时一样，只取该模型用得到的）。 */
 async function mediaFor(convId: string, snap: CaseSnapshot, seq: number, info: ModelInfo) {
   const ids = snapshotMediaRefs(snap, seq, info);
   if (ids.length === 0) return {};
-  const mediaInfo = await k.app.get(ConversationMedia).mediaInfo(orgId, convId, ids);
-  const media = await k.app.get(ConversationMedia).fetchMedia(orgId, convId, [...mediaInfo.keys()]);
-  return { mediaInfo, media };
+  const service = k.app.get(ConversationMedia);
+  return withOrgScope(orgId, async () => {
+    const mediaInfo = await service.mediaInfo(orgId, convId, ids);
+    const media = await service.fetchMedia(orgId, convId, [...mediaInfo.keys()]);
+    return { mediaInfo, media };
+  });
 }
 
 /**
@@ -4067,14 +4073,16 @@ describe("reconstructRequest: composer inline tokens (composer inline tokens spe
   it("connector mention loads tools: the mention's loaded keys in this and later requests, zero drift", async () => {
     await enableConnectorExtensions(k, orgId);
     const service = k.app.get(ConnectorsService);
-    const connectorId = await service.createDeferredIn(orgId, null, {
-      name: "Slack",
-      slug: "slack",
-      connector: "fake",
-      endpoint: { url: mcp.url },
-      auth: { type: "bearer", ownership: "org" },
-      credential: { token: MCP_TOKEN },
-    });
+    const connectorId = await withOrgScope(orgId, () =>
+      service.createDeferredIn(orgId, null, {
+        name: "Slack",
+        slug: "slack",
+        connector: "fake",
+        endpoint: { url: mcp.url },
+        auth: { type: "bearer", ownership: "org" },
+        credential: { token: MCP_TOKEN },
+      }),
+    );
     try {
       expect(await withOrgScope(orgId, () => service.listToolsForJob({ orgId, connectorId }))).toBe(
         "listed",
@@ -4104,7 +4112,7 @@ describe("reconstructRequest: composer inline tokens (composer inline tokens spe
       await expectZeroDrift(conv, await snapshotOf(conv));
     } finally {
       // later cases' agents get no connector tools
-      await service.remove(orgId, connectorId, ownerId);
+      await withOrgScope(orgId, () => service.remove(orgId, connectorId, ownerId));
     }
   });
 
