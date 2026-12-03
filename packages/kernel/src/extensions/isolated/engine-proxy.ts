@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { lstat, realpath } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
-import { isAbsolute, relative, sep } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
+import { stageBinds } from "./engine-binds.js";
 import {
   ATTACH_QUERY,
   CONTAINER_ID,
@@ -12,7 +13,6 @@ import {
   extensionContainerOptions,
   OWNER_ID,
   OWNER_LABEL,
-  POSTGRES_SOCKET,
   PROXY_OWNER_LABEL,
   SANDBOX_LABEL,
   SANDBOX_NAME,
@@ -33,8 +33,7 @@ const LIST_QUERY = new URLSearchParams({
 export interface EngineProxyOptions {
   socket: string;
   image: string;
-  packageDirectory: string;
-  laneDirectory: string;
+  stateDirectory: string;
 }
 
 class Refused extends Error {}
@@ -72,62 +71,88 @@ function hasBody(req: IncomingMessage): boolean {
   );
 }
 
-async function bindPath(root: string, source: unknown, kind: "directory" | "socket") {
-  if (typeof source !== "string" || !isAbsolute(source)) refuse();
-  const offset = relative(root, source);
-  if (!offset || offset === ".." || offset.startsWith(`..${sep}`) || isAbsolute(offset)) refuse();
-  try {
-    if ((await realpath(source)) !== source) refuse();
-    const file = await lstat(source);
-    if (kind === "directory" ? !file.isDirectory() : !file.isSocket()) refuse();
-  } catch {
-    refuse();
-  }
-  return { source, offset };
-}
-
-type ContainerOptions = ReturnType<typeof extensionContainerOptions>;
-
-async function createBody(req: IncomingMessage, options: EngineProxyOptions, owner: string) {
-  if (req.headers["content-type"] !== "application/json") refuse();
-  let raw: ContainerOptions;
-  try {
-    raw = JSON.parse((await bodyBytes(req, MAX_BODY)).toString("utf8"));
-  } catch {
-    refuse();
-  }
-  const mounts = raw?.HostConfig?.Mounts;
-  const incarnation = raw?.Labels?.[OWNER_LABEL];
+async function launchBody(req: IncomingMessage) {
+  const length = req.headers["content-length"];
   if (
-    typeof incarnation !== "string" ||
-    !OWNER_ID.test(incarnation) ||
-    !Array.isArray(mounts) ||
-    (mounts.length !== 1 && mounts.length !== 2)
+    req.headers["content-type"] !== "application/json" ||
+    req.headers["transfer-encoding"] !== undefined ||
+    typeof length !== "string" ||
+    !/^[1-9][0-9]*$/.test(length) ||
+    Number(length) > MAX_BODY
   )
     refuse();
-
-  const pkg = await bindPath(options.packageDirectory, mounts[0]?.Source, "directory");
-  const allowed = [sandboxBind(pkg.source, SANDBOX_PACKAGE_ROOT)];
-  if (mounts.length === 2) {
-    const lane = await bindPath(options.laneDirectory, mounts[1]?.Source, "socket");
-    const [directory, name, ...extra] = lane.offset.split(sep);
+  try {
+    const text = (await bodyBytes(req, MAX_BODY)).toString("utf8");
+    const raw = JSON.parse(text);
+    const { digest, incarnation, postgresPort } = raw;
     if (
-      !directory?.startsWith(".pg-") ||
-      !name ||
-      extra.length ||
-      !POSTGRES_SOCKET.test(name) ||
-      Number(name.slice(9)) > 65535
+      text !== JSON.stringify(raw) ||
+      typeof digest !== "string" ||
+      !CONTAINER_ID.test(digest) ||
+      typeof incarnation !== "string" ||
+      !OWNER_ID.test(incarnation) ||
+      (postgresPort !== undefined &&
+        (typeof postgresPort !== "string" ||
+          !/^[1-9][0-9]{0,4}$/.test(postgresPort) ||
+          Number(postgresPort) > 65535)) ||
+      !isDeepStrictEqual(raw, { digest, incarnation, ...(postgresPort && { postgresPort }) })
     )
       refuse();
-    allowed.push(sandboxBind(lane.source, `${SANDBOX_POSTGRES_DIR}/${name}`));
+    return { digest, incarnation, postgresPort } as {
+      digest: string;
+      incarnation: string;
+      postgresPort?: string;
+    };
+  } catch {
+    refuse();
   }
-  const expected = extensionContainerOptions(options.image, allowed, incarnation);
-  if (!isDeepStrictEqual(raw, expected)) refuse();
-  // Forward a fresh object with a kernel-incarnation capability, never the supplied Docker JSON.
-  return {
-    ...expected,
-    Labels: { ...expected.Labels, [PROXY_OWNER_LABEL]: owner },
-  };
+}
+
+function vault(options: EngineProxyOptions, owner: string, name: string) {
+  return join(options.stateDirectory, "binds", owner, name);
+}
+
+async function launch(
+  options: EngineProxyOptions,
+  req: IncomingMessage,
+  res: ServerResponse,
+  owner: string,
+  name: string,
+) {
+  const { digest, incarnation, postgresPort } = await launchBody(req);
+  const path = vault(options, owner, name);
+  const prepared = await stageBinds(
+    join(options.stateDirectory, "stage"),
+    join(options.stateDirectory, "binds"),
+    name,
+    owner,
+    digest,
+    postgresPort,
+  ).catch(() => refuse());
+  let attempted = false;
+  try {
+    const mounts = [sandboxBind(prepared.pkg, SANDBOX_PACKAGE_ROOT)];
+    if (prepared.socket)
+      mounts.push(sandboxBind(prepared.socket, `${SANDBOX_POSTGRES_DIR}/.s.PGSQL.${postgresPort}`));
+    const container = extensionContainerOptions(options.image, mounts, incarnation);
+    await prepared.verify();
+    attempted = true;
+    const created = await docker(options, "POST", `/containers/create?name=${name}`, {
+      ...container,
+      Labels: { ...container.Labels, [PROXY_OWNER_LABEL]: owner },
+    });
+    if (created.status !== 201) throw new Error("Engine create failed");
+    const { Id, Warnings } = JSON.parse(created.data.toString("utf8"));
+    if (!CONTAINER_ID.test(Id ?? "") || Warnings?.length)
+      throw new Error("Engine did not confirm isolated resources");
+    await prepared.verify();
+    const started = await docker(options, "POST", `/containers/${Id}/start`);
+    if (started.status !== 204) throw new Error("Engine start failed");
+    finish(res, { status: 201, data: Buffer.from(JSON.stringify({ Id })) });
+  } catch (error) {
+    if (!attempted) await rm(path, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 interface Inspect {
@@ -172,6 +197,7 @@ async function inspect(options: EngineProxyOptions, target: string) {
   if (response.status !== 200) throw new Error("Unable to verify sandbox");
   const found: Inspect = JSON.parse(response.data.toString("utf8"));
   const labels = found?.Config?.Labels;
+  const owner = labels?.[PROXY_OWNER_LABEL];
   if (
     !found?.Id ||
     !CONTAINER_ID.test(found.Id) ||
@@ -182,10 +208,16 @@ async function inspect(options: EngineProxyOptions, target: string) {
     found.Image !== options.image ||
     labels?.[SANDBOX_LABEL] !== "1" ||
     !OWNER_ID.test(labels[OWNER_LABEL] ?? "") ||
-    !CONTAINER_ID.test(labels[PROXY_OWNER_LABEL] ?? "")
+    !owner ||
+    !CONTAINER_ID.test(owner)
   )
     refuse();
-  return { id: found.Id, owner: labels[PROXY_OWNER_LABEL], state: found.State?.Status };
+  return {
+    id: found.Id,
+    name: found.Name.slice(1),
+    owner,
+    state: found.State?.Status,
+  };
 }
 
 function finish(res: ServerResponse, outcome: { status: number; data: Buffer }) {
@@ -218,7 +250,24 @@ async function listTerminal(options: EngineProxyOptions, path: string) {
   return { status: response.status, data: Buffer.from(JSON.stringify(matching)) };
 }
 
-async function dispatch(options: EngineProxyOptions, req: IncomingMessage, res: ServerResponse) {
+const INFO_FIELDS = [
+  "OSType",
+  "CgroupDriver",
+  "CgroupVersion",
+  "SecurityOptions",
+  "CpuCfsQuota",
+  "CpuCfsPeriod",
+  "MemoryLimit",
+  "SwapLimit",
+  "PidsLimit",
+] as const;
+
+async function dispatch(
+  options: EngineProxyOptions,
+  launching: Set<string>,
+  req: IncomingMessage,
+  res: ServerResponse,
+) {
   const owner = ownerHash(req);
   const path = requestPath(req);
   const method = req.method;
@@ -228,18 +277,33 @@ async function dispatch(options: EngineProxyOptions, req: IncomingMessage, res: 
     path.startsWith(createPrefix) &&
     SANDBOX_NAME.test(path.slice(createPrefix.length))
   ) {
-    finish(res, await docker(options, method, path, await createBody(req, options, owner)));
+    const name = path.slice(createPrefix.length);
+    if (launching.has(name)) refuse();
+    launching.add(name);
+    try {
+      await launch(options, req, res, owner, name);
+    } finally {
+      launching.delete(name);
+    }
     return;
   }
   if (hasBody(req)) refuse();
-  if (
-    method === "GET" &&
-    ["/info", `/images/${encodeURIComponent(options.image)}/json`].includes(path)
-  ) {
+  if (method === "GET" && path === "/info") {
+    const result = await docker(options, method, path);
+    if (result.status !== 200) finish(res, result);
+    else {
+      const info = JSON.parse(result.data.toString("utf8"));
+      const data = Buffer.from(
+        JSON.stringify(Object.fromEntries(INFO_FIELDS.map((key) => [key, info[key]]))),
+      );
+      finish(res, { status: 200, data });
+    }
+    return;
+  }
+  if (method === "GET" && path === `/images/${encodeURIComponent(options.image)}/json`) {
     finish(res, await docker(options, method, path));
     return;
   }
-
   if (method === "GET" && path === `/containers/json?${LIST_QUERY}`) {
     finish(res, await listTerminal(options, path));
     return;
@@ -249,21 +313,30 @@ async function dispatch(options: EngineProxyOptions, req: IncomingMessage, res: 
   const target = match?.[1];
   const operation = match?.[2];
   if (!target || (!CONTAINER_ID.test(target) && !SANDBOX_NAME.test(target))) refuse();
-  const ownedAction =
-    method === "POST" &&
-    CONTAINER_ID.test(target) &&
-    (operation === "/start" || operation === "/wait?condition=not-running");
   const ownedDelete = method === "DELETE" && operation === "?force=true&v=true";
   const cleanTerminal = method === "DELETE" && CONTAINER_ID.test(target) && operation === "?v=true";
-  if (!ownedAction && !ownedDelete && !cleanTerminal) refuse();
+  if (!ownedDelete && !cleanTerminal) refuse();
+  if (launching.has(target)) {
+    res.writeHead(409).end();
+    return;
+  }
   const found = await inspect(options, target);
   if (!found) {
+    if (ownedDelete && SANDBOX_NAME.test(target))
+      await rm(vault(options, owner, target), { recursive: true, force: true });
     res.writeHead(404).end();
+    return;
+  }
+  if (launching.has(found.name)) {
+    res.writeHead(409).end();
     return;
   }
   if (cleanTerminal ? found.state !== "exited" && found.state !== "dead" : found.owner !== owner)
     refuse();
-  finish(res, await docker(options, method, `/containers/${found.id}${operation}`));
+  const removed = await docker(options, method, `/containers/${found.id}${operation}`);
+  if (removed.status === 204 || removed.status === 404)
+    await rm(vault(options, found.owner, found.name), { recursive: true, force: true });
+  finish(res, removed);
 }
 
 async function attach(
@@ -297,7 +370,7 @@ async function attach(
   const fail = () =>
     client.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
   client.once("close", () => upstream.destroy());
-  upstream.once("error", fail);
+  upstream.on("error", fail);
   upstream.setTimeout(ENGINE_TIMEOUT_MS, () =>
     upstream.destroy(new Error("Engine attach timed out")),
   );
@@ -316,7 +389,7 @@ async function attach(
       return;
     }
     stream.setTimeout(0);
-    stream.once("error", () => client.destroy());
+    stream.on("error", () => client.destroy());
     stream.once("close", () => client.end());
     client.once("close", () => stream.destroy());
     client.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n");
@@ -330,19 +403,19 @@ async function attach(
 export function createEngineProxy(options: EngineProxyOptions) {
   if (
     !SHA256.test(options.image) ||
-    ![options.socket, options.packageDirectory, options.laneDirectory].every(
-      (path) => isAbsolute(path) && path !== "/",
-    )
+    ![options.socket, options.stateDirectory].every((path) => isAbsolute(path) && path !== "/")
   )
     throw new Error("Invalid Engine proxy settings");
+  const launching = new Set<string>();
   const server = createServer(
     { requestTimeout: ENGINE_TIMEOUT_MS, maxHeaderSize: 4096 },
     (req, res) => {
-      void dispatch(options, req, res).catch((error: unknown) => {
+      void dispatch(options, launching, req, res).catch((error: unknown) => {
         res.writeHead(error instanceof Refused ? 403 : 502, { Connection: "close" }).end();
       });
     },
   );
+  server.maxRequestsPerSocket = 1;
   server.on("upgrade", (req, stream, head) => {
     stream.on("error", () => stream.destroy());
     void attach(options, req, stream, head).catch(() => {

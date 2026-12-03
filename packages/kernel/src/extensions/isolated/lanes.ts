@@ -42,7 +42,7 @@ export type BrokerCall = (
 ) => Promise<unknown>;
 
 export interface IsolatedLaneOptions {
-  sandbox: Omit<ExtensionSandboxOptions, "signal">;
+  sandbox: Omit<ExtensionSandboxOptions, "signal" | "stagingDir" | "sandboxId">;
   entry: string;
   manifest: StaticExtensionManifest;
   configSchemas?: unknown;
@@ -674,6 +674,7 @@ export class IsolatedLanes {
         if (!postgresSocket) throw new IsolatedRpcError("refused");
         gate = await startPostgresGate({
           directory: this.options.socketDir,
+          sandboxId: nonce,
           upstreamSocket: postgresSocket,
           login: this.options.credential.login,
           database: this.options.credential.database,
@@ -682,6 +683,8 @@ export class IsolatedLanes {
       }
       const sandbox = await startExtensionSandbox({
         ...sandboxOptions,
+        stagingDir: this.options.socketDir,
+        sandboxId: nonce,
         ...(gate && { postgresSocket: gate.socket }),
         signal: admission,
       });

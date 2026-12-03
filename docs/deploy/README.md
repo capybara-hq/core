@@ -833,29 +833,33 @@ the serving images. Later release runs publish it automatically.
 With the operator's separate Engine access, pull the release image onto the dedicated Engine by
 the reviewed manifest digest and inspect the local image ID for that Engine's architecture.
 Set `CAPYBARA_VERSION` to the release version and `CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID` to that
-local `sha256:…` image ID. Keep the proxy's own Compose runtime image on the same release version.
+local `sha256:…` image ID. Set `CAPYBARA_EXTENSION_GUARD_DIGEST` to the reviewed image index
+digest with a leading `@` to pin the guard image too.
 
-The Compose `extension-isolation` profile starts the released guard and HAProxy frontend on
-internal networks. Only the guard mounts the dedicated Engine Unix socket. Set
-`CAPYBARA_EXTENSION_ENGINE_SOCKET` and `CAPYBARA_EXTENSION_ENGINE_SOCKET_GID` to its host
-path and group. Start the proxy with `docker compose --profile extension-isolation up -d
-extension-engine-proxy`. It publishes no host port. The existing device sandbox proxy remains
-a separate service on its own network.
+Add the release's `compose.extension-isolation.yaml` to the production Compose files and use
+the `extension-isolation` profile. Only the guard mounts the dedicated Engine Unix socket.
+Set `CAPYBARA_EXTENSION_ENGINE_SOCKET` and `CAPYBARA_EXTENSION_ENGINE_SOCKET_GID` to its host
+path and numeric group. Start the `extension-engine-proxy` service. The proxy publishes no host
+port. The device sandbox proxy remains a separate service on its own network.
+
+Set `CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY` to a short, canonical, guard-owned host
+directory, with `stage` and `binds` on a single filesystem. Provision the parent and `binds`
+as guard-owned mode 0755. Provision `stage` as guard-owned, group 10001 and mode 0770. Mount
+only `stage` into the kernel roles at its host path. Verify the effective IDs and group
+access under the Docker daemon's namespace mapping. The dedicated daemon must traverse the
+bind directories. Keep all ancestor directories immutable to the kernel identity.
 
 Set these fields on the serving roles through the deployment override.
 
 - `extensionHost.isolation.engineUrl` is the private HTTP origin `http://extension-engine-proxy:2375`.
 - `extensionHost.isolation.image` is the same immutable image ID the guard uses.
-- `extensionHost.isolation.socketDir` is a short absolute directory writable by the kernel and
-  visible at the same path to the daemon. Configure its parent with
-  `CAPYBARA_EXTENSION_LANE_DIRECTORY` for the guard. The kernel creates private per-lane socket paths.
+- `extensionHost.isolation.socketDir` is the absolute path of `stage`. The kernel places a
+  short-lived package archive and the private per-lane PostgreSQL socket in this directory.
 - `extensionHost.isolation.postgresSocket` is the upstream PostgreSQL Unix socket on the same
   database as the dedicated logins. The kernel verifies that database and mounts only its
   per-lane gateway socket into each workload.
-- `extensionHost.dir` is a per-replica cache at the same absolute path on the kernel and daemon,
-  under `CAPYBARA_EXTENSION_PACKAGE_DIRECTORY`. The mapped sandbox user needs read access to
-  the verified package tree. Give write access to the kernel operator and kernel process only.
-  The guard reads the two provisioned roots and the runtime mounts each snapshot read-only.
+- `extensionHost.dir` is a per-replica cache private to the kernel. The guard only
+  sees the staged transport files. The runtime sees the guarded package snapshot read-only.
 
 For a local declaration, set `extensions` to the intentionally packaged `.tgz` paths or file URLs.
 The kernel captures the archive bytes and stages reviewed files in its digest-addressed package cache.
@@ -877,8 +881,12 @@ gates. Periodic reconciliation revalidates cached grants, including idle ones.
 #### Engine API policy
 
 The HAProxy frontend admits the versioned HTTP methods and paths below. The guard checks request
-parameters, reconstructs the fixed sandbox create request and verifies Engine ownership before
-container operations. The supervisor keeps a private process capability. Its digest lives in
+parameters, constructs the fixed sandbox create request and verifies Engine ownership before
+container operations. The guard validates the stage archive digest, unpacks it into its own
+filesystem subtree and atomically publishes the digest directory. It moves the named PostgreSQL
+socket into a private lane directory and takes ownership of that inode. Socket connect permissions
+remain usable by the mapped workload. The kernel cannot replace entries in the bind directories.
+The guard rechecks type, ownership and canonical paths before create and immediately before start. The supervisor keeps a private process capability. Its digest lives in
 the container labels so a guard restart preserves ownership checks. The Engine socket is local
 to the guard, and the dedicated Engine runs extension workloads only.
 
@@ -886,8 +894,8 @@ to the guard, and the dedicated Engine runs extension workloads only.
 | --- | --- |
 | `GET /info`, `GET /images/<image>/json` | Allow the daemon capability probe and inspection of the configured image ID or digest. |
 | `GET /containers/json` | Require `all=true`, the `com.capybara.extension-sandbox=1` label filter, and the `exited` and `dead` status filters. |
-| `POST /containers/create` | Require the generated `capybara-extension-<uuid>` name and sandbox labels. Allow the pinned runtime image, fixed entrypoint and UID, and the runner's namespaces, read-only filesystem, seccomp, resource limits and no network. Allow only the read-only, non-recursive reviewed package and exact per-lane PostgreSQL socket binds under operator-provisioned roots. Reject extra mounts, devices, capabilities, host namespaces, restart policies and environment overrides. |
-| `POST /containers/<id>/attach`, `POST /containers/<id>/start`, `POST /containers/<id>/wait` | Allow only IDs owned by the requesting supervisor. Forward the private attach upgrade. Wait allows the `not-running` condition. |
+| `POST /containers/create` | Require a generated `capybara-extension-<uuid>` name, archive digest, supervisor incarnation and optional PostgreSQL port. The guard accepts only that bounded JSON shape. It builds the fixed request with the pinned image, UID, entrypoint, security and resource settings, and read-only non-recursive binds from its protected vault. The guard creates and starts the container before returning its ID. |
+| `POST /containers/<id>/attach` | Require a private attach upgrade with the exact stream query and an ID owned by that supervisor. |
 | `DELETE /containers/<id>` | Permit `force=true&v=true` only for the requesting supervisor's own sandbox ID or the generated name if the create response was lost. Allow `v=true` without force for labelled terminal sandboxes during startup cleanup. |
 
 Use the [Docker Engine v1.44 API reference](https://docs.docker.com/reference/api/engine/version/v1.44/)

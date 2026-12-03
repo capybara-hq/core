@@ -101,14 +101,36 @@ export function checkComposeHaproxy(
   return findings;
 }
 
+export function checkHaproxyImagePin(file: string, service: string): Finding[] {
+  const text = readFileSync(file, "utf8");
+  const lines = text.split("\n");
+  const start = lines.indexOf(`  ${service}:`);
+  const following = start < 0 ? [] : lines.slice(start + 1);
+  const end = following.findIndex((line) => /^(?: {2}\S|\S)/.test(line));
+  const serviceLines = end < 0 ? following : following.slice(0, end);
+  const image = serviceLines.findIndex((line) => /^ {4}image:/.test(line));
+  if (/^ {4}image: haproxy:[\w.-]+@sha256:[a-f0-9]{64}$/.test(serviceLines[image] ?? "")) return [];
+  return [
+    {
+      file,
+      line: image < 0 ? Math.max(1, start + 1) : start + image + 2,
+      rule: "compose-haproxy-image-pin",
+      message: `${service} must pin its HAProxy image by sha256 digest`,
+    },
+  ];
+}
+
 export function checkComposeHaproxyRepo(root: string): Finding[] {
   const compose = join(root, "docker/compose.yaml");
+  const isolation = join(root, "docker/compose.extension-isolation.yaml");
   return [
     ...checkComposeHaproxy(compose, join(root, "docker/sandbox-proxy/haproxy.cfg")),
+    ...checkHaproxyImagePin(compose, "sandbox-proxy"),
     ...checkComposeHaproxy(
-      compose,
+      isolation,
       join(root, "docker/extension-engine-proxy/haproxy.cfg"),
       "extension-engine-proxy-haproxy",
     ),
+    ...checkHaproxyImagePin(isolation, "extension-engine-proxy"),
   ];
 }

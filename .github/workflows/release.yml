@@ -436,5 +436,6 @@ jobs:
           notes="Images: ghcr.io/capybara-hq/capybara-{api,worker,gateway,web}:$VERSION
           Isolated extension runtime: ghcr.io/capybara-hq/capybara-extension-runtime:$VERSION
           Compose: https://github.com/$REPO/blob/$tag/docker/compose.yaml
+          Isolation overlay: https://github.com/$REPO/blob/$tag/docker/compose.extension-isolation.yaml
           Changes: see the CHANGELOG.md of each package at this tag."
           gh release create "$tag" "${args[@]}" --notes "$notes"

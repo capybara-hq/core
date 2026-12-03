@@ -214,7 +214,8 @@ export const CHECKS: readonly CheckEntry[] = [
     cli: "compose-haproxy",
     ciMode: "full",
     reason: CHEAP,
-    description: "The compose sandbox profile and the haproxy config agree.",
+    description:
+      "Compose pins both HAProxy images and their inline configs match the checked copies.",
     inAll: true,
   },
   {

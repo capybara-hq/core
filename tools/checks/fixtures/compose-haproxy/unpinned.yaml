@@ -1,0 +1,3 @@
+services:
+  extension-engine-proxy:
+    image: haproxy:3.2-alpine

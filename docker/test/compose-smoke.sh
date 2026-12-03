@@ -98,7 +98,7 @@ printf '%s\n' "$PW" >"$PW_FILE"
 printf 'services:\n  postgres:\n    image: postgres:14\n' >"$TMP/pg14.yaml"
 
 echo "==> compose config: published ports and networks"
-dc --profile extension-isolation config --format json >"$TMP/config.json"
+dc config --format json >"$TMP/config.json"
 # Only web publishes a port in the default deployment.
 PUBLISHED="$(node -e '
 const cfg = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
@@ -123,6 +123,11 @@ for (const role of ["api", "worker", "gateway"]) {
 console.log(`${on("frontend")} | ${on("objectstore")} | ${on("devices")} | ${nets(cfg.services.web).join(",")} | ${on("sandbox")}`);
 ' "$TMP/config.json")"
 [ "$NETS" = "api web | seaweedfs-s3 web | gateway web | devices,frontend,objectstore | api gateway sandbox-proxy worker" ] || fail "networks: $NETS"
+CAPYBARA_EXTENSION_ENGINE_SOCKET_GID=999 \
+CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID="sha256:$(printf '%064d' 0)" \
+CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY=/opt/capybara/isolation \
+CAPYBARA_EXTENSION_ENGINE_SOCKET=/run/capybara-extension-docker/docker.sock \
+dc -f "$ROOT/docker/compose.extension-isolation.yaml" --profile extension-isolation config --format json > "$TMP/isolation-config.json"
 # The guard is on an isolated backend network. Only it receives the extension Engine socket.
 node -e '
 const assert = require("node:assert/strict");
@@ -133,13 +138,19 @@ const on = (network) => Object.entries(services)
 assert.deepEqual(on("extension-engine"), ["api", "extension-engine-proxy", "gateway", "worker"]);
 assert.deepEqual(on("extension-engine-backend"), ["extension-engine-guard", "extension-engine-proxy"]);
 assert.match(services["extension-engine-guard"].image, /capybara-extension-runtime:test$/);
+for (const name of ["extension-engine-guard", "extension-engine-proxy"]) {
+  assert.equal((services[name].ports ?? []).length, 0, name);
+  assert.equal(services[name].read_only, true, name);
+  assert.deepEqual(services[name].cap_drop, ["ALL"], name);
+}
+assert.ok(services["extension-engine-guard"].group_add.includes("999"));
 for (const [name, service] of Object.entries(services)) {
   const ownsSocket = (service.volumes ?? []).some(
     ({ target }) => target === "/run/extension-engine/engine.sock",
   );
   assert.equal(ownsSocket, name === "extension-engine-guard", name);
 }
-' "$TMP/config.json"
+' "$TMP/isolation-config.json"
 
 
 if [ "${SKIP_BUILD:-}" != "1" ]; then

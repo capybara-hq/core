@@ -1,7 +1,11 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { checkComposeHaproxy, checkComposeHaproxyRepo } from "../src/compose-haproxy.js";
+import {
+  checkComposeHaproxy,
+  checkComposeHaproxyRepo,
+  checkHaproxyImagePin,
+} from "../src/compose-haproxy.js";
 
 const dir = fileURLToPath(new URL("../fixtures/compose-haproxy/", import.meta.url));
 const cfg = join(dir, "haproxy.cfg");
@@ -28,12 +32,17 @@ describe("checkComposeHaproxy", () => {
     expect(f.map((x) => x.rule)).toEqual(["compose-haproxy-missing"]);
   });
 
-  it("requires both copies in the repository's compose file", () => {
+  it("requires both copies and pinned HAProxy images in the repository", () => {
     expect(
       checkComposeHaproxy(join(dir, "clean.yaml"), cfg, "extension-engine-proxy-haproxy").map(
         (finding) => finding.rule,
       ),
     ).toEqual(["compose-haproxy-missing"]);
+    expect(
+      checkHaproxyImagePin(join(dir, "unpinned.yaml"), "extension-engine-proxy").map(
+        ({ rule }) => rule,
+      ),
+    ).toEqual(["compose-haproxy-image-pin"]);
     expect(checkComposeHaproxyRepo(repoRoot)).toEqual([]);
   });
 });

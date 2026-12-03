@@ -1,0 +1,102 @@
+# Opt in with this overlay so ordinary Compose loads need no dedicated Engine settings.
+services:
+  api:
+    networks: [extension-engine]
+  worker:
+    networks: [extension-engine]
+  gateway:
+    networks: [extension-engine]
+  extension-engine-proxy:
+    profiles: ["extension-isolation"]
+    image: haproxy:3.2-alpine@sha256:254e6370f01cd654e0744edf607c67f33777c1b6a9dc0d4b28bcba7171460122
+    user: "99:99"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    pids_limit: 32
+    depends_on:
+      extension-engine-guard:
+        condition: service_started
+        restart: true
+    environment:
+      EXTENSION_ENGINE_GUARD: extension-engine-guard:2376
+    configs:
+      - source: extension-engine-proxy-haproxy
+        target: /usr/local/etc/haproxy/haproxy.cfg
+    networks: [extension-engine, extension-engine-backend]
+
+  extension-engine-guard:
+    profiles: ["extension-isolation"]
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-extension-runtime:${CAPYBARA_VERSION:? Set the approved release version}${CAPYBARA_EXTENSION_GUARD_DIGEST:-}
+    entrypoint: ["node", "/app/dist/extensions/isolated/engine-proxy-main.js"]
+    user: "0:65534"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: ["ALL"]
+    # Move a staged Unix socket and take ownership once it is inside the protected bind vault.
+    cap_add: ["CHOWN"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 32
+    group_add: ["10001", "${CAPYBARA_EXTENSION_ENGINE_SOCKET_GID:?Set the dedicated Engine socket group}"]
+    environment:
+      EXTENSION_ENGINE_SOCKET: /run/extension-engine/engine.sock
+      EXTENSION_RUNTIME_IMAGE_ID: ${CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID:?Set the preloaded immutable runtime image ID}
+      EXTENSION_ENGINE_STATE_DIRECTORY: ${CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY:?Set the dedicated Engine state directory}
+    volumes:
+      - type: bind
+        source: ${CAPYBARA_EXTENSION_ENGINE_SOCKET:?Set the dedicated Engine socket}
+        target: /run/extension-engine/engine.sock
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY}
+        target: ${CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY}
+        bind:
+          create_host_path: false
+    networks: [extension-engine-backend]
+
+networks:
+  extension-engine:
+    internal: true
+  extension-engine-backend:
+    internal: true
+
+configs:
+  # Checked against docker/extension-engine-proxy/haproxy.cfg.
+  extension-engine-proxy-haproxy:
+    content: |
+      global
+        log stdout format raw local0 info
+        maxconn 512
+
+      defaults
+        mode http
+        log global
+        option httplog
+        option httpclose
+        timeout connect 3s
+        timeout client 30s
+        timeout server 30s
+        timeout tunnel 8h
+
+      frontend extension_engine
+        bind :2375
+        acl read method GET
+        acl writer method POST
+        acl delete method DELETE
+        acl probe path_reg ^/v1\.44/(info|images/[^/]+/json|containers/json)$$
+        acl create path -m str /v1.44/containers/create
+        acl task path_reg ^/v1\.44/containers/[a-f0-9]{64}/attach$$
+        acl remove path_reg ^/v1\.44/containers/([a-f0-9]{64}|capybara-extension-[a-f0-9-]{36})$$
+        http-request allow if read probe
+        http-request allow if writer create
+        http-request allow if writer task
+        http-request allow if delete remove
+        http-request deny deny_status 403
+        default_backend extension_engine_guard
+
+      backend extension_engine_guard
+        server guard "$$EXTENSION_ENGINE_GUARD"

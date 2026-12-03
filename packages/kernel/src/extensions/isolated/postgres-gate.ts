@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmod, lstat, mkdtemp, realpath, rm } from "node:fs/promises";
+import { chmod, lstat, realpath, rm } from "node:fs/promises";
 import { createConnection, createServer, type Socket } from "node:net";
 import { basename, isAbsolute, join } from "node:path";
 
@@ -18,6 +19,7 @@ export interface PostgresGateOptions {
   /** A kernel-owned local directory at the same absolute path on the daemon host. */
   directory: string;
   upstreamSocket: string;
+  sandboxId?: string;
   login: string;
   database: string;
   signal?: AbortSignal;
@@ -213,7 +215,7 @@ function forwardSession(
 
 /** The child gets a socket that permits only a single startup principal and database. */
 export async function startPostgresGate(options: PostgresGateOptions): Promise<PostgresGate> {
-  let directory: string | undefined;
+  let socket: string | undefined;
   const sessions = new Set<CloseSession>();
   const server = createServer((client) => {
     if (options.signal?.aborted || sessions.size >= MAX_CONNECTIONS) {
@@ -236,7 +238,7 @@ export async function startPostgresGate(options: PostgresGateOptions): Promise<P
         else resolve();
       });
       await Promise.all([stopServer, ...Array.from(sessions, (stop) => stop())]);
-      if (directory) await rm(directory, { recursive: true, force: true });
+      if (socket) await rm(socket, { force: true });
     })();
     return stopping;
   };
@@ -257,8 +259,10 @@ export async function startPostgresGate(options: PostgresGateOptions): Promise<P
       !(await lstat(options.upstreamSocket)).isSocket()
     )
       throw new Error("invalid PostgreSQL gate configuration");
-    directory = await mkdtemp(join(await realpath(options.directory), ".pg-"));
-    const socket = join(directory, name);
+    socket = join(
+      await realpath(options.directory),
+      `.pg-${options.sandboxId ?? randomUUID()}.${port}`,
+    );
     server.listen(socket);
     await once(server, "listening");
     server.on("error", abort);

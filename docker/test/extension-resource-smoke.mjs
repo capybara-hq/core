@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 const [isolatedRuntime, engineUrl, image, sharedDirectory] = process.argv.slice(2);
 assert(
   isolatedRuntime && engineUrl && image && sharedDirectory && process.platform === "linux",
-  "Run with the compiled isolated-runtime directory, private Engine proxy URL, image ID and guard package directory on Linux",
+  "Run with the compiled isolated-runtime directory, private Engine proxy URL, image ID and guard staging directory on Linux",
 );
 const { startExtensionSandbox } = await import(
   pathToFileURL(resolve(isolatedRuntime, "sandbox.js")).href
@@ -21,7 +21,7 @@ const sandboxes = [];
 let sequence = 0;
 
 async function launch(handle, entry = "index.mjs") {
-  const sandbox = await startExtensionSandbox({ engineUrl, image, packageRoot });
+  const sandbox = await startExtensionSandbox({ engineUrl, image, packageRoot, stagingDir: sharedDirectory, sandboxId: randomUUID() });
   sandboxes.push(sandbox);
   sandbox.stderr.on("data", (chunk) => process.stderr.write(chunk));
   const peer = new IsolatedRpcPeer(sandbox.output, sandbox.input, {

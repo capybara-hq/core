@@ -1,25 +1,22 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { lstat, opendir, realpath } from "node:fs/promises";
+import { lstat, opendir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { basename, isAbsolute, join } from "node:path";
 import { type Duplex, PassThrough, type Readable, type Writable } from "node:stream";
 import { HOST_PROVIDED_PACKAGES } from "@capybara-hq/plugin-sdk";
+import { packPackageTgz } from "../../packages/tgz.js";
+import { MAX_STAGED_ARCHIVE } from "./engine-binds.js";
 
 import {
   ATTACH_QUERY,
   CONTAINER_ID,
   EXTENSION_ENGINE_API,
   EXTENSION_ENGINE_OWNER_HEADER,
-  extensionContainerOptions,
   OWNER_ID,
   OWNER_LABEL,
-  POSTGRES_SOCKET,
   SANDBOX_LABEL,
-  SANDBOX_PACKAGE_ROOT,
-  SANDBOX_POSTGRES_DIR,
   SHA256,
-  sandboxBind,
 } from "./engine-policy.js";
 
 export { SANDBOX_POSTGRES_DIR } from "./engine-policy.js";
@@ -38,6 +35,8 @@ export interface ExtensionSandboxOptions {
   image: string;
   /** The verified package tree at the same absolute path on the daemon host. */
   packageRoot: string;
+  stagingDir: string;
+  sandboxId: string;
   /** Omit on metadata and read-only setup-check lanes. */
   postgresSocket?: string;
   /** Cancels admission only. The supervisor owns the resulting sandbox lifetime. */
@@ -290,11 +289,13 @@ async function verifiedPath(path: string, kind: "directory" | "socket"): Promise
   throw new ExtensionSandboxError(`The isolated runtime requires a real local ${kind}`);
 }
 
-/** A read-only bind still permits opening Unix sockets already present in the source tree. */
-async function assertPackageTree(root: string): Promise<void> {
+/** Stage only ordinary package files. Host dependencies resolve from the runtime image. */
+async function stagePackage(root: string, destination: string) {
   const trustedLinks = new Set(HOST_PROVIDED_PACKAGES.map((name) => join("node_modules", name)));
   const directories = [""];
+  const files = new Map<string, Uint8Array>();
   let paths = 0;
+  let size = 0;
   try {
     while (directories.length !== 0) {
       const directory = directories.pop() as string;
@@ -302,33 +303,24 @@ async function assertPackageTree(root: string): Promise<void> {
         if (++paths > MAX_PACKAGE_PATHS) throw new Error("too many package paths");
         const path = join(directory, entry.name);
         if (entry.isDirectory()) directories.push(path);
-        else if (!entry.isFile() && !(entry.isSymbolicLink() && trustedLinks.has(path))) {
+        else if (entry.isFile()) {
+          const data = await readFile(join(root, path));
+          size += data.length;
+          if (size > MAX_STAGED_ARCHIVE) throw new Error("package too large");
+          files.set(path, data);
+        } else if (!(entry.isSymbolicLink() && trustedLinks.has(path))) {
           throw new Error("special package file");
         }
       }
     }
+    const archive = await packPackageTgz(files);
+    await writeFile(destination, archive, { flag: "wx", mode: 0o640 });
+    return createHash("sha256").update(archive).digest("hex");
   } catch {
     throw new ExtensionSandboxError(
       "The isolated package tree must contain only reviewed package files",
     );
   }
-}
-
-async function mounts(options: ExtensionSandboxOptions) {
-  const packageRoot = await verifiedPath(options.packageRoot, "directory");
-  await assertPackageTree(packageRoot);
-  const list = [sandboxBind(packageRoot, SANDBOX_PACKAGE_ROOT)];
-  if (options.postgresSocket !== undefined) {
-    const source = await verifiedPath(options.postgresSocket, "socket");
-    const name = basename(source);
-    const match = POSTGRES_SOCKET.exec(name);
-    if (!match || Number(match[1]) > 65535)
-      throw new ExtensionSandboxError(
-        "The isolated runtime requires a dedicated PostgreSQL socket",
-      );
-    list.push(sandboxBind(source, `${SANDBOX_POSTGRES_DIR}/${name}`));
-  }
-  return list;
 }
 
 /** Docker attach adds its own 8-byte stdout/stderr envelope around the private protocol. */
@@ -382,27 +374,36 @@ export async function startExtensionSandbox(
   if (options.signal?.aborted)
     throw new ExtensionSandboxError("Extension sandbox admission was cancelled");
   const engine = new Engine(options.engineUrl);
-  const fsMounts = await mounts(options);
-  const name = `capybara-extension-${randomUUID()}`;
-  await checkEngine(engine, options.image, options.signal);
-  let id = name;
+  if (!OWNER_ID.test(options.sandboxId))
+    throw new ExtensionSandboxError("Invalid isolated sandbox identity");
+  const name = `capybara-extension-${options.sandboxId}`;
+  const path = join(await verifiedPath(options.stagingDir, "directory"), `${name}.tgz`);
+  const port =
+    options.postgresSocket &&
+    /^\.pg-[a-f0-9-]{36}\.([1-9][0-9]{0,4})$/.exec(basename(options.postgresSocket))?.[1];
+  if (
+    options.postgresSocket &&
+    (!port ||
+      Number(port) > 65535 ||
+      options.postgresSocket !== join(options.stagingDir, `.pg-${options.sandboxId}.${port}`))
+  )
+    throw new ExtensionSandboxError("Invalid isolated PostgreSQL staging socket");
+  const digest = await stagePackage(await verifiedPath(options.packageRoot, "directory"), path);
+  let launching = false;
   let channel: Duplex | undefined;
   try {
-    const created = await engine.json<{ Id?: string; Warnings?: string[] | null }>(
+    await checkEngine(engine, options.image, options.signal);
+    launching = true;
+    const created = await engine.json<{ Id?: string }>(
       "POST",
       `/containers/create?name=${name}`,
       [201],
-      extensionContainerOptions(options.image, fsMounts, SANDBOX_OWNER),
+      { digest, incarnation: SANDBOX_OWNER, ...(port && { postgresPort: port }) },
       options.signal,
     );
     if (!created?.Id || !CONTAINER_ID.test(created.Id))
       throw new ExtensionSandboxError("The Docker daemon did not create a valid sandbox");
-    id = created.Id;
-    if (created.Warnings?.length)
-      throw new ExtensionSandboxError(
-        "The Docker daemon warned about the isolation or resource settings",
-      );
-    channel = await engine.attach(id, options.signal);
+    channel = await engine.attach(created.Id, options.signal);
     const transport = channel;
     const output = new PassThrough();
     const stderr = new PassThrough();
@@ -414,7 +415,6 @@ export async function startExtensionSandbox(
         output.end();
         stderr.end();
       });
-    await engine.json("POST", `/containers/${id}/start`, [204], undefined, options.signal);
     let disconnected = false;
     let removal: Promise<void> | undefined;
     return {
@@ -428,7 +428,7 @@ export async function startExtensionSandbox(
           stop.abort();
           transport.destroy();
         }
-        removal ??= engine.remove(id).catch((error: unknown) => {
+        removal ??= engine.remove(name).catch((error: unknown) => {
           // A transport disconnection does not confirm removal. Keep the same identity for retry.
           removal = undefined;
           throw error;
@@ -438,11 +438,14 @@ export async function startExtensionSandbox(
     };
   } catch (error) {
     channel?.destroy();
+    if (!launching) throw error;
     try {
-      await engine.remove(id);
+      await engine.remove(name);
     } catch {
-      throw new ExtensionSandboxUnconfirmedCleanupError(() => engine.remove(id));
+      throw new ExtensionSandboxUnconfirmedCleanupError(() => engine.remove(name));
     }
     throw error;
+  } finally {
+    await rm(path, { force: true }).catch(() => undefined);
   }
 }
