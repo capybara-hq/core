@@ -1,5 +1,17 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.163
+
+### Patch Changes
+
+- 2b7245e: Provision individually authenticated database logins and scoped schema ownership for extensions.
+- de8ff1c: Refresh the official marketplace and sandbox build pins to the published Collab durable-effects
+  release. Verify the exact bootstrap packages and rehearse the enforcement cutover.
+- Updated dependencies [2b7245e]
+- Updated dependencies [838306d]
+- Updated dependencies [de8ff1c]
+  - @capybara-hq/kernel@0.1.0-rc.135
+
 ## 0.1.0-rc.162
 
 ### Patch Changes
