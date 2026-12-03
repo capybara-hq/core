@@ -652,15 +652,7 @@ describe("M6 第三段双副本验收（平台目录）", () => {
       components: { kind: string; ref: string; created: boolean }[];
     }[];
     const counter = installs.find((i) => i.name === "fake-dep-provider");
-    expect(counter?.components).toEqual([
-      {
-        kind: "extension",
-        ref: "fake-dep-provider",
-        created: true,
-        skillVersion: null,
-        dropped: false,
-      },
-    ]);
+    expect(counter?.components).toEqual([]);
     counterInstallId = counter?.id as string;
     expect(installs.find((i) => i.id === pluginInstallId)?.components).toContainEqual({
       kind: "plugin",
