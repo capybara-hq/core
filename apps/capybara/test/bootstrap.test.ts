@@ -12,7 +12,8 @@ import {
   type TestContainer,
   type TestS3,
 } from "@capybara-hq/testing";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import * as bootstrapManifests from "../../../packages/kernel/src/extensions/bootstrap-extra.js";
 import { skillPlugin } from "../../../packages/kernel/test/catalog/packages.js";
 import { bootstrapDirOf, bootstrapExtraManifestOf } from "../src/commands/bootstrap.js";
 import {
@@ -23,6 +24,7 @@ import {
   packFakeBootstrapDir,
   REPO_ROOT,
   runCli,
+  runCliInProcess,
 } from "./support/cli.js";
 
 let pg: TestContainer;
@@ -254,7 +256,15 @@ describe("capybara bootstrap with a declarative entry (second pass)", () => {
         ]),
       ),
     );
-    const r = await runCli(["bootstrap", "--dir", dir2, "--manifest", manifest], {
+    // Substitute the image manifest for this test only. The CLI still checks that the
+    // installed store matches an exact pin before its setup can run in-process.
+    const loadManifest = bootstrapManifests.loadBootstrapManifest;
+    const builtin = vi
+      .spyOn(bootstrapManifests, "loadBootstrapManifest")
+      .mockImplementation((options) =>
+        loadManifest({ ...options, manifestFile: options.manifestFile ?? boot.manifest }),
+      );
+    const r = await runCliInProcess(["bootstrap", "--dir", dir2, "--manifest", manifest], {
       ...env(),
       CAPYBARA_DB__URL: pg2.url,
       CAPYBARA_EXTENSION_CONFIG: JSON.stringify({
@@ -267,7 +277,7 @@ describe("capybara bootstrap with a declarative entry (second pass)", () => {
           forcePathStyle: true,
         },
       }),
-    });
+    }).finally(() => builtin.mockRestore());
     expect(r.code, r.stderr).toBe(0);
     expect(r.stdout).toContain(`${A} ${A_V}: installed\n`);
     expect(r.stdout).toContain(`${B} ${B_V}: installed\n`);
