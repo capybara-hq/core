@@ -28,6 +28,7 @@ const ALL: Record<KernelQueueName, true> = {
   "cap-connector-tools": true,
   "cap-template-connectors": true,
   "cap-device-service-events": true,
+  "cap-external-calls": true,
 };
 
 describe("KernelQueueName", () => {

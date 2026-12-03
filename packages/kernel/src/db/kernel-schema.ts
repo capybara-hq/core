@@ -1,6 +1,7 @@
 import type {
   CacheWriteByTtl,
   ConversationSource,
+  ExternalConversationState,
   FileSystemHandle,
   GitHostEntry,
   ParsedTheme,
@@ -485,7 +486,8 @@ export interface ConversationsTable {
   create_request_hash: ColumnType<string | null, string | null | undefined, string | null>;
   id: string;
   org_id: string;
-  agent_id: string;
+  /** 0227: null exactly when `kind` is 'external' (`conversations_external_shape`). */
+  agent_id: string | null;
   account_id: string;
   title: string | null;
   last_seq: Int8;
@@ -541,6 +543,30 @@ export interface ConversationsTable {
   project_name: ColumnType<string | null, string | null | undefined, never>;
   /** 0133: the absolute path the bound project resolved to at creation; null: free mode. */
   project_path: ColumnType<string | null, string | null | undefined, never>;
+  /** 0227: the target an external conversation is held with (set once); null for other kinds. */
+  external: ColumnType<ExternalRef | null, string | null | undefined, never>;
+  /** 0227: what the target last reported (external conversations; 'idle' for the others). */
+  external_state: ColumnType<
+    ExternalConversationState,
+    ExternalConversationState | undefined,
+    ExternalConversationState
+  >;
+  /**
+   * 0227: the highest `external_user_message.deliverySeq` handed to the target; -1 (written only
+   * by the kernel) once the conversation's `start` was dropped after its retries.
+   */
+  external_delivered_seq: Int8;
+}
+
+/** `conversations.external` (0227): the `conversation-target@1` target of an external conversation. */
+export interface ExternalRef {
+  /** The extension that provides the target. */
+  extension: string;
+  targetKey: string;
+  /** The target's label as written at creation. */
+  label: string;
+  /** The options chosen for the start on the new conversation page (absent: none recorded). */
+  options?: { model?: string; effort?: string; mode?: string };
 }
 
 /** 0060: an org's order of file-preview@1 previewers (UI refresh B Task 11). */
@@ -612,8 +638,11 @@ export interface ConversationSubject {
   title: string;
 }
 
-/** chat; eval (a hidden full-run replay conversation); subagent (0053: a sub-agent's conversation). */
-export type ConversationKind = "chat" | "eval" | "subagent";
+/**
+ * chat; eval (a hidden full-run replay conversation); subagent (0053: a sub-agent's conversation);
+ * external (0227: mirrored from a `conversation-target@1` target; no agent, never a run).
+ */
+export type ConversationKind = "chat" | "eval" | "subagent" | "external";
 
 /** 0006_conversations.sql: append-only conversation event log. */
 export interface ConversationEventsTable {

@@ -541,6 +541,7 @@ describe("a new conversation's first message", () => {
     [`GET ${ORG}/agents`]: () => json(200, AGENTS),
     [`GET ${ORG}/models`]: () => json(200, MODELS),
     [`GET ${ORG}/devices`]: () => json(200, DEVICES),
+    [`GET ${ORG}/conversation-targets`]: () => json(200, { targets: [] }),
     [`GET ${ORG}/devices/e1/projects`]: () =>
       json(200, { projects: [], hidden: 0, mode: "auto", base: "/Users/o", supported: true }),
     [`GET ${ORG}/conversation-permission-preview?deviceId=e1`]: () =>

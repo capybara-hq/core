@@ -1331,3 +1331,57 @@ describe("openConversationStream: tool drafts", () => {
     expect(shown().drafts[0]?.tools[0]).toMatchObject({ input: "ab", inputTruncated: true });
   });
 });
+
+describe("external conversations' live drafts (external_draft)", () => {
+  const stored = (seq: number, messageId: string, text: string) =>
+    ev(seq, "external_message", { messageId, role: "assistant", text }, null);
+
+  it("an external_draft sets the draft of its messageId to the full text (the longer frame replaces)", () => {
+    let s = reduceChat(initialChatState, {
+      kind: "external_draft",
+      messageId: "m1",
+      text: "Hel",
+    });
+    expect(s.externalDrafts).toEqual({ m1: "Hel" });
+    s = reduceChat(s, { kind: "external_draft", messageId: "m1", text: "Hello" });
+    s = reduceChat(s, { kind: "external_draft", messageId: "m2", text: "other" });
+    expect(s.externalDrafts).toEqual({ m1: "Hello", m2: "other" });
+  });
+
+  it("the stored external_message replaces its draft, and a late frame for it is ignored", () => {
+    let s = reduceChat(initialChatState, { kind: "external_draft", messageId: "m1", text: "Hel" });
+    s = reduceChat(s, { kind: "events", events: [stored(1, "m1", "Hello")] });
+    expect(s.externalDrafts).toEqual({});
+    s = reduceChat(s, { kind: "external_draft", messageId: "m1", text: "Hell" });
+    expect(s.externalDrafts).toEqual({});
+  });
+
+  it("openConversationStream hands an `external_draft` frame to onExternalDraft", () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const onExternalDraft = vi.fn();
+    openConversationStream("o1", "c1", 0, {
+      onEvent: vi.fn(),
+      onDelta: vi.fn(),
+      onExternalDraft,
+    });
+    const es = FakeEventSource.instances.at(-1);
+    es?.emit("external_draft", { messageId: "m1", text: "Hel" });
+    es?.emit("external_draft", { text: "no id" });
+    expect(onExternalDraft).toHaveBeenCalledTimes(1);
+    expect(onExternalDraft).toHaveBeenCalledWith({ messageId: "m1", text: "Hel" });
+  });
+
+  it("a notification-only stream (eventsOnly) ignores external drafts", () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const onExternalDraft = vi.fn();
+    openConversationStream(
+      "o1",
+      "c1",
+      0,
+      { onEvent: vi.fn(), onDelta: vi.fn(), onExternalDraft },
+      { eventsOnly: true },
+    );
+    FakeEventSource.instances.at(-1)?.emit("external_draft", { messageId: "m1", text: "x" });
+    expect(onExternalDraft).not.toHaveBeenCalled();
+  });
+});

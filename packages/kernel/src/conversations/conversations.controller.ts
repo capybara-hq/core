@@ -16,6 +16,7 @@ import { z } from "zod";
 import { ModelRef } from "../agents/definition.js";
 import type { NewConversationDevice } from "../devices/conversation-devices.js";
 import type { DeviceView } from "../devices/devices.service.js";
+import { ApiError } from "../errors.js";
 import { requestSignal } from "../http/request-signal.js";
 import type { PersonRef } from "../identity/account-avatar.js";
 import { CurrentPrincipal, type Principal, requireUser } from "../identity/principal.js";
@@ -46,6 +47,7 @@ import {
   PatchBody,
   SubagentsQuery,
   searchFields,
+  targetRefOf,
 } from "./conversations.schemas.js";
 import {
   type ConversationGroup,
@@ -58,6 +60,8 @@ import {
 } from "./conversations.service.js";
 import { ConversationDeviceStatus } from "./device-status.js";
 import type { ConversationEvent } from "./events.js";
+import { ExternalAnswerBody, ExternalRequestParams } from "./external/external.schemas.js";
+import { ExternalConversationsService } from "./external/external-conversations.service.js";
 import { ConversationFiles, FILE_CONTENT_MAX_BYTES, type FileOutput } from "./files.js";
 import {
   countMarkers,
@@ -73,8 +77,11 @@ import { ConversationQueue } from "./queue.service.js";
 const GroupsQuery = z.object({
   perGroup: z.coerce.number().int().min(1).max(20).default(5),
   limit: z.coerce.number().int().min(1).max(50).default(20),
-  /** The last group's agent id from the previous page (`next`). */
-  after: z.string().min(1).max(100).optional(),
+  /**
+   * The last group's key from the previous page (`next`): an agent id, or
+   * `target/<extension>/<targetKey>`.
+   */
+  after: z.string().min(1).max(200).optional(),
   ...searchFields,
 });
 
@@ -235,9 +242,18 @@ function tokenRules(b: RuleBody & { tokens?: MessageToken[] | undefined }, ctx: 
   }
 }
 
-const MessageBody = MessageFields.strict()
+/**
+ * `POST …/messages`. On an external conversation only `text` (with `clientMessageId` and the
+ * browser context) and `interrupt` (stop the target's current turn first) are taken; the other
+ * fields are `conversation.external_fields`, and so is `interrupt` on any other conversation.
+ */
+const MessageBody = MessageFields.extend({ interrupt: z.boolean().optional() })
+  .strict()
   .refine(...textRule)
   .superRefine(tokenRules);
+
+/** The message fields an external conversation does not take. */
+const NOT_EXTERNAL_FIELDS = ["tokens", "files", "model", "effort", "retryOf", "skill"] as const;
 
 /**
  * `POST /conversations`: `message` creates the conversation with its first message (create on
@@ -298,6 +314,14 @@ class ConversationQueueEditBodyDto extends createZodDto(
   "ConversationQueueEditBody",
 ) {}
 class ConversationCompactBodyDto extends createZodDto(CompactBody, "ConversationCompactBody") {}
+class ExternalRequestParamsDto extends createZodDto(
+  ExternalRequestParams,
+  "ConversationExternalRequestParams",
+) {}
+class ExternalAnswerBodyDto extends createZodDto(
+  ExternalAnswerBody,
+  "ConversationExternalAnswer",
+) {}
 
 /**
  * 会话（`/api/v1/orgs/:orgId/conversations`）：`agents.use`（访客以上），只接受人类用户；
@@ -314,6 +338,11 @@ export class ConversationsController {
     @Inject(ConversationToolInfo) private readonly toolInfo: ConversationToolInfo,
     @Inject(ConversationQueue) private readonly queue: ConversationQueue,
     @Inject(ConversationFiles) private readonly files: ConversationFiles,
+    @Inject(ExternalConversationsService)
+    private readonly external: Pick<
+      ExternalConversationsService,
+      "find" | "send" | "stop" | "answer"
+    >,
   ) {}
 
   /**
@@ -415,7 +444,8 @@ export class ConversationsController {
   }
 
   /**
-   * My conversations, most recently updated first, each with its agent: `next` is the next page's
+   * My conversations, most recently updated first, each with its agent (null for an external
+   * conversation; `target` keeps one target's, local agents spec Part 2): `next` is the next page's
    * cursor (passed back as `after`), null when there are no more; `total` counts every match of
    * the filters and comes only when asked (`withTotal=true`) on the first page (no `after`).
    */
@@ -435,6 +465,7 @@ export class ConversationsController {
         total: q.withTotal === "true" && q.after === undefined,
         ...(q.after !== undefined && { after: q.after }),
         ...(q.agentId !== undefined && { agentId: q.agentId }),
+        ...(q.target !== undefined && { target: targetRefOf(q.target) }),
         ...(q.q !== undefined && { q: q.q }),
         ...(q.state !== undefined && { state: q.state }),
         ...(q.archived !== undefined && { archived: true }),
@@ -446,8 +477,9 @@ export class ConversationsController {
   }
 
   /**
-   * My conversations grouped by agent, for the sidebar: groups by latest activity, `perGroup`
-   * newest conversations each with `more`; `next` is the last group's agent id (passed back as
+   * My conversations grouped by agent, and my external ones by target, for the sidebar: groups by
+   * latest activity, `perGroup` newest conversations each with `more`; `next` is the last group's
+   * key (passed back as
    * `after`), null when there are no more groups. Declared before `:id` so it is not captured.
    */
   @Get("groups")
@@ -717,11 +749,60 @@ export class ConversationsController {
     @Res({ passthrough: true }) reply: FastifyReply,
   ): Promise<{ event: ConversationEvent }> {
     const p = requireUser(principal);
+    const toExternal = async (): Promise<{ event: ConversationEvent } | null> => {
+      if (!(await this.external.find(org.orgId, id, p.account.id))) return null;
+      const extra = NOT_EXTERNAL_FIELDS.filter((k) => body[k] !== undefined);
+      if (extra.length > 0)
+        throw new ApiError(
+          "conversation.external_fields",
+          `A local agent's conversation takes text only, not ${extra.join(", ")}`,
+        );
+      return {
+        event: await this.external.send(org.orgId, id, p.account.id, {
+          text: body.text,
+          interrupt: body.interrupt ?? false,
+          ...(body.clientMessageId !== undefined && { clientMessageId: body.clientMessageId }),
+        }),
+      };
+    };
+    if (body.interrupt !== undefined) {
+      const sent = await toExternal();
+      if (sent) return sent;
+      throw new ApiError(
+        "conversation.external_fields",
+        "interrupt is only for a local agent's conversation",
+      );
+    }
+    // A chat message pays no external lookup: the chat path's own row read refuses an external
+    // conversation (`external_read_only`, or not found while its target does not serve the org),
+    // and only then is it looked up as one.
+    try {
+      return await this.postChatMessage(org.orgId, id, p.account.id, body, reply);
+    } catch (err) {
+      if (
+        err instanceof ApiError &&
+        (err.code === "conversation.external_read_only" || err.code === "conversation.not_found")
+      ) {
+        const sent = await toExternal();
+        if (sent) return sent;
+      }
+      throw err;
+    }
+  }
+
+  /** {@link postMessage} on a conversation Capybara runs. */
+  private async postChatMessage(
+    orgId: string,
+    id: string,
+    accountId: string,
+    body: z.infer<typeof MessageBody>,
+    reply: FastifyReply,
+  ): Promise<{ event: ConversationEvent }> {
     return {
       event: await this.conversations.postUserMessage(
-        org.orgId,
+        orgId,
         id,
-        p.account.id,
+        accountId,
         {
           text: body.text,
           ...(body.clientMessageId !== undefined && { clientMessageId: body.clientMessageId }),
@@ -817,6 +898,7 @@ export class ConversationsController {
    * ran). On a sub-agent's conversation (the root's owner, at any depth) the
    * sub-agent stops with every sub-agent below it, and `runId` is the sub-agent's latest run,
    * which may already be finished when only its descendants were working (agent map spec §6).
+   * On an external conversation the target's `stop` is owed and `runId` is null.
    */
   @Post(":id/abort")
   @HttpCode(202)
@@ -825,9 +907,41 @@ export class ConversationsController {
     @CurrentPrincipal() principal: Principal,
     @CurrentOrg() org: OrgContext,
     @Param("id") id: string,
-  ): Promise<{ runId: string }> {
+  ): Promise<{ runId: string | null }> {
     const p = requireUser(principal);
+    // an external conversation has no runs: its target is asked to stop (owed, `runId` null)
+    if (await this.external.find(org.orgId, id, p.account.id)) {
+      await this.external.stop(org.orgId, id, p.account.id);
+      return { runId: null };
+    }
     return { runId: await this.conversations.abort(org.orgId, id, p.account.id) };
+  }
+
+  /**
+   * The person's answer to a local agent's request (`external_request`, local agents spec Part 2,
+   * call 8): 202 `{ event }`, the `external_request_answered` written once (the first answer wins;
+   * a second → 409 `conversation.request_answered`) and the target's `answer` owed. An unknown
+   * request → 404 `conversation.request_not_found`; an option it does not offer → 400.
+   */
+  @Post(":id/external-requests/:requestId")
+  @HttpCode(202)
+  @OrgAction("agents.use")
+  async answerExternal(
+    @CurrentPrincipal() principal: Principal,
+    @CurrentOrg() org: OrgContext,
+    @ZParam(ExternalRequestParamsDto) params: z.infer<typeof ExternalRequestParams>,
+    @ZBody(ExternalAnswerBodyDto) body: z.infer<typeof ExternalAnswerBody>,
+  ): Promise<{ event: ConversationEvent }> {
+    const p = requireUser(principal);
+    return {
+      event: await this.external.answer(
+        org.orgId,
+        params.id,
+        p.account.id,
+        params.requestId,
+        body.optionId,
+      ),
+    };
   }
 
   /**

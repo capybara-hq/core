@@ -8,6 +8,7 @@ import { CatalogModule } from "./catalog/catalog.module.js";
 import { ChannelsModule } from "./channels/channels.module.js";
 import { ClientModule } from "./client/client.module.js";
 import type { KernelConfig } from "./config/schema.js";
+import { ExternalConversationsModule } from "./conversations/external/external-conversations.service.js";
 import { PromptSuggestionsModule } from "./conversations/prompt-suggestions.js";
 import { TitlesModule } from "./conversations/titles.js";
 import { ExtensionDeviceAccessModule } from "./device-access/device-access.module.js";
@@ -142,6 +143,9 @@ export class KernelModule {
         InboxItemsModule,
         // ctx.agents / ctx.conversations / ctx.people: read-only org facts (found at the time of use)
         PluginReadsModule,
+        // ctx.conversations' external methods and the external conversation calls' queue (found at
+        // the time of use)
+        ExternalConversationsModule,
         // the Platform tool's operation registry and actor facts
         PlatformModule,
         // its operations (skills, agents, ...), registered at start on every role

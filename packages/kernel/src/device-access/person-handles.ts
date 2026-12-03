@@ -2,18 +2,37 @@ import type { DevicePersonHandle } from "@capybara-hq/plugin-sdk";
 
 /**
  * Kernel-issued person handles (`DevicePersonHandle`, local agents spec, call 6): the kernel puts
- * one on the args of each org `ctx.ui.action` / `ctx.ui.query` handler call, for the person the
- * call runs for, and revokes it when the handler settles. A host service call with a person scope
- * is admitted only for a live handle, and the org and account come from it, never from the
- * extension. Per call and per process like a tool call's scope (`tools/call-scope.ts`): the handle
- * never leaves the process that issued it, and nothing is shared across replicas.
+ * one on the args of each org `ctx.ui.action` / `ctx.ui.query` handler call and of each
+ * `conversation-target@1` call, for the person the call runs for, and revokes it when the call
+ * settles. A host service call with a person scope is admitted only for a live handle, and the org
+ * and account come from it, never from the extension; a handle bound to a device (a call about an
+ * external conversation: its device) is admitted for that device only. Per call and per process
+ * like a tool call's scope (`tools/call-scope.ts`): the handle never leaves the process that issued
+ * it, and nothing is shared across replicas.
  */
-const persons = new WeakMap<object, { orgId: string; accountId: string }>();
+const persons = new WeakMap<object, PersonHandleScope>();
 
-/** A new handle for `accountId` in `orgId`, live until {@link revokePersonHandle}. */
-export function issuePersonHandle(orgId: string, accountId: string): DevicePersonHandle {
+/**
+ * What a live handle stands for; `deviceId` only for a handle bound to one device (null: bound to
+ * none, so no device is reached with it).
+ */
+export interface PersonHandleScope {
+  orgId: string;
+  accountId: string;
+  deviceId?: string | null;
+}
+
+/**
+ * A new handle for `accountId` in `orgId`, live until {@link revokePersonHandle}; with `deviceId`,
+ * valid for that device only (null: for no device).
+ */
+export function issuePersonHandle(
+  orgId: string,
+  accountId: string,
+  deviceId?: string | null,
+): DevicePersonHandle {
   const handle: DevicePersonHandle = Object.freeze({ kind: "device-person" as const });
-  persons.set(handle, { orgId, accountId });
+  persons.set(handle, { orgId, accountId, ...(deviceId !== undefined && { deviceId }) });
   return handle;
 }
 
@@ -22,8 +41,8 @@ export function revokePersonHandle(handle: DevicePersonHandle): void {
   persons.delete(handle);
 }
 
-/** The org and account of a live handle the kernel issued; null for anything else. */
-export function personOf(handle: unknown): { orgId: string; accountId: string } | null {
+/** The org, account (and bound device) of a live handle the kernel issued; null for anything else. */
+export function personOf(handle: unknown): PersonHandleScope | null {
   if (typeof handle !== "object" || handle === null) return null;
   return persons.get(handle) ?? null;
 }

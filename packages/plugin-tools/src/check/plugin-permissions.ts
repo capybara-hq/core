@@ -481,7 +481,8 @@ function scanSetup(
             );
           }
         } else if (name === "conversations") {
-          if (!m.conversations) {
+          // a conversation-target@1 provider uses the external-conversation methods without it
+          if (!m.conversations && !m.caps.has("conversation-target@1")) {
             add(
               n,
               "perm-conversations",

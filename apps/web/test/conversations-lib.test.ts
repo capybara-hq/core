@@ -31,6 +31,8 @@ beforeEach(() => vi.unstubAllGlobals());
 afterEach(() => vi.unstubAllGlobals());
 
 const GROUP: ConversationGroup = {
+  key: "ag 1",
+  target: null,
   agent: {
     id: "ag 1",
     name: "研究助手",
@@ -41,6 +43,8 @@ const GROUP: ConversationGroup = {
     {
       id: "c1",
       orgId: "o/1",
+      kind: "chat",
+      external: null,
       agentId: "ag 1",
       title: null,
       titleSource: null,
@@ -240,5 +244,37 @@ describe("the first message: one serialized envelope, sent as stored (atomic fir
     expect(body).not.toHaveProperty("deviceId");
     expect(body).not.toHaveProperty("project");
     expect(body.permission).toEqual({ profile: "request-approval" });
+  });
+});
+
+describe("a first message to a local agent", () => {
+  it("serializes the target, its options and a text-only message, with no permission", () => {
+    document.documentElement.lang = "en";
+    const body = JSON.parse(
+      serializeFirstMessage(
+        {
+          target: { extension: "agent-codex", targetKey: "codex" },
+          message: { text: "go" },
+          deviceId: "e2",
+          project: "core",
+          model: "m1",
+          effort: "high",
+          mode: "plan",
+        },
+        "m9",
+      ),
+    ) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      target: { extension: "agent-codex", targetKey: "codex" },
+      message: { text: "go", clientMessageId: "m9", locale: "en" },
+      deviceId: "e2",
+      project: "core",
+      model: "m1",
+      effort: "high",
+      mode: "plan",
+    });
+    expect(body).not.toHaveProperty("permission");
+    expect(body).not.toHaveProperty("agentId");
+    expect(body.message).not.toHaveProperty("model");
   });
 });

@@ -39,6 +39,18 @@ const SCOPE_JOB_OPTS = {
 } as const satisfies OutboxJobSpec["opts"];
 
 /**
+ * The external conversation calls' retry policy: 10 attempts from 2 s, doubling (about 17 min in
+ * all) before the call is dropped with a failed turn; removed once done, so the same id owed again
+ * (a chained send) is not deduped away.
+ */
+const EXTERNAL_CALL_OPTS = {
+  attempts: 10,
+  backoff: { type: "exponential", delay: 2_000 },
+  removeOnComplete: true,
+  removeOnFail: true,
+} as const satisfies OutboxJobSpec["opts"];
+
+/**
  * Every job name added through the outbox. The task that introduces a job name adds its entry; a
  * name without one does not type-check as an `OutboxJobName` (`add` does not check it at runtime).
  */
@@ -613,6 +625,44 @@ export const OUTBOX_JOBS = {
       removeOnComplete: true,
       removeOnFail: true,
     },
+  },
+  // `conversations/external/external-calls.ts` EXTERNAL_CALL_JOBS: owed by the transaction that
+  // writes a person's message to an external conversation (start, send), their answer to its
+  // request, a stop, or its deletion (local agents spec Part 2), under `externalCallJob`
+  "external-start": {
+    queue: "cap-external-calls",
+    idempotent:
+      "the delivery goes only while its deliverySeq is the next after the conversation's cursor, which it moves when done; the target's start is idempotent by messageId",
+    processedIn: "packages/kernel/src/conversations/external/external-calls.processor.ts",
+    opts: EXTERNAL_CALL_OPTS,
+  },
+  "external-send": {
+    queue: "cap-external-calls",
+    idempotent:
+      "the delivery goes only while its deliverySeq is the next after the conversation's cursor, which it moves when done; the target's send is idempotent by messageId",
+    processedIn: "packages/kernel/src/conversations/external/external-calls.processor.ts",
+    opts: EXTERNAL_CALL_OPTS,
+  },
+  "external-answer": {
+    queue: "cap-external-calls",
+    idempotent:
+      "the answer is written once per request (its idempotency key); the target's answer is idempotent by requestId",
+    processedIn: "packages/kernel/src/conversations/external/external-calls.processor.ts",
+    opts: EXTERNAL_CALL_OPTS,
+  },
+  "external-stop": {
+    queue: "cap-external-calls",
+    idempotent:
+      "stopping a turn that is not running is a no-op for the target; the job id is per conversation and last seq",
+    processedIn: "packages/kernel/src/conversations/external/external-calls.processor.ts",
+    opts: EXTERNAL_CALL_OPTS,
+  },
+  "external-deleted": {
+    queue: "cap-external-calls",
+    idempotent:
+      "releasing what the target holds for a deleted conversation twice releases nothing more; the job id is per conversation and last seq",
+    processedIn: "packages/kernel/src/conversations/external/external-calls.processor.ts",
+    opts: EXTERNAL_CALL_OPTS,
   },
   // `extensions/run-lifecycle-owe.ts` RUN_LIFECYCLE_JOB: owed by the transaction that starts a
   // run, suspends it on a person, resumes it, ends it (finished, failed, aborted) or declines,

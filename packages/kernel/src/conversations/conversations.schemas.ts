@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { RouteSchemas } from "../platform/route-schemas.js";
 import { CONTROL_OR_HIDDEN_RE } from "../text.js";
 import { CONVERSATION_TITLE_MAX_CHARS } from "./conversations.service.js";
+import { TARGET_KEY_RE } from "./external/external.schemas.js";
 import { FILES_PAGE_MAX } from "./files.js";
 
 /**
@@ -25,12 +26,30 @@ export const ListQuery = z.object({
   /** Only this agent's conversations (the sidebar's per-group "More"). */
   agentId: z.string().min(1).max(100).optional(),
   /**
+   * Only the external conversations with this target, as `<extension>/<targetKey>` (a target
+   * group's "More", local agents spec Part 2).
+   */
+  target: z
+    .string()
+    .max(164)
+    .regex(
+      new RegExp(`^[^/]{1,100}/${TARGET_KEY_RE.source.slice(1, -1)}$`),
+      "target must be <extension>/<targetKey>",
+    )
+    .optional(),
+  /**
    * `true`: the first page (no `after`) also returns `total`, the count of every match. Absent or
    * `false`: no count is selected (the count costs O(matches); a polled list never asks for it).
    */
   withTotal: z.enum(["true", "false"]).optional(),
   ...searchFields,
 });
+
+/** A list query's `target` (`<extension>/<targetKey>`, already checked) as its parts. */
+export function targetRefOf(target: string): { extension: string; targetKey: string } {
+  const at = target.lastIndexOf("/");
+  return { extension: target.slice(0, at), targetKey: target.slice(at + 1) };
+}
 
 export const EventsQuery = z
   .object({

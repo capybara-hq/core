@@ -778,6 +778,7 @@ const homeRoutes = () => ({
       },
     }),
   "GET /api/v1/orgs/o1/devices": () => json(200, DEVICES),
+  "GET /api/v1/orgs/o1/conversation-targets": () => json(200, { targets: [] }),
   ...noProjects(),
 });
 

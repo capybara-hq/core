@@ -958,10 +958,18 @@ export function contrastRatio(fg: string, bg: string): number;
 export const CONVERSATION_SOURCES: readonly ["web", "channel_dm", "channel_group", "subagent"];
 
 // @public
+export const CONVERSATION_TARGET_EXTENSION_POINT = "conversation-target@1";
+
+// @public
 export const CONVERSATIONS_BY_SUBJECT_MAX = 200;
 
 // @public
 export interface ConversationsCtx {
+    appendExternal(args: {
+        orgId: string;
+        conversationId: string;
+        events: ExternalEvent[];
+    }): Promise<void>;
     bySubject(args: {
         orgId: string;
         subject: {
@@ -969,10 +977,79 @@ export interface ConversationsCtx {
             id: string;
         };
     }): Promise<SubjectConversation[]>;
+    setExternalState(args: {
+        orgId: string;
+        conversationId: string;
+        state: ExternalConversationState;
+    }): Promise<void>;
+    streamExternalText(args: {
+        orgId: string;
+        conversationId: string;
+        messageId: string;
+        text: string;
+    }): void;
 }
 
 // @public
 export type ConversationSource = (typeof CONVERSATION_SOURCES)[number];
+
+// @public
+export interface ConversationTarget {
+    answer(a: ConversationTargetCall & {
+        conversationId: string;
+        deviceId: string | null;
+        requestId: string;
+        optionId: string;
+    }): Promise<void>;
+    deleted(a: ConversationTargetCall & {
+        conversationId: string;
+        deviceId: string | null;
+    }): Promise<void>;
+    send(a: ConversationTargetCall & {
+        conversationId: string;
+        deviceId: string | null;
+        text: string;
+        messageId: string;
+        interrupt: boolean;
+    }): Promise<void>;
+    start(a: ConversationTargetCall & {
+        conversationId: string;
+        targetKey: string;
+        deviceId: string | null;
+        project: {
+            name: string;
+            path: string;
+        } | null;
+        model?: string;
+        effort?: string;
+        mode?: string;
+        text: string;
+        messageId: string;
+    }): Promise<void>;
+    stop(a: ConversationTargetCall & {
+        conversationId: string;
+        deviceId: string | null;
+    }): Promise<void>;
+    targets(a: ConversationTargetCall): Promise<ConversationTargetInfo[]>;
+}
+
+// @public
+export interface ConversationTargetCall {
+    accountId: string;
+    config: unknown;
+    orgId: string;
+    person: DevicePersonHandle;
+    signal: AbortSignal;
+}
+
+// @public
+export interface ConversationTargetInfo {
+    description?: LocalizedName;
+    devices: TargetDeviceOptions[];
+    icon?: string;
+    key: string;
+    label: LocalizedName;
+}
 
 // @public
 export class CtxReadError extends Error {
@@ -2192,6 +2269,59 @@ export function extensionToolKey(plugin: string, tool: string): string;
 
 // @public
 export type ExtensionTransaction = Transaction<any>;
+
+// @public
+export const EXTERNAL_EVENT_ID_RE: RegExp;
+
+// @public
+export const EXTERNAL_EVENT_LIMITS: {
+    readonly events: 50;
+    readonly textBytes: number;
+    readonly titleChars: 200;
+    readonly idChars: 128;
+    readonly options: 8;
+    readonly optionIdChars: 64;
+    readonly eventBytes: number;
+    readonly callBytes: number;
+};
+
+// @public
+export const EXTERNAL_OPTION_ID_RE: RegExp;
+
+// @public
+export type ExternalConversationState = "running" | "waiting" | "idle" | "ended";
+
+// @public
+export type ExternalEvent = {
+    type: "external_message";
+    payload: {
+        messageId: string;
+        role: "assistant";
+        text: string;
+    };
+} | {
+    type: "external_activity";
+    payload: {
+        activityId: string;
+        title: string;
+        detail?: string;
+        status: "running" | "done" | "failed";
+    };
+} | {
+    type: "external_request";
+    payload: {
+        requestId: string;
+        title: string;
+        detail?: string;
+        options: TargetOption[];
+    };
+} | {
+    type: "external_turn";
+    payload: {
+        state: "ended" | "failed";
+        error?: string;
+    };
+};
 
 // @public
 export interface ExternalIdentity {
@@ -3615,6 +3745,9 @@ export function parseExtensionPoint(ref: string): {
 };
 
 // @public
+export function parseExternalEvents(x: unknown): ExternalEvent[];
+
+// @public
 export function parseGitSource(git: unknown): GitSource | {
     errors: string[];
 };
@@ -5009,6 +5142,26 @@ export interface SuggestedAppearance {
 
 // @public
 export function suggestGitUsername(host: string): string | undefined;
+
+// @public
+export interface TargetDeviceOptions {
+    defaults: {
+        model?: string;
+        effort?: string;
+        mode?: string;
+    };
+    deviceId: string;
+    efforts: string[];
+    models: TargetOption[];
+    modes: TargetOption[];
+    ready: boolean | null;
+}
+
+// @public
+export interface TargetOption {
+    id: string;
+    label: LocalizedName;
+}
 
 // @public
 export const THEME_AVATAR_ID_RE: RegExp;

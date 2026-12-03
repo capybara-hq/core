@@ -73,7 +73,9 @@ export const CONV = (id = "c1", extra: Record<string, unknown> = {}) => ({
   conversation: {
     id,
     orgId: "o1",
+    kind: "chat" as const,
     agentId: "ag1",
+    external: null,
     accountId: "a1",
     title: null,
     titleSource: null,

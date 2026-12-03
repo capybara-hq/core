@@ -6,6 +6,7 @@ import { sql } from "kysely";
 import { PLUGIN_SCOPE_QUEUE } from "../catalog/scope-sync.js";
 import { TEMPLATE_CONNECTORS_QUEUE } from "../catalog/template-connector-jobs.js";
 import { CHANNEL_QUEUE_NAME } from "../channels/jobs.js";
+import { EXTERNAL_CALLS_QUEUE } from "../conversations/external/external-calls.js";
 import { PROMPT_SUGGESTION_QUEUE } from "../conversations/prompt-suggestions.js";
 import { TITLE_QUEUE } from "../conversations/titles.js";
 import { SERVICE_EVENTS_QUEUE } from "../device-access/service-events.js";
@@ -42,6 +43,7 @@ export const KERNEL_QUEUE_NAMES = [
   CONNECTOR_TOOLS_QUEUE,
   TEMPLATE_CONNECTORS_QUEUE,
   SERVICE_EVENTS_QUEUE,
+  EXTERNAL_CALLS_QUEUE,
 ] as const;
 
 /** How long each source's reads may take before the answer marks it unavailable. */
@@ -180,6 +182,7 @@ export class AdminHealthService {
     @Inject(getQueueToken(CONNECTOR_TOOLS_QUEUE)) connectorTools: Queue,
     @Inject(getQueueToken(TEMPLATE_CONNECTORS_QUEUE)) templateConnectors: Queue,
     @Inject(getQueueToken(SERVICE_EVENTS_QUEUE)) serviceEvents: Queue,
+    @Inject(getQueueToken(EXTERNAL_CALLS_QUEUE)) externalCalls: Queue,
   ) {
     // the order of KERNEL_QUEUE_NAMES
     this.queues = [
@@ -198,6 +201,7 @@ export class AdminHealthService {
       connectorTools,
       templateConnectors,
       serviceEvents,
+      externalCalls,
     ];
   }
 

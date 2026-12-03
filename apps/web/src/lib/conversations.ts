@@ -760,9 +760,39 @@ type EventBody =
         durationMs: number;
         usage: ConversationUsage;
       };
-    };
+    }
+  // An external conversation's mirror (kernel `events.ts`, local agents spec Part 2): written
+  // by the kernel (the person's messages and answers) or appended by the target
+  | {
+      type: "external_user_message";
+      payload: { messageId: string; text: string; interrupt: boolean; deliverySeq: number };
+    }
+  | { type: "external_message"; payload: { messageId: string; role: "assistant"; text: string } }
+  | {
+      type: "external_activity";
+      payload: {
+        activityId: string;
+        title: string;
+        detail?: string;
+        status: "running" | "done" | "failed";
+      };
+    }
+  | {
+      type: "external_request";
+      payload: {
+        requestId: string;
+        title: string;
+        detail?: string;
+        options: { id: string; label: { zh: string; en: string } }[];
+      };
+    }
+  | {
+      type: "external_request_answered";
+      payload: { requestId: string; optionId: string; byAccountId: string };
+    }
+  | { type: "external_turn"; payload: { state: "ended" | "failed"; error?: string } };
 
-/** The `skill` of a person's invocation message (kernel `user_message.skill`, phase D). */
+/** The `skill` of a person''s invocation message (kernel `user_message.skill`, phase D). */
 export interface SkillInvocationRecord {
   id: string;
   version: number;
@@ -860,10 +890,29 @@ export interface Selection {
   effort: string | null;
 }
 
+/** What kind of conversation it is (kernel `ConversationKind`): `external` is a local agent's. */
+export type ConversationKind = "chat" | "subagent" | "eval" | "external";
+
+/** The state a local agent last reported for its conversation (SDK `ExternalConversationState`). */
+export type ExternalConversationState = "running" | "waiting" | "idle" | "ended";
+
+/** An external conversation's target and state (kernel `ConversationView.external`). */
+export interface ExternalConversationView {
+  extension: string;
+  targetKey: string;
+  /** The target's name for people (its newest label). */
+  label: string;
+  state: ExternalConversationState;
+}
+
 export interface Conversation {
   id: string;
   orgId: string;
-  agentId: string;
+  kind: ConversationKind;
+  /** Its agent; null for a local agent's (external) conversation. */
+  agentId: string | null;
+  /** The local agent a conversation is held with; null for every other kind. */
+  external: ExternalConversationView | null;
   title: string | null;
   /** Who wrote `title`. */
   titleSource: "generated" | "manual" | null;
@@ -1091,11 +1140,11 @@ const messageBody = (m: MessageInput) => ({
 });
 
 /**
- * What a new conversation's first message asks for (`POST …/conversations/first-message`): the
- * message, the permission profile chosen in the composer (with the consented scope revision for
+ * What a new conversation's first message to an agent asks for (`POST …/conversations/first-message`):
+ * the message, the permission profile chosen in the composer (with the consented scope revision for
  * Auto) and the device and project; no device for a device-less restricted choice.
  */
-export interface FirstMessageRequest {
+export interface AgentFirstMessageRequest {
   agentId: string;
   message: Omit<MessageInput, "retryOf" | "clientMessageId">;
   permission: PermissionSelection;
@@ -1103,6 +1152,28 @@ export interface FirstMessageRequest {
   /** One of the device's projects to bind (project root §4.3); undefined: free mode. */
   project?: string;
 }
+
+/**
+ * A first message to a local agent (a conversation target, local agents spec Part 2): its own
+ * `model`, `effort` and `mode` at the top level, a plain text message (no tokens, files, skill or
+ * message-level model), and no permission profile.
+ */
+export interface TargetFirstMessageRequest {
+  target: { extension: string; targetKey: string };
+  message: { text: string };
+  deviceId?: string;
+  project?: string;
+  model?: string;
+  effort?: string;
+  mode?: string;
+}
+
+/** What a new conversation's first message asks for: an agent or a target. */
+export type FirstMessageRequest = AgentFirstMessageRequest | TargetFirstMessageRequest;
+
+/** A request to a target (it has no `agentId`). */
+export const isTargetRequest = (r: FirstMessageRequest): r is TargetFirstMessageRequest =>
+  "target" in r;
 
 /** The first message's answer: 201 created, or 200 for a retry of the same request. */
 export interface FirstMessageAnswer {
@@ -1118,6 +1189,16 @@ export interface FirstMessageAnswer {
  * (same `clientMessageId`, same body) and never a second conversation.
  */
 export function serializeFirstMessage(r: FirstMessageRequest, clientMessageId: string): string {
+  if (isTargetRequest(r))
+    return JSON.stringify({
+      target: r.target,
+      message: { text: r.message.text, clientMessageId, ...browserContext() },
+      ...(r.deviceId !== undefined ? { deviceId: r.deviceId } : {}),
+      ...(r.project !== undefined ? { project: r.project } : {}),
+      ...(r.model !== undefined ? { model: r.model } : {}),
+      ...(r.effort !== undefined ? { effort: r.effort } : {}),
+      ...(r.mode !== undefined ? { mode: r.mode } : {}),
+    });
   return JSON.stringify({
     agentId: r.agentId,
     message: messageBody({ ...r.message, clientMessageId }),
@@ -1194,9 +1275,16 @@ export interface ConversationListPage {
   total?: number;
 }
 
-/** One agent's group of my conversations (`GET .../conversations/groups`, the sidebar). */
+/**
+ * One group of my conversations (`GET .../conversations/groups`, the sidebar): one agent's, or one
+ * local agent's (`target`, external conversations); exactly one of `agent` and `target` is set.
+ */
 export interface ConversationGroup {
-  agent: ConversationAgent;
+  /** The group's identity and cursor: the agent id, or `target/<extension>/<targetKey>`. */
+  key: string;
+  agent: ConversationAgent | null;
+  /** A local agent's group: its target; the label is its newest conversation's. */
+  target: { extension: string; targetKey: string; label: string } | null;
   /** The group's latest activity (ISO). */
   latestAt: string;
   /** At most `perGroup`, newest first. */
@@ -1271,6 +1359,8 @@ export const listConversations = (
   orgId: string,
   opts: {
     agentId?: string;
+    /** Only a local agent's conversations: `<extension>/<targetKey>`. */
+    target?: string;
     after?: string;
     limit?: number;
     withTotal?: boolean;
@@ -1279,6 +1369,7 @@ export const listConversations = (
   apiFetch<ConversationListPage>(
     `${base(orgId)}${query({
       agentId: opts.agentId,
+      target: opts.target,
       after: opts.after,
       limit: opts.limit,
       withTotal: opts.withTotal === true && opts.after === undefined ? "true" : undefined,
@@ -1486,9 +1577,27 @@ export const readBackgroundTaskOutput = (orgId: string, id: string, taskId: stri
     `${one(orgId, id)}/background-tasks/${encodeURIComponent(taskId)}/output`,
   );
 
-/** 中止当前运行：202 `{ runId }`；没有活跃运行时内核返回 409 `run.not_active`。 */
+/**
+ * Stops the current run: 202 `{ runId }` (null for a local agent's conversation, whose target is
+ * asked to stop); with no active run the kernel answers 409 `run.not_active`.
+ */
 export const abortRun = (orgId: string, id: string) =>
-  apiFetch<{ runId: string }>(`${one(orgId, id)}/abort`, { method: "POST" });
+  apiFetch<{ runId: string | null }>(`${one(orgId, id)}/abort`, { method: "POST" });
+
+/**
+ * The person's answer to a local agent's request (`external_request`): 202 `{ event }`, the
+ * `external_request_answered` written once; a second answer is 409 `conversation.request_answered`.
+ */
+export const answerExternalRequest = (
+  orgId: string,
+  id: string,
+  requestId: string,
+  optionId: string,
+) =>
+  apiFetch<{ event: ConversationEvent }>(
+    `${one(orgId, id)}/external-requests/${encodeURIComponent(requestId)}`,
+    { method: "POST", body: JSON.stringify({ optionId }) },
+  );
 
 /** 会话事件流的 URL（SSE，经同源代理）。 */
 export const streamUrl = (orgId: string, id: string, after: number) =>

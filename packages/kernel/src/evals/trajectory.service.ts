@@ -1,10 +1,14 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { isAgentVisibleTo } from "../agents/agent-lookup.js";
+import {
+  type AgentConversationKind,
+  agentIdOf,
+  agentKindOf,
+} from "../conversations/conversation-agent.js";
 import { EventLog } from "../conversations/event-log.js";
 import { peopleOfEvents } from "../conversations/event-people.js";
 import type { ConversationEvent } from "../conversations/events.js";
-import type { ConversationKind } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import type { PersonRef } from "../identity/account-avatar.js";
 import { audit } from "../identity/audit.js";
@@ -29,7 +33,7 @@ export interface TrajectoryDetail {
     agentId: string;
     accountId: string;
     title: string | null;
-    kind: ConversationKind;
+    kind: AgentConversationKind;
     /**
      * A sub-agent's conversation (phase C, spec §15.4): the parent conversation and the `agent`
      * call that first dispatched it, for the link back. Visible exactly when the child is (the
@@ -200,7 +204,7 @@ export class TrajectoryService {
       const run = byConv.get(r.id);
       return {
         conversationId: r.id,
-        agentId: r.agent_id,
+        agentId: agentIdOf(r),
         agentName: r.agent_name ?? "",
         accountId: r.account_id,
         title: r.title,
@@ -246,15 +250,19 @@ export class TrajectoryService {
       conv?.kind === "subagent"
         ? await this.rootAgentId(orgId, conv.parent_conversation_id)
         : conv?.agent_id;
-    if (!conv || authAgentId === null || authAgentId === undefined) throw notFound();
+    // an external conversation has no agent and no runs: it has no trajectory
+    if (!conv || conv.kind === "external" || authAgentId === null || authAgentId === undefined) {
+      throw notFound();
+    }
+    const agentId = agentIdOf(conv);
     if (!(await this.canView(orgId, accountId, authAgentId))) throw notFound();
     // an org agent child also needs that agent to be visible to a non-admin viewer, as on the
     // conversation read path (batch 9 ruling; final review m3)
-    if (conv.kind === "subagent" && conv.agent_id !== authAgentId) {
+    if (conv.kind === "subagent" && agentId !== authAgentId) {
       const role = await this.role(orgId, accountId);
       if (
         (role === null || !roleAtLeast(role, "admin")) &&
-        !(await isAgentVisibleTo(this.db.db, conv.agent_id, accountId))
+        !(await isAgentVisibleTo(this.db.db, agentId, accountId))
       ) {
         throw notFound();
       }
@@ -299,15 +307,15 @@ export class TrajectoryService {
       orgId,
       action: "trajectory.viewed",
       target: conversationId,
-      detail: { agentId: conv.agent_id },
+      detail: { agentId },
     });
     return {
       conversation: {
         id: conv.id,
-        agentId: conv.agent_id,
+        agentId,
         accountId: conv.account_id,
         title: conv.title,
-        kind: conv.kind,
+        kind: agentKindOf(conv.kind),
         ...(parent !== undefined && { parent }),
       },
       runs: buildTrajectory(events),

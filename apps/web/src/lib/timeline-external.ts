@@ -1,0 +1,173 @@
+import type { ConversationEvent, ExternalConversationState } from "./conversations";
+import type { ProcessEntry, ThreadEntry } from "./process";
+import type { ExternalRequestItem, TimelineEntry, TimelineTool } from "./timeline";
+
+/**
+ * An external conversation's thread (local agents spec Part 2, "Conversation page"): the
+ * `external_*` events of the log as timeline entries, built from the same entries a Capybara
+ * agent's thread uses, so `groupProcess` and the thread draw them with the existing components.
+ *
+ * - `external_user_message` is a `user` entry; `external_message` is `prose` (an answer).
+ * - `external_activity` is one `tools` entry (one rail row) per `activityId`; a later event with the
+ *   same id updates that row in place (status, detail, duration). The activities between two
+ *   messages become one process block.
+ * - `external_request` is an `external-request` entry; `external_request_answered` fills its
+ *   answer. `external_turn` with `state: "failed"` is an `external-turn` entry (the error
+ *   divider); an ended turn draws nothing.
+ *
+ * Nothing here is model-visible and no event has a run: the entries carry no step.
+ */
+
+const LINE = /\r?\n/;
+const firstLine = (text: string): string => text.split(LINE, 1)[0] ?? "";
+
+/** The timeline of an external conversation's log (no drafts, see {@link withExternalDrafts}). */
+export function buildExternalTimeline(events: readonly ConversationEvent[]): TimelineEntry[] {
+  const out: TimelineEntry[] = [];
+  const activities = new Map<string, TimelineTool>();
+  const requests = new Map<string, ExternalRequestItem>();
+  for (const e of events) {
+    switch (e.type) {
+      case "external_user_message":
+        out.push({
+          kind: "user",
+          key: `ext-user:${e.payload.messageId}`,
+          seq: e.seq,
+          text: e.payload.text,
+          files: [],
+          attachments: [],
+        });
+        break;
+      case "external_message":
+        out.push({
+          kind: "prose",
+          // the key a streaming draft of the same message has: the bubble keeps its place
+          key: `ext-msg:${e.payload.messageId}`,
+          text: e.payload.text,
+          streaming: false,
+          narration: false,
+        });
+        break;
+      case "external_activity": {
+        const p = e.payload;
+        const at = Date.parse(e.createdAt);
+        let tool = activities.get(p.activityId);
+        if (tool === undefined) {
+          tool = {
+            row: { id: p.activityId, kind: "tool", name: p.title, status: "running" },
+            callId: p.activityId,
+            toolKey: "external_activity",
+            input: null,
+            outputId: null,
+          };
+          activities.set(p.activityId, tool);
+          out.push({ kind: "tools", key: `ext-act:${p.activityId}`, rows: [tool] });
+        }
+        const row = tool.row;
+        const startedAt = row.startedAt ?? at;
+        row.name = p.title;
+        row.status = p.status === "failed" ? "failed" : p.status;
+        row.startedAt = startedAt;
+        if (p.status === "running") delete row.durationMs;
+        else row.durationMs = Math.max(0, at - startedAt);
+        delete row.detail;
+        delete row.error;
+        if (p.detail !== undefined && p.detail !== "") {
+          row.detail = p.status === "failed" ? { errorText: p.detail } : { output: p.detail };
+          if (p.status === "failed") row.error = firstLine(p.detail);
+        }
+        break;
+      }
+      case "external_request": {
+        const item: ExternalRequestItem = {
+          requestId: e.payload.requestId,
+          title: e.payload.title,
+          ...(e.payload.detail !== undefined ? { detail: e.payload.detail } : {}),
+          options: e.payload.options,
+          answered: null,
+        };
+        requests.set(item.requestId, item);
+        out.push({ kind: "external-request", key: `ext-req:${item.requestId}`, item });
+        break;
+      }
+      case "external_request_answered": {
+        const item = requests.get(e.payload.requestId);
+        if (item !== undefined && item.answered === null)
+          item.answered = { optionId: e.payload.optionId, byAccountId: e.payload.byAccountId };
+        break;
+      }
+      case "external_turn":
+        // the turn is over: an activity still running never ended
+        for (const t of activities.values())
+          if (t.row.status === "running") t.row.status = "cancelled";
+        if (e.payload.state === "failed")
+          out.push({
+            kind: "external-turn",
+            key: `ext-turn:${e.seq}`,
+            error: e.payload.error ?? "",
+          });
+        break;
+      default:
+        break;
+    }
+  }
+  return out;
+}
+
+/**
+ * The messages being written (`event: external_draft`) after the log's entries, each as streaming
+ * prose under the key its stored message will have. A draft whose message is stored is not here
+ * (the reducer drops it); the entries are returned as they are when there is none.
+ */
+export function withExternalDrafts(
+  entries: TimelineEntry[],
+  drafts: Readonly<Record<string, string>>,
+): TimelineEntry[] {
+  const live = Object.entries(drafts).filter(([, text]) => text !== "");
+  if (live.length === 0) return entries;
+  return [
+    ...entries,
+    ...live.map(
+      ([messageId, text]): TimelineEntry => ({
+        kind: "prose",
+        key: `ext-msg:${messageId}`,
+        text,
+        streaming: true,
+        narration: false,
+      }),
+    ),
+  ];
+}
+
+/**
+ * Settles the process blocks after `groupProcess` from the state the target reported: a block
+ * the target is still working on (the last one, while `running`) counts up from its first
+ * activity, one it waits in (`waiting`) stops the clock, every other block is finished with the
+ * time its activities took (the first start to the last end), none while an activity has no end.
+ */
+export function settleExternalBlocks(
+  entries: readonly ThreadEntry[],
+  state: ExternalConversationState,
+): ThreadEntry[] {
+  const lastAt = entries.findLastIndex((e) => e.kind === "process");
+  return entries.map((e, i): ThreadEntry => {
+    if (e.kind !== "process") return e;
+    const live = i === lastAt && (state === "running" || state === "waiting");
+    const rows = e.steps.flatMap((s) => (s.kind === "tools" ? s.rows : []));
+    const first = Math.min(...rows.map((r) => r.row.startedAt ?? Number.POSITIVE_INFINITY));
+    const ended = rows.every((r) => r.row.durationMs !== undefined);
+    const end = Math.max(...rows.map((r) => (r.row.startedAt ?? 0) + (r.row.durationMs ?? 0)));
+    const block: ProcessEntry = { ...e };
+    if (live) {
+      block.state = state === "waiting" ? "waiting" : "running";
+      block.durationMs = null;
+      block.clock =
+        state === "running" && Number.isFinite(first) ? { workedMs: 0, resumedAt: first } : null;
+    } else {
+      block.state = "finished";
+      block.durationMs = ended && Number.isFinite(first) ? Math.max(0, end - first) : null;
+      block.clock = null;
+    }
+    return block;
+  });
+}

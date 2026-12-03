@@ -54,6 +54,7 @@ import {
   awaitingRun,
   buildEventTimeline,
   composerWait,
+  type EventTimeline,
   type FailedRun,
   isIdleCompactRun,
   latestModel,
@@ -67,6 +68,11 @@ import {
   workedMsAt,
   workingLineVisible,
 } from "../../lib/timeline";
+import {
+  buildExternalTimeline,
+  settleExternalBlocks,
+  withExternalDrafts,
+} from "../../lib/timeline-external";
 import { useToolInfo } from "../../lib/tool-info";
 import { useErrorMessage } from "../../lib/use-error-message";
 import { useClientEventFeed } from "../client-ext/events";
@@ -195,9 +201,17 @@ export function useConversationPage(
   const composer = useRef<ComposerControl>(null);
   const quickActions = agent?.profile.quickActions ?? [];
   // The title bar path `<org slug> / <agent> /` before the title (spec §3.5).
+  // A local agent's conversation (external, no agent) names its target instead.
+  const isExternal = conv.conversation?.kind === "external";
+  const external = conv.conversation?.external ?? null;
+  const externalState = external?.state ?? "idle";
   const path = usePagePath(
     "org",
-    ...(agent ? [{ label: agent.definition.name, href: `/agents/${agent.id}` }] : []),
+    ...(agent
+      ? [{ label: agent.definition.name, href: `/agents/${agent.id}` }]
+      : external !== null
+        ? [{ label: external.label }]
+        : []),
   );
   // The agent's segment leads with its avatar (16, spec §6.30), from the cached agents.
   const titlePath = agent
@@ -269,7 +283,8 @@ export function useConversationPage(
   const permission = useConversationPermission({
     orgId,
     conversationId,
-    row: conv.conversation,
+    // a local agent's conversation has no permission profile
+    row: isExternal ? undefined : conv.conversation,
     events: conv.events,
     // unknown while the bound device is read (Full waits for it)
     deviceLabel: device.data ? deviceName(device.data) : undefined,
@@ -306,23 +321,48 @@ export function useConversationPage(
   const whoWaits = useWhoWaits(conv.people);
   const backgroundTasks = useBackgroundLive(orgId, conversationId, conv.events);
   // the tree is a root's (a sub-agent's page, or one still loading, reads none)
-  const isRoot = conv.conversation !== undefined && !conv.conversation.parentConversationId;
+  const isRoot =
+    conv.conversation !== undefined && !conv.conversation.parentConversationId && !isExternal;
   const tree = useTreeLookup(orgId, conversationId, conv.events, isRoot);
   // The log's timeline is rebuilt when the log changes; a delta frame only adds the drafts (I3).
-  const base = useMemo(
+  const base = useMemo<EventTimeline>(
     () =>
-      buildEventTimeline(conv.events, info, locale, {
-        progress: conv.state.progress,
-        ...(views ? { views } : {}),
-        whoWaits,
-        ...(tree ?? {}),
-        ...(backgroundTasks ? { backgroundTasks } : {}),
-        // a bubble's connector token leads with the connector's icon, as in the composer
-        connectorIcon: (connectorId) => connectorIconUrl(orgId, connectorId),
-      }),
-    [conv.events, info, locale, conv.state.progress, views, whoWaits, tree, backgroundTasks, orgId],
+      isExternal
+        ? {
+            entries: buildExternalTimeline(conv.events),
+            modelOf: () => null,
+            info,
+            locale,
+          }
+        : buildEventTimeline(conv.events, info, locale, {
+            progress: conv.state.progress,
+            ...(views ? { views } : {}),
+            whoWaits,
+            ...(tree ?? {}),
+            ...(backgroundTasks ? { backgroundTasks } : {}),
+            // a bubble's connector token leads with the connector's icon, as in the composer
+            connectorIcon: (connectorId) => connectorIconUrl(orgId, connectorId),
+          }),
+    [
+      conv.events,
+      info,
+      locale,
+      conv.state.progress,
+      views,
+      whoWaits,
+      tree,
+      backgroundTasks,
+      orgId,
+      isExternal,
+    ],
   );
-  const entries = useMemo(() => withDrafts(base, conv.state.drafts), [base, conv.state.drafts]);
+  const entries = useMemo(
+    () =>
+      isExternal
+        ? withExternalDrafts(base.entries, conv.state.externalDrafts)
+        : withDrafts(base, conv.state.drafts),
+    [base, conv.state.drafts, conv.state.externalDrafts, isExternal],
+  );
   // the thread draws a run's process as one block (process blocks spec §1); the right area reads
   // the timeline itself
   // the window's runs after those started above it (history paging spec §5)
@@ -346,26 +386,37 @@ export function useConversationPage(
   // The model plans the next step (decided from the log and this view's pending bubbles, spec
   // §2.2): the planning row (the capybara) ends the run's latest block in the thread; a message
   // only this view knows of (no run yet) gets a planning block of its own after its bubble.
-  const planning = workingLineVisible(conv.events, conv.state.drafts, {
-    waiting: conv.waiting,
-    pending: pending.shown.length,
-    sentHere,
-    now: awaitAt,
-  });
+  const planning =
+    !isExternal &&
+    workingLineVisible(conv.events, conv.state.drafts, {
+      waiting: conv.waiting,
+      pending: pending.shown.length,
+      sentHere,
+      now: awaitAt,
+    });
   const planningAfterPending = planning && windowStats.runId === null && pending.shown.length > 0;
   const planningInThread = planning && !planningAfterPending;
   // the going run's clock times its latest block's head from the run's start (spec §1.3)
   const threadEntries = useMemo(
-    () => groupProcess(entries, windowStats, planningInThread),
-    [entries, windowStats, planningInThread],
+    () =>
+      isExternal
+        ? // a local agent's activities form blocks; the state it reported settles them
+          settleExternalBlocks(groupProcess(entries), externalState)
+        : groupProcess(entries, windowStats, planningInThread),
+    [entries, windowStats, planningInThread, isExternal, externalState],
   );
-  const busy = conv.running || pending.shown.length > 0 || awaiting;
-  const active = busy || conv.waiting;
+  // a local agent's conversation runs by the state it reported (`external_state`), not by runs
+  const externalWorking = isExternal && externalState === "running";
+  const externalWaiting = isExternal && externalState === "waiting";
+  const busy = isExternal
+    ? externalWorking || pending.shown.length > 0
+    : conv.running || pending.shown.length > 0 || awaiting;
+  const active = isExternal ? busy || externalWaiting : busy || conv.waiting;
   // what a message does while the run waits for a person: skips the viewer's question, or waits
   const viewerId = session.me.account.id;
   const waitHint = useMemo(
-    () => (conv.waiting ? composerWait(conv.events, viewerId) : null),
-    [conv.waiting, conv.events, viewerId],
+    () => (conv.waiting && !isExternal ? composerWait(conv.events, viewerId) : null),
+    [conv.waiting, conv.events, viewerId, isExternal],
   );
   const stats = useMemo(
     () =>
@@ -442,7 +493,8 @@ export function useConversationPage(
   };
   // Where compaction is possible: an eval conversation never renders this page (the kernel answers
   // 404; the trajectory viewer shows it), and a sub-agent's is refused (conversation.read_only).
-  const canCompact = conv.conversation !== undefined && !conv.conversation.parentConversationId;
+  const canCompact =
+    conv.conversation !== undefined && !conv.conversation.parentConversationId && !isExternal;
   const compactItem: TitleBarMenuItem[] = canCompact
     ? [
         {
@@ -491,22 +543,32 @@ export function useConversationPage(
   const window_ = usageModel ? selection.contextWindowOf(usageModel) : undefined;
   const contextPct =
     usage && window_ && window_ > 0 ? Math.round((usedTokens(usage) / window_) * 100) : null;
-  const statusText = conv.running
-    ? t("status.running")
-    : conv.waiting
-      ? t("status.waiting")
-      : busy
-        ? t("status.running")
-        : stats.last === "aborted"
-          ? t("status.stopped")
-          : stats.last === "failed"
-            ? t("status.failed")
-            : t("status.idle");
-  const statusFailed = !active && stats.last === "failed";
+  const statusText = isExternal
+    ? externalState === "ended"
+      ? t("external.ended")
+      : t(`status.${externalState}`)
+    : conv.running
+      ? t("status.running")
+      : conv.waiting
+        ? t("status.waiting")
+        : busy
+          ? t("status.running")
+          : stats.last === "aborted"
+            ? t("status.stopped")
+            : stats.last === "failed"
+              ? t("status.failed")
+              : t("status.idle");
+  const statusFailed = !isExternal && !active && stats.last === "failed";
   // The shell's `run=` token and the client events (client extensions spec §7.3, §7.5).
   usePublishRunState(
     conversationId,
-    conv.waiting ? "waiting" : busy ? "running" : statusFailed ? "failed" : "idle",
+    (isExternal ? externalWaiting : conv.waiting)
+      ? "waiting"
+      : busy
+        ? "running"
+        : statusFailed
+          ? "failed"
+          : "idle",
   );
   useClientEventFeed(conversationId, conv.events, !conv.loading);
   // The properties panel's last-run row (spec §6.16.17): the newest run row's parts, its model
@@ -543,7 +605,10 @@ export function useConversationPage(
     progress: conv.state.progress,
     untitled,
     eventsLoaded: !conv.loading,
-    root: conv.conversation === undefined ? undefined : !conv.conversation.parentConversationId,
+    root:
+      conv.conversation === undefined
+        ? undefined
+        : !conv.conversation.parentConversationId && !isExternal,
     contextWindowOf: selection.contextWindowOf,
     reasoningOf: selection.reasoningOf,
   });
@@ -560,12 +625,23 @@ export function useConversationPage(
     thread: (
       <>
         <StartedBy orgId={orgId} taskId={conv.conversation?.automationId ?? null} />
+        {external !== null ? (
+          <Text variant="small" tone="muted" data-part="external-meta">
+            {[
+              external.label,
+              device.data ? deviceName(device.data) : null,
+              externalState === "ended" ? t("external.ended") : t(`status.${externalState}`),
+            ]
+              .filter((x) => x !== null)
+              .join(" · ")}
+          </Text>
+        ) : null}
         <div ref={projectNotice}>
           <ProjectLine
             project={conv.conversation?.project ?? null}
             state={conv.conversation?.projectState ?? null}
             deviceId={conv.conversation?.deviceId ?? device.data?.id}
-            agentId={conv.conversation?.agentId}
+            agentId={conv.conversation?.agentId ?? undefined}
             open={projectOpen}
             onOpenChange={setProjectOpen}
           />
@@ -582,7 +658,7 @@ export function useConversationPage(
           runLinks={{
             agentOwnerId: agent?.ownerAccountId,
             // a sub-agent conversation's trajectory is gated on the parent's agent: no link
-            trajectory: !conv.conversation?.parentConversationId,
+            trajectory: !conv.conversation?.parentConversationId && !isExternal,
           }}
           {...(active ? {} : { onRetry: retry })}
           {...(slot?.thread ?? {})}
@@ -600,7 +676,7 @@ export function useConversationPage(
         <ComposerBar
           orgId={orgId}
           sendDisabled={sendDisabled}
-          agentId={conv.conversation?.agentId}
+          agentId={conv.conversation?.agentId ?? undefined}
           {...(agent !== undefined && canEditAgent(session.me, agent)
             ? { skillsHref: `/agents/${encodeURIComponent(agent.id)}?s=skills` }
             : {})}
@@ -623,6 +699,7 @@ export function useConversationPage(
               }
             : {})}
           running={active}
+          textOnly={isExternal}
           waiting={waitHint}
           stop={{ onStop: conv.stop, stopping: conv.stopping }}
           onSend={send}
@@ -635,11 +712,24 @@ export function useConversationPage(
                 },
               }
             : {})}
-          pickers={{
-            ...(permissionPicker ? { permission: permissionPicker } : {}),
-            model: selection.modelPicker,
-            ...(selection.effortPicker ? { effort: selection.effortPicker } : {}),
-          }}
+          pickers={
+            external !== null
+              ? {
+                  // a local agent keeps its own model and effort: shown, not chosen
+                  model: {
+                    label: t("pickModel"),
+                    value: external.label,
+                    locked: { hint: t("external.modelLocked") },
+                    groups: [],
+                    onPick: () => {},
+                  },
+                }
+              : {
+                  ...(permissionPicker ? { permission: permissionPicker } : {}),
+                  model: selection.modelPicker,
+                  ...(selection.effortPicker ? { effort: selection.effortPicker } : {}),
+                }
+          }
           placeholder={t("placeholder")}
           // the context window used; `fail` from the default compaction threshold (members cannot
           // read the org's own setting)

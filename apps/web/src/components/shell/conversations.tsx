@@ -11,6 +11,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "../../i18n/navigation";
 import { avatarValue } from "../../lib/agents";
+import { targetPickId } from "../../lib/conversation-targets";
 import {
   archiveConversation,
   type Conversation,
@@ -83,18 +84,18 @@ const DEFAULT_VIEW: { filter: SidebarFilter; archivedOpen: boolean; settledQ: st
 /** Typing in the filter asks the kernel once the input settles (the rows narrow at once). */
 const QUERY_SETTLE_MS = 200;
 
-/** Pages of groups merged by agent id: a group already shown is not shown twice (cursor paging). */
+/** Pages of groups merged by key: a group already shown is not shown twice (cursor paging). */
 function mergeGroups(a: ConversationGroup[], b: ConversationGroup[]): ConversationGroup[] {
-  const seen = new Set(a.map((g) => g.agent.id));
-  return [...a, ...b.filter((g) => !seen.has(g.agent.id))];
+  const seen = new Set(a.map((g) => g.key));
+  return [...a, ...b.filter((g) => !seen.has(g.key))];
 }
 
 /** Rows sort by `updatedAt` then `id`, both descending (the kernel's order within a group). */
 const rowAfter = (c: Conversation, last: Conversation) =>
   c.updatedAt < last.updatedAt || (c.updatedAt === last.updatedAt && c.id < last.id);
-/** Groups sort by `latestAt` then agent id, both descending (the kernel's group order). */
+/** Groups sort by `latestAt` then key, both descending (the kernel's group order). */
 const groupAfter = (g: ConversationGroup, last: ConversationGroup) =>
-  g.latestAt < last.latestAt || (g.latestAt === last.latestAt && g.agent.id < last.agent.id);
+  g.latestAt < last.latestAt || (g.latestAt === last.latestAt && g.key < last.key);
 
 /**
  * A refresh (route, focus, a row action) merged into what the viewer has opened (review I1): the
@@ -105,9 +106,9 @@ const groupAfter = (g: ConversationGroup, last: ConversationGroup) =>
  * the groups cursor stays the loaded one while they do.
  */
 export function mergeRefresh(old: Loaded, fresh: Loaded): Loaded {
-  const before = new Map(old.groups.map((g) => [g.agent.id, g]));
+  const before = new Map(old.groups.map((g) => [g.key, g]));
   const groups = fresh.groups.map((g) => {
-    const prev = before.get(g.agent.id);
+    const prev = before.get(g.key);
     const last = g.conversations.at(-1);
     if (!prev || !g.more || last === undefined) return g;
     const shown = new Set(g.conversations.map((c) => c.id));
@@ -118,13 +119,13 @@ export function mergeRefresh(old: Loaded, fresh: Loaded): Loaded {
       ? g
       : { ...g, conversations: [...g.conversations, ...extra], more: prev.more };
   });
-  const freshIds = new Set(fresh.groups.map((g) => g.agent.id));
+  const freshIds = new Set(fresh.groups.map((g) => g.key));
   const lastGroup = fresh.groups.at(-1);
   // Groups loaded with More groups past the fresh page (only when there are more groups at all).
   const beyond =
     fresh.next === null || lastGroup === undefined
       ? []
-      : old.groups.filter((g) => !freshIds.has(g.agent.id) && groupAfter(g, lastGroup));
+      : old.groups.filter((g) => !freshIds.has(g.key) && groupAfter(g, lastGroup));
   return {
     ...fresh,
     groups: [...groups, ...beyond],
@@ -284,7 +285,12 @@ export function useConversationGroups(
     try {
       const page = await qc.fetchQuery(
         moreConversationsQuery(orgId, {
-          agentId: g.agent.id,
+          // an agent's group, or a local agent's (`<extension>/<targetKey>`)
+          ...(g.agent !== null
+            ? { agentId: g.agent.id }
+            : g.target !== null
+              ? { target: `${g.target.extension}/${g.target.targetKey}` }
+              : {}),
           ...(last ? { after: last.id } : {}),
           ...searchOf(view),
         }),
@@ -292,7 +298,7 @@ export function useConversationGroups(
       update(k, (l) => ({
         ...l,
         groups: l.groups.map((x) =>
-          x.agent.id !== g.agent.id
+          x.key !== g.key
             ? x
             : {
                 ...x,
@@ -321,8 +327,9 @@ export function useConversationGroups(
     }
   };
 
-  // Group ＋ opens a new conversation with that agent picked; it is created on first send.
-  const onNew = (agentId: string) => router.push(newConversationPath(agentId));
+  // Group + opens a new conversation with that agent (or local agent) picked; it is created on
+  // first send.
+  const onNew = (pickId: string) => router.push(newConversationPath(pickId));
 
   // A row that left this view goes at once, from the cached first page and from the paged rows (a
   // merge keeps rows the fresh page lacks, so it would bring the row back); every view is then
@@ -387,15 +394,37 @@ export function useConversationGroups(
   });
   // The group titles' avatars come with the groups (the sidebar reads no agents list); an agent
   // without an avatar shows the initial of its name.
-  const groups: SidebarGroup[] = (mine?.groups ?? []).map((g) => ({
-    agentId: g.agent.id,
-    agentName: g.agent.name,
-    agentAvatar: g.agent.profile ? avatarValue(g.agent, orgId) : null,
-    conversations: g.conversations.map(toRow),
-    more: g.more,
-    onMore: () => void onMore(g),
-    onNew: () => onNew(g.agent.id),
-  }));
+  // A local agent's group (external conversations, `target`) is one group per target, named by
+  // the target's label, its plus button starting a new conversation with that local agent picked.
+  const groups: SidebarGroup[] = (mine?.groups ?? []).flatMap((g): SidebarGroup[] => {
+    const agent = g.agent;
+    if (agent !== null) {
+      return [
+        {
+          agentId: agent.id,
+          agentName: agent.name,
+          agentAvatar: agent.profile ? avatarValue(agent, orgId) : null,
+          conversations: g.conversations.map(toRow),
+          more: g.more,
+          onMore: () => void onMore(g),
+          onNew: () => onNew(agent.id),
+        },
+      ];
+    }
+    const target = g.target;
+    if (target === null) return [];
+    return [
+      {
+        agentId: g.key,
+        agentName: target.label,
+        agentAvatar: null,
+        conversations: g.conversations.map(toRow),
+        more: g.more,
+        onMore: () => void onMore(g),
+        onNew: () => onNew(targetPickId(target.extension, target.targetKey)),
+      },
+    ];
+  });
   const next = mine?.next ?? null;
   return {
     state,

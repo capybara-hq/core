@@ -613,6 +613,7 @@ export function ComposerBar({
   control,
   suggestion,
   project,
+  textOnly,
 }: {
   orgId: string;
   /** The conversation's agent (the `/` menu lists its skills); undefined while loading. */
@@ -682,6 +683,11 @@ export function ComposerBar({
    * tokens.
    */
   project?: { deviceId: string; name: string } | undefined;
+  /**
+   * The conversation takes text only (a local agent's, external conversations): the + button is
+   * disabled, pasted and dropped files are not taken, and `/` and `@` stay plain text.
+   */
+  textOnly?: boolean;
 }) {
   const t = useTranslations("chat");
   const tc = useTranslations("common");
@@ -1793,8 +1799,8 @@ export function ComposerBar({
         setMenu((cur) => (cur !== null && !cur.trigger ? null : cur));
       }}
       editorRef={editor}
-      onTrigger={onTrigger}
-      onPasteFiles={addFiles}
+      {...(textOnly ? {} : { onTrigger, onPasteFiles: addFiles })}
+      {...(textOnly ? { attachDisabled: true } : {})}
       onSubmit={() => void submit()}
       placeholder={placeholder}
       {...(hint !== undefined ? { hint } : {})}
@@ -1880,7 +1886,11 @@ export function ComposerBar({
 
   return (
     <>
-      <FileDrop label={t("dropFiles")} onFiles={addFiles} disabled={!drafts.limits.available}>
+      <FileDrop
+        label={t("dropFiles")}
+        onFiles={addFiles}
+        disabled={textOnly === true || !drafts.limits.available}
+      >
         {/* a plugin may draw the frame around the composer (client extensions spec §6.2) */}
         <ExtensionSlot
           slot="conversation.composer.frame"

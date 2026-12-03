@@ -186,7 +186,8 @@ export class RetentionWorker {
       .select("id")
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
-      .where("kind", "=", "chat")
+      // an external conversation expires as a chat does (local agents spec Part 2)
+      .where("kind", "in", ["chat", "external"])
       .where("parent_conversation_id", "is", null);
     if (work.cursor_id) candidates = candidates.where("id", ">", work.cursor_id);
     const ageDays = policy.conversationDays;

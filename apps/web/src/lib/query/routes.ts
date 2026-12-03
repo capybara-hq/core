@@ -159,6 +159,7 @@ import {
   readinessQuery,
 } from "./shell";
 import { skillFilePreviewersQuery, skillFilesQuery, skillQuery, skillsQuery } from "./skills";
+import { conversationTargetsQuery } from "./targets";
 import { orgThemesQuery, platformThemeQuery } from "./themes";
 import { trajectoriesQuery, trajectoryFilters, trajectoryQuery } from "./trajectories";
 import {
@@ -245,6 +246,7 @@ async function prefetchNewConversation(
       q(modelsQuery(orgId)),
       q(attachmentLimitsQuery(orgId)),
       q(devicesQuery(orgId)),
+      q(conversationTargetsQuery(orgId)),
       ...fileIds.map((id) => q(libraryFileQuery(orgId, id))),
     ].map((o) => qc.prefetchQuery({ ...o, retry: false })),
   );

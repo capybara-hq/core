@@ -229,6 +229,23 @@ export class ConversationDevices {
   }
 
   /**
+   * The person's default device in the org when they already have one, else null; unlike
+   * {@link forNew}, never makes one (no access check: a caller binding it checks it as a choice).
+   */
+  async existingDefault(orgId: string, accountId: string): Promise<string | null> {
+    const row = await this.db
+      .selectFrom("devices")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("owner_kind", "=", "personal")
+      .where("owner_account_id", "=", accountId)
+      .where("is_default", "=", true)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    return row?.id ?? null;
+  }
+
+  /**
    * The device a sandbox tool call of the conversation tree rooted at `rootConversationId`
    * enters, checked for its owner now. A conversation still unbound (created before
    * devices, or while no provider existed) is bound first, to the owner's IM default when it

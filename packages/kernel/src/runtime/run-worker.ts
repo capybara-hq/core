@@ -3,6 +3,11 @@ import { Inject, Injectable, Optional } from "@nestjs/common";
 import { DelayedError, type Job, type Worker } from "bullmq";
 import { sql } from "kysely";
 import { type AgentDefinition, normalizeStoredDefinition } from "../agents/definition.js";
+import {
+  type AgentConversationKind,
+  agentIdOf,
+  agentKindOf,
+} from "../conversations/conversation-agent.js";
 import { EventLog } from "../conversations/event-log.js";
 import {
   type AbsorbableEvent,
@@ -20,7 +25,7 @@ import {
   sameSelection,
 } from "../conversations/selection.js";
 import { TitleQueue } from "../conversations/titles.js";
-import type { ConversationKind, IdleMode, KernelSchemaDb } from "../db/kernel-schema.js";
+import type { IdleMode, KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { SettingsService } from "../identity/settings.js";
 import { waitWithin } from "../infra/close-within.js";
@@ -527,7 +532,7 @@ export class RunWorker {
     // 运行在等人处理（例如暂停后本任务被 stalled 机制重新投递）：不执行，续跑由处理 / 超时发起的新任务负责。
     if (run.status === "waiting") return;
     await this.hooks?.afterRunRead?.(runId, conversationId);
-    const conv = await this.db
+    const found = await this.db
       .selectFrom("conversations")
       .innerJoin("orgs", "orgs.id", "conversations.org_id")
       .select([
@@ -541,7 +546,9 @@ export class RunWorker {
       ])
       .where("conversations.id", "=", conversationId)
       .executeTakeFirst();
-    if (!conv) return;
+    if (!found) return;
+    // the run makes it an agent conversation (an external one has no runs)
+    const conv = { ...found, agent_id: agentIdOf(found), kind: agentKindOf(found.kind) };
 
     // 会话锁 TTL 与任务锁一致：持有者崩溃后，任务被判定 stalled 时会话锁也差不多同时过期。
     const lease = await this.lock.acquire(
@@ -725,7 +732,7 @@ export class RunWorker {
       id: string;
       org_id: string;
       agent_id: string;
-      kind: ConversationKind;
+      kind: AgentConversationKind;
       subagent_depth: number;
       source: ConversationSource;
       account_id: string;

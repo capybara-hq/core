@@ -207,7 +207,17 @@ export function useConversation(orgId: string, conversationId: string): Conversa
       return kept.length === d.length ? d : kept;
     });
   }, [base]);
-  const state = useMemo(() => ({ ...drafted, progress }), [drafted, progress]);
+  // a local agent's messages as they stream (`event: external_draft`): the whole text so far
+  const [externalFrames, setExternalFrames] = useState<Readonly<Record<string, string>>>({});
+  const withExternal = useMemo(
+    () =>
+      Object.entries(externalFrames).reduce(
+        (s, [messageId, text]) => reduceChat(s, { kind: "external_draft", messageId, text }),
+        drafted,
+      ),
+    [drafted, externalFrames],
+  );
+  const state = useMemo(() => ({ ...withExternal, progress }), [withExternal, progress]);
 
   const [error, setErrorText] = useState<string>();
   const setError = useCallback((e: unknown) => setErrorText(errorMessage(e)), [errorMessage]);
@@ -291,6 +301,12 @@ export function useConversation(orgId: string, conversationId: string): Conversa
       if (what === "files") invalidate(c.files());
       // A task started or finished (also a sub-agent's): the list and the open outputs.
       if (what === "background") invalidate(c.background());
+      // A local agent's state changed (running, waiting, idle, ended): the row carries it, and the
+      // sidebar's state dot follows it.
+      if (what === "external_state") {
+        invalidate(c.row());
+        invalidate(groups);
+      }
     };
     const scope = `${orgId}/${conversationId}`;
     const delivered = deliveredOf(qc);
@@ -385,6 +401,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
           pending.push(d);
           scheduled ??= frame(flush);
         },
+        onExternalDraft: (d) => setExternalFrames((cur) => ({ ...cur, [d.messageId]: d.text })),
         onSubagentProgress: (p) => dispatchProgress({ progress: p }),
         onCompaction: (p) => setCompaction((cur) => acceptCompaction(cur, p)),
         onSuggestion: (p) => setSuggestionFrame((cur) => acceptSuggestion(cur, p)),

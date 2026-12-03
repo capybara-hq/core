@@ -1739,7 +1739,11 @@ export function QuestionBlock(p: QuestionBlockProps): JSX.Element {
         </a>
       ) : null}
       {fields}
-      <div className="cb-hcard-actions">
+      {/* more than two choice buttons stack in a column at compact (conversation-page.css) */}
+      <div
+        className="cb-hcard-actions"
+        data-stack={(buttons?.choices?.length ?? 0) > 2 ? "true" : undefined}
+      >
         {link ? (
           <a
             className="cb-btn"

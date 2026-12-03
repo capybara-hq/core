@@ -403,6 +403,12 @@ export const ERROR_CODES = {
   /** A sub-agent's conversation takes no messages from people (sub-agents spec §6.1). */
   "conversation.read_only": 409,
   /**
+   * The conversation is with a local agent (an external conversation, local agents spec Part 2): it
+   * does not run here, so Capybara's run controls (queue, compaction, model switch, extension UI
+   * actions) do not apply to it.
+   */
+  "conversation.external_read_only": 409,
+  /**
    * A referenced project file is not there to reference (composer menus §5): the conversation has
    * no device project, the path leaves it, or the device reports no file there;
    * `details: [{ path?, reason? }]`.
@@ -422,6 +428,34 @@ export const ERROR_CODES = {
    * "not_offered" }]`.
    */
   "conversation.connector_unavailable": 422,
+  /**
+   * The conversation target cannot be used now (local agents spec Part 2): its extension does not
+   * serve `conversation-target@1` in the org, it does not list the target (or the chosen device),
+   * or it did not answer.
+   */
+  "conversation.target_unavailable": 409,
+  /**
+   * A first message mixes the fields of the two kinds: `permission` (or a message model, effort,
+   * skill, tokens or files) with a `target`, or a target's `model` / `effort` / `mode` with an
+   * `agentId`.
+   */
+  "conversation.target_fields": 400,
+  /**
+   * No device for an external conversation: the chosen one is not among the target's devices, or
+   * without a choice neither the default device nor any ready device the target lists fits.
+   */
+  "conversation.target_device": 409,
+  /** The local agent never started this external conversation (its `start` was dropped). */
+  "conversation.external_ended": 409,
+  /**
+   * A message to an external conversation carries more than its text (tokens, files, a model or
+   * effort switch, a skill, a retry); `interrupt` is for external conversations only.
+   */
+  "conversation.external_fields": 400,
+  /** The external conversation has no request of that id (`external_request`). */
+  "conversation.request_not_found": 404,
+  /** The request was already answered; the first answer stands. */
+  "conversation.request_answered": 409,
   "run.not_active": 409,
   /** A run that is not one of the conversation's (the live draft route, spec 2026-11-07 §3.2). */
   "run.not_found": 404,

@@ -7,6 +7,7 @@
  */
 
 import type { BuiltinAvatarPresetId } from "./avatar-presets.js";
+import type { ExternalConversationState, ExternalEvent } from "./conversation-target.js";
 
 /**
  * An avatar a page can draw, structurally the same as the design system's `AvatarValue` (what
@@ -64,7 +65,9 @@ export interface SubjectConversation {
 }
 
 /**
- * `ctx.conversations` (requires `permissions.conversations: { subjects: true }`).
+ * `ctx.conversations`. `bySubject` requires `permissions.conversations: { subjects: true }`; the
+ * external-conversation methods are for a `conversation-target@1` provider and only work on its
+ * own conversations.
  */
 export interface ConversationsCtx {
   /**
@@ -76,6 +79,31 @@ export interface ConversationsCtx {
     orgId: string;
     subject: { kind: string; id: string };
   }): Promise<SubjectConversation[]>;
+  /**
+   * Appends events to an external conversation of this provider (at most
+   * `EXTERNAL_EVENT_LIMITS.events` per call). Events are idempotent by their own ids.
+   */
+  appendExternal(args: {
+    orgId: string;
+    conversationId: string;
+    events: ExternalEvent[];
+  }): Promise<void>;
+  /** Sets the state of an external conversation of this provider. */
+  setExternalState(args: {
+    orgId: string;
+    conversationId: string;
+    state: ExternalConversationState;
+  }): Promise<void>;
+  /**
+   * A hint for live display: `text` is the full partial text of the message `messageId` so far.
+   * Lost without harm; the final text arrives through `appendExternal`.
+   */
+  streamExternalText(args: {
+    orgId: string;
+    conversationId: string;
+    messageId: string;
+    text: string;
+  }): void;
 }
 
 /** A member as {@link PeopleCtx.get} returns it: no email or other profile field. */

@@ -280,6 +280,43 @@ export class InboxItemsService {
     await this.close(orgId, itemId);
   }
 
+  /**
+   * Resolves the open kernel item of `accountId` in `orgId` posted with `dedupeKey` (the thing it
+   * asked about was settled elsewhere); none open is no change. The caller runs it in the org's
+   * scope.
+   */
+  @Transactional()
+  async resolveKernelItem(orgId: string, accountId: string, dedupeKey: string): Promise<void> {
+    await this.kdb.db
+      .updateTable("inbox_items")
+      .set({ state: "resolved", resolved_at: sql<Date>`now()` })
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("source", "=", "kernel")
+      .where("plugin", "is", null)
+      .where("dedupe_key", "=", dedupeKey)
+      .where("state", "=", "open")
+      .execute();
+  }
+
+  /**
+   * Resolves every open kernel item of `accountId` in `orgId` whose dedupe key starts with
+   * `prefix` (the things they asked about are gone). The caller runs it in the org's scope.
+   */
+  @Transactional()
+  async resolveKernelItems(orgId: string, accountId: string, prefix: string): Promise<void> {
+    await this.kdb.db
+      .updateTable("inbox_items")
+      .set({ state: "resolved", resolved_at: sql<Date>`now()` })
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("source", "=", "kernel")
+      .where("plugin", "is", null)
+      .where(sql<boolean>`starts_with(dedupe_key, ${prefix})`)
+      .where("state", "=", "open")
+      .execute();
+  }
+
   /** Marks an open item resolved; whether it was open. */
   @Transactional()
   async close(orgId: string, itemId: string): Promise<boolean> {

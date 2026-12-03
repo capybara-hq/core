@@ -125,7 +125,9 @@ export interface PermissionItem {
  * their accounts and identities), `identity-source@1` decides who can sign in as which account;
  * `context@1` adds text to the model's context in conversations of orgs that enable it (memory
  * plugin spec §6.1); `push-provider@1` receives the title and in-app path of every push
- * notification and the device tokens it delivers to (mobile app spec §9). A plugin providing any
+ * notification and the device tokens it delivers to (mobile app spec §9);
+ * `conversation-target@1` receives the messages people send to their local agents (local agents
+ * spec, part 2). A plugin providing any
  * of them has its "provides" group marked sensitive and `sensitive` true in the admin plugin
  * list, for the super admin to approve. Display only: the keys of the permission snapshot do not
  * change.
@@ -138,6 +140,7 @@ export const SENSITIVE_EXTENSION_POINTS: readonly string[] = [
   "object-store@1",
   "context@1",
   "push-provider@1",
+  "conversation-target@1",
 ];
 
 type Category = PermissionGroup["category"];

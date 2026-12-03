@@ -276,6 +276,19 @@ export interface ApprovalItem {
   decidedAt: string | null;
 }
 
+/**
+ * A local agent's request to the person (`external_request`), with the answer once it came
+ * (`external_request_answered`): one button per option.
+ */
+export interface ExternalRequestItem {
+  requestId: string;
+  title: string;
+  detail?: string;
+  options: { id: string; label: { zh: string; en: string } }[];
+  /** The option the person chose; null while the request waits. */
+  answered: { optionId: string; byAccountId: string } | null;
+}
+
 export interface QuestionItem {
   questionId: string;
   callId: string;
@@ -544,6 +557,10 @@ export type TimelineEntry =
   | { kind: "approval"; key: string; item: ApprovalItem }
   | { kind: "question"; key: string; item: QuestionItem }
   | { kind: "connect"; key: string; item: ConnectItem }
+  /** A local agent's request (an external conversation): its options as buttons. */
+  | { kind: "external-request"; key: string; item: ExternalRequestItem }
+  /** A local agent's turn failed (`external_turn`): the error text the target reported. */
+  | { kind: "external-turn"; key: string; error: string }
   | {
       kind: "card";
       key: string;

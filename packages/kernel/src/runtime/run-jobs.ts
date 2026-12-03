@@ -3,6 +3,7 @@ import { Inject, Injectable, Module } from "@nestjs/common";
 import type { Job, Queue } from "bullmq";
 import { sql } from "kysely";
 import { BG_WAKE_JOB, type BgWakeJobData, bgWakeJobId } from "../background/wake-rules.js";
+import { agentIdOf } from "../conversations/conversation-agent.js";
 import type { ConversationKind, KernelSchemaDb } from "../db/kernel-schema.js";
 import { oweRunLifecycleFor, type RunLifecycleFacts } from "../extensions/run-lifecycle-owe.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -346,7 +347,7 @@ export class RunResume {
           orgId: conv.org_id,
           conversationId: row.conversation_id,
           runId,
-          agentId: conv.agent_id,
+          agentId: agentIdOf(conv),
           agentVersion: run.agent_version,
           accountId: run.trigger_account_id,
           subject: conv.subject,

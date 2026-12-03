@@ -144,6 +144,10 @@ function isBusMessage(m: unknown): m is ConversationBusMessage {
       Number.isInteger(x.afterSeq)
     );
   }
+  if (k === "external_delta") {
+    const x = m as { messageId?: unknown; text?: unknown };
+    return typeof x.messageId === "string" && typeof x.text === "string";
+  }
   return k === "delta" && typeof (m as { runId?: unknown }).runId === "string";
 }
 
@@ -370,6 +374,12 @@ class Connection implements StreamHandle {
       // a run of this conversation is compacting (§4.6): display-only, never in the log
       const { kind: _k, ...progress } = m;
       const frame = `event: compaction\ndata: ${JSON.stringify(progress)}\n\n`;
+      this.enqueue(() => this.write(frame));
+      return;
+    }
+    if (m.kind === "external_delta") {
+      // an external conversation's partial message (local agents spec Part 2): a hint, not stored
+      const frame = `event: external_draft\ndata: ${JSON.stringify({ messageId: m.messageId, text: m.text })}\n\n`;
       this.enqueue(() => this.write(frame));
       return;
     }

@@ -488,7 +488,8 @@ export function conversationFollowUps(
   // Unlike the legacy skills fallback, an unknown account never authorizes this owner-only read.
   if (accountId !== undefined && row.accountId === accountId) add(permissionsQuery(orgId, id));
   const mine = row.accountId === undefined || row.accountId === accountId;
-  add(invocableSkillsQuery(orgId, row.agentId, mine ? id : undefined));
+  // a local agent's conversation has no agent, so no skills
+  if (row.agentId !== null) add(invocableSkillsQuery(orgId, row.agentId, mine ? id : undefined));
   const waits = openWaitReads(events);
   for (const a of waits.approvals) add(approvalQuery(orgId, a));
   for (const q of waits.questions) add(questionQuery(orgId, q));

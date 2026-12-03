@@ -32,6 +32,16 @@ export const PLATFORM_EXCLUSIONS: readonly {
     reason: "Interactive owner session permission selection and device-bound consent",
   },
   {
+    route: "GET /api/v1/orgs/:orgId/conversation-targets",
+    category: "human-only",
+    reason: "lists the person's local agents for the web new conversation page",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/conversations/:id/external-requests/:requestId",
+    category: "human-only",
+    reason: "the person decides a local agent's request",
+  },
+  {
     route: "POST /api/v1/admin/accounts/:accountId/erasure",
     category: "human-only",
     reason:

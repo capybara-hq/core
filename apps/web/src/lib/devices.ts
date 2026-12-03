@@ -250,15 +250,20 @@ export const deviceChoiceShown = (list: DeviceList): boolean =>
  * picked now. Undefined when none can (or the picker is not shown). The route's prefetch of its
  * projects and the composer's picker share it.
  */
-export function chosenDeviceId(list: DeviceList, picked: string | null = null): string | undefined {
+export function chosenDeviceId(
+  list: DeviceList,
+  picked: string | null = null,
+  /** Devices that cannot be chosen for another reason (a local agent not ready on them). */
+  blocked: ReadonlySet<string> = new Set(),
+): string | undefined {
   if (!deviceChoiceShown(list)) return undefined;
   const usable = (id: string | null | undefined) =>
-    list.items.find((e) => e.id === id && devicePickable(e))?.id;
+    list.items.find((e) => e.id === id && devicePickable(e) && !blocked.has(e.id))?.id;
   return (
     usable(picked) ??
     usable(list.lastUsedId) ??
     usable(list.defaultId) ??
-    list.items.find(devicePickable)?.id
+    list.items.find((e) => devicePickable(e) && !blocked.has(e.id))?.id
   );
 }
 
