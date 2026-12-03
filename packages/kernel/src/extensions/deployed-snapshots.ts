@@ -5,7 +5,10 @@ import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 /**
  * The device service ids (`<extension>.<name>`, `deviceServiceId`) the deployment's approved
  * extensions declare in `permissions.deviceAccess.services`, by {@link deployedSnapshot} (the approved version is the one installed enabled or served),
- * whatever any org enabled. Sorted; a pair that is not a valid service id is left out.
+ * whatever any org enabled. Sorted; a pair that is not a valid service id is left out. A host
+ * service (also listed in `permissions.deviceAccess.hostServices`) is not counted: it runs on the
+ * person's machine outside any instance, no instance restores it, and the conversation-deleted
+ * notice is never sent to it.
  */
 export async function queryDeclaredDeviceServices(db: KernelSchemaDb): Promise<string[]> {
   const rows = await db
@@ -13,6 +16,9 @@ export async function queryDeclaredDeviceServices(db: KernelSchemaDb): Promise<s
     .select([
       "s.plugin",
       sql<unknown>`s.permissions -> 'permissions' -> 'deviceAccess' -> 'services'`.as("services"),
+      sql<unknown>`s.permissions -> 'permissions' -> 'deviceAccess' -> 'hostServices'`.as(
+        "hostServices",
+      ),
     ])
     .where(
       sql<boolean>`jsonb_typeof(s.permissions -> 'permissions' -> 'deviceAccess' -> 'services') = 'array'`,
@@ -22,8 +28,9 @@ export async function queryDeclaredDeviceServices(db: KernelSchemaDb): Promise<s
   const ids = new Set<string>();
   for (const r of rows) {
     if (!Array.isArray(r.services)) continue;
+    const host = new Set(Array.isArray(r.hostServices) ? r.hostServices : []);
     for (const name of r.services) {
-      if (typeof name !== "string") continue;
+      if (typeof name !== "string" || host.has(name)) continue;
       try {
         ids.add(deviceServiceId(r.plugin, name));
       } catch {
