@@ -42,6 +42,7 @@ import {
   session,
   startKernel,
   type TestKernel,
+  type TestKernelOptions,
 } from "../helpers/runs.js";
 
 const PLUGIN = "fake-trigger-source";
@@ -90,7 +91,7 @@ beforeAll(async () => {
     await admin.end();
   }
 
-  const opts = {
+  const opts: TestKernelOptions = {
     overrides: [
       { provide: OUTBOX_DISPATCH_FAILS, useValue: (queue: string) => queue === PUSH_QUEUE },
     ],
