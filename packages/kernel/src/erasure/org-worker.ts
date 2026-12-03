@@ -55,7 +55,7 @@ export class OrgErasure {
     if (!claimed) return;
 
     try {
-      await this.storage.deleteVerifiedOrg(orgId, claimed.plugins);
+      await this.storage.deleteVerifiedOrg(orgId, claimed.plugins, claimed.storageIdentity);
     } catch (error) {
       await this.finishPrefix(id, generation, orgId, claimed.at, false);
       throw error;
@@ -146,7 +146,7 @@ export class OrgErasure {
           .set({ storage_purge_claimed_at: at })
           .where("id", "=", orgId)
           .execute();
-        return { at, plugins: parsed.data.plugins ?? [] };
+        return { at, plugins: parsed.data.plugins ?? [], storageIdentity: observedStorage };
       }
       case "late":
         await this.removeRows(work, orgId, "late");
@@ -352,13 +352,14 @@ export class OrgErasure {
     await this.requests.advance(work, "rows", null, new Date());
   }
 
-  private async usagePage(orgId: string) {
+  private async usagePage(orgId: string, lock = false) {
     return this.db
       .selectFrom("model_usage")
-      .select(["id", "reported_at", "report_failed_at"])
+      .select(["id", "reported_at"])
       .where("org_id", "=", orgId)
       .orderBy("id")
       .limit(PURGE_BATCH_SIZE)
+      .$if(lock, (q) => q.forUpdate())
       .execute();
   }
 
@@ -375,20 +376,18 @@ export class OrgErasure {
       .executeTakeFirst();
     if (!eligible) return;
     const page = await this.usagePage(orgId);
-    const checked = page
-      .filter((p) => p.reported_at !== null || p.report_failed_at === null)
-      .map(({ id: usageId }) => usageId);
+    const checked = page.filter((p) => p.reported_at !== null).map(({ id: usageId }) => usageId);
     const jobs = checked.map(modelUsageJobId);
     return (await this.reports.clear(orgId, jobs)) ? checked : [];
   }
 
   /** Rechecks marker and outbox evidence after the non-transactional queue check. */
   private async clearUsageBatch(work: ErasureRow, orgId: string, checked?: string[]) {
-    const page = await this.usagePage(orgId);
+    const page = await this.usagePage(orgId, true);
     if (!page.length) return false;
     const verified = new Set(checked);
     const ids = page
-      .filter((p) => verified.has(p.id) && (p.reported_at !== null || p.report_failed_at === null))
+      .filter((p) => verified.has(p.id) && p.reported_at !== null)
       .map(({ id }) => id);
     if (!ids.length || (await hasOwedUsageReports(this.db.db, orgId, ids.map(modelUsageJobId)))) {
       await this.defer(work, "usage-delivery");

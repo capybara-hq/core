@@ -496,9 +496,10 @@ defaults to false. Set them after previous API, model-serving, gateway, and work
 have drained and the object and device providers used by the deployment are available.
 The previous prefix scheduler operates until the erasure gate is enabled. The replacement
 worker verifies an earlier storage purge by listing the target prefixes again.
-Requests remember the selected object-store version and configuration fingerprint. If
-`storage-provider-changed` blocks a request, restore that provider configuration before
-resuming. For tombstones recorded without a provider fingerprint, verify every historical
+Requests remember a keyed fingerprint of the object-store version and its full configuration.
+Keep the provider configuration and active sealing key stable while work is pending. If
+`storage-provider-changed` blocks a request, restore the captured provider configuration and
+key before resuming. For tombstones recorded without a provider fingerprint, verify every historical
 location when recording external evidence. A current empty prefix alone cannot verify an
 older bucket.
 
@@ -516,6 +517,42 @@ to check the corresponding resources. Confirm the version and exact target in ea
 check its outstanding jobs and writes, and verify the cleanup or preservation of shared data.
 Use the report abandonment procedure above for irrecoverable usage deliveries.
 An absent queue job or an older storage completion timestamp is insufficient evidence.
+
+A `usage-delivery` blocker can include an older standalone usage row with neither a recorded
+outcome nor an obligation. After following the queue checks above, verify delivery from the
+receiver or get approval to abandon that exact report. A deployment database operator may
+then mark it settled and audit the disposition in the same transaction. Use the same variables
+as the report abandonment procedure and a nonempty evidence reference or abandonment reason.
+
+```sql
+BEGIN;
+WITH settled AS (
+  UPDATE capybara.model_usage AS usage
+  SET reported_at = now()
+  FROM capybara.accounts AS actor
+  WHERE usage.org_id = :'org_id'
+    AND 'usage-model-' || usage.id::text = :'job_id'
+    AND usage.reported_at IS NULL
+    AND actor.id = :'actor_account_id' AND actor.is_super_admin AND actor.status = 'active'
+    AND btrim(:'reason') <> ''
+    AND NOT EXISTS (
+      SELECT 1 FROM capybara.usage_report_obligations AS obligation
+      WHERE obligation.org_id = usage.org_id AND obligation.job_id = :'job_id'
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM capybara.outbox AS owed
+      WHERE owed.org_id = usage.org_id AND owed.job_id = :'job_id'
+        AND owed.queue = 'cap-kernel-usage-report'
+    )
+  RETURNING usage.org_id
+)
+INSERT INTO capybara.audit_events (org_id, actor_account_id, action, target, detail)
+SELECT org_id, :'actor_account_id', 'retention.legacy_usage_report_resolved', :'job_id',
+  jsonb_build_object('reason', :'reason')
+FROM settled
+RETURNING id;
+COMMIT;
+```
 
 When the displayed blocker is `external-cleanup-unverified` or
 `catalog-or-tool-ownership-unverified`, a deployment database operator can record verified

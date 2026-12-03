@@ -193,6 +193,15 @@ export class BlobSweepJob {
       { statuses: ["ready", "gone", "pending"], olderThanHours: 0, verifyForeignReferences: true },
       null,
     );
+    if (!filesDeleted && !blobs.released) {
+      // The normal sweep skips fenced orgs. Re-owe interrupted deletions under the same job IDs.
+      // Let the erasure worker defer until these jobs settle instead of spinning on them.
+      await this.releaseBatch(
+        orgId,
+        { statuses: ["deleting"], olderThanHours: 0, verifyForeignReferences: true },
+        null,
+      );
+    }
     return { filesDeleted, blobsReleased: blobs.released };
   }
 

@@ -16,6 +16,7 @@ import { createDb } from "../../src/db/pool.js";
 import { erasureJobId } from "../../src/erasure/jobs.js";
 import { ErasureRequests } from "../../src/erasure/requests.js";
 import { ErasureWorker } from "../../src/erasure/worker.js";
+import { BlobObjects, blobDeleteJobId } from "../../src/files/blob-objects.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
@@ -266,6 +267,33 @@ it("keeps the old storage data when the configured provider changes", async () =
   }
 });
 
+it("re-owes an interrupted blob deletion and settles it on the other replica", async () => {
+  const f = await orgFixture();
+  const row = await stepUntil(f.id, "objects");
+  const blobId = randomUUID();
+  const key = `blobs/${blobId}`;
+  const store = second.app.get(StorageService).kernel(f.orgId);
+  await store.put(key, new Uint8Array([1]), { contentType: "text/plain" });
+  await db
+    .insertInto("blobs")
+    .values({
+      id: blobId,
+      org_id: f.orgId,
+      object_key: key,
+      size: "1",
+      status: "deleting",
+      dedup_after: old(),
+    })
+    .execute();
+  await run(first, f.id, row.generation);
+  await expect.poll(() => queue.getJobState(blobDeleteJobId(blobId))).toBe("waiting");
+  await withOrgScope(f.orgId, () =>
+    second.app.get(BlobObjects).deleteBlob({ orgId: f.orgId, blobId }),
+  );
+  expect(await store.head(key)).toBeNull();
+  expect(await db.selectFrom("blobs").select("id").where("id", "=", blobId).execute()).toEqual([]);
+});
+
 it("keeps standalone usage for a dead outbox row and a legacy queued delivery", async () => {
   const f = await orgFixture();
   const usageId = randomUUID();
@@ -281,6 +309,7 @@ it("keeps standalone usage for a dead outbox row and a legacy queued delivery", 
       provider: "fixture",
       model: "fixture",
       input_tokens: 12,
+      reported_at: old(),
     })
     .execute();
   await db
@@ -316,6 +345,21 @@ it("keeps standalone usage for a dead outbox row and a legacy queued delivery", 
     await owned?.remove();
     await pending.resume();
   }
+  await db
+    .updateTable("model_usage")
+    .set({ reported_at: null })
+    .where("id", "=", usageId)
+    .execute();
+  await db
+    .updateTable("data_erasure_requests")
+    .set({ due_at: old() })
+    .where("id", "=", f.id)
+    .execute();
+  await run(first, f.id, (await work(f.id)).generation);
+  expect(await work(f.id)).toMatchObject({ stage: "rows", blocked_reason: "usage-delivery" });
+  expect(
+    await db.selectFrom("model_usage").select("id").where("id", "=", usageId).execute(),
+  ).toEqual([{ id: usageId }]);
 });
 
 it("scrubs an account receipt and erases avatar bytes without touching a different account", async () => {

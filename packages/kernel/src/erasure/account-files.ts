@@ -1,3 +1,4 @@
+import type { ObjectStore } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { z } from "zod";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
@@ -5,7 +6,6 @@ import { afterUploadForm, type BlobObjects, stagingObjectKey } from "../files/bl
 import { blobUnreferenced } from "../files/blob-references.js";
 import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
-import type { StorageService } from "../storage/storage.service.js";
 
 export const accountFileIntentSchema = z.object({
   phase: z.enum(["staging", "release", "objects"]),
@@ -234,20 +234,22 @@ export async function accountFileBatch(
 
 // Run only for a committed intent. Storage calls stay outside the progress transaction.
 export async function verifyAccountFileObjects(
-  storage: { kernel(orgId: string): Pick<ReturnType<StorageService["kernel"]>, "head"> },
+  store: Pick<ObjectStore, "head" | "delete">,
   objects: Pick<BlobObjects, "deleteBlob" | "deleteStaging">,
   intent: AccountFileIntent,
 ): Promise<void> {
-  const store = storage.kernel(intent.orgId);
   if (intent.phase === "staging" && intent.stagingKey) {
     if (intent.uploadUntil && Date.parse(intent.uploadUntil) > Date.now())
       throw new Error("File upload window is open");
     if (await store.head(intent.stagingKey)) {
-      await objects.deleteStaging({
-        orgId: intent.orgId,
-        fileId: intent.id,
-        objectKey: intent.stagingKey,
-      });
+      await objects.deleteStaging(
+        {
+          orgId: intent.orgId,
+          fileId: intent.id,
+          objectKey: intent.stagingKey,
+        },
+        store,
+      );
       if (await store.head(intent.stagingKey))
         throw new Error("File staging cleanup remains unverified");
     }
@@ -256,7 +258,7 @@ export async function verifyAccountFileObjects(
   if (intent.phase !== "objects")
     throw new Error("Account file intent is not ready for object verification");
   if (intent.blob) {
-    await objects.deleteBlob({ orgId: intent.orgId, blobId: intent.blob.id });
+    await objects.deleteBlob({ orgId: intent.orgId, blobId: intent.blob.id }, store);
     if (await store.head(intent.blob.key))
       throw new Error("Exclusive file blob cleanup remains unverified");
   }

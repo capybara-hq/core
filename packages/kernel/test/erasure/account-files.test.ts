@@ -101,11 +101,10 @@ it("waits out upload forms, persists exclusive blob keys, and rejects an unverif
     await db.selectFrom("blobs").select("status").where("id", "=", "exclusive").executeTakeFirst(),
   ).toEqual({ status: "deleting" });
   const head = vi.fn().mockResolvedValue({ size: 1 });
+  const store = { head, delete: vi.fn() };
   const objects = { deleteBlob: vi.fn(), deleteStaging: vi.fn() };
-  await expect(
-    verifyAccountFileObjects({ kernel: () => ({ head }) }, objects, released),
-  ).rejects.toThrow("unverified");
+  await expect(verifyAccountFileObjects(store, objects, released)).rejects.toThrow("unverified");
   head.mockResolvedValue(null);
-  await verifyAccountFileObjects({ kernel: () => ({ head }) }, objects, released);
+  await verifyAccountFileObjects(store, objects, released);
   expect(head).toHaveBeenCalledWith("blobs/exclusive");
 });

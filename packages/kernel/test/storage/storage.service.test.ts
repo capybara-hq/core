@@ -1,7 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { ExtensionPointUnavailableError } from "@capybara-hq/plugin-sdk";
+import {
+  ExtensionPointUnavailableError,
+  OBJECT_STORE_EXTENSION_POINT,
+} from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
-import { PrefixedStorage, StorageKeyError } from "../../src/storage/storage.service.js";
+import { createKeyring } from "../../src/ctx/secrets.js";
+import type { ExtensionRegistry } from "../../src/extensions/registry.js";
+import type { KernelDb } from "../../src/infra/database/kernel-db.js";
+import {
+  PrefixedStorage,
+  StorageKeyError,
+  StorageService,
+} from "../../src/storage/storage.service.js";
 import { MemoryObjectStore } from "./memory-store.js";
 
 const ORG_A = randomUUID();
@@ -13,7 +23,11 @@ const text = async (b: ReadableStream<Uint8Array>) => new Response(b).text();
 
 const setup = (plugins: string[] = ["aa", "bb"]) => {
   const mem = new MemoryObjectStore();
-  const svc = new PrefixedStorage({ provider: () => mem, plugins: async () => plugins });
+  const svc = new PrefixedStorage({
+    provider: () => mem,
+    erasureTarget: () => ({ store: mem, identity: "fixture" }),
+    plugins: async () => plugins,
+  });
   return { mem, svc };
 };
 
@@ -309,19 +323,57 @@ describe("verified organization storage purge", () => {
     await svc.forPlugin("bb").put(ORG_A, "two", bytes("two"), opts);
     await svc.forPlugin("aa").put(ORG_B, "other", bytes("other"), opts);
     await svc.deployment().put("shared", bytes("shared"), opts);
-    expect(await svc.deleteVerifiedOrg(ORG_A, ["aa"])).toBe(2);
+    expect(await svc.deleteVerifiedOrg(ORG_A, ["aa"], "fixture")).toBe(2);
     expect(await svc.forPlugin("aa").head(ORG_B, "other")).not.toBeNull();
     expect(await svc.deployment().head("shared")).not.toBeNull();
-    expect(await svc.deleteVerifiedOrg(ORG_A, ["aa"])).toBe(0);
+    expect(await svc.deleteVerifiedOrg(ORG_A, ["aa"], "fixture")).toBe(0);
   });
 
   it("rejects a deletion acknowledgement while the provider still lists an object", async () => {
     const { mem, svc } = setup([]);
     await svc.kernel(ORG_A).put("one", bytes("one"), { contentType: "text/plain" });
     mem.deletePrefix = async () => 0;
-    await expect(svc.deleteVerifiedOrg(ORG_A, [])).rejects.toThrow(
+    await expect(svc.deleteVerifiedOrg(ORG_A, [], "fixture")).rejects.toThrow(
       "Organization storage is still present",
     );
     expect(await svc.kernel(ORG_A).head("one")).not.toBeNull();
   });
+});
+
+it("detects credential-only changes and never erases through the replacement target", async () => {
+  const first = new MemoryObjectStore();
+  const second = new MemoryObjectStore();
+  let store = first;
+  let config = { tenantKey: "credential-one" };
+  const registry = {
+    list: () => [
+      {
+        plugin: "fixture",
+        version: "0.1.0",
+        capability: OBJECT_STORE_EXTENSION_POINT,
+        impl: store,
+        configHash: "redacted-and-unchanged",
+      },
+    ],
+    deploymentConfig: () => config,
+    manifests: () => [],
+  } as unknown as ExtensionRegistry;
+  const db = {
+    selectFrom: () => ({ select: () => ({ execute: async () => [] }) }),
+  } as unknown as KernelDb;
+  const svc = new StorageService(registry, db, createKeyring(Buffer.alloc(32, 1), []));
+  const identity = svc.erasureIdentity() as string;
+  const key = `kernel/${ORG_A}/kept`;
+  for (const target of [first, second])
+    await target.put(key, bytes("x"), { contentType: "text/plain" });
+
+  config = { tenantKey: "credential-two" };
+  store = second;
+  expect(svc.erasureIdentity()).not.toBe(identity);
+  await expect(svc.deleteVerifiedOrg(ORG_A, [], identity)).rejects.toThrow("provider changed");
+  await expect(
+    svc.verifyErasureObjects(ORG_A, identity, (target) => target.delete("kept")),
+  ).rejects.toThrow("provider changed");
+  expect(await first.head(key)).not.toBeNull();
+  expect(await second.head(key)).not.toBeNull();
 });

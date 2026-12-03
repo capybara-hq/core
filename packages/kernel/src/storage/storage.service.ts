@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import {
   ExtensionPointUnavailableError,
   type ExtensionStorage,
@@ -7,9 +8,12 @@ import {
   type PresignGetOptions,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import type { Keyring } from "../ctx/secrets.js";
 import { ApiError } from "../errors.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { KEYRING } from "../infra/tokens.js";
+import { canonicalJson } from "../tools/canonical-json.js";
 import { KeySpace, kernelPrefix, normalizeOrgId, pluginPrefix } from "./prefix.js";
 
 export { StorageKeyError } from "./prefix.js";
@@ -43,7 +47,7 @@ export function clampPresignTtl(ttlSeconds: number): number {
 export interface StorageSource {
   /** 当前的 `object-store@1` 提供方；每次调用时取（提供方在插件加载过程中才就绪）。 */
   provider: () => ObjectStore | undefined;
-  erasureIdentity?: () => string | null;
+  erasureTarget?: () => { store: ObjectStore; identity: string } | undefined;
   /** 可能存过数据的插件名（删除组织数据时逐个删 `plugins/<插件>/<orgId>/`）。 */
   plugins: () => Promise<string[]>;
 }
@@ -142,18 +146,41 @@ export class PrefixedStorage {
     return n;
   }
 
-  /** The provider version and validated deployment configuration fingerprint. */
+  /** Keyed fingerprint of the provider version and its full validated configuration. */
   erasureIdentity(): string | null {
-    return this.d.erasureIdentity?.() ?? null;
+    return this.d.erasureTarget?.()?.identity ?? null;
+  }
+
+  private requireErasureTarget(identity: string): ObjectStore {
+    const target = this.d.erasureTarget?.();
+    if (target?.identity !== identity)
+      throw new Error("Object storage provider changed or cannot be verified");
+    return target.store;
+  }
+
+  /** Run erasure I/O on one verified provider instance. */
+  async verifyErasureObjects(
+    orgId: string,
+    identity: string,
+    verify: (store: ObjectStore) => Promise<void>,
+  ): Promise<void> {
+    const store = this.requireErasureTarget(identity);
+    await verify(new ScopedStore(store, new KeySpace(kernelPrefix(orgId))));
+    this.assertSameErasureTarget(identity, store);
+  }
+
+  private assertSameErasureTarget(identity: string, store: ObjectStore) {
+    if (this.requireErasureTarget(identity) !== store)
+      throw new Error("Object storage provider changed during erasure");
   }
 
   /** Verify the exact account prefix with a single provider instance. */
-  async deleteVerifiedAccountAvatars(accountId: string): Promise<void> {
-    const store = this.require();
+  async deleteVerifiedAccountAvatars(accountId: string, identity: string): Promise<void> {
+    const store = this.requireErasureTarget(identity);
     const prefix = `${DEPLOYMENT_PREFIX}account-avatars/${normalizeOrgId(accountId)}/`;
     await store.deletePrefix(prefix);
     await this.verifyAbsent(store, prefix);
-    if (this.require() !== store) throw new Error("Object storage provider changed during erasure");
+    this.assertSameErasureTarget(identity, store);
   }
 
   private async verifyAbsent(store: ObjectStore, prefix: string) {
@@ -163,9 +190,13 @@ export class PrefixedStorage {
   }
 
   /** Verify each deleted prefix with the same provider before confirming the external phase. */
-  async deleteVerifiedOrg(orgId: string, capturedPlugins: readonly string[]): Promise<number> {
-    const store = this.require();
+  async deleteVerifiedOrg(
+    orgId: string,
+    capturedPlugins: readonly string[],
+    identity: string,
+  ): Promise<number> {
     const plugins = new Set([...capturedPlugins, ...(await this.d.plugins())]);
+    const store = this.requireErasureTarget(identity);
     const prefixes = [
       kernelPrefix(orgId),
       ...[...plugins].sort().map((p) => pluginPrefix(p, orgId)),
@@ -175,7 +206,7 @@ export class PrefixedStorage {
       removed += await store.deletePrefix(prefix);
       await this.verifyAbsent(store, prefix);
     }
-    if (this.require() !== store) throw new Error("Object storage provider changed during erasure");
+    this.assertSameErasureTarget(identity, store);
     return removed;
   }
 
@@ -197,16 +228,27 @@ export class StorageService extends PrefixedStorage {
   constructor(
     @Inject(ExtensionRegistry) registry: ExtensionRegistry,
     @Inject(KernelDb) db: KernelDb,
+    @Inject(KEYRING) keyring: Keyring,
   ) {
+    const key = keyring.deriveKey("erasure-storage-location").current;
     const selected = () =>
       registry
         .list("object-store")
         .find((entry) => entry.capability === OBJECT_STORE_EXTENSION_POINT);
     super({
       provider: () => selected()?.impl as ObjectStore | undefined,
-      erasureIdentity: () => {
+      erasureTarget: () => {
         const entry = selected();
-        return entry ? JSON.stringify([entry.plugin, entry.version, entry.configHash]) : null;
+        if (!entry) return undefined;
+        const config = registry.deploymentConfig(entry.plugin);
+        if (config == null) return undefined;
+        const store = entry.impl as ObjectStore;
+        // The registry's public hash deliberately omits credentials. A credential can select
+        // a private namespace, so use a dedicated keyed digest and never persist the config.
+        const identity = createHmac("sha256", key)
+          .update(canonicalJson([entry.plugin, entry.version, config]))
+          .digest("hex");
+        return { store, identity };
       },
       plugins: async () => {
         const rows = await db

@@ -155,7 +155,7 @@ export function narrowPending(stored: readonly string[] | undefined, failed: rea
  *   is read from the row when the job runs, and the row's `reported_at` is set once nothing is left
  *   to deliver; a job that gives up after its last attempt sets `report_failed_at`. A row with
  *   `reported_at IS NULL` is not necessarily pending: no job is owed when no enabled extension
- *   subscribed to `usage.report` at the time of the call, and such a row is never reported.
+ *   subscribed at write time. When erasure is enabled the writer explicitly settles those rows.
  */
 @Injectable()
 export class UsageReporter {

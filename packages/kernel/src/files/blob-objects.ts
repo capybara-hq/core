@@ -1,6 +1,9 @@
+import type { ObjectStore } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module } from "@nestjs/common";
 import { sql } from "kysely";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
@@ -173,7 +176,9 @@ export class BlobObjects {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
-    @Inject(StorageService) private readonly storage: Pick<StorageService, "kernel">,
+    @Inject(StorageService)
+    private readonly storage: Pick<StorageService, "kernel" | "verifyErasureObjects">,
+    @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
   ) {}
@@ -249,7 +254,10 @@ export class BlobObjects {
   }
 
   /** Deletes one staging object; see the class comment. */
-  async deleteStaging(data: FileStagingDeleteData): Promise<void> {
+  async deleteStaging(
+    data: FileStagingDeleteData,
+    store?: Pick<ObjectStore, "delete">,
+  ): Promise<void> {
     const file = await this.db
       .selectFrom("files")
       .select([
@@ -278,15 +286,43 @@ export class BlobObjects {
       .where("object_key", "=", data.objectKey)
       .executeTakeFirst();
     if (adopted) return;
-    await this.storage.kernel(data.orgId).delete(data.objectKey);
+    await this.deleteObject(data.orgId, data.objectKey, store);
   }
 
   /** Deletes one `deleting` blob, its object first; see the class comment. */
-  async deleteBlob(data: BlobDeleteData): Promise<void> {
+  async deleteBlob(data: BlobDeleteData, store?: Pick<ObjectStore, "delete">): Promise<void> {
     const key = await this.claimUnreferenced(data);
     if (key === null) return;
-    await this.storage.kernel(data.orgId).delete(key);
+    await this.deleteObject(data.orgId, key, store);
     await this.dropRow(data);
+  }
+
+  private async deleteObject(orgId: string, key: string, store?: Pick<ObjectStore, "delete">) {
+    if (store) return store.delete(key);
+    const { erasureEnabled, destructiveEnabled } = this.config.get().retention;
+    if (erasureEnabled && destructiveEnabled) {
+      const fenced = await this.db
+        .selectFrom("orgs")
+        .leftJoin("data_erasure_requests", (join) =>
+          join
+            .onRef("data_erasure_requests.org_id", "=", "orgs.id")
+            .on("data_erasure_requests.kind", "=", "org")
+            .on("data_erasure_requests.stage", "!=", "done"),
+        )
+        .select(
+          sql<string | null>`data_erasure_requests.progress ->> 'storageIdentity'`.as("identity"),
+        )
+        .where("orgs.id", "=", orgId)
+        .where("orgs.deleted_at", "is not", null)
+        .executeTakeFirst();
+      if (fenced) {
+        if (!fenced.identity) throw new Error("Object storage provider is unverified for erasure");
+        return this.storage.verifyErasureObjects(orgId, fenced.identity, (target) =>
+          target.delete(key),
+        );
+      }
+    }
+    return this.storage.kernel(orgId).delete(key);
   }
 
   /**
@@ -305,21 +341,16 @@ export class BlobObjects {
       .forUpdate()
       .executeTakeFirst();
     if (blob?.status !== "deleting" && blob?.status !== "gone") return null;
-    const file = await trx
-      .selectFrom("files")
-      .select("id")
-      .where("org_id", "=", data.orgId)
-      .where("blob_id", "=", data.blobId)
-      .limit(1)
-      .executeTakeFirst();
-    const share = await trx
-      .selectFrom("file_shares")
-      .select("id")
-      .where("org_id", "=", data.orgId)
-      .where("blob_id", "=", data.blobId)
-      .limit(1)
-      .executeTakeFirst();
-    if (file || share) {
+    // org-filter: deployment-wide a legacy foreign reference can point at this globally unique id.
+    const referenced = await asPlatform(
+      "check all orgs before deleting a shared blob's bytes",
+      () =>
+        sql`SELECT FROM capybara.files WHERE blob_id = ${data.blobId}
+        UNION ALL SELECT FROM capybara.file_shares WHERE blob_id = ${data.blobId} LIMIT 1`.execute(
+          trx,
+        ),
+    );
+    if (referenced.rows.length) {
       this.log.warn("a blob marked for deletion is still referenced; keeping it", { ...data });
       return null;
     }

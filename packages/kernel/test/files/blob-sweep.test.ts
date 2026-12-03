@@ -427,3 +427,32 @@ it("leaves blob bytes intact when another org still references them", async () =
     await db.updateTable("orgs").set({ deleted_at: null }).where("id", "=", orgId).execute();
   }
 });
+
+it("rechecks a foreign reference written after a blob was released for deletion", async () => {
+  const { blobId, key } = await orphanBlob("late foreign reference", "2 days");
+  const foreign = await seedConversation(raw);
+  const foreignFile = randomUUID();
+  // This is the committed state a blob-delete worker receives after the sweep releases it.
+  await db.updateTable("blobs").set({ status: "deleting" }).where("id", "=", blobId).execute();
+  await db
+    .insertInto("files")
+    .values({
+      id: foreignFile,
+      org_id: foreign.orgId,
+      account_id: foreign.accountId,
+      blob_id: blobId,
+      name: "Late foreign reference",
+      content_type: "text/plain",
+      size: 1,
+      status: "ready",
+      origin: "upload",
+    })
+    .execute();
+  try {
+    await withOrgScope(orgId, () => k.app.get(BlobObjects).deleteBlob({ orgId, blobId }));
+    expect(await blobRow(blobId)).toEqual({ status: "deleting" });
+    expect(await store().head(key)).not.toBeNull();
+  } finally {
+    await db.deleteFrom("files").where("id", "=", foreignFile).execute();
+  }
+});

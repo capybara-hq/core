@@ -35,6 +35,7 @@ const auditFields = [
   "requestedBy",
   "decidedBy",
   "createdBy",
+  "creator",
   "targetAccountId",
   "subjectAccountId",
   "memberAccountId",
@@ -117,6 +118,7 @@ const rules: Rule[] = [
   rule("sessions", match("account_id"), undefined, deployment, "id"),
   rule("local_passwords", match("account_id"), undefined, deployment, "account_id"),
   clear("agent_versions", "created_by"),
+  clear("automations", "paused_by"),
   rule("api_tokens", `kind = 'service' AND ${match("created_by")}`, "created_by = NULL"),
   clear("channel_connections", "created_by"),
   clear("connectors", "created_by"),
@@ -253,6 +255,76 @@ async function removePrivateAgent(
   await sql`DELETE FROM capybara.agents WHERE org_id=${orgId} AND id=${agentId}`.execute(db);
   return { removed: 1 };
 }
+async function erasePrivateAutomation(
+  db: KernelSchemaDb,
+  orgId: string,
+  accountId: string,
+): Promise<Result> {
+  const task = await db
+    .selectFrom("automations")
+    .select(["id", "principal", "deleted_at"])
+    .where("org_id", "=", orgId)
+    .where("account_id", "=", accountId)
+    .orderBy("id")
+    .limit(1)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!task) return { removed: 0 };
+  if (
+    task.principal &&
+    (task.principal.kind !== "member" || task.principal.accountId !== accountId)
+  )
+    return blocked("shared-automation-principal");
+
+  if (!task.deleted_at) {
+    await db
+      .updateTable("automations")
+      .set({ deleted_at: sql<Date>`now()`, next_run_at: null })
+      .where("org_id", "=", orgId)
+      .where("id", "=", task.id)
+      .execute();
+    return { removed: 1 };
+  }
+
+  const liveRun = await db
+    .selectFrom("automation_runs")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("automation_id", "=", task.id)
+    .where((eb) =>
+      eb.or([
+        eb("status", "=", "running"),
+        eb.and([eb("status", "=", "pending"), eb("fired_at", "is not", null)]),
+      ]),
+    )
+    .limit(1)
+    .executeTakeFirst();
+  if (liveRun) return blocked("private-automation-run");
+
+  for (const [table] of childReferences.automations ?? []) {
+    const relation = sql.id("capybara", table);
+    const rule = rowRules.find((entry) => entry.table === table);
+    if (!rule) return blocked("private-automation-inventory");
+    const scope = table === "automation_grants" ? sql`` : sql`AND org_id = ${orgId}`;
+    const page = await sql`DELETE FROM ${relation} WHERE ctid IN (
+      SELECT ctid FROM ${relation} WHERE automation_id = ${task.id} ${scope}
+      ORDER BY ${sql.raw(rule.order)} LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE)`.execute(db);
+    if (page.numAffectedRows) return { removed: Number(page.numAffectedRows) };
+    // org-filter: deployment-wide check for a legacy foreign child of this locked automation.
+    const foreign = await asPlatform("verify incoming private automation references", () =>
+      sql`SELECT FROM ${relation} WHERE automation_id = ${task.id} LIMIT 1`.execute(db),
+    );
+    if (foreign.rows.length) return blocked(`private-automation-${table}`);
+  }
+
+  await db
+    .deleteFrom("automations")
+    .where("org_id", "=", orgId)
+    .where("id", "=", task.id)
+    .execute();
+  return { removed: 1 };
+}
+
 async function transferSharedSkill(
   db: KernelSchemaDb,
   orgId: string,
@@ -399,6 +471,8 @@ export async function accountErasureBatch(
     AND erasure_requested AND status = 'disabled' FOR UPDATE`.execute(db);
   if (!fence.rows.length) return blocked("account-fence");
   if (orgId !== null) {
+    const automation = await erasePrivateAutomation(db, orgId, accountId);
+    if (automation.blocked || automation.removed) return automation;
     const transfer = await transferAgent(db, accountId, orgId);
     if (transfer.blocked || transfer.removed) return transfer;
   }

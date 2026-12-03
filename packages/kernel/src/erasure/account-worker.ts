@@ -30,8 +30,8 @@ const Progress = z.object({
   file: accountFileIntentSchema.optional(),
 });
 type AccountExternal =
-  | { kind: "avatar"; accountId: string }
-  | { kind: "file"; accountId: string; intent: AccountFileIntent };
+  | { kind: "avatar"; accountId: string; storageIdentity: string }
+  | { kind: "file"; accountId: string; intent: AccountFileIntent; storageIdentity: string };
 
 @Injectable()
 export class AccountErasure {
@@ -54,7 +54,11 @@ export class AccountErasure {
       if (action.kind === "file") {
         try {
           await withOrgScope(action.intent.orgId, () =>
-            verifyAccountFileObjects(this.storage, this.objects, action.intent),
+            this.storage.verifyErasureObjects(
+              action.intent.orgId,
+              action.storageIdentity,
+              (store) => verifyAccountFileObjects(store, this.objects, action.intent),
+            ),
           );
         } catch (error) {
           await this.fileResult(id, generation, action, false);
@@ -65,7 +69,7 @@ export class AccountErasure {
       }
       const { accountId } = action;
       try {
-        await this.storage.deleteVerifiedAccountAvatars(accountId);
+        await this.storage.deleteVerifiedAccountAvatars(accountId, action.storageIdentity);
       } catch (error) {
         await this.avatarResult(id, generation, accountId, false);
         throw error;
@@ -166,7 +170,7 @@ export class AccountErasure {
         return;
       }
       if (batch.external && batch.intent && batch.intent.phase === progress.data.file?.phase)
-        return { kind: "file", accountId, intent: batch.intent };
+        return { kind: "file", accountId, intent: batch.intent, storageIdentity: observedStorage };
       await this.requests.advance(work, "account-orgs", null, new Date(), {
         ...progress.data,
         ...(batch.intent && { file: batch.intent }),
@@ -174,7 +178,8 @@ export class AccountErasure {
       });
       return;
     }
-    if (work.stage === "account-external") return { kind: "avatar", accountId };
+    if (work.stage === "account-external")
+      return { kind: "avatar", accountId, storageIdentity: observedStorage };
     if (work.stage === "account-final") await this.finalize(work, accountId);
   }
 

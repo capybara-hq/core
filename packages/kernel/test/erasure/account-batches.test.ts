@@ -294,3 +294,37 @@ it("keeps a source identity until a paired external ID on a surviving record is 
       .executeTakeFirst(),
   ).toBeDefined();
 });
+
+it("stops a personal automation and deletes its history only after the active run settles", async () => {
+  const db = kernelDb(pool);
+  await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES ('tasks','tasks','Tasks')`.execute(db);
+  await sql`INSERT INTO capybara.accounts(id,display_name,status,erasure_requested) VALUES
+    ('task-owner','Task owner','disabled',true),('other-task-owner','Other','active',false)`.execute(
+    db,
+  );
+  await sql`INSERT INTO capybara.agents(id,org_id,visibility,owner_account_id,current_version)
+    VALUES('tasks-agent','tasks','org','other-task-owner',1)`.execute(db);
+  await sql`INSERT INTO capybara.automations(id,org_id,account_id,agent_id,name,prompt,trigger,mode)
+    VALUES ('erase-task','tasks','task-owner','tasks-agent','Erase','Prompt','{"kind":"event"}','new'),
+           ('keep-task','tasks','other-task-owner','tasks-agent','Keep','Prompt','{"kind":"event"}','new')`.execute(
+    db,
+  );
+  await sql`INSERT INTO capybara.automation_runs(id,org_id,automation_id,trigger_key,status)
+    VALUES ('erasure-automation-run','tasks','erase-task','fixture','running')`.execute(db);
+  const batch = () =>
+    withOrgScope("tasks", () =>
+      db.transaction().execute((tx) => accountErasureBatch(tx, "task-owner", "tasks")),
+    );
+  expect(await batch()).toEqual({ removed: 1 });
+  expect(await batch()).toEqual({ removed: 0, blocked: "private-automation-run" });
+  await db
+    .updateTable("automation_runs")
+    .set({ status: "completed" })
+    .where("id", "=", "erasure-automation-run")
+    .execute();
+  expect(await batch()).toEqual({ removed: 1 });
+  expect(await batch()).toEqual({ removed: 1 });
+  expect(
+    await db.selectFrom("automations").select("id").where("org_id", "=", "tasks").execute(),
+  ).toEqual([{ id: "keep-task" }]);
+});
