@@ -18,6 +18,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { ApiError } from "../../src/errors.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
 import { availability } from "../../src/platform/availability.js";
 import type { OperationContext } from "../../src/platform/operation.js";
@@ -137,22 +138,24 @@ async function agentOf(
   visibility: "private" | "org",
   writePolicy?: "allow" | "ask",
 ): Promise<string> {
-  const r = await k.app.get(AgentsService).create(orgId, accountId, {
-    definition: {
-      name: "Writer",
-      instructions: "Write skills.",
-      model: MODEL,
-      disabledSkills: [],
-      disabledTools: builtinsOff("Platform", "Skill"),
-      toolPolicies: {},
-      fallback: null,
-      modelParams: {},
-      fallbackParams: {},
-      avatarUrl: null,
-      ...(writePolicy !== undefined && { skills: { writePolicy } }),
-    },
-    visibility,
-  });
+  const r = await withOrgScope(orgId, () =>
+    k.app.get(AgentsService).create(orgId, accountId, {
+      definition: {
+        name: "Writer",
+        instructions: "Write skills.",
+        model: MODEL,
+        disabledSkills: [],
+        disabledTools: builtinsOff("Platform", "Skill"),
+        toolPolicies: {},
+        fallback: null,
+        modelParams: {},
+        fallbackParams: {},
+        avatarUrl: null,
+        ...(writePolicy !== undefined && { skills: { writePolicy } }),
+      },
+      visibility,
+    }),
+  );
   return r.agent.id;
 }
 
@@ -170,7 +173,9 @@ async function putFile(
   rel: string,
   data: Uint8Array,
 ): Promise<string> {
-  const deviceId = await k.app.get(ConversationDevices).forTool(orgId, convId);
+  const deviceId = await withOrgScope(orgId, () =>
+    k.app.get(ConversationDevices).forTool(orgId, convId),
+  );
   const { agent_id: agentId } = await db
     .selectFrom("conversations")
     .select("agent_id")
@@ -204,13 +209,15 @@ const ctxOf = (accountId: string, agentId: string, conversationId: string): Oper
 });
 const classOf = (input: unknown, ctx: OperationContext) => {
   const o = op();
-  if (o.confirmFor === undefined) throw new Error("no confirmFor");
-  return o.confirmFor(o.input.parse(input), ctx);
+  const confirmFor = o.confirmFor;
+  if (confirmFor === undefined) throw new Error("no confirmFor");
+  return withOrgScope(ctx.orgId, () => confirmFor(o.input.parse(input), ctx));
 };
 const precheck = (input: unknown, ctx: OperationContext) => {
   const o = op();
-  if (o.precheck === undefined) throw new Error("no precheck");
-  return o.precheck(o.input.parse(input), ctx);
+  const check = o.precheck;
+  if (check === undefined) throw new Error("no precheck");
+  return withOrgScope(ctx.orgId, () => check(o.input.parse(input), ctx));
 };
 
 /** A conversation as `who`; `turn` posts and waits for the run to end, `ask` for an approval. */
@@ -384,7 +391,9 @@ describe("agents.register-skill", () => {
       code: "skill.subagent_register",
     });
     const o = op();
-    await expect(o.run(o.input.parse(input), ctx)).rejects.toMatchObject({
+    await expect(
+      withOrgScope(ctx.orgId, () => o.run(o.input.parse(input), ctx)),
+    ).rejects.toMatchObject({
       code: "skill.subagent_register",
     });
     expect(o.errors?.find((e) => e.code === "skill.subagent_register")?.next).toBe(
@@ -399,7 +408,11 @@ describe("agents.register-skill", () => {
     const input = { filePath: "/nowhere/a.zip" };
     expect(await precheck(input, ctx)).toMatchObject({ ok: false, code: "forbidden" });
     const o = op();
-    await expect(o.run(o.input.parse(input), ctx)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      withOrgScope(ctx.orgId, () => o.run(o.input.parse(input), ctx)),
+    ).rejects.toMatchObject({
+      code: "forbidden",
+    });
   });
 
   it("unavailable when the Platform tool is read-only or no person is present", () => {
@@ -443,9 +456,8 @@ describe("AgentSkillsService.register conversation guard", () => {
     const svc = k.app.get(AgentSkillsService);
     const code = async (conversationId: string) => {
       try {
-        await svc.register(
-          { orgId, agentId: a, accountId: ownerId, conversationId },
-          zipOf("guarded"),
+        await withOrgScope(orgId, () =>
+          svc.register({ orgId, agentId: a, accountId: ownerId, conversationId }, zipOf("guarded")),
         );
       } catch (e) {
         expect(e).toBeInstanceOf(ApiError);

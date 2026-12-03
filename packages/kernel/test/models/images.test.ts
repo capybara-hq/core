@@ -10,6 +10,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import type { HookOutcome } from "../../src/extensions/hooks.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   type ImageCallInput,
   type ImageHookIdentity,
@@ -114,8 +115,18 @@ async function rejection(p: Promise<unknown>): Promise<unknown> {
   throw new Error("expected a rejection");
 }
 
+const prepareImage = (input: ImageCallInput) =>
+  withOrgScope(orgId, () => images.prepare(orgId, "image", input));
+
+const runImage = (
+  prepared: Awaited<ReturnType<ModelImages["prepare"]>>,
+  who: ImageHookIdentity,
+  signal: AbortSignal,
+  hooks?: HookRunner,
+) => withOrgScope(orgId, () => images.run(orgId, prepared, who, signal, hooks));
+
 async function invalid(input: ImageCallInput): Promise<string> {
-  const err = await rejection(images.prepare(orgId, "image", input));
+  const err = await rejection(prepareImage(input));
   expect(err).toBeInstanceOf(ApiError);
   expect((err as ApiError).code).toBe("validation_failed");
   return (err as ApiError).message;
@@ -161,13 +172,13 @@ function countProviderCalls(): () => number {
 const EXT: ImageHookIdentity = { kind: "extension", extension: "img-user", imagePurpose: "image" };
 
 async function generate(prompt: string, who: ImageHookIdentity = EXT, hooks?: HookRunner) {
-  const prepared = await images.prepare(orgId, "image", { prompt });
-  return images.run(orgId, prepared, who, new AbortController().signal, hooks);
+  const prepared = await prepareImage({ prompt });
+  return runImage(prepared, who, new AbortController().signal, hooks);
 }
 
 describe("ModelImages.prepare", () => {
   it("prepares the default size and n=1", async () => {
-    const p = await images.prepare(orgId, "image", { prompt: "a cat" });
+    const p = await prepareImage({ prompt: "a cat" });
     expect(p.ref).toEqual({ provider: "model-fake", model: "fake-image" });
     expect(p.info.defaultSize).toEqual({ width: 1024, height: 1024 });
     expect(p.request).toEqual({
@@ -180,9 +191,9 @@ describe("ModelImages.prepare", () => {
   });
 
   it("picks the size from aspect_ratio", async () => {
-    const wide = await images.prepare(orgId, "image", { prompt: "a", aspectRatio: "16:9" });
+    const wide = await prepareImage({ prompt: "a", aspectRatio: "16:9" });
     expect(wide.request.size).toEqual({ width: 1536, height: 1024 });
-    const tall = await images.prepare(orgId, "image", { prompt: "a", aspectRatio: "2:3" });
+    const tall = await prepareImage({ prompt: "a", aspectRatio: "2:3" });
     expect(tall.request.size).toEqual({ width: 1024, height: 1536 });
     expect(await invalid({ prompt: "a", size: { width: 10, height: 10 } })).toContain(
       "Size 10x10 is not offered by this model",
@@ -190,7 +201,7 @@ describe("ModelImages.prepare", () => {
   });
 
   it("counts prompt length in code points", async () => {
-    const ok = await images.prepare(orgId, "image", { prompt: "图".repeat(4000) });
+    const ok = await prepareImage({ prompt: "图".repeat(4000) });
     expect(ok.request.prompt).toHaveLength(4000);
     expect(await invalid({ prompt: "图".repeat(4001) })).toBe(
       "prompt has 4001 characters; the limit is 4000",
@@ -199,7 +210,7 @@ describe("ModelImages.prepare", () => {
   });
 
   it("refuses n above min(imageMaxPerCall, maxImages)", async () => {
-    expect((await images.prepare(orgId, "image", { prompt: "a", n: 3 })).request.n).toBe(3);
+    expect((await prepareImage({ prompt: "a", n: 3 })).request.n).toBe(3);
     expect(await invalid({ prompt: "a", n: 4 })).toBe("n must be at most 3 for this model");
     await map("fake-image-2");
     expect(await invalid({ prompt: "a", n: 3 })).toBe("n must be at most 2 for this model");
@@ -207,7 +218,7 @@ describe("ModelImages.prepare", () => {
 
   it("refuses references to a model with maxReferenceImages 0", async () => {
     const ref = { mediaType: "image/png" as const, data: PNG_1X1 };
-    const p = await images.prepare(orgId, "image", { prompt: "a", referenceImages: [ref, ref] });
+    const p = await prepareImage({ prompt: "a", referenceImages: [ref, ref] });
     expect(p.request.referenceImages).toEqual([ref, ref]);
     expect(await invalid({ prompt: "a", referenceImages: [ref, ref, ref] })).toBe(
       "this model takes at most 2 reference images",
@@ -235,7 +246,7 @@ describe("ModelImages.prepare", () => {
 
   it("an unmapped purpose is model.unconfigured", async () => {
     await truncateTables(raw, "capybara.model_purpose_mappings");
-    const err = await rejection(images.prepare(orgId, "image", { prompt: "a" }));
+    const err = await rejection(prepareImage({ prompt: "a" }));
     expect((err as ApiError).code).toBe("model.unconfigured");
   });
 });
@@ -253,7 +264,7 @@ describe("ModelImages.run", () => {
   it("fires model.request with placeholders and no bytes", async () => {
     const hooks = fakeHooks();
     const ref = { mediaType: "image/png" as const, data: PNG_1X1 };
-    const prepared = await images.prepare(orgId, "image", {
+    const prepared = await prepareImage({
       prompt: "a cat",
       n: 2,
       referenceImages: [ref],
@@ -271,7 +282,7 @@ describe("ModelImages.run", () => {
       step: 2,
       callId: "call-1",
     };
-    await images.run(orgId, prepared, who, new AbortController().signal, hooks.runner);
+    await runImage(prepared, who, new AbortController().signal, hooks.runner);
     const requests = hooks.of<ImageRequestHookPayload>("model.request");
     expect(requests).toEqual([
       {
@@ -345,8 +356,8 @@ describe("ModelImages.run", () => {
 
   it("fires model.response with image sizes and no bytes", async () => {
     const hooks = fakeHooks();
-    const prepared = await images.prepare(orgId, "image", { prompt: "a cat", n: 2 });
-    const out = await images.run(orgId, prepared, EXT, new AbortController().signal, hooks.runner);
+    const prepared = await prepareImage({ prompt: "a cat", n: 2 });
+    const out = await runImage(prepared, EXT, new AbortController().signal, hooks.runner);
     await vi.waitFor(() => expect(hooks.of("model.response")).toHaveLength(1));
     const [res] = hooks.of<ImageResponseHookPayload>("model.response");
     const sizes = out.images.map((i) => Buffer.from(i.data, "base64").length);
@@ -371,12 +382,12 @@ describe("ModelImages.run", () => {
 
   it("reports one latency: the model.response payload and the result read the clock once", async () => {
     const hooks = fakeHooks();
-    const prepared = await images.prepare(orgId, "image", { prompt: "a cat" });
+    const prepared = await prepareImage({ prompt: "a cat" });
     // every clock read advances, so two separate reads after the call can never agree
     const realNow = Date.now.bind(Date);
     let tick = 0;
     vi.spyOn(Date, "now").mockImplementation(() => realNow() + ++tick * 1000);
-    const out = await images.run(orgId, prepared, EXT, new AbortController().signal, hooks.runner);
+    const out = await runImage(prepared, EXT, new AbortController().signal, hooks.runner);
     vi.mocked(Date.now).mockRestore();
     await vi.waitFor(() => expect(hooks.of("model.response")).toHaveLength(1));
     const [res] = hooks.of<ImageResponseHookPayload>("model.response");
@@ -425,9 +436,9 @@ describe("ModelImages.run", () => {
 
   it("a caller abort rejects with its reason and fires no model.response", async () => {
     const hooks = fakeHooks();
-    const prepared = await images.prepare(orgId, "image", { prompt: "stall" });
+    const prepared = await prepareImage({ prompt: "stall" });
     const ac = new AbortController();
-    const p = images.run(orgId, prepared, EXT, ac.signal, hooks.runner);
+    const p = runImage(prepared, EXT, ac.signal, hooks.runner);
     await vi.waitFor(() => expect(hooks.of("model.request")).toHaveLength(1));
     const reason = new Error("stopped");
     ac.abort(reason);
