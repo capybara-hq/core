@@ -1,3 +1,8 @@
+import type {
+  DirectEffectOptions,
+  StagedEffectOptions,
+  StagedExtensionEffect,
+} from "./durable-effects.js";
 import type { LocalizedName } from "./plugin-package.js";
 import type { LocalizedText } from "./tool.js";
 import { UI_LIMITS } from "./ui.js";
@@ -56,8 +61,15 @@ export interface InboxPost {
 /** `ctx.inbox` (requires `permissions.inbox`): personal inbox items. */
 export interface InboxCtx {
   /** Posts an item for one person (see {@link InboxPost}); the person's push settings apply. */
+  post(p: InboxPost, options: StagedEffectOptions): Promise<StagedExtensionEffect>;
+  /** @deprecated Use post with a stable idempotencyKey. This overload is supported for one release. */
   post(p: InboxPost): Promise<{ itemId: string }>;
-  /** Resolves an open item this extension posted (an item already closed is left as it is). */
+  post(p: InboxPost, options: DirectEffectOptions): Promise<{ itemId: string }>;
+  /**
+   * Resolves an open item this extension posted directly by its stored item ID, including legacy
+   * items. An already closed item stays closed. To stage a new decision resolution in a local
+   * transaction, use `ctx.outbox.add` with `inbox.resolve`, the recipient and the post key.
+   */
   resolve(args: { orgId: string; itemId: string }): Promise<void>;
 }
 

@@ -44,10 +44,11 @@ export const TRIGGER_FACT_LIST_MAX_ITEMS = 64;
 export const TRIGGER_CAUSE_HANDLE_TTL_MS = 24 * 3_600_000;
 
 /** Who caused an event, as the kernel verified it. */
-interface VerifiedCause {
+export interface VerifiedCause {
   runId: string | null;
   accountId: string | null;
   depth: number;
+  causeWindow?: { createdAt: number; expiresAt: number };
 }
 
 const bytes = (s: string): number => Buffer.byteLength(s, "utf8");
@@ -171,20 +172,10 @@ export class TriggerEventsService {
     plugin: string,
     declared: readonly string[],
     e: TriggerEvent,
+    preparedCause?: VerifiedCause,
   ): Promise<{ eventId: string; duplicate: boolean }> {
-    if (!isPlainObject(e)) throw invalid("the event must be an object");
-    const errs = validateTriggerEvent(e, declared);
-    if (errs.includes("type_not_declared"))
-      throw new TriggerError(
-        "type_not_declared",
-        `event type "${e.type}" is not declared in permissions.triggers.emit of ${plugin}`,
-      );
-    if (errs.length > 0) throw invalid(`invalid event: ${errs.join(", ")}`);
-    checkShape(e);
+    const cause = await this.prepare(plugin, declared, e, preparedCause);
     const db = this.kdb.db;
-    if (!(await isExtensionEnabled(db, e.orgId, plugin)))
-      throw new TriggerError("org_disabled", `${plugin} is not enabled in org ${e.orgId}`);
-    const cause = await this.verifyCause(plugin, e);
     const subject: TriggerSubject = {
       kind: e.subject.kind,
       id: e.subject.id,
@@ -235,6 +226,28 @@ export class TriggerEventsService {
       orgId: e.orgId,
     });
     return { eventId: id, duplicate: false };
+  }
+
+  /** Validates an intent before the extension records it in its own transaction. */
+  async prepare(
+    plugin: string,
+    declared: readonly string[],
+    e: TriggerEvent,
+    preparedCause?: VerifiedCause,
+  ): Promise<VerifiedCause> {
+    if (!isPlainObject(e)) throw invalid("the event must be an object");
+    const errs = validateTriggerEvent(e, declared);
+    if (errs.includes("type_not_declared"))
+      throw new TriggerError(
+        "type_not_declared",
+        `event type "${e.type}" is not declared in permissions.triggers.emit of ${plugin}`,
+      );
+    if (errs.length > 0) throw invalid(`invalid event: ${errs.join(", ")}`);
+    checkShape(e);
+    const db = this.kdb.db;
+    if (!(await isExtensionEnabled(db, e.orgId, plugin)))
+      throw new TriggerError("org_disabled", `${plugin} is not enabled in org ${e.orgId}`);
+    return preparedCause ?? this.verifyCause(plugin, e);
   }
 
   /**
@@ -292,7 +305,7 @@ export class TriggerEventsService {
       const row = nonEmpty(cause.handle)
         ? await db
             .selectFrom("trigger_cause_handles")
-            .select(["run_id", "depth", "cause_account_id"])
+            .select(["run_id", "depth", "cause_account_id", "created_at", "expires_at"])
             .where("id", "=", cause.handle)
             .where("org_id", "=", e.orgId)
             .where("plugin", "=", plugin)
@@ -310,7 +323,15 @@ export class TriggerEventsService {
         .where("conversations.org_id", "=", e.orgId)
         .executeTakeFirst();
       if (run === undefined) throw invalid("the cause's run is not one of the event's org");
-      return { runId: run.id, accountId: row.cause_account_id, depth: row.depth };
+      return {
+        runId: run.id,
+        accountId: row.cause_account_id,
+        depth: row.depth,
+        causeWindow: {
+          createdAt: row.created_at.getTime(),
+          expiresAt: row.expires_at.getTime(),
+        },
+      };
     }
     if (!nonEmpty(cause.accountId)) throw invalid("cause.accountId must be an account id");
     const member = await db

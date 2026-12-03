@@ -379,7 +379,86 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             secret: true,
-            description: "PostgreSQL connection URL for the shared extension login",
+            description:
+              "PostgreSQL endpoint and former shared login name for dedicated extension database identities",
+          }),
+        ),
+      extensionCredentialsDir: z
+        .string()
+        .min(1)
+        .optional()
+        .meta(
+          meta({
+            description: "Directory of operator-managed per-extension PostgreSQL password files",
+          }),
+        ),
+      extensionProvisioningUrl: z
+        .string()
+        .min(1)
+        .optional()
+        .meta(
+          meta({
+            secret: true,
+            description:
+              "PostgreSQL administration URL for one-shot extension database provisioning only",
+          }),
+        ),
+      extensionConnectionLimit: z
+        .number()
+        .int()
+        .min(2)
+        .max(1000)
+        .default(32)
+        .meta(
+          meta({
+            description:
+              "Maximum PostgreSQL sessions per extension across replicas, workers, lanes, and migrations",
+          }),
+        ),
+      extensionStatementTimeoutMs: z
+        .number()
+        .int()
+        .positive()
+        .max(2_147_483_647)
+        .default(60_000)
+        .meta(
+          meta({
+            description:
+              "Default statement timeout for each dedicated extension login in milliseconds",
+          }),
+        ),
+      extensionIdleTransactionTimeoutMs: z
+        .number()
+        .int()
+        .positive()
+        .max(2_147_483_647)
+        .default(30_000)
+        .meta(
+          meta({
+            description:
+              "Default idle-in-transaction timeout for each dedicated extension login in milliseconds",
+          }),
+        ),
+      extensionTempFileLimitKb: z
+        .number()
+        .int()
+        .positive()
+        .max(2_147_483_647)
+        .default(65_536)
+        .meta(
+          meta({
+            description:
+              "Temporary file budget for each dedicated extension database session in KiB",
+          }),
+        ),
+      extensionEffectRelayLogin: z
+        .string()
+        .min(1)
+        .optional()
+        .meta(
+          meta({
+            description:
+              "PostgreSQL runtime login granted access to extension handoffs by the one-shot schema transfer, default capybara_runtime",
           }),
         ),
       extensionPoolMax: z

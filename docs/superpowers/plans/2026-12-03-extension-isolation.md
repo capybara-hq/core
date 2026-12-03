@@ -87,6 +87,15 @@ database tests. Use the tenancy plan's deployed prerequisites and operator workf
   config-declared, journal and downgrade paths. Keep coordination, migration and scoped runtime connections
   distinct. Reserve an operator-owned outbox contract table in each plugin schema and only narrow
   insert and relay grants for the identities that need them.
+- Task 5 consumes the existing `ExtensionDbIdentity.resolve(extensionName)` interface after
+  the operator has provisioned that extension. Require `dedicated: true` and hand the child
+  only the resolved `login` and `url`. The host alone reads the credential directory and the
+  one-shot administrator URL remains outside serving replicas. Task 3 provides the separate
+  database session watchdog SQL for the operator's scheduler. The provisioner uses Task 4's
+  `_capybara_effect_handoff` contract, owned by the PostgreSQL provisioner, and keeps the configured
+  relay's schema USAGE when revoking foreign grants. The schema owner can drop the table through
+  the namespace. Task 4's handoff verification remains the authority when the relay accesses
+  the table. See [#1289](https://github.com/capybara-hq/core/pull/1289).
 - Fence and drain installs, sessions and pools across roles before transfer. Transfer schema,
   owned objects and journal after exact ownership verification. Preserve checksum and digest
   rules. Check pgvector and effective PUBLIC privileges and retire the old shared role
@@ -110,7 +119,9 @@ and admin outbox tests. Land this on the trusted tier before the isolated runner
   types. Implement `ctx.outbox.add` as a tagged union of own registered queue job with an
   optional absolute `runAt`, and inbox resolution by recipient and post key. Define both
   runtime validation and public SDK type coverage. Update existing direct callers in core
-  to supply a key and release the SDK without an old-format overload.
+  to supply a key. Keep the deprecated one-argument trigger and inbox overloads in the
+  SDK and kernel for one release. Derive their effect keys from the normalized arguments
+  and log a deprecation warning so deployments can identify old callers.
 - Add bounded effect preparation, signed handoff envelopes, independent append in the caller's
   local transaction, worker ingestion and a receipt keyed by extension, org, kind and
   idempotency key. Store the kernel-only `extension-outbox-signing-key` keyring under
@@ -126,9 +137,9 @@ and admin outbox tests. Land this on the trusted tier before the isolated runner
   rotation across replicas, valid issuance followed by delivery after handle expiry, stale
   inbox actions, mismatched key reuse, redrive and two-org RLS. Verify transient failures leave
   a visible obligation. Run API generation and `pnpm check:sdk-api`.
-- Release the SDK, matching kernel and Task 6 caller changes in the same train. Publish the SDK
-  before packaging its callers. Promote the train once the published versions pass joint
-  cutover tests with the old drain still using its old kernel/SDK pair until the switch.
+- Publish the SDK and matching kernel with the one-release bridge ahead of Task 6. Package
+  the new Collab callers against the released SDK and verify the cutover before switching
+  writers. Remove the deprecated overloads only after the new Collab release is available.
 
 ## 5. Add the supervised isolated host and its internal RPC
 

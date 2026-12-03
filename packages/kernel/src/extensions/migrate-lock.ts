@@ -86,6 +86,7 @@ export async function ensureMigrated(
             connectTimeoutMs: d.connectTimeoutMs,
             signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,
             extensionLogin: d.extensionDb?.separate ? d.extensionDb.login : undefined,
+            extensionDedicated: d.extensionDb?.dedicated,
             ...(d.timeoutMs !== undefined && {
               statementTimeoutMs: d.timeoutMs,
               lockTimeoutMs: Math.min(d.timeoutMs, MIGRATION_LOCK_TIMEOUT_MS),

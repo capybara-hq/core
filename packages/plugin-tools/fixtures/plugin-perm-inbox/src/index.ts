@@ -14,7 +14,7 @@ export const undeclared = defineExtension({
   sdk: "^0.1.0-rc.0",
   provides: [],
   setup(ctx) {
-    void ctx.inbox.post(item); // FLAG
+    void ctx.inbox.post(item, { idempotencyKey: "assignment-1" }); // FLAG
   },
 });
 
@@ -25,6 +25,6 @@ export const declared = defineExtension({
   provides: [],
   permissions: { inbox: true },
   setup(ctx) {
-    void ctx.inbox.post(item);
+    void ctx.inbox.post(item, { idempotencyKey: "assignment-1" });
   },
 });

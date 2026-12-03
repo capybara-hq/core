@@ -164,11 +164,6 @@ export class HostServiceEvents {
    * The first resend of a connection: every kept event in seq order per service, again for the
    * events kept meanwhile, until a pass finds none new; live sends wait until it is done.
    */
-  async resend(): Promise<void> {
-    if (!this.sink) return;
-    await this.resendFor(this.connectionGen);
-  }
-
   private async resendFor(gen: number): Promise<boolean> {
     const passEpoch = this.epoch;
     this.resending = true;
@@ -211,9 +206,7 @@ export class HostServiceEvents {
     this.needsSchedule = false;
     let pending = false;
     try {
-      const result = this.resending
-        ? { sent: 0, remaining: true }
-        : await this.sendKept(gen, this.epoch, RESEND_BATCH);
+      const result = await this.sendKept(gen, this.epoch, RESEND_BATCH);
       if (this.connectionGen !== gen || !this.sink) return;
       this.delayMs = result.sent > 0 ? Math.min(this.delayMs * 2, RESEND_MAX_MS) : this.baseMs;
       pending = result.sent > 0 || result.remaining;
@@ -365,11 +358,14 @@ export class HostServiceEvents {
       this.dirty = true;
       return;
     }
-    if (!this.send(name, seq, body) && marked) this.sentEpoch.delete(key);
+    const gen = this.connectionGen;
+    if (!this.send(name, seq, body) && marked && this.connectionGen === gen)
+      this.sentEpoch.delete(key);
     this.ensureScheduled();
   }
 
   private send(name: string, seq: number, body: Uint8Array): boolean {
+    const gen = this.connectionGen;
     const ok =
       this.sink?.({
         op: "service.event",
@@ -377,7 +373,7 @@ export class HostServiceEvents {
         seq,
         body: Buffer.from(body).toString("base64"),
       }) ?? false;
-    if (ok) this.sentEpoch.set(`${name}/${seq}`, this.epoch);
+    if (ok && this.connectionGen === gen) this.sentEpoch.set(`${name}/${seq}`, this.epoch);
     return ok;
   }
 }

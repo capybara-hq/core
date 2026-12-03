@@ -32,6 +32,8 @@ export function createQueue(
   namespace: string,
   opts: { runWorkers: boolean; log?: Pick<Logger, "error"> },
 ): ExtensionContext["queue"] & {
+  hasDefined(name: string): boolean;
+  dispatchEffect(name: string, data: unknown, jobId: string, delayMs?: number): Promise<void>;
   close(): Promise<void>;
   /** 停止取新任务（不等进行中的）：撤销插件实例的第一步。 */
   pauseWorkers(): Promise<void>;
@@ -75,7 +77,24 @@ export function createQueue(
     return q;
   };
 
+  const add: ExtensionContext["queue"]["add"] = async (name, data, o) => {
+    assertOpen();
+    assertNoColon("queue name", name);
+    if (o?.jobId !== undefined) assertNoColon("jobId", o.jobId);
+    const jobOptions: ExtensionJobOptions = {
+      capybaraScope: currentScope() ?? null,
+      ...(o?.jobId !== undefined && { jobId: o.jobId }),
+      ...(o?.delayMs !== undefined && { delay: o.delayMs }),
+      attempts: 3,
+      backoff: { type: "exponential", delay: 1000 },
+      removeOnComplete: 1000,
+      removeOnFail: 5000,
+    };
+    await getQueue(name).add(name, data, jobOptions);
+  };
+
   return {
+    hasDefined: (name) => !closed && defined.has(name),
     define(name, handler, o) {
       assertOpen();
       assertNoColon("queue name", name);
@@ -112,20 +131,10 @@ export function createQueue(
       );
       workers.set(name, worker);
     },
-    async add(name, data, o) {
-      assertOpen();
-      assertNoColon("queue name", name);
-      if (o?.jobId !== undefined) assertNoColon("jobId", o.jobId);
-      const jobOptions: ExtensionJobOptions = {
-        capybaraScope: currentScope() ?? null,
-        ...(o?.jobId !== undefined && { jobId: o.jobId }),
-        ...(o?.delayMs !== undefined && { delay: o.delayMs }),
-        attempts: 3,
-        backoff: { type: "exponential", delay: 1000 },
-        removeOnComplete: 1000,
-        removeOnFail: 5000,
-      };
-      await getQueue(name).add(name, data, jobOptions);
+    add,
+    async dispatchEffect(name, data, jobId, delayMs) {
+      if (!defined.has(name)) throw new Error("Extension effect queue is not registered");
+      await add(name, data, { jobId, ...(delayMs === undefined ? {} : { delayMs }) });
     },
     async pauseWorkers() {
       await Promise.all([...workers.values()].map((w) => w.pause(true).catch(() => {})));

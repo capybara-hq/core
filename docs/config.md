@@ -11,7 +11,14 @@ The defaults of secret fields do not appear in this document.
 | `platform.name` | `CAPYBARA_PLATFORM__NAME` | `string` | optional | yes | no | The platform's display name (1 to 64 characters): the product name people see in the web app, the installed web app and native clients (GET /api/v1/meta), IM bot replies, git gateway messages, OAuth client registrations and the attribution defaults; unset: Capybara |
 | `db.url` | `CAPYBARA_DB__URL` | `string` | required | no | yes | PostgreSQL runtime connection URL |
 | `db.migrationUrl` | `CAPYBARA_DB__MIGRATION_URL` | `string` | optional | no | yes | PostgreSQL owner connection URL for capybara migrate only |
-| `db.extensionsUrl` | `CAPYBARA_DB__EXTENSIONS_URL` | `string` | optional | no | yes | PostgreSQL connection URL for the shared extension login |
+| `db.extensionsUrl` | `CAPYBARA_DB__EXTENSIONS_URL` | `string` | optional | no | yes | PostgreSQL endpoint and former shared login name for dedicated extension database identities |
+| `db.extensionCredentialsDir` | `CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR` | `string` | optional | no | no | Directory of operator-managed per-extension PostgreSQL password files |
+| `db.extensionProvisioningUrl` | `CAPYBARA_DB__EXTENSION_PROVISIONING_URL` | `string` | optional | no | yes | PostgreSQL administration URL for one-shot extension database provisioning only |
+| `db.extensionConnectionLimit` | `CAPYBARA_DB__EXTENSION_CONNECTION_LIMIT` | `number` | `32` | no | no | Maximum PostgreSQL sessions per extension across replicas, workers, lanes, and migrations |
+| `db.extensionStatementTimeoutMs` | `CAPYBARA_DB__EXTENSION_STATEMENT_TIMEOUT_MS` | `number` | `60000` | no | no | Default statement timeout for each dedicated extension login in milliseconds |
+| `db.extensionIdleTransactionTimeoutMs` | `CAPYBARA_DB__EXTENSION_IDLE_TRANSACTION_TIMEOUT_MS` | `number` | `30000` | no | no | Default idle-in-transaction timeout for each dedicated extension login in milliseconds |
+| `db.extensionTempFileLimitKb` | `CAPYBARA_DB__EXTENSION_TEMP_FILE_LIMIT_KB` | `number` | `65536` | no | no | Temporary file budget for each dedicated extension database session in KiB |
+| `db.extensionEffectRelayLogin` | `CAPYBARA_DB__EXTENSION_EFFECT_RELAY_LOGIN` | `string` | optional | no | no | PostgreSQL runtime login granted access to extension handoffs by the one-shot schema transfer, default capybara_runtime |
 | `db.extensionPoolMax` | `CAPYBARA_DB__EXTENSION_POOL_MAX` | `number` | `2` | no | no | Maximum PostgreSQL connections per active extension instance with a separate login |
 | `db.poolMax` | `CAPYBARA_DB__POOL_MAX` | `number` | `10` | no | no | Maximum PostgreSQL pool size |
 | `db.connectTimeoutMs` | `CAPYBARA_DB__CONNECT_TIMEOUT_MS` | `number` | `5000` | no | no | PostgreSQL connect timeout in milliseconds |

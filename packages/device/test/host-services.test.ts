@@ -1086,10 +1086,96 @@ it("resends unacknowledged events on a timer while connected, backing off", asyn
   await waitForTimer();
   expect(sent.slice(6).map((m) => m.seq)).toEqual([1, 2]);
 
-  // once acknowledged, resends stop
+  // acknowledging the last pending event resets backoff to the base wait (50 ms, not 1600 ms)
   await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq: 1 }, signal());
   await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq: 2 }, signal());
+  const liveThird = nextSend();
+  conn.write(encodeServiceEventFrame({ seq: 0, body: new TextEncoder().encode("z") }));
+  await liveThird;
+  expect(sent.at(-1)).toMatchObject({ seq: 3, body: b64("z") });
+  // the reset wait expires first (skipping seq 3 sent during it), then seq 3 resends after 50 ms
+  await vi.advanceTimersByTimeAsync(50);
+  await waitForTimer();
+  expect(sent).toHaveLength(9);
+  await vi.advanceTimersByTimeAsync(49);
+  expect(sent).toHaveLength(9);
+  await vi.advanceTimersByTimeAsync(1);
+  await waitForTimer();
+  expect(sent).toHaveLength(10);
+  expect(sent.at(-1)).toMatchObject({ seq: 3, body: b64("z") });
+
+  // once acknowledged, resends stop
+  await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq: 3 }, signal());
   await vi.advanceTimersByTimeAsync(2_000);
-  expect(sent).toHaveLength(8);
+  expect(sent).toHaveLength(10);
+  supervisor.setEventSink(undefined);
+});
+
+it("switching the event sink mid-pass stops the stale resend and resets backoff", async () => {
+  const { supervisor, host, consent } = await fixture({ eventResendMs: 50, watch: false });
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  consent.allow(KEY);
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  const firstSink: ServiceEventMessage[] = [];
+  const secondSink: ServiceEventMessage[] = [];
+  let onFirst: (() => void) | undefined;
+  let switchOnFirst = false;
+  supervisor.setEventSink((m) => {
+    firstSink.push(m);
+    if (switchOnFirst && m.seq === 1) {
+      switchOnFirst = false;
+      supervisor.setEventSink((next) => {
+        secondSink.push(next);
+        return true;
+      });
+    }
+    const wake = onFirst;
+    onFirst = undefined;
+    wake?.();
+    return true;
+  });
+  const conn = createConnection(host.calls[0]?.env[DEVICE_SERVICE_EVENT_SOCKET_ENV] as string);
+  cleanups.push(async () => conn.destroy());
+  await new Promise<void>((resolve) => conn.once("connect", () => resolve()));
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  cleanups.push(async () => {
+    vi.useRealTimers();
+  });
+  const waitForTimer = async () => {
+    while (vi.getTimerCount() === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+
+  for (const body of ["a", "b"]) {
+    const delivered = new Promise<void>((resolve) => {
+      onFirst = resolve;
+    });
+    conn.write(encodeServiceEventFrame({ seq: 0, body: new TextEncoder().encode(body) }));
+    await delivered;
+  }
+  await waitForTimer();
+  // advance past the first 50 ms resend (seq 1 is due; seq 2 arrived during that wait) so backoff
+  // doubles to 100 ms and both seq 1 and seq 2 are due on the 100 ms tick
+  await vi.advanceTimersByTimeAsync(50);
+  await waitForTimer();
+  expect(firstSink.map((m) => m.seq)).toEqual([1, 2, 1]);
+
+  // switch sinks in the middle of the 100 ms tick, right after seq 1 is sent on the old sink
+  switchOnFirst = true;
+  await vi.advanceTimersByTimeAsync(100);
+  await waitForTimer();
+  // the stale pass stopped before seq 2; the new sink got the full backlog once
+  expect(firstSink.map((m) => m.seq)).toEqual([1, 2, 1, 1]);
+  expect(secondSink.map((m) => m.seq)).toEqual([1, 2]);
+
+  // backoff on the new connection starts at 50 ms, not the old connection's 200 ms
+  await vi.advanceTimersByTimeAsync(49);
+  expect(secondSink).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(1);
+  await waitForTimer();
+  expect(secondSink.map((m) => m.seq)).toEqual([1, 2, 1, 2]);
+
+  await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq: 1 }, signal());
+  await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq: 2 }, signal());
   supervisor.setEventSink(undefined);
 });

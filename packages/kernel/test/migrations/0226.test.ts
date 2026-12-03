@@ -9,11 +9,11 @@ import { createDb } from "../../src/db/pool.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 
 /**
- * 0225 (local agents spec Part 2): kind `external` has no agent and names its target; every other
+ * 0226 (local agents spec Part 2): kind `external` has no agent and names its target; every other
  * kind keeps its agent. A conversation written before the migration stays valid.
  */
 
-const MIGRATION = "0225_external_conversations.sql";
+const MIGRATION = "0226_external_conversations.sql";
 const TARGET = JSON.stringify({ extension: "claude-code", targetKey: "claude", label: "Claude" });
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;

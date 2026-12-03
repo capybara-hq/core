@@ -1,0 +1,492 @@
+import { randomUUID } from "node:crypto";
+import {
+  fakeExtensionEntry,
+  startTestPostgres,
+  startTestRedis,
+  type TestContainer,
+} from "@capybara-hq/testing";
+import { sql } from "kysely";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { fakeTriggerSourceProbe } from "../../../testing/fixtures/extensions/fake-trigger-source/src/index.js";
+import {
+  type ExtensionEffectEnvelope,
+  ExtensionEffects,
+} from "../../src/ctx/durable-effects.service.js";
+import {
+  EXTENSION_EFFECT_REDRIVE_JOB,
+  EXTENSION_QUEUE_EFFECT_JOB,
+} from "../../src/ctx/durable-job.js";
+import { ExtensionEffectKeys } from "../../src/ctx/durable-keys.js";
+import { extensionDbIdentity, pluginSchemaName } from "../../src/db/extension-db.js";
+import { provisionExtensionHandoff } from "../../src/db/extension-handoff-schema.js";
+import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
+import { createDb } from "../../src/db/pool.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import {
+  EXTENSION_EFFECT_HANDOFF,
+  handoffTable,
+} from "../../src/infra/database/extension-handoff.js";
+import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
+import { OUTBOX_RELAY_JOB } from "../../src/infra/outbox/outbox.relay.js";
+import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
+import { ScheduledRuns } from "../../src/infra/schedule/scheduled-runs.js";
+import { PUSH_QUEUE } from "../../src/push/jobs.js";
+import { accountsFor } from "../helpers/identity.js";
+import {
+  createOrg,
+  PW,
+  prepareRlsTestConfig,
+  type Req,
+  runConfig,
+  session,
+  startKernel,
+  type TestKernel,
+  type TestKernelOptions,
+} from "../helpers/runs.js";
+
+const PLUGIN = "fake-trigger-source";
+const FOREIGN = "fake-push";
+const RELAY = "extension-handoff-relay";
+const BODY = "Private inbox body that must never leave the handoff";
+const source = (plugin = PLUGIN) => sql.table(handoffTable(plugin));
+
+let pgc: TestContainer;
+let rd: TestContainer;
+let a: TestKernel;
+let b: TestKernel;
+let raw: ReturnType<typeof createDb>;
+let db: KernelSchemaDb;
+let root: Req;
+let accountId: string;
+let orgId: string;
+let otherOrgId: string;
+
+beforeAll(async () => {
+  [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  const config = await prepareRlsTestConfig(
+    runConfig(
+      { pg: pgc.url, redis: rd.url },
+      {
+        db: { url: pgc.url, poolMax: 5, rls: "enforce" },
+        roles: ["api", "worker"],
+        extensions: [fakeExtensionEntry(PLUGIN), fakeExtensionEntry(FOREIGN)],
+      },
+    ),
+  );
+  const admin = new pg.Client({ connectionString: pgc.url });
+  try {
+    await admin.connect();
+    await admin.query("begin");
+    for (const plugin of [PLUGIN, FOREIGN]) {
+      await provisionExtensionHandoff(
+        admin,
+        pluginSchemaName(plugin),
+        extensionDbIdentity(config.db).resolve(plugin).login,
+        "capybara_runtime",
+      );
+    }
+    await admin.query("commit");
+  } finally {
+    await admin.end();
+  }
+
+  const opts: TestKernelOptions = {
+    overrides: [
+      { provide: OUTBOX_DISPATCH_FAILS, useValue: (queue: string) => queue === PUSH_QUEUE },
+    ],
+  };
+  a = await startKernel(config, opts);
+  a.app.get(LockedIntervalScheduler).stop(RELAY);
+  a.app.get(LockedIntervalScheduler).stop(OUTBOX_RELAY_JOB);
+  b = await startKernel(config, opts);
+  b.app.get(LockedIntervalScheduler).stop(RELAY);
+  b.app.get(LockedIntervalScheduler).stop(OUTBOX_RELAY_JOB);
+  raw = createDb(pgc.url, 3);
+  db = kernelDb(raw);
+  accountId = (
+    await accountsFor(db).createLocal({
+      login: "root",
+      displayName: "Root",
+      password: PW,
+      superAdmin: true,
+    })
+  ).id;
+  root = await session(a, "root");
+});
+
+beforeEach(async () => {
+  await sql`truncate ${source()}, ${source(FOREIGN)}`.execute(raw);
+  await db.deleteFrom("outbox").where("job_name", "=", EXTENSION_EFFECT_REDRIVE_JOB).execute();
+  orgId = await createOrg(root, `Source ${randomUUID()}`);
+  otherOrgId = await createOrg(root, `Other ${randomUUID()}`);
+  await setEnabled(true);
+});
+
+afterAll(async () => {
+  await Promise.all([a?.close(), b?.close()]);
+  await raw?.destroy();
+  await Promise.all([pgc?.stop(), rd?.stop()]);
+});
+
+async function setEnabled(enabled: boolean) {
+  const response = await root({
+    method: "PUT",
+    url: `/api/v1/orgs/${orgId}/extensions/${PLUGIN}`,
+    payload: { enabled },
+  });
+  expect(response.statusCode, response.body).toBe(200);
+}
+
+interface HandoffRow {
+  id: string;
+  envelope: ExtensionEffectEnvelope;
+  attempts: number;
+  next_attempt_at: Date;
+  last_error: string | null;
+  parked_at: Date | null;
+}
+
+const handoffs = async (plugin = PLUGIN) =>
+  (await sql<HandoffRow>`select * from ${source(plugin)} order by id`.execute(raw)).rows;
+const redrives = () =>
+  db
+    .selectFrom("outbox")
+    .selectAll()
+    .where("job_name", "=", EXTENSION_EFFECT_REDRIVE_JOB)
+    .execute();
+const receipts = () =>
+  db.selectFrom("extension_effect_receipts").selectAll().where("org_id", "=", orgId).execute();
+const visibleItems = () =>
+  db
+    .selectFrom("inbox_items")
+    .select(["org_id", "title"])
+    .where("org_id", "in", [orgId, otherOrgId])
+    .execute();
+const fanouts = () =>
+  db
+    .selectFrom("outbox")
+    .select("id")
+    .where("job_name", "=", "push-fanout")
+    .where("org_id", "=", orgId)
+    .execute();
+
+async function tick(replica: TestKernel) {
+  expect(await replica.app.get(ScheduledRuns).runNow(RELAY)).toBe(true);
+}
+
+async function stageInTransaction(key: string, beforeCommit?: () => Promise<void>) {
+  const probe = fakeTriggerSourceProbe();
+  if (!probe.effects || !probe.inbox) throw new Error("Missing extension fixture context");
+  const { effects, inbox } = probe;
+  await expect(
+    effects.db.transaction().execute(async (tx) => {
+      const staged = await inbox.post(
+        { orgId, accountId, kind: "item.assigned", title: "Staged inbox item", body: BODY },
+        { idempotencyKey: key, tx },
+      );
+      await beforeCommit?.();
+      return staged;
+    }),
+  ).resolves.toEqual({ status: "staged", idempotencyKey: key });
+}
+
+async function stage(key = "inbox-key"): Promise<HandoffRow> {
+  await stageInTransaction(key);
+  const row = (await handoffs()).find((value) => value.envelope.body.key === key);
+  if (!row) throw new Error("Missing staged handoff row");
+  return row;
+}
+
+async function retry(id: string) {
+  const response = await root({ method: "POST", url: `/api/v1/admin/outbox/dead/${id}/retry` });
+  expect(response.statusCode, response.body).toBe(200);
+  expect(response.json()).toEqual({ outcome: "retried" });
+}
+
+function gate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+it("allows only one replica to claim a plugin while the ticks overlap", async () => {
+  await stage();
+  const reachedVerify = gate();
+  const releaseVerify = gate();
+  const effects = a.app.get(ExtensionEffects);
+  const verify = effects.verify.bind(effects);
+  const spy = vi.spyOn(effects, "verify").mockImplementationOnce(async (...args) => {
+    reachedVerify.resolve();
+    await releaseVerify.promise;
+    return verify(...args);
+  });
+  const first = tick(a);
+  try {
+    await Promise.race([reachedVerify.promise, first]);
+    await tick(b);
+    expect(await handoffs()).toHaveLength(1);
+    expect(await visibleItems()).toEqual([]);
+  } finally {
+    releaseVerify.resolve();
+    await first;
+    spy.mockRestore();
+  }
+  expect(await handoffs()).toEqual([]);
+  expect(await receipts()).toHaveLength(1);
+  expect(await visibleItems()).toEqual([{ org_id: orgId, title: "Staged inbox item" }]);
+  expect(await fanouts()).toHaveLength(1);
+});
+
+it("replays after the kernel commits delivery and the handoff acknowledgement fails", async () => {
+  await stage();
+  await sql`create function public.fail_test_handoff_delete() returns trigger language plpgsql as $$
+    begin raise exception 'forced handoff settlement failure'; end;
+  $$`.execute(raw);
+  await sql`create trigger fail_test_delete before delete on ${source()}
+    for each row execute function public.fail_test_handoff_delete()`.execute(raw);
+  try {
+    await tick(a);
+    expect(await handoffs()).toHaveLength(1);
+    expect(await receipts()).toHaveLength(1);
+    expect(await visibleItems()).toEqual([{ org_id: orgId, title: "Staged inbox item" }]);
+  } finally {
+    await sql`drop trigger fail_test_delete on ${source()}`.execute(raw);
+    await sql`drop function public.fail_test_handoff_delete()`.execute(raw);
+  }
+  await tick(b);
+  expect(await handoffs()).toEqual([]);
+  expect(await receipts()).toHaveLength(1);
+  expect(await visibleItems()).toHaveLength(1);
+  expect(await fanouts()).toHaveLength(1);
+});
+
+it("parks only metadata for altered and foreign handoffs without granting an org scope", async () => {
+  const { id, envelope } = await stage();
+  const foreignId = randomUUID();
+  await sql`insert into ${source(FOREIGN)} (id, envelope)
+    values (${foreignId}, ${JSON.stringify(envelope)}::jsonb)`.execute(raw);
+  await sql`update ${source()}
+    set envelope = jsonb_set(envelope, '{body,orgId}', to_jsonb(${otherOrgId}::text))
+    where id = ${id}`.execute(raw);
+  await tick(b);
+  expect(await visibleItems()).toEqual([]);
+  expect(await receipts()).toEqual([]);
+  expect(await handoffs()).toEqual([]);
+  expect(await handoffs(FOREIGN)).toEqual([]);
+  const dead = await redrives();
+  expect(dead).toHaveLength(2);
+  for (const [plugin, rowId, error] of [
+    [PLUGIN, id, /^signature_invalid: .+/],
+    [FOREIGN, foreignId, /^scope_mismatch: .+/],
+  ] as const) {
+    const row = dead.find(({ data }) => (data as { rowId?: string }).rowId === rowId);
+    expect(row).toMatchObject({ org_id: null, dead_at: expect.any(Date) });
+    expect(row?.last_error).toMatch(error);
+    expect(row?.data).toEqual({
+      plugin,
+      rowId,
+      hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      size: expect.any(Number),
+    });
+  }
+  expect(JSON.stringify(dead)).not.toContain(BODY);
+});
+
+async function expectRetry(id: string, code: RegExp) {
+  expect(await visibleItems()).toEqual([]);
+  expect(await receipts()).toEqual([]);
+  expect(await redrives()).toEqual([]);
+  const [remaining] = await handoffs();
+  expect(remaining).toMatchObject({ id, attempts: 1, parked_at: null });
+  expect(remaining?.last_error).toMatch(code);
+  expect(remaining?.last_error).not.toContain(BODY);
+}
+
+it("keeps current work owed when its plugin is disabled after staging", async () => {
+  const { id } = await stage();
+  await setEnabled(false);
+  await tick(b);
+  await expectRetry(id, /^org_disabled: .+/);
+});
+
+it("rechecks inbox permission after staging", async () => {
+  const { id } = await stage();
+  const instance = b.app.get(ExtensionRegistry).current(PLUGIN);
+  if (!instance?.permissions.permissions.inbox)
+    throw new Error("Missing extension permission fixture");
+  const { permissions } = instance.permissions;
+  delete permissions.inbox;
+  try {
+    await tick(b);
+  } finally {
+    permissions.inbox = true;
+  }
+  await expectRetry(id, /^\w*permission\w*: .+/);
+});
+
+async function parkAtLimit() {
+  const { id } = await stage();
+  await setEnabled(false);
+  await sql`update ${source()} set attempts = 19 where id = ${id}`.execute(raw);
+  await tick(b);
+  expect(await visibleItems()).toEqual([]);
+  expect(await receipts()).toEqual([]);
+  const [pending] = await handoffs();
+  expect(pending).toMatchObject({ id, parked_at: expect.any(Date) });
+  const dead = await redrives();
+  expect(dead).toHaveLength(1);
+  const [row] = dead;
+  if (!row) throw new Error("Expected a dead-letter redrive row");
+  expect(row).toMatchObject({ org_id: orgId, dead_at: expect.any(Date), attempts: 20 });
+  expect(row.data).toEqual({
+    plugin: PLUGIN,
+    rowId: id,
+    hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+    size: expect.any(Number),
+  });
+  expect(row.last_error).toMatch(/^[\w.]+: .+/);
+  expect(JSON.stringify(row)).not.toContain(BODY);
+  return row.id;
+}
+
+it("parks attempt 20 and redrives the retained handoff through the super admin route", async () => {
+  const redriveId = await parkAtLimit();
+  await setEnabled(true);
+  await tick(a);
+  expect(await visibleItems()).toEqual([]);
+  await retry(redriveId);
+  await tick(a);
+  expect(await visibleItems()).toEqual([{ org_id: orgId, title: "Staged inbox item" }]);
+  expect(await receipts()).toHaveLength(1);
+  expect(await handoffs()).toEqual([]);
+  expect(await redrives()).toEqual([]);
+});
+
+it("refuses admin redrive when its outbox org differs from the verified handoff org", async () => {
+  const redriveId = await parkAtLimit();
+  await setEnabled(true);
+  await db.updateTable("outbox").set({ org_id: otherOrgId }).where("id", "=", redriveId).execute();
+  await retry(redriveId);
+  await tick(a);
+  expect(await visibleItems()).toEqual([]);
+  expect(await receipts()).toEqual([]);
+  expect(await handoffs()).toMatchObject([{ parked_at: expect.any(Date) }]);
+  expect(await redrives()).toMatchObject([{ id: redriveId, org_id: otherOrgId }]);
+  expect((await redrives())[0]?.last_error).toMatch(/^scope_mismatch: .+/);
+});
+
+it("retains a signing key through another replica's staging commit and delivery", async () => {
+  const keys = a.app.get(ExtensionEffectKeys);
+  const { active: oldKey } = await b.app.get(ExtensionEffectKeys).forSigning();
+  const staged = gate();
+  const commit = gate();
+  const transaction = stageInTransaction("key-retirement", async () => {
+    staged.resolve();
+    await commit.promise;
+  });
+  let rotated: string;
+  try {
+    await Promise.race([staged.promise, transaction]);
+    expect(await handoffs()).toEqual([]);
+    rotated = (await keys.rotate()).active;
+    expect(rotated).not.toBe(oldKey);
+    await keys.retireUnused();
+    expect(Object.hasOwn((await keys.forVerification()).keys, oldKey)).toBe(true);
+  } finally {
+    commit.resolve();
+    await transaction;
+  }
+
+  expect(await handoffs()).toMatchObject([{ envelope: { keyId: oldKey } }]);
+  await keys.retireUnused();
+  expect(Object.hasOwn((await keys.forVerification()).keys, oldKey)).toBe(true);
+  await tick(a);
+  expect(await handoffs()).toEqual([]);
+  expect(await visibleItems()).toHaveLength(1);
+  await keys.retireUnused();
+  expect(Object.keys((await keys.forVerification()).keys)).toEqual([rotated]);
+});
+
+it("records terminal cancellations for staged and queued effects when their org is deleted", async () => {
+  const { envelope } = await stage();
+  const { effects } = fakeTriggerSourceProbe();
+  if (!effects) throw new Error("Missing extension fixture context");
+  await effects.outbox.add(
+    {
+      kind: "queue",
+      queue: "durable-test",
+      orgId,
+      data: { title: BODY },
+      runAt: new Date(Date.now() + 60_000).toISOString(),
+    },
+    { idempotencyKey: "cancel-queued" },
+  );
+  const { job_id: jobId } = await db
+    .selectFrom("outbox")
+    .select("job_id")
+    .where("org_id", "=", orgId)
+    .where("job_name", "=", EXTENSION_QUEUE_EFFECT_JOB)
+    .executeTakeFirstOrThrow();
+
+  const response = await root({ method: "DELETE", url: `/api/v1/orgs/${orgId}` });
+  expect(response.statusCode, response.body).toBe(204);
+  const cancellations = () =>
+    db
+      .selectFrom("extension_effect_cancellations")
+      .selectAll()
+      .where("plugin", "=", PLUGIN)
+      .execute();
+  expect(await cancellations()).toMatchObject([
+    { id: jobId, plugin: PLUGIN, reason: "organization_deleted" },
+  ]);
+  expect(await db.selectFrom("outbox").select("id").where("job_id", "=", jobId).execute()).toEqual(
+    [],
+  );
+  await tick(b);
+  expect(await handoffs()).toEqual([]);
+  expect(await visibleItems()).toEqual([]);
+  expect(await redrives()).toEqual([]);
+  const terminal = await cancellations();
+  expect(terminal).toHaveLength(2);
+  expect(terminal).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: jobId, reason: "organization_deleted" }),
+      expect.objectContaining({
+        id: expect.stringMatching(/^[a-f0-9]{64}$/),
+        reason: "organization_deleted",
+      }),
+    ]),
+  );
+  expect(JSON.stringify(terminal)).not.toContain(envelope.body.orgId);
+  expect(JSON.stringify(terminal)).not.toContain(BODY);
+});
+
+it("reports a missing handoff table on the relay replica and clears the fault after recovery", async () => {
+  const { id } = await stage();
+  const renamed = "_temporarily_unavailable_handoff";
+  const detail = "handoff_missing: The extension handoff table is missing";
+  const reports = () =>
+    db
+      .selectFrom("extension_replica_status")
+      .select("detail")
+      .where("plugin", "=", PLUGIN)
+      .execute();
+  await sql`alter table ${source()} rename to ${sql.id(renamed)}`.execute(raw);
+  try {
+    await tick(b);
+    expect(await reports()).toContainEqual({ detail });
+    expect(await visibleItems()).toEqual([]);
+  } finally {
+    const survivor = sql.table(`${pluginSchemaName(PLUGIN)}.${renamed}`);
+    await sql`alter table ${survivor} rename to ${sql.id(EXTENSION_EFFECT_HANDOFF)}`.execute(raw);
+  }
+
+  expect(await handoffs()).toMatchObject([{ id }]);
+  await tick(b);
+  expect(await reports()).not.toContainEqual({ detail });
+  expect(await handoffs()).toEqual([]);
+  expect(await visibleItems()).toHaveLength(1);
+});

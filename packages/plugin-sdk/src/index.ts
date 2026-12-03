@@ -1,4 +1,4 @@
-export const SDK_VERSION = "0.1.0-rc.98";
+export const SDK_VERSION = "0.1.0-rc.99";
 export * from "./agent-template.js";
 export * from "./agents-ctx.js";
 export * from "./avatar-presets.js";
@@ -23,6 +23,7 @@ export * from "./device-service.js";
 export * from "./device-site-access.js";
 export * from "./dial-in.js";
 export * from "./directory.js";
+export * from "./durable-effects.js";
 export * from "./extension-point.js";
 export * from "./file-preview.js";
 export * from "./git-hosts.js";

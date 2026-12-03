@@ -116,8 +116,81 @@ export class InboxItemsService {
   async post(
     source: InboxSource,
     p: InboxPost,
-    opts: { detail?: Record<string, unknown> } = {},
+    opts: { detail?: Record<string, unknown>; resolved?: boolean } = {},
   ): Promise<{ itemId: string }> {
+    const plugin = await this.prepare(source, p);
+    const db = this.kdb.db;
+    const dedupe = p.dedupeKey ?? null;
+    if (dedupe !== null) {
+      // an expired item with the key leaves the index's way: it is closed, a new one replaces it
+      await this.sameKey(p.orgId, p.accountId, source, dedupe)
+        .where("expires_at", "<=", sql<Date>`now()`)
+        .execute();
+    }
+    const actions: StoredInboxAction[] = (p.actions ?? []).map((a) => ({
+      id: a.id,
+      label: { zh: a.label.zh, en: a.label.en },
+      ...(a.style !== undefined && { style: a.style }),
+      uiAction: {
+        contribution: a.uiAction.contribution,
+        actionId: a.uiAction.actionId,
+        ...(a.uiAction.payload !== undefined && { payload: a.uiAction.payload }),
+      },
+    }));
+    const seconds = p.expiresInSeconds ?? INBOX_LIMITS.defaultExpirySeconds;
+    const id = randomUUID();
+    const insert = () =>
+      db
+        .insertInto("inbox_items")
+        .values({
+          id,
+          org_id: p.orgId,
+          account_id: p.accountId,
+          source: source.kind,
+          ...(opts.resolved && { state: "resolved", resolved_at: sql<Date>`now()` }),
+          plugin,
+          kind: p.kind,
+          title: single(p.title),
+          body: p.body === undefined ? "" : single(p.body),
+          title_localized: localized(p.title),
+          body_localized: p.body === undefined ? null : localized(p.body),
+          link: p.link ?? null,
+          actions: JSON.stringify(actions),
+          dedupe_key: dedupe,
+          detail:
+            source.kind === "kernel" && opts.detail !== undefined
+              ? JSON.stringify(opts.detail)
+              : null,
+          expires_at: sql<Date>`now() + make_interval(secs => ${seconds})`,
+        })
+        // only the partial dedupe index can conflict (the id is new)
+        .onConflict((oc) => oc.doNothing())
+        .returning("id")
+        .executeTakeFirst();
+    // the conflicting item may close between the insert and the read: then the insert runs again
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if ((await insert()) !== undefined) {
+        if (!opts.resolved) await this.push.oweInboxItem(id, p.orgId);
+        return { itemId: id };
+      }
+      if (dedupe === null) throw new Error("inbox item insert conflicted without a key");
+      const existing = await db
+        .selectFrom("inbox_items")
+        .select("id")
+        .where("org_id", "=", p.orgId)
+        .where("account_id", "=", p.accountId)
+        .where("source", "=", source.kind)
+        .where(sql<boolean>`coalesce(plugin, '') = ${plugin ?? ""}`)
+        .where("dedupe_key", "=", dedupe)
+        .where("state", "=", "open")
+        .executeTakeFirst();
+      if (existing !== undefined) return { itemId: existing.id };
+    }
+    throw new Error("inbox item insert kept conflicting with a closed item");
+  }
+
+  /** Checks the current recipient and permissions before a durable post is prepared or delivered. */
+  async prepare(source: InboxSource, p: InboxPost): Promise<string | null> {
     if (typeof p !== "object" || p === null) throw invalid("the item must be an object");
     const plugin = source.kind === "plugin" ? source.plugin : null;
     const errs = validateInboxPost(p, plugin ?? "").filter(
@@ -149,72 +222,27 @@ export class InboxItemsService {
       .executeTakeFirst();
     if (member === undefined)
       throw invalid(`account ${p.accountId} is not an active member of org ${p.orgId}`);
-    const dedupe = p.dedupeKey ?? null;
-    if (dedupe !== null) {
-      // an expired item with the key leaves the index's way: it is closed, a new one replaces it
-      await this.sameKey(p.orgId, p.accountId, source, dedupe)
-        .where("expires_at", "<=", sql<Date>`now()`)
-        .execute();
-    }
-    const actions: StoredInboxAction[] = (p.actions ?? []).map((a) => ({
-      id: a.id,
-      label: { zh: a.label.zh, en: a.label.en },
-      ...(a.style !== undefined && { style: a.style }),
-      uiAction: {
-        contribution: a.uiAction.contribution,
-        actionId: a.uiAction.actionId,
-        ...(a.uiAction.payload !== undefined && { payload: a.uiAction.payload }),
-      },
-    }));
-    const seconds = p.expiresInSeconds ?? INBOX_LIMITS.defaultExpirySeconds;
-    const id = randomUUID();
-    const insert = () =>
-      db
-        .insertInto("inbox_items")
-        .values({
-          id,
-          org_id: p.orgId,
-          account_id: p.accountId,
-          source: source.kind,
-          plugin,
-          kind: p.kind,
-          title: single(p.title),
-          body: p.body === undefined ? "" : single(p.body),
-          title_localized: localized(p.title),
-          body_localized: p.body === undefined ? null : localized(p.body),
-          link: p.link ?? null,
-          actions: JSON.stringify(actions),
-          dedupe_key: dedupe,
-          detail:
-            source.kind === "kernel" && opts.detail !== undefined
-              ? JSON.stringify(opts.detail)
-              : null,
-          expires_at: sql<Date>`now() + make_interval(secs => ${seconds})`,
-        })
-        // only the partial dedupe index can conflict (the id is new)
-        .onConflict((oc) => oc.doNothing())
-        .returning("id")
-        .executeTakeFirst();
-    // the conflicting item may close between the insert and the read: then the insert runs again
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if ((await insert()) !== undefined) {
-        await this.push.oweInboxItem(id, p.orgId);
-        return { itemId: id };
-      }
-      if (dedupe === null) throw new Error("inbox item insert conflicted without a key");
-      const existing = await db
-        .selectFrom("inbox_items")
-        .select("id")
-        .where("org_id", "=", p.orgId)
-        .where("account_id", "=", p.accountId)
-        .where("source", "=", source.kind)
-        .where(sql<boolean>`coalesce(plugin, '') = ${plugin ?? ""}`)
-        .where("dedupe_key", "=", dedupe)
-        .where("state", "=", "open")
-        .executeTakeFirst();
-      if (existing !== undefined) return { itemId: existing.id };
-    }
-    throw new Error("inbox item insert kept conflicting with a closed item");
+    return plugin;
+  }
+
+  /** Resolves open posts of this exact plugin, recipient and post key. */
+  @Transactional({ propagation: "mandatory" })
+  async resolveForPostKey(
+    plugin: string,
+    orgId: string,
+    accountId: string,
+    postKey: string,
+  ): Promise<void> {
+    await this.kdb.db
+      .updateTable("inbox_items")
+      .set({ state: "resolved", resolved_at: sql<Date>`now()` })
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("source", "=", "plugin")
+      .where("plugin", "=", plugin)
+      .where("dedupe_key", "=", postKey)
+      .where("state", "=", "open")
+      .execute();
   }
 
   /** The open items of (org, account, source, plugin) with `dedupe`, closed as `expired`. */

@@ -28,7 +28,7 @@ import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
 import {
   FAKE_PERMISSION_SUPPORT,
-  readFakeServiceLoopbackPorts,
+  readFakeSandboxOps,
 } from "../fixtures/plugins/device-fake/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor, kernelTransaction } from "../helpers/identity.js";
@@ -176,6 +176,7 @@ const inOrg = <T>(call: () => Promise<T>) => withOrgScope(orgId, call);
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  await db.deleteFrom("outbox").where("job_name", "=", LOOPBACK_REFRESH_JOB).execute();
   failing = false;
   await inOrg(() => k.app.get(DeviceServices).stop(use(), SERVICE, AbortSignal.timeout(30_000)));
 });
@@ -233,8 +234,19 @@ const drainRefreshes = async () => {
   await drainOutbox(k.app, { jobName: LOOPBACK_REFRESH_JOB });
 };
 
-/** The ports the fake's last ensure got, once its refresh job ran. */
-const lastPorts = async () => (await readFakeServiceLoopbackPorts(sandboxRoot)).at(-1);
+/** The loopback port sets sent to the current device's ensures, in order. */
+const devicePorts = async (deviceId = s.deviceId): Promise<number[][]> => {
+  const ops = await readFakeSandboxOps(sandboxRoot);
+  const instances = new Set(
+    ops.filter((l) => l[0] === "create" && l[2] === `cap-device-${deviceId}`).map((l) => l[1]),
+  );
+  return ops
+    .filter((l) => l[0] === "service-loopback" && instances.has(l[1]))
+    .map((l) => (l[3] === undefined || l[3] === "-" ? [] : l[3].split(",").map(Number)));
+};
+
+/** The ports the current device's last ensure got, once its refresh job ran. */
+const lastPorts = async () => (await devicePorts()).at(-1);
 
 const waitForLastPorts = async (want: number[]) => {
   await waitFor(
@@ -507,10 +519,10 @@ describe("loopback port grants", () => {
         },
       };
     });
-    const sends = (await readFakeServiceLoopbackPorts(sandboxRoot)).length;
+    const sends = (await devicePorts()).length;
     await refresh({ orgId, deviceId: s.deviceId, serviceId: SERVICE });
     expect((await rows())[0]?.revoke_reason).toBeNull();
-    expect((await readFakeServiceLoopbackPorts(sandboxRoot)).slice(sends)).toEqual([[3999]]);
+    expect((await devicePorts()).slice(sends)).toEqual([[3999]]);
     // a closed support naming why (a device re-binding a new generation) is not known either
     vi.mocked(facts.deviceSandboxFacts).mockImplementation(async (...a) => {
       const r = await real(...a);

@@ -185,6 +185,7 @@ export const rowRules: OrgRule[] = [
 ];
 export const anonymousAccountRule = rule("org_anonymous_accounts", "org_id");
 export const lateRules = [
+  rule("extension_effect_receipts", "org_id, plugin, kind, effect_key"),
   rule("retention_coverage", "org_id"),
   rule("audit_events", "id"),
   rule("outbox", "id"),

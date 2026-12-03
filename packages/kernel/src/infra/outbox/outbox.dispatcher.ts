@@ -3,9 +3,22 @@ import { Inject, Injectable, Optional } from "@nestjs/common";
 import { ModuleRef } from "@nestjs/core";
 import type { JobsOptions, Queue } from "bullmq";
 import { sql } from "kysely";
+import { cancelDeletedOrgEffect } from "../../ctx/durable-cancellation.js";
+import {
+  classifyEffectFailure,
+  ExtensionEffectFailure,
+  effectFailureMessage,
+} from "../../ctx/durable-failure.js";
+import {
+  EXTENSION_EFFECT_REDRIVE_JOB,
+  EXTENSION_QUEUE_EFFECT_JOB,
+  type ExtensionQueueEffectJob,
+} from "../../ctx/durable-job.js";
+import { isExtensionEnabled } from "../../extensions/enabled.js";
+import { ExtensionRegistry } from "../../extensions/registry.js";
 import type { KernelLogger } from "../../log.js";
 import { KernelDb } from "../database/kernel-db.js";
-import { asPlatform } from "../database/org-scope.js";
+import { asPlatform, withOrgScope } from "../database/org-scope.js";
 import { TransactionHost } from "../database/transaction-host.js";
 import { Transactional } from "../database/transactional.decorator.js";
 import { QUEUE_JOB_DEFAULTS } from "../queue/queue.module.js";
@@ -127,6 +140,9 @@ export class OutboxDispatcher {
     @Optional()
     @Inject(OUTBOX_DISPATCH_FAILS)
     private readonly dispatchFails: (queue: KernelQueueName) => boolean = () => false,
+    @Optional()
+    @Inject(ExtensionRegistry)
+    private readonly extensions?: ExtensionRegistry,
   ) {}
 
   /** The queue instance its owner module registered, or undefined when no loaded module has it. */
@@ -220,8 +236,9 @@ export class OutboxDispatcher {
       // rows of a queue this process cannot reach are left for a process that can
       let query = this.db
         .selectFrom("outbox")
-        .select(["id", "queue", "job_name", "job_id", "data", "run_at"])
+        .select(["id", "queue", "job_name", "job_id", "data", "run_at", "org_id"])
         .where("dead_at", "is", null)
+        .where("job_name", "!=", EXTENSION_EFFECT_REDRIVE_JOB)
         .where("queue", "in", [...queues.keys()]);
       query =
         "ids" in claim
@@ -232,6 +249,7 @@ export class OutboxDispatcher {
 
       const byQueue = new Map<string, typeof rows>();
       for (const row of rows) {
+        if (row.job_name === EXTENSION_QUEUE_EFFECT_JOB) continue;
         const group = byQueue.get(row.queue);
         if (group) group.push(row);
         else byQueue.set(row.queue, [row]);
@@ -285,10 +303,72 @@ export class OutboxDispatcher {
           failed.push({ ids, error: firstError.slice(0, MAX_ERROR_LENGTH) });
         }
       }
+      for (const row of rows) {
+        if (row.job_name !== EXTENSION_QUEUE_EFFECT_JOB) continue;
+        try {
+          if (this.dispatchFails(row.queue as KernelQueueName)) {
+            throw new Error("outbox dispatch failure (test seam)");
+          }
+          const left = deadline - Date.now();
+          if (left <= 0) throw new Error("No time left in the outbox dispatch pass");
+          await withTimeout(this.sendExtensionJob(row), left, "add to extension queue");
+          delivered.push(row.id);
+        } catch (error) {
+          failed.push({ ids: [row.id], error: effectFailureMessage(classifyEffectFailure(error)) });
+        }
+      }
       if (delivered.length > 0)
         await this.db.deleteFrom("outbox").where("id", "in", delivered).execute();
       return { sent: delivered.length, failed };
     });
+  }
+
+  private async sendExtensionJob(row: {
+    org_id: string | null;
+    data: unknown;
+    run_at: Date | null;
+  }): Promise<void> {
+    const data = row.data as ExtensionQueueEffectJob;
+    if (!row.org_id || data.orgId !== row.org_id) {
+      throw new ExtensionEffectFailure(
+        "scope_mismatch",
+        "The queue effect scope differs from the outbox row",
+      );
+    }
+    const org = await this.db
+      .selectFrom("orgs")
+      .select("id")
+      .where("id", "=", row.org_id)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    if (!org) {
+      await cancelDeletedOrgEffect(this.db.db, data.plugin, data.jobId);
+      return;
+    }
+    if (!(await isExtensionEnabled(this.db.db, org.id, data.plugin))) {
+      throw new ExtensionEffectFailure(
+        "org_disabled",
+        "The extension is disabled in this organization",
+      );
+    }
+    const extension = this.extensions?.current(data.plugin);
+    if (!extension)
+      throw new ExtensionEffectFailure("extension_unavailable", "The extension is unavailable");
+    if (!extension.hasEffectQueue(data.queue)) {
+      throw new ExtensionEffectFailure(
+        "queue_unavailable",
+        "The extension effect queue is not registered",
+      );
+    }
+    const delay = row.run_at ? Math.max(0, row.run_at.getTime() - Date.now()) : undefined;
+    await withOrgScope(org.id, () =>
+      extension.enqueueEffect(data.queue, data.data, data.jobId, delay),
+    );
+  }
+
+  /** Uses the regular outbox backoff for a worker that applies an owed effect directly. */
+  async deferDirect(id: string, reason: string): Promise<void> {
+    await this.recordFailure({ ids: [id], error: reason });
   }
 
   /**
