@@ -179,9 +179,13 @@ beforeEach(async () => {
   const connectorId = await insertConnector(orgId, "docs", owner.id);
   const otherAppId = await insertConnector(otherOrgId, "docs", owner.id);
   const creds = k.app.get(Credentials);
-  await creds.setStatic(orgId, connectorId, AUTH, personal(leaver.id), { token: "leaver-token" });
-  await creds.setStatic(orgId, connectorId, AUTH, personal(bystander.id), { token: "b-token" });
-  await creds.setStatic(otherOrgId, otherAppId, AUTH, personal(leaver.id), { token: "other" });
+  await withOrgScope(orgId, async () => {
+    await creds.setStatic(orgId, connectorId, AUTH, personal(leaver.id), { token: "leaver-token" });
+    await creds.setStatic(orgId, connectorId, AUTH, personal(bystander.id), { token: "b-token" });
+  });
+  await withOrgScope(otherOrgId, () =>
+    creds.setStatic(otherOrgId, otherAppId, AUTH, personal(leaver.id), { token: "other" }),
+  );
 
   const agentId = await insertAgent(orgId, leaver.id);
   const otherOrgAgentId = await insertAgent(otherOrgId, leaver.id);

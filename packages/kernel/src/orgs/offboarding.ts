@@ -12,6 +12,7 @@ import { ExtensionRegistry } from "../extensions/registry.js";
 import { audit } from "../identity/audit.js";
 import { SessionService } from "../identity/sessions.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
@@ -247,16 +248,18 @@ export class Offboarding {
           .returning("id")
           .execute()
       : [];
-    // org-filter: removal revokes the person's personal tokens account-wide on purpose (comment above)
     const tokens = revoke
-      ? await this.db
-          .updateTable("api_tokens")
-          .set({ revoked_at: sql<Date>`now()` })
-          .where("kind", "=", "personal")
-          .where("account_id", "=", accountId)
-          .where("revoked_at", "is", null)
-          .returning("id")
-          .execute()
+      ? await asPlatform("Revoke account-wide personal tokens after member removal", () => {
+          // org-filter: personal tokens belong to the account and have a null org_id.
+          return this.db
+            .updateTable("api_tokens")
+            .set({ revoked_at: sql<Date>`now()` })
+            .where("kind", "=", "personal")
+            .where("account_id", "=", accountId)
+            .where("revoked_at", "is", null)
+            .returning("id")
+            .execute();
+        })
       : [];
     // a registration follows its session (push plan decision 3)
     await deletePushRegistrationsForSessions(
