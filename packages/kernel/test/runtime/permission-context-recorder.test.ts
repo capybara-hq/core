@@ -550,6 +550,7 @@ describe("recorded permission context recorder", () => {
       .insertInto("conversation_events")
       .values({
         conversation_id: f.rootId,
+        org_id: f.orgId,
         seq: 1,
         type: "permission_context",
         payload: JSON.stringify({ version: 2 }),

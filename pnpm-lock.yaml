@@ -488,6 +488,9 @@ importers:
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
+      libpg-query:
+        specifier: 17.8.3
+        version: 17.8.3
       oxc-parser:
         specifier: ^0.154.0
         version: 0.154.0
@@ -2465,6 +2468,9 @@ packages:
     resolution: {integrity: sha512-7FNeNl8NCE7aINx7WXiKQrPYZWC/hvrTsmk6zmxbI7LTXE7hVek/n8AfVgpe2y82zl3w0HvCHN0bVKMBoJcC0w==}
     engines: {node: '>= 10.0.0'}
 
+  '@pgsql/types@17.6.2':
+    resolution: {integrity: sha512-1UtbELdbqNdyOShhrVfSz3a1gDi0s9XXiQemx+6QqtsrXe62a6zOGU+vjb2GRfG5jeEokI1zBBcfD42enRv0Rw==}
+
   '@pinojs/redact@0.4.0':
     resolution: {integrity: sha512-k2ENnmBugE/rzQfEcdWHcCY+/FM3VLzH9cYEsbdsoqrvzAKRhUZeRNhAZvB8OitQJ1TBed3yqWtdjzS6wJKBwg==}
 
@@ -4424,6 +4430,9 @@ packages:
     peerDependenciesMeta:
       typescript:
         optional: true
+
+  libpg-query@17.8.3:
+    resolution: {integrity: sha512-xTnGMsBFFUSarYUBGgechWdLV3OyI3B7uEZhrRQTh0KwUbMcJB6sn4y26BxsR5YTwrh9MzDDhB77xv0xRO9q+g==}
 
   light-my-request@6.6.0:
     resolution: {integrity: sha512-CHYbu8RtboSIoVsHZ6Ye4cj4Aw/yg2oAFimlF7mNvfDV192LR7nDiKtSIfCuLT7KokPSTn/9kfVLm5OGN0A28A==}
@@ -7785,6 +7794,8 @@ snapshots:
       '@parcel/watcher-win32-arm64': 2.6.0
       '@parcel/watcher-win32-x64': 2.6.0
 
+  '@pgsql/types@17.6.2': {}
+
   '@pinojs/redact@0.4.0': {}
 
   '@pkgjs/parseargs@0.11.0':
@@ -9643,6 +9654,10 @@ snapshots:
       '@lexical/internal': 0.53.0(typescript@7.0.2)
     optionalDependencies:
       typescript: 7.0.2
+
+  libpg-query@17.8.3:
+    dependencies:
+      '@pgsql/types': 17.6.2
 
   light-my-request@6.6.0:
     dependencies:

@@ -1,5 +1,15 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.160
+
+### Patch Changes
+
+- 0201d75: Use the configured extension login for plugin migrations, journal reads and scoped runtime pools.
+  The one-shot migrator transfers known plugin schemas to that login without rewriting their journals. Set `db.extensionPoolMax` to tune the connection limit per active extension instance.
+- Updated dependencies [a999b74]
+- Updated dependencies [0201d75]
+  - @capybara-hq/kernel@0.1.0-rc.132
+
 ## 0.1.0-rc.159
 
 ### Minor Changes

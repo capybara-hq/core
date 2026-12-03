@@ -99,11 +99,11 @@ it("requires disposition for detached lifecycle work and preserves unrelated que
   ).toBeDefined();
 });
 
-it("sees legacy events through their parent under enforced org RLS", async () => {
+it("finds owned event detail under enforced org RLS", async () => {
   const seed = await seedConversation(pool);
   await sql`UPDATE capybara.orgs SET deleted_at=now() WHERE id=${seed.orgId}`.execute(pool);
   await sql`INSERT INTO capybara.conversation_events(conversation_id,org_id,seq,type,payload)
-    VALUES (${seed.conversationId},NULL,1,'user_message','{}')`.execute(pool);
+    VALUES (${seed.conversationId},${seed.orgId},1,'user_message','{}')`.execute(pool);
   const scoped = kernelDb(createDb(server.url, 1, undefined, { rls: "enforce" }));
   const rollback = new Error("restore the temporary role and policies");
   try {
@@ -129,7 +129,7 @@ it("sees legacy events through their parent under enforced org RLS", async () =>
               .select("seq")
               .where("conversation_id", "=", seed.conversationId)
               .execute(),
-          ).toEqual([]);
+          ).toEqual([{ seq: "1" }]);
           expect(await orgResidual(handle, seed.orgId)).toBe("conversation_events");
           expect(
             await handle
@@ -137,7 +137,7 @@ it("sees legacy events through their parent under enforced org RLS", async () =>
               .select("seq")
               .where("conversation_id", "=", seed.conversationId)
               .execute(),
-          ).toEqual([]);
+          ).toEqual([{ seq: "1" }]);
           throw rollback;
         }),
       ),

@@ -58,6 +58,7 @@ import {
 } from "kysely";
 import type { TriggerEventsService } from "../automations/events/trigger-events.service.js";
 import { conversationTopic } from "../conversations/event-log.js";
+import { pluginSchemaName } from "../db/extension-db.js";
 import { kernelDb } from "../db/kernel-schema.js";
 import type { DeviceAccessService } from "../device-access/device-access.service.js";
 import type { ServiceEventHandler, ServiceEventsBackend } from "../device-access/service-events.js";
@@ -96,6 +97,8 @@ import { createLock } from "./lock.js";
 import { createExtensionNet, type ExtensionNetServices } from "./net.js";
 import { createQueue } from "./queue.js";
 import { createSecrets, type Keyring } from "./secrets.js";
+
+export { pluginSchemaName };
 
 /** 内核提供给插件宿主的共享依赖。 */
 export interface KernelDeps {
@@ -399,11 +402,6 @@ async function recordDenial(deps: KernelDeps, plugin: string, item: string): Pro
   }
 }
 
-/** 插件的 PG schema 名：`plugin_<name>`，name 中的 `-` 换成 `_`。 */
-export function pluginSchemaName(name: string): string {
-  return `plugin_${name.replaceAll("-", "_")}`;
-}
-
 /**
  * 包装插件拿到的 Kysely：`destroy`（及 `Symbol.asyncDispose`）换成抛错的函数（连接池归内核所有，插件销毁会拖垮整个进程的 DB 访问），
  * 其余属性透传。方法绑定到原对象（Kysely 用私有字段，以 Proxy 作 this 调用会失败）。
@@ -582,7 +580,11 @@ export function createExtensionContext(
   deploymentConfig: unknown,
   extensionPointAccess: ExtensionPointAccess = noProviders(deps),
   /** The package this instance was loaded from (null: not from an install record). */
-  identity: { sha256: string | null } = { sha256: null },
+  identity: {
+    sha256: string | null;
+    // biome-ignore lint/suspicious/noExplicitAny: The extension supplies its own schema types.
+    db?: Kysely<any>;
+  } = { sha256: null },
 ): KernelExtensionContext {
   const name = manifest.name;
   const live =
@@ -1204,7 +1206,7 @@ export function createExtensionContext(
       },
       add: queue.add,
     },
-    db: guardDb(deps.db.withSchema(pluginSchemaName(name)), name),
+    db: guardDb((identity.db ?? deps.db).withSchema(pluginSchemaName(name)), name),
     http: {
       route(method, path, handler) {
         if (typeof path !== "string" || !path.startsWith("/")) {
@@ -1490,8 +1492,12 @@ export function createExtensionContext(
             err,
           }),
         );
-        await queue.close();
-        await Promise.allSettled([...audits]);
+        try {
+          await queue.close();
+          await Promise.allSettled([...audits]);
+        } finally {
+          await identity.db?.destroy();
+        }
       })();
       return closing;
     },

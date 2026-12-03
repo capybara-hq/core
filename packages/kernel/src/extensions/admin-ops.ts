@@ -5,6 +5,7 @@ import semver from "semver";
 import { itemRemovedError } from "../catalog/ownership.js";
 import { oweDeployedExtensionSync } from "../catalog/scope-jobs.js";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
+import { ConfiguredExtensionDbIdentity, type ExtensionDbIdentity } from "../db/extension-db.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { oweHostServicesStop } from "../device-access/host-service-stop.js";
 import { revokeSiteGrantsOfExtensionEverywhere } from "../device-access/site-grants.js";
@@ -93,6 +94,8 @@ export class ExtensionAdminOps {
     /** Reads packages (a downgrade checks the target version's migration files). */
     @Inject(ExtensionBlobs) private readonly blobs: ExtensionBlobs,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
+    @Inject(ConfiguredExtensionDbIdentity)
+    private readonly extensionDbIdentity: ExtensionDbIdentity,
     /** Publishes `kernel.plugins.changed`. */
     @Inject(KERNEL_BUS) private readonly bus: PublishBus,
     /**
@@ -303,7 +306,13 @@ export class ExtensionAdminOps {
       return { changed: false, state: row.desired_state };
     }
     if (row && isDowngrade(pkg.version, row.version)) {
-      const unrun = await unrunMigrations(db, name, target.migrationSql);
+      const unrun = await unrunMigrations(
+        db,
+        name,
+        target.migrationSql,
+        this.extensionDbIdentity.resolve(name),
+        this.config.get().db.connectTimeoutMs,
+      );
       if (unrun.length > 0) {
         throw new ApiError(
           "extension.downgrade_unsupported",

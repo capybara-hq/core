@@ -375,9 +375,9 @@ async function fixture(opts: { project?: string; providerGeneration?: string } =
     .execute();
   const event = async (type: string, payload: object) => {
     // the launch appends its own events: continue after the conversation's last one
-    const { last_seq } = await db
+    const { last_seq, org_id } = await db
       .selectFrom("conversations")
-      .select("last_seq")
+      .select(["last_seq", "org_id"])
       .where("id", "=", conversationId)
       .executeTakeFirstOrThrow();
     const seq = Number(last_seq) + 1;
@@ -385,6 +385,7 @@ async function fixture(opts: { project?: string; providerGeneration?: string } =
       .insertInto("conversation_events")
       .values({
         conversation_id: conversationId,
+        org_id,
         run_id: runId,
         seq,
         type,
@@ -1002,6 +1003,7 @@ describe("managed background launch identity", () => {
       .insertInto("conversation_events")
       .values({
         conversation_id: f.conversationId,
+        org_id: f.orgId,
         run_id: f.runId,
         seq: Number(last_seq) + 1,
         type: "tool_call_started",

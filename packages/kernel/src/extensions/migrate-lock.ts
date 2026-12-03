@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { sql } from "kysely";
+import { type QueryExecutorProvider, sql } from "kysely";
 import pg from "pg";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
+import { type ExtensionDbConnection, extensionDbPool } from "../db/extension-db.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { migrate } from "../db/migrator.js";
 import { pgConnectOptions } from "../db/pool.js";
@@ -17,6 +18,8 @@ export interface MigrateLockDeps {
   db: KernelSchemaDb;
   /** 迁移用独立连接（不走连接池）。 */
   dbUrl: string;
+  /** The schema migrations authenticate independently of the install record lock. */
+  extensionDb?: ExtensionDbConnection;
   connectTimeoutMs?: number | undefined;
   /** 发布 `plugins.migrated`（kernel bus）。 */
   bus: { publish(topic: string, payload: unknown): Promise<void> };
@@ -77,11 +80,12 @@ export async function ensureMigrated(
       const signals = [d.signal, timeout].filter((x): x is AbortSignal => x !== undefined);
       try {
         await migrate(
-          d.dbUrl,
+          d.extensionDb?.url ?? d.dbUrl,
           { schema: pluginSchemaName(name), dir },
           {
             connectTimeoutMs: d.connectTimeoutMs,
             signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,
+            extensionLogin: d.extensionDb?.separate ? d.extensionDb.login : undefined,
             ...(d.timeoutMs !== undefined && {
               statementTimeoutMs: d.timeoutMs,
               lockTimeoutMs: Math.min(d.timeoutMs, MIGRATION_LOCK_TIMEOUT_MS),
@@ -132,8 +136,28 @@ export async function unrunMigrations(
   db: KernelSchemaDb,
   name: string,
   files: { file: string; sql: string }[],
+  identity?: ExtensionDbConnection,
+  connectTimeoutMs?: number,
 ): Promise<string[]> {
   if (files.length === 0) return [];
+  if (!identity?.separate) return readUnrunMigrations(db, name, files);
+  const pool = extensionDbPool(identity, name, {
+    rls: "off",
+    connectTimeoutMs,
+    extensionPoolMax: 1,
+  });
+  try {
+    return await readUnrunMigrations(pool, name, files);
+  } finally {
+    await pool.destroy();
+  }
+}
+
+async function readUnrunMigrations(
+  db: QueryExecutorProvider,
+  name: string,
+  files: { file: string; sql: string }[],
+): Promise<string[]> {
   const schema = pluginSchemaName(name);
   const exists = await sql<{
     t: string | null;

@@ -653,8 +653,8 @@ describe("ctx.devices.reportChanged and the device authority epoch", () => {
       VALUES (${runId}, ${conversationId}, ${executionId}, ${ownerId}, 'running', 1, 0)`.execute(
       raw,
     );
-    await sql`INSERT INTO capybara.conversation_events (conversation_id, run_id, seq, type, payload)
-      VALUES (${conversationId}, ${runId}, 1, 'tool_call_started',
+    await sql`INSERT INTO capybara.conversation_events (conversation_id, org_id, run_id, seq, type, payload)
+      VALUES (${conversationId}, ${orgId}, ${runId}, 1, 'tool_call_started',
         ${JSON.stringify({ callId, toolKey: "Read" })}::jsonb)`.execute(raw);
     const roots = { workspace: "/work", skills: "/skills", tmp: "/tmp" };
     await sql`INSERT INTO capybara.device_instances

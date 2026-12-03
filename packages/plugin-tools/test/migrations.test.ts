@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { checkMigrationNumbers, migrationFileMatcher } from "../src/check/applied-migrations.js";
 import { checkMigrations, checkSql } from "../src/check/migrations.js";
+import { pluginChecks } from "../src/check/run.js";
 
 const fixture = (name: string) =>
   fileURLToPath(new URL(`../fixtures/migrations/${name}`, import.meta.url));
@@ -219,5 +220,48 @@ describe("checkMigrationNumbers (migration-number-behind-base)", () => {
         "",
       ]),
     ).toEqual([]);
+  });
+});
+
+describe("plugin migration schema boundaries", () => {
+  function migrations(name: string) {
+    const root = fixture(name);
+    const check = pluginChecks({ root, plugins: [root] }).find((c) => c.name === "Migrations");
+    if (!check) throw new Error("Missing migration check");
+    return check.run();
+  }
+
+  it("allows local and built-in names and ignores aliases, comments and literal text", async () => {
+    expect(await migrations("own-schema")).toEqual([]);
+  });
+
+  it("reports foreign reads, writes, DDL and schema-qualified functions and types", async () => {
+    const findings = (await migrations("foreign-schema")).filter(
+      ({ rule }) => rule === "migration-foreign-schema",
+    );
+    expect(findings.map(({ line }) => line)).toEqual([
+      2, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 17, 19, 20, 21, 22, 23, 24, 25,
+    ]);
+    for (const schema of [
+      "capybara",
+      "plugin_other",
+      "Quoted-Schema",
+      "public",
+      'other"schema',
+      "PLUGIN_FIXTURE_PLUGIN",
+      "another-schema",
+      "private",
+      "also_foreign",
+    ]) {
+      expect(findings.some((finding) => finding.message.includes(JSON.stringify(schema)))).toBe(
+        true,
+      );
+    }
+  });
+
+  it("reports invalid SQL at the parser's cursor", async () => {
+    expect(await migrations("invalid-sql")).toEqual([
+      expect.objectContaining({ rule: "migration-sql-syntax", line: 3 }),
+    ]);
   });
 });

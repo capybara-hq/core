@@ -1,6 +1,6 @@
 {
   "name": "@capybara-hq/plugin-tools",
-  "version": "0.1.0-rc.28",
+  "version": "0.1.0-rc.29",
   "description": "Capybara plugin toolchain: the capybara-plugin CLI to pack, check and release Capybara plugins",
   "license": "Apache-2.0",
   "repository": {
@@ -82,6 +82,7 @@
     "@capybara-hq/plugin-sdk": "workspace:^",
     "es-module-lexer": "2.3.2",
     "esbuild": "0.28.2",
+    "libpg-query": "17.8.3",
     "oxc-parser": "^0.154.0",
     "tar-stream": "3.2.2"
   },

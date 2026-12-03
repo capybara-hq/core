@@ -15,8 +15,6 @@ import type { KernelConfig } from "../config/schema.js";
 import { AttachmentsModule } from "../conversations/attachments.module.js";
 import { AttachmentCleanupJob } from "../conversations/attachments.service.js";
 import { EventLogModule } from "../conversations/event-log.js";
-import { EventOrgBackfillKickoffJob } from "../conversations/event-org-backfill.js";
-import { EventOrgBackfillModule } from "../conversations/event-org-backfill.module.js";
 import { PromptSuggestionsModule } from "../conversations/prompt-suggestions.js";
 import { TitlesModule } from "../conversations/titles.js";
 import {
@@ -122,8 +120,6 @@ export class WorkerModule {
         LibraryFilesModule,
         // the hashing and catch-up copy the kickoff owes
         FileLibraryJobsModule,
-        // the batched conversation_events.org_id backfill the kickoff owes
-        EventOrgBackfillModule,
         IdentityModule,
         StorageModule,
         SandboxModule,
@@ -149,8 +145,6 @@ export class WorkerModule {
         FileDraftCleanupJob,
         // the daily blob sweep and the hourly kickoff of hashing and the catch-up copy (§7, §9)
         FileLibraryKickoffJob,
-        // the periodic kickoff of the batched conversation_events.org_id backfill (issue #1175)
-        EventOrgBackfillKickoffJob,
         StoragePurgeJob,
         RetentionSweep,
         ErasureSweep,

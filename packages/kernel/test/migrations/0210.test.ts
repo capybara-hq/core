@@ -41,6 +41,7 @@ import {
 } from "../helpers/runs.js";
 import fixture from "./fixtures/0210-history.json" with { type: "json" };
 import { selectionFixtures, unaffectedHistoryId as unaffected } from "./fixtures/0210-selection.js";
+import { backfillHistoricalEventOwners } from "./fixtures/event-ownership.js";
 
 const migration = "0210_normalize_conversation_history.sql";
 const dir = mkdtempSync(join(tmpdir(), "cap-history-"));
@@ -448,6 +449,7 @@ describe("with a verified export", () => {
   });
 
   it("opens and continues an unaffected conversation under the strict reader", async () => {
+    await backfillHistoricalEventOwners(pg.url, dir, db);
     const redis = await startTestRedis();
     let kernel: TestKernel | undefined;
     try {

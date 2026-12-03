@@ -341,8 +341,8 @@ describe("GET /conversations/:id/agent-tree edge cases", () => {
       .executeTakeFirstOrThrow();
     // an older or partial usage record: no cache fields at all
     await sql`
-      INSERT INTO capybara.conversation_events (conversation_id, seq, type, run_id, payload)
-      SELECT ${l2}, coalesce(max(seq), 0) + 1, 'usage', ${run.id},
+      INSERT INTO capybara.conversation_events (conversation_id, org_id, seq, type, run_id, payload)
+      SELECT ${l2}, ${orgId}, coalesce(max(seq), 0) + 1, 'usage', ${run.id},
         ${JSON.stringify({ provider: "model-script", model: "script-1", inputTokens: 7, outputTokens: 5 })}::jsonb
       FROM capybara.conversation_events WHERE conversation_id = ${l2}
     `.execute(db);

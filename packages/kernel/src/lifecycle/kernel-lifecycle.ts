@@ -18,6 +18,7 @@ import { ChannelOutbound } from "../channels/outbound.js";
 import type { KernelConfig } from "../config/schema.js";
 import { PromptSuggestionQueue } from "../conversations/prompt-suggestions.js";
 import { TitleQueue } from "../conversations/titles.js";
+import { ConfiguredExtensionDbIdentity, type ExtensionDbIdentity } from "../db/extension-db.js";
 import { ExtensionBlobs } from "../extensions/blobs.js";
 import {
   type BootstrapEntryResult,
@@ -141,6 +142,8 @@ export class KernelLifecycle
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(GracefulShutdown) private readonly shutdown: GracefulShutdown,
     @Inject(ExtensionHost) private readonly host: ExtensionHost,
+    @Inject(ConfiguredExtensionDbIdentity)
+    private readonly extensionDbIdentity: ExtensionDbIdentity,
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
     @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
     @Inject(ExtensionBlobs) private readonly blobs: ExtensionBlobs,
@@ -312,6 +315,7 @@ export class KernelLifecycle
                 {
                   db: this.kdb.db,
                   dbUrl: config.db.url,
+                  extensionDb: this.extensionDbIdentity.resolve(d.name),
                   connectTimeoutMs: config.db.connectTimeoutMs,
                   bus: this.bus,
                   log: this.log,

@@ -17,6 +17,7 @@ import {
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { PW, runConfig, session, startKernel } from "../helpers/runs.js";
+import { backfillHistoricalEventOwners } from "./fixtures/event-ownership.js";
 
 const historyMigration = "0210_normalize_conversation_history.sql";
 const migration = "0211_pre_release_cleanup.sql";
@@ -399,6 +400,7 @@ describe("0211_pre_release_cleanup", () => {
     let reader: Awaited<ReturnType<typeof session>>;
 
     beforeAll(async () => {
+      await backfillHistoricalEventOwners(pg.url, dir, db);
       kernel = await startKernel(config);
       owner = await session(kernel, "contract-owner");
       reader = await session(kernel, "contract-reader");

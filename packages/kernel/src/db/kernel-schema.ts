@@ -618,8 +618,8 @@ export type ConversationKind = "chat" | "eval" | "subagent";
 /** 0006_conversations.sql: append-only conversation event log. */
 export interface ConversationEventsTable {
   conversation_id: string;
-  /** 0215: owning org (nullable during expand; populated by app and backfill before NOT NULL). */
-  org_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /** Owning org, enforced by the composite foreign key to conversations. */
+  org_id: string;
   seq: Int8;
   type: string;
   run_id: string | null;
@@ -824,8 +824,6 @@ export interface ConnectorToolsTable {
   spec_hash: string;
   status: "enabled" | "disabled" | "pending_review";
   default_policy: "allow" | "ask" | "deny";
-  /** Retained for the rc.157 rollout. The next contract drops this column. */
-  declaration_policy: ColumnType<null, never, never>;
   reviewed_at: TsNullable;
   /** 0013：工具来源（`resources` = 内核为支持 resources 的连接器补上的两个工具）。 */
   source: Generated<"connector" | "resources">;
@@ -1505,7 +1503,7 @@ export interface DeviceSiteGrantsTable {
 }
 
 /**
- * 0219: a host device service running, or being started, on a personal machine (intent first,
+ * 0222: a host device service running, or being started, on a personal machine (intent first,
  * deleted on a confirmed stop); `stop_owed_at` marks a stop the kernel owes until the machine
  * confirms it.
  */
@@ -1523,7 +1521,7 @@ export interface DeviceHostServicesTable {
 }
 
 /**
- * 0220: an event a host device service emitted (`ctx.devices.serviceEvent`), delivered in `seq`
+ * 0223: an event a host device service emitted (`ctx.devices.serviceEvent`), delivered in `seq`
  * order per (device, extension, service) to the extension's `onServiceEvent` handler;
  * `delivered_at` is set once delivered or dropped.
  */
@@ -1542,7 +1540,7 @@ export interface DeviceServiceEventsTable {
   stalled_at: TsNullable;
 }
 
-/** 0220: the last seq delivered per (device, extension, service); never swept. */
+/** 0223: the last seq delivered per (device, extension, service); never swept. */
 export interface DeviceServiceEventCursorsTable {
   org_id: string;
   device_id: string;

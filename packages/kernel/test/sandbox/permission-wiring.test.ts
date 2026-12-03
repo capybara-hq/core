@@ -276,12 +276,14 @@ describe("permission reader behavior", () => {
       .values([
         {
           conversation_id: root.id,
+          org_id: orgId,
           seq: 1,
           type: "device_paths",
           payload: JSON.stringify(managedPaths(deviceId, "/root-recorded")),
         },
         {
           conversation_id: child.id,
+          org_id: orgId,
           seq: 1,
           type: "device_paths",
           payload: JSON.stringify(managedPaths(deviceId, "/child-recorded")),
@@ -473,7 +475,7 @@ async function workingFixture() {
   const event = async (id: string, seq: number, type: string, payload: object) => {
     await db
       .insertInto("conversation_events")
-      .values({ conversation_id: id, seq, type, payload: JSON.stringify(payload) })
+      .values({ conversation_id: id, org_id: orgId, seq, type, payload: JSON.stringify(payload) })
       .execute();
   };
   return { orgId, root, child, deviceId, db, read, event };
@@ -571,6 +573,7 @@ async function operationFixture(
     .insertInto("conversation_events")
     .values({
       conversation_id: f.root.id,
+      org_id: f.orgId,
       run_id: runId,
       seq: 1,
       type: "tool_call_started",
@@ -1283,6 +1286,7 @@ it("authority is read after waiting for the shared lease and gone after dispatch
     .insertInto("conversation_events")
     .values({
       conversation_id: f.root.id,
+      org_id: f.orgId,
       run_id: f.claim.runId,
       seq: 2,
       type: "tool_call_started",
