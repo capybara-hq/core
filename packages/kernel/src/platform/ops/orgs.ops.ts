@@ -300,6 +300,7 @@ export class OrgsOperations implements OnModuleInit {
         // one org's entries of the three override records, keyed by orgId; the deployment-wide
         // settings are admin.update-settings
         omits: [
+          "officialPublisherProof",
           "orgCreation",
           "runConcurrencyOverrides",
           "priceCurrency",
