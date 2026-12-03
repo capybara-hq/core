@@ -228,21 +228,23 @@ async function setup(over: Partial<Device> = {}, tools = ["Bash"]): Promise<Setu
   ).id;
   await testMembers(db).add(orgId, accountId, "member", ownerId);
   const req = await session(k, login);
-  const device = await k.app.get(TransactionHost).run(async () => {
-    const { id: deviceId } = await k.app
-      .get(DevicesService)
-      .createDialIn(orgId, accountId, "fake-dial-in", "Box");
-    const issued = await k.app.get(DialInMachines).issue({
-      orgId,
-      deviceId,
-      accountId,
-      name: "box",
-      os: "linux",
-      arch: "x64",
-      programVersion: "0.1.0",
-    });
-    return { deviceId, ...issued };
-  });
+  const device = await withOrgScope(orgId, () =>
+    k.app.get(TransactionHost).run(async () => {
+      const { id: deviceId } = await k.app
+        .get(DevicesService)
+        .createDialIn(orgId, accountId, "fake-dial-in", "Box");
+      const issued = await k.app.get(DialInMachines).issue({
+        orgId,
+        deviceId,
+        accountId,
+        name: "box",
+        os: "linux",
+        arch: "x64",
+        programVersion: "0.1.0",
+      });
+      return { deviceId, ...issued };
+    }),
+  );
   const dev: Device = { blocking: new Map(), allowed: new Set(), ...over };
   const machine = await connect(device.deviceId, device.credential, dev);
   const res = await req({
@@ -733,7 +735,9 @@ describe("sub-agents and unattended runs", () => {
       disabledTools: onlyBuiltins([{ kind: "builtin", name: "Bash" }]),
     } as AgentDefinition;
     // a tool step runs under its run's execution claim (managed operations revalidate it)
-    const claim = await k.app.get(RunExecution).claim(s.conversationId, runId, randomUUID());
+    const claim = await withOrgScope(orgId, () =>
+      k.app.get(RunExecution).claim(s.conversationId, runId, randomUUID()),
+    );
     if (!claim) throw new Error("the run could not be claimed");
     const step = {
       orgId,
