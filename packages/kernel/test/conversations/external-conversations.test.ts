@@ -73,6 +73,8 @@ let owner: Req;
 let other: Req;
 let ownerCookie: () => string;
 let ownerId: string;
+/** The other member's account. */
+let otherId: string;
 let orgId: string;
 /** Another org where the extension is on too (the other person's). */
 let otherOrgId: string;
@@ -119,8 +121,7 @@ beforeAll(async () => {
   );
   const accounts = accountsFor(db);
   ownerId = (await accounts.createLocal({ login: "owner", password: PW, displayName: "O" })).id;
-  const otherId = (await accounts.createLocal({ login: "other", password: PW, displayName: "X" }))
-    .id;
+  otherId = (await accounts.createLocal({ login: "other", password: PW, displayName: "X" })).id;
   const jar = cookieJar();
   owner = asUser(k.http, jar);
   const login = await owner({
@@ -278,6 +279,13 @@ describe("targets and the first message", () => {
   });
 
   it("creates an external conversation from the first message and the target echoes", async () => {
+    setFakeTargetDevices([
+      {
+        ...onDevice(device),
+        models: [{ id: "m1", label: { zh: "M1", en: "M1" } }],
+        modes: [{ id: "plan", label: { zh: "Plan", en: "Plan" } }],
+      },
+    ]);
     const clientMessageId = randomUUID();
     const body = {
       target: { extension: EXT, targetKey: "echo" },
@@ -347,6 +355,55 @@ describe("targets and the first message", () => {
     });
     expect(unknownTarget.statusCode).toBe(409);
     expect(errCode(unknownTarget)).toBe("conversation.target_unavailable");
+  });
+
+  it("start options must be ones the target offers on the conversation's device", async () => {
+    const second = await seedDevice(raw, orgId, ownerId);
+    setFakeTargetDevices([
+      {
+        ...onDevice(device),
+        models: [{ id: "m1", label: { zh: "M1", en: "M1" } }],
+        efforts: ["high"],
+        modes: [{ id: "plan", label: { zh: "Plan", en: "Plan" } }],
+      },
+      { ...onDevice(second), models: [{ id: "m2", label: { zh: "M2", en: "M2" } }] },
+    ]);
+    const fits = await firstMessage("fits", { model: "m1", effort: "high", mode: "plan" });
+    expect(fits.statusCode, fits.body).toBe(201);
+    // m2 is offered only on the other device; the default device is the one bound
+    const otherDevice = await firstMessage("elsewhere", { model: "m2" });
+    expect(otherDevice.statusCode).toBe(400);
+    expect(errCode(otherDevice)).toBe("conversation.target_fields");
+    const crafted = await firstMessage("crafted", { effort: "max", mode: "yolo" });
+    expect(crafted.statusCode).toBe(400);
+    expect(crafted.json()).toMatchObject({
+      error: {
+        code: "conversation.target_fields",
+        details: [{ path: ["effort"] }, { path: ["mode"] }],
+      },
+    });
+    // chosen with its device, m2 fits
+    const chosen = await firstMessage("there", { model: "m2", deviceId: second });
+    expect(chosen.statusCode, chosen.body).toBe(201);
+  });
+
+  it("a message over the external text limit is refused with 400, never stored", async () => {
+    const tooLong = "字".repeat(Math.floor(EXTERNAL_EVENT_LIMITS.textBytes / 3) + 1);
+    const first = await firstMessage(tooLong);
+    expect(first.statusCode).toBe(400);
+    expect(first.json()).toMatchObject({
+      error: { code: "validation_failed", details: [{ path: ["text"] }] },
+    });
+    const id = await startConversation("short first");
+    const later = await send(id, { text: tooLong });
+    expect(later.statusCode).toBe(400);
+    expect(errCode(later)).toBe("validation_failed");
+    expect(
+      (await eventsOf(id)).filter((e) => e.type === "external_user_message").map((e) => Number(e.seq)),
+    ).toEqual([1]);
+    // exactly at the limit fits
+    const fits = await send(id, { text: "a".repeat(EXTERNAL_EVENT_LIMITS.textBytes) });
+    expect(fits.statusCode, fits.body).toBe(202);
   });
 
   it("first message refuses permission with a target and target fields with an agent", async () => {
@@ -652,7 +709,12 @@ describe("delivery reliability", () => {
       error: "The local agent could not start this conversation.",
     });
     expect(await stateOf(id)).toBe("ended");
-    expect(await deliveredSeq(id)).toBe("0");
+    expect(await deliveredSeq(id)).toBe("-1");
+    // the target cannot bring a dropped start back
+    await withOrgScope(orgId, () =>
+      fakeTargetConversations().setExternalState({ orgId, conversationId: id, state: "idle" }),
+    );
+    expect(await stateOf(id)).toBe("ended");
     const refused = await send(id, { text: "hello?" });
     expect(refused.statusCode).toBe(409);
     expect(errCode(refused)).toBe("conversation.external_ended");
@@ -665,6 +727,23 @@ describe("delivery reliability", () => {
       WHERE conversation_id = ${id}`.execute(raw);
     await withOrgScope(orgId, () => k.app.get(ExternalCallsSweepJob).runOnce());
     expect(await owedRows(id)).toEqual([]);
+  });
+
+  it("a target's own ended during the start is not a dropped start", async () => {
+    hold = true;
+    const id = await startConversation("ends early");
+    await withOrgScope(orgId, () =>
+      fakeTargetConversations().setExternalState({ orgId, conversationId: id, state: "ended" }),
+    );
+    expect(await stateOf(id)).toBe("ended");
+    expect(await deliveredSeq(id)).toBe("0");
+    // the person's next message is taken, and both are delivered in order
+    const next = await send(id, { text: "still there?" });
+    expect(next.statusCode, next.body).toBe(202);
+    await release();
+    await waitFor(async () => (await echoes(id)).length === 2, 30_000, "both delivered");
+    expect(callsOf(id, "start")).toHaveLength(1);
+    expect(callsOf(id, "send").map((c) => c.args.text)).toEqual(["still there?"]);
   });
 
   it("a delivery that finds the conversation's lock held ends without a call; the holder owes the tail", async () => {
@@ -739,6 +818,39 @@ describe("delivery reliability", () => {
     const chosen = await firstMessage("there", { deviceId: second });
     expect(chosen.statusCode).toBe(409);
     expect(errCode(chosen)).toBe("conversation.target_device");
+  });
+
+  it("choosing a target never makes a default device", async () => {
+    const defaults = () =>
+      db
+        .selectFrom("devices")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("owner_account_id", "=", otherId)
+        .where("is_default", "=", true)
+        .execute();
+    expect(await defaults()).toEqual([]);
+    // the other member has no default device; the target lists none: refused, nothing made
+    setFakeTargetDevices([]);
+    const firstOf = (text: string) =>
+      other({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/conversations/first-message`,
+        payload: {
+          target: { extension: EXT, targetKey: "echo" },
+          message: { text, clientMessageId: randomUUID(), locale: "en" },
+        },
+      });
+    const none = await firstOf("nowhere");
+    expect(errCode(none)).toBe("conversation.target_device");
+    expect(await defaults()).toEqual([]);
+    // the target lists one of their devices: that one is bound, still no default made
+    const theirs = await seedDevice(raw, orgId, otherId);
+    setFakeTargetDevices([onDevice(theirs)]);
+    const r = await firstOf("on theirs");
+    expect(r.statusCode, r.body).toBe(201);
+    expect((r.json() as { conversation: { deviceId: string } }).conversation.deviceId).toBe(theirs);
+    expect(await defaults()).toEqual([]);
   });
 });
 

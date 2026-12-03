@@ -4,6 +4,7 @@ import {
   type ConversationTargetCall,
   type ConversationTargetInfo,
   CtxReadError,
+  EXTERNAL_EVENT_LIMITS,
   type ExternalConversationState,
   type ExternalEvent,
   INBOX_LIMITS,
@@ -111,11 +112,56 @@ export const EXTERNAL_STALL_MS = 2 * 60_000;
 const STALL_BATCH = 1_000;
 
 /**
- * Whether the conversation's `start` was dropped: it is `ended` with nothing delivered. Nothing is
- * delivered to it any more but its `deleted`, and the person's sends are refused.
+ * The delivery cursor of a conversation whose `start` was dropped after its retries. Only the
+ * kernel writes the cursor ({@link ExternalConversationsService.dropIn}), so an extension's own
+ * `ended` during the start never reads as a dropped start.
  */
-const startDropped = (c: { external_state: string; external_delivered_seq: string }) =>
-  c.external_state === "ended" && Number(c.external_delivered_seq) === 0;
+const START_DROPPED_SEQ = -1;
+
+/**
+ * Whether the conversation's `start` was dropped (its cursor is {@link START_DROPPED_SEQ}).
+ * Nothing is delivered to it any more but its `deleted`, and the person's sends are refused.
+ */
+const startDropped = (c: { external_delivered_seq: string }) =>
+  Number(c.external_delivered_seq) === START_DROPPED_SEQ;
+
+/**
+ * A message to a target is stored as an `external_user_message`, whose text has the external
+ * event limit ({@link EXTERNAL_EVENT_LIMITS}.textBytes, UTF-8): a longer one is refused up front.
+ */
+function assertTextFits(text: string): void {
+  if (Buffer.byteLength(text, "utf8") > EXTERNAL_EVENT_LIMITS.textBytes)
+    throw new ApiError(
+      "validation_failed",
+      `A message to a local agent is at most ${EXTERNAL_EVENT_LIMITS.textBytes} bytes (UTF-8); shorten it or send it in parts`,
+      [{ path: ["text"], message: `over ${EXTERNAL_EVENT_LIMITS.textBytes} bytes` }],
+    );
+}
+
+/**
+ * The start options must be ones the target offers on the conversation's device (its
+ * `models[].id`, `efforts`, `modes[].id`), else `conversation.target_fields`.
+ */
+function assertOptionsFit(
+  target: ConversationTargetInfo,
+  deviceId: string,
+  req: { model?: string | undefined; effort?: string | undefined; mode?: string | undefined },
+): void {
+  const offered = target.devices.find((d) => d.deviceId === deviceId);
+  const wrong: { path: string[]; message: string }[] = [];
+  if (req.model !== undefined && !offered?.models.some((m) => m.id === req.model))
+    wrong.push({ path: ["model"], message: "not a model the target offers on the device" });
+  if (req.effort !== undefined && !offered?.efforts.includes(req.effort))
+    wrong.push({ path: ["effort"], message: "not an effort the target offers on the device" });
+  if (req.mode !== undefined && !offered?.modes.some((m) => m.id === req.mode))
+    wrong.push({ path: ["mode"], message: "not a mode the target offers on the device" });
+  if (wrong.length > 0)
+    throw new ApiError(
+      "conversation.target_fields",
+      `The local agent does not offer ${wrong.map((w) => w.path[0]).join(", ")} on the conversation's device; choose from the options it lists there`,
+      wrong,
+    );
+}
 
 const notFound = () => new ApiError("conversation.not_found", "Conversation not found");
 const targetUnavailable = (why: string) =>
@@ -243,7 +289,7 @@ export class ExternalConversationsService {
     private readonly points: Pick<ExtensionPointDefaults, "providersFor" | "providerOf" | "serves">,
     @Inject(ExtensionDisplayNames)
     private readonly displayNames: Pick<ExtensionDisplayNames, "many">,
-    @Inject(ConversationDevices) private readonly devices: Pick<ConversationDevices, "forNew">,
+    @Inject(ConversationDevices) private readonly devices: Pick<ConversationDevices, "forNew" | "existingDefault">,
     @Inject(DeviceProjectsService)
     private readonly projects: Pick<DeviceProjectsService, "resolveForBinding">,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
@@ -363,6 +409,7 @@ export class ExternalConversationsService {
   ): Promise<ExternalCreated> {
     if (req.text.trim() === "")
       throw new ApiError("validation_failed", "A local agent's first message needs text");
+    assertTextFits(req.text);
     const prior = await this.findCreated(orgId, accountId, req);
     if (prior) return prior;
     const provider = await this.points.providerOf<ConversationTarget>(
@@ -398,6 +445,7 @@ export class ExternalConversationsService {
     const target = listed.find((t) => t.key === req.targetKey);
     if (!target) throw targetUnavailable("its extension does not list it");
     const deviceId = await this.deviceFor(orgId, accountId, target, chosen);
+    assertOptionsFit(target, deviceId, req);
     const label = target.label[req.locale ?? "en"] || target.label.en || req.targetKey;
     const id = randomUUID();
     let event: ConversationEvent | undefined;
@@ -421,9 +469,10 @@ export class ExternalConversationsService {
 
   /**
    * The device a new external conversation binds to: always one the target lists. A chosen one
-   * must be listed; without a choice, the device the kernel would pick when the target lists it,
-   * else the target's first listed device that is not `ready: false` (checked for the person as a
-   * choice would be). None → `conversation.target_device`.
+   * must be listed; without a choice, the person's existing default device when the target lists
+   * it, else the target's first listed device that is not `ready: false` (checked for the person as
+   * a choice would be). None → `conversation.target_device`. Never makes a device: a default device
+   * is not created as a side effect of choosing a target.
    */
   private async deviceFor(
     orgId: string,
@@ -436,8 +485,11 @@ export class ExternalConversationsService {
       if (chosen !== null && listed(chosen)) return chosen;
       throw targetDevice("the target is not added on that device");
     }
-    const fallback = await this.devices.forNew(orgId, accountId, {});
-    if (fallback !== null && listed(fallback)) return fallback;
+    const fallback = await this.devices.existingDefault(orgId, accountId);
+    if (fallback !== null && listed(fallback)) {
+      const usable = await this.devices.forNew(orgId, accountId, { deviceId: fallback });
+      if (usable !== null) return usable;
+    }
     const ready = target.devices.find((d) => d.ready !== false);
     if (!ready)
       throw targetDevice("the target is not ready on any of your devices; add it on one first");
@@ -581,6 +633,7 @@ export class ExternalConversationsService {
   ): Promise<ConversationEvent> {
     if (input.text.trim() === "")
       throw new ApiError("validation_failed", "A message to a local agent needs text");
+    assertTextFits(input.text);
     await this.writableExternal(orgId, conversationId, accountId);
     const { event, fresh } = await this.sendIn(orgId, conversationId, input);
     if (fresh) await this.eventLog.notify(conversationId, event.seq);
@@ -791,7 +844,7 @@ export class ExternalConversationsService {
         SELECT c.org_id, c.id, c.external_delivered_seq + 1 AS next
         FROM capybara.conversations c
         WHERE c.kind = 'external' AND c.deleted_at IS NULL
-          AND NOT (c.external_state = 'ended' AND c.external_delivered_seq = 0)
+          AND c.external_delivered_seq <> ${START_DROPPED_SEQ}
           AND EXISTS (
             SELECT 1 FROM capybara.conversation_events e
             WHERE e.conversation_id = c.id AND e.org_id = c.org_id
@@ -980,9 +1033,10 @@ export class ExternalConversationsService {
 
   /**
    * A call dropped after its retries. A dropped `send` still moves the cursor (the next message is
-   * not held behind it), the state goes back to `idle`. A dropped `start` leaves the cursor at 0
-   * and ends the conversation (`ended`): no later message is ever delivered as a `send` to a
-   * session that never started, and the person's sends are refused (`conversation.external_ended`).
+   * not held behind it), the state goes back to `idle`. A dropped `start` moves the cursor from 0
+   * to {@link START_DROPPED_SEQ} and ends the conversation (`ended`): no later message is ever
+   * delivered as a `send` to a session that never started, and the person's sends are refused
+   * (`conversation.external_ended`).
    * The log gets an `external_turn` `failed` saying which. Returns the seq to notify (null:
    * nothing written).
    */
@@ -998,12 +1052,18 @@ export class ExternalConversationsService {
       .where("deleted_at", "is", null)
       .executeTakeFirst();
     if (!row) return null;
-    await this.db
+    let update = this.db
       .updateTable("conversations")
       .set({ external_state: started ? "idle" : "ended" })
       .where("id", "=", d.conversationId)
-      .where("org_id", "=", d.orgId)
-      .execute();
+      .where("org_id", "=", d.orgId);
+    if (!started)
+      update = update
+        .set({ external_delivered_seq: START_DROPPED_SEQ })
+        .where("external_delivered_seq", "=", "0");
+    const changed = await update.executeTakeFirst();
+    // a start delivered meanwhile (a concurrent delivery moved the cursor) is not dropped
+    if (!started && Number(changed.numUpdatedRows) === 0) return null;
     const [event] = await this.eventLog.appendIn(d.conversationId, [
       {
         type: "external_turn",
@@ -1146,13 +1206,15 @@ export class ExternalConversationsService {
   ): Promise<boolean> {
     const { state: current } = await this.ownRow(extension, orgId, conversationId, true);
     if (current === state) return false;
-    await this.db
+    // a conversation whose start the kernel dropped stays `ended`
+    const r = await this.db
       .updateTable("conversations")
       .set({ external_state: state })
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
-      .execute();
-    return true;
+      .where("external_delivered_seq", "<>", String(START_DROPPED_SEQ))
+      .executeTakeFirst();
+    return Number(r.numUpdatedRows) > 0;
   }
 
   /**

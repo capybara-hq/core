@@ -551,7 +551,10 @@ export interface ConversationsTable {
     ExternalConversationState | undefined,
     ExternalConversationState
   >;
-  /** 0224: the highest `external_user_message.deliverySeq` handed to the target. */
+  /**
+   * 0224: the highest `external_user_message.deliverySeq` handed to the target; -1 (written only
+   * by the kernel) once the conversation's `start` was dropped after its retries.
+   */
   external_delivered_seq: Int8;
 }
 
