@@ -598,9 +598,8 @@ describe("files.add: a conversation file into the person's files", () => {
     const input = o.input.parse({ file: { fileId }, name: "final.txt" });
     const file = fileOf("draft.txt", "text/plain", bytes);
     const ctx = { ...ctxOf(file), conversationId: conv };
-    expect((await o.summary?.(input, ctx))?.en).toBe(
-      'Add the file "draft.txt" to your files as "final.txt"',
-    );
+    const summary = await inTestOperationScope(o, ctx, () => o.summary?.(input, ctx));
+    expect(summary?.en).toBe('Add the file "draft.txt" to your files as "final.txt"');
     const out = await add({ file: { fileId }, name: "final.txt" }, file, conv);
     expect(out).toMatchObject({ name: "final.txt", added: true });
     expect(out.id).not.toBe(fileId);

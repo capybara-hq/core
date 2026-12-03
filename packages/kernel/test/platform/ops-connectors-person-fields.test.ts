@@ -93,8 +93,10 @@ const ctxOf = (over: Partial<OperationContext> = {}): OperationContext => ({
 
 const personFieldsOf = async (id: string, input: unknown) => {
   const o = op(id);
-  if (o.personFields === undefined) throw new Error(`${id} has no person fields`);
-  return o.personFields(o.input.parse(input), ctxOf());
+  const personFields = o.personFields;
+  if (personFields === undefined) throw new Error(`${id} has no person fields`);
+  const ctx = ctxOf();
+  return withOrgScope(ctx.orgId, () => personFields(o.input.parse(input), ctx));
 };
 
 type Ev<T extends ConversationEvent["type"]> = Extract<ConversationEvent, { type: T }>;
