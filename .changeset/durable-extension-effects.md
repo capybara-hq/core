@@ -3,4 +3,4 @@
 "@capybara-hq/kernel": minor
 ---
 
-Add extension outbox effects and require idempotency keys when posting inbox items or emitting triggers. Extensions can stage effects in their own database transaction for durable delivery by the kernel.
+Add durable extension effects for inbox posts, triggers, and queued work. Pass a stable `idempotencyKey` and the extension database transaction to stage an effect with its domain write. Existing one-argument `ctx.triggers.emit(event)` and `ctx.inbox.post(item)` calls remain available for one release. The kernel derives a key from the validated effect and logs a deprecation warning on first use of each method by an extension instance. Update callers to pass an explicit key before the next release.

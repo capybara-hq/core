@@ -133,6 +133,16 @@ export class ReplicaStatusStore {
       .execute();
   }
 
+  async clearNote(plugin: string, detail: string): Promise<void> {
+    await this.db
+      .updateTable("extension_replica_status")
+      .set({ detail: null })
+      .where("replica_id", "=", this.replicaId)
+      .where("plugin", "=", plugin)
+      .where("detail", "=", this.cleanDetail(detail))
+      .execute();
+  }
+
   /**
    * 心跳：本副本全部行的 `heartbeat_at` 取当前时间（每次 reconcile 之后调用；读状态的一方只算心跳不超过
    * 3 个 reconcile 周期的副本，C16）。

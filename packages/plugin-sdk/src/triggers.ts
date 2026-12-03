@@ -51,6 +51,8 @@ export type EventFilter = EventFilterClause[];
 /** `ctx.triggers` (requires `permissions.triggers`). */
 export interface TriggersCtx {
   emit(event: TriggerEvent, options: StagedEffectOptions): Promise<StagedExtensionEffect>;
+  /** @deprecated Use emit with a stable idempotencyKey. This overload is supported for one release. */
+  emit(event: TriggerEvent): Promise<{ eventId: string; duplicate: boolean }>;
   emit(
     event: TriggerEvent,
     options: DirectEffectOptions,

@@ -236,7 +236,12 @@ describe("role modules", () => {
     );
     for (const [name, job] of crons) expect(job.isActive, name).toBe(true);
     expect(a.get(LockedIntervalScheduler).names()).toEqual(
-      expect.arrayContaining([PLUGINS_RECONCILE_JOB, RUN_ORPHAN_CHECK_JOB]),
+      expect.arrayContaining([
+        PLUGINS_RECONCILE_JOB,
+        RUN_ORPHAN_CHECK_JOB,
+        "extension-handoff-relay",
+        "extension-effect-key-retirement",
+      ]),
     );
     // job names become lock keys and BullMQ-adjacent ids: no `:`
     expect(RUN_ORPHAN_CHECK_JOB).not.toContain(":");
@@ -254,6 +259,7 @@ describe("role modules", () => {
       "ConversationNoticeSweepJob",
       "DirectoryScanJob",
       "ErasureSweep",
+      "ExtensionEffectRelay",
       "FileDraftCleanupJob",
       "FileLibraryKickoffJob",
       "GatewayCheckJob",
@@ -279,7 +285,7 @@ describe("role modules", () => {
   it("all roles in one process: the same crons and consumers, once each", async () => {
     const a = await start(["api", "worker", "gateway"]);
     const { jobHosts, processors } = scan(a);
-    expect(jobHosts).toHaveLength(27);
+    expect(jobHosts).toHaveLength(28);
     // the same cron jobs and intervals as the worker-only process, each registered once
     expect(workerSchedules).toBeDefined();
     expect(schedulesOf(a)).toEqual(workerSchedules);

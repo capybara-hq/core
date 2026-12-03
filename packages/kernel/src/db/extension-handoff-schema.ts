@@ -10,9 +10,16 @@ function createHandoffTable(table: string): string {
       id uuid primary key,
       created_at timestamptz not null default pg_catalog.now(),
       attempts integer not null default 0,
+      last_error text,
+      parked_at timestamptz,
       next_attempt_at timestamptz not null default pg_catalog.now(),
       envelope jsonb not null check (pg_catalog.octet_length(envelope::text) <= 131500)
-    )
+    );
+    create index if not exists _capybara_effect_due on ${table} (next_attempt_at, id)
+      where parked_at is null;
+    create index if not exists _capybara_effect_parked on ${table} (parked_at, id)
+      where parked_at is not null;
+    create index if not exists _capybara_effect_key on ${table} ((envelope->>'keyId'))
   `;
 }
 
@@ -44,7 +51,9 @@ export async function provisionExtensionHandoff(
   await owner.query(`grant insert (id, envelope) on table ${table} to ${writer}`);
   await owner.query(`grant usage on schema ${ns} to ${reader}`);
   await owner.query(`grant select, delete on table ${table} to ${reader}`);
-  await owner.query(`grant update (attempts, next_attempt_at) on table ${table} to ${reader}`);
+  await owner.query(
+    `grant update (attempts, last_error, next_attempt_at, parked_at) on table ${table} to ${reader}`,
+  );
 }
 
 /** Single-login deployments use the kernel's own connection for this table. */

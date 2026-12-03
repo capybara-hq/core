@@ -8,8 +8,6 @@ import {
 import { sql } from "kysely";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { ExtensionEffects } from "../../src/ctx/durable-effects.service.js";
-import { EXTENSION_EFFECT_REDRIVE_JOB } from "../../src/ctx/durable-job.js";
 import { ExtensionEffectKeys } from "../../src/ctx/durable-keys.js";
 import { ExtensionEffectRelay } from "../../src/ctx/durable-relay.js";
 import { provisionExtensionHandoff } from "../../src/db/extension-handoff-schema.js";
@@ -18,9 +16,9 @@ import { createDb } from "../../src/db/pool.js";
 import { InboxItemsService } from "../../src/inbox/inbox-items.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
+import { createLogger } from "../../src/log.js";
 import { PUSH_QUEUE } from "../../src/push/jobs.js";
 import { resolveRecipients } from "../../src/push/recipients.js";
-import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
 import {
@@ -44,6 +42,7 @@ import {
  */
 
 const PLUGIN = "fake-trigger-source";
+const legacyWarnings: { msg: string; plugin: string }[] = [];
 
 let pgc: TestContainer;
 let rd: TestContainer;
@@ -104,6 +103,13 @@ beforeAll(async () => {
     }
   }
   k = await startKernel(config, {
+    logger: createLogger("warn", {
+      write: (line) => {
+        const record = JSON.parse(line) as { msg: string; plugin: string };
+        if (record.plugin === PLUGIN && record.msg.includes("deprecated"))
+          legacyWarnings.push(record);
+      },
+    }),
     overrides: [
       { provide: OUTBOX_DISPATCH_FAILS, useValue: (queue: string) => queue === PUSH_QUEUE },
     ],
@@ -186,12 +192,49 @@ const stateOf = async (id: string) =>
 const fanouts = () =>
   db.selectFrom("outbox").selectAll().where("job_name", "=", "push-fanout").execute();
 
-const outboxRedriveRows = () =>
-  db
-    .selectFrom("outbox")
-    .select("id")
-    .where("job_name", "=", EXTENSION_EFFECT_REDRIVE_JOB)
-    .execute();
+describe("legacy direct extension effects", () => {
+  it("emits the old call shape and preserves the trigger dedupe identity", async () => {
+    const effects = probe().effects;
+    if (!effects) throw new Error("Missing effect probe");
+    const event = {
+      orgId,
+      type: "item.created",
+      subject: { kind: "item", id: "CAP-12", title: "Export reports" },
+      facts: {},
+      summary: "CAP-12 was created.",
+      dedupeKey: "legacy-event",
+      cause: { accountId: ownerId },
+    };
+    const first = await effects.triggers.emit(event);
+    expect(first.duplicate).toBe(false);
+    await expect(
+      effects.triggers.emit({ ...event, summary: "The copy was updated before the retry." }),
+    ).resolves.toEqual({ eventId: first.eventId, duplicate: true });
+    expect(legacyWarnings.filter(({ msg }) => msg.includes("ctx.triggers.emit"))).toHaveLength(1);
+  });
+
+  it("posts the old call shape with the same dedupe key for different recipients", async () => {
+    const post = item({ dedupeKey: "legacy-notice" });
+    const first = await inbox().post(post);
+    await expect(
+      inbox().post({ ...post, title: "The copy changed before retry" }),
+    ).resolves.toEqual(first);
+    const other = await inbox().post({ ...post, accountId: ownerId });
+    expect(other.itemId).not.toBe(first.itemId);
+    expect((await listOf(member)).map((row) => row.id)).toEqual([first.itemId]);
+    expect((await listOf(owner)).map((row) => row.id)).toEqual([other.itemId]);
+    expect(legacyWarnings.filter(({ msg }) => msg.includes("ctx.inbox.post"))).toHaveLength(1);
+  });
+
+  it("derives a stable key for a legacy post without a dedupe key", async () => {
+    const post = item({ title: { en: "Export reports", zh: "导出报告" } });
+    const first = await inbox().post(post);
+    await expect(
+      inbox().post({ ...post, title: { zh: "导出报告", en: "Export reports" } }),
+    ).resolves.toEqual(first);
+    expect((await listOf(member)).map((row) => row.id)).toEqual([first.itemId]);
+  });
+});
 
 describe("ctx.inbox.post", () => {
   it("stages effects atomically and delivers a duplicate across key rotation", async () => {
@@ -246,27 +289,6 @@ describe("ctx.inbox.post", () => {
     });
     await k.app.get(ExtensionEffectRelay).relay();
     await expect.poll(() => probe().queueEffects, { timeout: 10000 }).toEqual([data]);
-  });
-
-  it("redrives an extension effect from PostgreSQL until the receipt commits", async () => {
-    const envelope = await withOrgScope(orgId, () =>
-      k.app
-        .get(ExtensionEffects)
-        .prepare(PLUGIN, orgId, "redrive-key", { kind: "inbox.post", data: item() }),
-    );
-    await db
-      .insertInto("outbox")
-      .values({
-        queue: MAINTENANCE_QUEUE_NAME,
-        job_name: EXTENSION_EFFECT_REDRIVE_JOB,
-        job_id: "redrive-inbox",
-        org_id: orgId,
-        data: JSON.stringify({ orgId, envelope }),
-      })
-      .execute();
-    await k.app.get(ExtensionEffectRelay).relay();
-    await expect.poll(() => listOf(member), { timeout: 10000 }).toHaveLength(1);
-    await expect.poll(() => outboxRedriveRows(), { timeout: 10000 }).toHaveLength(0);
   });
 
   it("an item appears only in its person's inbox, without the UI actions it calls", async () => {

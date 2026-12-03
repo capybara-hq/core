@@ -932,23 +932,41 @@ export function createExtensionContext(
       })()
     : undefined;
   const effectTransactions = new WeakMap<object, Kysely<unknown>>();
-  const durable = async (orgId: string, effect: ExtensionEffect, options: DurableEffectOptions) => {
+  const warnedLegacyEffects = new Set<"trigger" | "inbox.post">();
+  const durable = async (
+    orgId: string,
+    effect: ExtensionEffect,
+    options: DurableEffectOptions | undefined,
+  ) => {
     const backend = deps.durableEffects?.();
     if (!backend) throw new Error("Durable extension effects are not available in this process.");
     const scope = currentScope();
     if (scope?.kind === "org" && scope.orgId !== orgId) {
       throw new Error("Extension effect org does not match the invocation scope");
     }
+    if (options === undefined && (effect.kind === "trigger" || effect.kind === "inbox.post")) {
+      if (!warnedLegacyEffects.has(effect.kind)) {
+        const method = effect.kind === "trigger" ? "ctx.triggers.emit" : "ctx.inbox.post";
+        deps.log.warn(
+          `${method} without idempotencyKey is deprecated and will be removed in the next release`,
+          {
+            plugin: name,
+          },
+        );
+        warnedLegacyEffects.add(effect.kind);
+      }
+      return withOrgScope(orgId, () => backend.commit(name, orgId, undefined, effect));
+    }
     const key = options?.idempotencyKey;
     assertEffectKey(key);
-    const tx = options.tx && effectTransactions.get(options.tx);
-    if (options.tx !== undefined && !tx) {
+    const tx = options?.tx && effectTransactions.get(options.tx);
+    if (options?.tx !== undefined && !tx) {
       throw new Error("The effect requires a live transaction from this extension's ctx.db");
     }
     if (tx === undefined) {
       return withOrgScope(orgId, () => backend.commit(name, orgId, key, effect));
     }
-    const envelope = await withOrgScope(orgId, () => backend.prepare(name, orgId, key, effect));
+    const envelope = await withOrgScope(orgId, () => backend.prepare(name, orgId, key, effect, tx));
     await appendEffect(tx, name, envelope);
     return { status: "staged", idempotencyKey: key };
   };
@@ -973,7 +991,7 @@ export function createExtensionContext(
   const triggersApi: TriggersCtx | undefined = perms.triggers
     ? (() => {
         return {
-          emit: (async (event: TriggerEvent, options: DurableEffectOptions) => {
+          emit: (async (event: TriggerEvent, options?: DurableEffectOptions) => {
             // one snapshot, read once: what is checked is what is stored
             const snap = snapshotTriggerEvent(event);
             if (typeof snap.orgId !== "string" || snap.orgId === "")
@@ -1003,7 +1021,7 @@ export function createExtensionContext(
   // copy read once (what is checked is what is stored)
   const inboxApi: InboxCtx | undefined = perms.inbox
     ? ({
-        post: (async (p: InboxPost, options: DurableEffectOptions) => {
+        post: (async (p: InboxPost, options?: DurableEffectOptions) => {
           let snap: InboxPost;
           try {
             snap = structuredClone(p);

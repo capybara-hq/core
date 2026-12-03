@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { type Kysely, sql } from "kysely";
 import type { ExtensionEffectEnvelope } from "../../ctx/durable-effects.service.js";
+import { ExtensionEffectFailure } from "../../ctx/durable-failure.js";
 import { pluginSchemaName } from "../../db/extension-db.js";
 
 export const isExtensionTransaction = (db: Kysely<unknown>): boolean => db.isTransaction;
@@ -31,10 +33,11 @@ export async function appendEffect(
   }
 }
 
-interface HandoffRow {
+export interface HandoffRow {
   id: string;
   envelope: ExtensionEffectEnvelope;
   attempts: number;
+  created_at: Date;
 }
 
 async function withVerifiedHandoff<T>(
@@ -42,7 +45,7 @@ async function withVerifiedHandoff<T>(
   plugin: string,
   extensionLogin: string | null,
   run: (db: Kysely<unknown>, name: string) => Promise<T>,
-): Promise<T | undefined> {
+): Promise<T> {
   const name = handoffTable(plugin);
   return db.transaction().execute(async (tx) => {
     await sql`set local lock_timeout = '500ms'`.execute(tx);
@@ -60,7 +63,8 @@ async function withVerifiedHandoff<T>(
       return rows[0];
     };
     const before = await relation();
-    if (!before) return undefined;
+    if (!before)
+      throw new ExtensionEffectFailure("handoff_missing", "The extension handoff table is missing");
     if (!before.valid) throw new Error("Invalid extension handoff relation");
     await sql`lock table ${sql.table(name)} in access share mode`.execute(tx);
     if (!(await relation())?.valid) throw new Error("Invalid extension handoff relation");
@@ -74,15 +78,14 @@ export async function readHandoff(
   extensionLogin: string | null,
   batch: number,
 ): Promise<HandoffRow[]> {
-  const rows = await withVerifiedHandoff(db, plugin, extensionLogin, async (trx, name) => {
+  return withVerifiedHandoff(db, plugin, extensionLogin, async (trx, name) => {
     const result = await sql<HandoffRow>`
-      select id, envelope, attempts from ${sql.table(name)}
-      where next_attempt_at <= pg_catalog.now()
+      select id, envelope, attempts, created_at from ${sql.table(name)}
+      where parked_at is null and next_attempt_at <= pg_catalog.now()
       order by next_attempt_at, id limit ${batch}
     `.execute(trx);
     return result.rows;
   });
-  return rows ?? [];
 }
 
 export async function retryHandoff(
@@ -90,12 +93,13 @@ export async function retryHandoff(
   plugin: string,
   extensionLogin: string | null,
   row: Pick<HandoffRow, "id" | "attempts">,
+  reason: string,
 ): Promise<void> {
-  const delay = Math.min(300, 2 ** row.attempts);
+  const delay = Math.min(300, 2 ** Math.min(9, row.attempts));
   await withVerifiedHandoff(db, plugin, extensionLogin, async (tx, name) => {
     await sql`
       update ${sql.table(name)}
-      set attempts = attempts + 1, next_attempt_at = pg_catalog.now() + make_interval(secs => ${delay})
+      set attempts = least(19, attempts + 1), last_error = ${reason}, next_attempt_at = pg_catalog.now() + make_interval(secs => ${delay})
       where id = ${row.id} and attempts = ${row.attempts}
     `.execute(tx);
   });
@@ -109,5 +113,81 @@ export async function settleHandoff(
 ): Promise<void> {
   await withVerifiedHandoff(db, plugin, extensionLogin, async (trx, name) => {
     await sql`delete from ${sql.table(name)} where id = ${id}`.execute(trx);
+  });
+}
+
+export interface HandoffReference {
+  plugin: string;
+  rowId: string;
+  hash: string;
+  size: number;
+}
+
+export function handoffReference(plugin: string, row: HandoffRow): HandoffReference {
+  const bytes = JSON.stringify(row.envelope);
+  return {
+    plugin,
+    rowId: row.id,
+    hash: createHash("sha256").update(bytes).digest("hex"),
+    size: Buffer.byteLength(bytes),
+  };
+}
+
+export async function readHandoffRow(
+  db: Kysely<unknown>,
+  plugin: string,
+  login: string | null,
+  id: string,
+): Promise<HandoffRow | undefined> {
+  return withVerifiedHandoff(
+    db,
+    plugin,
+    login,
+    async (tx, name) =>
+      (
+        await sql<HandoffRow>`select id, envelope, attempts, created_at from ${sql.table(name)} where id = ${id}`.execute(
+          tx,
+        )
+      ).rows[0],
+  );
+}
+
+export async function markHandoffParked(
+  db: Kysely<unknown>,
+  plugin: string,
+  login: string | null,
+  id: string,
+  reason: string,
+): Promise<void> {
+  await withVerifiedHandoff(db, plugin, login, async (tx, name) => {
+    await sql`update ${sql.table(name)} set parked_at = pg_catalog.now(), last_error = ${reason} where id = ${id}`.execute(
+      tx,
+    );
+  });
+}
+
+export async function readUnreferencedParks(
+  db: Kysely<unknown>,
+  plugin: string,
+  login: string | null,
+  batch: number,
+): Promise<(HandoffRow & { has_reference: boolean })[]> {
+  return withVerifiedHandoff(db, plugin, login, async (tx, name) => {
+    const { rows } = await sql<HandoffRow & { has_reference: boolean }>`
+      select source.id, source.envelope, source.attempts, source.created_at,
+        job.id is not null as has_reference
+      from ${sql.table(name)} source
+      left join lateral (
+        select job.id, job.org_id from capybara.outbox job
+        where job.job_name = 'extension-effect-redrive'
+          and job.data->>'plugin' = ${plugin} and job.data->>'rowId' = source.id::text
+        limit 1
+      ) job on true
+      where source.parked_at is not null and (job.id is null or (job.org_id is not null and not exists (
+        select 1 from capybara.orgs org where org.id = job.org_id and org.deleted_at is null
+      )))
+      order by source.parked_at, source.id limit ${batch}
+    `.execute(tx);
+    return rows;
   });
 }

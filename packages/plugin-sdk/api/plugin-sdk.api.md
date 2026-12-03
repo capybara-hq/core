@@ -2661,6 +2661,10 @@ export interface InboxAction {
 // @public
 export interface InboxCtx {
     post(p: InboxPost, options: StagedEffectOptions): Promise<StagedExtensionEffect>;
+    // @deprecated
+    post(p: InboxPost): Promise<{
+        itemId: string;
+    }>;
     post(p: InboxPost, options: DirectEffectOptions): Promise<{
         itemId: string;
     }>;
@@ -5642,6 +5646,11 @@ export type TriggerFactValue = string | number | boolean | string[];
 export interface TriggersCtx {
     causeOf(call: ToolCallContext): Promise<string>;
     emit(event: TriggerEvent, options: StagedEffectOptions): Promise<StagedExtensionEffect>;
+    // @deprecated
+    emit(event: TriggerEvent): Promise<{
+        eventId: string;
+        duplicate: boolean;
+    }>;
     emit(event: TriggerEvent, options: DirectEffectOptions): Promise<{
         eventId: string;
         duplicate: boolean;

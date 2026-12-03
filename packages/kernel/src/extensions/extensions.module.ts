@@ -101,6 +101,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ConfiguredExtensionDbIdentity,
     ExtensionHost,
     ExtensionEffects,
+    ExtensionEffectKeys,
     ExtensionLifecycle,
     ExtensionAdmin,
     ExtensionAdminOps,

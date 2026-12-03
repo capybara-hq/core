@@ -1,5 +1,6 @@
 import type { ExtensionOutboxEffect, InboxPost, TriggerEvent } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import { type Kysely, sql } from "kysely";
 import {
   TriggerEventsService,
   type VerifiedCause,
@@ -7,6 +8,7 @@ import {
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { InboxItemsService } from "../inbox/inbox-items.service.js";
+import type { HandoffReference } from "../infra/database/extension-handoff.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -14,6 +16,8 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
+import { cancelDeletedOrgEffect } from "./durable-cancellation.js";
+import type { EnvelopeKeyring } from "./durable-envelope.js";
 import {
   effectHash,
   InvalidExtensionEnvelope,
@@ -21,6 +25,7 @@ import {
   signEnvelope,
   verifyEnvelope,
 } from "./durable-envelope.js";
+import { ExtensionEffectFailure } from "./durable-failure.js";
 import {
   EXTENSION_EFFECT_REDRIVE_JOB,
   EXTENSION_QUEUE_EFFECT_JOB,
@@ -73,7 +78,8 @@ export class ExtensionEffects {
 
   private instance(plugin: string) {
     const instance = this.registry.current(plugin);
-    if (!instance) throw new Error("Extension effect owner is unavailable");
+    if (!instance)
+      throw new ExtensionEffectFailure("extension_unavailable", "The extension is unavailable");
     return instance;
   }
 
@@ -95,11 +101,19 @@ export class ExtensionEffects {
         return { kind: "trigger", data, cause };
       }
       case "inbox.post":
-        if (!permissions?.inbox) throw new Error("Extension no longer has inbox permission");
+        if (!permissions?.inbox)
+          throw new ExtensionEffectFailure(
+            "permission_revoked",
+            "The extension no longer has inbox permission",
+          );
         await this.inbox.prepare({ kind: "plugin", plugin }, effect.data);
         return effect;
       case "inbox.resolve":
-        if (!permissions?.inbox) throw new Error("Extension no longer has inbox permission");
+        if (!permissions?.inbox)
+          throw new ExtensionEffectFailure(
+            "permission_revoked",
+            "The extension no longer has inbox permission",
+          );
         assertEffectKey(effect.postKey);
         if (typeof effect.accountId !== "string" || !effect.accountId) {
           throw new Error("An inbox resolution requires a recipient");
@@ -107,7 +121,10 @@ export class ExtensionEffects {
         break;
       case "queue":
         if (!instance.hasEffectQueue(effect.queue)) {
-          throw new Error("Extension effect queue is not registered");
+          throw new ExtensionEffectFailure(
+            "queue_unavailable",
+            "The extension effect queue is not registered",
+          );
         }
         if (
           effect.runAt !== undefined &&
@@ -118,15 +135,24 @@ export class ExtensionEffects {
         break;
     }
     if (!(await isExtensionEnabled(this.kdb.db, orgId, plugin))) {
-      throw new Error("Extension effect owner is disabled in this org");
+      throw new ExtensionEffectFailure(
+        "org_disabled",
+        "The extension is disabled in this organization",
+      );
     }
     return effect;
   }
 
-  async prepare(plugin: string, orgId: string, key: string, effect: ExtensionEffect) {
+  async prepare(
+    plugin: string,
+    orgId: string,
+    key: string,
+    effect: ExtensionEffect,
+    extensionTx?: Kysely<unknown>,
+  ) {
     const normalized = await this.normalize(plugin, orgId, effect);
     const causeWindow = normalized.kind === "trigger" ? normalized.cause.causeWindow : undefined;
-    const ring = await this.keys.forSigning();
+    const ring = await this.keys.forSigning(extensionTx);
     const envelope = signEnvelope(ring, {
       plugin,
       principal: { kind: "extension" as const, name: plugin },
@@ -141,8 +167,8 @@ export class ExtensionEffects {
     return envelope;
   }
 
-  async verify(envelope: ExtensionEffectEnvelope): Promise<EffectBody> {
-    const body = verifyEnvelope(await this.keys.forVerification(), envelope);
+  async verify(envelope: ExtensionEffectEnvelope, ring?: EnvelopeKeyring): Promise<EffectBody> {
+    const body = verifyEnvelope(ring ?? (await this.keys.forVerification()), envelope);
     if (
       body.principal.kind !== "extension" ||
       body.principal.name !== body.plugin ||
@@ -157,18 +183,35 @@ export class ExtensionEffects {
   async commit(
     plugin: string,
     orgId: string,
-    key: string,
+    key: string | undefined,
     effect: ExtensionEffect,
   ): Promise<unknown> {
     const normalized = await this.normalize(plugin, orgId, effect);
-    return this.apply(plugin, orgId, key, normalized);
+    return this.apply(
+      plugin,
+      orgId,
+      key ?? `legacy-${effectHash(normalized)}`,
+      normalized,
+      key === undefined,
+    );
   }
 
   @Transactional({ propagation: "requires_new" })
   async deliver(body: EffectBody): Promise<unknown> {
-    await this.lock.admitOrgShared(body.orgId);
-    if (!(await this.activeOrg(body.orgId))) return;
+    if (await this.cancelIfDeleted(body)) return;
     return this.apply(body.plugin, body.orgId, body.key, body.effect);
+  }
+
+  @Transactional()
+  async cancelIfDeleted(body: EffectBody): Promise<boolean> {
+    await this.lock.admitOrgShared(body.orgId);
+    if (await this.activeOrg(body.orgId)) return false;
+    await cancelDeletedOrgEffect(
+      this.kdb.db,
+      body.plugin,
+      effectHash([body.orgId, body.plugin, body.effect.kind, body.key]),
+    );
+    return true;
   }
 
   private async activeOrg(orgId: string): Promise<boolean> {
@@ -187,13 +230,10 @@ export class ExtensionEffects {
     orgId: string,
     key: string,
     effect: PreparedEffect,
+    legacy = false,
   ): Promise<unknown> {
     await this.lock.admitOrgShared(orgId);
     if (!(await this.activeOrg(orgId))) throw new Error("Extension effect org is no longer active");
-    const instance = this.instance(plugin);
-    if (!(await isExtensionEnabled(this.kdb.db, orgId, plugin))) {
-      throw new Error("Extension effect owner is disabled in this org");
-    }
     const payloadHash = effectHash(effect);
     const receipt = this.kdb.db
       .selectFrom("extension_effect_receipts")
@@ -217,15 +257,25 @@ export class ExtensionEffects {
     if (inserted === undefined) {
       const existing = await receipt.executeTakeFirstOrThrow();
       if (existing.payload_hash !== payloadHash) {
-        throw new Error("Extension effect idempotency key was reused with a different payload");
+        throw new ExtensionEffectFailure(
+          "idempotency_conflict",
+          "Extension effect idempotency key was reused with a different payload",
+        );
       }
       if (effect.kind === "trigger") {
         return { ...(existing.result as { eventId: string }), duplicate: true };
       }
       return existing.result;
     }
+    const instance = this.instance(plugin);
+    if (!(await isExtensionEnabled(this.kdb.db, orgId, plugin))) {
+      throw new ExtensionEffectFailure(
+        "org_disabled",
+        "The extension is disabled in this organization",
+      );
+    }
     const permissions = instance.permissions.permissions;
-    const result = await this.applyNew(plugin, orgId, key, effect, permissions);
+    const result = await this.applyNew(plugin, orgId, key, effect, permissions, legacy);
     await this.kdb.db
       .updateTable("extension_effect_receipts")
       .set({ result: JSON.stringify(result ?? null) })
@@ -243,6 +293,7 @@ export class ExtensionEffects {
     key: string,
     effect: PreparedEffect,
     permissions: ReturnType<ExtensionEffects["instance"]>["permissions"]["permissions"],
+    legacy: boolean,
   ): Promise<unknown> {
     switch (effect.kind) {
       case "trigger":
@@ -253,7 +304,14 @@ export class ExtensionEffects {
           effect.cause,
         );
       case "inbox.post": {
-        if (!permissions?.inbox) throw new Error("Extension no longer has inbox permission");
+        if (!permissions?.inbox)
+          throw new ExtensionEffectFailure(
+            "permission_revoked",
+            "The extension no longer has inbox permission",
+          );
+        if (legacy && effect.data.dedupeKey === undefined) {
+          return this.inbox.post({ kind: "plugin", plugin }, effect.data);
+        }
         const postKey = effect.data.dedupeKey ?? key;
         const resolved = await this.inboxKeyIsResolved(
           plugin,
@@ -268,13 +326,20 @@ export class ExtensionEffects {
         );
       }
       case "inbox.resolve": {
-        if (!permissions?.inbox) throw new Error("Extension no longer has inbox permission");
+        if (!permissions?.inbox)
+          throw new ExtensionEffectFailure(
+            "permission_revoked",
+            "The extension no longer has inbox permission",
+          );
         await this.inboxKeyIsResolved(plugin, orgId, effect.accountId, effect.postKey, true);
         return this.inbox.resolveForPostKey(plugin, orgId, effect.accountId, effect.postKey);
       }
       case "queue": {
         if (!this.instance(plugin).hasEffectQueue(effect.queue)) {
-          throw new Error("Extension effect queue is not registered");
+          throw new ExtensionEffectFailure(
+            "queue_unavailable",
+            "The extension effect queue is not registered",
+          );
         }
         const jobId = `extension-effect-${effectHash([plugin, orgId, key])}`;
         return this.outbox.add<ExtensionQueueEffectJob>({
@@ -299,33 +364,45 @@ export class ExtensionEffects {
   async park(
     orgId: string | undefined,
     jobId: string,
-    data: { orgId?: string; envelope: ExtensionEffectEnvelope },
+    data: HandoffReference,
     reason: string,
-  ): Promise<void> {
+    attempts: number,
+  ): Promise<boolean> {
     const name = EXTENSION_EFFECT_REDRIVE_JOB;
-    await this.lock.lock(`extension-effect-dead-${jobId}`);
+    await this.lock.lock(`extension-effect-dead-${data.plugin}`);
     // org-filter: The immutable job ID is kernel-issued; unverified envelopes have no org.
-    await asPlatform("Deduplicate a parked extension effect using its dispatch ID", async () => {
-      const existing = await this.kdb.db
-        .selectFrom("outbox")
-        .select("id")
-        .where("queue", "=", MAINTENANCE_QUEUE_NAME)
-        .where("job_id", "=", jobId)
-        .where("dead_at", "is not", null)
-        .executeTakeFirst();
-      if (existing) return;
-      await this.outbox.addDead(
-        {
-          ...(orgId && { orgId }),
-          jobId,
-          queue: MAINTENANCE_QUEUE_NAME,
-          name,
-          data,
-        },
-        1,
-        reason,
-      );
-    });
+    return asPlatform(
+      "Bound parked extension effects per plugin and deduplicate by dispatch ID",
+      async () => {
+        const existing = await this.kdb.db
+          .selectFrom("outbox")
+          .select("id")
+          .where("queue", "=", MAINTENANCE_QUEUE_NAME)
+          .where("job_id", "=", jobId)
+          .executeTakeFirst();
+        if (existing) return true;
+        const taken = await this.kdb.db
+          .selectFrom("outbox")
+          .select("id")
+          .where("job_name", "=", EXTENSION_EFFECT_REDRIVE_JOB)
+          .where(sql<boolean>`data->>'plugin' = ${data.plugin}`)
+          .limit(128)
+          .execute();
+        if (taken.length >= 128) return false;
+        await this.outbox.addDead(
+          {
+            ...(orgId && { orgId }),
+            jobId,
+            queue: MAINTENANCE_QUEUE_NAME,
+            name,
+            data,
+          },
+          attempts,
+          reason,
+        );
+        return true;
+      },
+    );
   }
 
   private async inboxKeyIsResolved(

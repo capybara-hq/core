@@ -18,6 +18,13 @@ export interface StagedExtensionEffect {
   status: "staged";
 }
 
+/**
+ * A queue effect stages a new timer without changing its payload. The kernel derives a
+ * deterministic job ID from the extension, organization and effect idempotency key. Pending
+ * timers created by the legacy queue API keep their job IDs and payloads across the cutover.
+ * An `inbox.resolve` effect stages a new decision resolution by recipient and post key.
+ * Use `ctx.inbox.resolve` directly for legacy stored inbox item IDs.
+ */
 export type ExtensionOutboxEffect =
   | {
       kind: "queue";

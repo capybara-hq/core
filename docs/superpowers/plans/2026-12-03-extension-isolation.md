@@ -108,7 +108,9 @@ and admin outbox tests. Land this on the trusted tier before the isolated runner
   types. Implement `ctx.outbox.add` as a tagged union of own registered queue job with an
   optional absolute `runAt`, and inbox resolution by recipient and post key. Define both
   runtime validation and public SDK type coverage. Update existing direct callers in core
-  to supply a key and release the SDK without an old-format overload.
+  to supply a key. Keep the deprecated one-argument trigger and inbox overloads in the
+  SDK and kernel for one release. Derive their effect keys from the normalized arguments
+  and log a deprecation warning so deployments can identify old callers.
 - Add bounded effect preparation, signed handoff envelopes, independent append in the caller's
   local transaction, worker ingestion and a receipt keyed by extension, org, kind and
   idempotency key. Store the kernel-only `extension-outbox-signing-key` keyring under
@@ -124,9 +126,9 @@ and admin outbox tests. Land this on the trusted tier before the isolated runner
   rotation across replicas, valid issuance followed by delivery after handle expiry, stale
   inbox actions, mismatched key reuse, redrive and two-org RLS. Verify transient failures leave
   a visible obligation. Run API generation and `pnpm check:sdk-api`.
-- Release the SDK, matching kernel and Task 6 caller changes in the same train. Publish the SDK
-  before packaging its callers. Promote the train once the published versions pass joint
-  cutover tests with the old drain still using its old kernel/SDK pair until the switch.
+- Publish the SDK and matching kernel with the one-release bridge ahead of Task 6. Package
+  the new Collab callers against the released SDK and verify the cutover before switching
+  writers. Remove the deprecated overloads only after the new Collab release is available.
 
 ## 5. Add the supervised isolated host and its internal RPC
 

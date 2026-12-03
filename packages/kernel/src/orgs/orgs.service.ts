@@ -4,6 +4,7 @@ import { type Selectable, sql } from "kysely";
 import { OwnedItems } from "../catalog/owned-items.js";
 import { cancelPendingRequests } from "../catalog/request-rules.js";
 import { PluginScopeSync } from "../catalog/scope-sync.js";
+import { EXTENSION_QUEUE_EFFECT_JOB } from "../ctx/durable-job.js";
 import type { OrgsTable } from "../db/kernel-schema.js";
 import { ErasureRequests } from "../erasure/requests.js";
 import { ApiError } from "../errors.js";
@@ -293,6 +294,23 @@ export class OrgsService {
       .updateTable("orgs")
       .set({ deleted_at: sql<Date>`now()` })
       .where("id", "=", orgId)
+      .execute();
+    await this.db
+      .insertInto("extension_effect_cancellations")
+      .columns(["id", "plugin", "reason"])
+      .expression((eb) =>
+        eb
+          .selectFrom("outbox")
+          .select([
+            "job_id as id",
+            sql<string>`data->>'plugin'`.as("plugin"),
+            sql<string>`'organization_deleted'`.as("reason"),
+          ])
+          .where("org_id", "=", orgId)
+          .where("job_name", "=", EXTENSION_QUEUE_EFFECT_JOB)
+          .where("dead_at", "is", null),
+      )
+      .onConflict((conflict) => conflict.doNothing())
       .execute();
     // the org's owed jobs go with it; dead letters stay for the overview, and the deletion's own
     // cleanup work carries no org_id (transactional outbox spec §9). Usage reports stay owed: the

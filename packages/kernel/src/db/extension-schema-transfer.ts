@@ -156,7 +156,10 @@ export async function transferKnownExtensionSchemas(
       await owner.query("set local lock_timeout = '30s'");
       const {
         rows: [legacy],
-      } = await owner.query<{ login: string }>("select current_user as login");
+      } = await owner.query<{ login: string; can_create: boolean }>(`
+        select current_user as login,
+          pg_catalog.has_database_privilege(pg_catalog.current_database(), 'CREATE') as can_create
+      `);
       if (!legacy) throw new Error("Could not verify the schema transfer login");
       const { rows: registered } = await owner.query<{ name: string }>(
         `select name from capybara.extension_name_owners
@@ -178,7 +181,9 @@ export async function transferKnownExtensionSchemas(
       }
       for (const { schema, target } of targets) {
         await transferExtensionSchema(owner, schema, target.login, sources);
-        if (runtimeLogin !== undefined) {
+        // Repeated migrations may use the restricted runtime login. Only the one-shot
+        // provisioner can create the contract table and grant access to it.
+        if (runtimeLogin !== undefined && legacy.can_create) {
           await provisionExtensionHandoff(owner, schema, target.login, runtimeLogin);
         }
       }
