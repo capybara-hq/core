@@ -100,7 +100,7 @@ export interface PlanImagesInput {
   npmReleased: boolean;
   /** Image name -> state of its `version` tag. Not needed for `dry-run`. */
   tags: Readonly<Record<string, TagState>>;
-  /** Every tag the image packages already have (all four together); `latest` never moves back. */
+  /** Every tag across all image packages; `latest` never moves back. */
   existingTags?: readonly string[];
   /**
    * npm shows no version of any public package other than the one in this run's tree (the first
