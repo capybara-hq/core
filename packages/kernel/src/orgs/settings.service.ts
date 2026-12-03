@@ -29,12 +29,22 @@ import {
   readSandboxLimitOverride,
   type SandboxLimitOverride,
 } from "../identity/settings.js";
+import { CacheService } from "../infra/cache/cache.service.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost, withOrderedLocks } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { readSettledModelUsage, type SettledModelUsage } from "../models/budget-counters.js";
+import {
+  OrgModelBudgetsSchema,
+  orgModelBudgetCacheKey,
+  type PlatformModelBudgets,
+  readPlatformModelBudgets,
+  resolveModelBudgets,
+} from "../models/budget-policy.js";
 import {
   type DeviceNetworkMode,
   hostGrantable,
@@ -285,6 +295,9 @@ export const OrgSettingsSchema = z.object({
   deviceNetwork: OrgDeviceSandboxStoredSchema.shape.deviceNetwork,
   /** The org's default device provider; absent follows the platform. */
   deviceDefaultProvider: DeviceProviderName.optional().catch(undefined),
+  // Admission validates the raw policy separately. General org reads tolerate malformed budgets.
+  modelBudgets: OrgModelBudgetsSchema.optional().catch(undefined),
+  memberRunConcurrency: z.number().int().nonnegative().optional().catch(undefined),
   /** Overrides `runtime.wakeOnBackgroundTask`; absent follows the deployment. */
   wakeOnBackgroundTask: z.boolean().optional().catch(undefined),
   /** The org's default time zone (run context spec §3.3); absent = UTC. */
@@ -340,6 +353,8 @@ export const OrgSettingsPatchSchema = z
      */
     deviceDefaultProvider: DeviceProviderName.nullable().optional(),
     /** null clears (follow the deployment again). */
+    modelBudgets: OrgModelBudgetsSchema.nullable().optional(),
+    memberRunConcurrency: z.number().int().nonnegative().nullable().optional(),
     wakeOnBackgroundTask: z.boolean().nullable().optional(),
     /**
      * The org's outside-sandbox ceiling; null clears it (follow the platform). `allowed` while the
@@ -461,6 +476,8 @@ export interface OrgSettingsDeployment {
   externalSharing: ExternalSharingView;
   /** The longest expiry a share may take, in days. */
   shareMaxExpiryDays: number;
+  modelBudgets: PlatformModelBudgets;
+  memberRunConcurrency: number;
   /** The platform's prompt suggestions switch (off: the org's own switch has no effect). */
   promptSuggestions: "on" | "off";
 }
@@ -469,10 +486,12 @@ export interface OrgSettingsDeployment {
 export interface OrgSettingsResponse {
   settings: OrgSettingsView;
   deployment: OrgSettingsDeployment;
+  effectiveModelBudgets: ReturnType<typeof resolveModelBudgets>;
   effectiveNetwork: OrgEffectiveNetwork;
   sandboxLimits: OrgSandboxLimits;
   /** Distinct ready blobs referenced by an org file or share, for user admins only. */
   fileLibraryBytes?: number;
+  modelBudgetUsage?: SettledModelUsage;
 }
 
 /** Compare by value (`deviceNetwork` is an object); the schema fixes the key order. */
@@ -622,6 +641,7 @@ export class OrgSettingsService {
         opts: { strict: false },
       ): Pick<ExtensionPointDefaults, "providersFor">;
     },
+    @Optional() @Inject(CacheService) private readonly budgetCache?: CacheService,
   ) {}
 
   /** Parses stored settings and warns when malformed network or capability fields narrow. */
@@ -659,6 +679,7 @@ export class OrgSettingsService {
       externalSharing,
       shareMaxExpiry,
       promptSuggestions,
+      modelBudgets,
     ] = await Promise.all([
       readDeviceSandboxSettingsView(this.db.db, this.config, this.log),
       readPlatformAttribution(this.db.db, this.config, this.log),
@@ -667,6 +688,7 @@ export class OrgSettingsService {
       readExternalSharing(this.db.db, this.config, this.log),
       readShareMaxExpiry(this.db.db, this.config, this.log),
       readPromptSuggestions(this.db.db, this.log),
+      readPlatformModelBudgets(this.db.db),
     ]);
     return {
       outsideSandbox: deviceSandbox.outsideSandbox,
@@ -679,6 +701,8 @@ export class OrgSettingsService {
         off: lim.egress === "none",
       },
       attribution,
+      modelBudgets,
+      memberRunConcurrency: this.config.get().runtime.memberRunConcurrency,
       publicUrl: this.config.get().http.publicUrl !== undefined,
       compaction,
       promptCache,
@@ -819,13 +843,18 @@ export class OrgSettingsService {
 
   async view(orgId: string, role: OrgRole | null): Promise<OrgSettingsResponse> {
     const settings = await this.get(orgId);
+    const deployment = await this.deployment();
     return {
       settings,
-      deployment: await this.deployment(),
+      deployment,
+      effectiveModelBudgets: resolveModelBudgets(deployment.modelBudgets, settings),
       effectiveNetwork: this.effectiveNetwork(settings),
       sandboxLimits: await this.sandboxLimits(orgId),
       ...(role !== null && can(role, "org.update")
-        ? { fileLibraryBytes: await this.fileLibraryBytes(orgId) }
+        ? {
+            fileLibraryBytes: await this.fileLibraryBytes(orgId),
+            modelBudgetUsage: await readSettledModelUsage(this.db.db, orgId, null, new Date()),
+          }
         : {}),
     };
   }
@@ -1084,6 +1113,8 @@ export class OrgSettingsService {
       after.uiArrangement = mergeArrangement(before.uiArrangement, arrangementPatch);
       if (Object.keys(after.uiArrangement).length === 0) delete after.uiArrangement;
     }
+    if (after.memberRunConcurrency === undefined) delete after.memberRunConcurrency;
+    if (after.modelBudgets === undefined) delete after.modelBudgets;
     if (after.allowedProfiles === undefined) delete after.allowedProfiles;
     if (after.projectReach === undefined) delete after.projectReach;
     if (after.outsideSandbox === undefined) delete after.outsideSandbox;
@@ -1106,7 +1137,8 @@ export class OrgSettingsService {
     if (after.promptCache === undefined) delete after.promptCache;
     if (after.externalSharing === undefined) delete after.externalSharing;
     if (after.promptSuggestions === undefined) delete after.promptSuggestions;
-    if (sameSettings(before, after)) return before;
+    const clearsStoredBudget = patch.modelBudgets === null && Object.hasOwn(stored, "modelBudgets");
+    if (!clearsStoredBudget && sameSettings(before, after)) return before;
     // Lock order: the org row (orgLock above), then the theme's catalog item and its row FOR
     // SHARE (assertThemeOnIn), then the check, so no scope writer changes what it read first
     if (patch.theme?.id != null && patch.theme.id !== before.theme?.id) {
@@ -1114,6 +1146,8 @@ export class OrgSettingsService {
     }
     // Preserve unknown settings and apply cleared optional fields.
     const {
+      memberRunConcurrency: _oldMemberConcurrency,
+      modelBudgets: _oldBudgets,
       allowedProfiles: _oldProfiles,
       projectReach: _oldReach,
       outsideSandbox: _oldOutside,
@@ -1132,6 +1166,10 @@ export class OrgSettingsService {
       ...rest
     } = stored;
     const written: Record<string, unknown> = { ...rest, ...after };
+    // Only an explicit budget change may repair a malformed raw policy and reopen admission.
+    if (patch.modelBudgets === undefined && Object.hasOwn(stored, "modelBudgets")) {
+      written.modelBudgets = stored.modelBudgets;
+    }
     written.automations =
       patch.automations === undefined && Object.hasOwn(stored, "automations")
         ? stored.automations
@@ -1141,6 +1179,9 @@ export class OrgSettingsService {
       .set({ settings: JSON.stringify(written) })
       .where("id", "=", orgId)
       .execute();
+    if (patch.modelBudgets !== undefined) {
+      afterCommit(() => this.budgetCache?.del(orgModelBudgetCacheKey(orgId)));
+    }
     await audit(this.db.db, {
       actorAccountId,
       ...(actorTokenId !== undefined && { actorTokenId }),

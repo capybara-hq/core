@@ -111,6 +111,35 @@ describe("组织 HTTP", () => {
     });
   });
 
+  it("lets an admin configure a member budget and hides individual limits from other members", async () => {
+    const id = await createOrg(await session("owner"));
+    const admin = await memberAs(id, "admin", "budgetadmin");
+    const member = await memberAs(id, "member", "budgetmember");
+    const url = `/api/v1/orgs/${id}/members/${owner.id}/model-budget`;
+    const budget = { tokens: 7, spend: { amount: "0.185", currency: "USD" } };
+    expect((await admin.req({ method: "PATCH", url, payload: { budget } })).json()).toEqual({
+      budget,
+      effective: budget,
+    });
+    const read = await admin.req({ method: "GET", url });
+    expect(read.statusCode, read.body).toBe(200);
+    expect(read.json()).toMatchObject({
+      budget,
+      effective: budget,
+      modelBudgetUsage: { member: { tokens: "0" } },
+    });
+    expect((await member.req({ method: "GET", url })).statusCode).toBe(403);
+    expect((await member.req({ method: "PATCH", url, payload: { budget: null } })).statusCode).toBe(
+      403,
+    );
+    const settings = await member.req({ method: "GET", url: `/api/v1/orgs/${id}/settings` });
+    expect(settings.statusCode).toBe(200);
+    expect(settings.body).not.toContain("0.185");
+    const list = await member.req({ method: "GET", url: `/api/v1/orgs/${id}/members` });
+    expect(list.statusCode).toBe(200);
+    expect(list.body).not.toContain("0.185");
+  });
+
   it("guest 能 GET /orgs/:id、不能 GET /members（403 forbidden）", async () => {
     const id = await createOrg(await session("owner"));
     const { req } = await memberAs(id, "guest", "gina");

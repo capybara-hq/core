@@ -943,6 +943,18 @@ export const KernelConfigSchema = z.strictObject({
               "Maximum model steps per agent run before the final wrap-up; 0 (the default) means no limit: a run goes on until the model stops calling tools or someone stops it",
           }),
         ),
+      memberRunConcurrency: z
+        .number()
+        .int()
+        .nonnegative()
+        .default(0)
+        .meta(
+          meta({
+            hot: true,
+            description:
+              "Maximum concurrent runs per member in an organization. Zero means no member cap. An organization can override the platform value.",
+          }),
+        ),
       wakeOnBackgroundTask: z
         .boolean()
         .default(true)
@@ -1052,6 +1064,7 @@ export const KernelConfigSchema = z.strictObject({
     })
     .default({
       maxSteps: 0,
+      memberRunConcurrency: 0,
       wakeOnBackgroundTask: true,
       maxRunSeconds: 0,
       streamIdleMs: 60000,

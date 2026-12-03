@@ -724,7 +724,7 @@ that starts the next child when one finishes; refusing is simpler and the model 
 |---|---|---|
 | `maxConcurrentPerRun` | 4 | 1–20 |
 | `maxDispatchesPerRun` (new sub-agents and follow-ups) | 50 | 1–500, or 0: no limit |
-| `maxTokensPerRun` (sum over the run's children, §8.3) | 5 000 000 | ≥ 10 000, or 0: no limit |
+| `maxTokensPerRun` (sum over the run's children, §8.3) | 0 (unlimited) | ≥ 10 000, or 0: no limit |
 | child steps | template `maxSteps`, capped by `runtime.maxSteps` | |
 | child duration | `runtime.maxRunSeconds` per child run | |
 
@@ -732,9 +732,8 @@ Depth is fixed at 1 (not configurable in C). A single superpowers task (implemen
 five fix rounds of two dispatches each) uses at most 12 dispatches; a small plan of 2–3 tasks plus a
 final review fits in 50.
 
-The parent's own `runtime.maxSteps` (default 50) is the tighter bound for long plans: each task costs
-the controller several steps (brief script, dispatch, review package, dispatch, ledger). The
-acceptance plan is sized for it; long plans need a higher `runtime.maxSteps` (§23 R5).
+The parent's own `runtime.maxSteps` defaults to 0 (unlimited). An explicit step limit also bounds
+the controller's dispatch and review steps during long plans (§23 R5).
 
 ### 8.3 Tokens **(decided: counted against the parent)**
 

@@ -551,7 +551,10 @@
       "auth": "The model provider rejected the credentials.",
       "invalid_request": "The model provider rejected the request.",
       "context_overflow": "The request exceeds the model's context length.",
-      "aborted": "The model request was aborted."
+      "aborted": "The model request was aborted.",
+      "budget_exceeded": "The monthly model budget has been reached. Wait for the reset or ask an administrator to adjust the limit.",
+      "budget_currency_mismatch": "The budget currencies conflict. Ask an administrator to align the budget and pricing currencies.",
+      "budget_unavailable": "Model usage could not be verified. Try again later or contact an administrator."
     },
     "payload_too_large": "The request is over the size limit.",
     "theme": {
@@ -695,6 +698,13 @@
       "scheme_not_allowed": "This platform does not yet allow this app to authorize in the browser. Contact your platform admin.",
       "invalid": "This authorization link has expired or was already used. Go back to the app and click Connect again.",
       "account_mismatch": "This link belongs to {login}. Sign in with that account, or go back to the app and start again."
+    },
+    "budgetContext": {
+      "org": "Organization budget.",
+      "member": "Member budget.",
+      "tokens": "Token limit.",
+      "spend": "Spend limit.",
+      "reset": "Resets {at}."
     }
   },
   "agents": {
@@ -4883,6 +4893,7 @@
         "orgInvitationRevoked": "Revoked an invitation",
         "orgMemberAdded": "Added a member",
         "orgMemberLeft": "Left the organization",
+        "orgMemberModelBudgetUpdated": "Updated a member's model budget",
         "orgMemberOffboarded": "Offboarded a member",
         "orgMemberRemoved": "Removed a member",
         "orgMemberRoleChanged": "Changed a member's role",
@@ -7774,6 +7785,41 @@
       "confirmHint": "Events from {source} wait in your inbox until you accept or decline them.",
       "off": "Never",
       "offHint": "Nothing runs; {source} shows them as not accepted."
+    }
+  },
+  "modelBudgets": {
+    "title": "Monthly model budgets",
+    "description": "Leave limits blank to inherit. Zero is an explicit limit. Spend uses the pricing currency unless you enter another currency.",
+    "orgDefault": "Default organization budget",
+    "orgCeiling": "Maximum organization budget",
+    "memberDefault": "Default member budget",
+    "memberCeiling": "Maximum member budget",
+    "org": "Organization budget",
+    "member": "Member budget",
+    "editMember": "Model budget for {name}",
+    "tokens": "Token limit",
+    "amount": "Spend limit",
+    "currency": "Currency",
+    "field": "{group} · {field}",
+    "concurrency": "Concurrent runs per member",
+    "capHelp": "Leave blank to use the platform setting ({value}). Zero removes the member cap.",
+    "unlimited": "Unlimited",
+    "effectiveOrg": "Effective organization limits",
+    "effectiveMember": "Effective member limits",
+    "effectiveTokens": "Tokens · {value}",
+    "effectiveSpend": "Spend · {value}",
+    "conflict": "The budget currencies conflict. Align the currencies before using models.",
+    "usage": "Settled monthly usage",
+    "usedTokens": "Tokens used · {value}",
+    "priced": "Priced usage · {amount} {currency}",
+    "period": "Billing period",
+    "coverage": "Cost coverage starts",
+    "incomplete": "Excluded from cost · {unpriced} unpriced tokens and {unknown} tokens with unknown historical prices",
+    "save": "Save budget",
+    "invalid": {
+      "tokens": "Enter a nonnegative whole number.",
+      "amount": "Enter a nonnegative amount with up to 30 integer digits and 18 decimal places.",
+      "currency": "Enter a three-letter currency code."
     }
   }
 }

@@ -377,6 +377,24 @@ describe("the classifier's answer parsing", () => {
 });
 
 describe("CommandReviewService", () => {
+  it("denies an unsure command with the budget refusal without asking for approval", async () => {
+    answer("allow");
+    const configured = await owner({
+      method: "PATCH",
+      url: `/api/v1/orgs/${orgId}/settings`,
+      payload: { modelBudgets: { org: { tokens: 0 } } },
+    });
+    expect(configured.statusCode, configured.body).toBe(200);
+    const beforeSend = vi.fn();
+    await expect(call({ beforeSend })).resolves.toMatchObject({
+      decision: "deny",
+      by: "classifier",
+      reason: expect.stringContaining("monthly organization token budget"),
+    });
+    expect(beforeSend).not.toHaveBeenCalled();
+    expect(await reviewUsage()).toEqual([]);
+  });
+
   it("a device service launch's entry reaches the rules: allowed by allow.service, no classifier", async () => {
     const entry = `${WORKSPACE}/svc-files/browser/daemon.mjs`;
     const command = `node ${entry}`;

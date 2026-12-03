@@ -1,13 +1,23 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { avatarColumns, personAvatarUrl } from "../identity/account-avatar.js";
 import type { Account } from "../identity/accounts.js";
 import { audit } from "../identity/audit.js";
+import { CacheService } from "../infra/cache/cache.service.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
-import { TransactionHost } from "../infra/database/transaction-host.js";
+import { TransactionHost, withOrderedLocks } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { readSettledModelUsage } from "../models/budget-counters.js";
+import {
+  type ModelBudget,
+  orgModelBudgetCacheKey,
+  readMemberBudget,
+  readPlatformModelBudgets,
+  resolveModelBudgets,
+  StoredMemberBudgetsSchema,
+} from "../models/budget-policy.js";
 import { Offboarding, type OffboardResult } from "./offboarding.js";
 import { OrgLock } from "./org-lock.js";
 import type { OrgRole } from "./roles.js";
@@ -68,7 +78,82 @@ export class MembersService {
     @Inject(OrgLock) private readonly orgLock: OrgLock,
     /** Removing and leaving go through offboarding. */
     @Inject(Offboarding) private readonly offboarding: Offboarding,
+    @Optional() @Inject(CacheService) private readonly budgetCache?: CacheService,
   ) {}
+
+  private async budgetSettings(orgId: string, targetId: string) {
+    await this.requireMember(orgId, targetId);
+    const row = await this.db
+      .selectFrom("orgs")
+      .select("settings")
+      .where("id", "=", orgId)
+      .executeTakeFirstOrThrow();
+    return row.settings as Record<string, unknown>;
+  }
+
+  private async budgetView(settings: Record<string, unknown>, targetId: string) {
+    const platform = await readPlatformModelBudgets(this.db.db);
+    return {
+      budget: readMemberBudget(settings, targetId),
+      effective: resolveModelBudgets(platform, settings, targetId).member,
+    };
+  }
+
+  async modelBudget(orgId: string, targetId: string) {
+    const view = await this.budgetView(await this.budgetSettings(orgId, targetId), targetId);
+    return {
+      ...view,
+      modelBudgetUsage: await readSettledModelUsage(this.db.db, orgId, targetId, new Date()),
+    };
+  }
+
+  async setModelBudget(
+    orgId: string,
+    targetId: string,
+    budget: ModelBudget | null,
+    actorAccountId: string,
+    actorTokenId?: string,
+    auditDetail?: Record<string, unknown>,
+  ) {
+    return withOrderedLocks(
+      () => this.orgLock.lockFor(orgId, actorAccountId, "org.members.manage"),
+      () =>
+        this.setModelBudgetIn(orgId, targetId, budget, actorAccountId, actorTokenId, auditDetail),
+    );
+  }
+
+  @Transactional()
+  private async setModelBudgetIn(
+    orgId: string,
+    targetId: string,
+    budget: ModelBudget | null,
+    actorAccountId: string,
+    actorTokenId?: string,
+    auditDetail?: Record<string, unknown>,
+  ) {
+    await this.orgLock.lockAndAuthorize(orgId, actorAccountId, "org.members.manage");
+    const stored = await this.budgetSettings(orgId, targetId);
+    const overrides = { ...StoredMemberBudgetsSchema.parse(stored.memberModelBudgets) };
+    const previous = Object.hasOwn(overrides, targetId) ? overrides[targetId] : null;
+    if (budget === null) delete overrides[targetId];
+    else overrides[targetId] = budget;
+    const updated = { ...stored, memberModelBudgets: overrides };
+    await this.db
+      .updateTable("orgs")
+      .set({ settings: JSON.stringify(updated) })
+      .where("id", "=", orgId)
+      .execute();
+    afterCommit(() => this.budgetCache?.del(orgModelBudgetCacheKey(orgId)));
+    await audit(this.db.db, {
+      actorAccountId,
+      ...(actorTokenId !== undefined && { actorTokenId }),
+      orgId,
+      action: "org.member.model_budget_updated",
+      target: targetId,
+      detail: { before: previous, after: budget, ...auditDetail },
+    });
+    return this.budgetView(updated, targetId);
+  }
 
   async list(orgId: string): Promise<Member[]> {
     const rows = await this.db

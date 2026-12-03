@@ -10,6 +10,7 @@ import { AccountsService } from "../../identity/accounts.js";
 import { DEPLOYMENT_SETTINGS_PATCH, SettingsService } from "../../identity/settings.js";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
+import { MemberBudgetBody } from "../../models/budget-policy.js";
 import { type Invitation, InvitationsService } from "../../orgs/invitations.service.js";
 import { MembersService } from "../../orgs/members.service.js";
 import { OrgNetworkAllowances } from "../../orgs/network-allowances.service.js";
@@ -321,6 +322,7 @@ export class OrgsOperations implements OnModuleInit {
           "externalSharing",
           "shareMaxExpiryDays",
           "htmlRenderCdnAllowlist",
+          "modelBudgets",
           "promptSuggestions",
         ],
         extras: ["orgId", "runConcurrency", "sandbox", "subagents"],
@@ -711,6 +713,40 @@ export class OrgsOperations implements OnModuleInit {
           );
           return { id: input.invitationId, revoked: true };
         },
+      }),
+      defineOperation({
+        id: "orgs.member-model-budget",
+        description:
+          "Read one member's configured and effective monthly model budget in this organization.",
+        input: MemberParams.strict(),
+        example: { accountId: "00000000-0000-4000-8000-000000000000" },
+        authz: { orgAction: "org.members.manage" },
+        mirrors: ["GET /api/v1/orgs/:orgId/members/:accountId/model-budget"],
+        confirm: "read",
+        run: (i, ctx) => this.members.modelBudget(ctx.orgId, i.accountId),
+      }),
+      defineOperation({
+        id: "orgs.set-member-model-budget",
+        description:
+          "Set one member's monthly token and spend budget. Supply null to inherit the organization default. An omitted constraint inherits its default.",
+        input: MemberParams.extend(MemberBudgetBody.shape).strict(),
+        example: { accountId: "00000000-0000-4000-8000-000000000000", budget: { tokens: 1000 } },
+        authz: { orgAction: "org.members.manage" },
+        mirrors: ["PATCH /api/v1/orgs/:orgId/members/:accountId/model-budget"],
+        confirm: "org",
+        summary: (i) => ({
+          en: `Change the monthly model budget for ${i.accountId}`,
+          zh: `修改成员 ${i.accountId} 的每月模型预算`,
+        }),
+        run: (i, ctx) =>
+          this.members.setModelBudget(
+            ctx.orgId,
+            i.accountId,
+            i.budget,
+            ctx.actorAccountId,
+            undefined,
+            viaAgent("orgs.set-member-model-budget", ctx),
+          ),
       }),
       defineOperation({
         id: "orgs.set-member-role",

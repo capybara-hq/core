@@ -68,6 +68,15 @@ const PENDING = {
   status: "pending",
 };
 
+async function expectOnlyBudget(row: HTMLElement, locale: "en" | "zh") {
+  const user = userEvent.setup();
+  await user.click(within(row).getByRole("button", { name: ROW_ACTIONS[locale] }));
+  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+    msgs[locale].modelBudgets.member,
+  ]);
+  await user.keyboard("{Escape}");
+}
+
 const rowOf = (name: string) => screen.getByText(name).closest("tr") as HTMLElement;
 
 beforeEach(() => resetNavigation("/settings/members"));
@@ -100,7 +109,7 @@ describe("成员页（SettingsPage）", () => {
         name: m.roleOf.replace("{name}", "IM visitor"),
       });
       expect(anonRole).toHaveProperty("disabled", true);
-      expect(within(anon).queryByRole("button", { name: ROW_ACTIONS[locale] })).toBeNull();
+      await expectOnlyBudget(anon, locale);
       // 普通成员：角色可改，有行菜单
       const bob = rowOf("Bob");
       expect(within(bob).queryByText(m.anonymous)).toBeNull();
@@ -174,8 +183,8 @@ describe("成员页（SettingsPage）", () => {
     expect(
       within(owner).getByRole("combobox", { name: m.roleOf.replace("{name}", "Grant") }),
     ).toHaveProperty("disabled", true);
-    expect(within(owner).queryByRole("button", { name: ROW_ACTIONS.en })).toBeNull();
-    // 自己这一行显示「（你）」，角色不可改，也没有行菜单
+    await expectOnlyBudget(owner, "en");
+    // The current account can manage its budget but cannot change its own role.
     const self = rowOf("Bob");
     // "(you)" is the secondary text, never part of the name the avatar initial reads
     expect(self.querySelector('[data-part="person-name-secondary"]')?.textContent).toBe(
@@ -185,7 +194,7 @@ describe("成员页（SettingsPage）", () => {
     expect(
       within(self).getByRole("combobox", { name: m.roleOf.replace("{name}", "Bob") }),
     ).toHaveProperty("disabled", true);
-    expect(within(self).queryByRole("button", { name: ROW_ACTIONS.en })).toBeNull();
+    await expectOnlyBudget(self, "en");
     expect(screen.queryByRole("menuitem", { name: m.menu.transfer })).toBeNull();
   });
 
@@ -304,8 +313,8 @@ describe("成员页（SettingsPage）", () => {
       name: m.roleOf.replace("{name}", "Grant"),
     }) as HTMLButtonElement;
     expect(mine.value).toBe("admin");
-    // Bob is an owner now: no row menu for an admin (no transfer, no remove)
-    expect(within(rowOf("Bob")).queryByRole("button", { name: ROW_ACTIONS.en })).toBeNull();
+    // An admin can manage the new owner’s budget but cannot transfer or remove the owner.
+    await expectOnlyBudget(rowOf("Bob"), "en");
     // the transfer invalidated the members and the session
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual(
       expect.arrayContaining([`GET ${BASE}/members`, "GET /api/v1/me"]),
@@ -389,4 +398,44 @@ describe("成员页（SettingsPage）", () => {
       expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
     },
   );
+});
+
+it("loads a private budget only on opening its editor and clears the individual override", async () => {
+  const path = `${BASE}/members/a2/model-budget`;
+  const totals = {
+    tokens: "212",
+    amounts: { USD: "1.15" },
+    unpricedTokens: "1",
+    historicalUnknownTokens: "2",
+  };
+  const response = {
+    budget: { tokens: 0 },
+    effective: { tokens: 0 },
+    modelBudgetUsage: {
+      periodStart: "2026-12-01T00:00:00Z",
+      resetAt: "2027-01-01T00:00:00Z",
+      coverageStart: "2026-12-01T00:00:00Z",
+      priceCurrency: "USD",
+      member: totals,
+      org: { ...totals, tokens: "999" },
+    },
+  };
+  const calls = stubApi({
+    [`GET ${BASE}/members`]: () => json(200, { members: MEMBERS }),
+    [`GET ${BASE}/invitations`]: () => json(200, { invitations: [] }),
+    [`GET ${path}`]: () => json(200, response),
+    [`PATCH ${path}`]: () => json(200, { budget: null, effective: {} }),
+  });
+  await renderRouteWithCache("/settings/members", lastStubRoutes());
+  await screen.findByText("Bob");
+  expect(calls.some((c) => c.url === path)).toBe(false);
+  const user = userEvent.setup();
+  await user.click(within(rowOf("Bob")).getByRole("button", { name: ROW_ACTIONS.en }));
+  await user.click(screen.getByRole("menuitem", { name: en.modelBudgets.member }));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(await dialog.findByText("Tokens used · 212")).toBeTruthy();
+  expect(dialog.queryByText("Tokens used · 999")).toBeNull();
+  await user.clear(dialog.getByRole("textbox", { name: "Member budget · Token limit" }));
+  await user.click(dialog.getByRole("button", { name: en.modelBudgets.save }));
+  expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({ budget: null });
 });

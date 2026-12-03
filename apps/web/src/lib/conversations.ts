@@ -1,6 +1,7 @@
 import type { AgentProfile, Effort } from "./agents";
 import { apiFetch } from "./api";
 import type { OrgRole } from "./members";
+import type { BudgetFailure } from "./model-budgets";
 import type { PersonRef } from "./people";
 import type { PermissionProfile, PermissionSelection } from "./permissions";
 
@@ -639,7 +640,12 @@ type EventBody =
       payload: { attachmentIds: string[]; reason: "provider_rejected" };
     }
   | { type: "run_finished"; payload: { reason: string; consumedUpToSeq: number } }
-  | { type: "run_failed"; payload: { error: { code: string; message: string } } }
+  | {
+      type: "run_failed";
+      payload: {
+        error: { code: string; message: string; budget?: BudgetFailure };
+      };
+    }
   /**
    * Model context and review records the timeline does not draw (kernel `events.ts`); only a
    * loopback port grant's `permission_reviewed` marks its call's row.

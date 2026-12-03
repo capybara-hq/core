@@ -26,6 +26,7 @@ import { useState } from "react";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
+import { MemberBudgetDialog } from "../../../../components/settings/MemberBudgetDialog";
 import { useOrgSettingsNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useSession } from "../../../../components/shell/session";
@@ -82,6 +83,8 @@ function Members({ orgId }: { orgId: string }) {
   const nav = useOrgSettingsNav();
   const t = useTranslations("members");
   const tr = useTranslations("roles");
+  const tb = useTranslations("modelBudgets");
+  const [budgetMember, setBudgetMember] = useState<Member | null>(null);
   const toast = useToast();
   const errorMessage = useErrorMessage();
   const { me } = useSession();
@@ -186,8 +189,10 @@ function Members({ orgId }: { orgId: string }) {
   ];
 
   const menu = (m: Member): MenuItem[] => {
-    if (m.anonymous || m.account.id === me.account.id) return [];
+    const budgetAction = { label: tb("member"), onSelect: () => setBudgetMember(m) };
+    if (m.anonymous || m.account.id === me.account.id) return [budgetAction];
     return [
+      budgetAction,
       ...(owner && m.role !== "owner"
         ? [
             {
@@ -223,6 +228,13 @@ function Members({ orgId }: { orgId: string }) {
         />
         {manage && <Invitations orgId={orgId} inviting={inviting} setInviting={setInviting} />}
       </Stack>
+      {manage && budgetMember && (
+        <MemberBudgetDialog
+          orgId={orgId}
+          member={budgetMember}
+          onClose={() => setBudgetMember(null)}
+        />
+      )}
       {pending !== null && (
         <ConfirmDialog
           orgId={orgId}

@@ -20,6 +20,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { ModelBudgetRefused } from "../models/budget-admission.js";
 import { ModelsModule } from "../models/models.module.js";
 import { ModelPurposesService, PurposeAttemptError } from "../models/purposes.js";
 import {
@@ -299,8 +300,8 @@ export async function runTitleJob(
       },
     );
   } catch (err) {
-    if (err instanceof TitleDenied) {
-      // a policy denial is deterministic: no retries (one audit row, not one per attempt)
+    if (err instanceof TitleDenied || err instanceof ModelBudgetRefused) {
+      // Request-policy and budget refusals end automatic attempts for this title.
       await d.db
         .updateTable("conversations")
         .set({ title_attempts: TITLE_MAX_ATTEMPTS })

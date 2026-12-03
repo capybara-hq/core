@@ -41,6 +41,7 @@
   "identity/sso-link.dual.test.ts",
   "infra/rls-enforce.dual.test.ts",
   "migrations/0123.test.ts",
+  "models/budget-admission.dual.test.ts",
   "orgs/directory-sync.dual.test.ts",
   "push/push.dual.test.ts",
   "runtime/permission-context.dual.test.ts",

@@ -1750,6 +1750,28 @@ export interface ModelDisabledTable {
   disabled_at: Ts;
 }
 
+export interface ModelBudgetUsageTable {
+  org_id: string;
+  period_start: string;
+  bucket: string;
+  tokens: string;
+  amount: string;
+}
+
+export interface ModelBudgetOrgUsageTable extends ModelBudgetUsageTable {
+  shard: number;
+}
+
+export interface ModelBudgetMemberUsageTable extends ModelBudgetUsageTable {
+  account_id: string;
+}
+
+export interface AppliedMigrationTable {
+  name: string;
+  checksum: string;
+  applied_at: Ts;
+}
+
 /** One model call outside a conversation, e.g. an extension's embed call (0089, spec B §5.4). */
 export interface ModelUsageTable {
   id: Generated<string>;
@@ -2300,6 +2322,9 @@ export interface KernelDatabase {
   model_purpose_mappings: ModelPurposeMappingsTable;
   model_disabled: ModelDisabledTable;
   model_usage: ModelUsageTable;
+  model_budget_org_usage: ModelBudgetOrgUsageTable;
+  model_budget_member_usage: ModelBudgetMemberUsageTable;
+  _migrations: AppliedMigrationTable;
   extension_packages: ExtensionPackagesTable;
   extension_blobs: ExtensionBlobsTable;
   extension_installs: ExtensionInstallsTable;

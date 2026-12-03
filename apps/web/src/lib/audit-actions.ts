@@ -149,6 +149,7 @@ export const AUDIT_ACTION_KEYS: Readonly<Record<string, string>> = {
   "org.invitation.revoked": "orgInvitationRevoked",
   "org.member.added": "orgMemberAdded",
   "org.member.left": "orgMemberLeft",
+  "org.member.model_budget_updated": "orgMemberModelBudgetUpdated",
   "org.member.offboarded": "orgMemberOffboarded",
   "org.member.removed": "orgMemberRemoved",
   "org.member.role_changed": "orgMemberRoleChanged",

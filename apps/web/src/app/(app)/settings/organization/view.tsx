@@ -7,6 +7,7 @@ import {
   Field,
   FormSection,
   formatBytes,
+  Input,
   RadioGroup,
   Select,
   SettingsPage,
@@ -22,6 +23,11 @@ import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { ExtensionSlot } from "../../../../components/extension-ui/ExtensionSlot";
 import { NoAccess } from "../../../../components/NoAccess";
 import { OrgNetworkSection } from "../../../../components/OrgNetworkAllowances";
+import {
+  BudgetFields,
+  EffectiveLimit,
+  UsageFigures,
+} from "../../../../components/settings/BudgetFields";
 import { CompactionSection } from "../../../../components/settings/CompactionSection";
 import { PromptCacheSection } from "../../../../components/settings/PromptCacheSection";
 import { useOrgSettingsNav } from "../../../../components/settings-nav";
@@ -31,6 +37,13 @@ import { timeZoneOptions } from "../../../../lib/account-preferences";
 import { navigateBrowser } from "../../../../lib/browser";
 import { type CompactionSettingsPatch, effectiveCompaction } from "../../../../lib/compaction";
 import { myRole } from "../../../../lib/members";
+import {
+  type BudgetDraft,
+  draftOf,
+  orgBudgetKeys,
+  readBudgets,
+  validCount,
+} from "../../../../lib/model-budgets";
 import {
   canUpdateOrg,
   type OrgSettings,
@@ -72,6 +85,8 @@ type OrgDraft = Pick<
   Partial<OrgSettings>,
   "toolSearch" | "locale" | "platformTool" | "timeZone" | "externalSharing" | "promptSuggestions"
 > & {
+  budgets?: Partial<Record<(typeof orgBudgetKeys)[number], BudgetDraft>>;
+  cap?: string;
   compaction?: CompactionSettingsPatch | null;
   /** null: follow the platform again; `{}`: follow turned off, nothing chosen yet. */
   promptCache?: { longTtl?: boolean } | null;
@@ -81,6 +96,7 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("orgSettings");
+  const tb = useTranslations("modelBudgets");
   const tc = useTranslations("common");
   const tcp = useTranslations("compaction");
   const tpc = useTranslations("promptCache");
@@ -96,7 +112,10 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
   // PATCH updates the settings and effective values. The storage count comes from GET.
   const update = useAppMutation({
     fn: (patch: OrgSettingsPatch) => updateOrgSettings(orgId, patch),
-    invalidates: () => [],
+    invalidates: (patch) =>
+      patch.modelBudgets !== undefined || patch.memberRunConcurrency !== undefined
+        ? [orgSettingsQuery(orgId).queryKey]
+        : [],
     onSuccess: (res) =>
       qc.setQueryData<OrgSettingsResponse>(orgSettingsQuery(orgId).queryKey, (old) => ({
         ...old,
@@ -186,6 +205,14 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
             ],
           }}
         />
+        {manage && (
+          <FormSection
+            id="model-budgets"
+            title={tb("title")}
+            description={tb("description")}
+            loading={{ fields: Array.from({ length: 7 }, () => ({ control: "input" as const })) }}
+          />
+        )}
         {manage ? (
           <FormSection
             id="file-library-storage"
@@ -246,7 +273,16 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
       ? undefined
       : cacheDraft;
   // Submit only the fields that changed
+  const currency = read.data.modelBudgetUsage?.priceCurrency ?? "USD";
+  const budget = readBudgets(orgBudgetKeys, saved.modelBudgets, draft.budgets ?? {}, currency);
+  const cap = draft.cap ?? saved.memberRunConcurrency?.toString() ?? "";
   const patch: OrgSettingsPatch = {
+    ...(budget.changed && {
+      modelBudgets: Object.keys(budget.budgets).length ? budget.budgets : null,
+    }),
+    ...(cap !== (saved.memberRunConcurrency?.toString() ?? "") && {
+      memberRunConcurrency: cap === "" ? null : Number(cap),
+    }),
     ...(toolSearch !== saved.toolSearch ? { toolSearch } : {}),
     ...(locale !== (saved.locale ?? "en") ? { locale } : {}),
     ...(platformTool !== saved.platformTool ? { platformTool } : {}),
@@ -285,7 +321,12 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
             actionRow: {
               unsaved,
               cancel: { label: tc("cancel"), onSelect: () => setDraft({}) },
-              primary: { label: t("save"), onSelect: () => void save(), loading: update.isPending },
+              primary: {
+                label: t("save"),
+                onSelect: () => void save(),
+                loading: update.isPending,
+                disabled: !budget.valid || !validCount(cap),
+              },
             },
           }
         : {})}
@@ -448,6 +489,45 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
         }}
         onChange={(next) => setDraft((d) => ({ ...d, promptCache: { longTtl: next } }))}
       />
+      {manage && (
+        <FormSection id="model-budgets" title={tb("title")} description={tb("description")}>
+          {orgBudgetKeys.map((key) => (
+            <BudgetFields
+              key={key}
+              title={tb(key)}
+              currency={currency}
+              draft={draft.budgets?.[key] ?? draftOf(saved.modelBudgets?.[key])}
+              onChange={(next) =>
+                setDraft((old) => ({ ...old, budgets: { ...old.budgets, [key]: next } }))
+              }
+            />
+          ))}
+          <Field
+            label={tb("concurrency")}
+            help={tb("capHelp", {
+              value: read.data.deployment.memberRunConcurrency || tb("unlimited"),
+            })}
+            {...(!validCount(cap) && { error: tb("invalid.tokens") })}
+          >
+            <Input value={cap} onChange={(e) => setDraft({ ...draft, cap: e.target.value })} />
+          </Field>
+          {read.data.effectiveModelBudgets && (
+            <>
+              <EffectiveLimit
+                title={tb("effectiveOrg")}
+                budget={read.data.effectiveModelBudgets.org}
+              />
+              <EffectiveLimit
+                title={tb("effectiveMember")}
+                budget={read.data.effectiveModelBudgets.member}
+              />
+            </>
+          )}
+          {read.data.modelBudgetUsage && (
+            <UsageFigures scope="org" usage={read.data.modelBudgetUsage} />
+          )}
+        </FormSection>
+      )}
       {manage && fileLibraryBytes !== undefined ? (
         <FormSection id="file-library-storage" title={t("fileLibraryStorage")}>
           <Text>{formatBytes(fileLibraryBytes)}</Text>

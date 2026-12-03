@@ -41,6 +41,7 @@ import { CacheService } from "../infra/cache/cache.service.js";
 import { Cacheable } from "../infra/cache/cacheable.decorator.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
+import { ModelBudgetAdmission, type ModelBudgetSite } from "../models/budget-admission.js";
 import { ModelEnablement, ModelEnablementModule, modelKey } from "../models/enablement.js";
 import { type HookDenial, type HookRunner, hookRequestOf } from "./hook-calls.js";
 
@@ -187,6 +188,8 @@ export type ExpectedKind = "chat" | "embedding" | "image_generation" | "callable
  * the closure (never on the object, so logging or serialising it shows no secret).
  */
 export interface BoundProvider {
+  /** The registry binds an admission check to this provider's organization. */
+  checkBudget?(site?: ModelBudgetSite): Promise<void>;
   stream(req: ModelRequest, opts: { signal: AbortSignal }): AsyncIterable<ModelStreamEvent>;
   /** Present when the provider implements `embed`. */
   embed?(req: EmbedRequest, opts: { signal: AbortSignal }): Promise<EmbedResult>;
@@ -197,8 +200,13 @@ export interface BoundProvider {
   ): Promise<ImageGenerateResult>;
 }
 
-function bindProvider(impl: ModelProvider, call: ModelCallOptions): BoundProvider {
+function bindProvider(
+  impl: ModelProvider,
+  call: ModelCallOptions,
+  checkBudget: BoundProvider["checkBudget"],
+): BoundProvider {
   const bound: BoundProvider = {
+    ...(checkBudget && { checkBudget }),
     stream: (req, opts) => impl.stream(req, { signal: opts.signal, ...call }),
   };
   if (typeof impl.embed === "function") {
@@ -231,6 +239,7 @@ interface RequestSite {
 export interface ChatRequestSite extends RequestSite {
   purpose: ModelCallRequestHookPayload["purpose"] | "eval";
   scope?: HookScope | null | undefined;
+  budgetSite?: ModelBudgetSite | undefined;
   step: number;
   attempt: number;
 }
@@ -259,7 +268,7 @@ export async function prepareModelStream(
   signal: AbortSignal,
   log?: Pick<Logger, "warn">,
 ): Promise<(signal: AbortSignal) => AsyncIterable<ModelStreamEvent>> {
-  const { hooks, scope, purpose, ...fields } = site;
+  const { hooks, scope, purpose, budgetSite, ...fields } = site;
   await authorizeModelRequest(
     hooks,
     () => {
@@ -271,6 +280,8 @@ export async function prepareModelStream(
     signal,
     purpose === "eval",
   );
+  await provider.checkBudget?.(budgetSite ?? scope ?? undefined);
+  signal.throwIfAborted();
   return (callSignal) => provider.stream(request, { signal: callSignal });
 }
 
@@ -302,7 +313,12 @@ export async function prepareEmbedding(
   const embed = provider.embed?.bind(provider);
   if (!embed) throw new ApiError("model.unconfigured", "The model cannot embed");
   await authorizeModelRequest(hooks, () => payload, signal);
-  return embed;
+  return async (request, options) => {
+    options.signal.throwIfAborted();
+    await provider.checkBudget?.();
+    options.signal.throwIfAborted();
+    return embed(request, options);
+  };
 }
 
 export async function prepareImageGeneration(
@@ -311,6 +327,7 @@ export async function prepareImageGeneration(
   hooks: HookRunner | undefined,
   signal: AbortSignal,
   ref: ModelRef,
+  budgetSite?: ModelBudgetSite,
 ): Promise<NonNullable<BoundProvider["generateImage"]>> {
   const generate = provider.generateImage?.bind(provider);
   if (!generate) {
@@ -320,6 +337,8 @@ export async function prepareImageGeneration(
     );
   }
   await authorizeModelRequest(hooks, payload, signal);
+  await provider.checkBudget?.(budgetSite);
+  signal.throwIfAborted();
   return generate;
 }
 
@@ -430,6 +449,7 @@ export class ProviderRegistry {
     @Optional()
     @Inject(LIST_MODELS_TIMEOUT)
     private readonly listTimeoutOverride?: number,
+    @Inject(ModelBudgetAdmission) private readonly budgets?: ModelBudgetAdmission,
   ) {}
 
   /**
@@ -774,7 +794,11 @@ export class ProviderRegistry {
     opts: { kind?: ExpectedKind } = {},
   ): Promise<{ provider: BoundProvider; info: ResolvedModelInfo }> {
     const { p, t, info } = await this.lookup(orgId, ref, opts.kind ?? "chat");
-    return { provider: bindProvider(p.impl, t.call), info };
+    const budgets = this.budgets;
+    return {
+      provider: bindProvider(p.impl, t.call, budgets && ((site) => budgets.check(orgId, site))),
+      info,
+    };
   }
 
   /**
@@ -844,7 +868,7 @@ export class ProviderRegistry {
 /** The model provider registry (one instance; the models and agents domains read it). */
 @Module({
   imports: [ExtensionStateModule, ModelEnablementModule],
-  providers: [ProviderRegistry],
+  providers: [ProviderRegistry, ModelBudgetAdmission],
   exports: [ProviderRegistry],
 })
 export class ProvidersModule {}

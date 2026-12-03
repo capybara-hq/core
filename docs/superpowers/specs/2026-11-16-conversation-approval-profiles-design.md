@@ -326,7 +326,8 @@ The order in `CommandReviewService.decidePermission` and `ToolPipeline.reviewPer
    card, both reasons. Only `once` is offered.
 4. Approve for me sends the candidate to the review model, with a dedicated block naming the
    escalation (and a background start's disclosure) and the justification as untrusted data.
-   Unavailable, unmapped, unsure, failing, truncated or unparseable means ask; the model's deny
+   A monthly model budget refusal denies the action with the refusal reason. Unavailable,
+   unmapped, unsure, other failures, truncated or unparseable answers mean ask. The model's deny
    stays a deny; its allow issues the grant. Every such ask keeps the escalation statement first
    and appends the review's own reason after it (`Review: …`), so no ask hides that the command
    runs outside the sandbox.

@@ -1192,6 +1192,47 @@ describe("评测运行（DetailPage）", () => {
     ).toBe("/trajectories/evc1");
   });
 
+  it.each(["replay", "judge"] as const)(
+    "localizes persisted %s budget details in the evaluation inspector",
+    async (stage) => {
+      const m = msgs.zh;
+      const replay = stage === "replay";
+      const item = replay
+        ? result({
+            status: "error",
+            error: {
+              code: "model.budget_exceeded",
+              message: "Internal English fallback.",
+              budget: {
+                scope: "member",
+                constraint: "tokens",
+                resetAt: "2027-01-01T00:00:00.000Z",
+              },
+            },
+          })
+        : result({
+            status: "done",
+            judgeStatus: "error",
+            judge: {
+              error: "model.budget_currency_mismatch",
+              message: "Internal English fallback.",
+              budget: { scope: "org", constraint: "spend" },
+            },
+          });
+      stubApi(routes(() => evalRun({ judge: true }), [item]));
+      await renderRouteWithCache("/evals/runs/er1", lastStubRoutes(), { locale: "zh" });
+      const table = await screen.findByRole("table", { name: m.evals.run.resultsLabel });
+      const row = await within(table).findByRole("row", { name: /Delete the stale item/ });
+      await userEvent.setup().click(row);
+      const inspector = within(
+        await screen.findByRole("dialog", { name: m.evals.run.inspector.title }),
+      );
+      expect(
+        inspector.getByText(new RegExp(m.errors.budgetContext[replay ? "member" : "org"])),
+      ).toBeTruthy();
+    },
+  );
+
   it.each(["zh", "en"] as const)("漂移原因走 i18n，不认识的显示原始码（%s）", async (locale) => {
     const m = msgs[locale].evals;
     stubApi(routes(() => evalRun(), [result({ drift: ["system_hash", "brand_new_reason"] })]));

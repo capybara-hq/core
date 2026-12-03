@@ -334,7 +334,8 @@ export function orgSettingsFor(
     orgLockFor(db),
     {
       // no test config sets the sharing switches unless it says so
-      get: () => ({ sharing: {}, ...(config() as object) }) as never,
+      get: () =>
+        ({ sharing: {}, runtime: { memberRunConcurrency: 0 }, ...(config() as object) }) as never,
       // a field the test's config sets reads as set in the config file (it wins over PG)
       fieldSource: (path: string) =>
         path

@@ -11,6 +11,7 @@ import {
 import type { AppendEvent, EventLog } from "../../../conversations/event-log.js";
 import { ApiError } from "../../../errors.js";
 import type { KernelConfigService } from "../../../infra/config/kernel-config.service.js";
+import { ModelBudgetRefused } from "../../../models/budget-admission.js";
 import { type ModelPurposesService, PurposeAttemptError } from "../../../models/purposes.js";
 import {
   fireObserve,
@@ -179,6 +180,7 @@ export async function readImageWithVisionModel(
       },
     );
   } catch (err) {
+    if (err instanceof ModelBudgetRefused) throw err;
     if (err instanceof VisionDenied) throw new ToolError(VISION_DENIED_TEXT);
     // unmapped, or a target the org cannot use or that cannot view images: no fallback
     if (err instanceof ApiError && err.code === "model.unconfigured") {

@@ -101,7 +101,10 @@ extension tools use the trusted invocation context. Org-only extension and syste
 against the org. Key member totals by org and account so removing and re-adding a membership
 cannot reset them.
 
-Use PostgreSQL monthly counters keyed by UTC period and org or member. Increment them in
+Use PostgreSQL monthly counters keyed by UTC period and org or member. The org counter
+has 16 shards per pricing bucket. Usage appends hash the conversation id. Other writes
+hash the model usage row id or, for direct evals settled on the eval run, the eval run id.
+Admission sums the org shards, and member counters keep the account key. Increment them in
 the same transaction as each new settled usage record, using the existing write's
 idempotency boundary so retries and copied replay seeds cannot double-count. Use the usage
 record's timestamp for period assignment. Store integer tokens and fixed-precision spend per
@@ -116,14 +119,19 @@ checked. Return an actionable English error for the model and a stable error cod
 details (scope, constraint and reset time where applicable) for en/zh person-facing text.
 Refusals are terminal for the step. Keep any new model-visible guidance in the append-only
 log with a `DriftReason`. Overshoot is bounded by the usage of calls already admitted when
-the settled total reaches its limit, including calls whose usage has yet to commit. There
-is no fixed token or dollar bound per call. Once the threshold is visible, the next
-admission check refuses the call.
+the settled total reaches its limit, including calls whose usage has yet to commit. The
+embedding broker still writes one usage record per extension invocation, so answered batches
+accumulate in that invocation until its write commits. Each later batch still checks the latest
+committed totals. There is no fixed token or dollar bound per call. Once the threshold is visible,
+the next admission check refuses the call.
 
 Start counters with usage writes from upgraded replicas. Configure budgets after all
 model-serving replicas have upgraded and report the coverage start for the first partial
-month. Budget settings can take effect immediately on the settled totals, including after a
-currency correction within the same UTC period.
+month. Admission caches platform and org policy in shared Redis for up to 30 seconds.
+Platform, org and member budget writes evict the applicable policy after commit. A warmed
+unconfigured check needs no counter or settings query. Settings views tolerate malformed
+stored platform policy so an administrator can repair it. Admission refuses when the
+policy cannot be parsed. A currency correction applies within the same UTC period.
 
 The optional member concurrency setting defaults to no member cap. When enabled, use the
 lower of the configured member cap and the effective org slots. Take the member and org

@@ -1,6 +1,7 @@
 import { apiFetch } from "./api";
 import type { AutomationsSettings } from "./automations";
 import type { CompactionSettings, CompactionSettingsPatch } from "./compaction";
+import type { BudgetUsage, EffectiveBudget, OrgBudgets } from "./model-budgets";
 import type { DeviceProjectReach, PermissionProfile } from "./permissions";
 import type { UiArrangementEntry } from "./ui";
 
@@ -74,6 +75,8 @@ export const narrowerNetwork = (a: DeviceNetworkMode, b: DeviceNetworkMode): Dev
  * - `platformTool`: the `Platform` builtin for the whole org (`on` / `read-only` / `off`, default on).
  */
 export interface OrgSettings {
+  modelBudgets?: OrgBudgets;
+  memberRunConcurrency?: number;
   toolSearch: "on" | "off";
   locale: "zh" | "en";
   /** The org's outside-sandbox ceiling; absent = follow the platform. */
@@ -135,6 +138,7 @@ export interface OrgThemeSetting {
 
 /** The deployment defaults the settings page shows for "follow the platform". */
 export interface OrgSettingsDeployment {
+  memberRunConcurrency?: number;
   allowedProfiles?: { value: PermissionProfile[]; source: DeviceSandboxSource };
   projectReach?: { ceiling: DeviceProjectReach; source: { ceiling: DeviceSandboxSource } };
   /** The platform's outside-sandbox ceiling and where it comes from. */
@@ -183,6 +187,11 @@ export interface OrgSandboxLimits {
 }
 
 export interface OrgSettingsResponse {
+  modelBudgetUsage?: BudgetUsage;
+  effectiveModelBudgets?: {
+    org: EffectiveBudget;
+    member: EffectiveBudget;
+  };
   settings: OrgSettings;
   deployment: OrgSettingsDeployment;
   sandboxLimits: OrgSandboxLimits;
@@ -195,6 +204,8 @@ export interface OrgSettingsResponse {
 export type OrgSettingsPatch = Partial<
   Omit<
     OrgSettings,
+    | "modelBudgets"
+    | "memberRunConcurrency"
     | "outsideSandbox"
     | "allowedProfiles"
     | "projectReach"
@@ -209,6 +220,8 @@ export type OrgSettingsPatch = Partial<
     | "navigation"
   >
 > & {
+  modelBudgets?: OrgBudgets | null;
+  memberRunConcurrency?: number | null;
   /** Replaces the stored value whole; null clears it (every page follows its suggestion). */
   navigation?: NavigationSetting | null;
   /** The automation fields to change; the rest keep their value. */
@@ -238,7 +251,7 @@ const path = (orgId: string) => `/api/v1/orgs/${encodeURIComponent(orgId)}/setti
 export const getOrgSettings = (orgId: string) => apiFetch<OrgSettingsResponse>(path(orgId));
 
 export const updateOrgSettings = (orgId: string, patch: OrgSettingsPatch) =>
-  apiFetch<Omit<OrgSettingsResponse, "fileLibraryBytes">>(path(orgId), {
+  apiFetch<Omit<OrgSettingsResponse, "fileLibraryBytes" | "modelBudgetUsage">>(path(orgId), {
     method: "PATCH",
     body: JSON.stringify(patch),
   });

@@ -1,4 +1,4 @@
-import { cleanup, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -11,6 +11,7 @@ import type {
   OrgSettingsDeployment,
   updateOrgSettings,
 } from "../src/lib/org-settings";
+import { keys } from "../src/lib/query/keys";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
@@ -49,7 +50,7 @@ it("requires the current settings contract on GET and PATCH", () => {
     effectiveNetwork: OrgEffectiveNetwork;
   };
   expectTypeOf<Pick<Read, keyof SandboxSettings>>().toEqualTypeOf<SandboxSettings>();
-  expectTypeOf<Update>().toEqualTypeOf<Omit<Read, "fileLibraryBytes">>();
+  expectTypeOf<Update>().toEqualTypeOf<Omit<Read, "fileLibraryBytes" | "modelBudgetUsage">>();
 });
 
 describe("组织设置（SettingsPage）", () => {
@@ -301,4 +302,51 @@ describe("External sharing switch", () => {
     expect(sw.getAttribute("aria-checked")).toBe("true");
     expect(sw).toHaveProperty("disabled", true);
   });
+});
+
+it("clears organization overrides, shows settled usage and distinguishes an inherited cap from zero", async () => {
+  const reply = orgSettingsReply({
+    settings: { modelBudgets: { org: { tokens: 12 } }, memberRunConcurrency: 0 },
+    deployment: { memberRunConcurrency: 5 },
+    effectiveModelBudgets: { org: { tokens: 12 }, member: {} },
+    modelBudgetUsage: {
+      priceCurrency: "EUR",
+      periodStart: "2026-12-01T00:00:00Z",
+      resetAt: "2027-01-01T00:00:00Z",
+      coverageStart: "2026-12-02T00:00:00Z",
+      org: {
+        tokens: "900",
+        amounts: { EUR: "1.000000000000000001" },
+        unpricedTokens: "5",
+        historicalUnknownTokens: "9",
+      },
+      member: null,
+    },
+  });
+  const calls = stubApi({
+    [`GET ${SETTINGS}`]: () => json(200, reply),
+    [`GET ${CONTRIBUTIONS}`]: () => json(200, { items: [] }),
+    [`GET ${NETWORK}`]: () => json(200, { allowances: [] }),
+    [`PATCH ${SETTINGS}`]: () => json(200, ORG_SETTINGS),
+  });
+  const { client } = await renderRouteWithCache("/settings/organization", lastStubRoutes());
+  const memberKey = keys.org("o1").memberBudget("a2");
+  const otherKey = keys.org("o2").memberBudget("a2");
+  client.setQueryData(memberKey, {});
+  client.setQueryData(otherKey, {});
+  expect(await screen.findByText("Priced usage · 1.000000000000000001 EUR")).toBeTruthy();
+  expect(screen.getByText(/5 unpriced tokens and 9 tokens/)).toBeTruthy();
+  expect(screen.getByText("Tokens · 12")).toBeTruthy();
+  const tokenLimit = screen.getByRole("textbox", { name: "Organization budget · Token limit" });
+  fireEvent.change(tokenLimit, { target: { value: "" } });
+  const cap = screen.getByRole("textbox", { name: en.modelBudgets.concurrency });
+  expect(cap).toHaveProperty("value", "0");
+  fireEvent.change(cap, { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: en.orgSettings.save }));
+  await vi.waitFor(() => expect(client.getQueryState(memberKey)?.isInvalidated).toBe(true));
+  expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({
+    modelBudgets: null,
+    memberRunConcurrency: null,
+  });
+  expect(client.getQueryState(otherKey)?.isInvalidated).toBe(false);
 });

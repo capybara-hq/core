@@ -42,6 +42,30 @@ afterAll(async () => {
 });
 
 describe("SettingsService", () => {
+  it("requires a current super admin to configure and clear live model budgets", async () => {
+    const s = settingsFor(db);
+    const accounts = accountsFor(db);
+    const person = await accounts.createLocal({
+      login: "budget-user",
+      displayName: "Member",
+      password: "correct horse battery",
+    });
+    const admin = await accounts.createLocal({
+      login: "budget-admin",
+      displayName: "Admin",
+      password: "correct horse battery",
+      superAdmin: true,
+    });
+    const modelBudgets = {
+      orgCeiling: { tokens: 0 },
+      memberDefault: { spend: { amount: "0.125", currency: "USD" } },
+    };
+    await expect(s.update({ modelBudgets }, person.id)).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    expect((await s.update({ modelBudgets }, admin.id)).modelBudgets).toEqual(modelBudgets);
+    expect((await s.update({ modelBudgets: null }, admin.id)).modelBudgets).toEqual({});
+  });
   it("默认 anyone；更新后读到新值；非法值抛 validation_failed", async () => {
     const s = settingsFor(db);
     const admin = await accountsFor(db).createLocal({
@@ -85,6 +109,7 @@ describe("SettingsService", () => {
       orgCreation: "anyone",
       runConcurrencyOverrides: {},
       uiArrangement: {},
+      modelBudgets: {},
       priceCurrency: "USD",
       sandboxLimitOverrides: {},
       subagentLimitOverrides: {},

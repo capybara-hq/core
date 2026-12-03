@@ -61,6 +61,7 @@ const HOT_APPLIERS: Record<string, (k: { log: KernelLogger }, value: unknown) =>
   "subagents.maxDepth": () => {},
   "subagents.maxConcurrentPerConversation": () => {},
   "subagents.maxDispatchesPerRun": () => {},
+  "runtime.memberRunConcurrency": () => {},
   "subagents.maxTokensPerRun": () => {},
   // The web tools read these limits through the config service on every call.
   "web.search.maxResults": () => {},

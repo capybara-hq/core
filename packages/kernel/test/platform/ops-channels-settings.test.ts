@@ -113,7 +113,8 @@ const ctxOf = (accountId: string): OperationContext => ({
 });
 const run = (id: string, input: unknown, accountId = ownerId) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctxOf(accountId)).catch((e: unknown) => {
+  const ctx = ctxOf(accountId);
+  return withOrgScope(ctx.orgId, () => o.run(o.input.parse(input), ctx)).catch((e: unknown) => {
     throw toToolError(e, (code) => nextStepFor(o.errors, code, "orgAdmin"));
   });
 };

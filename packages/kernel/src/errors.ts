@@ -740,6 +740,9 @@ export const ERROR_CODES = {
   "model.provider_not_found": 404,
   /** An extension's `ctx.models.embed` call was denied by a `model.request` policy hook. */
   "model.hook_denied": 403,
+  "model.budget_exceeded": 429,
+  "model.budget_currency_mismatch": 409,
+  "model.budget_unavailable": 503,
   "eval.result_not_found": 404,
   /**
    * A push registration names a provider that is not loaded or whose credentials do not cover

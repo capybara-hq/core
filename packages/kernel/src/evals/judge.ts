@@ -1,6 +1,11 @@
 import { isModelError, type ModelUsage } from "@capybara-hq/plugin-sdk";
 import { ApiError } from "../errors.js";
 import { ExtensionUnloadedError } from "../extensions/inflight.js";
+import {
+  type ModelBudgetErrorDetail,
+  ModelBudgetRefused,
+  type ModelBudgetSite,
+} from "../models/budget-admission.js";
 import { type ModelPurposesService, PurposeAttemptError } from "../models/purposes.js";
 import type { HookDenial, HookRunner } from "../runtime/hook-calls.js";
 import { usageTokens } from "./budget.js";
@@ -70,10 +75,13 @@ export interface JudgeVerdict {
  * `tokens` 是应计入预算的用量（解析失败 = 实际用量；请求发出后失败 = 估算；发出之前失败 = 0）。
  */
 export interface JudgeFailure {
+  message?: string;
+  budget?: ModelBudgetErrorDetail;
   error: string;
   provider?: string;
   model?: string;
   tokens: number;
+  usage?: ModelUsage;
 }
 
 const FENCE = /```[a-zA-Z]*\s*\n?([\s\S]*?)```/;
@@ -137,6 +145,7 @@ export async function judge(
     hooks?: HookRunner | undefined;
     onDenied?: (verdict: HookDenial) => Promise<void>;
     maxOutputTokens?: number;
+    budgetSite?: ModelBudgetSite;
   },
   orgId: string,
   input: { userRequest: string; baseline: string; candidate: string; rubric: string | null },
@@ -166,7 +175,11 @@ export async function judge(
         maxOutputTokens: d.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
       },
       signal,
-      { hooks: d.hooks, ...(d.onDenied && { onDenied: d.onDenied }) },
+      {
+        hooks: d.hooks,
+        ...(d.budgetSite && { budgetSite: d.budgetSite }),
+        ...(d.onDenied && { onDenied: d.onDenied }),
+      },
     );
   } catch (err) {
     // 中止（停机）：交给调用方（任务回到队列）；已发出的请求由调用方按 PurposeAttemptError 的估算计费
@@ -177,6 +190,15 @@ export async function judge(
         provider: err.provider,
         model: err.model,
         tokens: err.tokens,
+        usage: err.usage,
+      };
+    }
+    if (err instanceof ModelBudgetRefused) {
+      return {
+        error: err.code,
+        message: err.message,
+        ...(err.budgetDetail && { budget: err.budgetDetail }),
+        tokens: 0,
       };
     }
     return { error: failureCode(err), tokens: 0 };
@@ -189,6 +211,7 @@ export async function judge(
       provider: out.provider,
       model: out.model,
       tokens: usageTokens(out.usage),
+      usage: out.usage,
     };
   }
   return { ...v, provider: out.provider, model: out.model, usage: out.usage };
