@@ -1896,6 +1896,25 @@ describe("org plugin install: dependencies", () => {
     expect(await liveSkills()).toEqual([]);
   });
 
+  it("a diamond of dependencies installs its shared leaf once in the org", async () => {
+    const leaf = await skillsPlugin("diamond-leaf");
+    const leafDep = [{ name: "diamond-leaf", version: "^1.0.0" }];
+    const left = await skillsPlugin("diamond-left", leafDep);
+    const right = await skillsPlugin("diamond-right", leafDep);
+    const root = await skillsPlugin("diamond-root", [
+      { name: "diamond-left", version: "^1.0.0" },
+      { name: "diamond-right", version: "^1.0.0" },
+    ]);
+    const installed = await install(env.boss, env, root);
+    expect(installed.statusCode, installed.body).toBe(201);
+    const effects = await env.db
+      .selectFrom("plugin_installs")
+      .select("item_id")
+      .where("org_id", "=", env.orgId)
+      .execute();
+    expect(effects.map(({ item_id }) => item_id).sort()).toEqual([leaf, left, right, root].sort());
+  });
+
   it("a disabled dependency (anywhere in the tree): 409 catalog.dependency_disabled naming it", async () => {
     await skillsPlugin("leaf", undefined, { policy: "disabled" });
     await skillsPlugin("mid", [{ name: "leaf", version: "^1.0.0" }]);

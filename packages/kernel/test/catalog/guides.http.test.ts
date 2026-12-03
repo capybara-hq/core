@@ -320,6 +320,14 @@ describe("setup guides v2: rendering", () => {
       url: `/api/v1/orgs/${env.orgId}/catalog/nope/guides/demo`,
     });
     expect(notUuid.statusCode).toBe(404);
+    await env.db
+      .updateTable("catalog_items")
+      .set({ deleted_at: new Date() })
+      .where("id", "=", itemId)
+      .execute();
+    const deleted = await env.boss({ method: "GET", url: guideUrl(itemId) });
+    expect(deleted.statusCode, deleted.body).toBe(404);
+    expect(deleted.json().error.code).toBe("catalog.item_not_found");
     const unknown = await env.boss({ method: "GET", url: guideUrl(randomUUID()) });
     expect(unknown.json().error.code).toBe("catalog.item_not_found");
   });

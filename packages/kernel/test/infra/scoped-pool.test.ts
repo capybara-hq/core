@@ -1,5 +1,7 @@
 import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
-import { type Kysely, sql } from "kysely";
+import { CompiledQuery, Kysely, sql } from "kysely";
+import pg from "pg";
+import Cursor from "pg-cursor";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDb } from "../../src/db/pool.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
@@ -8,6 +10,7 @@ import {
   withOrgScope,
   withUnscopedQueryCheck,
 } from "../../src/infra/database/org-scope.js";
+import { ScopedPostgresDialect } from "../../src/infra/database/scoped-dialect.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
 
@@ -34,13 +37,14 @@ interface Settings {
 async function settings(db: Kysely<any> | KernelDb): Promise<Settings> {
   // biome-ignore lint/suspicious/noExplicitAny: the pools have no schema types
   if (db instanceof KernelDb) return settings(db.db as unknown as Kysely<any>);
-  const r = await sql<Settings>`select current_setting('capybara.org_id', true) as org,
-    current_setting('capybara.scope', true) as scope,
-    current_setting('capybara.rls', true) as rls`.execute(db);
+  const r = await sql.raw<Settings>(readSettings).execute(db);
   return r.rows[0] as Settings;
 }
 
 const none = (rls: string): Settings => ({ org: "", scope: "", rls });
+const readSettings = `select current_setting('capybara.org_id', true) as org,
+  current_setting('capybara.scope', true) as scope,
+  current_setting('capybara.rls', true) as rls`;
 
 beforeAll(async () => {
   pgc = await startTestPostgres();
@@ -95,6 +99,103 @@ describe("db.rls scoped", () => {
     });
   });
 
+  it("a physical connection retains enforcement but no scope between transactions", async () => {
+    const reserved: Settings[] = [];
+    const db = new Kysely({
+      dialect: new ScopedPostgresDialect(
+        {
+          pool: new pg.Pool({ connectionString: pgc.url, max: 1 }),
+          onReserveConnection: async (connection) => {
+            const { rows } = await connection.executeQuery<Settings>(
+              CompiledQuery.raw(readSettings),
+            );
+            if (rows[0]) reserved.push(rows[0]);
+          },
+        },
+        "enforce",
+      ),
+    });
+    pools.push(db);
+
+    expect(await asPlatform("fixture", () => settings(db))).toEqual({
+      org: "",
+      scope: "platform",
+      rls: "enforce",
+    });
+    const org = "org-'with-\\";
+    expect(await withOrgScope(org, () => db.transaction().execute((trx) => settings(trx)))).toEqual(
+      { org, scope: "org", rls: "enforce" },
+    );
+    expect(await settings(db)).toEqual(none("enforce"));
+    expect(reserved).toEqual([none("enforce"), none("enforce"), none("enforce")]);
+  });
+
+  it("clears the scope after a standalone cursor closes early", async () => {
+    const reserved: Settings[] = [];
+    const db = new Kysely({
+      dialect: new ScopedPostgresDialect(
+        {
+          pool: new pg.Pool({ connectionString: pgc.url, max: 1 }),
+          cursor: Cursor,
+          onReserveConnection: async (connection) => {
+            const { rows } = await connection.executeQuery<Settings>(
+              CompiledQuery.raw(readSettings),
+            );
+            if (rows[0]) reserved.push(rows[0]);
+          },
+        },
+        "enforce",
+        true,
+      ),
+    });
+    pools.push(db);
+    const seen: Settings[] = [];
+    await withOrgScope("org-a", async () => {
+      const source = sql.raw<Settings>(`(${readSettings} from generate_series(1, 3))`);
+      for await (const row of db.selectFrom(source.as("scope_probe")).selectAll().stream(1)) {
+        seen.push(row);
+        break;
+      }
+    });
+    expect(seen).toEqual([{ org: "org-a", scope: "org", rls: "enforce" }]);
+    expect(await settings(db)).toEqual(none("enforce"));
+    expect(reserved).toEqual([none("enforce"), none("enforce")]);
+  });
+
+  it("a failed standalone scoped statement ends its transaction before pool reuse", async () => {
+    const db = pool("enforce", 1);
+    await expect(withOrgScope("org-a", () => sql`select 1 / 0`.execute(db))).rejects.toThrow(
+      "division by zero",
+    );
+    expect(await withOrgScope("org-b", () => settings(db))).toEqual({
+      org: "org-b",
+      scope: "org",
+      rls: "enforce",
+    });
+    expect(await settings(db)).toEqual(none("enforce"));
+  });
+
+  it("discards a session whose prepared scope statement was deallocated", async () => {
+    const db = pool("enforce", 1);
+    const pid = async () =>
+      (await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(db)).rows[0]?.pid;
+    const before = await pid();
+    await sql`deallocate all`.execute(db);
+    const insert = () =>
+      sql`insert into capybara.unscoped_probe (id) values ('failed-scope')`.execute(db);
+    await expect(withOrgScope("org-a", insert)).rejects.toMatchObject({ code: "26000" });
+    const result =
+      await sql`select id from capybara.unscoped_probe where id = 'failed-scope'`.execute(db);
+    expect(result.rows).toEqual([]);
+    expect(await pid()).not.toBe(before);
+    expect(await withOrgScope("org-b", () => settings(db))).toEqual({
+      org: "org-b",
+      scope: "org",
+      rls: "enforce",
+    });
+    expect(await settings(db)).toEqual(none("enforce"));
+  });
+
   it("never leaks a scope into the next user of a pooled connection", async () => {
     // one connection: every query below reuses the same backend
     const db = pool("scoped", 1);
@@ -112,11 +213,11 @@ describe("db.rls scoped", () => {
     const db = pool("scoped", 1);
     const host = new TransactionHost(db, createLogger("error"));
     const k = new KernelDb(db, host);
-    // a session value from an earlier pool query in another org stays outside the transaction
+    // The earlier standalone transaction must have reset its scope.
     await withOrgScope("org-x", () => settings(k));
     const inside = await withOrgScope("org-a", () => host.run(() => settings(k)));
     expect(inside).toEqual({ org: "org-a", scope: "org", rls: "off" });
-    // the next pool query on the same connection writes its own (unscoped) values first
+    // The next query uses the session defaults.
     expect(await settings(k)).toEqual(none("off"));
   });
 

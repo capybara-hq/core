@@ -476,13 +476,7 @@ export class ConversationsController {
     @Param("id") id: string,
   ): Promise<{ conversation: ConversationView & { owner: PersonRef | null } }> {
     const p = requireUser(principal);
-    const conversation = await this.conversations.get(org.orgId, id, p.account.id);
-    return {
-      conversation: {
-        ...conversation,
-        owner: await this.conversations.person(conversation.accountId),
-      },
-    };
+    return { conversation: await this.conversations.getWithOwner(org.orgId, id, p.account.id) };
   }
 
   /**
@@ -503,25 +497,14 @@ export class ConversationsController {
     people: Record<string, PersonRef>;
   }> {
     const p = requireUser(principal);
-    if (q.before !== undefined) {
-      const before = q.before === "end" ? null : q.before;
-      const page = await this.conversations.listEventsBefore(
-        org.orgId,
-        id,
-        p.account.id,
-        before,
-        q.limit,
-      );
-      return { ...page, people: await this.conversations.eventPeople(page.events) };
-    }
-    const events = await this.conversations.listEvents(
+    return this.conversations.listEventsWithPeople(
       org.orgId,
       id,
       p.account.id,
-      q.after ?? 0,
-      q.limit,
+      q.before !== undefined
+        ? { before: q.before === "end" ? null : q.before, limit: q.limit }
+        : { after: q.after ?? 0, limit: q.limit },
     );
-    return { events, people: await this.conversations.eventPeople(events) };
   }
 
   /**

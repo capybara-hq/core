@@ -1400,6 +1400,16 @@ export class ConversationsService {
     return toView(row);
   }
 
+  @Transactional({ accessMode: "read only" })
+  async getWithOwner(
+    orgId: string,
+    conversationId: string,
+    viewerAccountId: string,
+  ): Promise<ConversationView & { owner: PersonRef | null }> {
+    const conversation = await this.get(orgId, conversationId, viewerAccountId);
+    return { ...conversation, owner: await this.person(conversation.accountId) };
+  }
+
   /**
    * {@link get} for a change made by a person (a message, rename, queue, model switch): a
    * sub-agent's conversation is read-only (sub-agents spec §6.1) → `conversation.read_only`.
@@ -1475,8 +1485,8 @@ export class ConversationsService {
       .$if(opts.total === true, (qb) => qb.select(sql<string>`count(*) OVER ()`.as("total_count")))
       .where("org_id", "=", orgId)
       .where("account_id", "=", accountId)
-      // 评测回放的隐藏对话（kind = 'eval'）不在「我的对话」里
-      .where("kind", "=", "chat")
+      // Keep the fixed kind literal so generic plans can use the partial chat index.
+      .where("kind", "=", sql.lit("chat"))
       .where("deleted_at", "is", null)
       .where("archived_at", opts.archived === true ? "is not" : "is", null)
       .where((eb) =>
@@ -1888,6 +1898,38 @@ export class ConversationsService {
   ): Promise<{ events: ConversationEvent[]; turnsBefore: number }> {
     await this.get(orgId, conversationId, viewerAccountId);
     return this.eventLog.readTurnPageBefore(conversationId, beforeSeq, limit, EVENTS_TURN_EXTEND);
+  }
+
+  @Transactional({ accessMode: "read only" })
+  async listEventsWithPeople(
+    orgId: string,
+    conversationId: string,
+    viewerAccountId: string,
+    page: { before: number | null; limit: number } | { after: number; limit: number },
+  ): Promise<{
+    events: ConversationEvent[];
+    turnsBefore?: number;
+    people: Record<string, PersonRef>;
+  }> {
+    const result =
+      "before" in page
+        ? await this.listEventsBefore(
+            orgId,
+            conversationId,
+            viewerAccountId,
+            page.before,
+            page.limit,
+          )
+        : {
+            events: await this.listEvents(
+              orgId,
+              conversationId,
+              viewerAccountId,
+              page.after,
+              page.limit,
+            ),
+          };
+    return { ...result, people: await this.eventPeople(result.events) };
   }
 
   /**
