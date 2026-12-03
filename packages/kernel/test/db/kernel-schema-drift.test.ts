@@ -430,11 +430,11 @@ describe("kernel-schema.ts matches the migrated database", () => {
     const declared = declaredTables();
     expect(compareOrgColumns(declared, actual)).toEqual([]);
     expect(actual.get("conversation_events")?.get("org_id")).toEqual({
-      nullable: true,
+      nullable: false,
       dataType: "text",
     });
     expect(declared.get("conversation_events")?.get("org_id")).toEqual({
-      nullable: true,
+      nullable: false,
       stringSelect: true,
     });
   });

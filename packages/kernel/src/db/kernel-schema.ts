@@ -618,8 +618,8 @@ export type ConversationKind = "chat" | "eval" | "subagent";
 /** 0006_conversations.sql: append-only conversation event log. */
 export interface ConversationEventsTable {
   conversation_id: string;
-  /** 0215: owning org (nullable during expand; populated by app and backfill before NOT NULL). */
-  org_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /** Owning org, enforced by the composite foreign key to conversations. */
+  org_id: string;
   seq: Int8;
   type: string;
   run_id: string | null;
@@ -824,8 +824,6 @@ export interface ConnectorToolsTable {
   spec_hash: string;
   status: "enabled" | "disabled" | "pending_review";
   default_policy: "allow" | "ask" | "deny";
-  /** Retained for the rc.157 rollout. The next contract drops this column. */
-  declaration_policy: ColumnType<null, never, never>;
   reviewed_at: TsNullable;
   /** 0013：工具来源（`resources` = 内核为支持 resources 的连接器补上的两个工具）。 */
   source: Generated<"connector" | "resources">;

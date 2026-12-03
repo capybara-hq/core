@@ -164,8 +164,8 @@ describe("ConversationLeakCheck", () => {
 
   it("measures 5,000 events with two values (no assertion)", async () => {
     const c = await conv();
-    await sql`INSERT INTO capybara.conversation_events (conversation_id, seq, type, payload)
-      SELECT ${c}, g, 'tool_result',
+    await sql`INSERT INTO capybara.conversation_events (conversation_id, org_id, seq, type, payload)
+      SELECT ${c}, ${orgId}, g, 'tool_result',
         jsonb_build_object('type', 'tool_result', 'output', repeat('lorem ipsum ', 80) || g)
       FROM generate_series(1, 5000) g`.execute(raw);
     const t0 = performance.now();
