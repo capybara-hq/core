@@ -457,9 +457,9 @@ describe("AuditLogService.list (org scope)", () => {
   });
 
   it("labels catalog items an org may see: the platform's, its own and shared ones", async () => {
-    const [platformItem, shared, privateItem] = [1, 2, 3].map(
-      (n) => `00000000-0000-4000-8000-00000000000${n}`,
-    );
+    const platformItem = "00000000-0000-4000-8000-000000000001";
+    const shared = "00000000-0000-4000-8000-000000000002";
+    const privateItem = "00000000-0000-4000-8000-000000000003";
     await sql`INSERT INTO capybara.orgs (id, slug, name) VALUES ('org-b', 'org-b', 'Beta')`.execute(
       raw,
     );
