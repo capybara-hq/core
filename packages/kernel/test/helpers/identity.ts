@@ -162,6 +162,7 @@ export function orgsFor(
         kind,
         stage: "pending",
         blockedReason: null,
+        scopeBoundaries: [],
         dueAt: new Date(),
         completedAt: null,
       }),

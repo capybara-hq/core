@@ -25,7 +25,7 @@ import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { modelUsageJobId, USAGE_REPORT_QUEUE } from "../../src/runtime/usage-report-jobs.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { accountsFor } from "../helpers/identity.js";
-import { PW, runConfig, startKernel, type TestKernel } from "../helpers/runs.js";
+import { gate, PW, runConfig, startKernel, type TestKernel } from "../helpers/runs.js";
 
 let pg: TestContainer;
 let redis: TestContainer;
@@ -453,6 +453,7 @@ it("erases an account while retaining another person's append-only operation his
       org_id: orgId,
       agent_id: agentId,
       account_id: author,
+      source: "web",
     })
     .execute();
   // The event containing the subject is beyond the first bounded page.
@@ -527,8 +528,8 @@ it("keeps a new incoming reference when it races the account's final delete", as
     (row) => row.progress?.historyComplete === true,
   );
 
-  const inserted = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const inserted = gate();
+  const release = gate();
   const inboxId = randomUUID();
   const write = db.transaction().execute(async (tx) => {
     await tx
@@ -544,7 +545,7 @@ it("keeps a new incoming reference when it races the account's final delete", as
         expires_at: new Date(),
       })
       .execute();
-    inserted.resolve();
+    inserted.open();
     await release.promise;
   });
   await Promise.race([inserted.promise, write]);
@@ -562,7 +563,7 @@ it("keeps a new incoming reference when it races the account's final delete", as
       )
       .toBeGreaterThan(0);
   } finally {
-    release.resolve();
+    release.open();
   }
   await write;
   expect(await attempt).toMatchObject({ code: "40001" });
@@ -597,6 +598,7 @@ it("requires separate operator evidence for the external and copied-tool blocker
       org_id: f.orgId,
       agent_id: agent,
       account_id: owner,
+      source: "web",
     })
     .execute();
   await db
