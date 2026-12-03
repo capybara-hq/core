@@ -300,7 +300,10 @@ describe("stop under a service (DV2)", () => {
         service: { home, platform: "darwin" },
         proc: Object.assign(new EventEmitter(), { pid: 4600 }) as never,
         createStaged: () =>
-          ({ binder: { recover: async () => undefined } }) as unknown as StagedDevice,
+          ({
+            binder: { recover: async () => undefined },
+            dispose: async () => {},
+          }) as unknown as StagedDevice,
         connectStaged: () => conn,
       });
       return printed.some((l) => l.includes("runs as a login service"));

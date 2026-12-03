@@ -571,32 +571,37 @@ it("a host service never reads the shared install cache", async () => {
   expect(roots.some((r) => r.includes("svc-host"))).toBe(false);
 });
 
-it("leftover host processes from a killed run are stopped at start", async () => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), "cap-left-")));
-  cleanups.push(() => rm(dir, { recursive: true, force: true }));
-  const entry = join(dir, "main.cjs");
-  await writeFile(entry, "setInterval(() => {}, 1000);\n");
-  // a host process whose program died without stopping it (no lifeline: it would stay); its
-  // command line carries its launch token, as the guard's comment does
-  const token = TOKEN_A;
-  const leftover = spawn(process.execPath, [entry, token], { detached: true, stdio: "ignore" });
-  const gone = new Promise((resolve) => leftover.once("exit", resolve));
-  cleanups.push(async () => leftover.kill("SIGKILL"));
-  const pid = leftover.pid as number;
-  const records = join(dir, "run");
-  recordHostProcess(records, KEY, { pid, pgid: pid, startMs: startOf(pid), entry, token });
-  // a record naming this live process by pid, with another token: never killed
-  recordHostProcess(records, "ext.other", {
-    pid: process.pid,
-    pgid: process.pid,
-    startMs: startOf(process.pid),
-    entry,
-    token: TOKEN_B,
-  });
-  expect(sweepHostLeftovers(records)).toEqual([pid]);
-  await gone;
-  expect(readdirSync(records)).toEqual([]);
-});
+// The real sweep reads the process table with macOS's `ps -wwE` and `kern.boottime` (host services
+// are macOS-only in v1); the fake-table tests below cover its logic on every platform.
+it.runIf(process.platform === "darwin")(
+  "leftover host processes from a killed run are stopped at start",
+  async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), "cap-left-")));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const entry = join(dir, "main.cjs");
+    await writeFile(entry, "setInterval(() => {}, 1000);\n");
+    // a host process whose program died without stopping it (no lifeline: it would stay); its
+    // command line carries its launch token, as the guard's comment does
+    const token = TOKEN_A;
+    const leftover = spawn(process.execPath, [entry, token], { detached: true, stdio: "ignore" });
+    const gone = new Promise((resolve) => leftover.once("exit", resolve));
+    cleanups.push(async () => leftover.kill("SIGKILL"));
+    const pid = leftover.pid as number;
+    const records = join(dir, "run");
+    recordHostProcess(records, KEY, { pid, pgid: pid, startMs: startOf(pid), entry, token });
+    // a record naming this live process by pid, with another token: never killed
+    recordHostProcess(records, "ext.other", {
+      pid: process.pid,
+      pgid: process.pid,
+      startMs: startOf(process.pid),
+      entry,
+      token: TOKEN_B,
+    });
+    expect(sweepHostLeftovers(records)).toEqual([pid]);
+    await gone;
+    expect(readdirSync(records)).toEqual([]);
+  },
+);
 
 it("a host child exits when its parent's lifeline closes", async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "cap-life-")));
@@ -798,31 +803,34 @@ it("explicit stop kills a SIGTERM-ignoring grandchild after the leader exits", a
   await untilGone(gc);
 });
 
-it("the start sweep kills a leftover process carrying the token after its leader is gone", async () => {
-  const { dir, entry } = await stubbornService();
-  // a host service of a run that died, started without a lifeline; then its leader dies too. Its
-  // child shows the token (macOS shows no other process's environment, so on the command line)
-  const token = TOKEN_A;
-  const leader = spawn(process.execPath, [entry, token], {
-    detached: true,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  const pid = leader.pid as number;
-  const gc = await grandchildOf(leader);
-  cleanups.push(async () => {
-    try {
-      process.kill(gc, "SIGKILL");
-    } catch {}
-  });
-  const records = join(dir, "run");
-  recordHostProcess(records, KEY, { pid, pgid: pid, startMs: startOf(pid), entry, token });
-  const exited = new Promise((resolve) => leader.once("exit", resolve));
-  process.kill(pid, "SIGKILL");
-  await exited;
-  expect(sweepHostLeftovers(records)).toEqual([gc]);
-  await untilGone(gc);
-  expect(readdirSync(records)).toEqual([]);
-});
+it.runIf(process.platform === "darwin")(
+  "the start sweep kills a leftover process carrying the token after its leader is gone",
+  async () => {
+    const { dir, entry } = await stubbornService();
+    // a host service of a run that died, started without a lifeline; then its leader dies too. Its
+    // child shows the token (macOS shows no other process's environment, so on the command line)
+    const token = TOKEN_A;
+    const leader = spawn(process.execPath, [entry, token], {
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const pid = leader.pid as number;
+    const gc = await grandchildOf(leader);
+    cleanups.push(async () => {
+      try {
+        process.kill(gc, "SIGKILL");
+      } catch {}
+    });
+    const records = join(dir, "run");
+    recordHostProcess(records, KEY, { pid, pgid: pid, startMs: startOf(pid), entry, token });
+    const exited = new Promise((resolve) => leader.once("exit", resolve));
+    process.kill(pid, "SIGKILL");
+    await exited;
+    expect(sweepHostLeftovers(records)).toEqual([gc]);
+    await untilGone(gc);
+    expect(readdirSync(records)).toEqual([]);
+  },
+);
 
 /** A record directory holding one record of `token`, started `startMs`. */
 async function recordsOf(token: string, startMs = Date.now()) {
