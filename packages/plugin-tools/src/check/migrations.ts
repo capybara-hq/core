@@ -1,6 +1,13 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { isDestructiveBody, isDestructiveSql, splitSqlStatements } from "@capybara-hq/kernel";
+import {
+  isDestructiveBody,
+  isDestructiveSql,
+  pluginSchemaName,
+  splitSqlStatements,
+} from "@capybara-hq/kernel";
+import { readSourceManifest } from "../pack/pack.js";
+import { checkMigrationSchema } from "./migration-schema.js";
 import type { Finding } from "./source.js";
 
 export type { Finding };
@@ -79,35 +86,54 @@ export function checkSql(file: string, source: string): Finding[] {
   return findings;
 }
 
-/**
- * Checks migration directories (missing ones are ignored). Rules: naming / idempotent / destructive /
- * transaction-control / do-block / migration-duplicate-number.
- */
+/** Checks migration directories whose schemas are managed by core. */
 export function checkMigrations(dirs: string[]): Finding[] {
+  return dirs.flatMap((dir) => {
+    const { findings, files } = migrationFiles(dir);
+    return [...findings, ...files.flatMap(({ file, source }) => checkSql(file, source))];
+  });
+}
+
+/** Checks plugin migrations against the schema named by their source manifest. */
+export async function checkPluginMigrations(plugins: string[]): Promise<Finding[]> {
   const findings: Finding[] = [];
-  for (const dir of dirs) {
-    if (!existsSync(dir)) continue;
-    const entries = readdirSync(dir, { withFileTypes: true })
-      .filter((e) => e.isFile())
-      .map((e) => e.name)
-      .sort();
-    findings.push(...duplicateNumbers(dir, entries));
-    for (const name of entries) {
-      const file = join(dir, name);
-      if (!NAME_RE.test(name)) {
-        findings.push({
-          file,
-          line: 1,
-          rule: "naming",
-          message:
-            "the file name must match NNNN_<snake_desc>.sql (four digits, lowercase letters / digits / underscores)",
-        });
-        continue;
-      }
-      findings.push(...checkSql(file, readFileSync(file, "utf8")));
+  for (const plugin of plugins) {
+    const migration = migrationFiles(join(plugin, "migrations"));
+    findings.push(...migration.findings);
+    if (!migration.files.length) continue;
+    const manifest = await readSourceManifest(plugin, plugin);
+    const own = pluginSchemaName(manifest.name);
+    for (const { file, source } of migration.files) {
+      findings.push(...checkSql(file, source), ...(await checkMigrationSchema(file, source, own)));
     }
   }
   return findings;
+}
+
+function migrationFiles(dir: string) {
+  const findings: Finding[] = [];
+  const files: { file: string; source: string }[] = [];
+  if (!existsSync(dir)) return { findings, files };
+  const entries = readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => entry.name)
+    .sort();
+  findings.push(...duplicateNumbers(dir, entries));
+  for (const name of entries) {
+    const file = join(dir, name);
+    if (NAME_RE.test(name)) {
+      files.push({ file, source: readFileSync(file, "utf8") });
+    } else {
+      findings.push({
+        file,
+        line: 1,
+        rule: "naming",
+        message:
+          "the file name must match NNNN_<snake_desc>.sql (four digits, lowercase letters / digits / underscores)",
+      });
+    }
+  }
+  return { findings, files };
 }
 
 /**

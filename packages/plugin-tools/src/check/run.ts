@@ -1,8 +1,7 @@
-import { join } from "node:path";
 import { checkConfigClassification } from "./config-classification.js";
 import { checkConfigForms } from "./config-forms.js";
 import { checkDeps } from "./deps.js";
-import { checkMigrations } from "./migrations.js";
+import { checkMigrations, checkPluginMigrations } from "./migrations.js";
 import { checkPluginPack } from "./plugin-pack.js";
 import { checkPluginPermissions } from "./plugin-permissions.js";
 import { checkPluginState } from "./plugin-state.js";
@@ -52,11 +51,10 @@ export function pluginChecks(scope: PluginCheckScope): NamedCheck[] {
   return [
     {
       name: "Migrations",
-      run: () =>
-        checkMigrations([
-          ...(scope.migrationDirs ?? []),
-          ...plugins.map((p) => join(p, "migrations")),
-        ]),
+      run: async () => [
+        ...checkMigrations(scope.migrationDirs ?? []),
+        ...(await checkPluginMigrations(plugins)),
+      ],
     },
     {
       name: "Dependency boundary",
