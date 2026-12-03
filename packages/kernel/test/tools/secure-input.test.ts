@@ -451,7 +451,7 @@ describe("secure input in IM", () => {
     const { actions, send } = imActions(conversationId);
     for (const action of ["approve", "deny"] as const) {
       send.mockClear();
-      await actions.handle("conn1", click(a.id, action));
+      await withOrgScope(orgId, () => actions.handle("conn1", click(a.id, action)));
       const reply = send.mock.calls[0] as unknown as [string, unknown, { text: string }];
       expect(reply[2].text).toBe("You can't handle this request.");
       expect(await statusOf(a.id)).toBe("pending");
@@ -461,7 +461,10 @@ describe("secure input in IM", () => {
   it("the IM card is the web-only bind card", async () => {
     const a = await requestSecureInput();
     const d = { db, approvals: svc() } as never;
-    expect(await personFieldsCard(d, a.id, "https://cap.example", "zh")).toEqual({
+    const card = await withOrgScope(orgId, () =>
+      personFieldsCard(d, a.id, "https://cap.example", "zh"),
+    );
+    expect(card).toEqual({
       kind: "bind",
       text: "需要在网页填写 1 项",
       url: `https://cap.example/chat/${conversationId}`,
