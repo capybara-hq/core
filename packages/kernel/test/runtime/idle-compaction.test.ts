@@ -593,7 +593,19 @@ describe("the idle compaction job", () => {
   });
 
   it("is gone when the owner's account is disabled (the idle run runs as the owner)", async () => {
-    const { conv, data } = await arm();
+    const orgId = await createOrgWithProviders(k, owner, `Acme ${++orgCount}`);
+    const agentId = await createAgent(owner, orgId, { provider: "model-fake", model: "fake-1" });
+    const conv = await createConv(owner, orgId, agentId);
+    await patchOrg(orgId, { compaction: { ...IDLE_SETTINGS, idleEnabled: false } });
+    const data: IdleCompactionJobData = {
+      mode: "compaction_model",
+      orgId,
+      conversationId: conv,
+      runId: randomUUID(),
+      armedSeq: 0,
+    };
+    // A live owner passes the liveness check and reaches the settings check.
+    expect(await fire(data)).toBe("disabled");
     await db
       .updateTable("accounts")
       .set({ status: "disabled" })
