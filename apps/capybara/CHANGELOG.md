@@ -1,5 +1,19 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.159
+
+### Minor Changes
+
+- 9b94a7a: Export kernel operational metrics over OpenTelemetry and apply a shared default request quota to authenticated principals and anonymous public API clients.
+
+### Patch Changes
+
+- Updated dependencies [67c86b1]
+- Updated dependencies [9b94a7a]
+- Updated dependencies [69ca45e]
+- Updated dependencies [9fa8212]
+  - @capybara-hq/kernel@0.1.0-rc.131
+
 ## 0.1.0-rc.158
 
 ### Patch Changes
