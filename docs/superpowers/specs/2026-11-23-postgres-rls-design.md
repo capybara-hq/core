@@ -198,12 +198,15 @@ change. The kernel sends it with `BEGIN` or with the standalone query (§5.2). A
 filters each scanned row. `rls_admits` is `STABLE` and its SQL body is eligible for inlining.
 For the conversation and event policies, the scope-setting reads are uncorrelated subqueries
 that PostgreSQL evaluates through InitPlans. Caller predicates let PostgreSQL use the existing
-indexes. The list index starts with `(org_id, account_id)`. A page of events looks up one
-globally unique conversation and a sequence range using the primary key `(conversation_id, seq)`.
-In a warm PostgreSQL 17.12 probe, moving the event policy's setting reads to InitPlans reduced
-backend CPU from 73.3 to 53.3 µs per 200-event page using the same index and returning the same
-rows. The existing helper's function attributes stay as shipped. Policy barriers can still block
-pushdown for some function predicates.
+indexes. Forced generic plans for a page of events used `conversation_events_pkey` with
+`(conversation_id, seq)` and both policy InitPlans. The conversation list keeps its fixed
+`kind = 'chat'` predicate literal so generic plans can use the partial
+`conversations_account_agent_idx`, which starts with `(org_id, account_id)`. In a scaled
+probe that restored the custom plan's buffer counts for both fixture orgs. In a warm
+PostgreSQL 17.12 probe, moving the event policy's setting reads to InitPlans reduced backend CPU
+from 73.3 to 53.3 µs per 200-event page using the same index and returning the same rows.
+The existing helper retains `STABLE PARALLEL SAFE`. Policy barriers can still block pushdown
+for some function predicates.
 
 Measurement plan, run after phase 2 and again after phase 4, against the same commit with the
 switch `off` and `enforce`:

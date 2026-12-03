@@ -1485,8 +1485,8 @@ export class ConversationsService {
       .$if(opts.total === true, (qb) => qb.select(sql<string>`count(*) OVER ()`.as("total_count")))
       .where("org_id", "=", orgId)
       .where("account_id", "=", accountId)
-      // 评测回放的隐藏对话（kind = 'eval'）不在「我的对话」里
-      .where("kind", "=", "chat")
+      // Keep the fixed kind literal so generic plans can use the partial chat index.
+      .where("kind", "=", sql.lit("chat"))
       .where("deleted_at", "is", null)
       .where("archived_at", opts.archived === true ? "is not" : "is", null)
       .where((eb) =>
