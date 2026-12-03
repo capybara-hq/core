@@ -481,6 +481,7 @@ export class PlatformPluginUpdater {
     }
     if (!UUID_RE.test(itemId)) throw itemNotFound();
     await this.assertOwnedItem(orgId, itemId);
+    // org-filter: deployment-wide impact preview for this owned plugin across its subscribers.
     const preview = await asPlatform(
       "preview the owned plugin update across affected organizations",
       async () =>
@@ -593,11 +594,12 @@ export class PlatformPluginUpdater {
     if (!UUID_RE.test(itemId)) throw itemNotFound();
     await this.authorizeOwner(orgId, actor);
     await this.assertOwnedItem(orgId, itemId);
-    return this.locked(itemId, () =>
-      asPlatform("apply the owned plugin update across affected organizations", () =>
+    return this.locked(itemId, () => {
+      // org-filter: deployment-wide update of this owned plugin and its subscribers in one transaction.
+      return asPlatform("apply the owned plugin update across affected organizations", () =>
         this.updateLocked(actor, itemId, { version, diffHash }, opts, { orgId }),
-      ),
-    );
+      );
+    });
   }
 
   /** Check ownership before widening the preview or update. The diff checks it again. */
