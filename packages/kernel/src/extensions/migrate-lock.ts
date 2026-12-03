@@ -141,7 +141,11 @@ export async function unrunMigrations(
 ): Promise<string[]> {
   if (files.length === 0) return [];
   if (!identity?.separate) return readUnrunMigrations(db, name, files);
-  const pool = extensionDbPool(identity, name, { rls: "off", connectTimeoutMs }, undefined, 1);
+  const pool = extensionDbPool(identity, name, {
+    rls: "off",
+    connectTimeoutMs,
+    extensionPoolMax: 1,
+  });
   try {
     return await readUnrunMigrations(pool, name, files);
   } finally {

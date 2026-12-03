@@ -13,14 +13,23 @@ export type ExtensionDbConnection = {
 /** Kernel-owned credentials, resolved from the canonical extension name. */
 export interface ExtensionDbIdentity {
   resolve(name: string): ExtensionDbConnection;
+  readonly sharedLogin?: string | undefined;
 }
 
 @Injectable()
 export class ConfiguredExtensionDbIdentity implements ExtensionDbIdentity {
-  readonly resolve: ExtensionDbIdentity["resolve"];
+  private readonly identity: ExtensionDbIdentity;
 
   constructor(@Inject(KernelConfigService) config: KernelConfigService) {
-    this.resolve = extensionDbIdentity(config.get().db).resolve;
+    this.identity = extensionDbIdentity(config.get().db);
+  }
+
+  get sharedLogin(): string | undefined {
+    return this.identity.sharedLogin;
+  }
+
+  resolve(name: string): ExtensionDbConnection {
+    return this.identity.resolve(name);
   }
 }
 
@@ -36,7 +45,7 @@ export function extensionDbIdentity(
     throw new Error("Invalid PostgreSQL connection URL for extensions");
   }
   if (!login) throw new Error("PostgreSQL connection needs a login");
-  return { resolve: () => ({ login, url, separate }) };
+  return { sharedLogin: separate ? login : undefined, resolve: () => ({ login, url, separate }) };
 }
 
 export function pluginSchemaName(name: string): string {
@@ -71,22 +80,47 @@ export async function assertExtensionSession(client: pg.ClientBase, login: strin
   }
 }
 
+/** A missing schema is normal before a plugin's first migration. */
+export async function assertExtensionSchemaOwner(
+  client: pg.ClientBase,
+  schema: string,
+  login: string,
+): Promise<void> {
+  const {
+    rows: [namespace],
+  } = await client.query<{ owner: string }>(
+    `select pg_catalog.pg_get_userbyid(nspowner) as owner
+     from pg_catalog.pg_namespace where nspname = $1`,
+    [schema],
+  );
+  if (namespace && namespace.owner !== login) {
+    throw new Error(
+      `Extension schema ${schema} is owned by ${namespace.owner}, expected ${login}. Run capybara migrate with the owner URL to transfer plugin schemas.`,
+    );
+  }
+}
+
 /** One small, scope-aware pool per active extension instance. The host owns its lifetime. */
 export function extensionDbPool(
   identity: ExtensionDbConnection,
   name: string,
-  config: { connectTimeoutMs?: number | undefined; rls: KernelConfig["db"]["rls"] },
+  config: {
+    connectTimeoutMs?: number | undefined;
+    rls: KernelConfig["db"]["rls"];
+    extensionPoolMax: number;
+  },
   onError?: (error: Error) => void,
-  max = 2,
 ) {
   // Names come from validated manifests. Quote regardless so review and maintenance paths are safe too.
-  const searchPath = `"${pluginSchemaName(name).replaceAll('"', '""')}", public`;
-  return createDb(identity.url, max, onError, {
+  const schema = pluginSchemaName(name);
+  const searchPath = `"${schema.replaceAll('"', '""')}", public`;
+  return createDb(identity.url, config.extensionPoolMax, onError, {
     connectTimeoutMs: config.connectTimeoutMs,
     rls: config.rls,
     closeActiveOnDestroy: true,
     onConnect: async (client) => {
       await assertExtensionSession(client, identity.login);
+      await assertExtensionSchemaOwner(client, schema, identity.login);
       await client.query("select pg_catalog.set_config('search_path', $1, false)", [searchPath]);
     },
   });

@@ -101,7 +101,7 @@ Each line is the rule you must not miss; the skill has the rest.
   RLS policy (`org_scope` through `rls_admits(org_id)`; RLS stays disabled until phase 5) in the same
   migration (`check:org-filter`). Extension schemas, objects and journals use the resolved
   extension login. The one-shot migrator validates and transfers existing schema ownership
-  under the schema migration lock. Extension migrations use their schema's own `rls_admits`.
+  under the schema migration lock. Split extension migrations provide a schema-local `rls_admits`.
   [writing-migrations](.agents/skills/writing-migrations/SKILL.md)
 - **Config:** env prefix `CAPYBARA_`, nesting with `__`, env wins. Database URLs are secret and
   non-hot. `db.url` is the runtime connection, `db.migrationUrl` is passed only to the one-shot

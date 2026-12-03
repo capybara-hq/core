@@ -12,6 +12,7 @@ The defaults of secret fields do not appear in this document.
 | `db.url` | `CAPYBARA_DB__URL` | `string` | required | no | yes | PostgreSQL runtime connection URL |
 | `db.migrationUrl` | `CAPYBARA_DB__MIGRATION_URL` | `string` | optional | no | yes | PostgreSQL owner connection URL for capybara migrate only |
 | `db.extensionsUrl` | `CAPYBARA_DB__EXTENSIONS_URL` | `string` | optional | no | yes | PostgreSQL connection URL for the shared extension login |
+| `db.extensionPoolMax` | `CAPYBARA_DB__EXTENSION_POOL_MAX` | `number` | `2` | no | no | Maximum PostgreSQL connections per active extension instance with a separate login |
 | `db.poolMax` | `CAPYBARA_DB__POOL_MAX` | `number` | `10` | no | no | Maximum PostgreSQL pool size |
 | `db.connectTimeoutMs` | `CAPYBARA_DB__CONNECT_TIMEOUT_MS` | `number` | `5000` | no | no | PostgreSQL connect timeout in milliseconds |
 | `db.idleTimeoutMs` | `CAPYBARA_DB__IDLE_TIMEOUT_MS` | `number` | `60000` | no | no | How long an idle PostgreSQL connection stays in the pool, in milliseconds |

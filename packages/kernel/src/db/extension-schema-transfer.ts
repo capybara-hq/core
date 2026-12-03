@@ -157,12 +157,13 @@ export async function transferKnownExtensionSchemas(
          union select name from capybara.extension_installs`,
       );
       const names = new Set([...declaredNames, ...registered.map((row) => row.name)]);
-      const sources = new Set([legacy.login, "capybara_extensions"]);
-      const targets = [...names].sort().flatMap((name) => {
+      const resolved = [...names].sort().map((name) => {
         if (!EXTENSION_NAME_RE.test(name)) throw new Error(`Invalid extension name: ${name}`);
-        const target = identity.resolve(name);
-        return target.separate ? [{ schema: pluginSchemaName(name), target }] : [];
+        return { schema: pluginSchemaName(name), target: identity.resolve(name) };
       });
+      const sources = new Set([legacy.login, ...resolved.map(({ target }) => target.login)]);
+      if (identity.sharedLogin !== undefined) sources.add(identity.sharedLogin);
+      const targets = resolved.filter(({ target }) => target.separate);
       const validated = new Set<string>();
       for (const { target } of targets) {
         if (validated.has(target.url)) continue;

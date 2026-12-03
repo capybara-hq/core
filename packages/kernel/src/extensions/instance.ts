@@ -413,11 +413,7 @@ export async function setupInstance(
   });
   input.onCtx?.(ctx);
   try {
-    if (input.extensionDb) {
-      await asPlatform("initialize an extension on this replica", () => manifest.setup(ctx));
-    } else {
-      await manifest.setup(ctx);
-    }
+    await asPlatform("initialize an extension on this replica", () => manifest.setup(ctx));
     ctx.sealTools();
     for (const cap of manifest.provides) {
       if (!ctx.provided.has(cap)) {

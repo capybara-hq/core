@@ -3,7 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type QueryExecutorProvider, sql } from "kysely";
 import pg from "pg";
-import { assertExtensionSession } from "./extension-db.js";
+import { assertExtensionSchemaOwner, assertExtensionSession } from "./extension-db.js";
 import { pgConnectOptions } from "./pool.js";
 
 /** 迁移文件名：`NNNN_<snake_desc>.sql`（其他文件忽略）。 */
@@ -215,6 +215,9 @@ export async function migrate(
       await client.query(`set lock_timeout = ${Math.max(1, Math.floor(opts.lockTimeoutMs))}`);
     }
     await lockMigrationSchema(client, schema, "session");
+    if (opts.extensionLogin !== undefined) {
+      await assertExtensionSchemaOwner(client, schema, opts.extensionLogin);
+    }
     if (schema === "capybara") {
       const {
         rows: [privileges],
@@ -252,13 +255,13 @@ export async function migrate(
     }
 
     const applied: string[] = [];
-    const extensionSchema = schema.startsWith("plugin_");
+
     for (const f of files) {
       if (done.has(f.name)) continue;
       try {
         await client.query("begin");
         await client.query(`set local search_path to ${ident(schema)}, public`);
-        if (extensionSchema) {
+        if (opts.extensionLogin !== undefined) {
           await client.query(`select pg_catalog.set_config('capybara.scope', 'platform', true),
             pg_catalog.set_config('capybara.org_id', '', true),
             pg_catalog.set_config('capybara.rls', 'off', true)`);

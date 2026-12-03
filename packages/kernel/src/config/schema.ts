@@ -382,6 +382,17 @@ export const KernelConfigSchema = z.strictObject({
             description: "PostgreSQL connection URL for the shared extension login",
           }),
         ),
+      extensionPoolMax: z
+        .number()
+        .int()
+        .positive()
+        .default(2)
+        .meta(
+          meta({
+            description:
+              "Maximum PostgreSQL connections per active extension instance with a separate login",
+          }),
+        ),
       poolMax: z
         .number()
         .int()
