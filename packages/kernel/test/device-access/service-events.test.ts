@@ -387,6 +387,36 @@ it("a gap is waited out one stall window, then skipped with a warning", async ()
     "late 2 settled",
   );
   expect(seen(deviceId).map((e) => e.seq)).toEqual([1, 3]);
+  expect(
+    logLines.some(
+      (l) =>
+        l.includes("device service event seq at or below the delivered cursor") &&
+        l.includes(deviceId),
+    ),
+  ).toBe(true);
+});
+
+it("refuses a seq below 1", async () => {
+  const deviceId = await deviceWithHostService();
+  await expect(report(deviceId, 0, "e0")).rejects.toThrow(/positive safe integer/);
+  expect(await rowsOf(deviceId)).toEqual([]);
+});
+
+it("keeps the events of a stopped service that delivered there, so its next start has no hole", async () => {
+  const deviceId = await deviceWithHostService();
+  await report(deviceId, 1, "e1");
+  await waitFor(async () => seen(deviceId).length === 1, 30_000, "first event delivered");
+  // the service is stopped (its placement goes) while its event 2 is still in flight
+  await db.deleteFrom("device_host_services").where("device_id", "=", deviceId).execute();
+  expect(await report(deviceId, 2, "e2")).toBe("stored");
+  // started again: its next event follows without waiting at a gap
+  await db
+    .insertInto("device_host_services")
+    .values({ org_id: orgId, device_id: deviceId, extension: EXT, service: SERVICE })
+    .execute();
+  expect(await report(deviceId, 3, "e3")).toBe("stored");
+  await waitFor(async () => seen(deviceId).length === 3, 30_000, "all delivered");
+  expect(seen(deviceId).map((e) => e.seq)).toEqual([1, 2, 3]);
 });
 
 it("a burst from one service does not delay another service's delivery", async () => {

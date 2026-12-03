@@ -126,16 +126,19 @@ export class ServiceEvents {
 
   /**
    * Stores one event `provider` reported and owes its delivery. Throws a `TypeError` for a
-   * malformed event; `not-served` when the device is not bound to `provider`; `dropped` (logged)
-   * when the service is not a host service the kernel placed on the device.
+   * malformed event (seqs start at 1); `not-served` when the device is not bound to `provider`;
+   * `dropped` (logged) when the service is not a host service the kernel placed on the device and
+   * none of its events was ever delivered there (an event of a service stopped since, still in
+   * flight or resent on a reconnect, is stored: the device numbered it, and dropping it would hold
+   * the service's next start behind the hole).
    */
   async record(provider: string, e: ServiceEventInput): Promise<ServiceEventOutcome> {
     if (typeof e?.deviceId !== "string" || e.deviceId === "")
       throw new TypeError("serviceEvent deviceId must be a device id");
     if (typeof e.service !== "string" || !DEVICE_SERVICE_ID_RE.test(e.service))
       throw new TypeError("serviceEvent service must be the service id <extension>.<service>");
-    if (!Number.isSafeInteger(e.seq) || e.seq < 0)
-      throw new TypeError("serviceEvent seq must be a non-negative safe integer");
+    if (!Number.isSafeInteger(e.seq) || e.seq < 1)
+      throw new TypeError("serviceEvent seq must be a positive safe integer (seqs start at 1)");
     if (!(e.body instanceof Uint8Array))
       throw new TypeError("serviceEvent body must be a Uint8Array");
     if (e.body.byteLength > DEVICE_SERVICE_EVENT_MAX_BODY)
@@ -176,7 +179,10 @@ export class ServiceEvents {
     return "stored";
   }
 
-  /** The insert and its owed delivery, in one transaction; false when no placement exists. */
+  /**
+   * The insert and its owed delivery, in one transaction; false when the service is neither placed
+   * on the device nor known there by a delivery cursor (it never ran there as a host service).
+   */
   @Transactional()
   private async store(d: ServiceEventsJobData, seq: number, body: Buffer): Promise<boolean> {
     const placed = await this.kdb.db
@@ -187,7 +193,16 @@ export class ServiceEvents {
       .where("extension", "=", d.extension)
       .where("service", "=", d.service)
       .executeTakeFirst();
-    if (!placed) return false;
+    const cursor = await this.kdb.db
+      .selectFrom("device_service_event_cursors")
+      .select("delivered_seq")
+      .where("org_id", "=", d.orgId)
+      .where("device_id", "=", d.deviceId)
+      .where("extension", "=", d.extension)
+      .where("service", "=", d.service)
+      .executeTakeFirst();
+    // a stopped service's events (its placement is gone) are kept once it delivered there
+    if (!placed && !cursor) return false;
     const inserted = await this.kdb.db
       .insertInto("device_service_events")
       .values({
@@ -200,7 +215,18 @@ export class ServiceEvents {
       })
       .onConflict((oc) => oc.columns(["device_id", "extension", "service", "seq"]).doNothing())
       .executeTakeFirst();
-    if (Number(inserted.numInsertedOrUpdatedRows ?? 0) === 0) {
+    const isNew = Number(inserted.numInsertedOrUpdatedRows ?? 0) > 0;
+    if (isNew && cursor && seq <= Number(cursor.delivered_seq))
+      // a new event behind the cursor (late after a gap was skipped, or a device directory
+      // restored from an older copy) is marked delivered without a handler call
+      this.log.warn("device service event seq at or below the delivered cursor; not delivered", {
+        deviceId: d.deviceId,
+        extension: d.extension,
+        service: d.service,
+        seq,
+        cursor: Number(cursor.delivered_seq),
+      });
+    if (!isNew) {
       // a resend is the same event; another body under a stored seq breaks the seq contract
       const kept = await this.kdb.db
         .selectFrom("device_service_events")
