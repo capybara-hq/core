@@ -162,7 +162,8 @@ try {
   const createFixtureOrg = async (name: string) => {
     const { org } = await req<{ org: { id: string } }>("/orgs", { name });
     await probe.query(
-      "INSERT INTO capybara.extension_org_configs (org_id, plugin, enabled) VALUES ($1, 'model-fake', true), ($1, 'tools-count', true)",
+      `INSERT INTO capybara.component_org_switches (kind, org_id, component_id, enabled)
+       VALUES ('extension', $1, 'model-fake', true), ('extension', $1, 'tools-count', true)`,
       [org.id],
     );
     const { agent } = await req<{ agent: { id: string } }>(`/orgs/${org.id}/agents`, {
