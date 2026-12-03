@@ -3,6 +3,7 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { conflictsError } from "../../src/catalog/catalog-scope.service.js";
 import { PlatformPluginUpdater } from "../../src/catalog/plugin-upgrade.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { createOrg } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
@@ -344,14 +345,16 @@ describe("themes: scope, switches, previews and the platform default", () => {
         .where("id", "=", env.orgId)
         .executeTakeFirstOrThrow();
       const updater = env.k.app.get(PlatformPluginUpdater);
-      const owner = await updater.previewForOwner(orgB, itemId, "2.0.0");
+      const owner = await withOrgScope(orgB, () => updater.previewForOwner(orgB, itemId, "2.0.0"));
       // the member of A is no member of B: B is told of nobody's pick
       expect(owner.themes).toEqual([
         { id: theme.id, orgDefaults: [{ orgId: env.orgId, orgName: org.name }], pickedBy: 0 },
       ]);
       expect(owner.orgNames?.[env.orgId]).toBe(org.name);
       // the super admin's preview counts everyone, and both hash alike (display-only narrowing)
-      const admin = await updater.preview(itemId, "2.0.0");
+      const admin = await asPlatform("preview the update as a super admin in the test", () =>
+        updater.preview(itemId, "2.0.0"),
+      );
       expect(admin.themes).toEqual([
         { id: theme.id, orgDefaults: [{ orgId: env.orgId, orgName: org.name }], pickedBy: 1 },
       ]);
