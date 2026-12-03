@@ -14,7 +14,7 @@ import { DeviceProjectFilesService } from "../../src/devices/device-project-file
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { deviceNotRunning, SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -493,7 +493,9 @@ describe("project file tokens on send", () => {
           .executeTakeFirst()
       )?.status;
     // the idle sweep as it runs a day later
-    await sandbox.suspendIdle(new Date(Date.now() + 24 * 60 * 60_000));
+    await asPlatform("Test the deployment-wide sandbox suspension sweep", () =>
+      sandbox.suspendIdle(new Date(Date.now() + 24 * 60 * 60_000)),
+    );
     expect(await status()).toBe("suspended");
     const resumes = () => machine.frames.filter((f) => f.type === "req" && f.op === "resume");
     const before = resumes().length;

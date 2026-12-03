@@ -1597,13 +1597,14 @@ describe("a template connector's editable endpoint after install", () => {
     expect(r.statusCode, r.body).toBe(200);
     // the member's token is never sent to the new url: they connect again (the connect card)
     expect((await memberView()).credential).toEqual({ ownership: "personal", status: "missing" });
-    const injected = await env.k.app
-      .get(Credentials)
-      .injection(env.orgId, pat, { type: "bearer", ownership: "personal" }, env.memId)
-      .then(
-        () => "sent",
-        (e: unknown) => (e as Error).name,
-      );
+    const injected = await withOrgScope(env.orgId, () =>
+      env.k.app
+        .get(Credentials)
+        .injection(env.orgId, pat, { type: "bearer", ownership: "personal" }, env.memId),
+    ).then(
+      () => "sent",
+      (e: unknown) => (e as Error).name,
+    );
     expect(injected).toBe("CredentialMissing");
     expect(env.mcp.requests.length).toBe(before);
     // an org static credential is the org's own choice for the new url: kept

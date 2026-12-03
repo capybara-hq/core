@@ -720,17 +720,19 @@ describe("Conversation permission profiles", () => {
       availability: { state: "unsupported" },
     });
     await expect(
-      k.app.get(SandboxOperationAuthority).resolve(
-        {
-          orgId,
-          deviceId,
-          holderConversationId: id,
-          actor: { accountId: owner.id, conversationId: id },
-        },
-        "readFile",
-        new AbortController().signal,
+      withOrgScope(orgId, () =>
+        k.app.get(SandboxOperationAuthority).resolve(
+          {
+            orgId,
+            deviceId,
+            holderConversationId: id,
+            actor: { accountId: owner.id, conversationId: id },
+          },
+          "readFile",
+          new AbortController().signal,
+        ),
       ),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: "device.not_found" });
   });
   it("profile migrations are idempotent and never widen existing device ceilings", async () => {
     const req = await session("owner"),

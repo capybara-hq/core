@@ -334,7 +334,7 @@ describe("a fresh deployment", () => {
         .where("org_id", "=", orgId)
         .execute(),
     ).toEqual([]);
-    const enabled = await k.app.get(ExtensionHost).enabledPlugins(orgId);
+    const enabled = await withOrgScope(orgId, () => k.app.get(ExtensionHost).enabledPlugins(orgId));
     expect(enabled.has("alpha")).toBe(true);
     expect(enabled.has("beta")).toBe(false);
     const list = await admin({ method: "GET", url: `/api/v1/orgs/${orgId}/extensions` });
@@ -1612,7 +1612,10 @@ describe("a builtin entry", () => {
           .where("plugin", "=", "eta")
           .execute(),
       ).toEqual([]);
-      expect((await k.app.get(ExtensionHost).enabledPlugins(orgId)).has("eta")).toBe(true);
+      const enabled = await withOrgScope(orgId, () =>
+        k.app.get(ExtensionHost).enabledPlugins(orgId),
+      );
+      expect(enabled.has("eta")).toBe(true);
       expect(await isExtensionEnabled(db, orgId, "eta")).toBe(true);
       expect(await enabledExtensionsByOrg(db).execute()).toContainEqual({
         org_id: orgId,
