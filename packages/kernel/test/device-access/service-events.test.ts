@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { getQueueToken } from "@nestjs/bullmq";
+import type { Queue } from "bullmq";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -152,6 +154,20 @@ const rowsOf = (deviceId: string) =>
 const seen = (deviceId: string): FakeServiceEvent[] =>
   fakeServiceEvents().filter((e) => e.deviceId === deviceId);
 
+/**
+ * Waits until `count` events of `deviceId` are marked delivered in PostgreSQL (both the event
+ * rows' `delivered_at` and the service's cursor have committed, not just the handler's start).
+ */
+const waitDelivered = (deviceId: string, count: number, label: string, timeoutMs = 30_000) =>
+  waitFor(
+    async () => {
+      const rows = await rowsOf(deviceId);
+      return rows.length === count && rows.every((r) => r.delivered_at !== null);
+    },
+    timeoutMs,
+    label,
+  );
+
 /** Lets the held deliveries go: the owed rows due now, then the relay pass until none is left. */
 async function release(): Promise<void> {
   holdDeliveries = false;
@@ -193,7 +209,7 @@ it("delivers events in seq order to the handler", async () => {
   expect(seen(deviceId)).toEqual([]);
 
   await release();
-  await waitFor(async () => seen(deviceId).length === 3, 30_000, "three events delivered");
+  await waitDelivered(deviceId, 3, "three events delivered");
   expect(seen(deviceId)).toEqual(
     [1, 2, 3].map((seq) => ({ orgId, deviceId, accountId: ownerId, seq, body: `e${seq}` })),
   );
@@ -302,7 +318,7 @@ it("the sweep deletes delivered events past their 7 days and keeps the rest", as
 it("a later seq waits for a missing earlier seq", async () => {
   const deviceId = await deviceWithHostService();
   await report(deviceId, 1, "e1");
-  await waitFor(async () => seen(deviceId).length === 1, 30_000, "first event delivered");
+  await waitDelivered(deviceId, 1, "first event delivered");
   // 2 is not stored yet (the provider did not get it, or failed to store it): 3 waits
   await report(deviceId, 3, "e3");
   await waitFor(
@@ -316,7 +332,7 @@ it("a later seq waits for a missing earlier seq", async () => {
   expect(seen(deviceId).map((e) => e.seq)).toEqual([1]);
   // the device resends 2 (never acknowledged): 2 then 3
   await report(deviceId, 2, "e2");
-  await waitFor(async () => seen(deviceId).length === 3, 30_000, "the run delivered");
+  await waitDelivered(deviceId, 3, "the run delivered");
   expect(seen(deviceId).map((e) => e.seq)).toEqual([1, 2, 3]);
 });
 
@@ -343,7 +359,8 @@ it("an event whose delivery exhausted its retries is delivered by the sweep", as
   expect((await sweep.runOnce()).resumed).toBeGreaterThanOrEqual(1);
   expect(stallLines()).toBe(1);
   await drainOutbox(k.app, { queue: SERVICE_EVENTS_QUEUE });
-  await waitFor(async () => seen(deviceId).length === 1, 30_000, "delivered by the sweep's job");
+  await waitDelivered(deviceId, 1, "delivered by the sweep's job");
+  expect(seen(deviceId).map((e) => e.seq)).toEqual([1]);
   expect((await rowsOf(deviceId))[0]?.delivered_at).not.toBeNull();
   // delivered: a later sweep neither owes it nor logs it again
   await sweep.runOnce();
@@ -353,7 +370,7 @@ it("an event whose delivery exhausted its retries is delivered by the sweep", as
 it("a gap is waited out one stall window, then skipped with a warning", async () => {
   const deviceId = await deviceWithHostService();
   await report(deviceId, 1, "e1");
-  await waitFor(async () => seen(deviceId).length === 1, 30_000, "first event delivered");
+  await waitDelivered(deviceId, 1, "first event delivered");
   // 2 never arrives (the device lost it); 3 waits behind the gap until its window passed
   await report(deviceId, 3, "e3");
   await waitFor(
@@ -372,7 +389,7 @@ it("a gap is waited out one stall window, then skipped with a warning", async ()
     .execute();
   await k.app.get(ServiceEventSweepJob).runOnce();
   await drainOutbox(k.app, { queue: SERVICE_EVENTS_QUEUE });
-  await waitFor(async () => seen(deviceId).length === 2, 30_000, "3 delivered past the gap");
+  await waitDelivered(deviceId, 2, "3 delivered past the gap");
   expect(seen(deviceId).map((e) => e.seq)).toEqual([1, 3]);
   expect(
     logLines.some(
@@ -381,11 +398,7 @@ it("a gap is waited out one stall window, then skipped with a warning", async ()
   ).toBe(true);
   // 2 arriving late is below the cursor: marked delivered, never handed on out of order
   await report(deviceId, 2, "e2");
-  await waitFor(
-    async () => (await rowsOf(deviceId)).every((r) => r.delivered_at !== null),
-    30_000,
-    "late 2 settled",
-  );
+  await waitDelivered(deviceId, 3, "late 2 settled");
   expect(seen(deviceId).map((e) => e.seq)).toEqual([1, 3]);
   expect(
     logLines.some(
@@ -405,7 +418,7 @@ it("refuses a seq below 1", async () => {
 it("keeps the events of a stopped service that delivered there, so its next start has no hole", async () => {
   const deviceId = await deviceWithHostService();
   await report(deviceId, 1, "e1");
-  await waitFor(async () => seen(deviceId).length === 1, 30_000, "first event delivered");
+  await waitDelivered(deviceId, 1, "first event delivered");
   // the service is stopped (its placement goes) while its event 2 is still in flight
   await db.deleteFrom("device_host_services").where("device_id", "=", deviceId).execute();
   expect(await report(deviceId, 2, "e2")).toBe("stored");
@@ -415,7 +428,7 @@ it("keeps the events of a stopped service that delivered there, so its next star
     .values({ org_id: orgId, device_id: deviceId, extension: EXT, service: SERVICE })
     .execute();
   expect(await report(deviceId, 3, "e3")).toBe("stored");
-  await waitFor(async () => seen(deviceId).length === 3, 30_000, "all delivered");
+  await waitDelivered(deviceId, 3, "all delivered");
   expect(seen(deviceId).map((e) => e.seq)).toEqual([1, 2, 3]);
 });
 
@@ -433,12 +446,62 @@ it("a burst from one service does not delay another service's delivery", async (
     for (let seq = 1; seq <= 12; seq++) await report(busy, seq, `b${seq}`);
     await waitFor(async () => seen(busy).length === 1, 30_000, "busy service held");
     await report(other, 1, "o1");
-    await waitFor(async () => seen(other).length === 1, 5_000, "the other service delivered");
+    await waitDelivered(other, 1, "the other service delivered", 5_000);
     expect(seen(busy).map((e) => e.seq)).toEqual([1]);
   } finally {
     open();
   }
   // the holder goes on through the burst once its handler resolves
-  await waitFor(async () => seen(busy).length === 12, 30_000, "burst delivered");
+  await waitDelivered(busy, 12, "burst delivered");
   expect(seen(busy).map((e) => e.seq)).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
+});
+
+it("deleting a device while delivery is marking an event delivered does not deadlock", async () => {
+  const queue = k.app.get<Queue>(getQueueToken(SERVICE_EVENTS_QUEUE));
+  // Exercises both the first-cursor insert path (seq 1) and the existing-cursor update path
+  // (seq 2): releasing the handler gate immediately races markDelivered against DELETE FROM devices.
+  for (const existingCursor of [false, true]) {
+    const deviceId = await deviceWithHostService();
+    const targetSeq = existingCursor ? 2 : 1;
+    if (existingCursor) {
+      await report(deviceId, 1, "e1");
+      await waitDelivered(deviceId, 1, "cursor row created");
+    }
+    let open: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    setFakeServiceEventGate((e) =>
+      e.deviceId === deviceId && e.seq === targetSeq ? gate : undefined,
+    );
+    try {
+      await report(deviceId, targetSeq, `e${targetSeq}`);
+      await waitFor(
+        async () => seen(deviceId).length === targetSeq,
+        30_000,
+        `seq ${targetSeq} entered handler`,
+      );
+      open();
+      await db.deleteFrom("devices").where("id", "=", deviceId).execute();
+    } finally {
+      open();
+      setFakeServiceEventGate(undefined);
+    }
+    const jobId = serviceEventsJobId(
+      { orgId, deviceId, extension: EXT, service: SERVICE },
+      targetSeq,
+    );
+    await waitFor(
+      async () => (await queue.getActiveCount()) === 0,
+      30_000,
+      `seq ${targetSeq} delivery job settled`,
+    );
+    expect(await queue.getJob(jobId)).toBeUndefined();
+    expect(await rowsOf(deviceId)).toEqual([]);
+    expect(
+      logLines.some(
+        (l) => l.includes("device service event delivery failed") && l.includes(deviceId),
+      ),
+    ).toBe(false);
+  }
 });
