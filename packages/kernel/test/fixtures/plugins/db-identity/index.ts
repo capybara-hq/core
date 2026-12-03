@@ -56,9 +56,9 @@ export default defineExtension({
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
         defaultPolicy: "allow",
       },
-      async (_input, call) => {
+      async () => {
         const text = await observe("tool");
-        await ctx.queue.add("scope-probe", { orgId: call.orgId });
+        await ctx.queue.add("scope-probe", { orgId: "untrusted-payload-org" });
         return { content: [{ type: "text", text }] };
       },
     );

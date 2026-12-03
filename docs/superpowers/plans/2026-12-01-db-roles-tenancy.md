@@ -171,6 +171,10 @@ before finalizing the list.
       worker, context and lifecycle cleanup hooks, and todo's conversation tool and UI hooks
       for current lists and snapshots. Prove expected work completes in each org and an
       operation scoped to one org cannot read, update or clean up the sibling's rows.
+- [ ] Before enabling device-local RLS, release and pin a provider that uses the authenticated
+      organization from the hello connection metadata in its first connection write. Resolve
+      any outstanding unowned rows before forcing the policy, then prove the real handshake
+      succeeds and a sibling organization cannot read or update the connection.
 - [ ] Resolve indirect ownership before activating RLS: memory's `memory_links` and
       `memory_neighbors`, device-local's `bindings`, and todo's `todos`. For each, either
       add and backfill `org_id` with an RLS policy or document and test how every read and

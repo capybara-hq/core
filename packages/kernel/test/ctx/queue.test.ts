@@ -1,6 +1,9 @@
 import { startTestRedis } from "@capybara-hq/testing";
+import { Queue } from "bullmq";
+import { Redis } from "ioredis";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createQueue } from "../../src/ctx/queue.js";
+import { asPlatform, currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 
 let box: Awaited<ReturnType<typeof startTestRedis>>;
 const queues: Array<{ close(): Promise<void> }> = [];
@@ -37,6 +40,40 @@ describe("ctx.queue", () => {
     await q.add("work", { n: 1 });
     await until(() => got.length === 1);
     expect(got[0]).toEqual({ n: 1 });
+  });
+
+  it("uses the enqueue scope across replicas and ignores extension data and options", async () => {
+    const producer = mk("q-scope", false);
+    const consumer = mk("q-scope");
+    const received = new Map<string, ReturnType<typeof currentScope>>();
+    consumer.define<{ id: string; orgId: string }>("work", async (data) => {
+      expect(data.orgId).toBe("org-b");
+      received.set(data.id, currentScope());
+    });
+    const opts = { jobId: "scoped", capybaraScope: { kind: "org", orgId: "org-b" } };
+    await withOrgScope("org-a", () => producer.add("work", { id: "org", orgId: "org-b" }, opts));
+    await asPlatform("Sweep all organizations", () =>
+      producer.add("work", { id: "platform", orgId: "org-b" }),
+    );
+    await producer.add("work", { id: "unscoped", orgId: "org-b" });
+
+    const redis = new Redis(box.url);
+    const legacy = new Queue("cap.q-scope.work", { connection: redis });
+    try {
+      await legacy.add("work", { id: "legacy", orgId: "org-b" });
+      await until(() => received.size === 4);
+      expect(received).toEqual(
+        new Map<string, ReturnType<typeof currentScope>>([
+          ["org", { kind: "org", orgId: "org-a" }],
+          ["platform", { kind: "platform", reason: "Sweep all organizations" }],
+          ["unscoped", undefined],
+          ["legacy", undefined],
+        ]),
+      );
+    } finally {
+      await legacy.close();
+      await redis.quit();
+    }
   });
 
   it("delayMs：400ms 内未执行，1s 内执行", async () => {

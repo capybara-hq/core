@@ -334,10 +334,11 @@ Made while building phases 2–3 (within the decisions above):
   starts); `OrgGuard` binds the guarded org, `AuthGuard` binds platform on a `@SuperAdmin` route
   without `@OrgAction`, and an extension route binds its caller's org (or platform for a super
   admin's embed). A Nest guard cannot wrap the handler in an ALS run, hence the slot.
-- **Platform is never a silent fallback** (security review of phase 2): `runJob` scopes a job to
-  its data's `orgId` when present. A queue whose work is deployment-wide declares its reason
-  through `runJob(…, { platform: reason })` (maintenance, plugin scope sync, extension lifecycle
-  hooks). Run, title, suggestion, and channel deliver/resume payloads use stable identifiers.
+- **Platform is never a silent fallback**: `runJob` can derive scope from a kernel-owned
+  payload's `orgId`. A deployment-wide kernel queue declares its reason through
+  `runJob(…, { platform: reason })`. Extension queues instead restore the enqueue scope from
+  kernel-owned options. They ignore scope claims in job data, and legacy jobs without a recorded
+  scope run unscoped. Run, title, suggestion, and channel deliver/resume payloads use stable identifiers.
   Their consumers begin with a platform lookup that returns only the org of the conversation or
   connection, then enter that org scope for the work. A missing row leaves the job with no work.
   Other jobs and callbacks that outlive their registrant start with no inherited scope; this
