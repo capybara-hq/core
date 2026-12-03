@@ -1,0 +1,81 @@
+import { Inject, Injectable, Module } from "@nestjs/common";
+import { z } from "zod";
+import { ConversationsModule } from "../conversations/conversations.module.js";
+import { DevicesModule } from "../devices/devices.module.js";
+import { BlobObjectsModule } from "../files/blob-objects.js";
+import { BlobSweepModule } from "../files/blob-sweep.job.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
+import { OrgLockModule } from "../orgs/org-lock.js";
+import { RetentionReportObligationsModule } from "../retention/report-obligations.js";
+import { StorageModule } from "../storage/storage.module.js";
+import { AccountErasure } from "./account-worker.js";
+import { AccountDeviceCleanup } from "./device-cleanup.js";
+import { ErasureModule } from "./erasure.module.js";
+import { parseErasureGeneration } from "./jobs.js";
+import { OrgErasure } from "./org-worker.js";
+import { ErasureRequests } from "./requests.js";
+
+@Injectable()
+export class ErasureWorker {
+  constructor(
+    @Inject(KernelConfigService) private readonly config: KernelConfigService,
+    @Inject(ErasureRequests) private readonly requests: ErasureRequests,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(OrgErasure) private readonly orgs: OrgErasure,
+    @Inject(AccountErasure) private readonly accounts: AccountErasure,
+  ) {}
+
+  async run(requestId: unknown, jobId: string | undefined) {
+    const settings = this.config.get().retention;
+    if (!settings.erasureEnabled || !settings.destructiveEnabled) return;
+    const id = z.uuid().safeParse(requestId);
+    if (!id.success) return;
+    const generation = parseErasureGeneration(id.data, jobId);
+    if (generation === undefined) return;
+    const owner = await this.requests.resolveOwner(id.data);
+    if (!owner) return;
+    const orgId = owner.org_id;
+    const process = async () => {
+      try {
+        if (orgId === null) await this.accounts.run(id.data, generation);
+        else await this.orgs.run(id.data, generation, orgId);
+      } catch (error) {
+        await this.recordFailure(id.data, generation);
+        throw error;
+      }
+    };
+    if (orgId === null) await asPlatform("process a deployment account erasure request", process);
+    else await withOrgScope(orgId, process);
+  }
+
+  @Transactional()
+  private async recordFailure(id: string, generation: number) {
+    const work = await this.requests.claim(id, generation);
+    if (!work || work.stage === "done") return;
+    await this.requests.advance(
+      work,
+      work.stage,
+      "processing-failed",
+      new Date(Date.now() + 300_000),
+    );
+  }
+}
+
+@Module({
+  imports: [
+    ErasureModule,
+    DevicesModule,
+    ConversationsModule,
+    BlobObjectsModule,
+    BlobSweepModule,
+    RetentionReportObligationsModule,
+    OrgLockModule,
+    StorageModule,
+  ],
+  providers: [ErasureWorker, OrgErasure, AccountErasure, AccountDeviceCleanup],
+  exports: [ErasureWorker],
+})
+export class ErasureWorkerModule {}

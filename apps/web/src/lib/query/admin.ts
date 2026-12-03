@@ -1,11 +1,13 @@
 import type { QueryClient } from "@tanstack/react-query";
 import {
   type DeploymentSettingsPatch,
+  getAccountErasure,
   getAdminAttention,
   getAdminHealth,
   getAdminOverview,
   getAdminUsage,
   getDeploymentSettings,
+  getErasureRequest,
   listAdminAccounts,
   listAdminOrgs,
   listOutboxDead,
@@ -118,6 +120,12 @@ export const adminAccountsQuery = (after?: string) =>
     fn: () => listAdminAccounts(after),
     freshness: "deployment",
   });
+
+export const accountErasureQuery = (id: string) =>
+  defineQuery({ key: d().accountErasure(id), fn: () => getAccountErasure(id), freshness: "live" });
+
+export const erasureRequestQuery = (id: string) =>
+  defineQuery({ key: d().erasureRequest(id), fn: () => getErasureRequest(id), freshness: "live" });
 
 /** The deployment's orgs (`{ orgs }`). */
 export const adminOrgsQuery = () =>

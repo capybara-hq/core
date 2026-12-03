@@ -1,4 +1,5 @@
 import { Inject, Injectable, Module } from "@nestjs/common";
+import { sql } from "kysely";
 import type { ConversationEvent } from "../conversations/events.js";
 import { UsageSubscribers, UsageSubscribersModule } from "../extensions/usage-subscribers.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -85,8 +86,17 @@ export class UsageReportJobs {
   /** Owes the delivery of one `model_usage` row (job `usage-model-<rowId>`). */
   @Transactional({ propagation: "mandatory" })
   async oweModelUsage(usageId: string, orgId: string): Promise<void> {
-    if (!(await this.subscribers.any())) return;
-    await this.owe(orgId, modelUsageJobId(usageId), { usageId });
+    if (await this.subscribers.any()) {
+      await this.owe(orgId, modelUsageJobId(usageId), { usageId });
+    } else if (this.config.get().retention.erasureEnabled) {
+      // Erasure must distinguish an intentionally unreported row from a lost legacy delivery.
+      await this.kdb
+        .updateTable("model_usage")
+        .set({ reported_at: sql<Date>`now()` })
+        .where("org_id", "=", orgId)
+        .where("id", "=", usageId)
+        .execute();
+    }
   }
 
   private async owe(orgId: string, jobId: string, data: UsageReportJob) {

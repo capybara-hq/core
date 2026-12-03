@@ -1147,6 +1147,28 @@ export class ConversationsService {
     await this.tombstone(orgId, conversationId, accountId, subject);
   }
 
+  /** Tombstones one root inside a fenced org or account erasure transaction. */
+  @Transactional({ propagation: "mandatory" })
+  async tombstoneForErasure(
+    orgId: string,
+    rootId: string,
+    accountId: string,
+    inaccessibleSince: Date,
+  ): Promise<boolean> {
+    const subject = await this.deletionSubject(orgId, rootId);
+    if (subject.rootConversationId !== rootId) return false;
+    const changed = await this.markDeleted(
+      orgId,
+      rootId,
+      accountId,
+      subject,
+      undefined,
+      inaccessibleSince,
+    );
+    if (changed) afterCommit(() => this.eventLog.publishChanged(rootId, "deleted"));
+    return changed;
+  }
+
   /** Re-admit an expiry candidate found by a sweep. The root may already have disappeared. */
   async expireForRetention(
     orgId: string,
@@ -1265,6 +1287,7 @@ export class ConversationsService {
     accountId: string,
     locked: { orgId: string; rootConversationId: string; deviceId?: string },
     expiry?: { cutoff: Date; days: number | null; admitted: boolean },
+    erasedAt?: Date,
   ): Promise<boolean> {
     if (expiry && !expiry.admitted) return false;
     await this.ceilings.lock(locked, "root");
@@ -1278,7 +1301,7 @@ export class ConversationsService {
       .forUpdate()
       .executeTakeFirst();
     if (!row) {
-      if (expiry) return false;
+      if (expiry || erasedAt) return false;
       throw notFound();
     }
     // The prelude locked this authority. Recheck the subject before revoking it.
@@ -1287,7 +1310,7 @@ export class ConversationsService {
       subject.rootConversationId !== locked.rootConversationId ||
       subject.deviceId !== locked.deviceId
     ) {
-      if (expiry) return false;
+      if (expiry || erasedAt) return false;
       throw new ApiError("conflict", "The conversation's device changed; retry the deletion");
     }
     if (expiry) {
@@ -1303,7 +1326,7 @@ export class ConversationsService {
     );
     await this.db
       .updateTable("conversations")
-      .set({ deleted_at: sql<Date>`now()` })
+      .set({ deleted_at: erasedAt ?? sql<Date>`now()` })
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
       .execute();

@@ -1,10 +1,10 @@
 import type { ObjectHead } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Module } from "@nestjs/common";
 import { sql } from "kysely";
 import type { BlobStatus } from "../db/kernel-schema.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
-import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
+import { asPlatform, currentScope, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
@@ -13,6 +13,7 @@ import { LockedCron } from "../infra/schedule/locked-cron.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { revokeSharesIn } from "../shares/revoke.js";
+import { StorageModule } from "../storage/storage.module.js";
 import { StorageService } from "../storage/storage.service.js";
 import { oweBlobDelete } from "./blob-objects.js";
 import { blobUnreferenced } from "./blob-references.js";
@@ -62,6 +63,7 @@ export interface BlobSweepResult {
 interface ReleaseKind {
   statuses: readonly BlobStatus[];
   olderThanHours: number;
+  verifyForeignReferences?: true;
 }
 
 const UNREFERENCED: ReleaseKind = {
@@ -170,6 +172,50 @@ export class BlobSweepJob {
     }
   }
 
+  /** One bounded file and blob sweep for a tombstoned org after its recovery hold. */
+  @Transactional()
+  async sweepFencedOrgBatch(
+    orgId: string,
+    cutoff: Date,
+  ): Promise<{
+    filesDeleted: number;
+    blobsReleased: number;
+    blocked?: "foreign-file-reference" | "foreign-blob-reference";
+  }> {
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== orgId)
+      throw new Error("An erasure blob sweep requires the organization scope");
+    const fenced = await this.db
+      .selectFrom("orgs")
+      .select("id")
+      .where("id", "=", orgId)
+      .where("deleted_at", "is not", null)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (!fenced) throw new Error("Organization must be fenced for erasure");
+
+    const files = await this.deleteFilesBefore(orgId, sql<Date>`${cutoff}`, true);
+    const filesDeleted = files.deleted;
+    if (files.blocked) return { filesDeleted, blobsReleased: 0, blocked: files.blocked };
+    const blobs = await this.releaseBatch(
+      orgId,
+      { statuses: ["ready", "gone", "pending"], olderThanHours: 0, verifyForeignReferences: true },
+      null,
+    );
+    if (blobs.blocked) return { filesDeleted, blobsReleased: 0, blocked: blobs.blocked };
+    if (!filesDeleted && !blobs.released) {
+      // The normal sweep skips fenced orgs. Re-owe interrupted deletions under the same job IDs.
+      // Let the erasure worker defer until these jobs settle instead of spinning on them.
+      const deleting = await this.releaseBatch(
+        orgId,
+        { statuses: ["deleting"], olderThanHours: 0, verifyForeignReferences: true },
+        null,
+      );
+      if (deleting.blocked) return { filesDeleted, blobsReleased: 0, blocked: deleting.blocked };
+    }
+    return { filesDeleted, blobsReleased: blobs.released };
+  }
+
   /** Step 2 or 3 for one org, batch by batch along the blob ids. */
   private async releaseAll(
     orgId: string,
@@ -195,9 +241,17 @@ export class BlobSweepJob {
    */
   @Transactional()
   async deleteExpiredFiles(orgId: string): Promise<number> {
-    const trx = this.db.db;
     const days = this.config.get().files.deletedRetentionDays;
-    const cutoff = sql<Date>`now() - make_interval(days => ${days})`;
+    return (await this.deleteFilesBefore(orgId, sql<Date>`now() - make_interval(days => ${days})`))
+      .deleted;
+  }
+
+  private async deleteFilesBefore(
+    orgId: string,
+    cutoff: ReturnType<typeof sql<Date>>,
+    verifyForeignReferences = false,
+  ): Promise<{ deleted: number; blocked?: "foreign-file-reference" }> {
+    const trx = this.db.db;
     const claimed = await trx
       .selectFrom("files")
       .select("id")
@@ -209,8 +263,20 @@ export class BlobSweepJob {
       .forUpdate()
       .skipLocked()
       .execute();
-    if (claimed.length === 0) return 0;
+    if (claimed.length === 0) return { deleted: 0 };
     const ids = claimed.map((r) => r.id);
+    if (verifyForeignReferences) {
+      // org-filter: deployment-wide read of incoming references to already locked candidate files.
+      const conflict = await asPlatform("check for foreign references to erased files", () =>
+        sql`SELECT FROM capybara.conversation_files WHERE org_id <> ${orgId}
+          AND file_id = ANY(${ids}::text[])
+          UNION ALL SELECT FROM capybara.file_shares WHERE org_id <> ${orgId}
+          AND (source_file_id = ANY(${ids}::text[]) OR file_id = ANY(${ids}::text[])) LIMIT 1`.execute(
+          trx,
+        ),
+      );
+      if (conflict.rows.length) return { deleted: 0, blocked: "foreign-file-reference" };
+    }
     await revokeSharesIn(trx, { orgId, fileIds: ids }, "file_deleted");
     const rows = await trx
       .deleteFrom("files")
@@ -219,7 +285,7 @@ export class BlobSweepJob {
       .where("status", "=", "deleted")
       .returning("id")
       .execute();
-    return rows.length;
+    return { deleted: rows.length };
   }
 
   /**
@@ -232,7 +298,7 @@ export class BlobSweepJob {
     orgId: string,
     kind: ReleaseKind,
     after: string | null,
-  ): Promise<{ released: number; last: string | null }> {
+  ): Promise<{ released: number; last: string | null; blocked?: "foreign-blob-reference" }> {
     const trx = this.db.db;
     const old = sql<Date>`now() - make_interval(hours => ${kind.olderThanHours})`;
     const candidates = await trx
@@ -249,6 +315,18 @@ export class BlobSweepJob {
       .skipLocked()
       .execute();
     if (candidates.length === 0) return { released: 0, last: null };
+    if (kind.verifyForeignReferences) {
+      const ids = candidates.map(({ id }) => id);
+      // org-filter: deployment-wide read of incoming references to already locked candidate blobs.
+      const conflict = await asPlatform("check for foreign references to erased blobs", () =>
+        sql`SELECT FROM capybara.files WHERE org_id <> ${orgId} AND blob_id = ANY(${ids}::text[])
+          UNION ALL SELECT FROM capybara.file_shares WHERE org_id <> ${orgId}
+          AND blob_id = ANY(${ids}::text[]) LIMIT 1`.execute(trx),
+      );
+      if (conflict.rows.length)
+        return { released: 0, last: null, blocked: "foreign-blob-reference" };
+    }
+
     // a statement of its own (READ COMMITTED: a fresh snapshot): a reference committed after the
     // claim's snapshot but before its row lock is seen here and keeps the blob
     const released = await trx
@@ -372,3 +450,6 @@ export class BlobSweepJob {
     return { reowed: freeIds.size, restored };
   }
 }
+
+@Module({ imports: [StorageModule], providers: [BlobSweepJob], exports: [BlobSweepJob] })
+export class BlobSweepModule {}

@@ -4580,7 +4580,9 @@
             "live_conversation": "The conversation is still active",
             "tree_obligation": "Conversation deletion is waiting for related work",
             "dependent_cleanup": "Dependent records still need cleanup",
-            "processing_failed": "Retention processing failed"
+            "processing_failed": "Retention processing failed",
+            "external-cleanup-unverified": "External cleanup needs verification",
+            "catalog-or-tool-ownership-unverified": "Catalog or tool ownership needs verification"
           }
         },
         "noReplicas": {
@@ -4771,6 +4773,7 @@
         "accountCreated": "Created an account",
         "accountUpdated": "Updated an account",
         "accountProfileUpdated": "Edited their profile",
+        "erasureExternalVerified": "Verified external cleanup for an erasure request",
         "authAppAuthorized": "Allowed an app to sign in",
         "authAppSignedIn": "An app signed in",
         "platformIconUpdated": "Changed the platform icon",
@@ -4960,6 +4963,22 @@
         "automationOfferDeclined": "Declined offered work"
       }
     },
+    "erasureEvidence": {
+      "title": "Review erasure evidence",
+      "receipt": "Erasure receipt {workId}",
+      "back": "Back to overview",
+      "record": "Record verification",
+      "recorded": "Verification recorded. The worker will recheck the request.",
+      "unavailable": "There is no external blocker awaiting verification.",
+      "instructions": "Verify the cleanup or preservation of shared data for this blocker. Record your reason and a reference that an operator can use to review the evidence.",
+      "evidence": "Evidence reference",
+      "evidenceHelp": "Use an opaque ticket or verification reference. Keep credentials and personal data out of these fields.",
+      "reason": "Reason",
+      "blockers": {
+        "external-cleanup-unverified": "External cleanup needs verification",
+        "catalog-or-tool-ownership-unverified": "Catalog or tool ownership needs verification"
+      }
+    },
     "accounts": {
       "title": "Accounts",
       "new": "New account",
@@ -5011,6 +5030,27 @@
         "superAdmin": "Make super admin",
         "submit": "Create",
         "created": "Created account \"{name}\"."
+      },
+      "erasure": {
+        "find": "Load more accounts",
+        "off": "Account erasure is disabled on this deployment.",
+        "nextPage": "Load the next page to find the selected account.",
+        "missing": "The selected account no longer appears in the account list.",
+        "close": "Close",
+        "action": "Erase account",
+        "confirm": "Permanently erase {name}?",
+        "cancel": "Cancel",
+        "warning": "This immediately disables the account and revokes its credentials. Erasing its personal data cannot be undone.",
+        "status": "Account erasure status",
+        "done": "Erasure complete.",
+        "blocked": "Cleanup is blocked. The following dependency needs attention.",
+        "pending": "Erasure is queued.",
+        "running": "Erasure is in progress.",
+        "loading": "Loading status…",
+        "bookmark": "Bookmark this page to return to this receipt after the account is removed.",
+        "scope": "This request covers kernel-managed data. Backups, records held by external providers and copies quoted by other people may remain.",
+        "reviewEvidence": "Review erasure evidence",
+        "thirdPartyContent": "Other people's conversation records still refer to this account. Those records are outside this erasure."
       }
     },
     "orgs": {

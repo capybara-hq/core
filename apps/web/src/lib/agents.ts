@@ -598,7 +598,7 @@ export const getAgent = (orgId: string, agentId: string) =>
 /** One saved version of an agent (newest first in the list). */
 export interface AgentVersionSummary {
   version: number;
-  createdBy: string;
+  createdBy: string | null;
   createdAt: string;
 }
 

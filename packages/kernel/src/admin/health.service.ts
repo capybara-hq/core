@@ -364,12 +364,25 @@ export class AdminHealthService {
       asPlatform("read retention blockers across organizations", () => {
         // org-filter: deployment-wide retention blockers for the super admin health overview
         return db
-          .selectFrom("retention_work")
-          .select(["id as workId", "org_id as orgId", "blocked_reason as reason"])
-          .where("state", "=", "blocked")
-          .where("blocked_reason", "!=", "recovery_hold")
+          .selectFrom(
+            db
+              .selectFrom("retention_work")
+              .select(["id as workId", "org_id as orgId", "blocked_reason as reason", "due_at"])
+              .where("state", "=", "blocked")
+              .where("blocked_reason", "!=", "recovery_hold")
+              .unionAll(
+                db
+                  .selectFrom("data_erasure_requests")
+                  .select(["id as workId", "org_id as orgId", "blocked_reason as reason", "due_at"])
+                  .where("stage", "!=", "done")
+                  .where("blocked_reason", "is not", null)
+                  .where("blocked_reason", "!=", "recovery-hold"),
+              )
+              .as("blocked"),
+          )
+          .select(["workId", "orgId", "reason"])
           .orderBy("due_at")
-          .orderBy("id")
+          .orderBy("workId")
           .limit(10)
           .execute();
       }),

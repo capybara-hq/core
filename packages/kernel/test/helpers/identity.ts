@@ -156,6 +156,18 @@ export function orgsFor(
     // no worker here: lifecycle hook deliveries are covered by test/extensions/lifecycle-hooks*
     { recordIn: async () => [] },
     ceilingWritesFor(db),
+    {
+      enqueue: async (kind) => ({
+        id: "fixture-erasure",
+        kind,
+        stage: "pending",
+        blockedReason: null,
+        scopeBoundaries: [],
+        dueAt: new Date(),
+        completedAt: null,
+      }),
+    },
+    { erasureIdentity: () => null },
   );
 }
 

@@ -568,7 +568,9 @@ describe("loopback port grants", () => {
   it("revokes a deleted device's grants in the deleting transaction", async () => {
     const g = await grant(3999);
     failing = true;
-    await k.app.get(DevicesService).remove(orgId, s.accountId, s.deviceId);
+    await withOrgScope(orgId, () =>
+      k.app.get(DevicesService).remove(orgId, s.accountId, s.deviceId),
+    );
     const [row] = await rows();
     expect(row?.revoke_reason).toBe("revoked");
     expect(await owed(loopbackRefreshJobId(s.deviceId, SERVICE, `r${g.id}`))).toHaveLength(1);

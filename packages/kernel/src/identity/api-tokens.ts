@@ -11,6 +11,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { roleAtLeast } from "../orgs/roles.js";
 import { audit } from "./audit.js";
+import { lockAccountForAdmission } from "./erasure-admission.js";
 import { sha256Hex } from "./hash.js";
 
 export interface ApiTokenRecord {
@@ -70,10 +71,12 @@ export class ApiTokenService {
     @Inject(OrgLock) private readonly orgLock: OrgLock,
   ) {}
 
+  @Transactional()
   async createPersonal(
     accountId: string,
     input: { name: string; expiresAt?: Date | undefined },
   ): Promise<{ token: string; record: ApiTokenRecord }> {
+    await lockAccountForAdmission(this.db, accountId);
     validate(input);
     // org-filter: deployment-wide account token write with a null org_id.
     return asPlatform("Create the account's personal token without an org", () =>

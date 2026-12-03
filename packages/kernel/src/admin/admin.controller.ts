@@ -11,6 +11,7 @@ import {
   type Principal,
   patTokenId,
   requireUser,
+  SessionOnly,
   SuperAdmin,
 } from "../identity/principal.js";
 import { SessionService } from "../identity/sessions.js";
@@ -48,17 +49,28 @@ import {
   ProviderRegistry,
   type ProviderStatus,
 } from "../runtime/providers.js";
+import { AccountErasures } from "./account-erasures.js";
 import {
+  AccountErasureBody,
   AccountListQuery,
   AccountParams,
   AdminOrgParams,
   CreateAccountBody,
   DeploymentSettingsBody,
+  ErasureDispositionBody,
+  ErasureWorkParams,
   PurposeParams,
   UpdateAccountBody,
 } from "./admin.schemas.js";
+import { ErasureDispositions } from "./erasure-dispositions.js";
 import { type LimitDefaults, limitDefaults } from "./limit-defaults.js";
 
+class AccountErasureBodyDto extends createZodDto(AccountErasureBody, "AccountErasureBody") {}
+class ErasureDispositionBodyDto extends createZodDto(
+  ErasureDispositionBody,
+  "ErasureDispositionBody",
+) {}
+class ErasureWorkParamsDto extends createZodDto(ErasureWorkParams, "ErasureWorkParams") {}
 class AccountListQueryDto extends createZodDto(AccountListQuery, "AccountListQuery") {}
 class CreateAccountBodyDto extends createZodDto(CreateAccountBody, "CreateAccountBody") {}
 class UpdateAccountBodyDto extends createZodDto(UpdateAccountBody, "UpdateAccountBody") {}
@@ -80,6 +92,8 @@ const ModelPriceBody = createZodDto(MODEL_PRICE_PUT, "ModelPricePut");
 @SuperAdmin()
 export class AdminController {
   constructor(
+    @Inject(AccountErasures) private readonly erasures: AccountErasures,
+    @Inject(ErasureDispositions) private readonly erasureDispositions: ErasureDispositions,
     @Inject(AccountsService) private readonly accounts: AccountsService,
     @Inject(SessionService) private readonly sessions: SessionService,
     @Inject(KERNEL_LOGGER) private readonly log: Logger,
@@ -108,14 +122,55 @@ export class AdminController {
   @Get("accounts")
   async listAccounts(
     @ZQuery(AccountListQueryDto) q: z.infer<typeof AccountListQuery>,
-  ): Promise<{ accounts: AccountView[]; next: string | null }> {
+  ): Promise<{ accounts: AccountView[]; next: string | null; erasureEnabled: boolean }> {
     const rows = await this.accounts.list({
       limit: q.limit + 1,
       ...(q.after !== undefined && { after: q.after }),
     });
     const page = rows.slice(0, q.limit);
     const next = rows.length > q.limit ? (page.at(-1)?.id ?? null) : null;
-    return { accounts: await withAvatarUrls(this.db.db, page), next };
+    const retention = this.config.get().retention;
+    return {
+      accounts: await withAvatarUrls(this.db.db, page),
+      next,
+      erasureEnabled: retention.erasureEnabled && retention.destructiveEnabled,
+    };
+  }
+
+  @Post("accounts/:accountId/erasure")
+  @SessionOnly()
+  @HttpCode(202)
+  async requestAccountErasure(
+    @CurrentPrincipal() principal: Principal,
+    @ZParam(AccountParamsDto) { accountId }: z.infer<typeof AccountParams>,
+    @ZBody(AccountErasureBodyDto) _body: z.infer<typeof AccountErasureBody>,
+  ) {
+    return this.erasures.accept(accountId, requireUser(principal).account.id);
+  }
+
+  @Get("account-erasures/:workId")
+  @SessionOnly()
+  async accountErasureStatus(
+    @ZParam(ErasureWorkParamsDto) { workId }: z.infer<typeof ErasureWorkParams>,
+  ) {
+    return this.erasures.status(workId);
+  }
+
+  @Get("erasure-requests/:workId")
+  @SessionOnly()
+  async erasureStatus(@ZParam(ErasureWorkParamsDto) { workId }: z.infer<typeof ErasureWorkParams>) {
+    return this.erasureDispositions.status(workId);
+  }
+
+  @Post("erasure-requests/:workId/external-disposition")
+  @SessionOnly()
+  @HttpCode(204)
+  async recordErasureDisposition(
+    @CurrentPrincipal() principal: Principal,
+    @ZParam(ErasureWorkParamsDto) { workId }: z.infer<typeof ErasureWorkParams>,
+    @ZBody(ErasureDispositionBodyDto) body: z.infer<typeof ErasureDispositionBody>,
+  ) {
+    await this.erasureDispositions.record(workId, requireUser(principal).account.id, body);
   }
 
   @Post("accounts")

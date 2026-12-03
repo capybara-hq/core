@@ -33,6 +33,8 @@ import {
   CONVERSATION_NOTICE_JOB,
   type ConversationNoticeJobData,
 } from "../device-access/conversation-notices.js";
+import { DATA_ERASURE_JOB } from "../erasure/jobs.js";
+import { ErasureWorker, ErasureWorkerModule } from "../erasure/worker.js";
 import {
   BLOB_DELETE_JOB,
   type BlobDeleteData,
@@ -181,6 +183,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(EventOrgBackfillJob)
     private readonly eventOrgBackfill: Pick<EventOrgBackfillJob, "runBatch">,
     @Inject(RetentionWorker) private readonly retention: Pick<RetentionWorker, "run">,
+    @Inject(ErasureWorker) private readonly erasure: Pick<ErasureWorker, "run">,
   ) {
     super();
   }
@@ -225,6 +228,9 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
 
   private async dispatch(job: Job, token: string | undefined): Promise<void> {
     switch (job.name) {
+      case DATA_ERASURE_JOB:
+        await this.erasure.run(job.data.requestId, job.id);
+        return;
       case RETENTION_JOB:
         await this.retention.run((job.data as { workId: string }).workId, job.id);
         return;
@@ -451,6 +457,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     // batched conversation_events.org_id backfill
     EventOrgBackfillModule,
     RetentionWorkerModule,
+    ErasureWorkerModule,
     // the platform icon object deletion
     PlatformIconObjectsModule,
     // a deleted conversation's notice to its device's services

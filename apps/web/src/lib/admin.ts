@@ -549,6 +549,7 @@ const json = (method: string, body: unknown): RequestInit => ({
 
 /** One page of accounts. */
 export interface AdminAccountsPage {
+  erasureEnabled?: boolean;
   accounts: AdminAccount[];
   next: string | null;
 }
@@ -619,6 +620,52 @@ export const listAdminAccounts = (after?: string) =>
   apiFetch<AdminAccountsPage>(
     `/api/v1/admin/accounts?limit=200${after === undefined ? "" : `&after=${encodeURIComponent(after)}`}`,
   );
+
+export interface AccountErasureReceipt {
+  id: string;
+  stage: string;
+  blockedReason: string | null;
+  scopeBoundaries?: readonly string[];
+}
+
+export type ErasureDispositionBlocker =
+  | "external-cleanup-unverified"
+  | "catalog-or-tool-ownership-unverified";
+
+export function isErasureDispositionBlocker(
+  value: string | null,
+): value is ErasureDispositionBlocker {
+  return (
+    value === "external-cleanup-unverified" || value === "catalog-or-tool-ownership-unverified"
+  );
+}
+
+export const erasureReceiptHref = (id: string) =>
+  `/admin/erasure-requests/${encodeURIComponent(id)}`;
+
+export interface ErasureDispositionInput {
+  blocker: ErasureDispositionBlocker;
+  reason: string;
+  evidence: string;
+}
+
+export const getErasureRequest = (id: string) =>
+  apiFetch<AccountErasureReceipt>(`/api/v1/admin/erasure-requests/${encodeURIComponent(id)}`);
+
+export const recordErasureDisposition = (id: string, input: ErasureDispositionInput) =>
+  apiFetch<void>(
+    `/api/v1/admin/erasure-requests/${encodeURIComponent(id)}/external-disposition`,
+    json("POST", input),
+  );
+
+export const requestAccountErasure = (id: string) =>
+  apiFetch<AccountErasureReceipt>(
+    `/api/v1/admin/accounts/${encodeURIComponent(id)}/erasure`,
+    json("POST", { confirm: true as const }),
+  );
+
+export const getAccountErasure = (id: string) =>
+  apiFetch<AccountErasureReceipt>(`/api/v1/admin/account-erasures/${encodeURIComponent(id)}`);
 
 export const createAdminAccount = (input: NewAccountInput) =>
   apiFetch<{ account: AdminAccount }>("/api/v1/admin/accounts", json("POST", input));

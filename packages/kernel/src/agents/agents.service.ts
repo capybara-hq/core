@@ -65,7 +65,7 @@ export { paramIssues, SUBAGENT_ROSTER_MAX } from "./definition.js";
 export interface AgentVersion {
   version: number;
   definition: AgentDefinition;
-  createdBy: string;
+  createdBy: string | null;
   createdAt: Date;
 }
 

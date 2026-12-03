@@ -12,12 +12,15 @@ import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.j
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { AccountDeviceCleanup } from "../../src/erasure/device-cleanup.js";
 import { ApiError } from "../../src/errors.js";
 import type { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { type DeviceProviderEntry, DeviceProviders } from "../../src/sandbox/providers.js";
 import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { createFakeSandbox, readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
 import { truncateTables } from "../helpers/db.js";
+import { handlesFor } from "../helpers/identity.js";
 import { managedUse, sandboxServiceFor, seedDevice } from "../helpers/sandbox.js";
 
 /**
@@ -397,6 +400,69 @@ describe("devices bound to their provider", () => {
     expect(await service().destroyInactive(new Date())).toBe(1);
     expect(await instanceRow(b)).toBeUndefined();
     expect(await opsOf(rootB, "destroy-fs")).toHaveLength(1);
+  });
+
+  it("keeps a former member's device evidence until the bound provider verifies file destruction", async () => {
+    const b = await seedCloud("device-fake-b");
+    const other = await seedOrg();
+    const survivor = await seedCloud("device-fake", other.orgId, other.accountId);
+    await run(service(), b);
+    await sql`DELETE FROM capybara.memberships WHERE org_id=${orgId} AND account_id=${accountId}`.execute(
+      raw,
+    );
+    await sql`UPDATE capybara.accounts SET status='disabled', erasure_requested=true WHERE id=${accountId}`.execute(
+      raw,
+    );
+    await sql`UPDATE capybara.devices SET deleted_at=now() WHERE id=${b}`.execute(raw);
+    await sql`INSERT INTO capybara.device_generation_high_water(device_id,high_water_ms)
+      VALUES (${b},1),(${survivor},1) ON CONFLICT DO NOTHING`.execute(raw);
+    const h = handlesFor(raw);
+    const cleanup = new AccountDeviceCleanup(h.db, h.txHost, {
+      revokeOrgMachine: async () => false,
+      eraseHistoricalMachine: async () => false,
+      oweErasureVerification: async () => {
+        throw new Error("existing handles");
+      },
+      retireForErasure: async () => {
+        throw new Error("already retired");
+      },
+    });
+    const batch = () =>
+      withOrgScope(orgId, () => h.txHost.run(() => cleanup.batch(orgId, accountId)));
+    await service(() => [fakeA]).destroyDevice(b);
+    expect(await batch()).toMatchObject({ blocked: "device-provider-unavailable" });
+    expect(
+      await db
+        .selectFrom("device_generation_high_water")
+        .select("device_id")
+        .where("device_id", "=", b)
+        .executeTakeFirst(),
+    ).toBeDefined();
+    await service().destroyInactive(new Date());
+    expect(
+      await db
+        .selectFrom("devices")
+        .select("files_destroyed_at")
+        .where("id", "=", b)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ files_destroyed_at: expect.any(Date) });
+    let pass = await batch();
+    for (let n = 0; n < 12 && !pass.done && !pass.blocked; n++) pass = await batch();
+    expect(pass).toEqual({ done: true });
+    expect(
+      await db
+        .selectFrom("device_generation_high_water")
+        .select("device_id")
+        .where("device_id", "=", b)
+        .executeTakeFirst(),
+    ).toBeUndefined();
+    expect(
+      await db
+        .selectFrom("device_generation_high_water")
+        .select("device_id")
+        .where("device_id", "=", survivor)
+        .executeTakeFirst(),
+    ).toBeDefined();
   });
 
   it("a provider whose catalog item was removed counts as no longer installed", async () => {

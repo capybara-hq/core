@@ -56,6 +56,17 @@ export class ClientReports {
 
   @Transactional()
   private async upsert(orgId: string | null, b: ReportBodyInput): Promise<void> {
+    if (orgId !== null) {
+      // The parent fence prevents a previously authorized in-flight report from outliving its org.
+      const org = await this.db
+        .selectFrom("orgs")
+        .select("id")
+        .where("id", "=", orgId)
+        .where("deleted_at", "is", null)
+        .forShare()
+        .executeTakeFirst();
+      if (!org) throw notFound();
+    }
     await this.db.db
       .insertInto("extension_client_reports")
       .values({

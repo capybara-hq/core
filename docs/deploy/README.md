@@ -489,6 +489,83 @@ RETURNING id;
 COMMIT;
 ```
 
+### Org purge and account erasure
+
+Erasure requires both `retention.destructiveEnabled` and `retention.erasureEnabled`. The latter
+defaults to false. Set them after previous API, model-serving, gateway, and worker replicas
+have drained and the object and device providers used by the deployment are available.
+The previous prefix scheduler operates until the erasure gate is enabled. The replacement
+worker verifies an earlier storage purge by listing the target prefixes again.
+Requests remember a keyed fingerprint of the object-store version and its full configuration.
+Keep the provider configuration and active sealing key stable while work is pending. If
+`storage-provider-changed` blocks a request, restore the captured provider configuration and
+key before resuming. For tombstones recorded without a provider fingerprint, verify every historical
+location when recording external evidence. A current empty prefix alone cannot verify an
+older bucket.
+
+Deleting an org records a purge request. It keeps the recovery hold and waits for the
+configured storage deadline. A super admin can submit an account erasure in **Accounts**,
+after transferring the last active ownership of any surviving org. The request disables the
+account and revokes credentials. Keep the opaque receipt URL to follow progress after the
+account leaves the list. Completed receipts expire after 30 days. The super admin health
+overview lists blockers for both kinds of work.
+
+An external or ownership blocker preserves the sources needed to resolve it. If the kernel
+cannot verify an adapter or earlier cleanup, open the work ID in **Admin → Health → Blocked retention work**
+and use the [reviewed deletion map](../superpowers/plans/2026-12-03-erasure-deletion-map.md)
+to check the corresponding resources. Confirm the version and exact target in each adapter,
+check its outstanding jobs and writes, and verify the cleanup or preservation of shared data.
+Use the report abandonment procedure above for irrecoverable usage deliveries.
+An absent queue job or an older storage completion timestamp is insufficient evidence.
+
+A `usage-delivery` blocker can include an older standalone usage row with neither a recorded
+outcome nor an obligation. After following the queue checks above, verify delivery from the
+receiver or get approval to abandon that exact report. A deployment database operator may
+then mark it settled and audit the disposition in the same transaction. Use the same variables
+as the report abandonment procedure and a nonempty evidence reference or abandonment reason.
+
+```sql
+BEGIN;
+WITH settled AS (
+  UPDATE capybara.model_usage AS usage
+  SET reported_at = now()
+  FROM capybara.accounts AS actor
+  WHERE usage.org_id = :'org_id'
+    AND 'usage-model-' || usage.id::text = :'job_id'
+    AND usage.reported_at IS NULL
+    AND actor.id = :'actor_account_id' AND actor.is_super_admin AND actor.status = 'active'
+    AND btrim(:'reason') <> ''
+    AND NOT EXISTS (
+      SELECT 1 FROM capybara.usage_report_obligations AS obligation
+      WHERE obligation.org_id = usage.org_id AND obligation.job_id = :'job_id'
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM capybara.outbox AS owed
+      WHERE owed.org_id = usage.org_id AND owed.job_id = :'job_id'
+        AND owed.queue = 'cap-kernel-usage-report'
+    )
+  RETURNING usage.org_id
+)
+INSERT INTO capybara.audit_events (org_id, actor_account_id, action, target, detail)
+SELECT org_id, :'actor_account_id', 'retention.legacy_usage_report_resolved', :'job_id',
+  jsonb_build_object('reason', :'reason')
+FROM settled
+RETURNING id;
+COMMIT;
+```
+
+A super admin with a web session can record verification from the receipt for
+`external-cleanup-unverified` or `catalog-or-tool-ownership-unverified`. The account receipt
+also links to this form for its external blocker. Record the reason and an opaque evidence
+reference, keeping personal data and credentials out of both fields. The kernel writes the
+approval to the platform audit log and queues the worker to recheck the request. Evidence is
+specific to the blocker displayed on the receipt. If another blocker appears, verify that
+dependency separately before recording its evidence.
+
+Remote messages, provider backups, and free-form quotes on other people's records may persist.
+The kernel verifies managed cleanup where it has a provider contract and reports unresolved
+managed effects as blockers.
+
 ## Extensions
 
 Every extension is installed from a plugin package (an npm-pack tgz with

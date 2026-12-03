@@ -276,9 +276,11 @@ describe("MaintenanceProcessor (the one consumer)", () => {
         },
       },
       { run: async (workId, jobId) => void calls.push(["retention", workId, jobId]) },
+      { run: async (requestId, jobId) => void calls.push(["data-erasure", requestId, jobId]) },
     );
     const job = (name: string, data: unknown) => ({ name, data, id: `${name}-1` }) as never;
     await processor.process(job("retention-batch", { workId: "row" }));
+    await processor.process(job("data-erasure", { requestId: "erasure" }));
     await processor.process(job("wait-timeout", wait), "tok");
     await processor.process(job("sandbox-destroy-for", { deviceIds: ["c1"] }));
     await processor.process(job("sandbox-reset-files", { deviceId: "e1" }));
@@ -327,6 +329,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     }
     expect(calls).toEqual([
       ["retention", "row", "retention-batch-1"],
+      ["data-erasure", "erasure", "data-erasure-1"],
       ["wait", wait, "tok"],
       ["sandbox", "c1"],
       ["reset", "e1"],

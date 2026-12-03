@@ -8,6 +8,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { audit } from "./audit.js";
+import { lockAccountForAdmission } from "./erasure-admission.js";
 import { ExternalIdentityLock } from "./external-identity-lock.js";
 import { LoginSourcesService } from "./login-sources.js";
 import { decideSsoCallback, type SsoDecision, type SsoIntent } from "./sso-decisions.js";
@@ -165,6 +166,7 @@ export class ExternalIdentities {
     await this.lockIdentity(id);
     const existing = await this.findRow(id);
     if (existing !== undefined) {
+      await lockAccountForAdmission(this.db, existing.accountId);
       await this.refreshIdentity(id);
       return { accountId: existing.accountId, created: false };
     }
@@ -233,6 +235,7 @@ export class ExternalIdentities {
       }
       case "signin":
       case "refresh":
+        await lockAccountForAdmission(this.db, decision.accountId);
         await this.refreshIdentity(id);
         break;
       case "upgrade":
@@ -282,6 +285,7 @@ export class ExternalIdentities {
   ): Promise<void> {
     const id = normalize(identity);
     await this.lockIdentity(id);
+    await lockAccountForAdmission(this.db, accountId);
     const row = await this.findRow(id);
     if (row !== undefined && row.accountId !== accountId) throw taken();
     if (row !== undefined) {
@@ -420,6 +424,7 @@ export class ExternalIdentities {
   async link(accountId: string, identity: ExternalIdentity): Promise<void> {
     const id = normalize(identity);
     await this.lockIdentity(id);
+    await lockAccountForAdmission(this.db, accountId);
     const owner = await this.findAccount(id.source, id.externalId);
     if (owner !== undefined && owner !== accountId) throw taken();
     if (owner === accountId) {

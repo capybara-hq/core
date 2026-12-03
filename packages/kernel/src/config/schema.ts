@@ -1495,8 +1495,17 @@ export const KernelConfigSchema = z.strictObject({
               "Allow retention and conversation purge workers to remove records after all older API and worker replicas have drained.",
           }),
         ),
+      erasureEnabled: z
+        .boolean()
+        .default(false)
+        .meta(
+          meta({
+            description:
+              "Enable org purge and account erasure after all older writers have drained. Purging their conversation roots also requires retention.destructiveEnabled.",
+          }),
+        ),
     })
-    .default({ destructiveEnabled: false }),
+    .default({ destructiveEnabled: false, erasureEnabled: false }),
   storage: z
     .strictObject({
       purgeDeletedOrgsAfterDays: z

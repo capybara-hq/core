@@ -215,10 +215,15 @@ Each destructive phase checks the current state and admission fences again.
   that must remain. Dispose of other structured personal references and account identities
   before deleting the account row. Remove the member's usage counters and preserve the
   surviving org's settled totals. Use file/blob cleanup to release referenced bytes. Keep
-  an access-restricted request status with an opaque operation ID and bounded retention. Expose outstanding external cleanup and content held by other users
-  (such as quotes) as explicit scope boundaries. Account success covers the account's
-  kernel-managed data, including structured references, after the dependency inventory and
-  cleanup checks pass.
+  an access-restricted request status with an opaque operation ID and bounded retention.
+  Report mentions in other people's append-only conversation events as a scope boundary.
+  Detect those mentions with a bounded, resumable pass outside the account lock. The receipt
+  records only the boundary. Later mentions can still be added to other people's conversations.
+  Account success covers the account's kernel-managed data, including typed personal references.
+  Finalization checks typed references in a serializable transaction before deleting the account.
+  PostgreSQL checks foreign-key changes made since the transaction's snapshot when it deletes the
+  account. External cleanup or catalog ownership evidence can be recorded for the current blocker
+  by a super admin in a human session. The kernel audits the evidence and rechecks the request.
 
 The implementation must inventory foreign keys and non-FK ownership before enabling the
 destructive workers. Include conversations, eval fixtures, search/library indexes, audit detail,
@@ -230,6 +235,10 @@ old workers drain, the replacement storage scheduler waits for the purge prerequ
 before claiming the prefix. A prefix already purged by a previous replica is a completed
 storage phase if verification confirms the prefix is empty. Turn on the new destructive paths
 only after all prior workers and API roles drain and the replacement prerequisites are enabled.
+Org purge and account erasure also require `retention.erasureEnabled`, a separate default-off
+gate. The existing conversation retention setting alone cannot opt a deployment into erasure.
+The [deletion map](../plans/2026-12-03-erasure-deletion-map.md) records the reviewed selectors
+and external disposition boundaries.
 The SQL changes and bounded discovery can ship with the destructive gate off. For conversation
 purge and age-based sweeps, this gate is `retention.destructiveEnabled`, which defaults to false.
 After older API and worker replicas drain, enable it on model-serving replicas as well as purge

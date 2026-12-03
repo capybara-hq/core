@@ -43,6 +43,13 @@ const SCOPE_JOB_OPTS = {
  * name without one does not type-check as an `OutboxJobName` (`add` does not check it at runtime).
  */
 export const OUTBOX_JOBS = {
+  "data-erasure": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "Each generation claims the durable request under a row lock. Stale and completed deliveries do nothing.",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: { attempts: 1, removeOnComplete: true, removeOnFail: true },
+  },
   "retention-batch": {
     queue: "cap-kernel-maintenance",
     idempotent:

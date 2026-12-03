@@ -45,6 +45,7 @@ import { parseTimeZone, TIME_ZONE_COOKIE } from "../time";
 import type { UiContributionItem, UiLocale } from "../ui";
 import { identitiesQuery, preferencesQuery, toolGrantsQuery } from "./account";
 import {
+  accountErasureQuery,
   adminAccountsQuery,
   adminExtensionsQuery,
   adminInboxQuery,
@@ -56,6 +57,7 @@ import {
   catalogItemsQuery,
   deploymentRequestsQuery,
   deploymentSettingsQuery,
+  erasureRequestQuery,
   extensionConfigQuery,
   loginSourcesQuery,
   marketplaceEntriesQuery,
@@ -350,7 +352,16 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/admin/accounts",
-    queries: ({ me }) => (superAdmin(me) ? [q(adminAccountsQuery())] : []),
+    queries: ({ me, search }) => {
+      if (!superAdmin(me)) return [];
+      const receipt = search.get("erasure");
+      return [q(adminAccountsQuery()), ...(receipt ? [q(accountErasureQuery(receipt))] : [])];
+    },
+  },
+  {
+    pattern: "/admin/erasure-requests/[workId]",
+    queries: ({ me, params }) =>
+      superAdmin(me) && params.workId !== undefined ? [q(erasureRequestQuery(params.workId))] : [],
   },
   {
     pattern: "/admin/extensions",

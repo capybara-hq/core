@@ -7,6 +7,7 @@ import {
   DateTime,
   Disclosure,
   KeyValue,
+  LinkButton,
   OverviewSection,
   Stack,
   Subsection,
@@ -17,12 +18,14 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { Fragment, type ReactNode, useContext } from "react";
 import { SessionContext } from "../../../../components/shell/session";
-import type {
-  AdminHealth,
-  AdminHealthQueue,
-  AdminHealthReplica,
-  AdminRetentionBlocker,
-  ReplicaRole,
+import {
+  type AdminHealth,
+  type AdminHealthQueue,
+  type AdminHealthReplica,
+  type AdminRetentionBlocker,
+  erasureReceiptHref,
+  isErasureDispositionBlocker,
+  type ReplicaRole,
 } from "../../../../lib/admin";
 import { adminHealthQuery } from "../../../../lib/query/admin";
 import { retryOnMountOf } from "../../../../lib/query/client";
@@ -162,7 +165,18 @@ export function HealthSection({ poll = true }: { poll?: boolean }) {
 
 function RetentionBlockers({ rows, t }: { rows: AdminRetentionBlocker[]; t: T }) {
   const columns: Column<AdminRetentionBlocker>[] = [
-    { key: "workId", header: t("retention.workId"), cell: (row) => row.workId },
+    {
+      key: "workId",
+      header: t("retention.workId"),
+      cell: (row) =>
+        isErasureDispositionBlocker(row.reason) ? (
+          <LinkButton href={erasureReceiptHref(row.workId)} density="dense">
+            {row.workId}
+          </LinkButton>
+        ) : (
+          row.workId
+        ),
+    },
     {
       key: "org",
       header: t("retention.org"),

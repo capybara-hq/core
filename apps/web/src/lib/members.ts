@@ -28,7 +28,7 @@ export interface Invitation {
   id: string;
   orgId: string;
   role: InvitableRole;
-  createdBy: string;
+  createdBy: string | null;
   createdAt: string;
   expiresAt: string;
   acceptedAt: string | null;

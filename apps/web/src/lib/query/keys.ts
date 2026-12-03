@@ -762,6 +762,8 @@ export const keys = {
       /** How many items wait in the super admin's inbox (the admin sidebar's count). */
       adminInboxCount: (): readonly unknown[] => [...all, "adminInboxCount"],
       /** Every page of the accounts list (an invalidation prefix). */
+      accountErasure: (id: string): readonly unknown[] => [...all, "accountErasure", id],
+      erasureRequest: (id: string): readonly unknown[] => [...all, "erasureRequest", id],
       adminAccountsAll: (): readonly unknown[] => [...all, "adminAccounts"],
       /** A page of the accounts list: the first (`after: ""`) or the one after a cursor. */
       adminAccounts: (after = ""): readonly unknown[] => [...all, "adminAccounts", after],

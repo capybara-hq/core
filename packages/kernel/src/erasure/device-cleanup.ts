@@ -1,0 +1,219 @@
+import { Inject, Injectable } from "@nestjs/common";
+import { sql } from "kysely";
+import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { DevicesService } from "../devices/devices.service.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, currentScope } from "../infra/database/org-scope.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
+import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
+import { orgCatalogDrift } from "./org-catalog.js";
+
+const dependents = [
+  ["device_defaults", "account_id"],
+  ["device_machines", "id"],
+  ["device_loopback_grants", "id"],
+  ["device_site_grants", "id"],
+  ["device_projects", "name"],
+  ["device_permission_reports", "device_id"],
+  ["device_instance_destructions", "provider, instance_generation"],
+  ["permission_authority_epochs", "id"],
+  ["device_generation_high_water", "device_id"],
+] as const;
+const blocked = (reason: string) => ({ done: false, blocked: reason });
+
+// Each relation names a device and an independent org. A foreign reference is a
+// survivor, including non-FK runtime rows that could otherwise lose their lineage.
+const scopedDeviceReferences = [
+  "automations",
+  "background_tasks",
+  "conversations",
+  "device_conversation_notices",
+  "device_defaults",
+  "device_instances",
+  "device_loopback_grants",
+  "device_machines",
+  "device_site_grants",
+  "permission_call_grants",
+  "sandbox_operation_intents",
+] as const;
+
+async function foreignDeviceReference(db: KernelSchemaDb, orgId: string) {
+  // org-filter: deployment-wide read checks device ownership against each dependent's org.
+  return asPlatform("check device dependencies across org boundaries", async () => {
+    const checks = scopedDeviceReferences.map(
+      (table) => sql`EXISTS (
+      SELECT FROM ${sql.id("capybara", table)} r JOIN capybara.devices d ON d.id=r.device_id
+      WHERE (d.org_id=${orgId} OR r.org_id=${orgId}) AND d.org_id<>r.org_id
+    )`,
+    );
+    const result = await sql<{
+      survivor: boolean;
+    }>`SELECT ${sql.join(checks, sql` OR `)} AS survivor`.execute(db);
+    return result.rows[0]?.survivor;
+  });
+}
+
+/** Recheck before bounded org row deletion while the admission fence is held. */
+export async function orgDeviceBlocker(
+  db: KernelSchemaDb,
+  orgId: string,
+): Promise<string | undefined> {
+  const scope = currentScope();
+  if (scope?.kind !== "org" || scope.orgId !== orgId) return "org-scope";
+  if (await foreignDeviceReference(db, orgId)) return "shared-device-reference";
+  const result =
+    await sql`SELECT FROM capybara.devices WHERE org_id=${orgId} AND files_destroyed_at IS NULL
+    UNION ALL SELECT FROM capybara.device_instances WHERE org_id=${orgId}
+    UNION ALL SELECT FROM capybara.device_machines WHERE org_id=${orgId} AND revoked_at IS NULL
+    UNION ALL SELECT FROM capybara.device_conversation_notices WHERE org_id=${orgId} LIMIT 1`.execute(
+      db,
+    );
+  return result.rows.length ? "device-destruction-unverified" : undefined;
+}
+
+@Injectable()
+export class AccountDeviceCleanup {
+  constructor(
+    @Inject(KernelDb) private readonly db: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(DevicesService)
+    private readonly devices: Pick<
+      DevicesService,
+      "retireForErasure" | "oweErasureVerification" | "eraseHistoricalMachine" | "revokeOrgMachine"
+    >,
+  ) {}
+
+  /** The worker owns the request generation and org admission fence for this transaction. */
+  @Transactional({ propagation: "mandatory" })
+  async batch(orgId: string, accountId: string): Promise<{ done: boolean; blocked?: string }> {
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== orgId) return blocked("account-scope");
+    const drift = await orgCatalogDrift(this.db.db);
+    if (drift) return blocked(drift);
+    const account = await this.db
+      .selectFrom("accounts")
+      .select("id")
+      .where("id", "=", accountId)
+      .where("status", "=", "disabled")
+      .where("erasure_requested", "=", true)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!account) return blocked("account-fence");
+    const device = await this.db
+      .selectFrom("devices")
+      .select(["id", "deleted_at", "files_destroyed_at"])
+      .where("org_id", "=", orgId)
+      .where("owner_kind", "=", "personal")
+      .where("owner_account_id", "=", accountId)
+      .orderBy("id")
+      .limit(1)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!device) return { done: !(await this.devices.eraseHistoricalMachine(orgId, accountId)) };
+
+    // org-filter: deployment-wide read detects a surviving or inconsistent reference to the locked device.
+    const survivor = await asPlatform(
+      "check incoming references before retiring a personal device",
+      () =>
+        sql`SELECT FROM capybara.conversations WHERE device_id=${device.id}
+      UNION ALL SELECT FROM capybara.automations WHERE device_id=${device.id}
+      UNION ALL SELECT FROM capybara.permission_call_grants WHERE device_id=${device.id}
+      UNION ALL SELECT FROM capybara.background_tasks WHERE device_id=${device.id}
+      UNION ALL SELECT FROM capybara.sandbox_operation_intents WHERE device_id=${device.id}
+      UNION ALL SELECT FROM capybara.device_conversation_notices WHERE device_id=${device.id}
+      UNION ALL SELECT FROM capybara.device_instances WHERE device_id=${device.id} AND org_id<>${orgId}
+      UNION ALL SELECT FROM capybara.device_defaults WHERE device_id=${device.id}
+        AND (org_id<>${orgId} OR account_id<>${accountId})
+      UNION ALL SELECT FROM capybara.device_machines WHERE device_id=${device.id}
+        AND (org_id<>${orgId} OR account_id<>${accountId})
+      UNION ALL SELECT FROM capybara.device_site_grants g JOIN capybara.conversations c ON c.id=g.conversation_id
+        WHERE g.device_id=${device.id} AND (g.org_id<>${orgId} OR c.org_id<>${orgId} OR c.account_id<>${accountId})
+      UNION ALL SELECT FROM capybara.device_loopback_grants g JOIN capybara.conversations c ON c.id=g.conversation_id
+        WHERE g.device_id=${device.id} AND (g.org_id<>${orgId} OR c.org_id<>${orgId} OR c.account_id<>${accountId})
+      LIMIT 1`.execute(this.db.db),
+    );
+    if (survivor.rows.length) return blocked("personal-device-dependency");
+    if (!device.deleted_at) {
+      await this.devices.retireForErasure(orgId, accountId, device.id);
+      return { done: false };
+    }
+    const proof = await this.verifyDevice(orgId, device);
+    if (!proof.done) return proof;
+    for (const [table, order] of dependents) {
+      const relation = sql.id("capybara", table);
+      const predicate =
+        table === "permission_authority_epochs"
+          ? sql`kind='device' AND id=${device.id}`
+          : table === "device_generation_high_water"
+            ? sql`device_id::text=${device.id}`
+            : sql`device_id=${device.id}`;
+      const result = await sql`WITH page AS (
+        SELECT ctid FROM ${relation} WHERE ${predicate} ORDER BY ${sql.raw(order)}
+        LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE
+      ) DELETE FROM ${relation} USING page WHERE ${relation}.ctid=page.ctid`.execute(this.db.db);
+      if (Number(result.numAffectedRows)) return { done: false };
+    }
+    await this.db
+      .deleteFrom("devices")
+      .where("org_id", "=", orgId)
+      .where("owner_account_id", "=", accountId)
+      .where("id", "=", device.id)
+      .execute();
+    return { done: false };
+  }
+
+  /** The org admission fence is held and the org cannot be restored during this batch. */
+  @Transactional({ propagation: "mandatory" })
+  async verifyOrgBatch(orgId: string): Promise<{ done: boolean; blocked?: string }> {
+    const scope = currentScope();
+    if (scope?.kind !== "org" || scope.orgId !== orgId) return blocked("org-scope");
+    const org = await this.db
+      .selectFrom("orgs")
+      .select("deleted_at")
+      .where("id", "=", orgId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (!org?.deleted_at) return blocked("org-tombstone");
+    if (await foreignDeviceReference(this.db.db, orgId)) return blocked("shared-device-reference");
+    if (await this.devices.revokeOrgMachine(orgId)) return { done: false };
+    const device = await this.db
+      .selectFrom("devices as d")
+      .select(["d.id", "d.files_destroyed_at"])
+      .where("d.org_id", "=", orgId)
+      .where((eb) =>
+        eb.or([
+          eb("d.files_destroyed_at", "is", null),
+          eb.exists(
+            eb
+              .selectFrom("device_instances as i")
+              .select("i.device_id")
+              .where("i.org_id", "=", orgId)
+              .whereRef("i.device_id", "=", "d.id"),
+          ),
+        ]),
+      )
+      .orderBy("d.id")
+      .limit(1)
+      .forUpdate("d")
+      .executeTakeFirst();
+    return device ? this.verifyDevice(orgId, device) : { done: true };
+  }
+
+  private async verifyDevice(
+    orgId: string,
+    device: { id: string; files_destroyed_at: Date | null },
+  ): Promise<{ done: boolean; blocked?: string }> {
+    const instance = await this.db
+      .selectFrom("device_instances")
+      .select("abandoned_at")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", device.id)
+      .executeTakeFirst();
+    if (instance?.abandoned_at) return blocked("device-provider-unavailable");
+    if (instance) return blocked("device-destruction-unverified");
+    if (device.files_destroyed_at) return { done: true };
+    const reason = await this.devices.oweErasureVerification(orgId, device.id);
+    return reason ? blocked(reason) : { done: false };
+  }
+}

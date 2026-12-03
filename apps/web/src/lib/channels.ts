@@ -48,7 +48,7 @@ export interface ChannelConnection {
    * notice and 「我已更新应用」); null otherwise.
    */
   guideDrift?: { from: string; to: string } | null;
-  createdBy: string;
+  createdBy: string | null;
   createdAt: string;
   updatedAt: string;
 }
