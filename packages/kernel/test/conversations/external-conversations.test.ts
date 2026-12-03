@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { EXTERNAL_EVENT_LIMITS } from "@capybara-hq/plugin-sdk";
 import {
   fakeExtensionEntry,
   openSse,
@@ -16,6 +17,7 @@ import {
   setFakeTargetOnCall,
 } from "../../../testing/fixtures/extensions/fake-conversation-target/src/index.js";
 import { ConversationAccess } from "../../src/conversations/access.js";
+import { EventLog } from "../../src/conversations/event-log.js";
 import {
   EXTERNAL_CALLS_QUEUE,
   TARGET_POINT,
@@ -59,6 +61,8 @@ let raw: ReturnType<typeof createDb>;
 let db: KernelSchemaDb;
 let k: TestKernel;
 let owner: Req;
+/** A member of `orgId` too, with an org of their own. */
+let other: Req;
 let ownerCookie: () => string;
 let ownerId: string;
 let orgId: string;
@@ -98,7 +102,8 @@ beforeAll(async () => {
   ownerCookie = () => jar.header() as string;
   orgId = await createOrgWithProviders(k, owner);
   await testMembers(db).add(orgId, otherId, "member", ownerId);
-  otherOrgId = await createOrgWithProviders(k, await session(k, "other"), "Other");
+  other = await session(k, "other");
+  otherOrgId = await createOrgWithProviders(k, other, "Other");
   await enableExtensions(raw, orgId, EXT);
   await enableExtensions(raw, otherOrgId, EXT);
   const points = k.app.get(ExtensionPointDefaults);
@@ -455,7 +460,7 @@ describe("later calls", () => {
           {
             type: "external_request",
             payload: {
-              requestId: "req:1",
+              requestId: "req-1",
               title: "Run the tests?",
               options: [
                 { id: "yes", label: { zh: "是", en: "Yes" } },
@@ -470,24 +475,24 @@ describe("later calls", () => {
       `/api/v1/orgs/${orgId}/conversations/${id}/external-requests/${encodeURIComponent(requestId)}`;
     const unknown = await owner({
       method: "POST",
-      url: url("req:2"),
+      url: url("req-2"),
       payload: { optionId: "yes" },
     });
     expect(unknown.statusCode).toBe(404);
     expect(errCode(unknown)).toBe("conversation.request_not_found");
     const badOption = await owner({
       method: "POST",
-      url: url("req:1"),
+      url: url("req-1"),
       payload: { optionId: "x" },
     });
     expect(badOption.statusCode).toBe(400);
-    const first = await owner({ method: "POST", url: url("req:1"), payload: { optionId: "yes" } });
+    const first = await owner({ method: "POST", url: url("req-1"), payload: { optionId: "yes" } });
     expect(first.statusCode, first.body).toBe(202);
     expect((first.json() as { event: { type: string; payload: unknown } }).event).toMatchObject({
       type: "external_request_answered",
-      payload: { requestId: "req:1", optionId: "yes", byAccountId: ownerId },
+      payload: { requestId: "req-1", optionId: "yes", byAccountId: ownerId },
     });
-    const second = await owner({ method: "POST", url: url("req:1"), payload: { optionId: "no" } });
+    const second = await owner({ method: "POST", url: url("req-1"), payload: { optionId: "no" } });
     expect(second.statusCode).toBe(409);
     expect(errCode(second)).toBe("conversation.request_answered");
     await waitFor(async () => (await echoes(id)).includes("answered yes"), 30_000, "the answer");
@@ -497,7 +502,7 @@ describe("later calls", () => {
         accountId: ownerId,
         conversationId: id,
         deviceId: null,
-        requestId: "req:1",
+        requestId: "req-1",
         optionId: "yes",
       },
     ]);
@@ -628,6 +633,106 @@ describe("the mirror", () => {
       ctx.appendExternal({ orgId, conversationId: id, events: [event] }),
     );
     expect(await echoes(id)).toEqual(["echo: mine", "sneaky"]);
+  });
+
+  it("appendExternal stores known fields only and enforces the event limits", async () => {
+    const id = await startConversation("limits");
+    const ctx = fakeTargetConversations();
+    const append = (events: unknown[]) =>
+      withOrgScope(orgId, () => ctx.appendExternal({ orgId, conversationId: id, events } as never));
+    const msg = (messageId: string, extra: Record<string, unknown> = {}) => ({
+      type: "external_message",
+      payload: { messageId, role: "assistant", text: "kept", ...extra },
+      ...extra,
+    });
+    await append([msg("m-extra", { blob: "x".repeat(10_000), html: "<b>" })]);
+    const stored = (await eventsOf(id)).find(
+      (e) => (e.payload as { messageId?: string }).messageId === "m-extra",
+    );
+    expect(stored?.payload).toEqual({ messageId: "m-extra", role: "assistant", text: "kept" });
+    const request = (requestId: string, options: number, optionId = "o") => ({
+      type: "external_request",
+      payload: {
+        requestId,
+        title: "Pick",
+        options: Array.from({ length: options }, (_, i) => ({
+          id: `${optionId}${i}`,
+          label: { zh: "x", en: "x", extra: "dropped" },
+        })),
+      },
+    });
+    const refused = (events: unknown[], field: RegExp) =>
+      expect(append(events)).rejects.toMatchObject({ code: "invalid_args", message: field });
+    // ids: 128 characters of [A-Za-z0-9_-]
+    await append([msg("a".repeat(EXTERNAL_EVENT_LIMITS.idChars))]);
+    await refused(
+      [msg("a".repeat(EXTERNAL_EVENT_LIMITS.idChars + 1))],
+      /messageId must be 1 to 128/,
+    );
+    await refused([msg("a:b")], /messageId/);
+    // options: at most 8, ids of at most 64 characters
+    await append([request("r8", EXTERNAL_EVENT_LIMITS.options)]);
+    await refused([request("r9", EXTERNAL_EVENT_LIMITS.options + 1)], /more than 8 items/);
+    await append([request("r64", 1, "o".repeat(EXTERNAL_EVENT_LIMITS.optionIdChars - 1))]);
+    await refused(
+      [request("r65", 1, "o".repeat(EXTERNAL_EVENT_LIMITS.optionIdChars))],
+      /options\[0\]\.id/,
+    );
+    const r8 = (await eventsOf(id)).find(
+      (e) => (e.payload as { requestId?: string }).requestId === "r8",
+    );
+    expect(
+      (r8?.payload as { options: { label: unknown }[] } | undefined)?.options[0]?.label,
+    ).toEqual({
+      zh: "x",
+      en: "x",
+    });
+    // one event: 128 KiB of JSON (quotes cost two bytes each)
+    const sized = (size: number, messageId: string) => {
+      const base = msg(messageId);
+      base.payload.text = "";
+      const room =
+        size - Buffer.byteLength(JSON.stringify({ type: base.type, payload: base.payload }));
+      base.payload.text = '"'.repeat(Math.floor(room / 2)) + "x".repeat(room % 2);
+      return { type: base.type, payload: base.payload };
+    };
+    await append([sized(EXTERNAL_EVENT_LIMITS.eventBytes, "big")]);
+    await refused([sized(EXTERNAL_EVENT_LIMITS.eventBytes + 1, "bigger")], /over 131072/);
+    // one call: 1 MiB of JSON
+    const call = (last: number) => [
+      ...Array.from({ length: 16 }, (_, i) => sized(65_000, `c${i}-${last}`)),
+      sized(last, `c16-${last}`),
+    ];
+    const atLimit = EXTERNAL_EVENT_LIMITS.callBytes - 2 - 16 - 16 * 65_000;
+    await append(call(atLimit));
+    await refused(call(atLimit + 1), /over 1048576 per call/);
+    // the kernel's own log schema refuses what the SDK parser would (no parser in front)
+    await expect(
+      withOrgScope(orgId, () =>
+        k.app.get(EventLog).append(id, [
+          {
+            type: "external_message",
+            payload: { messageId: "a".repeat(129), role: "assistant", text: "x" },
+          },
+        ]),
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("another member cannot reach the owner's external conversation", async () => {
+    const id = await startConversation("private");
+    const base = `/api/v1/orgs/${orgId}/conversations/${id}`;
+    for (const [method, url, payload] of [
+      ["POST", `${base}/messages`, { text: "hi" }],
+      ["POST", `${base}/abort`, undefined],
+      ["POST", `${base}/external-requests/r1`, { optionId: "yes" }],
+      ["DELETE", base, undefined],
+    ] as const) {
+      const r = await other({ method, url, ...(payload !== undefined && { payload }) });
+      expect(r.statusCode, `${method} ${url}`).toBe(404);
+      expect(errCode(r)).toBe("conversation.not_found");
+    }
+    expect(callsOf(id).map((c) => c.method)).toEqual(["start"]);
   });
 
   it("streamExternalText reaches the SSE stream as external_draft and is not stored", async () => {

@@ -1,3 +1,4 @@
+import { EXTERNAL_EVENT_ID_RE, EXTERNAL_OPTION_ID_RE } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 
 /**
@@ -22,11 +23,13 @@ export const TargetOptionId = z.string().min(1).max(200);
 /** `POST …/conversations/:id/external-requests/:requestId`: the route params. */
 export const ExternalRequestParams = z.object({
   id: z.string().min(1).max(100),
-  requestId: z.string().min(1).max(500),
+  requestId: z.string().regex(EXTERNAL_EVENT_ID_RE, "requestId is not a request id"),
 });
 
 /** `POST …/conversations/:id/external-requests/:requestId`: the chosen option. */
-export const ExternalAnswerBody = z.object({ optionId: TargetOptionId }).strict();
+export const ExternalAnswerBody = z
+  .object({ optionId: z.string().regex(EXTERNAL_OPTION_ID_RE, "optionId is not an option id") })
+  .strict();
 
 const LocalizedNameSchema = z.object({ zh: z.string().max(200), en: z.string().max(200) });
 const TargetOptionSchema = z.object({ id: TargetOptionId, label: LocalizedNameSchema });

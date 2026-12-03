@@ -81,6 +81,111 @@ describe("parseExternalEvents", () => {
     ).toThrow(/detail/);
   });
 
+  it("drops unknown keys and returns new objects", () => {
+    const raw = [
+      {
+        type: "external_message",
+        extra: 1,
+        payload: { ...message.payload, blob: "x".repeat(1000) },
+      },
+      {
+        type: "external_request",
+        payload: {
+          ...request.payload,
+          options: [{ id: "yes", label: { zh: "是", en: "Yes", fr: "Oui" }, icon: "x" }],
+          more: true,
+        },
+      },
+    ];
+    const out = parseExternalEvents(raw);
+    expect(out).toEqual([message, request]);
+    expect(out[0]).not.toBe(raw[0]);
+  });
+
+  it("bounds ids at 128 characters and option ids at 64, both [A-Za-z0-9_-]", () => {
+    const msg = (messageId: string) => [{ ...message, payload: { ...message.payload, messageId } }];
+    expect(parseExternalEvents(msg("m".repeat(EXTERNAL_EVENT_LIMITS.idChars)))).toHaveLength(1);
+    expect(() => parseExternalEvents(msg("m".repeat(EXTERNAL_EVENT_LIMITS.idChars + 1)))).toThrow(
+      /events\[0\]\.payload\.messageId must be 1 to 128/,
+    );
+    expect(() => parseExternalEvents(msg("a:b"))).toThrow(/messageId/);
+    const act = (activityId: string) => [
+      { ...activity, payload: { ...activity.payload, activityId } },
+    ];
+    expect(parseExternalEvents(act("a".repeat(128)))).toHaveLength(1);
+    expect(() => parseExternalEvents(act("a".repeat(129)))).toThrow(/activityId/);
+    const req = (requestId: string, optionId = "yes") => [
+      {
+        ...request,
+        payload: {
+          ...request.payload,
+          requestId,
+          options: [{ id: optionId, label: { zh: "是", en: "Yes" } }],
+        },
+      },
+    ];
+    expect(parseExternalEvents(req("r".repeat(128)))).toHaveLength(1);
+    expect(() => parseExternalEvents(req("r".repeat(129)))).toThrow(/requestId/);
+    expect(
+      parseExternalEvents(req("r", "o".repeat(EXTERNAL_EVENT_LIMITS.optionIdChars))),
+    ).toHaveLength(1);
+    expect(() => parseExternalEvents(req("r", "o".repeat(65)))).toThrow(
+      /options\[0\]\.id must be 1 to 64/,
+    );
+  });
+
+  it("bounds a request at 8 options", () => {
+    const req = (n: number) => [
+      {
+        ...request,
+        payload: {
+          ...request.payload,
+          options: Array.from({ length: n }, (_, i) => ({
+            id: `o${i}`,
+            label: { zh: "x", en: "x" },
+          })),
+        },
+      },
+    ];
+    expect(parseExternalEvents(req(EXTERNAL_EVENT_LIMITS.options))).toHaveLength(1);
+    expect(() => parseExternalEvents(req(EXTERNAL_EVENT_LIMITS.options + 1))).toThrow(
+      /options has more than 8 items/,
+    );
+  });
+
+  /** A message whose JSON is exactly `size` bytes (`text` of `fill`, each worth `per` bytes). */
+  const sized = (size: number, i = 0, fill = "x", per = 1): ExternalEvent => {
+    const base = {
+      type: "external_message" as const,
+      payload: { messageId: `m${i}`, role: "assistant" as const, text: "" },
+    };
+    const room = size - new TextEncoder().encode(JSON.stringify(base)).length;
+    const text = fill.repeat(Math.floor(room / per)) + "x".repeat(room % per);
+    return { ...base, payload: { ...base.payload, text } };
+  };
+
+  it("bounds one event at 128 KiB of JSON", () => {
+    // quotes cost two JSON bytes each, so a text within its byte limit can still be too big
+    const max = EXTERNAL_EVENT_LIMITS.eventBytes;
+    expect(parseExternalEvents([sized(max, 0, '"', 2)])).toHaveLength(1);
+    expect(() => parseExternalEvents([sized(max + 1, 0, '"', 2)])).toThrow(
+      /events\[0\] is 131073 bytes as JSON, over 131072/,
+    );
+  });
+
+  it("bounds one call at 1 MiB of JSON", () => {
+    // `[` + events joined by `,` + `]`: 17 events, the last one sized to land on the limit
+    const max = EXTERNAL_EVENT_LIMITS.callBytes;
+    const events = (last: number) => [
+      ...Array.from({ length: 16 }, (_, i) => sized(65_000, i)),
+      sized(last, 16),
+    ];
+    const lastAtLimit = max - 2 - 16 - 16 * 65_000;
+    expect(JSON.stringify(events(lastAtLimit)).length).toBe(max);
+    expect(parseExternalEvents(events(lastAtLimit))).toHaveLength(17);
+    expect(() => parseExternalEvents(events(lastAtLimit + 1))).toThrow(/over 1048576 per call/);
+  });
+
   it("refuses more than 50 events", () => {
     expect(parseExternalEvents(Array.from({ length: 50 }, () => turn))).toHaveLength(50);
     expect(() => parseExternalEvents(Array.from({ length: 51 }, () => turn))).toThrow(/events/);

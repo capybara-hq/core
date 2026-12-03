@@ -119,13 +119,29 @@ export type ExternalConversationState = "running" | "waiting" | "idle" | "ended"
 export const EXTERNAL_EVENT_LIMITS = {
   /** Events per `appendExternal` call. */
   events: 50,
-  /** UTF-8 bytes of a message `text` and of an activity or request `detail`. */
+  /** UTF-8 bytes of a message `text`, of an activity or request `detail` and of a turn `error`. */
   textBytes: 64 * 1024,
-  /** Characters of a title. */
+  /** Characters of a title and of each language of an option label. */
   titleChars: 200,
+  /** Characters of a `messageId`, `activityId` or `requestId` ({@link EXTERNAL_EVENT_ID_RE}). */
+  idChars: 128,
+  /** Options per request. */
+  options: 8,
+  /** Characters of an option id ({@link EXTERNAL_OPTION_ID_RE}). */
+  optionIdChars: 64,
+  /** UTF-8 bytes of one event serialized as JSON. */
+  eventBytes: 128 * 1024,
+  /** UTF-8 bytes of all the events of one `appendExternal` call serialized as JSON. */
+  callBytes: 1024 * 1024,
 } as const;
 
+/** A `messageId`, `activityId` or `requestId`: letters, digits, `_` and `-`, 1 to 128. */
+export const EXTERNAL_EVENT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+/** An option id of a request: letters, digits, `_` and `-`, 1 to 64. */
+export const EXTERNAL_OPTION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
 const TEXT = new TextEncoder();
+const bytes = (s: string) => TEXT.encode(s).length;
 
 function obj(x: unknown, at: string): Record<string, unknown> {
   if (typeof x !== "object" || x === null || Array.isArray(x))
@@ -133,81 +149,137 @@ function obj(x: unknown, at: string): Record<string, unknown> {
   return x as Record<string, unknown>;
 }
 
-function str(o: Record<string, unknown>, k: string, at: string): string {
+function id(o: Record<string, unknown>, k: string, at: string, re: RegExp, max: number): string {
   const v = o[k];
-  if (typeof v !== "string" || v === "")
-    throw new TypeError(`${at}.${k} must be a non-empty string`);
+  if (typeof v !== "string" || !re.test(v))
+    throw new TypeError(
+      `${at}.${k} must be 1 to ${max} letters, digits, "_" or "-" (${re.source})`,
+    );
   return v;
 }
 
-function bounded(o: Record<string, unknown>, k: string, at: string, optional: boolean): void {
+function bounded(o: Record<string, unknown>, k: string, at: string): string {
   const v = o[k];
-  if (v === undefined && optional) return;
   if (typeof v !== "string") throw new TypeError(`${at}.${k} must be a string`);
-  if (TEXT.encode(v).length > EXTERNAL_EVENT_LIMITS.textBytes)
+  if (bytes(v) > EXTERNAL_EVENT_LIMITS.textBytes)
     throw new TypeError(`${at}.${k} is over ${EXTERNAL_EVENT_LIMITS.textBytes} bytes`);
+  return v;
 }
 
-function title(o: Record<string, unknown>, at: string): void {
-  if (str(o, "title", at).length > EXTERNAL_EVENT_LIMITS.titleChars)
+function optionalBounded(o: Record<string, unknown>, k: string, at: string): string | undefined {
+  return o[k] === undefined ? undefined : bounded(o, k, at);
+}
+
+function title(o: Record<string, unknown>, at: string): string {
+  const v = o.title;
+  if (typeof v !== "string" || v === "")
+    throw new TypeError(`${at}.title must be a non-empty string`);
+  if (v.length > EXTERNAL_EVENT_LIMITS.titleChars)
     throw new TypeError(`${at}.title is over ${EXTERNAL_EVENT_LIMITS.titleChars} characters`);
+  return v;
 }
 
-/** A `LocalizedName`: an object with a string `zh` and a string `en`. */
-function localizedName(x: unknown, at: string): void {
+/** A `LocalizedName`: a string `zh` and a string `en`, each at most `titleChars`. */
+function localizedName(x: unknown, at: string): LocalizedName {
   const o = obj(x, at);
   if (typeof o.zh !== "string" || typeof o.en !== "string")
     throw new TypeError(`${at} must have a string zh and a string en`);
+  for (const k of ["zh", "en"] as const)
+    if ((o[k] as string).length > EXTERNAL_EVENT_LIMITS.titleChars)
+      throw new TypeError(`${at}.${k} is over ${EXTERNAL_EVENT_LIMITS.titleChars} characters`);
+  return { zh: o.zh, en: o.en };
 }
 
-function oneOf(o: Record<string, unknown>, k: string, at: string, allowed: string[]): void {
-  if (typeof o[k] !== "string" || !allowed.includes(o[k] as string))
+function oneOf<T extends string>(
+  o: Record<string, unknown>,
+  k: string,
+  at: string,
+  allowed: readonly T[],
+): T {
+  if (typeof o[k] !== "string" || !allowed.includes(o[k] as T))
     throw new TypeError(`${at}.${k} must be one of ${allowed.join(", ")}`);
+  return o[k] as T;
 }
 
-/** Checks the events a target appends and returns them; throws `TypeError` naming the field. */
+/** One event checked and rebuilt from its known fields only (unknown keys are dropped). */
+function parseOne(raw: unknown, at: string): ExternalEvent {
+  const e = obj(raw, at);
+  const p = obj(e.payload, `${at}.payload`);
+  const pa = `${at}.payload`;
+  const { idChars } = EXTERNAL_EVENT_LIMITS;
+  switch (e.type) {
+    case "external_message":
+      return {
+        type: "external_message",
+        payload: {
+          messageId: id(p, "messageId", pa, EXTERNAL_EVENT_ID_RE, idChars),
+          role: oneOf(p, "role", pa, ["assistant"] as const),
+          text: bounded(p, "text", pa),
+        },
+      };
+    case "external_activity": {
+      const activityId = id(p, "activityId", pa, EXTERNAL_EVENT_ID_RE, idChars);
+      const t = title(p, pa);
+      const detail = optionalBounded(p, "detail", pa);
+      const status = oneOf(p, "status", pa, ["running", "done", "failed"] as const);
+      return {
+        type: "external_activity",
+        payload: { activityId, title: t, ...(detail !== undefined && { detail }), status },
+      };
+    }
+    case "external_request": {
+      const requestId = id(p, "requestId", pa, EXTERNAL_EVENT_ID_RE, idChars);
+      const t = title(p, pa);
+      const detail = optionalBounded(p, "detail", pa);
+      if (!Array.isArray(p.options) || p.options.length === 0)
+        throw new TypeError(`${pa}.options must be a non-empty array`);
+      if (p.options.length > EXTERNAL_EVENT_LIMITS.options)
+        throw new TypeError(`${pa}.options has more than ${EXTERNAL_EVENT_LIMITS.options} items`);
+      const options = p.options.map((opt, j) => {
+        const oa = `${pa}.options[${j}]`;
+        const o = obj(opt, oa);
+        return {
+          id: id(o, "id", oa, EXTERNAL_OPTION_ID_RE, EXTERNAL_EVENT_LIMITS.optionIdChars),
+          label: localizedName(o.label, `${oa}.label`),
+        };
+      });
+      return {
+        type: "external_request",
+        payload: { requestId, title: t, ...(detail !== undefined && { detail }), options },
+      };
+    }
+    case "external_turn": {
+      const state = oneOf(p, "state", pa, ["ended", "failed"] as const);
+      const error = optionalBounded(p, "error", pa);
+      return { type: "external_turn", payload: { state, ...(error !== undefined && { error }) } };
+    }
+    default:
+      throw new TypeError(`${at}.type is not an external event type`);
+  }
+}
+
+/**
+ * Checks the events a target appends and returns them rebuilt from their known fields only
+ * (unknown keys are dropped); throws `TypeError` naming the field and the limit it breaks.
+ */
 export function parseExternalEvents(x: unknown): ExternalEvent[] {
   if (!Array.isArray(x)) throw new TypeError("events must be an array");
   if (x.length > EXTERNAL_EVENT_LIMITS.events)
     throw new TypeError(`events has more than ${EXTERNAL_EVENT_LIMITS.events} items`);
-  x.forEach((raw, i) => {
-    const at = `events[${i}]`;
-    const e = obj(raw, at);
-    const p = obj(e.payload, `${at}.payload`);
-    const pa = `${at}.payload`;
-    switch (e.type) {
-      case "external_message":
-        str(p, "messageId", pa);
-        oneOf(p, "role", pa, ["assistant"]);
-        bounded(p, "text", pa, false);
-        break;
-      case "external_activity":
-        str(p, "activityId", pa);
-        title(p, pa);
-        bounded(p, "detail", pa, true);
-        oneOf(p, "status", pa, ["running", "done", "failed"]);
-        break;
-      case "external_request": {
-        str(p, "requestId", pa);
-        title(p, pa);
-        bounded(p, "detail", pa, true);
-        if (!Array.isArray(p.options) || p.options.length === 0)
-          throw new TypeError(`${pa}.options must be a non-empty array`);
-        p.options.forEach((opt, j) => {
-          const o = obj(opt, `${pa}.options[${j}]`);
-          str(o, "id", `${pa}.options[${j}]`);
-          localizedName(o.label, `${pa}.options[${j}].label`);
-        });
-        break;
-      }
-      case "external_turn":
-        oneOf(p, "state", pa, ["ended", "failed"]);
-        if (p.error !== undefined && typeof p.error !== "string")
-          throw new TypeError(`${pa}.error must be a string`);
-        break;
-      default:
-        throw new TypeError(`${at}.type is not an external event type`);
-    }
+  let total = 1;
+  const out = x.map((raw, i) => {
+    const e = parseOne(raw, `events[${i}]`);
+    const size = bytes(JSON.stringify(e));
+    if (size > EXTERNAL_EVENT_LIMITS.eventBytes)
+      throw new TypeError(
+        `events[${i}] is ${size} bytes as JSON, over ${EXTERNAL_EVENT_LIMITS.eventBytes}`,
+      );
+    total += size + 1;
+    return e;
   });
-  return x as ExternalEvent[];
+  if (total > EXTERNAL_EVENT_LIMITS.callBytes)
+    throw new TypeError(
+      `events are ${total} bytes as JSON, over ${EXTERNAL_EVENT_LIMITS.callBytes} per call`,
+    );
+  return out;
 }

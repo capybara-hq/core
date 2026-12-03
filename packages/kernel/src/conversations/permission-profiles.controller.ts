@@ -79,6 +79,7 @@ export class PermissionProfilesController {
    * fails or does not answer within `tools.timeoutMs` is left out.
    */
   @Get("conversation-targets")
+  @SessionOnly()
   @OrgAction("agents.use")
   async targets(
     @CurrentOrg() org: OrgContext,

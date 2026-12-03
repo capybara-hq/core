@@ -2234,11 +2234,22 @@ export interface ExtensionStorage {
 export function extensionToolKey(plugin: string, tool: string): string;
 
 // @public
+export const EXTERNAL_EVENT_ID_RE: RegExp;
+
+// @public
 export const EXTERNAL_EVENT_LIMITS: {
     readonly events: 50;
     readonly textBytes: number;
     readonly titleChars: 200;
+    readonly idChars: 128;
+    readonly options: 8;
+    readonly optionIdChars: 64;
+    readonly eventBytes: number;
+    readonly callBytes: number;
 };
+
+// @public
+export const EXTERNAL_OPTION_ID_RE: RegExp;
 
 // @public
 export type ExternalConversationState = "running" | "waiting" | "idle" | "ended";

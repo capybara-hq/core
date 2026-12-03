@@ -111,6 +111,42 @@ function externalIdemKey(e: ExternalEvent): string | undefined {
   }
 }
 
+/**
+ * The event as stored: rebuilt from its type's known fields only, whatever else the target's
+ * object carried (`parseExternalEvents` already drops unknown keys; this is the kernel's own
+ * projection, so nothing an extension adds reaches the log).
+ */
+function projectExternal(e: ExternalEvent): ExternalEvent {
+  switch (e.type) {
+    case "external_message": {
+      const { messageId, text } = e.payload;
+      return { type: e.type, payload: { messageId, role: "assistant", text } };
+    }
+    case "external_activity": {
+      const { activityId, title, detail, status } = e.payload;
+      return {
+        type: e.type,
+        payload: { activityId, title, ...(detail !== undefined && { detail }), status },
+      };
+    }
+    case "external_request": {
+      const { requestId, title, detail } = e.payload;
+      const options = e.payload.options.map((o) => ({
+        id: o.id,
+        label: { zh: o.label.zh, en: o.label.en },
+      }));
+      return {
+        type: e.type,
+        payload: { requestId, title, ...(detail !== undefined && { detail }), options },
+      };
+    }
+    case "external_turn": {
+      const { state, error } = e.payload;
+      return { type: e.type, payload: { state, ...(error !== undefined && { error }) } };
+    }
+  }
+}
+
 const answerIdemKey = (requestId: string) => `external-answer:${requestId}`;
 
 /** The lock the deliveries of one conversation's messages take turns on (no `:`). */
@@ -293,7 +329,8 @@ export class ExternalConversationsService {
     try {
       listed = this.validTargets(
         req.extension,
-        await this.call(provider, { orgId, accountId }, (a) => provider.impl.targets(a)),
+        // the handle reaches only the device the conversation will be bound to
+        await this.call(provider, { orgId, accountId, deviceId }, (a) => provider.impl.targets(a)),
       );
     } catch (err) {
       this.log.warn("conversation target did not list its targets", {
@@ -848,7 +885,7 @@ export class ExternalConversationsService {
     await this.ownRow(extension, orgId, conversationId, true);
     const appends: AppendEvent[] = events.map((e) => {
       const idemKey = externalIdemKey(e);
-      return { type: e.type, payload: e.payload, ...(idemKey !== undefined && { idemKey }) };
+      return { ...projectExternal(e), ...(idemKey !== undefined && { idemKey }) };
     });
     const r = await this.eventLog.appendInReport(conversationId, appends);
     const written = r.events.filter((_, i) => r.fresh[i] === true);
@@ -903,6 +940,7 @@ export class ExternalConversationsService {
   ): Promise<void> {
     if (!this.bus) return;
     try {
+      await this.assertServes(extension, args.orgId);
       await this.ownRow(extension, args.orgId, args.conversationId, false);
     } catch (err) {
       this.log.warn("external partial text dropped", {

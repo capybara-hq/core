@@ -6,7 +6,9 @@ import {
   type ContentBlock,
   DOCUMENT_MEDIA_TYPES,
   type Effort,
+  EXTERNAL_EVENT_ID_RE,
   EXTERNAL_EVENT_LIMITS,
+  EXTERNAL_OPTION_ID_RE,
   hasControlChars,
   IMAGE_MEDIA_TYPES,
   isAttachmentId,
@@ -924,8 +926,8 @@ const externalText = z
     message: `at most ${EXTERNAL_EVENT_LIMITS.textBytes} UTF-8 bytes`,
   });
 const externalTitle = z.string().min(1).max(EXTERNAL_EVENT_LIMITS.titleChars);
-/** An id a target chooses: any non-empty string, as `parseExternalEvents` takes it. */
-const externalId = z.string().min(1);
+/** An id a target chooses, as `parseExternalEvents` takes it (`EXTERNAL_EVENT_ID_RE`). */
+const externalId = z.string().regex(EXTERNAL_EVENT_ID_RE);
 
 /**
  * 会话事件（`type` + `payload`）的判别联合。事件日志只追加，写入前用它校验 payload；
@@ -2321,11 +2323,15 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       options: z
         .array(
           z.object({
-            id: externalId,
-            label: z.object({ zh: z.string(), en: z.string() }),
+            id: z.string().regex(EXTERNAL_OPTION_ID_RE),
+            label: z.object({
+              zh: z.string().max(EXTERNAL_EVENT_LIMITS.titleChars),
+              en: z.string().max(EXTERNAL_EVENT_LIMITS.titleChars),
+            }),
           }),
         )
-        .min(1),
+        .min(1)
+        .max(EXTERNAL_EVENT_LIMITS.options),
     }),
   ),
   /**
@@ -2334,7 +2340,11 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
    */
   ev(
     "external_request_answered",
-    z.object({ requestId: externalId, optionId: externalId, byAccountId: z.string() }),
+    z.object({
+      requestId: externalId,
+      optionId: z.string().regex(EXTERNAL_OPTION_ID_RE),
+      byAccountId: z.string(),
+    }),
   ),
   /**
    * The end of the target's turn: `ended`, or `failed` with the error shown to the person. Not
