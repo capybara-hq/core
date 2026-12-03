@@ -37,6 +37,9 @@ export default defineExtension({
     ctx.queue.define<{ orgId: string }>("scope-probe", async () => {
       await observe("queue");
     });
+    ctx.queue.define<{ orgId: string }>("durable-scope-probe", async () => {
+      await observe("durable-queue");
+    });
     ctx.hooks.on(
       "run.lifecycle",
       async () => {
@@ -56,9 +59,22 @@ export default defineExtension({
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
         defaultPolicy: "allow",
       },
-      async () => {
+      async (_input, call) => {
         const text = await observe("tool");
         await ctx.queue.add("scope-probe", { orgId: "untrusted-payload-org" });
+        if (!call.idempotencyKey) throw new Error("Expected a keyed tool call");
+        const idempotencyKey = call.idempotencyKey;
+        await ctx.db.transaction().execute((tx) =>
+          ctx.outbox.add(
+            {
+              kind: "queue",
+              orgId: call.orgId,
+              queue: "durable-scope-probe",
+              data: { orgId: "untrusted-payload-org" },
+            },
+            { tx, idempotencyKey },
+          ),
+        );
         return { content: [{ type: "text", text }] };
       },
     );

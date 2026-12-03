@@ -102,11 +102,11 @@ Each line is the rule you must not miss; the skill has the rest.
   [test-portfolio](docs/superpowers/specs/2026-11-14-test-portfolio-design.md)
 - **Migrations:** plain SQL `NNNN_<snake_desc>.sql`, `IF [NOT] EXISTS`, applied files are immutable,
   kernel schema `capybara`, extension schema `plugin_<name>`; a kernel table with `org_id` ships its
-  RLS policy (`org_scope` through `rls_admits(org_id)`; RLS stays disabled until phase 5) in the same
-  migration (`check:org-filter`). With `db.extensionsUrl` set, each plugin schema and its
-  journal belong to its dedicated extension login. Only the one-shot operator provisions
-  roles and transfers schema ownership. Extension schemas, objects and journals use the resolved
-  extension login. The one-shot migrator validates and transfers existing schema ownership
+  RLS policy (`org_scope` through `rls_admits(org_id)`) and enables and forces RLS in the same
+  migration (`check:org-filter` and the schema drift test). Plugin RLS activation follows the
+  two-org enforce tests. With `db.extensionsUrl` set, each plugin schema and its journal belong
+  to its dedicated extension login. Only the one-shot operator provisions roles and transfers
+  schema ownership. The one-shot migrator validates and transfers existing schema ownership
   under the schema migration lock. Split extension migrations provide a schema-local `rls_admits`.
   [writing-migrations](.agents/skills/writing-migrations/SKILL.md)
 - **Config:** env prefix `CAPYBARA_`, nesting with `__`, env wins. Database URLs are secret and
@@ -149,7 +149,9 @@ Each line is the rule you must not miss; the skill has the rest.
   input needs a `DriftReason`. Run the zero-drift fixture tests before and after changing request
   building. [replay-evals](.agents/skills/replay-evals/SKILL.md)
 - **Extensions:** in-process, full trust (approval is governance, not a sandbox); lifecycle changes
-  never restart; migrations expand-only; split `ctx.db` pools authenticate directly as the resolved
+  never restart. Migrations expand during replica overlap and contract in a later release after
+  old readers and writers are fenced and queued work is drained or transferred.
+  Split `ctx.db` pools authenticate directly as the resolved
   extension login and are bounded per active instance, with its schema followed by `public` in
   `search_path`. The host closes them with the instance. Never change roles on a shared connection.
   Bootstrap plugins are pinned in `packages/kernel/bootstrap.json`

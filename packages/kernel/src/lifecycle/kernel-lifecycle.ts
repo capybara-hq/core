@@ -225,11 +225,10 @@ export class KernelLifecycle
     await sql`select 1`.execute(this.pool);
     this.checkpoint();
     if (cfg().db.rls === "enforce") {
-      // never fails the start: enforcement is a backstop, and the operator decides
-      const problem = await rlsEnforceProblem(this.pool);
+      const problem = await rlsEnforceProblem(this.pool, cfg().db.rlsOwnerRole);
       if (problem !== undefined) {
-        this.log.error(
-          `db.rls is enforce, but ${problem}: PostgreSQL filters nothing by the org scope there`,
+        throw new Error(
+          `Cannot start with db.rls=enforce: ${problem}. Prepare separate database logins and run capybara migrate before enabling enforcement.`,
         );
       }
     }

@@ -4,6 +4,7 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { matchesOrgScopePredicate } from "../../src/infra/database/rls-role.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 
 /**
@@ -295,20 +296,6 @@ function compareOrgColumns(
   return problems;
 }
 
-// PostgreSQL deparses the uncorrelated subqueries with result aliases. Check the
-// policy expression in full so an extra condition or a substituted setting is drift.
-function admitsOrg(clause: string | null): boolean {
-  const normalized = clause
-    ?.replace(/\s+/g, " ")
-    .replace(/\b(?:capybara|pg_catalog)\.(?=\w+\()/g, "");
-  return (
-    normalized === "rls_admits(org_id)" ||
-    normalized ===
-      "rls_admits(org_id, ( SELECT rls_scope_unrestricted() AS rls_scope_unrestricted), " +
-        "( SELECT current_setting('capybara.org_id'::text, true) AS current_setting))"
-  );
-}
-
 function compareRlsPolicies(
   real: ReadonlyMap<string, ReadonlyMap<string, ActualColumn>>,
   rlsFlags: ReadonlyMap<string, TableRlsFlags>,
@@ -324,9 +311,9 @@ function compareRlsPolicies(
       problems.push(`${table}: missing pg_class RLS metadata`);
       continue;
     }
-    if (flags.enabled || flags.forced) {
+    if (hasOrgId && !(flags.enabled && flags.forced)) {
       problems.push(
-        `${table}: RLS flags must remain dark until phase 5 (enabled=${flags.enabled}, forced=${flags.forced})`,
+        `${table}: org_id table must enable and force RLS (enabled=${flags.enabled}, forced=${flags.forced})`,
       );
     }
     if (hasOrgId) {
@@ -338,10 +325,10 @@ function compareRlsPolicies(
             `${table}: org_scope policy must apply to ALL commands, got ${orgScope.cmd}`,
           );
         }
-        if (!admitsOrg(orgScope.qual)) {
+        if (!matchesOrgScopePredicate(orgScope.qual)) {
           problems.push(`${table}: org_scope USING clause does not call rls_admits(org_id)`);
         }
-        if (!admitsOrg(orgScope.withCheck)) {
+        if (!matchesOrgScopePredicate(orgScope.withCheck)) {
           problems.push(`${table}: org_scope WITH CHECK clause does not call rls_admits(org_id)`);
         }
       }
@@ -453,7 +440,7 @@ describe("kernel-schema.ts matches the migrated database", () => {
     });
   });
 
-  it("ships dark org_scope policies on every org_id table", () => {
+  it("enables and forces org_scope policies on every org_id table", () => {
     expect(compareRlsPolicies(actual, rlsFlags, policies)).toEqual([]);
     expect(policies.get("conversation_events")?.some((p) => p.policyname === "org_scope")).toBe(
       true,
@@ -501,11 +488,12 @@ describe("kernel-schema.ts matches the migrated database", () => {
       ],
     ]);
     expect(compareRlsPolicies(sampleActual, sampleFlags, samplePolicies)).toEqual([
+      "unlisted_table: org_id table must enable and force RLS (enabled=false, forced=false)",
       "unlisted_table: org_scope USING clause does not call rls_admits(org_id)",
       "unlisted_table: org_scope WITH CHECK clause does not call rls_admits(org_id)",
       "unlisted_table: org_scope policy must apply to ALL commands, got SELECT",
-      "widgets: RLS flags must remain dark until phase 5 (enabled=true, forced=false)",
       "widgets: org_id table is missing org_scope RLS policy",
+      "widgets: org_id table must enable and force RLS (enabled=true, forced=false)",
     ]);
   });
 });

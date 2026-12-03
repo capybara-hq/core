@@ -1,6 +1,6 @@
 import type { ConversationKind } from "../db/kernel-schema.js";
 
-/** The kinds that run an agent: every kind but 'external' (0226). */
+/** The kinds that run an agent: every kind but 'external' (0227). */
 export type AgentConversationKind = Exclude<ConversationKind, "external">;
 
 /**

@@ -4,6 +4,7 @@ Releases come from `.github/workflows/release.yml`, which runs on push to `main`
 never on pull requests. One run publishes:
 
 - **npm:** `@capybara-hq/plugin-sdk`, `@capybara-hq/kernel`, `@capybara-hq/testing`,
+  `@capybara-hq/plugin-client`, `@capybara-hq/device`,
   `@capybara-hq/plugin-tools` (the `capybara-plugin` toolchain), and `@capybara-hq/plugin-model-fake`
   (the scripted model provider, which stays in core), each with npm provenance. The root `release`
   script passes `--plugins plugins/model-fake`, so no other plugin under `plugins/` is ever published
@@ -26,19 +27,26 @@ never on pull requests. One run publishes:
 - **Workflow artifact `npm-plugin-packages`:** the plugin tgz files published in that run (from core,
   only model-fake), with `SHA512SUMS` and `integrity.json`. It is kept for 90 days.
 
+## Official publishing policy
+
+The 2026-12-03 decision keeps npm releases automatic on protected `main`, with GitHub Actions OIDC
+and provenance on every official package. When a second maintainer exists, require two reviewers
+on official code and Version Packages PRs in both repositories.
+
 ## Prerequisites (once, before the first release)
 
 npm:
 
 1. The npm scope `@capybara-hq` exists and you control it. `npm org ls capybara-hq` and
    `npm access list packages @capybara-hq` work for the publishing account.
-2. **Repository secret `NPM_TOKEN`:** a granular access token with read and write on the
-   `@capybara-hq` packages that can publish without interactive 2FA.
-   - It is required for the first publish, because npm trusted publishing is configured per existing
-     package.
-   - Later you may set up trusted publishing (OIDC) for each package, with repository
-     `capybara-hq/core` and workflow `release.yml`, and then delete the secret. The workflow already
-     has `id-token: write`. This fallback hasn't been tested live yet.
+2. **Enroll every package in npm trusted publishing.** In each package's npm settings, select
+   GitHub Actions and bind `release.yml` to its publishing repository under `capybara-hq`. Use
+   `core` for the core packages and model-fake, and `plugins` for the other official plugins.
+   Complete and verify enrollment before including a package in automatic releases. On the next
+   authorized release, confirm that npm records both the GitHub build provenance and the registry
+   publish attestation for that exact version. Then use npm's publishing setting to disallow
+   tokens, revoke the old publish token, and remove the old repository secret in both repos.
+   [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
 3. **Repository secret `RELEASE_PR_TOKEN` (recommended):** a fine-grained PAT or GitHub App token with
    Contents and Pull requests read/write on the repository, set in **both** `capybara-hq/core` and
    `capybara-hq/plugins` (each repository's own secret; one token may cover both).
@@ -102,25 +110,21 @@ acceptance ship as further rcs (`0.1.0-rc.1`, ...), and then everything is promo
 
 ### One commit pins what core takes from `capybara-hq/plugins`
 
-`marketplace.commit` in `packages/kernel/bootstrap.json` pins three things at once:
+`marketplace.commit` in `packages/kernel/bootstrap.json` pins the npm versions and SHA-512 values
+in the marketplace, both Compose sandbox build contexts, the device-docker socket-proxy test
+config, and the digests of the runtime files staged into the sandbox image.
 
-1. the bootstrap entries (their versions and sha512 must be listed in that commit's
-   `.capybara-plugin/marketplace.json`; `bootstrap-marketplace`);
-2. the compose sandbox build contexts (`docker/compose.yaml`, `docker/compose.dev.yaml`: exactly
-   `https://github.com/capybara-hq/plugins.git#<commit>:<dir>`, with a `Dockerfile` there;
-   `bootstrap-compose-ref`);
-3. the sandbox-docker plugin's test copy of the socket proxy config, which must equal
-   `docker/sandbox-proxy/haproxy.cfg` byte for byte (`bootstrap-haproxy`).
+Use the plugins repository commit whose marketplace entries have been published. Update the commit
+and remote build contexts in both Compose files, then run `pnpm check:bootstrap --write` and
+`pnpm check:bootstrap --network`. The network check verifies each pinned tarball's SHA-512 and
+publisher proof and prints its evidence digest. Attach that output to the pin PR. On startup,
+the kernel accepts matching bytes from a mirror or its cache and validates the reviewed SHA-512.
+A required pin with mismatched bytes fails startup. Collab follows its official marketplace
+revision.
 
-Moving the commit moves all three, and the PR must pass `pnpm check:bootstrap --network` (CI runs it
-when `bootstrap.json` or `docker/**` changes). A change to the socket proxy config alone goes into
-`capybara-hq/plugins` first (`plugins/sandbox-docker/test/sandbox-proxy/haproxy.cfg`, with a test
-against the real proxy), then a core PR changes `docker/sandbox-proxy/haproxy.cfg` (and the copy
-inlined in `docker/compose.yaml`, `check:compose-haproxy`) and moves `marketplace.commit` and the
-compose contexts to a plugins commit that has it. The pins must be the versions that commit's
-`marketplace.json` lists (one entry per plugin, its current version), so the pins usually move
-with it. No image bakes the proxy config (it
-is a compose `configs` entry), so this needs no changeset.
+A socket-proxy config change lands in `plugins/device-docker/test/sandbox-proxy/haproxy.cfg` in
+the plugins repository first. Core then updates `docker/sandbox-proxy/haproxy.cfg`, the config
+inlined in `docker/compose.yaml`, and the marketplace and Compose pins together.
 
 ### Gates that keep the order (all in code)
 
@@ -222,6 +226,30 @@ uncommitted `package.json` changes, so only reviewed versions ship.
   `accounts` (the old admin flag becomes `is_super_admin`), so a replica of the old version cannot
   run against the migrated schema. Replace all replicas at once (stop, migrate,
   start) for this version; expect a short downtime.
+
+### Extension isolation promotion
+
+Record the exact core revision, plugin versions and digests, and rehearsal results with the
+promotion PR. Use a disposable deployment with the [dedicated extension logins](README.md#provision-and-transfer-dedicated-extension-logins)
+and policy-bearing packages from the release train.
+
+1. Rehearse the tenant boundaries with the non-owner runtime login, separate extension logins,
+   and enforcement enabled. Verify two-org reads, writes and cleanup in each policy-bearing
+   plugin, including indirectly owned rows. For Device Local, confirm its first dial-in write
+   uses the authenticated org and reconcile any unowned connections before enforcing its policy.
+   Exercise old and new queue payloads, activation,
+   revocation and pool shutdown across replicas. Restore a backup and repeat the ownership and
+   tenant checks.
+2. Measure the accepted [RLS budgets](../superpowers/specs/2026-11-23-postgres-rls-design.md#8-cost-and-how-to-measure-it)
+   against the same revision in off and enforce modes. Use the Task 5 Linux control and isolated
+   runner under one and 32 calls, recording warm p50, p95 and p99 and cold startup. Gate promotion
+   on the [isolated unary latency budget](../superpowers/specs/2026-12-03-extension-isolation-design.md).
+3. Fence serving replicas before changing credentials or trust tier, then verify replica
+   readiness and canaries after transfer. Collab's durable revision requires a verified drain of
+   old event, notice and decision delivery work. Retire its old delivery jobs only after the
+   workers are fenced. Keep pending reminder, escalation and expiry jobs during the switch.
+   The separate contract release follows verification that every old reader, writer and
+   consumer is gone.
 
 ### The compose image tag
 

@@ -486,7 +486,7 @@ export interface ConversationsTable {
   create_request_hash: ColumnType<string | null, string | null | undefined, string | null>;
   id: string;
   org_id: string;
-  /** 0226: null exactly when `kind` is 'external' (`conversations_external_shape`). */
+  /** 0227: null exactly when `kind` is 'external' (`conversations_external_shape`). */
   agent_id: string | null;
   account_id: string;
   title: string | null;
@@ -543,22 +543,22 @@ export interface ConversationsTable {
   project_name: ColumnType<string | null, string | null | undefined, never>;
   /** 0133: the absolute path the bound project resolved to at creation; null: free mode. */
   project_path: ColumnType<string | null, string | null | undefined, never>;
-  /** 0226: the target an external conversation is held with (set once); null for other kinds. */
+  /** 0227: the target an external conversation is held with (set once); null for other kinds. */
   external: ColumnType<ExternalRef | null, string | null | undefined, never>;
-  /** 0226: what the target last reported (external conversations; 'idle' for the others). */
+  /** 0227: what the target last reported (external conversations; 'idle' for the others). */
   external_state: ColumnType<
     ExternalConversationState,
     ExternalConversationState | undefined,
     ExternalConversationState
   >;
   /**
-   * 0226: the highest `external_user_message.deliverySeq` handed to the target; -1 (written only
+   * 0227: the highest `external_user_message.deliverySeq` handed to the target; -1 (written only
    * by the kernel) once the conversation's `start` was dropped after its retries.
    */
   external_delivered_seq: Int8;
 }
 
-/** `conversations.external` (0226): the `conversation-target@1` target of an external conversation. */
+/** `conversations.external` (0227): the `conversation-target@1` target of an external conversation. */
 export interface ExternalRef {
   /** The extension that provides the target. */
   extension: string;
@@ -640,7 +640,7 @@ export interface ConversationSubject {
 
 /**
  * chat; eval (a hidden full-run replay conversation); subagent (0053: a sub-agent's conversation);
- * external (0226: mirrored from a `conversation-target@1` target; no agent, never a run).
+ * external (0227: mirrored from a `conversation-target@1` target; no agent, never a run).
  */
 export type ConversationKind = "chat" | "eval" | "subagent" | "external";
 

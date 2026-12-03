@@ -184,13 +184,11 @@ and inherit the AsyncLocalStorage scope of their caller.
    it finds and track larger repairs by call site until those paths are fixed. Then run the
    integration and container projects with `db.rls: enforce`. Add `org_id` and its RLS policy to
    `conversation_events` with an expand-and-backfill migration.
-5. **Enforce by default**: new kernel config `database.rls` (`enforce` | `off`, default `enforce`,
-   not hot), so a deployment can switch it off without a migration if a path was missed. Remove
-   the switch once a release has run enforced on prod without incidents (open question 8).
-6. **Optional hardening**: a non-owner runtime role (owner only for migrations), so `FORCE` is not
-   needed and a bypass needs `SET capybara.scope = 'platform'` from code, not ownership.
+5. **Activate in production**: switch serving replicas to a non-owner runtime login, apply the
+   owner migration to enable and force the kernel policies, and set `db.rls=enforce` explicitly.
+   Remove the switch once a release has run enforced in production without incidents (question 8).
 
-Rollback at any step: `database.rls: off` (phase 5) or not deploying the phase.
+Rollback after activation: set `db.rls` to `scoped` or `off` and restart serving replicas (see §10).
 
 ## 8. Cost, and how to measure it
 
@@ -223,10 +221,44 @@ switch `off` and `enforce`:
   (ANALYZE, BUFFERS)` of the 20 most frequent queries with RLS enforcing.
 - **Suite time**: `kernel-integration` wall time with `off` and `enforce`.
 
-Proposed bar for phase 5: p95 of each HTTP flow within +5 % and a run turn within +3 %, database
-CPU within +10 %. If the pool round trip alone breaks the bar, the fallback is to scope only
-transactions and make org-scoped reads outside a transaction a check finding (they move into
-read-only transactions over time).
+The original targets were +5% HTTP p95, +3% turn p95 and +10% database CPU. The
+transaction-local fallback was implemented in [#1279](https://github.com/capybara-hq/core/pull/1279).
+
+**Maintainer decision, 2026-12-03.** Phase 5 accepts the measured cost in #1279's equal-cache
+comparison. The accepted baseline is +6.3% workspace home p95, +7.3% conversation open p95,
++7.5% agent turn p95, +21.1% database CPU per HTTP flow, and +19.1% database CPU per turn.
+Proceed with the production cutover in §10 using those measurements.
+
+The weekly [CI regression benchmark](../../../.github/workflows/phase5-rls-benchmark.yml)
+runs three balanced groups. Each group pairs the dark off control from #1279 with
+enforce and adds a third measurement with policies forced and `db.rls=off`. The same
+prepared-read cache is used in all three modes. Changes to the benchmark, readiness,
+the scope driver or a kernel migration run three shorter groups on pull requests.
+The full job emits a warning when median enforce overhead versus the dark control
+exceeds **+12.5% p95** in either HTTP flow or the turn, or **+30% database CPU** per HTTP
+flow or turn. Threshold warnings leave the job green. The Actions summary and
+artifacts include the forced-off measurements and per-run data.
+
+### Phase 5 migration locks
+
+Migration 0226 was measured on a disposable PostgreSQL 17.12 ARM64 container with the
+schema migrated through 0225. The synthetic copy held 20 orgs, 10,000 conversations, and
+1 million events (355 MB including indexes). The same kernel schema owner applied 0226
+in a transaction and reset the policy flags with the workload stopped between samples.
+A catalog query immediately before commit counted **82 granted AccessExclusiveLock table
+locks** in `capybara`.
+
+| Workload at migration start | Runs | Median start to commit | Observed range |
+| --- | ---: | ---: | ---: |
+| Quiesced | 7 | 4.7 ms | 4.3–17.6 ms |
+| Four active read/write transactions | 7 | 39.8 ms | 39.3–198.0 ms |
+
+Each active transaction read a 100-event page and updated its conversation, then held
+those locks for 20–35 ms before committing. The duration includes lock acquisition, the
+catalog probe, and commit, so it is an upper bound on how long any one exclusive lock
+was held. The slowest loaded sample overlapped longer client scheduling delays on the
+shared host. A separate transaction left open after reading an event caused SQLSTATE
+`55P03` at 2.00 seconds. Apply the upgrade with serving replicas stopped.
 
 ### Phase 5 production gate
 
@@ -244,7 +276,7 @@ users for five minutes per mode. Each mode also ran 20 serial agent turns with t
 | Database execution time per completed turn | 44.99 ms | 52.12 ms | +15.8% |
 
 Database execution time is the `pg_stat_statements.total_exec_time` CPU proxy. The HTTP and
-database measurements exceed the phase 5 bars. Concurrent work on the shared benchmark host
+database measurements exceeded the original performance targets. Concurrent work on the shared benchmark host
 and the 20-turn sample make the observed turn improvement unreliable.
 
 The first transaction-local candidate (`81644ba9a`) used the same scale on PostgreSQL 17.12
@@ -301,18 +333,17 @@ the five-minute run above. PostgreSQL recorded 67 plans for the event page in ea
 across 33,912 off executions and 31,812 enforced executions. Application-to-PostgreSQL p95
 RTT was 0.190 ms off and 0.181 ms enforced. [Equal-cache benchmark and raw results](https://github.com/capybara-hq/core/actions/runs/47093910497)
 
-| Equal-cache measurement | Off | Enforce | Change | Phase 5 bar |
+| Equal-cache measurement | Off | Enforce | Accepted overhead | CI alert threshold |
 | --- | ---: | ---: | ---: | ---: |
-| Workspace home p95 | 288.04 ms | 306.24 ms | +6.3% | +5% |
-| Conversation open p95 | 193.73 ms | 207.82 ms | +7.3% | +5% |
-| Agent turn p95 | 398.84 ms | 428.87 ms | +7.5% | +3% |
-| Database container CPU per completed HTTP flow | 2.233 ms | 2.705 ms | +21.1% | +10% |
-| Database container CPU per completed turn | 82.212 ms | 97.925 ms | +19.1% | +10% |
+| Workspace home p95 | 288.04 ms | 306.24 ms | +6.3% | +12.5% |
+| Conversation open p95 | 193.73 ms | 207.82 ms | +7.3% | +12.5% |
+| Agent turn p95 | 398.84 ms | 428.87 ms | +7.5% | +12.5% |
+| Database container CPU per completed HTTP flow | 2.233 ms | 2.705 ms | +21.1% | +30% |
+| Database container CPU per completed turn | 82.212 ms | 97.925 ms | +19.1% | +30% |
 
 The equal-cache comparison measures the added cost of scope setup and policy enforcement.
-All measured overheads exceeded the phase 5 bars. The turn comparison has 20 observations per
-mode, as in the preceding five-minute run where turn p95 rose 6.1%. Production enforcement
-remains gated by the equal-cache results and the rollout prerequisites in §10.
+The turn comparison has 20 observations per mode, as in the preceding five-minute run
+where turn p95 rose 6.1%. The maintainer accepted the equal-cache results for the rollout in §10.
 
 ## 9. Open questions for the maintainer
 
@@ -351,12 +382,11 @@ The maintainer approved the nine recommendations of §9:
 
 1. **Build phases 2–3 now**, with no behaviour change: the scope plumbing and the policies ship
    dark (the `capybara.rls` setting off, the kernel config default off). Phases 4–5 are decided
-   later from the numbers of §8, against the bar: p95 of each HTTP flow +5 %, a run turn +3 %,
-   database CPU +10 %.
+   later from the numbers of §8. The 2026-12-03 decision there records the accepted overhead.
 2. **No PgBouncer transaction mode with RLS on**: accepted and documented (the config field's
    description and `docs/config.md`).
-3. **Bypass by setting** (`capybara.scope = platform`) on the existing role now; the non-owner
-   runtime role stays phase 6.
+3. **Platform scope** uses `capybara.scope = platform`. The later database roles plan brings
+   the split runtime login forward as a prerequisite for production enforcement.
 4. **Nullable `org_id` per table** as listed in §9.4: `model_purpose_mappings` and `model_disabled`
    admit `org_id IS NULL` on read; `outbox`, `plugin_import_staging`, `extension_client_reports`,
    platform `audit_events` and personal `api_tokens` are platform-only (the token lookup by hash
@@ -376,9 +406,9 @@ Made while building phases 2–3 (within the decisions above):
   nothing, so phase 2 costs nothing until a deployment opts in), `scoped` (every connection carries
   the scope with `capybara.rls = off`: the policies admit every row; this is the mode that measures
   the round-trip cost of §8 and runs the unscoped-query check) and `enforce` (`capybara.rls =
-  enforce`), which filters only once phase 5 has enabled RLS on the tables: until then the kernel
-  logs an error at start (`rlsEnforceProblem`) and nothing is filtered. `enforce` stays in the enum
-  so the enforce tests drive the real config. Not hot. Phase 5 changes the default, not the field.
+  enforce`), which requires eligible serving credentials and the activated kernel policies. The
+  mode applies per transaction. It is not hot. The phase 5 rollout sets `enforce` explicitly after
+  the split roles and owner migration are in place. The default remains `off`.
 - **The driver carries the scope** for both explicit and standalone transactions (§5.2).
   TransactionHost keeps the same interface.
 - **A scope entered inside a transaction applies to the queries run in it** instead of being refused
@@ -414,20 +444,17 @@ Made while building phases 2–3 (within the decisions above):
   claim reads, the route-access check of extension routes and the session lookup run unscoped;
   `@Cacheable` keys of org data must carry the org before `enforce`, or one org's filtered view is
   cached for another.
-- **A superuser or a BYPASSRLS role is never subject to RLS**, `FORCE` or not. The official compose
-  file connects as its `POSTGRES_USER`, a superuser, so on such a deployment `enforce` changes
-  nothing: enforcing needs a role without `SUPERUSER` and `BYPASSRLS` first (it may still own the
-  schema; `FORCE` covers the owner), which makes part of phase 6 a prerequisite of phase 5. The
-  kernel logs an error at start when `db.rls` is `enforce` on such a role or while RLS is not yet
-  enabled on the tables (it never fails the start), and the enforce tests connect as a
-  non-superuser owner of their database.
-- **Phase 3 ships truly dark** (maintainer decision 2026-11-24): migration `0182_rls_policies.sql`
-  creates the helper `capybara.rls_admits` and one `org_scope` policy per table (`DROP POLICY IF
-  EXISTS` + `CREATE POLICY`, since Postgres has no `CREATE POLICY IF NOT EXISTS`) and enables RLS on
-  no table, so nothing applies them and nothing changes for any role. Phase 5 runs `ENABLE` and
-  `FORCE ROW LEVEL SECURITY` in a migration of its own. The enforce tests enable and force RLS on
-  their own database in setup (`test/helpers/rls.ts`, `enableRlsForTest`), as phase 5 will. The measurement of §8 is `tools/dev/rls-measure.ts`, run against
-  a kernel once per `db.rls` value on the same commit.
+- **Enforce startup** checks the actual serving session. A superuser, BYPASSRLS login, or
+  owner login cannot start in enforce mode. The kernel also checks for ownership by
+  the configured `db.rlsOwnerRole` (default `capybara_owner`), active and forced RLS flags,
+  every org table's `org_scope` command and predicates, and
+  the non-null conversation event ownership contract.
+- **Phase 5 migration** enables and forces the policies previously shipped dark by migration
+  0182 and its successors. It verifies policy presence before taking the table locks. Test
+  databases apply the same migration as production. Follow the
+  [rollout order in the deployment guide](../../deploy/README.md#row-level-security-dbrls).
+  The collab, memory, todo and device-local policies stay dark until plugin enforce tests
+  exist. Device-local also needs the first-hello organization binding fix.
 - **Platform defaults are read-only to orgs** (security review of phase 3): on
   `model_purpose_mappings` and `model_disabled` the `org_scope` policy is the plain one, and a second,
   `FOR SELECT` policy admits `org_id IS NULL`, so an org scope reads the defaults but cannot delete
