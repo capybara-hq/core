@@ -153,16 +153,10 @@ export class PermissionCeilingWrites {
         refreshStartedServices,
       );
     // a project reach narrowed at the platform or the org (the writers pass it as
-    // `refreshStartedServices`) leaves it below `machine` for every device under the subject:
-    // their host services, whole-machine escalations (local agents spec, call 1), are owed a stop
-    // in this transaction; the host gate refuses new ones once it commits, and its admission
-    // reads under the shared authority locks this writer holds exclusively (`HostServiceGate`)
+    // `refreshStartedServices`) leaves it below `machine` for every device under the subject,
+    // which closes the host gate there
     if (refreshStartedServices && (level === "platform" || level === "org"))
-      await oweHostServicesStop(
-        this.db.db,
-        this.outbox,
-        level === "org" ? { orgId: required(subject.orgId) } : {},
-      );
+      await this.oweHostServiceStopsLocked(subject, level);
     if (!revoke) return;
     // Acknowledged background starts stay revocable by every actual revoking writer (deletion is
     // the root-level one). Profile changes never reach here: they only bump the root epoch.
@@ -212,6 +206,23 @@ export class PermissionCeilingWrites {
       });
     }
   }
+  /**
+   * The host gate closed under the subject (local agents spec, call 1: a platform or org project
+   * reach cap narrowed below `machine`, or running outside the sandbox switched off there): every
+   * host service under it, a whole-machine escalation, is owed a stop in the writer's transaction,
+   * under the writer's exclusive lock of its level. The host gate refuses new ones once it
+   * commits, and its admission reads under the shared authority locks (`HostServiceGate.admit`).
+   */
+  @Transactional({ propagation: "mandatory" })
+  async oweHostServiceStopsLocked(
+    subject: AuthoritySubject,
+    level: "platform" | "org",
+  ): Promise<void> {
+    const orgId = level === "org" ? required(subject.orgId) : undefined;
+    this.locks.assertHeld(level, orgId ?? "platform", true);
+    await oweHostServicesStop(this.db.db, this.outbox, orgId === undefined ? {} : { orgId });
+  }
+
   /** Full access consent only grows where the org inherits the widened platform reach. */
   @Transactional({ propagation: "mandatory" })
   async invalidateProjectReachWideningLocked(

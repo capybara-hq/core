@@ -403,6 +403,9 @@ export class PermissionConfigPublication {
         reachTightened,
         nextView.allowedProfiles.value,
       );
+      // running outside the sandbox switched off closes the host gate on every device
+      if (beforeMode !== "off" && nextMode === "off")
+        await this.ceilings.oweHostServiceStopsLocked({}, "platform");
       if (beforeReach !== nextReach && !reachTightened)
         await this.ceilings.invalidateProjectReachWideningLocked(
           beforeReach,

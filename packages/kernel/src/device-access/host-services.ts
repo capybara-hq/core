@@ -36,7 +36,12 @@ import { mapSandboxError } from "../tools/builtins/sandbox/common.js";
 import { callScopeOf, isLiveCall, whileDeviceStarting } from "../tools/call-scope.js";
 import type { DeviceAccessCaller } from "./device-access.service.js";
 import { HostServiceGate } from "./host-gate.js";
-import { type HostServicesStopJobData, oweHostServicesDelivery } from "./host-service-stop.js";
+import {
+  type HostServicesStopJobData,
+  latestMark,
+  owedMarkMicros,
+  oweHostServicesDelivery,
+} from "./host-service-stop.js";
 import { personOf } from "./person-handles.js";
 
 /** The audit action of a host service start (local agents spec, call 4). */
@@ -589,15 +594,18 @@ export class HostServiceAccess {
     extension: string,
     service: string,
   ): Promise<void> {
-    await this.db
+    const rows = await this.db
       .updateTable("device_host_services")
       .set({ stop_owed_at: sql<Date>`now()` as unknown as Date })
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("extension", "=", extension)
       .where("service", "=", service)
+      .returning(owedMarkMicros.as("mark"))
       .execute();
-    await oweHostServicesDelivery(this.outbox, { orgId, deviceId, extension });
+    const mark = latestMark(rows);
+    if (mark !== null)
+      await oweHostServicesDelivery(this.outbox, { orgId, deviceId, extension }, mark);
   }
 
   /** Deletes the placement (a confirmed stop, or a start refused before anything ran). */

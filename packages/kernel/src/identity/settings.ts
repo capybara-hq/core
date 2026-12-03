@@ -1288,6 +1288,8 @@ export class SettingsService {
           reachTightened,
           r.after.allowedProfiles.value,
         );
+        // running outside the sandbox switched off closes the host gate on every device
+        if (outsideOff) await this.ceilings.oweHostServiceStopsLocked({}, "platform");
         if (reachChanged && !reachTightened)
           await this.ceilings.invalidateProjectReachWideningLocked(
             r.before.projectReach.ceiling,

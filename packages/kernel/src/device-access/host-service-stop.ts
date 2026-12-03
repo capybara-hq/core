@@ -1,15 +1,16 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import { asPlatform } from "../infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 
 /**
  * The stops of host services the kernel owes (local agents spec, calls 1 and 5: a host service
  * ends when its extension is switched off in the org, disabled on the deployment or uninstalled,
- * and when a platform or org project reach cap narrows below `machine`). The owed stop is state,
+ * and when the host gate closes: a platform or org project reach cap narrows below `machine`, or
+ * running outside the sandbox is switched off there). The owed stop is state,
  * `device_host_services.stop_owed_at`, set in the transaction that switches the extension off (or
- * narrows the cap) and cleared only when the machine confirms the stop; the delivery is an outbox job
+ * closes the gate) and cleared only when the machine confirms the stop; the delivery is an outbox job
  * on the maintenance queue (`HostServiceAccess.deliverOwedStops`), owed by the same transaction and
  * again by every connect of a machine that still has owed stops (`DialInMachines.recordConnect`),
  * so a machine offline at the switch-off gets the stop when it comes back. A file of its own (no
@@ -28,29 +29,56 @@ export interface HostServicesStopJobData {
   deviceId?: string;
 }
 
-/** The deterministic job id (no `:`): one pending delivery per narrowing. */
-export const hostServicesStopJobId = (data: HostServicesStopJobData): string =>
-  `dhs-stop-${data.orgId ?? "all"}-${data.extension ?? "any"}-${data.deviceId ?? "any"}`;
+/**
+ * The mark of an owed stop as a job id part: `stop_owed_at` in microseconds since the epoch (the
+ * owing transaction's `now()`), selected with {@link owedMarkMicros}.
+ */
+export const owedMarkMicros = sql<string>`(extract(epoch from stop_owed_at) * 1000000)::bigint::text`;
 
-/** Owes one delivery of the owed stops `data` narrows to, in the caller's transaction. */
+/**
+ * The deterministic job id (no `:`): one delivery per narrowing and per mark, `mark` being the
+ * latest `stop_owed_at` it delivers ({@link owedMarkMicros}). A mark made while an earlier
+ * delivery of the same narrowing runs (or is still kept by the queue) gets a job of its own, so
+ * the queue never folds it into a delivery that already read its rows; owing the same mark again
+ * (a machine's reconnects) stays one job.
+ */
+export const hostServicesStopJobId = (data: HostServicesStopJobData, mark: string): string =>
+  `dhs-stop-${data.orgId ?? "all"}-${data.extension ?? "any"}-${data.deviceId ?? "any"}-${mark}`;
+
+/**
+ * Owes one delivery of the owed stops `data` narrows to, in the caller's transaction, under the
+ * latest mark among them (`mark`, {@link owedMarkMicros}).
+ */
 export async function oweHostServicesDelivery(
   outbox: Pick<OutboxService, "add">,
   data: HostServicesStopJobData,
+  mark: string,
 ): Promise<void> {
   await outbox.add({
     queue: MAINTENANCE_QUEUE_NAME,
     name: HOST_SERVICES_STOP_JOB,
-    jobId: hostServicesStopJobId(data),
+    jobId: hostServicesStopJobId(data, mark),
     data,
     ...(data.orgId !== undefined && { orgId: data.orgId }),
   });
 }
 
+/** The latest of the marks `rows` returned, or null when no placement was marked. */
+export function latestMark(rows: readonly { mark: string }[]): string | null {
+  let latest: bigint | null = null;
+  for (const r of rows) {
+    const m = BigInt(r.mark);
+    if (latest === null || m > latest) latest = m;
+  }
+  return latest === null ? null : latest.toString();
+}
+
 /**
  * Owes the stop of host services, in the caller's transaction (`db`): marks every placement of
- * `extension` (of every extension when absent: a project reach cap narrowed below `machine`
- * closes the host gate, `PermissionCeilingWrites.publishLocked`) in `orgId` (every org when
- * absent) as owed, and owes their delivery.
+ * `extension` (of every extension when absent: the host gate closed, a project reach cap narrowed
+ * below `machine` or running outside the sandbox switched off,
+ * `PermissionCeilingWrites.oweHostServiceStopsLocked`) in `orgId` (every org when absent) as
+ * owed, and owes their delivery. Nothing is owed where no placement was marked.
  */
 export async function oweHostServicesStop(
   db: KernelSchemaDb,
@@ -60,22 +88,28 @@ export async function oweHostServicesStop(
   const { extension, orgId } = data;
   // always bumped: an earlier mark an ensure is clearing after its own stop never hides this one
   const owed = { stop_owed_at: sql<Date>`now()` as unknown as Date };
-  if (orgId !== undefined)
-    await db
-      .updateTable("device_host_services")
-      .set(owed)
-      .where("org_id", "=", orgId)
-      .$if(extension !== undefined, (q) => q.where("extension", "=", extension as string))
-      .execute();
-  else
-    await asPlatform("owe host service stops for a deployment-wide change", async () => {
-      // org-filter: deployment-wide: an extension disabled on the deployment, or a platform
-      // project reach cap narrowed, stops host services in every organization
-      await db
-        .updateTable("device_host_services")
-        .set(owed)
-        .$if(extension !== undefined, (q) => q.where("extension", "=", extension as string))
-        .execute();
-    });
-  await oweHostServicesDelivery(outbox, data);
+  const rows =
+    orgId !== undefined
+      ? // the org's own rows, in its scope (a writer reached without one, as from a test seam)
+        await withOrgScope(orgId, () =>
+          db
+            .updateTable("device_host_services")
+            .set(owed)
+            .where("org_id", "=", orgId)
+            .$if(extension !== undefined, (q) => q.where("extension", "=", extension as string))
+            .returning(owedMarkMicros.as("mark"))
+            .execute(),
+        )
+      : await asPlatform("owe host service stops for a deployment-wide change", async () => {
+          // org-filter: deployment-wide: an extension disabled on the deployment, or a platform
+          // ceiling closing the host gate, stops host services in every organization
+          return await db
+            .updateTable("device_host_services")
+            .set(owed)
+            .$if(extension !== undefined, (q) => q.where("extension", "=", extension as string))
+            .returning(owedMarkMicros.as("mark"))
+            .execute();
+        });
+  const mark = latestMark(rows);
+  if (mark !== null) await oweHostServicesDelivery(outbox, data, mark);
 }

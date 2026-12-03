@@ -3,7 +3,11 @@ import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { isDeviceBootId } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import { oweHostServicesDelivery } from "../device-access/host-service-stop.js";
+import {
+  latestMark,
+  owedMarkMicros,
+  oweHostServicesDelivery,
+} from "../device-access/host-service-stop.js";
 import { sha256Hex } from "../identity/hash.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -237,17 +241,19 @@ export class DialInMachines {
     if (machine === undefined) return;
     const owed = await this.db
       .selectFrom("device_host_services")
-      .select("service")
+      .select(owedMarkMicros.as("mark"))
       .where("org_id", "=", machine.org_id)
       .where("device_id", "=", machine.device_id)
       .where("stop_owed_at", "is not", null)
-      .limit(1)
-      .executeTakeFirst();
-    if (owed !== undefined)
-      await oweHostServicesDelivery(this.outbox, {
-        orgId: machine.org_id,
-        deviceId: machine.device_id,
-      });
+      .execute();
+    // under the latest mark: reconnects with nothing newly owed stay one delivery
+    const mark = latestMark(owed);
+    if (mark !== null)
+      await oweHostServicesDelivery(
+        this.outbox,
+        { orgId: machine.org_id, deviceId: machine.device_id },
+        mark,
+      );
   }
 
   /** Marks the machine seen (a ping); writes at most once every 60 seconds. */

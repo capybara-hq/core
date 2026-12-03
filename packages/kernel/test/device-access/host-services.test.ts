@@ -364,6 +364,26 @@ async function putPlatformReach(ceiling: "workspace" | "paths" | "machine" | nul
   expect(res.statusCode, res.body).toBe(200);
 }
 
+/** Sets the org's outside-sandbox switch as its owner (null: back to allowed). */
+async function putOrgOutside(outsideSandbox: "off" | null) {
+  const res = await (await session(k, "owner"))({
+    method: "PATCH",
+    url: `/api/v1/orgs/${orgId}/settings`,
+    payload: { outsideSandbox: outsideSandbox ?? "allowed" },
+  });
+  expect(res.statusCode, res.body).toBe(200);
+}
+
+/** Sets the platform's outside-sandbox ceiling as a super admin (null: the default). */
+async function putPlatformOutside(permission: "off" | null) {
+  const res = await (await superAdmin())({
+    method: "PUT",
+    url: "/api/v1/admin/settings",
+    payload: { devicesOutsideSandbox: { permission } },
+  });
+  expect(res.statusCode, res.body).toBe(200);
+}
+
 let superAdminLogin: string | undefined;
 async function superAdmin(): Promise<Req> {
   if (superAdminLogin === undefined) {
@@ -911,6 +931,92 @@ describe("host device services", () => {
       );
     } finally {
       await putPlatformReach(null);
+    }
+  });
+
+  for (const level of ["platform", "org"] as const)
+    it(`${level} outside-sandbox off stops a running host service`, async () => {
+      const me = await newMember();
+      const { deviceId } = await machineOf(me);
+      setFakeHostConsent(deviceId, KEY, true);
+      const at = person(me, deviceId);
+      await access.ensureHostService(CALLER, at, echoHostServiceSpec());
+      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
+      const set = level === "platform" ? putPlatformOutside : putOrgOutside;
+      try {
+        await set("off");
+        // the switch-off owed the stop of the running service in its own transaction
+        await waitFor(
+          async () => !fakeHostServiceRunning(deviceId, KEY),
+          30_000,
+          "host service stopped",
+        );
+        await waitFor(
+          async () => (await placements(deviceId)).length === 0,
+          10_000,
+          "placement removed",
+        );
+        const r = await refusal(access.ensureHostService(CALLER, at, echoHostServiceSpec()));
+        expect(r.code).toBe("host_gate_closed");
+        expect(r.message).toMatch(/outside the sandbox/);
+      } finally {
+        await set(null);
+      }
+    });
+
+  it("a stop owed while the delivery job runs is still delivered", async () => {
+    const me = await newMember();
+    // the first machine holds its first stop until the test releases it
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    let entered: () => void = () => {};
+    const reached = new Promise<void>((r) => {
+      entered = r;
+    });
+    let first = true;
+    const slow = await machineOf(me, {
+      wrap: (h) => async (body) => {
+        if ((body as { op?: string }).op === "service.stop" && first) {
+          first = false;
+          entered();
+          await held;
+        }
+        return h(body);
+      },
+    });
+    const other = await machineOf(me);
+    for (const m of [slow, other]) setFakeHostConsent(m.deviceId, KEY, true);
+    await access.ensureHostService(CALLER, person(me, slow.deviceId), echoHostServiceSpec());
+    try {
+      // the first narrowing's delivery reads the slow machine's owed stop and waits on it
+      await putOrgReach("paths");
+      await reached;
+      // meanwhile the cap is lifted, the other machine starts the service, and the org narrows
+      // again: the same narrowing owes a second delivery while the first one still runs
+      await putOrgReach(null);
+      await access.ensureHostService(CALLER, person(me, other.deviceId), echoHostServiceSpec());
+      expect(fakeHostServiceRunning(other.deviceId, KEY)).toBe(true);
+      await putOrgReach("paths");
+      // the first delivery read its rows before this mark: the second one is a job of its own
+      // (the maintenance worker may run it only after the first finishes)
+      release();
+      for (const m of [slow, other]) {
+        await waitFor(
+          async () => !fakeHostServiceRunning(m.deviceId, KEY),
+          30_000,
+          "host service stopped",
+        );
+        await waitFor(
+          async () => (await placements(m.deviceId)).length === 0,
+          10_000,
+          "placement removed",
+        );
+      }
+    } finally {
+      release();
+      await putOrgReach(null);
     }
   });
 
