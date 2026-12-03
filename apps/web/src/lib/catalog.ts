@@ -882,6 +882,7 @@ export interface OrgCatalogItem
   /** The plugin's extension (or a template's connector extension) is not on the deployment. */
   notDeployed: boolean;
   /** This org's live plugin install of the item; `upgradeAvailable` the version it can move to now. */
+  setup?: "pending" | "install_failed";
   installed: { pluginInstallId: string; version: string; upgradeAvailable: string | null } | null;
   request: { id: string; kind: "access" | "enable"; createdAt: string } | null;
 }

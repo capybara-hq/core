@@ -180,7 +180,7 @@ async function uninstallOf(
 }
 
 describe("org plugin install", () => {
-  it("enables the plugin's extension, creates the template's connector (credential in secrets, default policies), records each component; its skill is the platform's (no org row)", async () => {
+  it("enables the plugin's extension, creates the template's connector (credential in secrets, default policies), records connector ownership; its skill is the platform's (no org row)", async () => {
     const appId = await seedPlugin(env, { name: "fake-tools-ui", extension: true });
     const r = await installConfigured(env.boss, env, appId);
     expect(r.statusCode, r.body).toBe(201);
@@ -216,7 +216,7 @@ describe("org plugin install", () => {
       list.json() as { installs: { id: string; status: string; components: unknown[] }[] }
     ).installs;
     expect(view).toMatchObject({ id: installId, status: "on" });
-    expect(view?.components).toHaveLength(2);
+    expect(view?.components).toMatchObject([{ kind: "connector", ref: c?.id }]);
     expect(await auditActions(env)).toContain("plugin.org_installed");
     // 同一应用不能再装
     const again = await installConfigured(env.boss, env, appId);
@@ -396,7 +396,7 @@ describe("org plugin uninstall", () => {
       method: "GET",
       url: `/api/v1/orgs/${env.orgId}/plugin-installs`,
     });
-    expect((list.json() as { installs: unknown[] }).installs).toHaveLength(1);
+    expect((list.json() as { installs: unknown[] }).installs).toHaveLength(0);
   });
 
   it("switching the plugin back on reuses the connector an earlier switch-off disabled and switches it back on", async () => {
@@ -902,7 +902,7 @@ const installIdOf = async (name: string) =>
       .executeTakeFirstOrThrow()
   ).id;
 
-/** A skills-only plugin (one skill named after it) with dependencies. */
+/** A plugin whose connector gives dependency tests a concrete setup effect. */
 const skillsPlugin = (
   name: string,
   dependencies?: { name: string; version: string }[],
@@ -910,7 +910,7 @@ const skillsPlugin = (
 ) =>
   seedPlugin(env, {
     name,
-    templates: false,
+    templates: { [name]: {} },
     skills: [`${name}-skill`],
     ...(dependencies !== undefined && { dependencies }),
     ...o,
@@ -1007,7 +1007,7 @@ describe("org plugin install: skill name conflicts (spec §9.2)", () => {
   });
 
   it("an org copy of the same item (kept from an earlier install) is no conflict; the reinstall writes no skill row", async () => {
-    const appId = await seedPlugin(env, { name: "notes", templates: false, skills: ["notes"] });
+    const appId = await seedPlugin(env, { name: "notes", templates: true, skills: ["notes"] });
     const first = await install(env.boss, env, appId);
     expect(first.statusCode, first.body).toBe(201);
     await legacyCopies(env, env.orgId, appId);
@@ -1016,22 +1016,22 @@ describe("org plugin install: skill name conflicts (spec §9.2)", () => {
     const again = await install(env.boss, env, appId);
     expect(again.statusCode, again.body).toBe(201);
     expect((await liveSkills()).map((s) => s.id)).toEqual([skill?.id]);
-    expect(again.json().install.components).toEqual([]);
+    expect(again.json().install.components.map((entry: { kind: string }) => entry.kind)).toEqual([
+      "connector",
+    ]);
   });
 });
 
 describe("org plugin install: one kind per component", () => {
   it("a skills-only plugin turns its platform skill on in the org (no org row, no component)", async () => {
-    const id = await skillsPlugin("notes");
+    const id = await seedPlugin(env, { name: "notes", templates: false, skills: ["notes-skill"] });
     const r = await install(env.boss, env, id);
     expect(r.statusCode, r.body).toBe(201);
     expect(await liveSkills()).toEqual([]);
     expect(await usableNames()).toEqual(["platform:notes-skill"]);
-    expect(r.json().install).toMatchObject({
-      id: r.json().installed.pluginInstallId,
-      itemId: id,
-      status: "on",
-      components: [],
+    expect(r.json()).toMatchObject({
+      installed: { itemId: id, pluginInstallId: null },
+      install: null,
     });
   });
 
@@ -1324,7 +1324,7 @@ describe("org plugin install: one kind per component", () => {
     expect(await liveInstalls()).toEqual([]);
   });
 
-  it("an extension-only plugin enables its extension in the org (today's meaning of an org install)", async () => {
+  it("an extension-only plugin enables its extension without recording extension ownership", async () => {
     const id = await seedPlugin(env, {
       name: "fake-dep-provider",
       extension: true,
@@ -1334,15 +1334,7 @@ describe("org plugin install: one kind per component", () => {
     const r = await install(env.boss, env, id);
     expect(r.statusCode, r.body).toBe(201);
     expect(await enabledPlugins()).toEqual(["fake-dep-provider"]);
-    expect(r.json().install.components).toEqual([
-      {
-        kind: "extension",
-        ref: "fake-dep-provider",
-        created: true,
-        skillVersion: null,
-        dropped: false,
-      },
-    ]);
+    expect(r.json().install.components).toEqual([]);
   });
 });
 
@@ -1795,7 +1787,7 @@ describe("org plugin install: dependencies", () => {
       ["dep", true],
     ]);
     const report = await uninstallId(r.json().installed.pluginInstallId);
-    expect(report.kept).toEqual([]);
+    expect(report.kept.filter((entry) => entry.kind === "plugin")).toEqual([]);
     expect(report.removed.map((x) => x.kind)).toEqual(["plugin"]);
     expect(await liveInstalls()).toEqual([]);
     expect(await usableNames()).toEqual([]);
@@ -1942,7 +1934,9 @@ describe("org plugin install: dependencies", () => {
     );
     expect(await liveInstalls()).toEqual(["app@1.0.0:on", "dep@1.0.0:on"]);
     const report = await uninstallId(r.json().installed.pluginInstallId);
-    expect(report.kept).toEqual([{ kind: "plugin", ref: depId, reason: "pre_existing" }]);
+    expect(report.kept.filter((entry) => entry.kind === "plugin")).toEqual([
+      { kind: "plugin", ref: depId, reason: "pre_existing" },
+    ]);
     expect(await liveInstalls()).toEqual(["dep@1.0.0:on"]);
     expect(await usableNames()).toEqual(["platform:dep-skill"]);
     // A platform version outside the range: refused (the super admin updates the dependency first)
@@ -1980,10 +1974,12 @@ describe("org plugin install: dependencies", () => {
     expect(await liveInstalls()).toHaveLength(3);
     // Through the install that created it: handed over to app2
     const first = await uninstallId(rp.json().installed.pluginInstallId);
-    expect(first.kept).toEqual([{ kind: "plugin", ref: depId, reason: "used_by_other_install" }]);
+    expect(first.kept.filter((entry) => entry.kind === "plugin")).toEqual([
+      { kind: "plugin", ref: depId, reason: "used_by_other_install" },
+    ]);
     expect(await liveInstalls()).toEqual(["app2@1.0.0:on", "dep@1.0.0:on"]);
     const second = await uninstallId(rq.json().installed.pluginInstallId);
-    expect(second.kept).toEqual([]);
+    expect(second.kept.filter((entry) => entry.kind === "plugin")).toEqual([]);
     expect(second.removed).toEqual(expect.arrayContaining([{ kind: "plugin", ref: depId }]));
     expect(await liveInstalls()).toEqual([]);
     expect(await liveSkills()).toEqual([]);
@@ -2000,7 +1996,7 @@ describe("org plugin install: dependencies", () => {
     expect(r.statusCode, r.body).toBe(201);
     expect(await liveInstalls()).toEqual(["app@1.0.0:on", "base@1.0.0:on", "mid@1.0.0:on"]);
     const report = await uninstallId(r.json().installed.pluginInstallId);
-    expect(report.kept).toEqual([]);
+    expect(report.kept.filter((entry) => entry.kind === "plugin")).toEqual([]);
     expect(await liveInstalls()).toEqual([]);
     expect(await liveSkills()).toEqual([]);
   });
@@ -2020,7 +2016,7 @@ describe("org plugin install: dependencies", () => {
       code: "connector.connect_failed",
       rolledBack: true,
     });
-    expect(await liveInstalls()).toEqual(["app@1.0.0:failed"]);
+    expect(await liveInstalls()).toEqual(["app@null:install_failed"]);
     expect(await liveSkills()).toEqual([]);
     // A dependency whose own step fails (enabling its extension)
     await seedPlugin(env, {
@@ -2048,11 +2044,7 @@ describe("org plugin install: dependencies", () => {
       rolledBack: true,
     });
     // dep (installed by this attempt) is gone again; the failed rows stay until cleared
-    expect(await liveInstalls()).toEqual([
-      "app@1.0.0:failed",
-      "fake-dep-provider@1.0.0:failed",
-      "top@1.0.0:failed",
-    ]);
+    expect(await liveInstalls()).toEqual(["app@null:install_failed", "top@null:install_failed"]);
     expect(await liveSkills()).toEqual([]);
   });
 
@@ -2147,15 +2139,13 @@ describe("org plugin install: dependency races", () => {
     });
   });
 
-  it("another install created the dependency meanwhile: plugin.already_installed is re-checked and recorded created=false", async () => {
+  it("a dependency created after planning is recorded as pre-existing under the org lock", async () => {
     const d = await skillsPlugin("dep");
     const first = await install(env.boss, env, d);
     const depId = first.json().installed.pluginInstallId as string;
     const p = await skillsPlugin("app", [{ name: "dep", version: "*" }]);
-    // The plan and the first record check both miss it (as if it was being created concurrently)
-    vi.spyOn(proto, "findLiveDependency")
-      .mockImplementationOnce(async () => undefined)
-      .mockImplementationOnce(async () => undefined);
+    // The plan missed the row; the org-locked ownership check must reuse it.
+    vi.spyOn(proto, "findLiveDependency").mockImplementationOnce(async () => undefined);
     const r = await install(env.boss, env, p);
     expect(r.statusCode, r.body).toBe(201);
     expect(r.json().install.components).toContainEqual({

@@ -82,7 +82,8 @@ SET status = 'install_failed',
     )
 FROM failures AS f
 WHERE p.item_id = f.item_id AND p.org_id = f.org_id
-  AND p.status IN ('installed', 'installing', 'uninstalling', 'failed');
+  AND p.status IN ('installed', 'installing', 'uninstalling', 'failed')
+  AND (p.status <> 'installed' OR p.installed_at <= f.attempted_at);
 
 UPDATE plugin_installs SET status = 'on', error = NULL WHERE status = 'installed';
 
@@ -110,7 +111,8 @@ ALTER TABLE plugin_installs ADD CONSTRAINT plugin_installs_status_check CHECK (
 DELETE FROM plugin_installs AS p USING catalog_item_versions AS v
 WHERE p.status = 'on' AND v.item_id = p.item_id AND v.version = p.version
   AND v.manifest->'extension' IS NULL
-  AND COALESCE(jsonb_array_length(v.manifest->'connectorTemplates'), 0) = 0
+  AND CASE WHEN jsonb_typeof(v.manifest->'connectorTemplates') = 'array'
+    THEN jsonb_array_length(v.manifest->'connectorTemplates') = 0 ELSE true END
   AND NOT EXISTS (
     SELECT FROM plugin_install_components AS c
     WHERE c.install_id = p.id OR (c.kind = 'plugin' AND c.ref = p.id::text)

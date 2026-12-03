@@ -81,11 +81,9 @@ export interface OrgCatalogItem
   switchable: boolean;
   /** The plugin's extension (or a template's connector extension) is not on the deployment. */
   notDeployed: boolean;
-  /**
-   * This org's live plugin install of the item (installing or installed);
-   * `upgradeAvailable` is always null since plugin scope phase 2 (no per-org upgrade, ruling F2;
-   * kept for the web until its upgrade dialog goes).
-   */
+  /** Pending work or the latest failed effect, independent of whether the plugin can be used. */
+  setup?: "pending" | "install_failed";
+  /** The version of this plugin's applied org resources, when it owns any. */
   installed: { pluginInstallId: string; version: string; upgradeAvailable: string | null } | null;
   /** This org's pending request for the item (spec §5.1), null when none. */
   request: { id: string; kind: "access" | "enable"; createdAt: string } | null;

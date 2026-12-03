@@ -598,6 +598,23 @@ export async function legacyCopies(
   itemId: string,
   actor: string | null = env.rootId,
 ): Promise<void> {
+  const selected = await env.db
+    .selectFrom("catalog_items")
+    .select(["latest_version", "platform_synced_version"])
+    .where("id", "=", itemId)
+    .executeTakeFirstOrThrow();
+  await env.db
+    .insertInto("plugin_installs")
+    .values({
+      id: randomUUID(),
+      org_id: orgId,
+      item_id: itemId,
+      version: selected.platform_synced_version ?? selected.latest_version,
+      status: "on",
+      installed_by: actor,
+    })
+    .onConflict((oc) => oc.columns(["org_id", "item_id"]).doNothing())
+    .execute();
   const a = await env.db
     .selectFrom("plugin_installs as a")
     .innerJoin("catalog_items as i", "i.id", "a.item_id")

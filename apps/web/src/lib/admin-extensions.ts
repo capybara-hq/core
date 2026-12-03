@@ -1,5 +1,7 @@
 import { apiFetch } from "./api";
 import type { LocalizedName, PluginScope } from "./catalog";
+import { type ExtensionTab, inTab, matchesSearch, sortExtensions } from "./extension-capabilities";
+import { extensionLabel, labelLocale } from "./extension-label";
 import type { PermissionGroup, PermissionItem } from "./extensions";
 import type { ConfigIssue, JsonSchema } from "./json-schema";
 
@@ -278,6 +280,31 @@ export const getAdminExtension = (name: string) => apiFetch<AdminExtension>(one(
 
 export const listAdminExtensions = () =>
   apiFetch<{ extensions: AdminExtension[]; drainSeconds: number }>(base);
+
+export const EXTENSION_ORG_COUNT_PAGE_SIZE = 20;
+
+export const adminExtensionNeedsAttention = (p: AdminExtension): boolean =>
+  p.status !== "enabled" && p.status !== "disabled";
+
+export function sortedAdminExtensions(all: AdminExtension[], locale: string): AdminExtension[] {
+  const rank = (p: AdminExtension) =>
+    adminExtensionNeedsAttention(p) ? 0 : p.status === "enabled" ? 1 : 2;
+  return sortExtensions(all, rank, (p) => extensionLabel(p, labelLocale(locale)), locale);
+}
+
+export function filterAdminExtensions(
+  all: AdminExtension[],
+  tab: ExtensionTab,
+  locale: string,
+  search: string,
+) {
+  return inTab(all, tab, (p) => p.permissions).filter((p) =>
+    matchesSearch(search, extensionLabel(p, labelLocale(locale)), p.name),
+  );
+}
+
+export const adminExtensionCountNames = (page: AdminExtension[]) =>
+  page.map((row) => row.name).sort();
 
 export const extensionOrgCounts = (names: string[], signal: AbortSignal) =>
   apiFetch<{ counts: { name: string; enabledOrgs: number; orgsNeedingConfig?: number }[] }>(

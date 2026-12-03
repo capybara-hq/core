@@ -136,6 +136,8 @@ export async function oweEffectWork(
         SET generation = plugin_effect_work.generation + 1,
             state = 'pending',
             updated_at = EXCLUDED.updated_at
+        -- Multiple writes in the same transaction owe its final state once.
+        WHERE plugin_effect_work.xmin <> pg_current_xact_id()::xid
       RETURNING item_id, org_id, generation
     `.execute(db);
     await owePairs(outbox, rows);
@@ -149,7 +151,7 @@ export async function recoverEffectWork(outbox: Outbox, db: KernelSchemaDb): Pro
     const { rows } = await sql<Pair>`
       WITH stale AS (
         SELECT item_id, org_id FROM capybara.plugin_effect_work
-        WHERE state = 'pending' AND updated_at < statement_timestamp() - INTERVAL '5 minutes'
+        WHERE state = 'pending' AND updated_at < statement_timestamp() - INTERVAL '15 seconds'
         ORDER BY updated_at, item_id, org_id
         LIMIT 100
         FOR UPDATE SKIP LOCKED

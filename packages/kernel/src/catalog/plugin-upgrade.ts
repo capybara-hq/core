@@ -79,7 +79,7 @@ import { refreshCatalogDependencyEdges } from "./dependency-edges.js";
 import { EFFECT_CANDIDATES_LOCK } from "./effect-work.js";
 import { CatalogItemLock } from "./locks.js";
 import { requireMarketplacePublisher } from "./marketplace-fetch.js";
-import { orgPluginEffectIntent } from "./org-intent.js";
+import { orgPluginEffectIntent, orgUsable } from "./org-intent.js";
 import { isUsable } from "./ownership.js";
 import { PlanStale, PlatformComponents, type PreparedSync } from "./platform-components.js";
 import { catalogSkillNames, PluginInstaller } from "./plugin-install.js";
@@ -1487,8 +1487,8 @@ export class PlatformPluginUpdater {
       });
     }
 
-    // The orgs where the plugin is on (a live install; builtin: every org)
-    const onOrgs = await this.pluginOrgs(itemId, item.builtin);
+    const onOrgs = await this.pluginOrgs(itemId);
+    const appliedOrgs = item.builtin ? onOrgs : await this.appliedPluginOrgs(itemId);
     if (extension) extension = { ...extension, orgs: onOrgs };
 
     // Rule 10: an added skill must not take a name already used where the plugin is on
@@ -1652,7 +1652,7 @@ export class PlatformPluginUpdater {
             )
           : undefined;
       const ids = [...flipped.keys()].sort();
-      for (const orgId of onOrgs) {
+      for (const orgId of appliedOrgs) {
         if (listedOrgs !== undefined && !listedOrgs.has(orgId)) continue;
         // a template the org already has a live connector from (one a switch-off kept) needs none
         const has = await this.installer.connectedTemplates(orgId, itemId);
@@ -1742,7 +1742,12 @@ export class PlatformPluginUpdater {
         }
       }
     }
-    const scopeInstalls = await this.scopeInstallsOf(item, onOrgs);
+    const toManifest = to.manifest as PluginManifest;
+    const expectsSetup =
+      toManifest.extension !== undefined ||
+      (toManifest.connectorTemplates?.length ?? 0) > 0 ||
+      (toManifest.dependencies?.length ?? 0) > 0;
+    const scopeInstalls = expectsSetup ? await this.scopeInstallsOf(item, appliedOrgs) : [];
     const connectorOrgs = [...byOrg.values()]
       .map((e) => ({
         ...e,
@@ -2101,9 +2106,19 @@ export class PlatformPluginUpdater {
       });
   }
 
-  /** The orgs where the plugin is on: a live install (builtin: every live org). */
-  private async pluginOrgs(itemId: string, builtin: boolean): Promise<string[]> {
-    if (builtin) return this.liveOrgs();
+  private async pluginOrgs(itemId: string): Promise<string[]> {
+    const rows = await this.db
+      .selectFrom("orgs")
+      .select("id")
+      .where("deleted_at", "is", null)
+      .where(({ ref }) => orgUsable(this.db, ref("orgs.id"), itemId))
+      .orderBy("id")
+      .execute();
+    return rows.map((row) => row.id);
+  }
+
+  /** Applied org resources that the platform update must move with the catalog version. */
+  private async appliedPluginOrgs(itemId: string): Promise<string[]> {
     const rows = await this.db
       .selectFrom("plugin_installs as a")
       .innerJoin("orgs as o", "o.id", "a.org_id")

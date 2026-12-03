@@ -244,8 +244,13 @@ describe("ensureTemplateConnectorsIn", () => {
     await setScope(env, itemId, "all");
 
     await syncItemNow(env, itemId);
-    // the sync installed the dependency and, right after, created the connector it now allows
-    expect(await templateConnectors(itemId)).toHaveLength(1);
+    // The dependency and the connector ensure obligation commit together.
+    await drainOutbox(env.k.app, { queue: TEMPLATE_CONNECTORS_QUEUE });
+    await waitFor(
+      async () => (await templateConnectors(itemId)).length === 1,
+      20_000,
+      "the dependency's connector ensure completed",
+    );
   });
 
   it("a scope sync that installs no dependency runs no ensure", async () => {

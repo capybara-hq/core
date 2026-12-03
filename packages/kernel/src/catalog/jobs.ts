@@ -66,7 +66,7 @@ export class CatalogJobs {
     if (r.created > 0) this.log.info("template connector sweep created connectors", r);
   }
 
-  @LockedInterval("plugin-effect-recovery", () => 60_000)
+  @LockedInterval("plugin-effect-recovery", () => 10_000)
   async recoverPluginEffects(): Promise<void> {
     await this.pluginEffects.recover();
   }

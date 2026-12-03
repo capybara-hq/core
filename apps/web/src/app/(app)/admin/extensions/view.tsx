@@ -34,16 +34,18 @@ import { PermissionSummary } from "../../../../components/PermissionSummary";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import {
   type AdminExtension,
+  adminExtensionCountNames,
+  adminExtensionNeedsAttention,
   displaySource,
+  EXTENSION_ORG_COUNT_PAGE_SIZE,
+  filterAdminExtensions,
   replicaSummary,
+  sortedAdminExtensions,
 } from "../../../../lib/admin-extensions";
 import {
   capabilitiesIn,
   capabilityOfPoint,
   type ExtensionTab,
-  inTab,
-  matchesSearch,
-  sortExtensions,
   tabCounts,
 } from "../../../../lib/extension-capabilities";
 import { extensionLabel, labelLocale } from "../../../../lib/extension-label";
@@ -55,13 +57,6 @@ import {
 import { usePageQuery } from "../../../../lib/query/page-query";
 import { useAdmin } from "../../../../lib/query/workspace";
 import NotFound from "../../not-found";
-
-/** An extension that is neither running nor deliberately off needs an admin. */
-const needsAttention = (p: AdminExtension) => p.status !== "enabled" && p.status !== "disabled";
-
-/** 0 needs attention, 1 enabled, 2 disabled. */
-const rankOf = (p: AdminExtension): 0 | 1 | 2 =>
-  needsAttention(p) ? 0 : p.status === "enabled" ? 1 : 2;
 
 /**
  * `/admin/extensions`: every extension on the deployment (super admins), the same structure as the
@@ -273,18 +268,16 @@ function AdminExtensions({
   const [open, setOpen] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const columns = useColumns(tab, setOpen);
-  const sorted = sortExtensions(all, rankOf, (p) => extensionLabel(p, lang), locale);
-  const rows = inTab(sorted, tab, (p) => p.permissions).filter((p) =>
-    matchesSearch(search, extensionLabel(p, lang), p.name),
-  );
-  const pageSize = 20;
+  const sorted = sortedAdminExtensions(all, locale);
+  const rows = filterAdminExtensions(sorted, tab, locale, search);
+  const pageSize = EXTENSION_ORG_COUNT_PAGE_SIZE;
   const activePage = Math.min(page, Math.max(1, Math.ceil(rows.length / pageSize)));
   const pageRows = rows.slice((activePage - 1) * pageSize, activePage * pageSize);
-  const names = pageRows.map((p) => p.name).sort();
+  const names = adminExtensionCountNames(pageRows);
   const counts = useQuery({ ...adminExtensionOrgCountsQuery(names), enabled: names.length > 0 });
   const byName = new Map(counts.data?.counts.map((count) => [count.name, count]));
   const paged = pageRows.map((p) => ({ ...p, ...byName.get(p.name) }));
-  const attention = sorted.filter(needsAttention);
+  const attention = sorted.filter(adminExtensionNeedsAttention);
   // A single-provider point whose elected provider is not running has no provider at all
   const unprovided = [
     ...new Set(

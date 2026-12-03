@@ -7,6 +7,7 @@ import { templateGuideOf } from "../extensions/plugin-guides.js";
 import { PluginIcons } from "../extensions/plugin-icons.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { ExtensionAvailability } from "../extensions/unavailable.js";
+import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
@@ -16,6 +17,7 @@ import { OrgLock } from "../orgs/org-lock.js";
 import { can, roleAtLeast } from "../orgs/roles.js";
 import { packagePath } from "../packages/tgz.js";
 import { StorageService } from "../storage/storage.service.js";
+import { assertNotPlatformDefault } from "../themes/theme-usage.js";
 import {
   type CatalogIcon,
   type CatalogVersionFiles,
@@ -128,7 +130,7 @@ export class OrgCatalogService {
     const items = await (itemId === undefined ? q : q.where("item.id", "=", itemId)).execute();
     if (items.length === 0) return [];
     const ids = items.map((i) => i.id);
-    const [versions, pluginInstalls, requests] = await Promise.all([
+    const [versions, pluginInstalls, requests, pendingEffectWork] = await Promise.all([
       this.db
         .selectFrom("catalog_item_versions")
         .select([
@@ -145,9 +147,9 @@ export class OrgCatalogService {
         .execute(),
       this.db
         .selectFrom("plugin_installs")
-        .select(["id", "item_id", "version"])
+        .select(["id", "item_id", "version", "status"])
         .where("org_id", "=", orgId)
-        .where("version", "is not", null)
+        .where("item_id", "in", ids)
         .execute(),
       this.db
         .selectFrom("catalog_requests")
@@ -158,7 +160,15 @@ export class OrgCatalogService {
         .where("status", "=", "pending")
         .orderBy("created_at")
         .execute(),
+      this.db
+        .selectFrom("plugin_effect_work")
+        .select("item_id")
+        .where("org_id", "=", orgId)
+        .where("item_id", "in", ids)
+        .where("state", "=", "pending")
+        .execute(),
     ]);
+    const pendingEffects = new Set(pendingEffectWork.map((work) => work.item_id));
     const pending = new Map(
       requests.map((r) => [
         r.item_id,
@@ -239,6 +249,9 @@ export class OrgCatalogService {
         scope,
         builtin: i.builtin,
         state,
+        ...(pendingEffects.has(i.id) && { setup: "pending" as const }),
+        ...(!pendingEffects.has(i.id) &&
+          a?.status === "install_failed" && { setup: "install_failed" as const }),
         ...(reason !== undefined && { reason }),
         switchable: state !== "not_offered" && switchable(i),
         notDeployed: latest !== undefined && undeployed.has(i.id),
@@ -511,7 +524,7 @@ export class OrgCatalogService {
     if (body.enabled) {
       if (item.disabled) throw pluginDisabled();
       if ((await this.liveInstall(orgId, itemId)) !== undefined) {
-        await this.recordSwitch(orgId, actor, itemId, true);
+        await this.recordSwitch(orgId, actor, itemId, true, opts);
       } else {
         await this.install(orgId, actor, itemId, body.inputs ?? {}, actorTokenId, auditDetail);
       }
@@ -525,7 +538,7 @@ export class OrgCatalogService {
     }
     const live = await this.liveInstall(orgId, itemId);
     if (live === undefined) {
-      await this.recordSwitch(orgId, actor, itemId, false);
+      await this.recordSwitch(orgId, actor, itemId, false, opts);
       return { kind: "done", item: await this.itemOf(orgId, actor, itemId) };
     }
     // The platform default theme is locked on (themes spec §7): refused at the preview already;
@@ -602,6 +615,7 @@ export class OrgCatalogService {
     actor: string,
     itemId: string,
     enabled: boolean,
+    opts: { actorTokenId?: string; auditDetail?: Record<string, unknown> },
   ): Promise<void> {
     await this.orgLock.lock(orgId);
     // Both directions lock the item row FOR SHARE: an owner's delete or transfer (FOR UPDATE)
@@ -624,8 +638,34 @@ export class OrgCatalogService {
       if (!visibleTo({ scope: item.builtin ? "all" : item.scope }, listed !== undefined)) {
         throw itemNotFound();
       }
+    } else {
+      if (item?.builtin)
+        throw new ApiError("plugin.scope_locked", "A built-in plugin cannot be switched off");
+      const themes = await this.db
+        .selectFrom("platform_themes")
+        .select("id")
+        .where("catalog_item_id", "=", itemId)
+        .where("scope_mode", "=", "follow")
+        .where("deleted_at", "is", null)
+        .where("disabled", "=", false)
+        .orderBy("id")
+        .forShare()
+        .execute();
+      await assertNotPlatformDefault(
+        this.db,
+        themes.map((theme) => theme.id),
+        () => "narrower",
+      );
     }
     await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, enabled, actor);
+    await audit(this.db, {
+      actorAccountId: actor,
+      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
+      orgId,
+      action: "catalog.scope_changed",
+      target: itemId,
+      detail: { enabled, ...opts.auditDetail },
+    });
   }
 
   /** The actor can install something in the org (forbidden otherwise), checked before item errors. */

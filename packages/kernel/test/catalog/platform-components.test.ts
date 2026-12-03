@@ -12,7 +12,7 @@ import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.
 import { StorageService } from "../../src/storage/storage.service.js";
 import { drainOutbox } from "../helpers/outbox.js";
 import { lifePkg, pluginTgz } from "../helpers/plugin-packages.js";
-import { createOrg, type Req, waitFor } from "../helpers/runs.js";
+import { createOrg, enableConnectorExtensions, type Req, waitFor } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
 import {
   importPlugin,
@@ -220,6 +220,17 @@ async function liveOrgs(itemId: string): Promise<string[]> {
     .where("version", "is not", null)
     .execute();
   return rows.map((r) => r.org_id).sort();
+}
+
+async function settledOrgs(itemId: string): Promise<string[]> {
+  const rows = await env.db
+    .selectFrom("plugin_effect_work")
+    .select("org_id")
+    .where("item_id", "=", itemId)
+    .where("state", "=", "settled")
+    .orderBy("org_id")
+    .execute();
+  return rows.map((row) => row.org_id);
 }
 
 async function liveOrgIds(): Promise<string[]> {
@@ -545,7 +556,7 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
     const all = await liveOrgIds();
     expect(all).toContain(orgB);
     await waitFor(
-      async () => (await liveOrgs(itemId)).join() === all.join(),
+      async () => (await settledOrgs(itemId)).join() === all.join(),
       30_000,
       "installed in every org",
     );
@@ -566,7 +577,7 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
     expect(await liveOrgs(itemId)).toEqual([]);
     await relay();
     await waitFor(
-      async () => (await liveOrgs(itemId)).includes(orgC),
+      async () => (await settledOrgs(itemId)).includes(orgC),
       30_000,
       "installed in the new org",
     );
@@ -575,7 +586,16 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
 
   it("transferring an owned item with the fast path disabled cleans the old install up", async () => {
     const orgA = env.orgId;
-    const itemId = await uploaded(env.boss, orgA, await skillPlugin("owed-tx"));
+    const itemId = await uploaded(
+      env.boss,
+      orgA,
+      await bundlePlugin({
+        name: "owed-tx",
+        skills: ["owed-tx"],
+        templates: { gh: mcpTemplate({ endpoint: { url: env.mcp.url } }) },
+      }),
+    );
+    await enableConnectorExtensions(env.k, orgB);
     await waitFor(
       async () => (await liveOrgs(itemId)).includes(orgA),
       30_000,
@@ -645,7 +665,7 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
     await relay();
     const all = await liveOrgIds();
     await waitFor(
-      async () => (await liveOrgs(itemId)).join() === all.join(),
+      async () => (await settledOrgs(itemId)).join() === all.join(),
       30_000,
       "installed in every org",
     );
@@ -680,6 +700,11 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
       .execute();
     expect(enabled).toHaveLength(1);
     expect(await owed()).toEqual(pairJobs(itemId, await liveOrgIds()));
+    await waitFor(
+      async () => loaded("owed-ext") === "1.0.0",
+      15_000,
+      "extension loaded on the worker",
+    );
     await relay();
     const all = await liveOrgIds();
     await waitFor(
@@ -746,9 +771,22 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
     await setScope(env, itemId, "named", [env.orgId]);
     failing = true;
     const sync = env.k.app.get(PluginScopeSync);
-    await env.k.app.get(TransactionHost).run(() => sync.enqueueItem(itemId));
-    const [original] = await owed();
-    expect(original).toEqual(pairJobs(itemId, [env.orgId])[0]);
+    await env.k.app.get(TransactionHost).run(async () => {
+      await sync.enqueueItem(itemId);
+      await sync.enqueueItem(itemId);
+    });
+    const originalRows = await owed();
+    expect(originalRows).toEqual(pairJobs(itemId, [env.orgId]));
+    const [original] = originalRows;
+    if (!original) throw new Error("fixture owed no effect");
+    const processor = sync as unknown as { settleGeneration: () => Promise<boolean> };
+    vi.spyOn(processor, "settleGeneration").mockRejectedValueOnce(
+      new Error("worker lost before settlement"),
+    );
+    await expect(
+      sync.process({ kind: "chunk", itemId, orgIds: [env.orgId] }, original.job_id),
+    ).rejects.toThrow("worker lost before settlement");
+    expect(await settledOrgs(itemId)).toEqual([]);
     await env.db
       .updateTable("plugin_effect_work")
       .set({ updated_at: new Date(0) })
@@ -759,7 +797,7 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
     expect(await owed()).toEqual([original]);
     await relay();
     await waitFor(
-      async () => (await liveOrgs(itemId)).includes(env.orgId),
+      async () => (await settledOrgs(itemId)).includes(env.orgId),
       30_000,
       "pair installed",
     );

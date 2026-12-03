@@ -6218,7 +6218,9 @@
         "tabs": {
           "overview": "Overview"
         },
+        "setup": { "pending": "Pending", "install_failed": "Failed" },
         "fields": {
+          "setup": "Setup",
           "publisher": "Publisher",
           "version": "Version",
           "status": "Status",

@@ -36,7 +36,7 @@ afterAll(async () => {
 type Json = Record<string, unknown>;
 
 describe("plugin scope sync (dual replica)", () => {
-  it("both replicas sync the same item: one live install per org, none failed", async () => {
+  it("both replicas settle each org once even with duplicate or stale jobs", async () => {
     h = await createDualReplicaHarness({
       extensions: [MODEL_FAKE],
       pgUrl: pgc.url,
@@ -91,7 +91,7 @@ describe("plugin scope sync (dual replica)", () => {
         .status,
     ).toBe(200);
 
-    // An `all` plugin with no components (no object store needed): written as an import leaves it
+    // A plugin with no org resources can exercise delivery without object storage.
     const itemId = randomUUID();
     await db
       .insertInto("catalog_items")
@@ -103,7 +103,7 @@ describe("plugin scope sync (dual replica)", () => {
         description: "Empty bundle",
         latest_version: "1.0.0",
         policy: "allow",
-        scope: "all",
+        scope: "optional",
         scope_version: 1,
       })
       .execute();
@@ -129,13 +129,17 @@ describe("plugin scope sync (dual replica)", () => {
       })
       .execute();
 
-    // Org creations on both replicas (each owes its org's sync on the replica that served it)
-    const orgIds: string[] = [];
-    const created = await Promise.all(
-      Array.from({ length: 6 }, (_, i) =>
+    const base = `/api/v1/admin/catalog/items/${itemId}/scope`;
+    const preview = await call(0, "POST", `${base}/preview`, { scope: "all" });
+    expect(preview.status, JSON.stringify(preview.json)).toBe(200);
+    const [changed, ...created] = await Promise.all([
+      call(0, "PUT", base, { scope: "all", scopeHash: preview.json.scopeHash }),
+      ...Array.from({ length: 6 }, (_, i) =>
         call(i % 2, "POST", "/api/v1/orgs", { name: `Org ${i}` }),
       ),
-    );
+    ]);
+    expect(changed.status, JSON.stringify(changed.json)).toBe(200);
+    const orgIds: string[] = [];
     for (const r of created) {
       expect(r.status).toBe(201);
       orgIds.push((r.json.org as { id: string }).id);
@@ -181,9 +185,7 @@ describe("plugin scope sync (dual replica)", () => {
       .select(["org_id", "status"])
       .where("item_id", "=", itemId)
       .execute();
-    const live = installs.filter((r) => r.status === "on").map((r) => r.org_id);
-    expect(live.sort()).toEqual([...orgIds].sort());
-    expect(installs.filter((r) => r.status === "install_failed")).toEqual([]);
+    expect(installs).toEqual([]);
     const failed = await db
       .selectFrom("audit_events")
       .select("action")

@@ -190,17 +190,21 @@ describe("platform inbox", () => {
       .set({ deleted_at: new Date() })
       .where("id", "=", own.skill.id)
       .execute();
-    expect(await env.k.app.get(PluginScopeSync).syncPair(itemId, env.orgId)).toBe("installed");
+    expect(await env.k.app.get(PluginScopeSync).syncPair(itemId, env.orgId)).toBe("unchanged");
     expect(await ofType("scope_sync_failed")).toEqual([]);
     expect(await failureRows()).toEqual([]);
   });
 
   it("a dependency a platform update added that fails to install is listed until it installs", async () => {
-    const depId = await seedPlugin(env, { name: "depb", skills: ["depb-skill"], templates: false });
+    const depId = await seedPlugin(env, {
+      name: "depb",
+      skills: ["depb-skill"],
+      templates: { depb: {} },
+    });
     const itemId = await seedPlugin(env, {
       name: "depa",
       skills: ["depa-skill"],
-      templates: false,
+      templates: { depa: {} },
     });
     await setScope(env, itemId, "named", [env.orgId]);
     const sync = env.k.app.get(PluginScopeSync);
@@ -238,7 +242,7 @@ describe("platform inbox", () => {
     await seedPlugin(env, {
       name: "depb",
       skills: ["depb-skill"],
-      templates: false,
+      templates: { depb: {} },
       version: "2.0.0",
       addTo: depId,
     });

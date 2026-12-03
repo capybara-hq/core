@@ -194,6 +194,14 @@ function CatalogItemDetail({
               { k: t("detail.fields.publisher"), v: item.publisher || "—" },
               { k: t("detail.fields.owner"), v: ownerLabel(item.owner) },
               { k: t("detail.fields.status"), v: <Text tone={state.tone}>{state.label}</Text> },
+              ...(admin && item.setup !== undefined
+                ? [
+                    {
+                      k: t("detail.fields.setup"),
+                      v: t(`detail.setup.${item.setup}`),
+                    },
+                  ]
+                : []),
             ]}
           />
         </Stack>

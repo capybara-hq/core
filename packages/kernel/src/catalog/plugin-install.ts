@@ -627,6 +627,8 @@ export class PluginInstaller {
     const plan = await this.plan(orgId, actor, itemId, version, input, "", undefined);
     await this.assertNoSkillConflicts(orgId, plan);
     await this.assertNoThemeClashes(orgId, itemId);
+    const attemptedGeneration =
+      actor !== null && via === undefined ? await this.effectGeneration(orgId, itemId) : undefined;
     let installId: string | null;
     try {
       installId = await this.execute(orgId, actor, plan, actorOpts, {
@@ -637,7 +639,15 @@ export class PluginInstaller {
     } catch (e) {
       if (!(e instanceof InstallFailure)) throw e;
       if (actor !== null && via === undefined) {
-        await this.recordInstallFailure(orgId, actor, plan, e, switchOn === true, actorOpts);
+        await this.recordInstallFailure(
+          orgId,
+          actor,
+          plan,
+          e,
+          switchOn === true,
+          attemptedGeneration,
+          actorOpts,
+        );
       }
       // Retryable: a dependency another install is still installing, or the connector this install
       // would reuse went away meanwhile: a 409 as it is, with the message saying what to do
@@ -671,6 +681,16 @@ export class PluginInstaller {
     return view;
   }
 
+  private async effectGeneration(orgId: string, itemId: string): Promise<string | undefined> {
+    const work = await this.db
+      .selectFrom("plugin_effect_work")
+      .select("generation")
+      .where("item_id", "=", itemId)
+      .where("org_id", "=", orgId)
+      .executeTakeFirst();
+    return work?.generation;
+  }
+
   @Transactional()
   private async recordInstallFailure(
     orgId: string,
@@ -678,10 +698,12 @@ export class PluginInstaller {
     plan: InstallPlan,
     failure: InstallFailure,
     switchOn: boolean,
+    attemptedGeneration: string | undefined,
     opts: { actorTokenId?: string; auditDetail?: AuditDetail },
   ): Promise<void> {
     await lockOrgForActions(this.orgLock, orgId, actor, planActions(plan));
     await assertItemInstallable(this.db, orgId, plan.itemId);
+    if ((await this.effectGeneration(orgId, plan.itemId)) !== attemptedGeneration) return;
     const existing = await this.db
       .selectFrom("plugin_installs")
       .select("version")
@@ -1202,7 +1224,6 @@ export class PluginInstaller {
           actor,
           opts.actorTokenId,
           { viaItem: itemId, ...(nested && { approvedBy }) },
-          record,
         );
       }
       step = "connectors";
@@ -1262,20 +1283,7 @@ export class PluginInstaller {
     }
   }
 
-  /**
-   * The install row (role and item policy re-checked under the lock; one live install per org and
-   * item). A step of the install: committed on its own.
-   */
-  /**
-   * Enables a plugin's extension for the org and records it as a component of the install, in one
-   * transaction (`put` joins it): "enabled before" is decided under the org row lock (already
-   * enabled: `put` writes nothing, the config is untouched, the component is recorded as not
-   * created), and the ledger row is written before the COMMIT, so no concurrent uninstall fits
-   * between enabling and recording. Used only by a fresh install (and a dependency the install or a
-   * platform update adds): a platform update of an installed plugin and switching an installed
-   * plugin on again never call it, so an extension the org switched off stays off (extension switch
-   * spec 2026-12-02 §3.2).
-   */
+  /** Validates extension setup and owes connector discovery in the caller's transaction. */
   @Transactional()
   async enableExtension(
     orgId: string,
@@ -1284,16 +1292,8 @@ export class PluginInstaller {
     actor: string | null,
     actorTokenId: string | undefined,
     opts: Pick<OrgExtensionPutOptions, "viaItem" | "approvedBy">,
-    record: (c: Component) => Promise<void>,
   ): Promise<void> {
-    const ifDisabled = { skipped: false };
-    await this.orgConfigs.put(orgId, name, input, actor, actorTokenId, { ...opts, ifDisabled });
-    await record({
-      kind: "extension",
-      ref: name,
-      created: !ifDisabled.skipped,
-      skillVersion: null,
-    });
+    await this.orgConfigs.put(orgId, name, input, actor, actorTokenId, opts);
   }
 
   @Transactional({ propagation: "mandatory" })
@@ -1339,7 +1339,18 @@ export class PluginInstaller {
       await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, true, actor);
     }
     if (!appliesOrgEffects(plan)) {
-      if (ctx.parent === undefined) await resolveRequestsByInstall(t, orgId, itemId, actor);
+      if (ctx.parent === undefined) {
+        await resolveRequestsByInstall(t, orgId, itemId, actor);
+        if (ctx.switchOn === true) {
+          await audit(t, {
+            actorAccountId: actor,
+            orgId,
+            action: "catalog.scope_changed",
+            target: itemId,
+            detail: { enabled: true },
+          });
+        }
+      }
       return null;
     }
     const existing = await t
@@ -1778,6 +1789,18 @@ export class PluginInstaller {
       .orderBy("kind")
       .orderBy("ref")
       .execute();
+    if (row.version !== null) {
+      const version = await t
+        .selectFrom("catalog_item_versions")
+        .select("manifest")
+        .where("item_id", "=", row.item_id)
+        .where("version", "=", row.version)
+        .executeTakeFirst();
+      const manifest = version?.manifest as PluginManifest | undefined;
+      if (manifest?.extension && !comps.some((component) => component.kind === "extension")) {
+        comps.push({ kind: "extension", ref: manifest.name, created: true, skill_version: null });
+      }
+    }
     // Skills and agent templates -> connectors -> extensions (in reverse requires order: dependents before providers)
     // -> dependency installs (created ones first)
     const extensionOrder = this.uninstallExtensionOrder(

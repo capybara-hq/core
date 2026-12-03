@@ -6206,7 +6206,9 @@
         "tabs": {
           "overview": "概要"
         },
+        "setup": { "pending": "等待处理", "install_failed": "失败" },
         "fields": {
+          "setup": "设置",
           "publisher": "发布者",
           "version": "版本",
           "status": "状态",

@@ -89,6 +89,11 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   path and check that page latency is independent of the total number of extensions. If counts are
   precomputed, verify that committed scope, source and org changes refresh them.
 
+  A3 limits the query to 20 extension names per page. On the 1,000-org fixture, the
+  median count query took 511 ms with 500 catalog items and 530 ms with 20 items.
+  The list keeps extension metadata for search and capability tabs and fetches counts
+  for the selected page. These timings cover the count query.
+
 ### A4. Convert and cut over in SQL
 
 - [ ] Use the next free migration number. Drop `extension_org_configs.enabled` after the A2

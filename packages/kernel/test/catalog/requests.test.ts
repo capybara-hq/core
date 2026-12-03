@@ -8,7 +8,7 @@ import {
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { KERNEL_VERSION } from "../../src/version.js";
 import { giveUploadAvatar, UPLOAD_AVATAR_URL } from "../helpers/avatar.js";
-import { createOrg, waitFor } from "../helpers/runs.js";
+import { createOrg } from "../helpers/runs.js";
 import {
   auditActions,
   importSkill,
@@ -321,7 +321,7 @@ describe("enable: member -> org admin", () => {
 });
 
 describe("access: org admin -> super admin", () => {
-  it("a named item shown to others: approved, the org is on its list and the sync installs it", async () => {
+  it("a named item shown to others: approval adds the org to its list and grants access", async () => {
     const itemId = await importSkill(env);
     await setScope(env, itemId, "named", []);
     const before = await orgItem(env.boss, itemId);
@@ -353,18 +353,6 @@ describe("access: org admin -> super admin", () => {
       .execute();
     expect(scopeOrgs).toEqual([{ org_id: env.orgId }]);
     expect(await auditActions(env)).toContain("catalog.scope_changed");
-    await waitFor(
-      async () =>
-        (await env.db
-          .selectFrom("plugin_installs")
-          .select("id")
-          .where("org_id", "=", env.orgId)
-          .where("item_id", "=", itemId)
-          .where("version", "is not", null)
-          .executeTakeFirst()) !== undefined,
-      20_000,
-      "the scope sync installs the item",
-    );
     expect((await orgItem(env.boss, itemId))?.state).toBe("on");
     expect(await overviewPending()).toBe(0);
     expect((await inbox(env.boss, "catalog_request_decided")).map((i) => i.id)).toEqual([id]);

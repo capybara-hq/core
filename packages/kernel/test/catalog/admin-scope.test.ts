@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { orgUsable } from "../../src/catalog/org-intent.js";
 import { createOrg, enableConnectorExtensions, waitFor } from "../helpers/runs.js";
 import {
   configureConnector,
@@ -81,14 +82,15 @@ async function changeScope(itemId: string, scope: string, orgs?: string[]) {
   return r.json();
 }
 
-async function liveOrgs(itemId: string): Promise<string[]> {
+async function usableOrgs(itemId: string): Promise<string[]> {
   const rows = await env.db
-    .selectFrom("plugin_installs")
-    .select("org_id")
-    .where("item_id", "=", itemId)
-    .where("version", "is not", null)
+    .selectFrom("orgs")
+    .select("id")
+    .where("deleted_at", "is", null)
+    .where(({ ref }) => orgUsable(env.db, ref("orgs.id"), itemId))
+    .orderBy("id")
     .execute();
-  return rows.map((r) => r.org_id).sort();
+  return rows.map((row) => row.id);
 }
 
 async function itemOf(itemId: string) {
@@ -164,7 +166,7 @@ describe("plugin scope", () => {
     expect(await itemOf(itemId)).toMatchObject({ enabledOrgs: orgs.length, installs: 0 });
   });
 
-  it("all -> optional: the preview lists the orgs with installs and the agent using the skill", async () => {
+  it("all -> optional: the preview lists the orgs with access and the agent using the skill", async () => {
     const itemId = await importSkill(env);
     expect(await itemOf(itemId)).toMatchObject({
       scope: "optional",
@@ -176,8 +178,8 @@ describe("plugin scope", () => {
     });
     const all = await changeScope(itemId, "all");
     expect(all).toMatchObject({ scope: "all" });
-    await waitFor(async () => (await liveOrgs(itemId)).length >= 2, 30_000, "installed by scope");
-    expect(await liveOrgs(itemId)).toEqual(expect.arrayContaining([env.orgId, orgB].sort()));
+    await waitFor(async () => (await usableOrgs(itemId)).length >= 2, 30_000, "installed by scope");
+    expect(await usableOrgs(itemId)).toEqual(expect.arrayContaining([env.orgId, orgB].sort()));
     const agentId = await agentUsingSkill(env.orgId, itemId, "Helper");
     const p = await preview(itemId, { scope: "optional" });
     expect(p.needsConfig).toEqual([]);
@@ -193,10 +195,10 @@ describe("plugin scope", () => {
     expect(b).toEqual({ orgId: orgB, orgName: "Scope B", agents: [], connectorsKept: 0 });
   });
 
-  it("PUT scope with a wrong hash is 409 plugin.scope_stale; the right one audits and syncs", async () => {
+  it("PUT scope with a wrong hash is 409 plugin.scope_stale; the right one audits and updates access", async () => {
     const itemId = await importSkill(env);
     await changeScope(itemId, "all");
-    await waitFor(async () => (await liveOrgs(itemId)).length >= 2, 30_000, "installed by scope");
+    await waitFor(async () => (await usableOrgs(itemId)).length >= 2, 30_000, "installed by scope");
     const stale = await putScope(itemId, {
       scope: "named",
       orgs: [orgB],
@@ -226,14 +228,14 @@ describe("plugin scope", () => {
     });
     await idle();
     await waitFor(
-      async () => (await liveOrgs(itemId)).join() === orgB,
+      async () => (await usableOrgs(itemId)).join() === orgB,
       30_000,
       "uninstalled outside the list",
     );
     expect((await itemOf(itemId)).enabledOrgs).toBe(1);
   });
 
-  it("an import confirmed with scope named is installed in the listed orgs by the sync", async () => {
+  it("an import confirmed with scope named grants access only to the listed orgs", async () => {
     const prep = await env.root({
       method: "POST",
       url: "/api/v1/admin/catalog/import/file",
@@ -249,7 +251,7 @@ describe("plugin scope", () => {
     expect(c.statusCode, c.body).toBe(201);
     const itemId = c.json().item.id as string;
     await idle();
-    await waitFor(async () => (await liveOrgs(itemId)).join() === orgB, 30_000, "named install");
+    await waitFor(async () => (await usableOrgs(itemId)).join() === orgB, 30_000, "named install");
   });
 
   it("point, list and preview agree for an opted-in plugin narrowed to the same org", async () => {
@@ -281,7 +283,7 @@ describe("plugin scope", () => {
     for (const item of await adminViews()) {
       expect(item).toMatchObject({ id: itemId, scope: "named", enabledOrgs: 1 });
     }
-    expect(await liveOrgs(itemId)).toEqual([env.orgId]);
+    expect(await usableOrgs(itemId)).toEqual([env.orgId]);
   });
 
   it("a new version of a named or an all item keeps its scope, org list and scope version", async () => {
@@ -360,7 +362,7 @@ describe("plugin scope", () => {
 });
 
 describe("disable", () => {
-  it("disabled: true needs the preview's hash; after the sync no org has it; re-enabling reinstalls", async () => {
+  it("disabled: true needs the preview's hash; disabling cuts access and re-enabling restores it", async () => {
     const itemId = await importSkill(env);
     const on = await env.boss({
       method: "PUT",
@@ -381,14 +383,14 @@ describe("disable", () => {
     expect(off.statusCode, off.body).toBe(200);
     expect(off.json()).toMatchObject({ disabled: true, scope: "optional" });
     await idle();
-    await waitFor(async () => (await liveOrgs(itemId)).length === 0, 30_000, "uninstalled");
+    await waitFor(async () => (await usableOrgs(itemId)).length === 0, 30_000, "uninstalled");
     expect((await itemOf(itemId)).enabledOrgs).toBe(0);
     // The switch row is kept: re-enabling reinstalls (no hash needed)
     const back = await putDisabled(itemId, { disabled: false });
     expect(back.statusCode, back.body).toBe(200);
     expect(back.json()).toMatchObject({ disabled: false });
     await idle();
-    await waitFor(async () => (await liveOrgs(itemId)).length === 1, 30_000, "reinstalled");
+    await waitFor(async () => (await usableOrgs(itemId)).length === 1, 30_000, "reinstalled");
   });
 
   it("disabling keeps the connectors an org's install created, with their credentials; re-enabling reuses them, no second one", async () => {
@@ -423,7 +425,7 @@ describe("disable", () => {
     const off = await putDisabled(itemId, { disabled: true, scopeHash: p.scopeHash });
     expect(off.statusCode, off.body).toBe(200);
     await idle();
-    await waitFor(async () => (await liveOrgs(itemId)).length === 0, 30_000, "uninstalled");
+    await waitFor(async () => (await usableOrgs(itemId)).length === 0, 30_000, "uninstalled");
     // the connector is kept with its credentials but switched off with the plugin (spec §5 rule 8)
     expect(await connectors()).toEqual([
       { id: connector.id, status: "disabled", disabled_by_plugin_id: itemId },
@@ -487,7 +489,7 @@ describe("delete", () => {
     expect(c.statusCode, c.body).toBe(201);
     const itemId = c.json().item.id as string;
     await idle();
-    await waitFor(async () => (await liveOrgs(itemId)).join() === env.orgId, 30_000, "installed");
+    await waitFor(async () => (await usableOrgs(itemId)).join() === env.orgId, 30_000, "installed");
     return itemId;
   }
 
