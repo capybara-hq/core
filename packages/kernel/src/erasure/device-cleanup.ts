@@ -9,7 +9,13 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
 import { orgCatalogDrift } from "./org-catalog.js";
 
+// The device is deleted before these go: its owed host service stops are settled on the
+// device-side guarantee (the deleted device's machine is closed or refused, and capybara-device
+// stops every host service at that terminal end), as the stop delivery settles them.
 const dependents = [
+  ["device_service_events", "extension, service, seq"],
+  ["device_service_event_cursors", "extension, service"],
+  ["device_host_services", "extension, service"],
   ["device_defaults", "account_id"],
   ["device_machines", "id"],
   ["device_loopback_grants", "id"],
@@ -30,9 +36,12 @@ const scopedDeviceReferences = [
   "conversations",
   "device_conversation_notices",
   "device_defaults",
+  "device_host_services",
   "device_instances",
   "device_loopback_grants",
   "device_machines",
+  "device_service_event_cursors",
+  "device_service_events",
   "device_site_grants",
   "permission_call_grants",
   "sandbox_operation_intents",
@@ -123,6 +132,9 @@ export class AccountDeviceCleanup {
       UNION ALL SELECT FROM capybara.sandbox_operation_intents WHERE device_id=${device.id}
       UNION ALL SELECT FROM capybara.device_conversation_notices WHERE device_id=${device.id}
       UNION ALL SELECT FROM capybara.device_instances WHERE device_id=${device.id} AND org_id<>${orgId}
+      UNION ALL SELECT FROM capybara.device_host_services WHERE device_id=${device.id} AND org_id<>${orgId}
+      UNION ALL SELECT FROM capybara.device_service_events WHERE device_id=${device.id} AND org_id<>${orgId}
+      UNION ALL SELECT FROM capybara.device_service_event_cursors WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_defaults WHERE device_id=${device.id}
         AND (org_id<>${orgId} OR account_id<>${accountId})
       UNION ALL SELECT FROM capybara.device_machines WHERE device_id=${device.id}
