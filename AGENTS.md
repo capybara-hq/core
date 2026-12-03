@@ -182,7 +182,8 @@ Each line is the rule you must not miss; the skill has the rest.
   restore window passes) reaches its device. Host services (`DeviceServiceSpec.host`, listed in
   `permissions.deviceAccess.hostServices`) run unsandboxed, only for platform plugins (an
   org-owned one is refused at import and at admission), only on the owner's own personal machine,
-  under the host gate (the device's outside-sandbox setting; #1194's `machine` reach later) and
+  under the host gate (outside-sandbox work allowed for the device and project reach `machine`
+  under the platform and org caps: `host_gate_closed` otherwise) and
   after the owner's on-machine consent to the exact files digest
   (`capybara-device services allow <ext>.<service>`), never the command review; each new process
   is audited `device.host_service.started`; only the host methods reach them (the ordinary
@@ -190,8 +191,11 @@ Each line is the rule you must not miss; the skill has the rest.
   for the conversation's owner (`not_owner` for anyone else), unattended runs included (they rest
   on the consent); before a conversation exists a page action or query passes the kernel-issued
   person handle (`DevicePersonScope`), never one built by the extension; where one runs is state
-  (`device_host_services`, intent first), and switching the plugin off owes its stop until the
-  machine confirms it, also after a reconnect.
+  (`device_host_services`, intent first); switching the plugin off, the gate closing (a reach
+  cap below `machine`, outside-sandbox work off), the device's deletion, its person's removal
+  and their account's disabling owe its stop in the same transaction until the machine confirms
+  it, also after a reconnect (a sweep owes it again while the machine stays connected); host
+  services never get the conversation-deleted notice.
   [browser use spec](docs/superpowers/specs/2026-11-23-browser-use-design.md),
   [local agents spec](docs/superpowers/specs/2026-12-01-local-agents-design.md)
 - **Plugins and the catalog:** plugin tgz with `.capybara-plugin/plugin.json`; downloads always

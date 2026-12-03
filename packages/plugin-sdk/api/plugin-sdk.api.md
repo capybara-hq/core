@@ -1174,7 +1174,10 @@ export type DeviceAccessErrorCode = "no_device" | "provider_unavailable" | "capa
 | "invalid_request"
 /** A host service call for a service the extension did not list in `hostServices`. */
 | "host_not_declared"
-/** The platform or org switch for host services is off. */
+/**
+* The host gate is closed for the device: a platform or org project reach cap is below
+* `machine`, or running outside the sandbox is off (platform, org or the machine's owner).
+*/
 | "host_gate_closed"
 /** The device owner has not consented to host services on this device. */
 | "host_consent_missing"

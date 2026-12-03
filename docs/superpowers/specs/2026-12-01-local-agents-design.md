@@ -120,7 +120,15 @@ differently on mobile, makes `@` mentions and search reach into the device).
    allowed; admission writes the audit action `device.host_service.started`.
 5. **Host service lifetime is not the sandbox's**: not ended by idle suspension or
    `maxRunningMinutes`; ends on `capybara-device` exit, plugin disable or uninstall, revocation,
-   the gate closing, or an explicit stop.
+   the gate closing, the device's deletion, the person's removal from the org, their account
+   being disabled, or an explicit stop. Each kernel-side change owes the stop in its own
+   transaction (`device_host_services.stop_owed_at`) until the machine confirms it, delivered
+   again on the machine's next connect and by a periodic sweep while it stays connected; a
+   deleted device's machine is closed, which ends `capybara-device` and its host services.
+   "Ends" means the service's process group: the device sends SIGTERM to the group and SIGKILL
+   after the grace on every end path, and a lifeline reaper kills the group if the program dies.
+   A descendant that leaves the group (`setsid`, a detached spawn, a double fork) escapes these
+   kills; that is the consented code's own choice and outside what the device can guarantee.
 6. **The external conversation is the session's home.** It is bound, like a chat conversation, to
    the chosen personal device and project, so conversation-scoped device access works unchanged
    for everything done in it. Person-scoped device access remains only for what happens before a
@@ -171,16 +179,27 @@ differently on mobile, makes `@` mentions and search reach into the device).
 ### Part 1: host device services (core)
 
 - SDK: `DeviceServiceSpec.host?: true`; `permissions.deviceAccess.hostServices: string[]`;
-  person-scope `ctx.deviceAccess` methods for host services (`DevicePersonScope { orgId,
-  accountId, deviceId }`) used before a conversation exists; `personalDevices()`; error codes
+  `ctx.deviceAccess` host service methods (`ensureHostService`, `hostRequest`,
+  `stopHostService`) taking a scope the kernel issued: in a tool handler
+  `DeviceToolScope { call, deviceId }` with the very `ToolCallContext` the kernel passed, valid
+  only while the handler runs (a live call mark); before a conversation exists, in a page action
+  or query, `DevicePersonScope { person, deviceId }` with the `DevicePersonHandle` the kernel put
+  on `UiOrgActionArgs.person` / `UiOrgQueryArgs.person`, revoked when the handler settles (an
+  extension never builds a scope from ids); `personalDevices()`; error codes
   `host_not_declared`, `host_gate_closed`, `host_consent_missing`, `not_personal_device`.
+  Host services are not declared device services for the conversation-deleted notice: they are
+  not instance-bound and never get it (external conversations get their own `deleted` call,
+  Part 2).
 - Catalog: refuse org-owned plugins declaring `hostServices`.
 - Kernel admission: platform-trusted and enabled; personal device of the person; gate (call 1);
   device consent; no command review; audit entry.
 - **Device service events** (new): a host service may send events up
-  (`{ op: "service.event", name, body }` from the device); the kernel stores each in an outbox row
-  and delivers it to the extension's registered handler (`ctx.deviceAccess.onServiceEvent`) through
-  a queue job with a deterministic id, at least once, in order per service. This is how session
+  (`{ op: "service.event", name, body }` from the device); the device numbers them (from 1, per
+  service) and keeps each until the kernel stored it; the kernel stores each with an outbox job in
+  one transaction and delivers it to the extension's registered handler
+  (`ctx.deviceAccess.onServiceEvent`) through a queue job with a deterministic id, at least once,
+  in order per service (a delivery cursor; a missing seq is waited out one stall window, then
+  skipped with a warning). This is how session
   output, permission requests and peer tool calls from local sessions reach the plugin.
 - `capybara-device`: unsandboxed launcher with the owner's login environment; consent store and
   CLI; host services survive stream disconnects and suspension.

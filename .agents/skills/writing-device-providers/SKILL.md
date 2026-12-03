@@ -522,8 +522,10 @@ treats a dial-in device like any other (its provider, report and permission supp
   off in the org) → `not_owner` (a tool call's trigger account is not the conversation's owner) →
   `not_personal_device` (the chosen device is not a live personal device of that person on a
   dial-in provider) → `host_gate_closed` (`HostServiceGate`: `box.outsideSandbox` of the
-  effective device sandbox, read inside the device's use where the provider's support is known;
-  the #1194 reach caps join as `reach_capped`) → the provider's `host_consent_missing`. No command
+  effective device sandbox, read inside the device's use where the provider's support is known,
+  and the platform and org project reach caps, `reach_capped` below `machine`; read under the
+  shared permission authority locks with the provider call dispatched before they are released)
+  → the provider's `host_consent_missing`. No command
   review runs; each new process is audited `device.host_service.started` (`{ deviceId,
   extension, service, digest, serviceId, startedAt }`, deduped like `device.service_started`).
   Placement is state, `device_host_services` (0216): the row is written before the machine is
@@ -534,11 +536,20 @@ treats a dial-in device like any other (its provider, report and permission supp
   time). Writes never clear `stop_owed_at`: only a confirmed stop does (an ensure that finds a
   stop owed delivers it first and deletes the row only if the mark is the one it read; a
   switch-off always bumps the mark), and a start that finds the extension off afterwards marks
-  it owed again. A switch-off (`OrgExtensionConfigs` in the org, `ExtensionAdminOps` on the deployment)
-  sets `stop_owed_at` on the extension's rows in its transaction and owes the
-  `device-host-services-stop` job; the job stops each owed service and deletes its row, keeps the
-  rows of a machine that is away (offline, provider off), and `DialInMachines.recordConnect`
-  owes the delivery again when such a machine connects. Every host call is a silent device use
+  it owed again. Every change that ends host services sets `stop_owed_at` on the rows it covers
+  in its own transaction and owes the `device-host-services-stop` job (`device-access/
+  host-service-stop.ts`): a switch-off (`OrgExtensionConfigs` in the org, `ExtensionAdminOps` on
+  the deployment), the gate closing (`PermissionCeilingWrites.oweHostServiceStopsLocked`: a reach
+  cap narrowed below `machine`, outside-sandbox work off at the platform or the org), a device's
+  deletion (`DevicesService.remove`), a member's removal (`Offboarding.offboard`) and an
+  account's disabling (`AccountsService`). The job stops each owed service and deletes its row,
+  keeps the rows of a machine that is away (offline, provider off) or whose provider cannot run
+  services (`capability_missing`, no retry), and settles the rows of a deleted device (its
+  machine is closed and the program ends with its host services); `DialInMachines.recordConnect`
+  owes the delivery again when an away machine connects, and `HostServiceStopSweepJob` (every 5
+  minutes) owes it again for stops owed over 10 minutes on a machine seen in the last 3 minutes
+  (a job that ran out of retries) and for deleted devices. Placement writes run in
+  `@Transactional` methods; the placement lock is taken outside them. Every host call is a silent device use
   (`withDeviceServices`; the instance is resumed); a person scope holds it as `device-owner`.
   `personalDevices` reports `hostServices` and `outsideSandbox` as `null` while not known. What a
   provider must do: forward `host: true` on `service.ensure` (with `filesDigest` the SDK
@@ -549,10 +560,29 @@ treats a dial-in device like any other (its provider, report and permission supp
   `create` and the instance's other lifecycle steps leave it running; it ends on
   `capybara-device` exit, consent revocation, the owner's ceiling turning outside-sandbox work
   off (`ServiceSupervisor.hostHolds`, checked by the owner reconcile, the consent watch connected
-  or not, and every request), an explicit stop, or its extension switched
-  off. Tests: `device-access/host-services.test.ts` on `fake-dial-in` with
+  or not, and every request), an explicit stop, its extension switched off, the gate closing, or
+  its device or person going (above). A descendant that leaves the process group (`setsid`, a
+  detached spawn) escapes the group kills; that is the consented code's choice. Host services are
+  not counted as declared device services for the conversation-deleted notice
+  (`queryDeclaredDeviceServices`). Tests: `device-access/host-services.test.ts` on `fake-dial-in` with
   `fakeHostServiceHandler` / `setFakeHostConsent` (consent binds a digest) from
   `@capybara-hq/testing`.
+- **Device service events** (local agents spec, Part 1; `device-access/service-events.ts`, 0217).
+  A host service writes events to `CAPYBARA_SERVICE_EVENT_SOCKET`; `capybara-device` numbers
+  them (from 1 per service, its own count, never the frame's), keeps each on disk and sends
+  `service.event` until the provider acks it (`service.event.ack`), resending on every
+  connection. The provider calls `ctx.devices.serviceEvent({ deviceId, service, seq, body })`
+  and acks only once it resolved. `ServiceEvents.record` refuses a seq below 1 or a body above
+  `DEVICE_SERVICE_EVENT_MAX_BODY`, answers `not-served` for a device of another provider, stores
+  the event with a `device-service-events` job (one id per event) in one transaction when the
+  service is placed there or has a delivery cursor (a stopped service's late events), and
+  answers `dropped` otherwise. Delivery (worker role, queue `cap-device-service-events`) tries
+  the service's lock without waiting, hands events on in seq order after the cursor
+  (`device_service_event_cursors`, moved with `GREATEST`), waits out a missing seq for
+  `SERVICE_EVENTS_STALL_MS` and then skips it with a warning; a new event at or below the cursor
+  is logged and marked delivered without a call. `ServiceEventSweepJob` (every 5 minutes) owes
+  stalled deliveries again and deletes delivered rows after 7 days. Tests:
+  `device-access/service-events.test.ts`.
 - **Stream holds.** `SandboxService.holdForStream(deviceId, orgId, signal)` returns
   `{ h, p, signal, release }` for an open viewer: a token in the sorted set
   `capk:sandbox-streams:<device>` (scored by expiry, renewed while held) that exempts the device

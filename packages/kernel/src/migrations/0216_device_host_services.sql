@@ -1,8 +1,9 @@
 -- Host device services running, or being started, on a person's personal machine (local agents
 -- spec, Part 1): one row per (device, extension, service), written before the machine is asked to
 -- start it (intent first) and deleted once a stop is confirmed. stop_owed_at marks a stop the
--- kernel owes (the extension was switched off): kept until the machine confirms the stop, so a
--- machine offline at the time gets it when it connects again.
+-- kernel owes (the extension was switched off, the host gate closed, or the device or its person
+-- went): kept until the machine confirms the stop, so a machine offline at the time gets it when
+-- it connects again.
 CREATE TABLE IF NOT EXISTS device_host_services (
   org_id text NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   device_id text NOT NULL REFERENCES devices(id) ON DELETE CASCADE,

@@ -226,8 +226,8 @@ export interface PersonalDeviceView {
   online: boolean;
   /**
    * The device can run host services: false when it cannot (not a machine of the person's, or its
-   * provider is off), null while not known (the machine's announced features are not known to
-   * the kernel yet), never false for unknown.
+   * provider is off), null otherwise (the machine's announced features do not reach the kernel, so
+   * the kernel never reports true today; a start answers the rest), never false for unknown.
    */
   hostServices: boolean | null;
   /**
@@ -267,8 +267,10 @@ export interface DeviceAccessCtx {
    * owner's personal machine outside the device sandbox, or finds it running. `at` is a
    * {@link DeviceToolScope} in a tool handler (always: never build a person scope there) or a
    * {@link DevicePersonScope} in a page action or query. Refuses with `host_not_declared`,
-   * `not_owner`, `not_personal_device`, `host_gate_closed`, `host_consent_missing` or
-   * `invalid_request` (a scope the kernel did not issue).
+   * `capability_missing` (the extension is not enabled in the org, or the device's provider cannot
+   * run device services), `not_owner`, `not_personal_device`, `no_device`,
+   * `provider_unavailable`, `host_gate_closed`, `host_consent_missing` or `invalid_request` (a
+   * scope the kernel did not issue).
    */
   ensureHostService(
     at: DeviceToolScope | DevicePersonScope,
@@ -440,7 +442,10 @@ export type DeviceAccessErrorCode =
   | "invalid_request"
   /** A host service call for a service the extension did not list in `hostServices`. */
   | "host_not_declared"
-  /** The platform or org switch for host services is off. */
+  /**
+   * The host gate is closed for the device: a platform or org project reach cap is below
+   * `machine`, or running outside the sandbox is off (platform, org or the machine's owner).
+   */
   | "host_gate_closed"
   /** The device owner has not consented to host services on this device. */
   | "host_consent_missing"

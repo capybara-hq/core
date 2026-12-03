@@ -77,13 +77,17 @@ are written after this one lands.
 - Produces:
   - `DeviceServiceSpec.host?: true`
   - `permissions.deviceAccess.hostServices?: string[]` (each also listed in `services`)
-  - `interface DevicePersonScope { orgId: string; accountId: string; deviceId: string }`
-  - `interface PersonalDeviceView { deviceId: string; name: string; online: boolean; hostServices: boolean; outsideSandbox: boolean }`
+  - `interface DevicePersonHandle` (opaque, kernel-issued on `UiOrgActionArgs.person` /
+    `UiOrgQueryArgs.person`, revoked when the handler settles; rulings R13, R16)
+  - `interface DevicePersonScope { person: DevicePersonHandle; deviceId: string }`
+  - `interface DeviceToolScope { call: ToolCallContext; deviceId: string }` (the very context the
+    kernel passed to the running tool handler: a live call mark)
+  - `interface PersonalDeviceView { deviceId: string; name: string; online: boolean; hostServices: boolean | null; outsideSandbox: boolean | null }`
   - On `DeviceAccessCtx`:
-    - `ensureHostService(at: ToolCallContext | DevicePersonScope, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>`
-    - `hostRequest(at: ToolCallContext | DevicePersonScope, req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean }): Promise<Uint8Array>`
+    - `ensureHostService(at: DeviceToolScope | DevicePersonScope, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>`
+    - `hostRequest(at: DeviceToolScope | DevicePersonScope, req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean }): Promise<Uint8Array>`
     - `onServiceEvent(service: string, handler: (e: { orgId: string; deviceId: string; accountId: string; body: Uint8Array; seq: number }) => Promise<void>): void`
-    - `stopHostService(at: ToolCallContext | DevicePersonScope, service: string): Promise<void>`
+    - `stopHostService(at: DeviceToolScope | DevicePersonScope, service: string): Promise<void>`
     - `personalDevices(args: { orgId: string; accountId: string }): Promise<PersonalDeviceView[]>`
   - `DeviceAccessErrorCode` adds `"host_not_declared" | "host_gate_closed" | "host_consent_missing" | "not_personal_device"`
   - `DeviceFeature` adds `"hostServices"`
@@ -262,7 +266,7 @@ git commit -m "feat(plugin-sdk): declare host device services and person scope"
   `ConversationDevices`, `audit(db, …)` (`identity/audit.ts:8`), catalog ownership (`catalog/ownership.ts:22`).
 - Produces:
   - `HostServiceGate.refusal(orgId: string, deviceId: string): Promise<"outside_sandbox_off" | "reach_capped" | null>` (v1 checks outside-sandbox only; Task 8 adds reach).
-  - `HostServiceAccess.ensure(caller: DeviceAccessCaller, at: ToolCallContext | DevicePersonScope, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>`, `.request(…)`, `.stop(…)`, `.personalDevices(…)`; mapped onto the Task 1 ctx methods.
+  - `HostServiceAccess.ensure(caller: DeviceAccessCaller, at: DeviceToolScope | DevicePersonScope, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>`, `.request(…)`, `.stop(…)`, `.personalDevices(…)`; mapped onto the Task 1 ctx methods.
   - Admission order (each refusal a `DeviceAccessError`): `host_not_declared` (service not in
     `hostServices`, `spec.host !== true`, or the catalog item is org-owned: a backstop to Task 3) →
     the existing extension-disabled refusal of `scopedDevice` (`device-access.service.ts:1116`) →

@@ -1,8 +1,8 @@
 -- Device service events (local agents spec, Part 1): an event a host service on a personal
 -- machine emitted, stored when its provider reports it (`ctx.devices.serviceEvent`) and delivered
 -- to the extension's `ctx.deviceAccess.onServiceEvent` handler by an outbox-owed queue job, at
--- least once, in seq order per (device, extension, service). The seq is the service's own; a
--- second report of the same seq is the same row. delivered_at is set once the handler resolved
+-- least once, in seq order per (device, extension, service). The seq is the device's numbering
+-- (from 1, per device and service); a second report of the same seq is the same row. delivered_at is set once the handler resolved
 -- (or the event was dropped); delivered rows are deleted after 7 days by a sweep. stalled_at notes
 -- that the sweep found the event first in line and undelivered for too long and owed its delivery
 -- again (logged once per stall).

@@ -1531,7 +1531,7 @@ export interface DeviceServiceEventsTable {
   extension: string;
   /** The service's name as the extension declares it (the provider's id is `<extension>.<service>`). */
   service: string;
-  /** The service's own sequence number of the event. */
+  /** The device's sequence number of the event (from 1, per device and service). */
   seq: Int8;
   body: Buffer;
   created_at: Ts;
