@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BackgroundTaskStore } from "../../src/background/store.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { launchManaged } from "../helpers/background-fake.js";
 import { startClaimedRun } from "../helpers/managed-calls.js";
@@ -72,12 +73,14 @@ describe("background task poll (dual replica)", () => {
 
   afterAll(async () => {
     if (db && launcher) {
-      const rows = await db.selectFrom("device_instances").select("device_id").execute();
+      const rows = await db
+        .selectFrom("device_instances")
+        .select(["device_id", "org_id"])
+        .execute();
       for (const r of rows)
-        await launcher.app
-          .get(SandboxService)
-          .destroyDevice(r.device_id)
-          .catch(() => {});
+        await withOrgScope(r.org_id, () =>
+          launcher.app.get(SandboxService).destroyDevice(r.device_id),
+        ).catch(() => {});
     }
     await launcher?.close();
     await h?.stop();
@@ -103,7 +106,7 @@ describe("background task poll (dual replica)", () => {
     const store = launcher.app.get(BackgroundTaskStore);
     const finished = await waitFor(
       async () => {
-        const r = await store.get(task.id);
+        const r = await withOrgScope(c.orgId, () => store.get(task.id));
         return r?.status !== "running" && r;
       },
       20_000,
