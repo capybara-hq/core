@@ -262,9 +262,9 @@ describe("a deployment from before bootstrap (built-in extensions, no install re
         .execute(),
     ).toEqual([]);
     const ref = { provider: "fake-bootstrap-a", model: "fake-a-1" };
-    expect(
-      (await withOrgScope(orgId, () => k.app.get(ProviderRegistry).resolve(orgId, ref))).info.id,
-    ).toBe("fake-a-1");
+    const providers = k.app.get(ProviderRegistry);
+    const model = await withOrgScope(orgId, () => providers.resolve(orgId, ref));
+    expect(model.info.id).toBe("fake-a-1");
     const ready = await admin({ method: "GET", url: `/api/v1/orgs/${orgId}/readiness` });
     expect(ready.json()).toMatchObject({ modelProvider: "ready" });
     // The test migrates 0050 onward and boots a kernel itself, the work other files do in a
