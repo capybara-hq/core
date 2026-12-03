@@ -206,14 +206,17 @@ export class PluginsOperations implements OnModuleInit {
           const d = await this.orgCatalog.detail(ctx.orgId, ctx.actorAccountId, input.itemId);
           if (!d.item.switchable) throw new ToolError(LOCKED);
           const live = d.item.installed;
-          if (live === null) {
+          const preview =
+            live === null
+              ? await this.orgCatalog.previewContentOff(ctx.orgId, input.itemId)
+              : await this.installer.previewUninstall(ctx.orgId, live.pluginInstallId);
+          if (preview === null) {
             return {
               preview: null,
               confirm: NOTHING_INSTALLED,
               next: "Nothing is installed in the org, so switching off removes nothing; pass this confirm value.",
             };
           }
-          const preview = await this.installer.previewUninstall(ctx.orgId, live.pluginInstallId);
           return { preview, confirm: uninstallPreviewHash(preview) };
         },
       }),
@@ -312,14 +315,12 @@ export class PluginsOperations implements OnModuleInit {
             return { zh: `在本组织启用插件「${n.zh}」`, en: `Enable plugin "${n.en}" in the org` };
           }
           const live = item.installed;
-          if (live === null) {
-            return {
-              zh: `在本组织停用插件「${n.zh}」（本组织未安装任何内容）`,
-              en: `Disable plugin "${n.en}" in the org (nothing is installed here)`,
-            };
-          }
-          // the preview the confirm value binds: what goes, and the agents that lose it
-          const p = await this.installer.previewUninstall(ctx.orgId, live.pluginInstallId);
+          const p =
+            live === null
+              ? await this.orgCatalog.previewContentOff(ctx.orgId, i.itemId)
+              : await this.installer.previewUninstall(ctx.orgId, live.pluginInstallId);
+          if (p === null)
+            return { zh: `在本组织停用插件「${n.zh}」`, en: `Disable plugin "${n.en}" in the org` };
           return {
             zh: `在本组织停用插件「${n.zh}」：移除 ${p.components.length} 个组件，${p.agents.length} 个智能体在用`,
             en: `Disable plugin "${n.en}" in the org: removes ${p.components.length} components; ${p.agents.length} agents use it`,

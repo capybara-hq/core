@@ -953,7 +953,7 @@ export interface OrgCatalogDetail {
 
 /** What switching a plugin off in an org takes away (kernel `UninstallPreview`). */
 export interface UninstallPreview {
-  installId: string;
+  installId: string | null;
   name: string;
   version: string | null;
   components: { kind: ComponentKind; ref: string; created: boolean }[];

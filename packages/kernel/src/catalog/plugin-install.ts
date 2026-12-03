@@ -87,7 +87,7 @@ import {
   type TemplateSwitch,
   themeIdClashes,
 } from "./component-state.js";
-import { DEPENDENCY_DEPTH_LIMIT } from "./org-intent.js";
+import { contentLostWhenOff, DEPENDENCY_DEPTH_LIMIT } from "./org-intent.js";
 import {
   assertItemInstallable,
   disabledPluginItems,
@@ -176,7 +176,7 @@ export interface UninstallReport {
  * plugin's skills, connectors or agent templates.
  */
 export interface UninstallPreview {
-  installId: string;
+  installId: string | null;
   name: string;
   version: string | null;
   components: { kind: ComponentKind; ref: string; created: boolean }[];
@@ -2386,6 +2386,39 @@ export class PluginInstaller {
       .where("a.org_id", "=", orgId)
       .executeTakeFirst();
     if (!row) throw installNotFound();
+    return this.previewRemoval(orgId, row, installId);
+  }
+
+  /** A pure content plugin can take components away without an org install row. */
+  async previewContentOff(orgId: string, itemId: string): Promise<UninstallPreview | null> {
+    const lost = await contentLostWhenOff(this.db, orgId, itemId);
+    if (lost.length === 0) return null;
+    const item = await this.db
+      .selectFrom("catalog_items")
+      .select(["id", "name", "latest_version", "platform_synced_version"])
+      .where("id", "=", itemId)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    if (!item) throw installNotFound();
+    return this.previewRemoval(
+      orgId,
+      {
+        item_id: item.id,
+        name: item.name,
+        version: item.platform_synced_version ?? item.latest_version,
+      },
+      null,
+      lost,
+    );
+  }
+
+  private async previewRemoval(
+    orgId: string,
+    row: { item_id: string; name: string; version: string | null },
+    installId: string | null,
+    lostContent: readonly string[] = [row.item_id],
+  ): Promise<UninstallPreview> {
+    const t = this.db;
     const ledger = (id: string) =>
       t
         .selectFrom("plugin_install_components")
@@ -2394,7 +2427,7 @@ export class PluginInstaller {
         .orderBy("kind")
         .orderBy("ref")
         .execute();
-    const comps = (await ledger(installId)).filter(
+    const comps = (installId === null ? [] : await ledger(installId)).filter(
       (c) => c.kind !== "skill" && c.kind !== "agent_template",
     );
     const agents = await agentDefinitionRefs(t, orgId);
@@ -2496,7 +2529,9 @@ export class PluginInstaller {
     };
     /** The themes that go off in the org with the install (and the dependencies it removes). */
     const lostThemes = new Map<string, Set<string>>();
-    await visit(row.item_id, comps, true, new Set([installId]));
+    for (const itemId of lostContent) {
+      await visit(itemId, comps, true, new Set(installId === null ? [] : [installId]));
+    }
     const themes = await themesPreview(t, lostThemes);
     return {
       installId,

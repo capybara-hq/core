@@ -538,7 +538,11 @@ export class OrgCatalogService {
     }
     const live = await this.liveInstall(orgId, itemId);
     if (live === undefined) {
-      await this.recordSwitch(orgId, actor, itemId, false, opts);
+      const preview = await this.previewContentOff(orgId, itemId);
+      if (preview && body.confirm === undefined) {
+        return { kind: "preview", preview, confirm: uninstallPreviewHash(preview) };
+      }
+      await this.recordSwitch(orgId, actor, itemId, false, opts, body.confirm);
       return { kind: "done", item: await this.itemOf(orgId, actor, itemId) };
     }
     // The platform default theme is locked on (themes spec §7): refused at the preview already;
@@ -598,6 +602,15 @@ export class OrgCatalogService {
     );
   }
 
+  /** The switch-off impact even when there are no applied org resources. */
+  async previewContentOff(orgId: string, itemId: string): Promise<UninstallPreview | null> {
+    const preview = await this.pluginInstaller.previewContentOff(orgId, itemId);
+    if (preview && (preview.agents.length > 0 || (preview.themes?.length ?? 0) > 0)) {
+      return preview;
+    }
+    return null;
+  }
+
   private async itemOf(orgId: string, accountId: string, itemId: string): Promise<OrgCatalogItem> {
     const [item] = await this.list(orgId, accountId, itemId);
     if (!item) throw itemNotFound();
@@ -616,6 +629,7 @@ export class OrgCatalogService {
     itemId: string,
     enabled: boolean,
     opts: { actorTokenId?: string; auditDetail?: Record<string, unknown> },
+    confirm?: string,
   ): Promise<void> {
     await this.orgLock.lock(orgId);
     // Both directions lock the item row FOR SHARE: an owner's delete or transfer (FOR UPDATE)
@@ -656,6 +670,15 @@ export class OrgCatalogService {
         themes.map((theme) => theme.id),
         () => "narrower",
       );
+    }
+    if (!enabled) {
+      const preview = await this.previewContentOff(orgId, itemId);
+      if (preview && uninstallPreviewHash(preview) !== confirm) {
+        throw new ApiError(
+          "plugin.switch_stale",
+          "The switch preview changed; review it and confirm again",
+        );
+      }
     }
     await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, enabled, actor);
     await audit(this.db, {
