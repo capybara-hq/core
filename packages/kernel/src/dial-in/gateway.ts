@@ -531,7 +531,9 @@ class DeviceConnection {
     const signal = AbortSignal.any([this.ended.signal, AbortSignal.timeout(HELLO_TIMEOUT_MS)]);
     let timer: NodeJS.Timeout | undefined;
     try {
-      const answer = serving.handler.onHello(this.deviceId, body, signal, this.info());
+      const answer = this.inOrg(() =>
+        serving.handler.onHello(this.deviceId, body, signal, this.info()),
+      );
       const r = await Promise.race([
         answer,
         new Promise<never>((_, reject) => {
@@ -928,7 +930,11 @@ class DeviceConnection {
 
   /** The machine and connection a provider callback is about (a fresh object per call). */
   private info(): DialInConnectionInfo {
-    return { machineId: this.identity.machineId, connectionId: this.connectionId };
+    return {
+      machineId: this.identity.machineId,
+      connectionId: this.connectionId,
+      orgId: this.identity.orgId,
+    };
   }
 
   /** The provider's `onClose`, after the lease is handed back; its failure is only logged. */

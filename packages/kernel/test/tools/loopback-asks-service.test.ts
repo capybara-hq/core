@@ -203,9 +203,8 @@ afterEach(async () => {
   vi.restoreAllMocks();
   scriptRules([]);
   // no service process outlives the test
-  await k.app
-    .get(DeviceServices)
-    .stop(
+  await withOrgScope(orgId, () =>
+    k.app.get(DeviceServices).stop(
       {
         orgId,
         deviceId: s.deviceId,
@@ -214,8 +213,8 @@ afterEach(async () => {
       },
       SERVICE_ID,
       AbortSignal.timeout(30_000),
-    )
-    .catch(() => {});
+    ),
+  ).catch(() => {});
 });
 
 /** The conversation's permission profile (Full access with the device's current consent). */
@@ -362,6 +361,8 @@ describe("site action asks", () => {
     rootConversationId: s.conversationId,
     serviceId: SERVICE_ID,
   });
+  const siteGrants = () =>
+    withOrgScope(orgId, () => k.app.get(DeviceSiteGrants).liveForRoot(grantScope()));
 
   it("allows the owner to approve exactly once, and never writes a grant for once", async () => {
     await profile("request-approval");
@@ -378,7 +379,7 @@ describe("site action asks", () => {
     await waitForTerminal(db, s.conversationId, 1, 30_000);
     const [r] = await results();
     expect(r?.content).toMatch(/Performed, approved by human, hash [a-f0-9]{64}/);
-    expect(await k.app.get(DeviceSiteGrants).liveForRoot(grantScope())).toEqual([]);
+    expect(await siteGrants()).toEqual([]);
     const log = await eventsOf(db, s.conversationId);
     expect(log.filter((e) => e.type === "tool_call_started")).toHaveLength(2);
   });
@@ -390,7 +391,7 @@ describe("site action asks", () => {
     const decision = await decide(ask.id, { decision: "approve", scope: "session" });
     expect(decision.statusCode, decision.body).toBe(200);
     await waitForTerminal(db, s.conversationId, 1, 30_000);
-    const rows = await k.app.get(DeviceSiteGrants).liveForRoot(grantScope());
+    const rows = await siteGrants();
     expect(rows).toMatchObject([
       { action: "evaluate", origin: "https://browser.example.test", source: "human" },
     ]);
@@ -429,7 +430,7 @@ describe("site action asks", () => {
     expect(await asks()).toEqual([]);
     expect(await startedAttempts()).toEqual([1, 2]);
     expect((await results())[0]?.content).toContain("approved by review-model");
-    expect(await k.app.get(DeviceSiteGrants).liveForRoot(grantScope())).toEqual([]);
+    expect(await siteGrants()).toEqual([]);
   });
 
   it("does not invoke the handler again when the approval profile changes during review", async () => {
@@ -453,7 +454,7 @@ describe("site action asks", () => {
     expect(await asks()).toEqual([]);
     expect(invocations()).toEqual([1]);
     expect((await results())[0]?.content).toContain("site approval is no longer valid");
-    expect(await k.app.get(DeviceSiteGrants).liveForRoot(grantScope())).toEqual([]);
+    expect(await siteGrants()).toEqual([]);
   });
 
   it("does not ask or use a site grant in an automation-owned conversation", async () => {
@@ -532,7 +533,7 @@ describe("site action asks", () => {
     expect(review.mock.calls[0]?.[0]).toMatchObject({ profile: "approve-for-me", attended: true });
     expect(await asks()).toEqual([]);
     expect((await results())[0]?.content).toContain("approved by review-model");
-    expect(await k.app.get(DeviceSiteGrants).liveForRoot(grantScope())).toEqual([]);
+    expect(await siteGrants()).toEqual([]);
   });
 
   it("records an approve-for-me denial without running the operation again", async () => {
@@ -550,7 +551,7 @@ describe("site action asks", () => {
     expect(await asks()).toEqual([]);
     expect(await startedAttempts()).toEqual([1]);
     expect((await results())[0]?.content).toContain("was denied");
-    expect(await k.app.get(DeviceSiteGrants).liveForRoot(grantScope())).toEqual([]);
+    expect(await siteGrants()).toEqual([]);
   });
 
   it("returns the kept result when the owner denies the human ask", async () => {
@@ -563,7 +564,7 @@ describe("site action asks", () => {
     expect(await startedAttempts()).toEqual([1]);
     expect((await results())[0]?.content).toContain("The site action did not run.");
     expect((await results())[0]?.content).toContain("was not approved");
-    expect(await k.app.get(DeviceSiteGrants).liveForRoot(grantScope())).toEqual([]);
+    expect(await siteGrants()).toEqual([]);
   });
 
   it("allows one Full access retry without persisting a session grant", async () => {
@@ -572,7 +573,7 @@ describe("site action asks", () => {
     await waitForTerminal(db, s.conversationId, 1, 30_000);
     expect(await asks()).toHaveLength(0);
     expect((await results())[0]?.content).toContain("approved by full-access");
-    expect(await k.app.get(DeviceSiteGrants).liveForRoot(grantScope())).toEqual([]);
+    expect(await siteGrants()).toEqual([]);
   });
 });
 
@@ -920,16 +921,18 @@ describe("loopback port asks", () => {
     it("an unattended run is not approved by a live grant of the tree", async () => {
       await profile("full-access");
       // the person granted the port from the panel earlier
-      await k.app.get(TransactionHost).run(() =>
-        k.app.get(LoopbackGrants).grantIn(
-          {
-            orgId,
-            deviceId: s.deviceId,
-            serviceId: SERVICE_ID,
-            rootConversationId: s.conversationId,
-            port: 3999,
-          },
-          { source: "owner-panel", actorAccountId: s.accountId },
+      await withOrgScope(orgId, () =>
+        k.app.get(TransactionHost).run(() =>
+          k.app.get(LoopbackGrants).grantIn(
+            {
+              orgId,
+              deviceId: s.deviceId,
+              serviceId: SERVICE_ID,
+              rootConversationId: s.conversationId,
+              port: 3999,
+            },
+            { source: "owner-panel", actorAccountId: s.accountId },
+          ),
         ),
       );
       await unattended();
@@ -1023,16 +1026,18 @@ describe("loopback port asks", () => {
     await navigate();
     const ask = await nextAsk();
     // the panel's grant, written as the panel writes it (not tied to the call)
-    await k.app.get(TransactionHost).run(() =>
-      k.app.get(LoopbackGrants).grantIn(
-        {
-          orgId,
-          deviceId: s.deviceId,
-          serviceId: SERVICE_ID,
-          rootConversationId: s.conversationId,
-          port: 3999,
-        },
-        { source: "owner-panel", actorAccountId: s.accountId },
+    await withOrgScope(orgId, () =>
+      k.app.get(TransactionHost).run(() =>
+        k.app.get(LoopbackGrants).grantIn(
+          {
+            orgId,
+            deviceId: s.deviceId,
+            serviceId: SERVICE_ID,
+            rootConversationId: s.conversationId,
+            port: 3999,
+          },
+          { source: "owner-panel", actorAccountId: s.accountId },
+        ),
       ),
     );
     const res = await decide(ask.id, { decision: "approve", scope: "session" });
@@ -1121,13 +1126,15 @@ describe("loopback port asks", () => {
       port: 3999,
     };
     const grantsService = k.app.get(LoopbackGrants);
-    await k.app
-      .get(TransactionHost)
-      .run(() =>
-        grantsService.grantIn(key, { source: "owner-panel", actorAccountId: s.accountId }),
-      );
+    await withOrgScope(orgId, () =>
+      k.app
+        .get(TransactionHost)
+        .run(() =>
+          grantsService.grantIn(key, { source: "owner-panel", actorAccountId: s.accountId }),
+        ),
+    );
     // revoked from another surface before the panel's settle runs
-    expect(await grantsService.revoke(key, s.accountId)).toBe(true);
+    expect(await withOrgScope(orgId, () => grantsService.revoke(key, s.accountId))).toBe(true);
     const settled = await withOrgScope(orgId, () =>
       k.app.get(ApprovalsService).settleLoopbackAsks(orgId, s.accountId, key),
     );
@@ -1137,7 +1144,9 @@ describe("loopback port asks", () => {
     ]);
     expect((await asks()).find((a) => a.id === ask.id)?.status).toBe("pending");
     expect(
-      await grantsService.liveForRoot(orgId, s.deviceId, SERVICE_ID, s.conversationId),
+      await withOrgScope(orgId, () =>
+        grantsService.liveForRoot(orgId, s.deviceId, SERVICE_ID, s.conversationId),
+      ),
     ).toEqual([]);
     expect((await grants()).every((g) => g.revoked_at !== null)).toBe(true);
   });

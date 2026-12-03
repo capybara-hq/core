@@ -1,4 +1,4 @@
-// Turning 可共享 off on an org-owned item (ruling P3-25): an `optional` / `all` scope is narrowed, in
+// Turning sharing off on an org-owned item (ruling P3-25): an `optional` / `all` scope is narrowed, in
 // the caller's transaction, to `named` = the owner plus every live org where the item is on right
 // now, so the orgs already associated keep it and no new org can see, switch on or request it
 // (§14.1 item 3). A `named` scope is left as it is: the gate in `requestable` and the writers
@@ -6,6 +6,7 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { audit } from "../identity/audit.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import {
   type ComponentRow,
   componentOn,
@@ -28,46 +29,52 @@ async function liveOrgIds(db: KernelSchemaDb): Promise<string[]> {
  * `catalog.scope_changed`; returns whether the scope changed (the caller enqueues the item's
  * scope sync after the commit).
  */
-// org-filter: unsharing narrows the item to every org where it is on now, so it reads and rewrites
-// the item's installs, switches and named list across orgs (keyed by the locked item id)
 export async function narrowItemOnUnshare(
   db: KernelSchemaDb,
   actor: string | null,
   item: { id: string; name: string; scope: PluginScope; owner_org_id: string | null },
 ): Promise<boolean> {
-  if (item.owner_org_id === null || item.scope === "named") return false;
-  const live = new Set(await liveOrgIds(db));
-  const installs = await db
-    .selectFrom("plugin_installs")
-    .select("org_id")
-    .where("item_id", "=", item.id)
-    .where("status", "in", [...LIVE_INSTALL_STATUSES])
-    .execute();
-  const switches = await db
-    .selectFrom("catalog_item_org_switches")
-    .select("org_id")
-    .where("item_id", "=", item.id)
-    .where("enabled", "=", true)
-    .execute();
-  const orgs = [
-    ...new Set([
-      item.owner_org_id,
-      ...[...installs, ...switches].map((r) => r.org_id).filter((o) => live.has(o)),
-    ]),
-  ].sort();
-  await db
-    .updateTable("catalog_items")
-    .set({
-      scope: "named",
-      updated_at: sql<Date>`now()` as unknown as Date,
-    })
-    .where("id", "=", item.id)
-    .execute();
-  await db.deleteFrom("catalog_item_scope_orgs").where("item_id", "=", item.id).execute();
-  await db
-    .insertInto("catalog_item_scope_orgs")
-    .values(orgs.map((org_id) => ({ item_id: item.id, org_id })))
-    .execute();
+  const ownerOrgId = item.owner_org_id;
+  if (ownerOrgId === null || item.scope === "named") return false;
+  // org-filter: deployment-wide reads and rewrite for the locked item's scope on unshare.
+  const orgs = await asPlatform(
+    "retain existing organizations on the unshared plugin",
+    async () => {
+      const live = new Set(await liveOrgIds(db));
+      const installs = await db
+        .selectFrom("plugin_installs")
+        .select("org_id")
+        .where("item_id", "=", item.id)
+        .where("status", "in", [...LIVE_INSTALL_STATUSES])
+        .execute();
+      const switches = await db
+        .selectFrom("catalog_item_org_switches")
+        .select("org_id")
+        .where("item_id", "=", item.id)
+        .where("enabled", "=", true)
+        .execute();
+      const kept = [
+        ...new Set([
+          ownerOrgId,
+          ...[...installs, ...switches].map((r) => r.org_id).filter((o) => live.has(o)),
+        ]),
+      ].sort();
+      await db
+        .updateTable("catalog_items")
+        .set({
+          scope: "named",
+          updated_at: sql<Date>`now()` as unknown as Date,
+        })
+        .where("id", "=", item.id)
+        .execute();
+      await db.deleteFrom("catalog_item_scope_orgs").where("item_id", "=", item.id).execute();
+      await db
+        .insertInto("catalog_item_scope_orgs")
+        .values(kept.map((org_id) => ({ item_id: item.id, org_id })))
+        .execute();
+      return kept;
+    },
+  );
   await audit(db, {
     ...(actor !== null && { actorAccountId: actor }),
     action: "catalog.scope_changed",
@@ -87,35 +94,47 @@ export async function narrowItemOnUnshare(
  * to `named` = owner + the live orgs where it is on now ({@link componentOn}). A component that
  * follows its plugin is narrowed with the plugin. Audits `component.scope_changed`.
  */
-// org-filter: unsharing narrows the component's whole named list to every org where it is on now
 export async function narrowComponentOnUnshare(
   db: KernelSchemaDb,
   actor: string | null,
   c: ComponentRow,
 ): Promise<boolean> {
-  if (c.ownerOrgId === null || c.scopeMode !== "own" || c.scope === "named") return false;
-  const st = await loadScopeState(db, c.kind, [c]);
-  const on = (await liveOrgIds(db)).filter((o) =>
-    componentOn(c, pluginFactsOf(st, c.itemId, o), listedIn(st, c.id, o), switchOf(st, c.id, o)),
+  const ownerOrgId = c.ownerOrgId;
+  if (ownerOrgId === null || c.scopeMode !== "own" || c.scope === "named") return false;
+  // org-filter: deployment-wide reads and rewrite for the locked component's scope on unshare.
+  const orgs = await asPlatform(
+    "retain existing organizations on the unshared component",
+    async () => {
+      const st = await loadScopeState(db, c.kind, [c]);
+      const on = (await liveOrgIds(db)).filter((o) =>
+        componentOn(
+          c,
+          pluginFactsOf(st, c.itemId, o),
+          listedIn(st, c.id, o),
+          switchOf(st, c.id, o),
+        ),
+      );
+      const kept = [...new Set([ownerOrgId, ...on])].sort();
+      await db
+        .updateTable(TABLE[c.kind] as "platform_skills")
+        .set({
+          scope: "named",
+          updated_at: sql<Date>`now()` as unknown as Date,
+        })
+        .where("id", "=", c.id)
+        .execute();
+      await db
+        .deleteFrom("component_scope_orgs")
+        .where("kind", "=", c.kind)
+        .where("component_id", "=", c.id)
+        .execute();
+      await db
+        .insertInto("component_scope_orgs")
+        .values(kept.map((org_id) => ({ kind: c.kind, component_id: c.id, org_id })))
+        .execute();
+      return kept;
+    },
   );
-  const orgs = [...new Set([c.ownerOrgId, ...on])].sort();
-  await db
-    .updateTable(TABLE[c.kind] as "platform_skills")
-    .set({
-      scope: "named",
-      updated_at: sql<Date>`now()` as unknown as Date,
-    })
-    .where("id", "=", c.id)
-    .execute();
-  await db
-    .deleteFrom("component_scope_orgs")
-    .where("kind", "=", c.kind)
-    .where("component_id", "=", c.id)
-    .execute();
-  await db
-    .insertInto("component_scope_orgs")
-    .values(orgs.map((org_id) => ({ kind: c.kind, component_id: c.id, org_id })))
-    .execute();
   await audit(db, {
     ...(actor !== null && { actorAccountId: actor }),
     action: "component.scope_changed",

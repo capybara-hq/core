@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { KernelConfig } from "../../src/config/schema.js";
 import { PluginGuides } from "../../src/extensions/plugin-guides.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { createAgent, createOrgWithProviders, enableModelProviders } from "../helpers/runs.js";
 import {
@@ -319,6 +320,14 @@ describe("setup guides v2: rendering", () => {
       url: `/api/v1/orgs/${env.orgId}/catalog/nope/guides/demo`,
     });
     expect(notUuid.statusCode).toBe(404);
+    await env.db
+      .updateTable("catalog_items")
+      .set({ deleted_at: new Date() })
+      .where("id", "=", itemId)
+      .execute();
+    const deleted = await env.boss({ method: "GET", url: guideUrl(itemId) });
+    expect(deleted.statusCode, deleted.body).toBe(404);
+    expect(deleted.json().error.code).toBe("catalog.item_not_found");
     const unknown = await env.boss({ method: "GET", url: guideUrl(randomUUID()) });
     expect(unknown.json().error.code).toBe("catalog.item_not_found");
   });
@@ -450,10 +459,11 @@ describe("setup guides v2: rendering", () => {
     // the channel pages find no guide either: no ref, no drift for a connection of the plugin
     const connectionId = await insertConnection(env.orgId, "im-guide");
     const org = { orgId: env.orgId, role: "owner" as const };
-    expect(await guides.channelGuides(["im-guide"], org)).toEqual(new Map());
-    const states = await guides.connectionStates(
-      [{ id: connectionId, plugin: "im-guide", guideAck: null }],
-      org,
+    expect(await withOrgScope(org.orgId, () => guides.channelGuides(["im-guide"], org))).toEqual(
+      new Map(),
+    );
+    const states = await withOrgScope(org.orgId, () =>
+      guides.connectionStates([{ id: connectionId, plugin: "im-guide", guideAck: null }], org),
     );
     expect(states.get(connectionId)).toEqual({ setupGuide: null, guideDrift: null });
     expect(await guides.currentAck("im-guide", "channel-connection", { mode: "webhook" })).toBe(
@@ -751,7 +761,9 @@ describe("setup guides v2: device-connection", () => {
       }),
     );
     const org = { orgId: env.orgId, role: "member" as const };
-    const m = await env.k.app.get(PluginGuides).deviceGuides(["fake-dial-in", "nope"], org);
+    const m = await withOrgScope(org.orgId, () =>
+      env.k.app.get(PluginGuides).deviceGuides(["fake-dial-in", "nope"], org),
+    );
     expect(m.get("fake-dial-in")).toMatchObject({ itemId, guideId: "connect" });
     expect(m.has("nope")).toBe(false);
     const g = await render(itemId, "", env.mem, "connect");

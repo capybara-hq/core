@@ -1530,6 +1530,16 @@ export class ConversationsService {
     return toView(row);
   }
 
+  @Transactional({ accessMode: "read only" })
+  async getWithOwner(
+    orgId: string,
+    conversationId: string,
+    viewerAccountId: string,
+  ): Promise<ConversationView & { owner: PersonRef | null }> {
+    const conversation = await this.get(orgId, conversationId, viewerAccountId);
+    return { ...conversation, owner: await this.person(conversation.accountId) };
+  }
+
   /**
    * {@link owned} for a change that works through Capybara's runs (a message, the queue, a model
    * switch, compaction, an extension UI action): an external conversation is run by its local
@@ -1649,11 +1659,12 @@ export class ConversationsService {
       .where("org_id", "=", orgId)
       .where("account_id", "=", accountId)
       // hidden eval replay conversations (kind 'eval') are not among my conversations; external
-      // ones are while a target serves the org (the statement keeps its chat-only shape otherwise)
-      .where(
-        "kind",
-        serving.length === 0 ? "=" : "in",
-        serving.length === 0 ? "chat" : ["chat", "external"],
+      // ones are while a target serves the org. Without one, keep the fixed kind literal so
+      // generic plans can use the partial chat index.
+      .where((eb) =>
+        serving.length === 0
+          ? eb("kind", "=", sql.lit("chat"))
+          : eb("kind", "in", ["chat", "external"]),
       )
       .where("deleted_at", "is", null)
       .where("archived_at", opts.archived === true ? "is not" : "is", null)
@@ -2099,6 +2110,38 @@ export class ConversationsService {
   ): Promise<{ events: ConversationEvent[]; turnsBefore: number }> {
     await this.get(orgId, conversationId, viewerAccountId);
     return this.eventLog.readTurnPageBefore(conversationId, beforeSeq, limit, EVENTS_TURN_EXTEND);
+  }
+
+  @Transactional({ accessMode: "read only" })
+  async listEventsWithPeople(
+    orgId: string,
+    conversationId: string,
+    viewerAccountId: string,
+    page: { before: number | null; limit: number } | { after: number; limit: number },
+  ): Promise<{
+    events: ConversationEvent[];
+    turnsBefore?: number;
+    people: Record<string, PersonRef>;
+  }> {
+    const result =
+      "before" in page
+        ? await this.listEventsBefore(
+            orgId,
+            conversationId,
+            viewerAccountId,
+            page.before,
+            page.limit,
+          )
+        : {
+            events: await this.listEvents(
+              orgId,
+              conversationId,
+              viewerAccountId,
+              page.after,
+              page.limit,
+            ),
+          };
+    return { ...result, people: await this.eventPeople(result.events) };
   }
 
   /**

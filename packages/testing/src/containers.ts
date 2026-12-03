@@ -111,6 +111,13 @@ export async function withStartSlot<T>(
 /** The PostgreSQL image tests run on: PostgreSQL 17 with pgvector, as in the compose files. */
 export const TEST_PG_IMAGE = "pgvector/pgvector:pg17";
 
+const disposableDatabases = new Set<string>();
+
+/** Only provision login and policy fixtures on databases allocated by this process. */
+export function isDisposableTestDatabase(url: string): boolean {
+  return disposableDatabases.has(url);
+}
+
 /**
  * Start a throwaway PostgreSQL 17 container (`TEST_PG_IMAGE` unless `image` names another, e.g.
  * plain `postgres:17` to test a server without pgvector). `tuned` is for the run-wide shared
@@ -135,9 +142,12 @@ export async function startPostgresContainer(
     ]);
   }
   const container = await withStartSlot(() => image.start());
+  const url = container.getConnectionUri();
+  disposableDatabases.add(url);
   return {
-    url: container.getConnectionUri(),
+    url,
     stop: async () => {
+      disposableDatabases.delete(url);
       await container.stop();
     },
   };
@@ -182,9 +192,14 @@ export async function createFreshDatabase(
   await admin(`CREATE DATABASE ${name}`);
   const url = new URL(adminUrl);
   url.pathname = `/${name}`;
+  const databaseUrl = url.toString();
+  disposableDatabases.add(databaseUrl);
   return {
-    url: url.toString(),
-    drop: () => admin(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`),
+    url: databaseUrl,
+    drop: async () => {
+      disposableDatabases.delete(databaseUrl);
+      await admin(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+    },
   };
 }
 

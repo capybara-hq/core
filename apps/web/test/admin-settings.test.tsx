@@ -291,7 +291,9 @@ describe("External sharing on /admin/settings", () => {
     await user.clear(days);
     await user.type(days, "7");
     const list = within(section).getByRole("textbox", { name: S.cdnAllowlist });
-    await user.type(list, "{Enter}HTTPS://CDN.Example.com:8443");
+    // Pasting the complete origin exercises one input event on the full form.
+    await user.click(list);
+    await user.paste("\nHTTPS://CDN.Example.com:8443");
     await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
     await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
     expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
@@ -308,13 +310,14 @@ describe("External sharing on /admin/settings", () => {
     expect(isCdnOrigin("HTTP://cdn.example.com")).toBe(false);
   });
 
-  it("the allowlist editor rejects http:// and a path, and blocks saving", async () => {
+  it("the allowlist editor rejects HTTP origins and blocks saving", async () => {
     const calls = stubSharing();
     await renderRouteWithCache("/admin/settings", lastStubRoutes());
     const section = await sectionOf(S.title);
     const user = userEvent.setup();
     const list = within(section).getByRole("textbox", { name: S.cdnAllowlist });
-    await user.type(list, "{Enter}http://insecure.example.com");
+    await user.click(list);
+    await user.paste("\nhttp://insecure.example.com");
     expect(
       within(section).getByText(S.invalidOrigin.replace("{origin}", "http://insecure.example.com")),
     ).toBeTruthy();

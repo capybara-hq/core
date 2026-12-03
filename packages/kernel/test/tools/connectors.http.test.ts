@@ -10,6 +10,7 @@ import {
   startTestPostgres,
   startTestRedis,
   type TestContainer,
+  testMigrationUrl,
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -22,6 +23,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import type { ApiTokenService } from "../../src/identity/api-tokens.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR, KERNEL_SCHEMA } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
@@ -963,9 +965,11 @@ describe("an http connector endpoint behind an org's origin allowance (ctx.net)"
     const allowed = await createOrg(req, "Allowed");
     const other = await createOrg(req, "Other");
     const port = new URL(mcp.url).port;
-    await k.app
-      .get(OrgNetworkAllowances)
-      .add(allowed, `http://${INTERNAL}:${port}`, { accountId: owner.id });
+    await withOrgScope(allowed, () =>
+      k.app
+        .get(OrgNetworkAllowances)
+        .add(allowed, `http://${INTERNAL}:${port}`, { accountId: owner.id }),
+    );
 
     const install = (orgId: string) =>
       req({
@@ -1148,7 +1152,7 @@ describe("the derived setup state (plugin pages spec §5.2.1): needs_config is n
   it("removing the org credential turns setup back to needs_config; saving it again makes it ready", async () => {
     const id = await createDocs();
     expect(await setupOf(id)).toBe("ready");
-    await k.app.get(Credentials).clear(orgId, id, { kind: "org" });
+    await withOrgScope(orgId, () => k.app.get(Credentials).clear(orgId, id, { kind: "org" }));
     expect(await setupOf(id)).toBe("needs_config");
     const put = await req({
       method: "PUT",
@@ -1161,7 +1165,7 @@ describe("the derived setup state (plugin pages spec §5.2.1): needs_config is n
 
   it("a needs_config static org connector (no org credential) is never called", async () => {
     const id = await createDocs();
-    await k.app.get(Credentials).clear(orgId, id, { kind: "org" });
+    await withOrgScope(orgId, () => k.app.get(Credentials).clear(orgId, id, { kind: "org" }));
     expect(await setupOf(id)).toBe("needs_config");
     const before = mcp.requests.length;
     const r = await callSearch();
@@ -1185,12 +1189,14 @@ describe("the derived setup state (plugin pages spec §5.2.1): needs_config is n
     expect(r.content).toBe(NOT_OFFERED);
     expect(mcp.requests.length).toBe(before);
     // storing the client is the input it lacked
-    await k.app.get(Credentials).setOAuthClient(orgId, id, {
-      clientId: "client-1",
-      clientSecret: "client-secret-1",
-      authMethod: "client_secret_basic",
-      tokenEndpoint: "https://auth.example.com/token",
-    });
+    await withOrgScope(orgId, () =>
+      k.app.get(Credentials).setOAuthClient(orgId, id, {
+        clientId: "client-1",
+        clientSecret: "client-secret-1",
+        authMethod: "client_secret_basic",
+        tokenEndpoint: "https://auth.example.com/token",
+      }),
+    );
     expect(await setupOf(id)).toBe("ready");
   });
 });
@@ -1221,14 +1227,16 @@ describe("a needs_config manual-client OAuth connector whose member still holds 
       tokenUrl: "https://auth.example.com/token",
       client: "manual",
     })}::jsonb WHERE id = ${id}`.execute(raw);
-    const creds = k.app.get(Credentials);
-    await creds.clear(orgId, id, { kind: "org" });
-    await creds.setOAuthTokens(
-      orgId,
-      id,
-      { kind: "user", accountId: owner.id },
-      { access_token: MEMBER_TOKEN, expires_at: Date.now() + 3_600_000, token_type: "Bearer" },
-    );
+    await withOrgScope(orgId, async () => {
+      const creds = k.app.get(Credentials);
+      await creds.clear(orgId, id, { kind: "org" });
+      await creds.setOAuthTokens(
+        orgId,
+        id,
+        { kind: "user", accountId: owner.id },
+        { access_token: MEMBER_TOKEN, expires_at: Date.now() + 3_600_000, token_type: "Bearer" },
+      );
+    });
     const got = await req({ method: "GET", url: `/api/v1/orgs/${orgId}/connectors/${id}` });
     expect((got.json() as { connector: { setup: string } }).connector.setup).toBe("needs_config");
   });
@@ -1277,7 +1285,10 @@ describe("a needs_config manual-client OAuth connector whose member still holds 
 
   it("drift check: skipped for want of a credential", async () => {
     await noRequest(async () => {
-      expect(await k.app.get(ToolDrift).check(orgId, id, "schedule")).toEqual({
+      const result = await withOrgScope(orgId, () =>
+        k.app.get(ToolDrift).check(orgId, id, "schedule"),
+      );
+      expect(result).toEqual({
         status: "skipped",
         reason: "no_credential",
       });
@@ -1394,7 +1405,8 @@ describe("release-candidate tool keys in stored data", () => {
           copyFileSync(join(KERNEL_MIGRATIONS_DIR, f), join(upTo, f));
         }
       }
-      return (await migrate(pgc.url, { schema: KERNEL_SCHEMA, dir: upTo })).applied;
+      const url = await testMigrationUrl(pgc.url);
+      return (await migrate(url, { schema: KERNEL_SCHEMA, dir: upTo })).applied;
     } finally {
       for (const r of later.rows) {
         await sql`insert into capybara._migrations (name, checksum, applied_at)

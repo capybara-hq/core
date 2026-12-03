@@ -7,6 +7,7 @@ import { OutboxDeadService } from "../../src/admin/outbox-dead.service.js";
 import type { AdminAttention, AdminOverviewStats } from "../../src/admin/overview.service.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { OutboxDispatcher } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { truncateTables } from "../helpers/db.js";
@@ -456,16 +457,24 @@ describe("dead outbox rows", () => {
     expect(op("admin.outbox-list-dead").confirm).toBe("read");
     expect(op("admin.outbox-retry").confirm).toBe("platform");
     expect(op("admin.outbox-discard").confirm).toBe("platform");
-    const listed = (await op("admin.outbox-list-dead").run({}, ctx)) as {
-      items: { id: string }[];
-    };
-    expect(listed.items.map((i) => i.id)).toEqual([retryId, discardId]);
-    expect(await op("admin.outbox-retry").run({ id: retryId }, ctx)).toEqual({
-      outcome: "retried",
-    });
-    expect(await op("admin.outbox-discard").run({ id: discardId }, ctx)).toEqual({
-      id: discardId,
-      discarded: true,
+    await asPlatform("Test super admin outbox operations", async () => {
+      const listed = (await op("admin.outbox-list-dead").run({}, ctx)) as {
+        items: { id: string }[];
+      };
+      expect(listed.items.map((i) => i.id)).toEqual([retryId, discardId]);
+      const discard = op("admin.outbox-discard");
+      expect(await discard.precheck?.({ id: discardId }, ctx)).toMatchObject({ ok: true });
+      expect(await op("admin.outbox-retry").run({ id: retryId }, ctx)).toEqual({
+        outcome: "retried",
+      });
+      expect(await discard.run({ id: discardId }, ctx)).toEqual({
+        id: discardId,
+        discarded: true,
+      });
+      expect(await discard.precheck?.({ id: discardId }, ctx)).toMatchObject({
+        ok: false,
+        code: "outbox.not_found",
+      });
     });
     expect((await auditOf("outbox.retried"))[0]?.detail).toMatchObject({
       outcome: "retried",
@@ -475,11 +484,6 @@ describe("dead outbox rows", () => {
     expect((await auditOf("outbox.discarded"))[0]?.detail).toMatchObject({
       via: "agent",
       operation: "admin.outbox-discard",
-    });
-    // gone: the precheck refuses before the card
-    expect(await op("admin.outbox-discard").precheck?.({ id: discardId }, ctx)).toMatchObject({
-      ok: false,
-      code: "outbox.not_found",
     });
   });
 });

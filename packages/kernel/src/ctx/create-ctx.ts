@@ -67,12 +67,12 @@ import type { DeviceAccessService } from "../device-access/device-access.service
 import type { ServiceEventHandler, ServiceEventsBackend } from "../device-access/service-events.js";
 import type { DialInAccess } from "../dial-in/access.js";
 import { ApiError } from "../errors.js";
-import { enabledExtensionsQuery, isExtensionEnabled } from "../extensions/enabled.js";
+import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.js";
 import { RegistrationLedger } from "../extensions/ledger.js";
 import { audit } from "../identity/audit.js";
 import type { InboxItemsService } from "../inbox/inbox-items.service.js";
-import { withOrgScope } from "../infra/database/org-scope.js";
+import { currentScope, withOrgScope } from "../infra/database/org-scope.js";
 import type { LockService } from "../infra/lock/lock.service.js";
 import type { ModelEmbeddings } from "../models/embeddings.js";
 import type { ModelImages } from "../models/images.js";
@@ -150,7 +150,10 @@ export interface KernelDeps {
    * served by the calling extension. Absent (a ctx built alone in a test): `ctx.dialIn` calls
    * reject.
    */
-  dialIn?: Pick<DialInAccess, "serves" | "request" | "online" | "capacity" | "stop" | "openStream">;
+  dialIn?: Pick<
+    DialInAccess,
+    "servedOrg" | "request" | "online" | "capacity" | "stop" | "openStream"
+  >;
   /**
    * What `ctx.devices` is built from (`DeviceReports`): `changed` reads a device's report again
    * from the calling provider and refuses (`not-served`) a device bound to another one. Absent
@@ -364,7 +367,10 @@ export async function currentPlatformAccount(
   return row !== undefined;
 }
 
-/** `ui.invalidate` 目标的一条查询：插件在该组织启用，且（带对话时）对话属于该组织。 */
+/**
+ * An invalidation target must be in a live org where the extension is enabled. A supplied
+ * conversation must be live and belong to that same org.
+ */
 async function invalidateTargetOk(
   db: KernelDeps["db"],
   plugin: string,
@@ -372,15 +378,27 @@ async function invalidateTargetOk(
   conversationId: string | undefined,
 ): Promise<boolean> {
   const k = kernelDb(db);
-  if (!(await isExtensionEnabled(k, orgId, plugin))) return false;
-  if (conversationId === undefined) return true;
-  const conv = await k
-    .selectFrom("conversations")
-    .select("conversations.id")
-    .where("conversations.id", "=", conversationId)
-    .where("conversations.org_id", "=", orgId)
-    .executeTakeFirst();
-  return conv !== undefined;
+  let target = k
+    .selectFrom("orgs")
+    .innerJoin(enabledExtensionsQuery(k, orgId).as("en"), (join) =>
+      join.on("en.plugin", "=", plugin),
+    )
+    .select("orgs.id")
+    .where("orgs.id", "=", orgId)
+    .where("orgs.deleted_at", "is", null);
+  if (conversationId !== undefined) {
+    target = target.where((eb) =>
+      eb.exists(
+        eb
+          .selectFrom("conversations")
+          .select("conversations.id")
+          .where("conversations.id", "=", conversationId)
+          .where("conversations.org_id", "=", orgId)
+          .where("conversations.deleted_at", "is", null),
+      ),
+    );
+  }
+  return (await target.executeTakeFirst()) !== undefined;
 }
 
 /** 越权审计去重键的 TTL：同一插件同一项在此期间只记一次。 */
@@ -673,17 +691,26 @@ export function createExtensionContext(
           // by the declared purpose's kind; an undeclared purpose has none, so its refusal
           // (model.purpose_unknown) names no kind
           describe: async (req) => {
-            if (!deps.models) throw new Error(`plugin ${name}: ctx.models is not available`);
-            const kind = declaredModels.find((d) => d.purpose === req?.purpose)?.kind;
-            if (kind === undefined && typeof req?.purpose === "string") {
+            const models = deps.models;
+            if (!models) throw new Error(`plugin ${name}: ctx.models is not available`);
+            const orgId = req?.orgId;
+            const purpose = req?.purpose;
+            const kind = declaredModels.find((d) => d.purpose === purpose)?.kind;
+            if (kind === undefined && typeof purpose === "string") {
               throw new ApiError(
                 "model.purpose_unknown",
-                `Extension ${name} declared no model purpose "${req.purpose}" in permissions.models`,
+                `Extension ${name} declared no model purpose "${purpose}" in permissions.models`,
               );
             }
-            return kind === "image_generation"
-              ? deps.models.images.describeForExtension(name, declaredModels, req)
-              : deps.models.embeddings.describe(name, declaredModels, req);
+            if (typeof orgId !== "string" || orgId === "" || typeof purpose !== "string") {
+              throw new ApiError("validation_failed", "describe needs orgId and purpose strings");
+            }
+            const target = { orgId, purpose };
+            return withOrgScope(orgId, () =>
+              kind === "image_generation"
+                ? models.images.describeForExtension(name, declaredModels, target)
+                : models.embeddings.describe(name, declaredModels, target),
+            );
           },
         }
       : undefined;
@@ -694,9 +721,14 @@ export function createExtensionContext(
   const dialInApi: DialInChannel | undefined = perms.dialIn
     ? (() => {
         const access = deps.dialIn;
-        const served = async (deviceId: unknown): Promise<string> => {
+        const inServedOrg = async <T>(
+          deviceId: string,
+          run: (dialIn: NonNullable<typeof access>) => Promise<T>,
+        ): Promise<T> => {
           if (!access) throw new Error(`plugin ${name}: ctx.dialIn is not available`);
-          if (typeof deviceId !== "string" || !(await access.serves(name, deviceId))) {
+          const orgId =
+            typeof deviceId === "string" ? await access.servedOrg(name, deviceId) : undefined;
+          if (orgId === undefined) {
             const item = `dialIn:device ${String(deviceId)}`;
             const p: Promise<void> = recordDenial(deps, name, item).finally(() => audits.delete(p));
             audits.add(p);
@@ -704,50 +736,43 @@ export function createExtensionContext(
             e.message = `device ${String(deviceId)} is not served by ${name}`;
             throw e;
           }
-          return deviceId;
+          return withOrgScope(orgId, () => run(access));
         };
         return {
-          request: async (deviceId, frame, opts) => {
-            const id = await served(deviceId);
-            const signal = opts?.signal
-              ? AbortSignal.any([lifecycle.signal, opts.signal])
-              : lifecycle.signal;
-            // only the options an extension may pass: never the kernel's connection fences
-            return (access as NonNullable<typeof access>).request(id, frame, {
-              timeoutMs: Number(opts?.timeoutMs),
-              signal,
-            });
-          },
-          online: async (deviceId) =>
-            (access as NonNullable<typeof access>).online(await served(deviceId)),
-          capacity: async (deviceId) =>
-            (access as NonNullable<typeof access>).capacity(await served(deviceId)),
+          request: (deviceId, frame, opts) =>
+            inServedOrg(deviceId, (dialIn) => {
+              const signal = opts?.signal
+                ? AbortSignal.any([lifecycle.signal, opts.signal])
+                : lifecycle.signal;
+              // Only the options an extension may pass, excluding the kernel's connection fences.
+              return dialIn.request(deviceId, frame, {
+                timeoutMs: Number(opts?.timeoutMs),
+                signal,
+              });
+            }),
+          online: (deviceId) => inServedOrg(deviceId, (dialIn) => dialIn.online(deviceId)),
+          capacity: (deviceId) => inServedOrg(deviceId, (dialIn) => dialIn.capacity(deviceId)),
           stop: async (deviceId, reason) => {
             if (reason !== "drain" && reason !== "stop")
               throw new TypeError(`plugin ${name}: ctx.dialIn.stop reason must be drain or stop`);
-            await (access as NonNullable<typeof access>).stop(await served(deviceId), reason);
+            await inServedOrg(deviceId, (dialIn) => dialIn.stop(deviceId, reason));
           },
-          // only on the gateway replica holding the machine's socket (DialInGateway); elsewhere
-          // DialInStreamElsewhereError. The extension's end closes its streams.
-          openStream: async (deviceId, body, opts) => {
-            const id = await served(deviceId);
-            // the SDK requires the signal: an open nobody can abort is refused up front
-            if (!(opts?.signal instanceof AbortSignal))
-              throw new TypeError(`plugin ${name}: ctx.dialIn.openStream needs opts.signal`);
-            const signal = AbortSignal.any([lifecycle.signal, opts.signal]);
-            const stream = await (access as NonNullable<typeof access>).openStream(
-              id,
-              body,
-              signal,
-            );
-            const onEnd = () => stream.close("extension stopped");
-            if (lifecycle.signal.aborted) onEnd();
-            else {
-              lifecycle.signal.addEventListener("abort", onEnd, { once: true });
-              void stream.closed.then(() => lifecycle.signal.removeEventListener("abort", onEnd));
-            }
-            return stream;
-          },
+          // Only the gateway replica holding the machine's socket opens the stream.
+          // The extension's end closes its streams.
+          openStream: (deviceId, body, opts) =>
+            inServedOrg(deviceId, async (dialIn) => {
+              if (!(opts?.signal instanceof AbortSignal))
+                throw new TypeError(`plugin ${name}: ctx.dialIn.openStream needs opts.signal`);
+              const signal = AbortSignal.any([lifecycle.signal, opts.signal]);
+              const stream = await dialIn.openStream(deviceId, body, signal);
+              const onEnd = () => stream.close("extension stopped");
+              if (lifecycle.signal.aborted) onEnd();
+              else {
+                lifecycle.signal.addEventListener("abort", onEnd, { once: true });
+                void stream.closed.then(() => lifecycle.signal.removeEventListener("abort", onEnd));
+              }
+              return stream;
+            }),
         } satisfies DialInChannel;
       })()
     : undefined;
@@ -1165,14 +1190,16 @@ export function createExtensionContext(
    * the org (layering spec A §6: a call on behalf of an org never reaches such a provider).
    */
   const forOrg = async (orgScoped: boolean, orgId: string, entries: Entry[]) => {
-    if (entries.length === 0) return entries;
-    let out = entries;
-    if (orgScoped) {
-      const enabled = await extensionPointAccess.enabledPlugins(orgId);
-      out = out.filter((e) => enabled.has(e.plugin));
-    }
-    const ok = await Promise.all(out.map((e) => extensionPointAccess.configOk(orgId, e.plugin)));
-    return out.filter((_, i) => ok[i]);
+    if (orgId === "" || entries.length === 0) return [];
+    return withOrgScope(orgId, async () => {
+      let out = entries;
+      if (orgScoped) {
+        const enabled = await extensionPointAccess.enabledPlugins(orgId);
+        out = out.filter((e) => enabled.has(e.plugin));
+      }
+      const ok = await Promise.all(out.map((e) => extensionPointAccess.configOk(orgId, e.plugin)));
+      return out.filter((_, i) => ok[i]);
+    });
   };
   const listAll = (ref: ExtensionPointRef) => {
     const info = checkExtensionPoint(ref);
@@ -1438,9 +1465,7 @@ export function createExtensionContext(
           },
         });
       },
-      // 目标先核对（一条查询）：插件在 orgId 启用；带对话时对话属于 orgId。不满足就只记 debug、不发
-      // （插件拿着过期或别的组织的 id 调用不是错误，但不能借它往别的组织的流里发刷新）。A `platform.page`
-      // contribution takes no orgId and refreshes the platform stream (super admins only)
+      // Verify the target before publishing a refresh hint. Platform pages use their own stream.
       async invalidate(target) {
         const t = uiReg.target(target, platformUi);
         // `queries`: the contribution's component queries are refetched too (full pages spec §4.1)
@@ -1454,7 +1479,13 @@ export function createExtensionContext(
           await kernelBus.publish(PLATFORM_UI_TOPIC, msg);
           return;
         }
-        if (!(await invalidateTargetOk(deps.db, name, t.orgId, t.conversationId))) {
+        const scope = currentScope();
+        const allowed =
+          (scope?.kind !== "org" || scope.orgId === t.orgId) &&
+          (await withOrgScope(t.orgId, () =>
+            invalidateTargetOk(deps.db, name, t.orgId, t.conversationId),
+          ));
+        if (!allowed) {
           deps.log.debug?.(
             "plugin ui invalidate ignored: plugin not enabled or conversation not in org",
             {

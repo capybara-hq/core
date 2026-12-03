@@ -1,0 +1,112 @@
+# Batch 5 implementation plan
+
+This plan follows the [org enablement design](../specs/2026-12-02-org-usable-design.md).
+Start implementation after design approval. The maintainer selected the single-column
+controls-first layout. This design PR delivers the spec, plan and rendered mockups.
+
+## Sequence and common gates
+
+Use a fresh worktree via `pnpm wt:new <branch> --from origin/main` for each PR. Fetch and
+recheck code and migration numbering. Land A before B. A changes the schema, readers, writers
+and work delivery together. B consolidates management and preserves member requests in pickers.
+Keep route schemas, web mirrors and Platform parity in the same PR as their routes.
+
+Use Conventional Commits and changesets for affected published packages. Run
+`pnpm verify --fast` and `pnpm exec vitest run <changed files>`. Add new unit or container
+tests to the checked-in portfolio. Run the affected dual-replica suites. Register a new static
+check in `tools/checks/README.md` and demonstrate a red violating fixture first.
+
+## A. Intent, scope writes and effects
+
+### A1. Establish the intent cases
+
+- [ ] Extend `scope.test.ts`, `component-scope.test.ts`, `admin-scope.test.ts` and current
+  extension and client access tests. Cover optional opt-in, non-builtin all opt-out and named
+  scope, request-only, deletion, disable, owner/share, follow/defaultOff, own scope, required
+  and builtin locking, zero/multiple sources and dependency diamonds, cycles and blocked roots.
+  Use the same fixtures for point, set and projected preview reads.
+- [ ] Assert extension-only stop preserves bundle, sibling components, credentials and config.
+  Check idempotent bundle enable, upgrades and platform scope loss and restore preserve the
+  explicit stop. Assert that only the org's bundle-off transaction clears its extension row
+  and a subsequent enable follows the default. Include concurrent bundle-off and extension
+  toggles and shared-source behavior.
+- [ ] Add visibility tests on direct icon, guide and client routes. Check normal execution,
+  readiness and configuration policy boundaries in models, tools, hooks, channels and client UI.
+
+### A2. Unify the evaluator and writer
+
+- [ ] Replace independent enablement in `scope.ts`, `component-state.ts`, `extensions/enabled.ts`
+  and `client/client-access.service.ts` with projections of one evaluator. Use `orgSees` for
+  catalog lists and the `extensions/plugin-icons.ts`/guide paths. Retire enabled and live-install
+  membership reads. Keep effect ownership queries and existing execution gates.
+- [ ] Measure the narrow per-call boolean before review. Attest to one indexed query, p95 ≤ 3 ms
+  and p99 ≤ 10 ms on the warmed PG fixture in the spec. Save query plans and report timings.
+  Use query-shape and query-count assertions in CI.
+- [ ] Route `catalog-scope.service.ts` and `component-scope.service.ts` through one typed
+  command pipeline, including extension switches, import, upgrades, ownership, org creation and
+  Platform. Preserve previews, impact hash, collision checks, role recheck, audit, lock order
+  and existing sensitive handoffs. Store extension switches in `component_org_switches`.
+  Keep site-grant revocation and connector effects owed in the appropriate transaction.
+- [ ] Check every path in `plugin-install.ts` and `plugin-upgrade.ts` that formerly toggled
+  the extension or read install status for intent. Effects never overwrite an extension switch.
+
+### A3. Deliver one row and one job per affected pair
+
+- [ ] Add `plugin_effect_work` with the keys, pending index and RLS from the spec. Change
+  `plugin_installs.status` to `on` or `install_failed` with the specified `error` and
+  applied version. Reuse the install components relation for owned resources.
+- [ ] In the writer transaction, use one set-based insert/upsert of affected pairs and one
+  outbox row per returned pair through `OutboxService`. Serialize org creation and scope writes
+  before selecting candidates. Reuse the current job payload fields and use
+  `<itemId>-<orgId>-<generation>` for the ID. Replace the old job registry and consumers.
+  Workers use the existing org lock, compare generation, apply effects and settle atomically.
+- [ ] Add one worker-only stale-pending recovery tick. Use the pending partial index, owe the
+  same job ID and update its timestamp in the same transaction. Surface settled errors in
+  Plugins and the existing admin inbox.
+- [ ] Extend `scope-sync.test.ts` and `scope-sync.dual.test.ts` for zero work on unrelated orgs,
+  named-list removal, all to optional, dependency changes, concurrent org creation and scope
+  edit, transaction rollback, duplicate jobs, stale generations and worker loss before
+  settlement. Assert applied ownership and the prior error survive until the next result
+  commits. Verify off intent cuts access immediately.
+
+### A4. Convert and cut over in SQL
+
+- [ ] Use the next free migration number. Extend the existing 0081 CHECK without editing the
+  applied file. Copy the switch rules in the spec once and drop `extension_org_configs.enabled`.
+  Consolidate old applied ownership and last failure per pair. Owe pending work and retire the
+  old scope outbox rows in the same migration. Preserve config, credentials and state outside
+  the scope change. Justify destructive statements with the migration exemption comments.
+- [ ] Exercise inherited and fresh fixtures, including installed false, uninstalled and
+  unauthorized on, standalone extension opt-in, builtin and required, interrupted effects,
+  failure and retained ownership. Run schema drift, migration and org-filter checks.
+- [ ] Document the cutover in the release instructions. Stop all kernel roles and writers,
+  take a full `pg_dump`, migrate the existing database, then start the new roles. Roll back
+  with the dump and previous images.
+
+## B. Plugins management and requests where members use capabilities
+
+- [ ] Implement layout A with the existing detail nameplate, tabs, `FormSection` and design
+  `Switch`. Use the shell's compact back affordance. Implement the Plugins lists with locked
+  builtin and failed setup rows, org config and Platform config on the Extension tab.
+  Preserve setup, permissions, directory actions and appearance. Retire standalone Extensions
+  management routes and update Models, inbox, setup and Platform handoffs.
+- [ ] Group the platform nav into four groups. Gate admin routes and prefetch through the
+  existing server role checks. Keep normal capability access and contribution pages. Add
+  coordinated en/zh messages, with capability language and actionable failure details.
+- [ ] Add Ask to turn on to eligible off entries in connector, agent-template and model
+  pickers. Use the point-of-use request DTO, `catalog_requests.detail.target` and pending
+  uniqueness from the spec. Convert existing enable requests in the migration for B with
+  the next free number. Reuse the org-admin inbox and requester notices. Approval keeps
+  the requested target, checks eligibility again and calls the ordinary switch path.
+- [ ] Add the picker request HTTP route and `plugins.request-enable` Platform operation over
+  the same schema and service. Test normal approval, duplicate requests, stale targets,
+  authorization, hidden capability refusal, and exact scope of the switch. Verify request
+  visibility for members without management prefetch and test no cross-org access.
+- [ ] Extend current catalog, Models, nav and extension switch tests. Check expanded, medium
+  and compact for both admin roles and member picker flow, light/dark and en/zh. Verify
+  tab access, stacked rows, compact shell back, keyboard/touch and no horizontal overflow.
+  Use the existing visual workflow for baseline changes. Run `pnpm check:web-ui`,
+  `pnpm check:i18n`, `pnpm check:web-api-parity`, `pnpm check:platform-ops` and Platform
+  parity tests. Update the named AGENTS.md lines and area skills with implementation.
+
+Claude Code translation is a separate kernel-internal refactor. [Issue #1269](https://github.com/capybara-hq/core/issues/1269)

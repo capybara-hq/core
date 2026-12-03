@@ -4,7 +4,8 @@
 -- - kind gains 'external'; agent_id becomes nullable: null exactly for 'external', which names its
 --   target in `external` ({ extension, targetKey, label }) instead (one CHECK).
 -- - external_state: what the target last reported (running / waiting / idle / ended).
--- - external_delivered_seq: the highest `external_user_message.deliverySeq` handed to the target.
+-- - external_delivered_seq: the highest `external_user_message.deliverySeq` handed to the target;
+--   -1 (written only by the kernel) marks a conversation whose `start` was dropped after its retries.
 -- Additive only: the new columns have a default or are nullable and the CHECKs admit every
 -- existing row, so a running older version keeps working during a rolling upgrade (it never
 -- writes 'external' and always writes an agent).

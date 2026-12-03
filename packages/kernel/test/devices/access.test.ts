@@ -145,7 +145,7 @@ describe("device access", () => {
   it("retires an unused former member's device and requires provider verification by name", async () => {
     const me = await newMember("erase");
     const devices = k.app.get(DevicesService);
-    const deviceId = await devices.ensureDefault(orgId, me.id);
+    const deviceId = await withOrgScope(orgId, () => devices.ensureDefault(orgId, me.id));
     if (!deviceId) throw new Error("expected default device");
     await sql`DELETE FROM capybara.memberships WHERE org_id=${orgId} AND account_id=${me.id}`.execute(
       raw,
@@ -181,7 +181,9 @@ describe("device access", () => {
 
   it("revokes only the erased person's historical machine binding on a surviving device", async () => {
     const me = await newMember("old-machine");
-    const survivor = await k.app.get(DevicesService).ensureDefault(orgId, ownerId);
+    const survivor = await withOrgScope(orgId, () =>
+      k.app.get(DevicesService).ensureDefault(orgId, ownerId),
+    );
     if (!survivor) throw new Error("expected surviving device");
     const machine = randomUUID();
     await sql`INSERT INTO capybara.device_machines(id,org_id,device_id,account_id,credential_hash,name,os,arch)
@@ -259,7 +261,9 @@ describe("device access", () => {
   it("ensureDefault is idempotent under concurrency", async () => {
     const service = k.app.get(DevicesService);
     const ids = await Promise.all(
-      Array.from({ length: 10 }, () => service.ensureDefault(orgId, ownerId)),
+      Array.from({ length: 10 }, () =>
+        withOrgScope(orgId, () => service.ensureDefault(orgId, ownerId)),
+      ),
     );
     expect(new Set(ids).size).toBe(1);
     const rows = await db
@@ -272,7 +276,7 @@ describe("device access", () => {
     expect(rows).toEqual([{ id: ids[0], name: null, provider: "device-fake" }]);
     // a deleted default is replaced by a new one
     await sql`UPDATE capybara.devices SET deleted_at = now() WHERE id = ${ids[0]}`.execute(raw);
-    const next = await service.ensureDefault(orgId, ownerId);
+    const next = await withOrgScope(orgId, () => service.ensureDefault(orgId, ownerId));
     expect(next).not.toBe(ids[0]);
   });
 
@@ -285,7 +289,9 @@ describe("device access", () => {
         displayName: "L",
       })
     ).id;
-    expect(await codeOf(service.ensureDefault(orgId, left))).toBe("org.not_found");
+    expect(await codeOf(withOrgScope(orgId, () => service.ensureDefault(orgId, left)))).toBe(
+      "org.not_found",
+    );
     const rows = await db
       .selectFrom("devices")
       .select("id")
@@ -296,26 +302,42 @@ describe("device access", () => {
 
   it("usable only by the owner in the device's org", async () => {
     const access = k.app.get(DeviceAccess);
-    const id = (await k.app.get(DevicesService).ensureDefault(orgId, ownerId)) as string;
-    expect(await access.usable(orgId, ownerId, id)).toEqual({ id, provider: "device-fake" });
-    expect(await codeOf(access.usable(orgId, randomUUID(), id))).toBe("device.not_found");
-    expect(await codeOf(access.usable(randomUUID(), ownerId, id))).toBe("device.not_found");
-    expect(await codeOf(access.usable(orgId, ownerId, randomUUID()))).toBe("device.not_found");
+    const id = (await withOrgScope(orgId, () =>
+      k.app.get(DevicesService).ensureDefault(orgId, ownerId),
+    )) as string;
+    expect(await withOrgScope(orgId, () => access.usable(orgId, ownerId, id))).toEqual({
+      id,
+      provider: "device-fake",
+    });
+    expect(await codeOf(withOrgScope(orgId, () => access.usable(orgId, randomUUID(), id)))).toBe(
+      "device.not_found",
+    );
+    const otherOrgId = randomUUID();
+    expect(
+      await codeOf(withOrgScope(otherOrgId, () => access.usable(otherOrgId, ownerId, id))),
+    ).toBe("device.not_found");
+    expect(
+      await codeOf(withOrgScope(orgId, () => access.usable(orgId, ownerId, randomUUID()))),
+    ).toBe("device.not_found");
     await sql`UPDATE capybara.devices SET deleted_at = now() WHERE id = ${id}`.execute(raw);
-    expect(await codeOf(access.usable(orgId, ownerId, id))).toBe("device.not_found");
+    expect(await codeOf(withOrgScope(orgId, () => access.usable(orgId, ownerId, id)))).toBe(
+      "device.not_found",
+    );
   });
 
   it("ensureDefault never demotes: a default whose provider is off stays the default", async () => {
     const access = k.app.get(DeviceAccess);
     const service = k.app.get(DevicesService);
     const me = await newMember("off");
-    const id = (await service.ensureDefault(orgId, me.id)) as string;
+    const id = (await withOrgScope(orgId, () => service.ensureDefault(orgId, me.id))) as string;
     await sql`INSERT INTO capybara.device_instances
         (device_id, org_id, provider, fs_handle, fs_status)
       VALUES (${id}, ${orgId}, 'device-fake', '{"id":"fs-off"}'::jsonb, 'ready')`.execute(raw);
     await setEnabled("device-fake", false);
     try {
-      const err = await access.usable(orgId, me.id, id).catch((e: unknown) => e as ApiError);
+      const err = await withOrgScope(orgId, () => access.usable(orgId, me.id, id)).catch(
+        (e: unknown) => e as ApiError,
+      );
       expect(err).toMatchObject({
         code: "device.unavailable",
         status: 503,
@@ -323,7 +345,7 @@ describe("device access", () => {
           "This device's provider device-fake is off in this organization or not installed; its files are kept, and the device works again once an org admin switches the provider back on",
       });
       // the default stays the default (never demoted or replaced), shown unavailable
-      expect(await service.ensureDefault(orgId, me.id)).toBe(id);
+      expect(await withOrgScope(orgId, () => service.ensureDefault(orgId, me.id))).toBe(id);
       const res = await me.req({ method: "GET", url: `/api/v1/orgs/${orgId}/devices` });
       expect(res.statusCode, res.body).toBe(200);
       const body = res.json() as { items: DeviceView[]; defaultId: string };
@@ -353,38 +375,53 @@ describe("device access", () => {
       await setEnabled("device-fake", true);
     }
     // switched back on: usable again, the same device
-    expect(await access.usable(orgId, me.id, id)).toEqual({ id, provider: "device-fake" });
+    expect(await withOrgScope(orgId, () => access.usable(orgId, me.id, id))).toEqual({
+      id,
+      provider: "device-fake",
+    });
   });
 
   it("a device of a provider that is not installed is unavailable, never taken over by a loaded one", async () => {
     const access = k.app.get(DeviceAccess);
     const me = await newMember("gone");
-    const id = (await k.app.get(DevicesService).ensureDefault(orgId, me.id)) as string;
+    const id = (await withOrgScope(orgId, () =>
+      k.app.get(DevicesService).ensureDefault(orgId, me.id),
+    )) as string;
     // never used: still bound to its own provider, not moved to device-fake
     await sql`UPDATE capybara.devices SET provider = 'sandbox-old' WHERE id = ${id}`.execute(raw);
-    const err = await access.usable(orgId, me.id, id).catch((e: unknown) => e as ApiError);
+    const err = await withOrgScope(orgId, () => access.usable(orgId, me.id, id)).catch(
+      (e: unknown) => e as ApiError,
+    );
     expect(err).toMatchObject({ code: "device.unavailable", status: 503 });
     expect((err as ApiError).message).toContain("sandbox-old");
     expect(
       (await withOrgScope(orgId, () => k.app.get(DevicesService).get(orgId, me.id, id))).available,
     ).toBe(false);
-    expect(await k.app.get(DevicesService).ensureDefault(orgId, me.id)).toBe(id);
+    expect(
+      await withOrgScope(orgId, () => k.app.get(DevicesService).ensureDefault(orgId, me.id)),
+    ).toBe(id);
   });
 
   it("an instance row of another provider, or no provider, reads as unavailable", async () => {
     const access = k.app.get(DeviceAccess);
     const me = await newMember("odd");
-    const id = (await k.app.get(DevicesService).ensureDefault(orgId, me.id)) as string;
+    const id = (await withOrgScope(orgId, () =>
+      k.app.get(DevicesService).ensureDefault(orgId, me.id),
+    )) as string;
     await sql`INSERT INTO capybara.device_instances
         (device_id, org_id, provider, fs_handle, fs_status)
       VALUES (${id}, ${orgId}, 'sandbox-old', '{"id":"fs-old"}'::jsonb, 'ready')`.execute(raw);
-    expect(await codeOf(access.usable(orgId, me.id, id))).toBe("device.unavailable");
+    expect(await codeOf(withOrgScope(orgId, () => access.usable(orgId, me.id, id)))).toBe(
+      "device.unavailable",
+    );
     expect(
       (await withOrgScope(orgId, () => k.app.get(DevicesService).get(orgId, me.id, id))).available,
     ).toBe(false);
     await sql`DELETE FROM capybara.device_instances WHERE device_id = ${id}`.execute(raw);
     await sql`UPDATE capybara.devices SET provider = NULL WHERE id = ${id}`.execute(raw);
-    const err = await access.usable(orgId, me.id, id).catch((e: unknown) => e as ApiError);
+    const err = await withOrgScope(orgId, () => access.usable(orgId, me.id, id)).catch(
+      (e: unknown) => e as ApiError,
+    );
     expect(err).toMatchObject({
       code: "device.unavailable",
       message: "This device has no provider; delete it and create a new one",
@@ -396,7 +433,9 @@ describe("device access", () => {
     await sql`UPDATE capybara.orgs SET settings = settings - 'deviceDefaultProvider'
       WHERE id = ${orgId}`.execute(raw);
     try {
-      expect(await k.app.get(DevicesService).ensureDefault(orgId, me.id)).toBeNull();
+      expect(
+        await withOrgScope(orgId, () => k.app.get(DevicesService).ensureDefault(orgId, me.id)),
+      ).toBeNull();
       const res = await me.req({ method: "GET", url: `/api/v1/orgs/${orgId}/devices` });
       expect(res.statusCode, res.body).toBe(200);
       expect(res.json()).toMatchObject({
@@ -405,7 +444,9 @@ describe("device access", () => {
         providers: [{ plugin: "device-fake" }, { plugin: DIAL_IN }],
         defaultProvider: null,
       });
-      expect(await k.app.get(ConversationDevices).forNew(orgId, me.id)).toBeNull();
+      expect(
+        await withOrgScope(orgId, () => k.app.get(ConversationDevices).forNew(orgId, me.id)),
+      ).toBeNull();
     } finally {
       await sql`UPDATE capybara.orgs
         SET settings = settings || '{"deviceDefaultProvider":"device-fake"}'::jsonb
@@ -421,54 +462,77 @@ describe("dial-in devices", () => {
   it("createDialIn on a dial-in provider records a device of it, counted against maxPersonal", async () => {
     const service = k.app.get(DevicesService);
     const me = await member();
-    const { id } = await service.createDialIn(orgId, me.id, DIAL_IN, "laptop");
+    const { id } = await withOrgScope(orgId, () =>
+      service.createDialIn(orgId, me.id, DIAL_IN, "laptop"),
+    );
     const row = await db
       .selectFrom("devices")
       .select(["provider", "is_default", "name"])
       .where("id", "=", id)
       .executeTakeFirstOrThrow();
     expect(row).toEqual({ provider: DIAL_IN, is_default: false, name: "laptop" });
-    expect(await codeOf(service.createDialIn(orgId, me.id, DIAL_IN, "LAPTOP"))).toBe(
-      "device.name_taken",
-    );
+    expect(
+      await codeOf(
+        withOrgScope(orgId, () => service.createDialIn(orgId, me.id, DIAL_IN, "LAPTOP")),
+      ),
+    ).toBe("device.name_taken");
     // device-fake is on in the org but takes no machines (no permissions.dialIn); unknown is none
     for (const provider of ["device-fake", "no-such-provider"]) {
-      expect(await codeOf(service.createDialIn(orgId, me.id, provider, "other"))).toBe(
-        "device.provider_unavailable",
-      );
+      expect(
+        await codeOf(
+          withOrgScope(orgId, () => service.createDialIn(orgId, me.id, provider, "other")),
+        ),
+      ).toBe("device.provider_unavailable");
     }
     const max = k.app.get(KernelConfigService).get().devices.maxPersonal;
-    for (let i = 1; i < max; i++) await service.createDialIn(orgId, me.id, DIAL_IN, `m${i}`);
-    expect(await codeOf(service.createDialIn(orgId, me.id, DIAL_IN, "one-too-many"))).toBe(
-      "device.limit_reached",
-    );
+    for (let i = 1; i < max; i++)
+      await withOrgScope(orgId, () => service.createDialIn(orgId, me.id, DIAL_IN, `m${i}`));
+    expect(
+      await codeOf(
+        withOrgScope(orgId, () => service.createDialIn(orgId, me.id, DIAL_IN, "one-too-many")),
+      ),
+    ).toBe("device.limit_reached");
   });
 
   it("usable while its own provider is on, whatever other providers are on; never someone else's", async () => {
     const service = k.app.get(DevicesService);
     const access = k.app.get(DeviceAccess);
     const me = await member();
-    const { id } = await service.createDialIn(orgId, me.id, DIAL_IN, "box");
+    const { id } = await withOrgScope(orgId, () =>
+      service.createDialIn(orgId, me.id, DIAL_IN, "box"),
+    );
     // an org where only device-fake is on
     const unserved = new DeviceAccess(k.app.get(KernelDb), selectionOf(["device-fake"]));
-    const err = await unserved.usable(orgId, me.id, id).catch((e: unknown) => e as ApiError);
+    const err = await withOrgScope(orgId, () => unserved.usable(orgId, me.id, id)).catch(
+      (e: unknown) => e as ApiError,
+    );
     expect(err).toMatchObject({ code: "device.unavailable" });
     expect((err as ApiError).message).toContain(DIAL_IN);
     // device-fake switched off in the org changes nothing for it
     await setEnabled("device-fake", false);
     try {
-      expect(await access.usable(orgId, me.id, id)).toEqual({ id, provider: DIAL_IN });
+      expect(await withOrgScope(orgId, () => access.usable(orgId, me.id, id))).toEqual({
+        id,
+        provider: DIAL_IN,
+      });
     } finally {
       await setEnabled("device-fake", true);
     }
-    expect(await access.usable(orgId, me.id, id)).toEqual({ id, provider: DIAL_IN });
-    expect(await codeOf(access.usable(orgId, ownerId, id))).toBe("device.not_found");
+    expect(await withOrgScope(orgId, () => access.usable(orgId, me.id, id))).toEqual({
+      id,
+      provider: DIAL_IN,
+    });
+    expect(await codeOf(withOrgScope(orgId, () => access.usable(orgId, ownerId, id)))).toBe(
+      "device.not_found",
+    );
   });
 
   it("list shows dialIn, online null for a provider without dial-in; a dial-in device's online and machine", async () => {
     const service = k.app.get(DevicesService);
     const me = await member();
-    const { id } = await service.createDialIn(orgId, me.id, DIAL_IN, "workstation");
+    const { id } = await withOrgScope(orgId, () =>
+      service.createDialIn(orgId, me.id, DIAL_IN, "workstation"),
+    );
     const list = async () => {
       const res = await me.req({ method: "GET", url: `/api/v1/orgs/${orgId}/devices` });
       expect(res.statusCode, res.body).toBe(200);
@@ -525,7 +589,9 @@ describe("dial-in devices", () => {
 
   it("a conversation bound to a dial-in device needs only its own provider on", async () => {
     const me = await member();
-    const { id } = await k.app.get(DevicesService).createDialIn(orgId, me.id, DIAL_IN, "rig");
+    const { id } = await withOrgScope(orgId, () =>
+      k.app.get(DevicesService).createDialIn(orgId, me.id, DIAL_IN, "rig"),
+    );
     const kdb = k.app.get(KernelDb);
     const ownOnly = selectionOf([DIAL_IN]);
     const access = new DeviceAccess(kdb, ownOnly);
@@ -551,19 +617,27 @@ describe("dial-in devices", () => {
     await sql`INSERT INTO capybara.conversations (id, org_id, agent_id, account_id, device_id)
       VALUES (${bound}, ${orgId}, ${agentId}, ${me.id}, ${id}),
         (${unbound}, ${orgId}, ${agentId}, ${me.id}, NULL)`.execute(raw);
-    expect(await conversations.forTool(orgId, bound)).toBe(id);
-    expect(await codeOf(conversations.forTool(orgId, unbound))).toBe("sandbox.unavailable");
-    expect(await conversations.forNew(orgId, me.id, { deviceId: id })).toBe(id);
-    expect(await conversations.forNew(orgId, me.id)).toBeNull();
+    expect(await withOrgScope(orgId, () => conversations.forTool(orgId, bound))).toBe(id);
+    expect(await codeOf(withOrgScope(orgId, () => conversations.forTool(orgId, unbound)))).toBe(
+      "sandbox.unavailable",
+    );
+    expect(
+      await withOrgScope(orgId, () => conversations.forNew(orgId, me.id, { deviceId: id })),
+    ).toBe(id);
+    expect(await withOrgScope(orgId, () => conversations.forNew(orgId, me.id))).toBeNull();
     // an IM default on the dial-in device still applies without the default provider
     await sql`INSERT INTO capybara.device_defaults (org_id, account_id, device_id)
       VALUES (${orgId}, ${me.id}, ${id})`.execute(raw);
-    expect(await conversations.forNew(orgId, me.id, { im: true })).toBe(id);
+    expect(await withOrgScope(orgId, () => conversations.forNew(orgId, me.id, { im: true }))).toBe(
+      id,
+    );
   });
 
   it("usableNow: the listing gate follows the conversation's device (ruling R8)", async () => {
     const me = await member();
-    const { id } = await k.app.get(DevicesService).createDialIn(orgId, me.id, DIAL_IN, "rig-2");
+    const { id } = await withOrgScope(orgId, () =>
+      k.app.get(DevicesService).createDialIn(orgId, me.id, DIAL_IN, "rig-2"),
+    );
     const kdb = k.app.get(KernelDb);
     const make = (selection: ReturnType<typeof selectionOf>) =>
       new ConversationDevices(
@@ -593,31 +667,38 @@ describe("dial-in devices", () => {
         (id, connection_id, chat_id, thread_key, account_id, conversation_id)
       VALUES (${randomUUID()}, ${connId}, 'chat-1', 't1', ${me.id}, ${imThread})`.execute(raw);
 
-    expect(await registered.usableNow(orgId, bound)).toBe(true);
-    expect(await unregistered.usableNow(orgId, bound)).toBe(false);
-    expect(await registered.usableNow(orgId, unbound)).toBe(false);
+    expect(await withOrgScope(orgId, () => registered.usableNow(orgId, bound))).toBe(true);
+    expect(await withOrgScope(orgId, () => unregistered.usableNow(orgId, bound))).toBe(false);
+    expect(await withOrgScope(orgId, () => registered.usableNow(orgId, unbound))).toBe(false);
     // an unbound IM thread: its owner's IM default, when there is one
     await sql`DELETE FROM capybara.device_defaults
       WHERE org_id = ${orgId} AND account_id = ${me.id}`.execute(raw);
-    expect(await registered.usableNow(orgId, imThread)).toBe(false);
+    expect(await withOrgScope(orgId, () => registered.usableNow(orgId, imThread))).toBe(false);
     await sql`INSERT INTO capybara.device_defaults (org_id, account_id, device_id)
       VALUES (${orgId}, ${me.id}, ${id})`.execute(raw);
-    expect(await registered.usableNow(orgId, imThread)).toBe(true);
-    expect(await registered.usableNow(orgId, unbound)).toBe(false);
+    expect(await withOrgScope(orgId, () => registered.usableNow(orgId, imThread))).toBe(true);
+    expect(await withOrgScope(orgId, () => registered.usableNow(orgId, unbound))).toBe(false);
     // another org's id reads as nothing; an unbound conversation with no default device counts
     // the default provider that would make it
-    expect(await registered.usableNow(randomUUID(), bound)).toBe(false);
-    expect(await cloud.usableNow(orgId, unbound)).toBe(true);
+    const otherOrgId = randomUUID();
+    expect(await withOrgScope(otherOrgId, () => registered.usableNow(otherOrgId, bound))).toBe(
+      false,
+    );
+    expect(await withOrgScope(orgId, () => cloud.usableNow(orgId, unbound))).toBe(true);
     // its existing default device counts, by its own provider
     const def = randomUUID();
     await sql`INSERT INTO capybara.devices
         (id, org_id, owner_kind, owner_account_id, name, is_default, provider)
       VALUES (${def}, ${orgId}, 'personal', ${me.id}, NULL, true, 'device-fake')`.execute(raw);
-    expect(await cloud.usableNow(orgId, unbound)).toBe(true);
-    expect(await make(selectionOf([DIAL_IN], "device-fake")).usableNow(orgId, unbound)).toBe(false);
+    expect(await withOrgScope(orgId, () => cloud.usableNow(orgId, unbound))).toBe(true);
+    expect(
+      await withOrgScope(orgId, () =>
+        make(selectionOf([DIAL_IN], "device-fake")).usableNow(orgId, unbound),
+      ),
+    ).toBe(false);
     // without a conversation: any device provider on in the org
-    expect(await unregistered.usableNow(orgId)).toBe(false);
-    expect(await registered.usableNow(orgId)).toBe(true);
-    expect(await cloud.usableNow(orgId)).toBe(true);
+    expect(await withOrgScope(orgId, () => unregistered.usableNow(orgId))).toBe(false);
+    expect(await withOrgScope(orgId, () => registered.usableNow(orgId))).toBe(true);
+    expect(await withOrgScope(orgId, () => cloud.usableNow(orgId))).toBe(true);
   });
 });

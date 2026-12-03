@@ -3,6 +3,7 @@ import type { LocalizedName, UiDropReason } from "@capybara-hq/plugin-sdk";
 import type { PluginScope } from "../catalog/scope.js";
 import type { ReportBodyInput } from "../client/client.schemas.js";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
+import { EXTENSION_RLS_PREDICATE } from "../db/extension-rls-predicate.js";
 import { isDestructiveSql, splitSqlStatements } from "../db/sql-statements.js";
 import {
   AGENTS_KEY,
@@ -568,6 +569,7 @@ export function migrationWarnings(
   const own = pluginSchemaName(plugin);
   return files.flatMap((m) =>
     splitSqlStatements(m.sql).flatMap((st): PackageWarning[] => {
+      if (m.sql.slice(st.startOffset, st.endOffset) === EXTENSION_RLS_PREDICATE) return [];
       const base = { sensitive: true as const, file: m.file, line: st.line, statement: st.text };
       if (/^DO\b/i.test(st.text)) return [{ kind: "dynamic_sql", ...base }];
       if (isForeignSchemaSql(withQuoted(st), own)) return [{ kind: "foreign_schema", ...base }];

@@ -8,6 +8,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { ApiError } from "../../src/errors.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { RunExecution } from "../../src/runtime/run-execution.js";
 import { SandboxFileReader } from "../../src/sandbox/sandbox-file-reader.js";
 import { truncateTables } from "../helpers/db.js";
@@ -105,7 +106,9 @@ beforeEach(async () => {
  * of the conversation does; returns the workspace root.
  */
 async function put(rel: string, data: string): Promise<string> {
-  const deviceId = await k.app.get(ConversationDevices).forTool(orgId, convId);
+  const deviceId = await withOrgScope(orgId, () =>
+    k.app.get(ConversationDevices).forTool(orgId, convId),
+  );
   return managedUseOn(
     k,
     raw,

@@ -218,9 +218,9 @@ const dispatch = (eventId: string, opts: { finalAttempt?: boolean } = {}) =>
 
 /** The fake source's provider object, as the dispatcher gets it. */
 async function sourceImpl(): Promise<TriggerSource> {
-  const { providers } = await k.app
-    .get(ExtensionPointDefaults)
-    .providersFor<TriggerSource>(orgId, "trigger-source");
+  const { providers } = await withOrgScope(orgId, () =>
+    k.app.get(ExtensionPointDefaults).providersFor<TriggerSource>(orgId, "trigger-source"),
+  );
   const impl = providers.find((p) => p.extension === PLUGIN)?.impl;
   if (!impl) throw new Error("fake-trigger-source does not serve the org");
   return impl;

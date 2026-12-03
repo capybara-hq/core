@@ -13,6 +13,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { REDIS } from "../../src/infra/tokens.js";
 import { createLogger } from "../../src/log.js";
 import type { OperationContext } from "../../src/platform/operation.js";
@@ -561,7 +562,10 @@ describe("setup checks: Platform operations", () => {
   };
   const callOp = (id: string, input: unknown, accountId = ownerId) => {
     const o = op(id);
-    return o.run(o.input.parse(input), ctxOf(accountId)) as Promise<Record<string, unknown>>;
+    const ctx = ctxOf(accountId);
+    return withOrgScope(ctx.orgId, () => o.run(o.input.parse(input), ctx)) as Promise<
+      Record<string, unknown>
+    >;
   };
   const base = () => ({ itemId, guideId: "fake-im-app" });
 

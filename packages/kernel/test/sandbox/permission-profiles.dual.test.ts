@@ -10,6 +10,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { admissionUnavailableText } from "../../src/tools/builtins/sandbox/common.js";
 import {
@@ -573,21 +574,23 @@ describe("a dial-in device's project outside its fixed workspace", () => {
     outsideSandbox: boolean,
     answer: (req: KernelReq) => Answer,
   ): Promise<{ deviceId: string; machine: EnvelopeMachine; conv: string }> {
-    const { deviceId, credential } = await kA.app.get(TransactionHost).run(async () => {
-      const { id } = await kA.app
-        .get(DevicesService)
-        .createDialIn(orgId, ownerId, "fake-dial-in", label);
-      const issued = await kA.app.get(DialInMachines).issue({
-        orgId,
-        deviceId: id,
-        accountId: ownerId,
-        name: "laptop",
-        os: "linux",
-        arch: "x64",
-        programVersion: "0.1.0",
-      });
-      return { deviceId: id, credential: issued.credential };
-    });
+    const { deviceId, credential } = await withOrgScope(orgId, () =>
+      kA.app.get(TransactionHost).run(async () => {
+        const { id } = await kA.app
+          .get(DevicesService)
+          .createDialIn(orgId, ownerId, "fake-dial-in", label);
+        const issued = await kA.app.get(DialInMachines).issue({
+          orgId,
+          deviceId: id,
+          accountId: ownerId,
+          name: "laptop",
+          os: "linux",
+          arch: "x64",
+          programVersion: "0.1.0",
+        });
+        return { deviceId: id, credential: issued.credential };
+      }),
+    );
     const machine = new EnvelopeMachine(
       `ws://127.0.0.1:${kA.port}/device/connect`,
       credential,

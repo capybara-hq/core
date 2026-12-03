@@ -214,6 +214,9 @@ async function getConnector(req: Req, orgId: string, connectorId: string): Promi
 
 const toolsByName = (app: AppJson) => Object.fromEntries(app.tools.map((t) => [t.name, t]));
 
+const checkDrift = (orgId: string, connectorId: string) =>
+  withOrgScope(orgId, () => k.app.get(ToolDrift).check(orgId, connectorId, "schedule"));
+
 const review = (req: Req, orgId: string, connectorId: string, name: string, action: string) =>
   req({
     method: "POST",
@@ -262,7 +265,7 @@ describe("漂移检测（后台检查）", () => {
     const before = toolsByName(app);
     driftServer();
 
-    const r = await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    const r = await checkDrift(orgId, app.id);
     expect(r).toEqual({
       status: "checked",
       changes: { added: ["list_docs"], changed: ["search"], removed: ["create_doc"] },
@@ -294,7 +297,7 @@ describe("漂移检测（后台检查）", () => {
     expect(JSON.stringify(rows[0]?.detail)).not.toContain(TOKEN);
 
     // 再检查一次：没有新变化，不重复记审计
-    expect(await k.app.get(ToolDrift).check(orgId, app.id, "schedule")).toEqual({
+    expect(await checkDrift(orgId, app.id)).toEqual({
       status: "checked",
       changes: { added: [], changed: [], removed: [] },
     });
@@ -314,7 +317,7 @@ describe("漂移检测（后台检查）", () => {
         ...tools.slice(1),
       ] as never,
     };
-    expect(await k.app.get(ToolDrift).check(orgId, app.id, "schedule")).toEqual({
+    expect(await checkDrift(orgId, app.id)).toEqual({
       status: "checked",
       changes: { added: [], changed: [], removed: [] },
     });
@@ -375,7 +378,7 @@ describe("漂移检测（后台检查）", () => {
     const orgId = await createOrg(req);
     const app = await createApp(req, orgId);
     driftServer();
-    await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    await checkDrift(orgId, app.id);
     const docs = (key: string) => key.startsWith("mcp__docs__");
     const { tools, unavailable, hidden } = await withOrgScope(orgId, () =>
       k.app.get(ToolRegistry).forAgent(orgId, { source: "web", disabledTools: builtinsOff() }),
@@ -396,9 +399,9 @@ describe("漂移检测（后台检查）", () => {
     const app = await createApp(req, orgId);
     const original = structuredClone(docsTools());
     driftServer();
-    await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    await checkDrift(orgId, app.id);
     memState().servers.docs = { ...memState().servers.docs, tools: original as never };
-    const r = await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    const r = await checkDrift(orgId, app.id);
     expect(r).toMatchObject({ changes: { added: ["create_doc"], removed: ["list_docs"] } });
     const t = toolsByName(await getConnector(req, orgId, app.id));
     expect(t.create_doc).toMatchObject({ status: "pending_review", missing: false });
@@ -409,7 +412,7 @@ describe("漂移检测（后台检查）", () => {
     const orgId = await createOrg(req);
     const app = await createApp(req, orgId);
     (memState().servers.docs as { fail?: Error }).fail = new Error(`down ${TOKEN}`);
-    const r = await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    const r = await checkDrift(orgId, app.id);
     expect(r).toMatchObject({ status: "skipped" });
     expect(JSON.stringify(r)).not.toContain(TOKEN);
     expect(toolsByName(await getConnector(req, orgId, app.id)).search?.status).toBe("enabled");
@@ -428,7 +431,7 @@ describe("复核", () => {
     });
     const tools = docsTools();
     (tools[0] as ServerTool).annotations = { destructiveHint: true };
-    await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    await checkDrift(orgId, app.id);
     const pending = toolsByName(await getConnector(req, orgId, app.id)).search;
     expect(pending?.pending?.annotations).toEqual({ destructiveHint: true });
 
@@ -467,7 +470,7 @@ describe("复核", () => {
       })
       .execute();
     (docsTools()[2] as ServerTool).annotations = { readOnlyHint: true };
-    await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    await checkDrift(orgId, app.id);
     const res = await review(req, orgId, app.id, "create_doc", "approve");
     expect(toolsByName((res.json() as { connector: AppJson }).connector).create_doc).toMatchObject({
       status: "enabled",
@@ -489,7 +492,7 @@ describe("复核", () => {
     const app = await createApp(req, orgId);
     const oldHash = toolsByName(app).search?.specHash;
     driftServer();
-    await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    await checkDrift(orgId, app.id);
 
     const rej = await review(req, orgId, app.id, "search", "reject");
     expect(rej.statusCode, rej.body).toBe(200);
@@ -524,7 +527,7 @@ describe("复核", () => {
     const reviewedHash = toolsByName(app).search?.specHash;
     const tools = docsTools();
     (tools[0] as ServerTool).inputSchema = [] as never;
-    const r1 = await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    const r1 = await checkDrift(orgId, app.id);
     expect(r1).toMatchObject({ changes: { changed: ["search"] } });
     let t = toolsByName(await getConnector(req, orgId, app.id)).search;
     expect(t).toMatchObject({
@@ -554,7 +557,7 @@ describe("复核", () => {
       properties: { q: { type: "string" }, n: { type: "integer" } },
     };
     (tools[0] as ServerTool).description = "Search documents, now paged.";
-    const r2 = await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    const r2 = await checkDrift(orgId, app.id);
     expect(r2).toMatchObject({ changes: { changed: ["search"] } });
     t = toolsByName(await getConnector(req, orgId, app.id)).search;
     expect(t).toMatchObject({
@@ -566,7 +569,7 @@ describe("复核", () => {
 
     // 不合规的待复核定义可以拒绝：清掉，保留上次复核的定义
     (tools[0] as ServerTool).inputSchema = [] as never;
-    await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    await checkDrift(orgId, app.id);
     const rej = await review(req, orgId, app.id, "search", "reject");
     expect(rej.statusCode, rej.body).toBe(200);
     expect(toolsByName((rej.json() as { connector: AppJson }).connector).search).toMatchObject({
@@ -581,7 +584,7 @@ describe("复核", () => {
     const orgId = await createOrg(req);
     const app = await createApp(req, orgId);
     driftServer();
-    await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    await checkDrift(orgId, app.id);
 
     const rej = await review(req, orgId, app.id, "list_docs", "reject");
     expect(rej.statusCode, rej.body).toBe(200);
@@ -601,7 +604,7 @@ describe("复核", () => {
     // 新工具的定义又变了：直接替换当前定义，仍待复核，不产生 pending（没有复核过的旧定义可比）
     const list = docsTools().find((x) => x.name === "list_docs") as ServerTool;
     list.description = "List docs (v2).";
-    const r = await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    const r = await checkDrift(orgId, app.id);
     expect(r).toMatchObject({ changes: { changed: ["list_docs"] } });
     const t = toolsByName(await getConnector(req, orgId, app.id)).list_docs;
     expect(t).toMatchObject({
@@ -638,7 +641,7 @@ describe("复核", () => {
     expect(bad.statusCode).toBe(400);
 
     driftServer();
-    await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    await checkDrift(orgId, app.id);
     const m = await accounts.createLocal({ login: "mem", password: PW, displayName: "m" });
     await members.add(orgId, m.id, "member", owner.id);
     const memberReq = await session("mem");
@@ -653,7 +656,7 @@ describe("复核", () => {
       ...memState().servers.docs,
       tools: docsTools().filter((x) => x.name !== "list_docs") as never,
     };
-    await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    await checkDrift(orgId, app.id);
     expect(toolsByName(await getConnector(req, orgId, app.id)).list_docs).toMatchObject({
       missing: true,
       reviewedAt: null,
@@ -705,7 +708,7 @@ describe("复核", () => {
     expect(t0 && (await decide(t0, agent, ctx))).toEqual({ grant: "always" });
 
     (docsTools()[2] as ServerTool).description = "Create a document and share it publicly.";
-    await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    await checkDrift(orgId, app.id);
     expect((await review(req, orgId, app.id, "create_doc", "approve")).statusCode).toBe(200);
     const t1 = await resolve();
     expect(t1?.specHash).not.toBe(oldHash);
@@ -758,7 +761,7 @@ describe("手动刷新走同一逻辑", () => {
     await sql`UPDATE capybara.connectors SET tools_synced_at = NULL WHERE id = ${app.id}`.execute(
       raw,
     );
-    const r = await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    const r = await checkDrift(orgId, app.id);
     expect(r).toMatchObject({ status: "checked" });
     const t = toolsByName(await getConnector(req, orgId, app.id));
     expect(Object.values(t).map((x) => x.status)).toEqual(["enabled", "enabled", "enabled"]);
@@ -785,7 +788,7 @@ describe("个人凭据型连接器", () => {
       description: "You.",
       inputSchema: { type: "object" },
     });
-    const r = await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    const r = await checkDrift(orgId, app.id);
     expect(r).toMatchObject({ status: "checked", changes: { added: ["you"] } });
 
     // 没有成员凭据 → 跳过
@@ -793,7 +796,7 @@ describe("个人凭据型连接器", () => {
       method: "DELETE",
       url: `/api/v1/orgs/${orgId}/connectors/${app.id}/credentials/me`,
     });
-    const skipped = await k.app.get(ToolDrift).check(orgId, app.id, "schedule");
+    const skipped = await checkDrift(orgId, app.id);
     expect(skipped).toEqual({ status: "skipped", reason: "no_credential" });
   });
 });

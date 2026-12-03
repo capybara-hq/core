@@ -1,13 +1,67 @@
-import { defineExtension } from "@capybara-hq/plugin-sdk";
+import { type ContextProvider, defineExtension } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 
 export default defineExtension({
   name: "db-identity",
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
-  provides: [],
+  provides: ["context@1"],
+  permissions: {
+    http: [{ method: "GET", path: "/scope", access: "member" }],
+    tools: ["scope_probe"],
+    hooks: ["run.lifecycle"],
+  },
   migrations: "./migrations",
   async setup(ctx) {
+    const visible = () => ctx.db.selectFrom("tenant_values").selectAll().orderBy("label").execute();
+    const observe = async (boundary: string) => {
+      const rows = await visible();
+      const {
+        rows: [scope],
+      } = await sql<{ kind: string; org: string }>`
+        select current_setting('capybara.scope', true) as kind,
+          current_setting('capybara.org_id', true) as org`.execute(ctx.db);
+      if (rows.length && (scope?.kind !== "org" || rows.some((row) => row.org_id !== scope.org))) {
+        throw new Error(`Invalid scope in ${boundary}: ${scope?.kind}`);
+      }
+      for (const row of rows) {
+        await ctx.db
+          .insertInto("observations")
+          .values({ org_id: row.org_id, boundary, label: row.label })
+          .onConflict((oc) => oc.columns(["org_id", "boundary"]).doNothing())
+          .execute();
+      }
+      return rows.map((row) => row.label).join(",");
+    };
+    ctx.http.route("GET", "/scope", async () => Response.json(await observe("route")));
+    ctx.queue.define<{ orgId: string }>("scope-probe", async () => {
+      await observe("queue");
+    });
+    ctx.hooks.on(
+      "run.lifecycle",
+      async () => {
+        await observe("event");
+      },
+      { mode: "observe" },
+    );
+    ctx.provide("context@1", {
+      async provide() {
+        return { text: await observe("context") };
+      },
+    } satisfies ContextProvider);
+    ctx.tools.register(
+      {
+        name: "scope_probe",
+        description: "Record which organization rows are visible. Test fixture only.",
+        inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        defaultPolicy: "allow",
+      },
+      async () => {
+        const text = await observe("tool");
+        await ctx.queue.add("scope-probe", { orgId: "untrusted-payload-org" });
+        return { content: [{ type: "text", text }] };
+      },
+    );
     const failure = await sql`select 1 from session_info where kind = 'fail-setup'`.execute(ctx.db);
     if (failure.rows.length) throw new Error("Requested setup failure");
 

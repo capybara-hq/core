@@ -32,6 +32,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import type { KernelLogger } from "../../src/log.js";
 import type { KernelOverride } from "../../src/overrides.js";
@@ -644,17 +645,15 @@ export async function legacyCopies(
   const manifest = v.manifest as PluginManifest;
   for (const sk of manifest.skills ?? []) {
     const files = await readCatalogFiles(storage, v.object_prefix, v.files, packagePath(sk.path));
-    const r = await env.k.app.get(SkillsService).createVersionFromFiles(
-      orgId,
-      actor,
-      { ...skillOf(files), files },
-      {
-        catalog: {
-          itemId,
-          version: a.version,
-          format: v.source_format,
-        },
-      },
+    const r = await withOrgScope(orgId, () =>
+      env.k.app
+        .get(SkillsService)
+        .createVersionFromFiles(
+          orgId,
+          actor,
+          { ...skillOf(files), files },
+          { catalog: { itemId, version: a.version, format: v.source_format } },
+        ),
     );
     await record({ kind: "skill", ref: r.skill.id, created: r.created, version: r.version });
   }

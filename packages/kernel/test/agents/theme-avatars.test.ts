@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AgentsService } from "../../src/agents/agents.service.js";
 import { PRESET_IDS } from "../../src/agents/profile.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { type OrgEnv, resetOrgCatalog, startOrgEnv } from "../catalog/org-env.js";
 import { createOrgWithProviders, type Req } from "../helpers/runs.js";
 import {
@@ -329,7 +330,9 @@ describe("the random default avatar", () => {
     const a = await create();
     expect(a.profile.avatar).toBeNull();
     expect(await stored(a.id)).toBeNull();
-    expect(await env.k.app.get(AgentsService).randomAvatar(env.orgId)).toBeNull();
+    expect(
+      await withOrgScope(env.orgId, () => env.k.app.get(AgentsService).randomAvatar(env.orgId)),
+    ).toBeNull();
   });
 
   it("without a default theme the random default is a built-in", async () => {

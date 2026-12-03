@@ -14,6 +14,7 @@ import { KernelConfigService } from "../../src/infra/config/kernel-config.servic
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { createLogger } from "../../src/log.js";
 import { PushProviderHost } from "../../src/push/provider-host.js";
+import { prepareRlsTestConfig } from "../helpers/runs.js";
 
 let pgc: TestContainer;
 let rd: TestContainer;
@@ -32,7 +33,7 @@ const rawConfig = () => ({
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
-  app = await createKernelApp(KernelConfigSchema.parse(rawConfig()), {
+  app = await createKernelApp(await prepareRlsTestConfig(KernelConfigSchema.parse(rawConfig())), {
     env: {},
     logger: createLogger("error", { write: () => {} }),
   });

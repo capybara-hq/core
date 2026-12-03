@@ -16,7 +16,7 @@ import {
 } from "../identity/auth.guard.js";
 import { SessionService } from "../identity/sessions.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
-import { withRequestScopeSlot } from "../infra/database/org-scope.js";
+import { withOrgScope, withRequestScopeSlot } from "../infra/database/org-scope.js";
 import { withLogContext } from "../log-context.js";
 import { authorizeOrgAction } from "../orgs/org.guard.js";
 import { redactPath } from "./error.filter.js";
@@ -233,12 +233,15 @@ export async function createHttpApp(
         // the org admin role before the body (ruling P3-29): no one else makes the kernel buffer
         // a package-sized body
         const principal = await authenticateOrgUploader(req, services());
-        const orgId = (req.params as Record<string, string | undefined>).orgId ?? "";
-        await authorizeOrgAction(
-          app.get(KernelDb, { strict: false }).db,
-          principal,
-          orgId,
-          "catalog.upload",
+        const orgId = (req.params as Record<string, string | undefined>).orgId;
+        if (!orgId) throw new ApiError("org.not_found", "Organization not found");
+        await withOrgScope(orgId, () =>
+          authorizeOrgAction(
+            app.get(KernelDb, { strict: false }).db,
+            principal,
+            orgId,
+            "catalog.upload",
+          ),
         );
       } catch (e) {
         return sendError(reply, e, req.method, req.url);

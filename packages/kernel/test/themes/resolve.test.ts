@@ -1,5 +1,6 @@
 import { THEME_TOKENS } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { THEME_CSS_REVISION } from "../../src/themes/theme-state.js";
 import { ThemesService } from "../../src/themes/themes.service.js";
 import { importPlugin, type OrgEnv, resetOrgCatalog, startOrgEnv } from "../catalog/org-env.js";
@@ -23,6 +24,13 @@ import {
  */
 let env: OrgEnv;
 let themes: ThemesService;
+
+const resolveTheme = (accountId: string) =>
+  withOrgScope(env.orgId, () => themes.resolve(env.orgId, accountId));
+const orgDefault = () => withOrgScope(env.orgId, () => themes.orgDefault(env.orgId));
+const avatarPresets = () => withOrgScope(env.orgId, () => themes.avatarPresets(env.orgId));
+const themesForOrg = (accountId: string | null) =>
+  withOrgScope(env.orgId, () => themes.forOrg(env.orgId, accountId));
 
 beforeAll(async () => {
   env = await startOrgEnv();
@@ -54,7 +62,7 @@ describe("theme resolution", () => {
   it("the person's pick, when it is on in the org", async () => {
     await pick(env.memId, a);
     await writeOrgTheme(env, env.orgId, { id: b, personal: "allowed" });
-    const r = await themes.resolve(env.orgId, env.memId);
+    const r = await resolveTheme(env.memId);
     expect(r).toEqual({
       id: a,
       key: "neon/neon-grid",
@@ -80,32 +88,32 @@ describe("theme resolution", () => {
     await pick(env.memId, a);
     await setThemeSwitch(env, env.orgId, a, false);
     await writeOrgTheme(env, env.orgId, { id: b, personal: "allowed" });
-    expect((await themes.resolve(env.orgId, env.memId))?.id).toBe(b);
+    expect((await resolveTheme(env.memId))?.id).toBe(b);
   });
 
   it("the org's default when the org locks, even with a pick that is on", async () => {
     await pick(env.memId, a);
     await writeOrgTheme(env, env.orgId, { id: b, personal: "locked" });
-    expect((await themes.resolve(env.orgId, env.memId))?.id).toBe(b);
+    expect((await resolveTheme(env.memId))?.id).toBe(b);
   });
 
   it("the platform default when the org's default is off in the org", async () => {
     await writeOrgTheme(env, env.orgId, { id: b, personal: "allowed" });
     await setThemeSwitch(env, env.orgId, b, false);
     await writeUiTheme(env, c);
-    expect((await themes.resolve(env.orgId, env.memId))?.id).toBe(c);
+    expect((await resolveTheme(env.memId))?.id).toBe(c);
   });
 
   it("the built-in theme (null) when no level chose one", async () => {
     await writeUiTheme(env, null);
-    expect(await themes.resolve(env.orgId, env.memId)).toBeNull();
+    expect(await resolveTheme(env.memId)).toBeNull();
   });
 
   it("null, not an error, when the platform default is not on in the org", async () => {
     await writeUiTheme(env, c);
     // impossible through the guards (the default is locked on); simulated by a direct row edit
     await setThemeSwitch(env, env.orgId, c, false);
-    expect(await themes.resolve(env.orgId, env.memId)).toBeNull();
+    expect(await resolveTheme(env.memId)).toBeNull();
   });
 
   it("GET /orgs/:orgId/themes lists the themes on in the org with swatches, the viewer's theme and the org's setting", async () => {
@@ -207,9 +215,10 @@ describe("ThemeRef.key", () => {
     await writeUiTheme(env, id);
     // The listing, the platform default and the resolved theme all carry the same key (not the
     // `platform_themes` uuid).
-    expect((await themes.listForOrg(env.orgId)).map((t) => t.key)).toEqual(["neon/neon-grid"]);
+    const listed = await withOrgScope(env.orgId, () => themes.listForOrg(env.orgId));
+    expect(listed.map((t) => t.key)).toEqual(["neon/neon-grid"]);
     expect((await themes.platformDefault())?.key).toBe("neon/neon-grid");
-    expect((await themes.resolve(env.orgId, env.memId))?.key).toBe("neon/neon-grid");
+    expect((await resolveTheme(env.memId))?.key).toBe("neon/neon-grid");
   });
 });
 
@@ -267,9 +276,9 @@ describe("theme avatar presets", () => {
     await env.db.updateTable("accounts").set({ theme: b }).where("id", "=", env.memId).execute();
     await writeOrgTheme(env, env.orgId, { id: a, personal: "allowed" });
     // the viewer resolves to their own pick, but the avatars are the org default's
-    expect((await themes.resolve(env.orgId, env.memId))?.id).toBe(b);
-    expect((await themes.orgDefault(env.orgId))?.id).toBe(a);
-    expect(keys(await themes.avatarPresets(env.orgId))).toEqual([
+    expect((await resolveTheme(env.memId))?.id).toBe(b);
+    expect((await orgDefault())?.id).toBe(a);
+    expect(keys(await avatarPresets())).toEqual([
       "brand/brand-grid/mascot",
       "brand/brand-grid/robot-2",
     ]);
@@ -282,8 +291,8 @@ describe("theme avatar presets", () => {
 
   it("the platform default applies when the org follows it", async () => {
     await writeUiTheme(env, b);
-    expect((await themes.orgDefault(env.orgId))?.id).toBe(b);
-    expect(keys(await themes.avatarPresets(env.orgId))).toEqual([
+    expect((await orgDefault())?.id).toBe(b);
+    expect(keys(await avatarPresets())).toEqual([
       "other/other-paper/mascot",
       "other/other-paper/robot-2",
     ]);
@@ -294,20 +303,20 @@ describe("theme avatar presets", () => {
     await writeUiTheme(env, b);
     await setThemeSwitch(env, env.orgId, a, false);
     await setThemeSwitch(env, env.orgId, b, false);
-    expect(await themes.orgDefault(env.orgId)).toBeNull();
-    expect(await themes.avatarPresets(env.orgId)).toEqual({ hidden: [], presets: [] });
-    expect((await themes.forOrg(env.orgId, env.memId)).avatars).toEqual({
+    expect(await orgDefault()).toBeNull();
+    expect(await avatarPresets()).toEqual({ hidden: [], presets: [] });
+    expect((await themesForOrg(env.memId)).avatars).toEqual({
       hidden: [],
       presets: [],
     });
     // the platform default takes over once the org's default is off but the platform's is on
     await setThemeSwitch(env, env.orgId, b, true);
-    expect((await themes.orgDefault(env.orgId))?.id).toBe(b);
+    expect((await orgDefault())?.id).toBe(b);
   });
 
   it("keys are plugin/theme/preset and urls are delivery URLs", async () => {
     await writeOrgTheme(env, env.orgId, { id: a, personal: "locked" });
-    expect(await themes.avatarPresets(env.orgId)).toEqual({
+    expect(await avatarPresets()).toEqual({
       // in the built-in order, not the theme file's
       hidden: ["capybara", "panda"],
       presets: [
@@ -333,7 +342,7 @@ describe("theme avatar presets", () => {
       ],
     });
     // the public listing carries only key, name and url
-    expect((await themes.forOrg(env.orgId, null)).avatars).toEqual({
+    expect((await themesForOrg(null)).avatars).toEqual({
       hidden: ["capybara", "panda"],
       presets: [
         {
@@ -363,7 +372,7 @@ describe("theme avatar presets", () => {
       .where("id", "=", a)
       .execute();
     await writeOrgTheme(env, env.orgId, { id: a, personal: "allowed" });
-    expect(await themes.avatarPresets(env.orgId)).toEqual({
+    expect(await avatarPresets()).toEqual({
       hidden: ["capybara", "panda"],
       presets: [],
     });

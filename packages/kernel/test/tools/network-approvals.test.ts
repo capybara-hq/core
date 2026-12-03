@@ -223,6 +223,9 @@ const networkAudits = (deviceId: string) =>
     .orderBy("id")
     .execute();
 
+const execGrants = (runId: string, deviceId: string) =>
+  withOrgScope(orgId, () => k.app.get(NetworkGrants).forExec({ orgId, runId, deviceId }));
+
 describe("requestNetwork", () => {
   it("records a pending network ask for the device owner and logs approval_requested with the hosts", async () => {
     const a = await ask();
@@ -270,15 +273,20 @@ describe("requestNetwork", () => {
         approverRole: null,
       }),
     );
+    const toolForCall = () => withOrgScope(orgId, () => approvals().forCall(s.runId, callId));
     const net = await ask({ callId });
     expect(net.attempt).toBe(2);
     expect(await ask({ callId })).toMatchObject({ id: net.id });
-    expect((await approvals().forCall(s.runId, callId))?.id).toBe(tool.id);
-    expect((await approvals().networkForCall(s.runId, callId))?.id).toBe(net.id);
-    expect(await approvals().networkForCall(s.runId, "c-none")).toBeNull();
+    expect((await toolForCall())?.id).toBe(tool.id);
+    expect((await withOrgScope(orgId, () => approvals().networkForCall(s.runId, callId)))?.id).toBe(
+      net.id,
+    );
+    expect(
+      await withOrgScope(orgId, () => approvals().networkForCall(s.runId, "c-none")),
+    ).toBeNull();
     // deciding the network ask leaves the tool approval as it was
     expect((await decide(net.id, { decision: "deny" })).statusCode).toBe(200);
-    expect((await approvals().forCall(s.runId, callId))?.status).toBe("pending");
+    expect((await toolForCall())?.status).toBe("pending");
   });
 });
 
@@ -296,9 +304,7 @@ describe("decide", () => {
       outcome: "once",
       result: KEPT,
     });
-    const grants = await k.app
-      .get(NetworkGrants)
-      .forExec({ orgId, runId: s.runId, deviceId: s.deviceId });
+    const grants = await execGrants(s.runId, s.deviceId);
     expect([...(grants?.hosts ?? [])].sort()).toEqual(["api.github.com", "files.slack.com"]);
     const [decided] = ofType(await eventsOf(db, s.conversationId), "approval_decided");
     expect(decided?.payload).toEqual({
@@ -333,10 +339,8 @@ describe("decide", () => {
     const a = await ask();
     const res = await decide(a.id, { decision: "deny", reason: "Not this one" });
     expect(res.statusCode, res.body).toBe(200);
-    expect(
-      await k.app.get(NetworkGrants).forExec({ orgId, runId: s.runId, deviceId: s.deviceId }),
-    ).toBeUndefined();
-    const state = await k.app.get(NetworkGrants).runState(s.runId);
+    expect(await execGrants(s.runId, s.deviceId)).toBeUndefined();
+    const state = await withOrgScope(orgId, () => k.app.get(NetworkGrants).runState(s.runId));
     expect([...state.refused].sort()).toEqual(["api.github.com", "files.slack.com"]);
     const audits = await networkAudits(s.deviceId);
     expect(audits).toEqual([
@@ -378,12 +382,15 @@ async function ownListDevice(support: SandboxPermissionSupport): Promise<string>
   return id;
 }
 
+const hostRefusal = (deviceId: string) =>
+  withOrgScope(orgId, () => k.app.get(SandboxService).hostRefusal({ orgId, deviceId }));
+
 /**
  * A network ask about `hosts` on `deviceId`, offering what the pipeline offers there (the device's
  * sandbox facts through `deviceAskTerms`, as `networkBlocked` reads them).
  */
 async function blockedAsk(deviceId: string, hosts: string[]): Promise<ApprovalRecord> {
-  const terms = deviceAskTerms(await k.app.get(SandboxService).hostRefusal({ orgId, deviceId }));
+  const terms = deviceAskTerms(await hostRefusal(deviceId));
   for (const h of hosts) expect(terms.refusal(h)).toBeNull();
   const offer = terms.offer(hosts);
   if (offer === null) throw new Error(`nothing to offer for ${hosts.join(", ")}`);
@@ -414,7 +421,7 @@ const deviceView = async (deviceId: string) =>
   ).device;
 
 const runGrantsOf = async (runId: string, deviceId: string) => [
-  ...((await k.app.get(NetworkGrants).forExec({ orgId, runId, deviceId }))?.hosts ?? []),
+  ...((await execGrants(runId, deviceId))?.hosts ?? []),
 ];
 
 /** The kept result the resumed run writes for the decided ask (the pipeline's settle note). */
@@ -422,7 +429,9 @@ const keptResultOf = async (a: ApprovalRecord) =>
   withNetworkNotes(
     KEPT.content,
     settledNetworkNotes(
-      (await approvals().get(orgId, a.id, s.accountId)) as unknown as ApprovalRecord,
+      (await withOrgScope(orgId, () =>
+        approvals().get(orgId, a.id, s.accountId),
+      )) as unknown as ApprovalRecord,
       24,
     ) ?? [],
   );
@@ -470,12 +479,10 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
     ]);
     await waitFor(async () => (await runStatus(s.runId)) === "queued", 10_000, "run resumed");
     // blocked again in the same run before the files are rebuilt: not asked again, told when
-    const terms = deviceAskTerms(
-      await k.app.get(SandboxService).hostRefusal({ orgId, deviceId: device }),
-    );
+    const terms = deviceAskTerms(await hostRefusal(device));
     const again = planNetworkAsk(
       [{ host: "b.dev", port: 443, layer: "device" }],
-      await k.app.get(NetworkGrants).runState(a.runId, device),
+      await withOrgScope(orgId, () => k.app.get(NetworkGrants).runState(a.runId, device)),
       { unattended: null, ...terms },
     );
     expect(again.ask).toEqual([]);
@@ -493,9 +500,7 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
       WHERE id = ${s.conversationId}`.execute(raw);
     const childConv = await subagentConversation();
     const childRun = await run(childConv, s.accountId, s.runId);
-    const terms = deviceAskTerms(
-      await k.app.get(SandboxService).hostRefusal({ orgId, deviceId: device }),
-    );
+    const terms = deviceAskTerms(await hostRefusal(device));
     const offer = terms.offer(["b.dev"]);
     if (offer === null) throw new Error("nothing to offer");
     const a = await ask({
@@ -586,18 +591,10 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
 
   it("a host outside the org's effective hosts is never offered add to this device's list", async () => {
     const list = deviceAskTerms(
-      await k.app.get(SandboxService).hostRefusal({
-        orgId,
-        deviceId: await ownListDevice(FAKE_INSTANCE_PERMISSION_SUPPORT),
-      }),
+      await hostRefusal(await ownListDevice(FAKE_INSTANCE_PERMISSION_SUPPORT)),
     );
     expect(list.refusal("x.dev")).toContain("an organization admin adds x.dev");
-    const perOp = deviceAskTerms(
-      await k.app.get(SandboxService).hostRefusal({
-        orgId,
-        deviceId: await ownListDevice(FAKE_PERMISSION_SUPPORT),
-      }),
-    );
+    const perOp = deviceAskTerms(await hostRefusal(await ownListDevice(FAKE_PERMISSION_SUPPORT)));
     expect(perOp.offer(["x.dev"])?.scopes ?? []).not.toContain("always");
     expect(perOp.offer(["b.dev", "x.dev"])?.scopes ?? []).not.toContain("always");
   });
@@ -606,18 +603,12 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
     const device = await ownListDevice(FAKE_PERMISSION_SUPPORT);
     await sql`UPDATE capybara.devices SET network_mode = NULL, network_hosts = '[]'::jsonb
       WHERE id = ${device}`.execute(raw);
-    const terms = deviceAskTerms(
-      await k.app.get(SandboxService).hostRefusal({ orgId, deviceId: device }),
-    );
+    const terms = deviceAskTerms(await hostRefusal(device));
     expect(terms.offer(["b.dev"])?.scopes).toEqual(["once"]);
     const listOnly = await ownListDevice(FAKE_INSTANCE_PERMISSION_SUPPORT);
     await sql`UPDATE capybara.devices SET network_mode = NULL, network_hosts = '[]'::jsonb
       WHERE id = ${listOnly}`.execute(raw);
-    expect(
-      deviceAskTerms(
-        await k.app.get(SandboxService).hostRefusal({ orgId, deviceId: listOnly }),
-      ).offer(["b.dev"]),
-    ).toBeNull();
+    expect(deviceAskTerms(await hostRefusal(listOnly)).offer(["b.dev"])).toBeNull();
   });
 });
 
@@ -664,7 +655,7 @@ describe("settling without a decision", () => {
     await waitFor(async () => (await runStatus(s.runId)) === "queued", 10_000, "run resumed");
     await waitFor(async () => (await runStatus(childRun)) === "queued", 10_000, "child resumed");
     // a skipped host is not asked again in the run tree
-    const state = await k.app.get(NetworkGrants).runState(s.runId);
+    const state = await withOrgScope(orgId, () => k.app.get(NetworkGrants).runState(s.runId));
     expect(state.refused.has("files.slack.com")).toBe(true);
     // a skipped ask is no longer decidable
     const late = await decide(here.id, { decision: "approve" });

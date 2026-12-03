@@ -46,8 +46,8 @@ export function createDb(
      */
     onClientError?: ((err: Error) => void) | undefined;
     /**
-     * `db.rls`: whether every connection carries the org scope of its caller (RLS spec §5.2;
-     * `scoped-dialect.ts`). Unset = `off`, a plain pool.
+     * `db.rls` controls the scope carried by each PostgreSQL transaction (RLS spec §5.2).
+     * Unset uses a plain pool.
      */
     rls?: RlsMode | undefined;
     onConnect?: (client: pg.ClientBase) => Promise<void>;
@@ -56,6 +56,7 @@ export function createDb(
   } = {},
   // biome-ignore lint/suspicious/noExplicitAny: 内核不持有表结构类型，由调用方自行收窄
 ): Kysely<any> {
+  const rls = opts.rls ?? "off";
   const pool = new pg.Pool({
     connectionString: url,
     max: poolMax,
@@ -67,13 +68,13 @@ export function createDb(
   });
   pool.on("error", onError);
   pool.on("connect", (client) => client.on("error", opts.onClientError ?? onError));
-  const rls = opts.rls ?? "off";
   return new Kysely({
     dialect: new ScopedPostgresDialect(
       {
         pool: opts.closeActiveOnDestroy ? disposablePool(pool) : pool,
       },
       rls,
+      rls !== "off",
     ),
     plugins: rls !== "off" && unscopedQueryCheck() ? [captureUnscopedQueryOrigins] : [],
   });

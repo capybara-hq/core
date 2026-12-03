@@ -151,6 +151,17 @@ async function put(req: Req, url: string, target: unknown): Promise<PurposeView>
 
 const find = (views: PurposeView[], purpose: string) => views.find((v) => v.purpose === purpose);
 
+// Direct service calls enter the same org scope as their HTTP or worker callers.
+const resolvePurpose = (orgId: string, purpose: string) =>
+  withOrgScope(orgId, () => k.app.get(ModelPurposesService).resolve(orgId, purpose));
+
+const purposeAvailability = (orgId: string) =>
+  withOrgScope(orgId, () => k.app.get(ModelPurposesService).availability(orgId));
+
+function chatForOrg(...args: Parameters<ModelPurposesService["chat"]>) {
+  return withOrgScope(args[0], () => k.app.get(ModelPurposesService).chat(...args));
+}
+
 const KERNEL = [
   "eval",
   "title",
@@ -272,7 +283,7 @@ describe("withDeclaredByNames", () => {
 
 describe("effective 与解析", () => {
   it("先取组织覆盖、再取部署默认；清掉后回落；都没有 → model.unconfigured 409", async () => {
-    await expect(k.app.get(ModelPurposesService).resolve(orgId, "eval")).rejects.toMatchObject({
+    await expect(resolvePurpose(orgId, "eval")).rejects.toMatchObject({
       code: "model.unconfigured",
     });
 
@@ -283,11 +294,11 @@ describe("effective 与解析", () => {
       override: null,
       effective: J,
     });
-    expect(await k.app.get(ModelPurposesService).resolve(orgId, "eval")).toEqual(J);
+    expect(await resolvePurpose(orgId, "eval")).toEqual(J);
 
     const o = await put(admin, orgUrl("eval"), E1);
     expect(o).toMatchObject({ default: J, override: E1, effective: E1 });
-    expect(await k.app.get(ModelPurposesService).resolve(orgId, "eval")).toEqual(E1);
+    expect(await resolvePurpose(orgId, "eval")).toEqual(E1);
     // 部署级视图不显示组织覆盖
     expect(find(await list(ent, adminUrl()), "eval")).toMatchObject({
       override: null,
@@ -300,19 +311,15 @@ describe("effective 与解析", () => {
       default: null,
       effective: null,
     });
-    await expect(k.app.get(ModelPurposesService).resolve(orgId, "eval")).rejects.toMatchObject({
+    await expect(resolvePurpose(orgId, "eval")).rejects.toMatchObject({
       code: "model.unconfigured",
     });
 
     // 只有组织覆盖也行；部署默认改了不影响已覆盖的组织
     await put(admin, orgUrl("model-eval.summarize"), E1);
-    expect(await k.app.get(ModelPurposesService).resolve(orgId, "model-eval.summarize")).toEqual(
-      E1,
-    );
+    expect(await resolvePurpose(orgId, "model-eval.summarize")).toEqual(E1);
     await put(ent, adminUrl("model-eval.summarize"), J);
-    expect(await k.app.get(ModelPurposesService).resolve(orgId, "model-eval.summarize")).toEqual(
-      E1,
-    );
+    expect(await resolvePurpose(orgId, "model-eval.summarize")).toEqual(E1);
 
     // 审计：每次映射 / 清除一条 model.purpose_mapped
     const rows = await db
@@ -340,10 +347,7 @@ describe("effective 与解析", () => {
     const o = await admin({ method: "PUT", url: orgUrl("other.x"), payload: { target: J } });
     expect(o.statusCode).toBe(404);
     expect(errCode(o)).toBe("model.purpose_unknown");
-    const err = await k.app
-      .get(ModelPurposesService)
-      .resolve(orgId, "nope")
-      .catch((e: unknown) => e);
+    const err = await resolvePurpose(orgId, "nope").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).code).toBe("model.purpose_unknown");
   });
@@ -400,9 +404,7 @@ describe("kinds and disabled models (spec B §5.3)", () => {
     expect(await put(admin, orgUrl("embed-consumer.memory"), EMBED)).toMatchObject({
       effective: EMBED,
     });
-    expect(await k.app.get(ModelPurposesService).resolve(orgId, "embed-consumer.memory")).toEqual(
-      EMBED,
-    );
+    expect(await resolvePurpose(orgId, "embed-consumer.memory")).toEqual(EMBED);
   });
 
   it("compaction maps to a chat model, refuses an embedding model, and shows default, override and effective", async () => {
@@ -428,8 +430,8 @@ describe("kinds and disabled models (spec B §5.3)", () => {
       override: E1,
       effective: E1,
     });
-    expect(await k.app.get(ModelPurposesService).resolve(orgId, "compaction")).toEqual(E1);
-    const availability = await k.app.get(ModelPurposesService).availability(orgId);
+    expect(await resolvePurpose(orgId, "compaction")).toEqual(E1);
+    const availability = await purposeAvailability(orgId);
     expect(availability.find((a) => a.purpose === "compaction")).toEqual({
       purpose: "compaction",
       available: true,
@@ -449,7 +451,7 @@ describe("kinds and disabled models (spec B §5.3)", () => {
       kind: "image_generation",
       effective: IMG,
     });
-    expect(await k.app.get(ModelPurposesService).resolve(orgId, "image")).toEqual(IMG);
+    expect(await resolvePurpose(orgId, "image")).toEqual(IMG);
   });
 
   it("image purpose refuses a chat model", async () => {
@@ -465,10 +467,7 @@ describe("kinds and disabled models (spec B §5.3)", () => {
   });
 
   it("unmapped image purpose resolves to model.unconfigured", async () => {
-    const err = await k.app
-      .get(ModelPurposesService)
-      .resolve(orgId, "image")
-      .catch((e: unknown) => e);
+    const err = await resolvePurpose(orgId, "image").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).code).toBe("model.unconfigured");
   });
@@ -485,12 +484,11 @@ describe("kinds and disabled models (spec B §5.3)", () => {
   it("a default disabled in an org makes the purpose unconfigured there only", async () => {
     await put(ent, adminUrl("title"), FAKE_1);
     const other = await createOrgWithProviders(k, owner, "Other");
-    const purposes = k.app.get(ModelPurposesService);
     expect((await disable(admin, orgDisabledUrl(), { disable: ["fake-1"] })).statusCode).toBe(200);
-    await expect(purposes.resolve(orgId, "title")).rejects.toMatchObject({
+    await expect(resolvePurpose(orgId, "title")).rejects.toMatchObject({
       code: "model.unconfigured",
     });
-    expect(await purposes.resolve(other, "title")).toEqual(FAKE_1);
+    expect(await resolvePurpose(other, "title")).toEqual(FAKE_1);
     // the org's view still shows the mapping; only resolving treats it as unconfigured
     expect(find(await list(admin, orgUrl()), "title")).toMatchObject({ effective: FAKE_1 });
     // an override disabled later is unconfigured too (no silent fall back to the default)
@@ -500,10 +498,10 @@ describe("kinds and disabled models (spec B §5.3)", () => {
       (await disable(ent, "/api/v1/admin/models/model-fake/disabled", { disable: ["fake-1"] }))
         .statusCode,
     ).toBe(200);
-    await expect(purposes.resolve(orgId, "title")).rejects.toMatchObject({
+    await expect(resolvePurpose(orgId, "title")).rejects.toMatchObject({
       code: "model.unconfigured",
     });
-    await expect(purposes.resolve(other, "title")).rejects.toMatchObject({
+    await expect(resolvePurpose(other, "title")).rejects.toMatchObject({
       code: "model.unconfigured",
     });
   });
@@ -530,14 +528,13 @@ describe("vision purpose", () => {
       requires: { vision: true },
       effective: VISION,
     });
-    expect(await k.app.get(ModelPurposesService).resolve(orgId, "vision")).toEqual(VISION);
+    expect(await resolvePurpose(orgId, "vision")).toEqual(VISION);
   });
 
   it("a vision target that loses vision is unusable", async () => {
     await put(ent, adminUrl("vision"), VISION);
-    const purposes = k.app.get(ModelPurposesService);
     const availability = async () =>
-      (await purposes.availability(orgId)).find((a) => a.purpose === "vision");
+      (await purposeAvailability(orgId)).find((a) => a.purpose === "vision");
     expect(await availability()).toEqual({ purpose: "vision", available: true });
     // the org keeps its own copy of model-fake's config, which re-declares the model without vision
     for (const [url, payload] of [
@@ -550,7 +547,7 @@ describe("vision purpose", () => {
       const res = await owner({ method: "PUT", url, payload });
       expect(res.statusCode, res.body).toBe(200);
     }
-    await expect(purposes.resolve(orgId, "vision")).rejects.toMatchObject({
+    await expect(resolvePurpose(orgId, "vision")).rejects.toMatchObject({
       code: "model.unconfigured",
     });
     expect(await availability()).toEqual({ purpose: "vision", available: false });
@@ -562,7 +559,6 @@ describe("a target the org cannot use", () => {
     const FAKE_1 = { model: { provider: "model-fake", model: "fake-1" }, params: {} };
     await put(ent, adminUrl("title"), FAKE_1);
     const other = await createOrgWithProviders(k, owner, "Other");
-    const purposes = k.app.get(ModelPurposesService);
     // the org keeps its own copy of model-fake's config, whose list has no fake-1
     for (const [url, payload] of [
       [`/api/v1/orgs/${orgId}/extensions/model-fake`, { enabled: true }],
@@ -574,15 +570,14 @@ describe("a target the org cannot use", () => {
       const res = await owner({ method: "PUT", url, payload });
       expect(res.statusCode, res.body).toBe(200);
     }
-    await expect(purposes.resolve(orgId, "title")).rejects.toMatchObject({
+    await expect(resolvePurpose(orgId, "title")).rejects.toMatchObject({
       code: "model.unconfigured",
     });
-    expect(await purposes.resolve(other, "title")).toEqual(FAKE_1);
+    expect(await resolvePurpose(other, "title")).toEqual(FAKE_1);
   });
 
   it("a provider whose list fails keeps the mapping; the call itself then fails retryably", async () => {
     await put(ent, adminUrl("title"), J);
-    const purposes = k.app.get(ModelPurposesService);
     const clear = async () => {
       for (const pattern of ["cache:*", "capk:models-failed:*"]) {
         const keys = await redis.keys(pattern);
@@ -592,11 +587,10 @@ describe("a target the org cannot use", () => {
     await clear();
     evalModelState().listFails = true;
     try {
-      expect(await purposes.resolve(orgId, "title")).toEqual(J);
-      const err = await k.app
-        .get(ProviderRegistry)
-        .resolve(orgId, J.model)
-        .catch((e: unknown) => e);
+      expect(await resolvePurpose(orgId, "title")).toEqual(J);
+      const err = await withOrgScope(orgId, () =>
+        k.app.get(ProviderRegistry).resolve(orgId, J.model),
+      ).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(ProviderListError);
     } finally {
       evalModelState().listFails = false;
@@ -608,7 +602,7 @@ describe("a target the org cannot use", () => {
 describe("chat", () => {
   it("sends to the mapped model and fills in its parameter defaults", async () => {
     await put(ent, adminUrl("eval"), J);
-    const out = await k.app.get(ModelPurposesService).chat(
+    const out = await chatForOrg(
       orgId,
       "eval",
       {
@@ -631,7 +625,7 @@ describe("chat", () => {
 
   it("paramDefaults fill only declared, unset parameters whose value fits", async () => {
     const send = () =>
-      k.app.get(ModelPurposesService).chat(
+      chatForOrg(
         orgId,
         "eval",
         {
@@ -653,21 +647,19 @@ describe("chat", () => {
     expect(evalModelState().requests.at(-1)?.params).toEqual({ "model-eval.level": 0 });
     // a value the declaration rejects is dropped, the declared default stays
     await put(ent, adminUrl("eval"), J);
-    await k.app
-      .get(ModelPurposesService)
-      .chat(
-        orgId,
-        "eval",
-        { system: [], messages: [], tools: [], maxOutputTokens: 64 },
-        new AbortController().signal,
-        { hooks: undefined, paramDefaults: { "model-eval.level": 5 } },
-      );
+    await chatForOrg(
+      orgId,
+      "eval",
+      { system: [], messages: [], tools: [], maxOutputTokens: 64 },
+      new AbortController().signal,
+      { hooks: undefined, paramDefaults: { "model-eval.level": 5 } },
+    );
     expect(evalModelState().requests.at(-1)?.params).toEqual({ "model-eval.level": 1 });
   });
 
   it("caps output to the target model maximum", async () => {
     await put(ent, adminUrl("eval"), J);
-    await k.app.get(ModelPurposesService).chat(
+    await chatForOrg(
       orgId,
       "eval",
       {

@@ -8,6 +8,7 @@ import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -123,7 +124,12 @@ const codeOf = async (p: Promise<unknown>): Promise<string | undefined> => {
 };
 
 const idsOf = async (reg: ProviderRegistry, orgId: string, provider: string) =>
-  (await reg.list(orgId)).find((p) => p.provider === provider)?.models.map((m) => m.id);
+  (await withOrgScope(orgId, () => reg.list(orgId)))
+    .find((p) => p.provider === provider)
+    ?.models.map((m) => m.id);
+const list = (orgId: string) => withOrgScope(orgId, () => registry.list(orgId));
+const resolve = (orgId: string, ref: Parameters<ProviderRegistry["resolve"]>[1]) =>
+  withOrgScope(orgId, () => registry.resolve(orgId, ref));
 
 const req = (model: string): ModelRequest => ({
   model,
@@ -153,14 +159,18 @@ describe("org-bound model provider calls", () => {
   });
 
   it("a stream call carries the org id and the org's effective config", async () => {
-    const b = await registry.resolve(orgB, { provider: "model-fake", model: "b-only" });
-    await drain(b.provider.stream(req("b-only"), { signal: new AbortController().signal }));
+    const b = await resolve(orgB, { provider: "model-fake", model: "b-only" });
+    await withOrgScope(orgB, () =>
+      drain(b.provider.stream(req("b-only"), { signal: new AbortController().signal })),
+    );
     const streamB = calls.find((c) => c.site === "stream");
     expect(streamB?.opts.orgId).toBe(orgB);
     expect(modelsOf(streamB)).toEqual(["b-only"]);
     calls.length = 0;
-    const a = await registry.resolve(orgA, { provider: "model-fake", model: "fake-1" });
-    await drain(a.provider.stream(req("fake-1"), { signal: new AbortController().signal }));
+    const a = await resolve(orgA, { provider: "model-fake", model: "fake-1" });
+    await withOrgScope(orgA, () =>
+      drain(a.provider.stream(req("fake-1"), { signal: new AbortController().signal })),
+    );
     const streamA = calls.find((c) => c.site === "stream");
     expect(streamA?.opts.orgId).toBe(orgA);
     expect(modelsOf(streamA)).toEqual(["fake-1", "fake-2"]);
@@ -169,10 +179,10 @@ describe("org-bound model provider calls", () => {
   });
 
   it("a model only in another org's list does not resolve", async () => {
-    expect(await codeOf(registry.resolve(orgA, { provider: "model-fake", model: "b-only" }))).toBe(
+    expect(await codeOf(resolve(orgA, { provider: "model-fake", model: "b-only" }))).toBe(
       "agent.model_unavailable",
     );
-    expect(await codeOf(registry.resolve(orgB, { provider: "model-fake", model: "fake-1" }))).toBe(
+    expect(await codeOf(resolve(orgB, { provider: "model-fake", model: "fake-1" }))).toBe(
       "agent.model_unavailable",
     );
   });
@@ -183,13 +193,13 @@ describe("org-bound model provider calls", () => {
       .list("model-provider")
       .find((p) => p.plugin === "model-fake");
     const platformKey = `cache:capk:models:model-fake:f2:${entry?.version}:${entry?.configHash}`;
-    await registry.list(orgA);
-    await registry.list(orgC);
+    await list(orgA);
+    await list(orgC);
     expect(await redis.keys("cache:capk:models:model-fake:*")).toEqual([platformKey]);
     expect(calls.filter((c) => c.site === "listModels" && c.plugin === "model-fake")).toHaveLength(
       1,
     );
-    await registry.list(orgB);
+    await list(orgB);
     const keys = await redis.keys("cache:capk:models:model-fake:*");
     expect(keys).toHaveLength(2);
     const keyB = keys.find((x) => x !== platformKey) as string;
@@ -200,16 +210,16 @@ describe("org-bound model provider calls", () => {
   });
 
   it("a provider needing configuration in an org offers no models there and resolves to agent.model_unavailable", async () => {
-    expect((await registry.list(orgA)).map((p) => p.provider)).not.toContain("model-org-key");
-    expect(
-      await codeOf(registry.resolve(orgA, { provider: "model-org-key", model: "key-9" })),
-    ).toBe("agent.model_unavailable");
+    expect((await list(orgA)).map((p) => p.provider)).not.toContain("model-org-key");
+    expect(await codeOf(resolve(orgA, { provider: "model-org-key", model: "key-9" }))).toBe(
+      "agent.model_unavailable",
+    );
     expect(calls.filter((c) => c.plugin === "model-org-key")).toEqual([]);
     // org B entered its own key: the provider lists with it
     expect(await idsOf(registry, orgB, "model-org-key")).toEqual(["key-9"]);
-    const r = await registry.resolve(orgB, { provider: "model-org-key", model: "key-9" });
+    const r = await resolve(orgB, { provider: "model-org-key", model: "key-9" });
     expect(r.info.kind).toBe("chat");
-    const status = (await registry.listWithStatus(orgA)).find(
+    const status = (await withOrgScope(orgA, () => registry.listWithStatus(orgA))).find(
       (p) => p.provider === "model-org-key",
     );
     const expected = {
@@ -233,7 +243,9 @@ describe("org-bound model provider calls", () => {
     const overrides = `/api/v1/orgs/${orgC}/extensions/model-org-key/overrides`;
     await put(overrides, { values: { apiKey: "bad-test-key" } });
     try {
-      const result = (await registry.catalog(orgC)).find((p) => p.plugin === "model-org-key");
+      const result = (await withOrgScope(orgC, () => registry.catalog(orgC))).find(
+        (p) => p.plugin === "model-org-key",
+      );
       expect(result).toMatchObject({
         status: "error",
         models: [],
@@ -253,7 +265,9 @@ describe("org-bound model provider calls", () => {
   });
 
   it("the admin view lists with the platform config; a provider the platform left without its key is org_configured", async () => {
-    const view = await registry.listWithStatus();
+    const view = await asPlatform("list the fixture models as a super admin", () =>
+      registry.listWithStatus(),
+    );
     expect(view.map((p) => [p.provider, p.status, p.models.map((m) => m.id)])).toEqual([
       ["model-fake", "ok", ["fake-1", "fake-2"]],
       ["model-odd", "ok", ["odd-chat", "odd-hologram"]],
@@ -267,10 +281,10 @@ describe("org-bound model provider calls", () => {
   });
 
   it("platformInfo resolves in the platform view and refuses a provider each org configures", async () => {
-    expect((await registry.platformInfo({ provider: "model-fake", model: "fake-2" })).id).toBe(
-      "fake-2",
-    );
-    expect(await codeOf(registry.platformInfo({ provider: "model-org-key", model: "key-9" }))).toBe(
+    const platformInfo = (ref: Parameters<ProviderRegistry["platformInfo"]>[0]) =>
+      asPlatform("resolve the fixture model as a super admin", () => registry.platformInfo(ref));
+    expect((await platformInfo({ provider: "model-fake", model: "fake-2" })).id).toBe("fake-2");
+    expect(await codeOf(platformInfo({ provider: "model-org-key", model: "key-9" }))).toBe(
       "agent.model_unavailable",
     );
   });
@@ -279,13 +293,13 @@ describe("org-bound model provider calls", () => {
     const own = k.app.get(ProviderRegistry);
     expect(await idsOf(own, orgB, "model-fake")).toEqual(["b-only"]);
     expect(await idsOf(own, orgA, "model-fake")).toEqual(["fake-1", "fake-2"]);
-    expect(await own.hasProvider(orgA)).toBe(true);
+    expect(await withOrgScope(orgA, () => own.hasProvider(orgA))).toBe(true);
   });
 });
 
 describe("per-model list validation", () => {
   it("drops only the invalid entries (one warn each) and lists an unknown kind as other", async () => {
-    const odd = (await registry.list(orgA)).find((p) => p.provider === "model-odd");
+    const odd = (await list(orgA)).find((p) => p.provider === "model-odd");
     expect(odd?.models.map((m) => [m.id, m.kind])).toEqual([
       ["odd-chat", "chat"],
       ["odd-hologram", "other"],
@@ -297,15 +311,15 @@ describe("per-model list validation", () => {
     ]);
     // the list is read again (cache expired): the same drops are not warned again
     for (const key of await redis.keys("cache:capk:models:model-odd:*")) await redis.del(key);
-    await registry.list(orgA);
+    await list(orgA);
     expect(warns.filter((w) => w.msg === "model dropped from the provider's list")).toHaveLength(2);
   });
 
   it("only chat and embedding models resolve: other and dropped models are agent.model_unavailable", async () => {
-    const r = await registry.resolve(orgA, { provider: "model-odd", model: "odd-chat" });
+    const r = await resolve(orgA, { provider: "model-odd", model: "odd-chat" });
     expect(r.info.kind).toBe("chat");
     for (const model of ["odd-hologram", "odd-bad-params", "odd-embed"]) {
-      expect(await codeOf(registry.resolve(orgA, { provider: "model-odd", model }))).toBe(
+      expect(await codeOf(resolve(orgA, { provider: "model-odd", model }))).toBe(
         "agent.model_unavailable",
       );
     }

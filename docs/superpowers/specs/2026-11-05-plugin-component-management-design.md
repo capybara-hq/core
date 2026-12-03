@@ -1,5 +1,8 @@
 # Plugins and components: one model for bringing in, scoping and managing capabilities
 
+Batch 5 proposes an amendment to §5 scope, §5.1 requests and §9 management pages in
+[Organization plugin and component enablement](2026-12-02-org-usable-design.md).
+
 - Date: 2026-11-05, written against `main` at `40d81dc1` (v0.1.0-rc.4).
 - Status: phases 1, 2, 3 and 4 implemented. Phase 1: plugin scope, the org switch, requests, built-in
   plugins and permission confirmation, the scope sync worker, and the moved admin and workspace plugin
@@ -222,8 +225,12 @@ at once (no "approved, now install it again" step).
    runs the normal import review (§4.1) with scope defaulting to `named` = the requesting org; the
    super admin may widen it. A deployment setting "组织可以浏览市场" (default on) hides the tab
    and these requests.
-4. **Member → org admin, for an `optional` item that is off in the org**: approving turns it on in
-   the org (today's first request stage).
+4. **Member → org admin, at the point of use**: connector, agent-template and model pickers offer
+   **Ask to turn on** (申请启用) on a visible capability that is off and that an org admin can
+   enable. The request goes to the org admins' inbox and targets the controlling switch. Approval
+   uses the ordinary switch path and owes any setup work. The picker shows pending requests and
+   the member receives the decision. The same role and scope rules apply at request and approval.
+   See the [Batch 5 design](2026-12-02-org-usable-design.md).
 5. Requests to the super admin appear in the admin 插件 page's 待确认 tab and in the
    super admin's inbox; requests to an org admin in that org's inbox. A rejection carries an
    optional reason the requester sees. One pending request per (org, item or entry, kind).
@@ -334,34 +341,18 @@ Designer's calls:
 
 ## 9. Pages
 
-The preview at `/dev/mock` in the worktree (not committed) was accepted by the maintainer
-(decided); it uses the real design components.
+Batch 5 consolidates plugin and extension management under Plugins. The
+[Batch 5 design and mockups](2026-12-02-org-usable-design.md) define the responsive layout and
+authorization.
 
-Admin console sidebar (decided via the mock): 概览, 账号, 组织, **插件** (badge: 待确认 count),
-**扩展**, **技能**, **连接器模板**, **Agent 模板**, 模型, 部署设置. 企业目录 and 市场 leave the
-sidebar.
+| Audience | Navigation and pages |
+| --- | --- |
+| Super admin | Operations (Overview, Inbox, Audit), Access (Accounts, Organizations), Capabilities (Plugins, Skills, Agent templates, Connector templates, Models), Settings (Themes, Deployment settings). Plugins holds installed items, marketplace, pending requests and sources. Its Extension tab holds deployment status, permissions and config. |
+| Org admin | Plugins under More has scope-offered and owned plugins, requests and setup diagnostics. Plugin detail has a bundle action in Overview and the extension-only switch and org config in the Extension tab. Models keeps the same extension switch. |
+| Member | Capability pickers stay available within the member's role. An eligible off item offers Ask to turn on as in §5.1 rule 4. Plugin and extension management pages and their prefetch require an admin role. |
 
-| Page | Content |
-|---|---|
-| 插件 | Tabs 已安装 / 市场 / 待确认; actions 添加市场源, 上传插件包. A row: name, chips (内置, Claude Code, owner org), components count, source, scope and how many orgs use it, state (运行中, 可更新 x, 权限待确认) |
-| 插件 detail | Components table (kind, version and the pending update per component, scope: 跟随插件 or its own), tabs 组件 / 组织 / 版本, inspector (package, source, publisher, scope, orgs, permissions); actions 设置范围, 更新到 x |
-| 扩展 | Every extension: provider kinds, plugin, scope and enabled org count, replicas, state; detail keeps today's overview / permissions / deployment config |
-| 技能 / 连接器模板 / Agent 模板 | Every item of the deployment, platform- and org-owned: from (plugin, upload, org), owner, scope, version; tabs 全部 / 平台 / 组织创建; the super admin associates org items with other orgs here |
-
-Workspace sidebar (decided via the mock): 新会话, 首页, Agents; 更多 holds **插件**, **扩展**,
-**技能**, **连接器**, **Agent 模板**, 渠道, 评测与运行, 组织设置. Org settings lose 扩展 and
-已安装的插件; `/catalog` becomes the org's 插件 page.
-
-| Page | Content |
-|---|---|
-| 插件 | What the org can use: platform plugins in scope and the org's own; state 已启用 / 未启用 / 等待超级管理员确认; 启用 and 组织配置; 上传插件包 (admins) |
-| 扩展 | The extensions of the plugins installed in the org, plus those without a plugin path (required, config-declared, several sources), with the org switch (the extension only) and org config; 已启用 · 平台统一 for `all` (amended by 2026-12-02-extension-switch-without-plugin-design.md) |
-| 技能 | In-scope platform skills and the org's own, with switches; 新建技能, 上传 (.zip) |
-| 连接器 | The org's connectors; 从模板新建 lists the templates in scope |
-| Agent 模板 | In-scope templates and the org's own; 用它创建 Agent; 新建模板 |
-
-Members see the workspace pages read-only (decided: "组织管理员可管，普通成员可看"); actions are for
-org admins, as `can()` says today.
+Skill, connector and agent-template pages keep their existing capabilities and role gates.
+The compact shell owns back navigation on pushed pages.
 
 ## 10. Current state the builder starts from
 

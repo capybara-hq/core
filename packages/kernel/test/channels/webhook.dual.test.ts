@@ -60,77 +60,101 @@ afterAll(async () => {
 
 type Json = Record<string, unknown>;
 
+async function createWebhookOrg(login: string, appId: string, webhookToken: string) {
+  let cookie = "";
+  const call = async (method: string, path: string, body?: unknown) => {
+    const res = await h.request(path, {
+      method,
+      headers: {
+        "x-capybara-csrf": "1",
+        ...(cookie !== "" && { cookie }),
+        ...(body !== undefined && { "content-type": "application/json" }),
+      },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+    });
+    const text = await res.text();
+    if (path === "/api/v1/auth/login") {
+      cookie = res.headers
+        .getSetCookie()
+        .map((c) => c.split(";")[0])
+        .join("; ");
+    }
+    return { status: res.status, json: (text === "" ? {} : JSON.parse(text)) as Json };
+  };
+
+  const owner = await accountsFor(kernelDb(raw)).createLocal({
+    login,
+    password: PW,
+    displayName: login,
+  });
+  expect((await call("POST", "/api/v1/auth/login", { login, password: PW })).status).toBe(200);
+  const org = await call("POST", "/api/v1/orgs", { name: login });
+  expect(org.status).toBe(201);
+  const orgId = (org.json.org as { id: string }).id;
+  const base = `/api/v1/orgs/${orgId}`;
+  await enableExtensions(raw, orgId, "model-fake");
+  const ag = await call("POST", `${base}/agents`, {
+    definition: {
+      name: "Helper",
+      instructions: "Be helpful.",
+      model: { provider: "model-fake", model: "fake-1" },
+      disabledTools: builtinsOff(),
+    },
+    visibility: "org",
+  });
+  expect(ag.status, JSON.stringify(ag.json)).toBe(201);
+  await sql`INSERT INTO capybara.identities (source, external_id, account_id)
+    VALUES ('fake-im:t1', ${login}, ${owner.id})`.execute(raw);
+  const en = await call("PUT", `${base}/extensions/fake-im`, { enabled: true });
+  expect(en.status, JSON.stringify(en.json)).toBe(200);
+  const ch = await call("POST", `${base}/channels`, {
+    plugin: "fake-im",
+    name: "Bot",
+    agentId: (ag.json.agent as { id: string }).id,
+    config: {
+      platformUrl: im.url,
+      appId,
+      appSecret: `${appId}-secret-5e6f`,
+      webhookToken,
+    },
+  });
+  expect(ch.status, JSON.stringify(ch.json)).toBe(201);
+  const connId = (ch.json.channel as { id: string }).id;
+  return {
+    orgId,
+    connId,
+    login,
+    appId,
+    webhookToken,
+    switchToWebhook: () => call("PATCH", `${base}/channels/${connId}`, { inboundMode: "webhook" }),
+  };
+}
+
+function postWebhook(index: number, connId: string, body: string, token: string) {
+  return h.requestTo(index, `/channels/webhook/${connId}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      [FAKE_WEBHOOK_SIGNATURE_HEADER]: signFakeWebhook(body, token),
+    },
+    body,
+  });
+}
+
 describe("channel webhook inbound (dual replica, api+worker / gateway)", () => {
   it("the gateway replica takes the webhook, the worker replies once; the api replica has no route", async () => {
-    let cookie = "";
-    const call = async (method: string, path: string, body?: unknown) => {
-      const res = await h.request(path, {
-        method,
-        headers: {
-          "x-capybara-csrf": "1",
-          ...(cookie !== "" && { cookie }),
-          ...(body !== undefined && { "content-type": "application/json" }),
-        },
-        ...(body !== undefined && { body: JSON.stringify(body) }),
-      });
-      const text = await res.text();
-      if (path === "/api/v1/auth/login") {
-        cookie = res.headers
-          .getSetCookie()
-          .map((c) => c.split(";")[0])
-          .join("; ");
-      }
-      return { status: res.status, json: (text === "" ? {} : JSON.parse(text)) as Json };
-    };
-
-    const ownerId = (
-      await accountsFor(kernelDb(raw)).createLocal({
-        login: "owner",
-        password: PW,
-        displayName: "O",
-      })
-    ).id;
-    expect(
-      (await call("POST", "/api/v1/auth/login", { login: "owner", password: PW })).status,
-    ).toBe(200);
-    const org = await call("POST", "/api/v1/orgs", { name: "Acme" });
-    expect(org.status).toBe(201);
-    const base = `/api/v1/orgs/${(org.json.org as { id: string }).id}`;
-    await enableExtensions(raw, (org.json.org as { id: string }).id, "model-fake");
-    const ag = await call("POST", `${base}/agents`, {
-      definition: {
-        name: "Helper",
-        instructions: "Be helpful.",
-        model: { provider: "model-fake", model: "fake-1" },
-        disabledTools: builtinsOff(),
-      },
-      visibility: "org",
-    });
-    expect(ag.status, JSON.stringify(ag.json)).toBe(201);
-    await sql`INSERT INTO capybara.identities (source, external_id, account_id)
-      VALUES ('fake-im:t1', 'u-owner', ${ownerId})`.execute(raw);
-    const en = await call("PUT", `${base}/extensions/fake-im`, { enabled: true });
-    expect(en.status, JSON.stringify(en.json)).toBe(200);
-    const ch = await call("POST", `${base}/channels`, {
-      plugin: "fake-im",
-      name: "Bot",
-      agentId: (ag.json.agent as { id: string }).id,
-      config: {
-        platformUrl: im.url,
-        appId: "cli_dualhook",
-        appSecret: "cli_dualhook-secret-5e6f",
-        webhookToken: TOKEN,
-      },
-    });
-    expect(ch.status, JSON.stringify(ch.json)).toBe(201);
-    const connId = (ch.json.channel as { id: string }).id;
+    const { connId, login, switchToWebhook } = await createWebhookOrg(
+      "owner",
+      "cli_dualhook",
+      TOKEN,
+    );
     const [, gateway] = h.replicas;
 
     // Long connection first (default mode), held by the gateway replica
     const stream = await waitFor(async () => im.active(connId)[0], 15_000, "long connection");
     expect(stream.pid).toBe(gateway.pid);
 
-    const sw = await call("PATCH", `${base}/channels/${connId}`, { inboundMode: "webhook" });
+    const sw = await switchToWebhook();
     expect(sw.status, JSON.stringify(sw.json)).toBe(200);
     expect((sw.json.channel as Json).webhookUrl).toBe(
       `https://hooks.example.com/channels/webhook/${connId}`,
@@ -143,16 +167,8 @@ describe("channel webhook inbound (dual replica, api+worker / gateway)", () => {
     await sleep(1000);
     expect(im.active(connId)).toHaveLength(0);
 
-    const body = fakeWebhookEvents([fakeDm("dual-m1", "u-owner", "echo:hello webhook")]);
-    const post = (index: number) =>
-      h.requestTo(index, `/channels/webhook/${connId}`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          [FAKE_WEBHOOK_SIGNATURE_HEADER]: signFakeWebhook(body, TOKEN),
-        },
-        body,
-      });
+    const body = fakeWebhookEvents([fakeDm("dual-m1", login, "echo:hello webhook")]);
+    const post = (index: number) => postWebhook(index, connId, body, TOKEN);
     const acked = await post(1);
     expect(acked.status).toBe(200);
     expect(await acked.text()).toBe("ok");
@@ -178,5 +194,48 @@ describe("channel webhook inbound (dual replica, api+worker / gateway)", () => {
 
     await sleep(1500);
     expect(mine().filter((s) => im.finalText(s) === "hello webhook")).toHaveLength(1);
+  });
+
+  it("one gateway routes signed webhooks and replies for two organizations", async () => {
+    const a = await createWebhookOrg("alice", "cli_hook_alice", "alice-webhook-token-70b3");
+    const b = await createWebhookOrg("bob", "cli_hook_bob", "bob-webhook-token-4ed6");
+    expect(a.orgId).not.toBe(b.orgId);
+    for (const org of [a, b]) {
+      const switched = await org.switchToWebhook();
+      expect(switched.status, JSON.stringify(switched.json)).toBe(200);
+    }
+    const body = (org: typeof a) =>
+      fakeWebhookEvents([fakeDm("shared-message-id", org.login, `echo:reply to ${org.login}`)]);
+
+    const wrong = await postWebhook(1, b.connId, body(b), a.webhookToken);
+    expect(wrong.status).toBe(401);
+    await wrong.text();
+
+    const accepted = await Promise.all(
+      [a, b].map((org) => postWebhook(1, org.connId, body(org), org.webhookToken)),
+    );
+    for (const res of accepted) {
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe("ok");
+    }
+    for (const org of [a, b]) {
+      const reply = await waitFor(
+        async () =>
+          im.sent.find((s) => s.appId === org.appId && im.finalText(s) === `reply to ${org.login}`),
+        20_000,
+        `reply to ${org.login}`,
+      );
+      expect(reply.pid).toBe(h.replicas[0].pid);
+    }
+    const replies = await sql<{ org_id: string; text: string }>`
+      SELECT org_id, payload -> 'content' -> 0 ->> 'text' AS text
+      FROM capybara.conversation_events
+      WHERE org_id IN (${a.orgId}, ${b.orgId}) AND type = 'assistant_message'
+      ORDER BY text
+    `.execute(raw);
+    expect(replies.rows).toEqual([
+      { org_id: a.orgId, text: "reply to alice" },
+      { org_id: b.orgId, text: "reply to bob" },
+    ]);
   });
 });

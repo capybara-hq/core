@@ -7,6 +7,7 @@ import { type KernelConfig, KernelConfigSchema } from "../../../src/config/schem
 import { type KernelSchemaDb, kernelDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
 import type { Account } from "../../../src/identity/accounts.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { createLogger } from "../../../src/log.js";
 import { ModelPurposesService } from "../../../src/models/purposes.js";
 import { ProviderRegistry } from "../../../src/runtime/providers.js";
@@ -267,15 +268,17 @@ const eff = async (
     if (!c.ok) throw new Error(`gate ${c.gate}`);
     orgAgent = { version: c.version, definition: c.definition };
   }
-  return effectiveDefinition(deps(), {
-    orgId,
-    parent,
-    parentAgentId,
-    entry,
-    ...depth,
-    ...(tier !== undefined && { tier: tier as "inherit" }),
-    ...(orgAgent !== undefined && { orgAgent }),
-  });
+  return withOrgScope(orgId, () =>
+    effectiveDefinition(deps(), {
+      orgId,
+      parent,
+      parentAgentId,
+      entry,
+      ...depth,
+      ...(tier !== undefined && { tier: tier as "inherit" }),
+      ...(orgAgent !== undefined && { orgAgent }),
+    }),
+  );
 };
 
 describe("resolveRoster / findType", () => {
@@ -659,9 +662,11 @@ describe("effectiveDefinition", () => {
 
   describe("model tiers", () => {
     const map = (tier: string, model = FAKE2, params: Record<string, unknown> = {}) =>
-      k.app
-        .get(ModelPurposesService)
-        .setOrg(orgId, `subagent_${tier}`, { model, params: params as never }, owner.id);
+      withOrgScope(orgId, () =>
+        k.app
+          .get(ModelPurposesService)
+          .setOrg(orgId, `subagent_${tier}`, { model, params: params as never }, owner.id),
+      );
 
     it("the call's tier maps to its purpose; the target's params replace the parent's", async () => {
       await map("fast", FAKE2, { "model-fake.style": "shout" });
@@ -839,9 +844,11 @@ describe("effectiveDefinition", () => {
         subagents: { dispatchable: true },
       });
       const a = await orgAgent(agentDef, 3);
-      await k.app
-        .get(ModelPurposesService)
-        .setOrg(orgId, "subagent_fast", { model: FAKE1, params: {} }, owner.id);
+      await withOrgScope(orgId, () =>
+        k.app
+          .get(ModelPurposesService)
+          .setOrg(orgId, "subagent_fast", { model: FAKE1, params: {} }, owner.id),
+      );
       const parent = def({
         disabledTools: builtinsOff("ReadToolOutput"),
         toolPolicies: { mcp__jira__search: "deny", Bash: "ask", ReadToolOutput: "ask" },

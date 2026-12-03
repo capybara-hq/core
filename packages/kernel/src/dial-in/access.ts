@@ -6,6 +6,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, currentScope, withOrgScope } from "../infra/database/org-scope.js";
 import { DialInRelay, type DialInRequestOptions } from "./relay.js";
 
 /** What opens streams on the machine sockets this process holds (`DialInGateway`). */
@@ -33,22 +34,32 @@ export class DialInAccess {
   ) {}
 
   /**
-   * Whether `deviceId` is a live device (in a live org) whose `devices.provider` is `plugin`, and
-   * `plugin` is enabled in the device's org. Read from PG at every call. The full availability
-   * check (valid org and effective config, `DeviceProviderSelection.isOnInOrg`) runs at the
-   * machine's hello; this one stays below the extension host's module.
+   * The org of a live device served by this provider, if the provider is enabled there.
+   * An org-bound call can only find a device of its own org. Deployment callbacks resolve the
+   * owner from the registered device before entering its org. The full availability check
+   * (valid org and effective config) runs at the machine's hello.
    */
-  async serves(plugin: string, deviceId: string): Promise<boolean> {
-    const row = await this.kdb.db
-      .selectFrom("devices as d")
-      .innerJoin("orgs as o", "o.id", "d.org_id")
-      .select(["d.org_id", "d.provider"])
-      .where("d.id", "=", deviceId)
-      .where("d.deleted_at", "is", null)
-      .where("o.deleted_at", "is", null)
-      .executeTakeFirst();
-    if (!row || row.provider !== plugin) return false;
-    return isExtensionEnabled(this.kdb.db, row.org_id, plugin);
+  async servedOrg(plugin: string, deviceId: string): Promise<string | undefined> {
+    const scope = currentScope();
+    const find = () =>
+      this.kdb.db
+        .selectFrom("devices as d")
+        .innerJoin("orgs as o", "o.id", "d.org_id")
+        .select("d.org_id")
+        .where("d.id", "=", deviceId)
+        .where("d.provider", "=", plugin)
+        .where("d.deleted_at", "is", null)
+        .where("o.deleted_at", "is", null);
+    const device =
+      scope?.kind === "org"
+        ? await find().where("d.org_id", "=", scope.orgId).executeTakeFirst()
+        : await asPlatform("resolve the device served by a dial-in provider", () =>
+            find().executeTakeFirst(),
+          );
+    if (device === undefined) return undefined;
+    const orgId = device.org_id;
+    const enabled = await withOrgScope(orgId, () => isExtensionEnabled(this.kdb.db, orgId, plugin));
+    return enabled ? orgId : undefined;
   }
 
   /** {@link DialInRelay.request} with only the options an extension may pass. */

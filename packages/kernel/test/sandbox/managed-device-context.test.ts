@@ -192,14 +192,16 @@ async function seed(opts: { project?: string } = {}) {
       }),
     })
     .execute();
-  await k.app.get(TransactionHost).run(async () => {
-    await k.app
-      .get(PermissionAuthorityLock)
-      .acquire({ orgId: s.orgId, deviceId }, { kind: "write", level: "device" });
-    await k.app
-      .get(PermissionRuntimeReports)
-      .recordSupport(deviceId, PROVIDER, "test-1", REPORTS.both);
-  });
+  await withOrgScope(s.orgId, () =>
+    k.app.get(TransactionHost).run(async () => {
+      await k.app
+        .get(PermissionAuthorityLock)
+        .acquire({ orgId: s.orgId, deviceId }, { kind: "write", level: "device" });
+      await k.app
+        .get(PermissionRuntimeReports)
+        .recordSupport(deviceId, PROVIDER, "test-1", REPORTS.both);
+    }),
+  );
   await db
     .updateTable("conversations")
     .set({ device_id: deviceId, permission_profile: "request-approval" })
@@ -613,7 +615,9 @@ describe("managed device context writer in the real common.ts route", () => {
   it("a revoked execution keeps its identity and records nothing", async () => {
     const f = await seed();
     // another execution claims the run: this claim's writes are fenced off
-    await k.app.get(RunExecution).claim(f.conversationId, f.runId, randomUUID());
+    await withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).claim(f.conversationId, f.runId, randomUUID()),
+    );
     const err = await failure(call(f));
     expect(err).toBeInstanceOf(ExecutionRevoked);
     expect(order).toEqual([]);
@@ -948,16 +952,18 @@ describe("cloud installed evidence in the real lifecycle", () => {
       .select(["report", "observed_at"])
       .where("device_id", "=", f.deviceId)
       .executeTakeFirstOrThrow();
-    const recorded = await runOutsideTransaction(() =>
-      k.app
-        .get(PermissionInstanceWrites)
-        .recordSupport(
-          f.orgId,
-          f.deviceId,
-          stale,
-          { provider: CLOUD, version: "v1", report: REPORTS["full-only"] },
-          new AbortController().signal,
-        ),
+    const recorded = await withOrgScope(f.orgId, () =>
+      runOutsideTransaction(() =>
+        k.app
+          .get(PermissionInstanceWrites)
+          .recordSupport(
+            f.orgId,
+            f.deviceId,
+            stale,
+            { provider: CLOUD, version: "v1", report: REPORTS["full-only"] },
+            new AbortController().signal,
+          ),
+      ),
     );
     expect(recorded).toBe(false);
     expect(

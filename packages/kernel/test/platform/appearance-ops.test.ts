@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import {
@@ -60,6 +61,8 @@ const ctxOf = (accountId: string): OperationContext => ({
 });
 
 const parse = (id: string, input: unknown) => op(id).input.parse(input);
+const asSuperAdmin = <T>(call: () => T) =>
+  asPlatform("test super admin appearance operations", call);
 
 describe("suggested appearance operations", () => {
   it("both operations are confirmed and never rememberable", () => {
@@ -81,15 +84,15 @@ describe("suggested appearance operations", () => {
   it("the dry run is the preview", async () => {
     const ctx = ctxOf(env.rootId);
     const input = parse(PLATFORM_OP, { itemId });
-    expect(await op(PLATFORM_OP).precheck?.(input, ctx)).toEqual({ ok: true });
-    const card = await op(PLATFORM_OP).summary?.(input, ctx);
+    expect(await asSuperAdmin(() => op(PLATFORM_OP).precheck?.(input, ctx))).toEqual({ ok: true });
+    const card = await asSuperAdmin(() => op(PLATFORM_OP).summary?.(input, ctx));
     expect(card?.en).toContain("shell.brand");
     expect(card?.en).toContain("conversation.empty");
     expect(card?.en).toContain("Look");
     expect(card?.zh).toContain("外观");
     // the card and the precheck wrote nothing
     expect(await platformRows(env)).toEqual({});
-    const result = await op(PLATFORM_OP).run(input, ctx);
+    const result = await asSuperAdmin(() => op(PLATFORM_OP).run(input, ctx));
     expect(result).toMatchObject({ theme: { from: null, to: themeId } });
     expect(await platformRows(env)).toEqual({
       uiTheme: { id: themeId },
@@ -115,17 +118,22 @@ describe("suggested appearance operations", () => {
     const orgCtx = ctxOf(env.bossId);
     const orgInput = parse(ORG_OP, { extension: LOOK });
     // the platform already uses the suggestion, so an org that follows it pins nothing
-    await op(ORG_OP).summary?.(orgInput, orgCtx);
+    await withOrgScope(orgCtx.orgId, () => op(ORG_OP).summary?.(orgInput, orgCtx));
     expect(await orgRows(env, env.orgId)).toEqual({});
-    await op(ORG_OP).run(orgInput, orgCtx);
+    await withOrgScope(orgCtx.orgId, () => op(ORG_OP).run(orgInput, orgCtx));
     expect(await orgRows(env, env.orgId)).toEqual({});
   });
 
   it("the precheck refuses a theme that cannot be set, before any card", async () => {
     await setThemeScope(env, themeId, "optional");
-    const r = await op(PLATFORM_OP).precheck?.(parse(PLATFORM_OP, { itemId }), ctxOf(env.rootId));
+    const r = await asSuperAdmin(() =>
+      op(PLATFORM_OP).precheck?.(parse(PLATFORM_OP, { itemId }), ctxOf(env.rootId)),
+    );
     expect(r).toMatchObject({ ok: false, code: "theme.not_available" });
-    const o = await op(ORG_OP).precheck?.(parse(ORG_OP, { extension: LOOK }), ctxOf(env.bossId));
+    const orgCtx = ctxOf(env.bossId);
+    const o = await withOrgScope(orgCtx.orgId, () =>
+      op(ORG_OP).precheck?.(parse(ORG_OP, { extension: LOOK }), orgCtx),
+    );
     expect(o).toMatchObject({ ok: false, code: "theme.not_available" });
     expect(await platformRows(env)).toEqual({});
   });

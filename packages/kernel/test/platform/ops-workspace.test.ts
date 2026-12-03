@@ -888,17 +888,15 @@ describe("platform", () => {
     try {
       for (const k of cases) {
         await setDeployment(env, { devicesOutsideSandbox: { permission: k.platform } });
-        await settings.update(
-          env.orgId,
-          { outsideSandbox: k.org, deviceNetwork: k.net },
-          env.rootId,
+        await withOrgScope(env.orgId, () =>
+          settings.update(env.orgId, { outsideSandbox: k.org, deviceNetwork: k.net }, env.rootId),
         );
         const out = (await run("platform.me", {}, c)) as {
           sandbox: { enabled: boolean; mode: string; network: string };
         };
         const policy = effectiveDevicePolicy(
           await readDeploymentDevicePolicy(env.db, config),
-          await settings.get(env.orgId),
+          await withOrgScope(env.orgId, () => settings.get(env.orgId)),
           null,
         );
         const label = JSON.stringify(k);
@@ -911,7 +909,9 @@ describe("platform", () => {
       }
     } finally {
       keys.mockRestore();
-      await settings.update(env.orgId, { outsideSandbox: null, deviceNetwork: null }, env.rootId);
+      await withOrgScope(env.orgId, () =>
+        settings.update(env.orgId, { outsideSandbox: null, deviceNetwork: null }, env.rootId),
+      );
     }
   });
 

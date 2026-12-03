@@ -354,7 +354,9 @@ describe("run-orphan-check", () => {
 
     expect(await check()).toEqual({ runningRepaired: 0, queuedReadded: 1 });
     expect(errors.map((e) => e.msg)).toContain("queued run without a job: the queue lost jobs");
-    const attention = await k.app.get(AdminOverviewService).attention();
+    const attention = await asPlatform("Test the super admin attention overview", () =>
+      k.app.get(AdminOverviewService).attention(),
+    );
     expect(attention.queue).toEqual([
       { kind: "queue_lost_jobs", count: 1, lastAt: expect.any(String) },
     ]);

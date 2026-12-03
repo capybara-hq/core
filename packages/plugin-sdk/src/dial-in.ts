@@ -254,7 +254,7 @@ export function decodeDialInStreamData(message: Uint8Array): {
 export interface DialInHandler {
   /**
    * Called on the gateway replica holding the socket, after the kernel authenticated it.
-   * `connection` names the machine and the connection the hello arrived on.
+   * `connection` names the authenticated organization, machine and connection.
    */
   onHello(
     deviceId: string,
@@ -275,8 +275,10 @@ export interface DialInHandler {
   ): void;
 }
 
-/** Which machine and which of its connections a {@link DialInHandler} call is about. */
+/** The authenticated identity for a {@link DialInHandler} call. */
 export interface DialInConnectionInfo {
+  /** The organization resolved from the device credential. Use it to own the first hello row. */
+  orgId: string;
   /**
    * The kernel's id of the signed-in machine (its credential): a machine signing in again to the
    * same device, or another machine replacing it, gets another id.

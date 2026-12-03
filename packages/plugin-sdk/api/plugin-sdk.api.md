@@ -1537,6 +1537,7 @@ export interface DialInChannel {
 export interface DialInConnectionInfo {
     connectionId: string;
     machineId: string;
+    orgId: string;
 }
 
 // @public

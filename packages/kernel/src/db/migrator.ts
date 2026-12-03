@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { type QueryExecutorProvider, sql } from "kysely";
 import pg from "pg";
 import { assertExtensionSchemaOwner, assertExtensionSession } from "./extension-db.js";
+import { EXTENSION_RLS_PREDICATE } from "./extension-rls-predicate.js";
 import { pgConnectOptions } from "./pool.js";
 
 /** 迁移文件名：`NNNN_<snake_desc>.sql`（其他文件忽略）。 */
@@ -14,16 +15,6 @@ export interface MigrationOwner {
   schema: string;
   dir: string;
 }
-
-// Keep this local to each extension schema so its login never needs USAGE on capybara.
-const extensionRlsPredicate = `
-  create or replace function rls_admits(row_org text) returns boolean
-  language sql stable parallel safe as $$
-    select coalesce(pg_catalog.current_setting('capybara.rls', true), '') <> 'enforce'
-        or pg_catalog.current_setting('capybara.scope', true) = 'platform'
-        or row_org = pg_catalog.current_setting('capybara.org_id', true)
-  $$
-`;
 
 const ident = (s: string) => `"${s.replaceAll('"', '""')}"`;
 const num = (name: string) => Number.parseInt(name.slice(0, 4), 10);
@@ -67,9 +58,10 @@ async function migrationFiles(dir: string) {
 }
 
 // Use the effective login on the actual connection, including when a URL sets a role.
+// Roles are cluster-wide, so the schema owner in this database identifies a split installation.
 const kernelMigrationPrivileges = `
   select pg_catalog.has_database_privilege(current_user, current_database(), 'CREATE') as can_create,
-         exists (select from pg_catalog.pg_roles where rolname = 'capybara_owner') as has_owner_role,
+         coalesce(n.nspowner = pg_catalog.to_regrole('capybara_owner'), false) as split_identity,
          current_user = pg_catalog.pg_get_userbyid(n.nspowner) as owns_schema
     from (values ('capybara'::name)) as target(schema_name)
     left join pg_catalog.pg_namespace n on n.nspname = target.schema_name
@@ -77,7 +69,7 @@ const kernelMigrationPrivileges = `
 
 type KernelMigrationPrivileges = {
   can_create: boolean;
-  has_owner_role: boolean;
+  split_identity: boolean;
   owns_schema: boolean | null;
 };
 
@@ -86,7 +78,7 @@ export async function canMigrateKernel(db: QueryExecutorProvider): Promise<boole
     rows: [privileges],
   } = await sql.raw<KernelMigrationPrivileges>(kernelMigrationPrivileges).execute(db);
   if (privileges === undefined) throw new Error("Could not read kernel migration privileges");
-  return privileges.can_create && (privileges.owns_schema ?? !privileges.has_owner_role);
+  return privileges.can_create && (privileges.owns_schema ?? true);
 }
 
 const migrateHint =
@@ -222,7 +214,7 @@ export async function migrate(
       const {
         rows: [privileges],
       } = await client.query<KernelMigrationPrivileges>(kernelMigrationPrivileges);
-      if (privileges?.has_owner_role && !privileges.owns_schema) {
+      if (privileges?.split_identity && !privileges.owns_schema) {
         throw new Error(`The migration login must own the capybara schema. ${migrateHint}`);
       }
     }
@@ -265,7 +257,7 @@ export async function migrate(
           await client.query(`select pg_catalog.set_config('capybara.scope', 'platform', true),
             pg_catalog.set_config('capybara.org_id', '', true),
             pg_catalog.set_config('capybara.rls', 'off', true)`);
-          if (applied.length === 0) await client.query(extensionRlsPredicate);
+          if (applied.length === 0) await client.query(EXTENSION_RLS_PREDICATE);
         }
         await client.query(f.content);
         await client.query(`insert into ${table} (name, checksum) values ($1, $2)`, [

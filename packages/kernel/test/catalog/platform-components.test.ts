@@ -14,6 +14,7 @@ import {
   scopeOrgJobId,
 } from "../../src/catalog/scope-sync.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { outboxJobOptions } from "../../src/infra/outbox/registry.js";
@@ -739,9 +740,13 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
     // the item job (as the worker runs it): its chunk rows wait while adds fail
     const jobId = `scope-item-${itemId}-x1`;
     const sync = env.k.app.get(PluginScopeSync);
-    await sync.process({ kind: "item", itemId }, { jobId, finalAttempt: false });
+    await asPlatform("Run the deployment-wide plugin scope job", () =>
+      sync.process({ kind: "item", itemId }, { jobId, finalAttempt: false }),
+    );
     // redelivered: the same chunk ids, deduped
-    await sync.process({ kind: "item", itemId }, { jobId, finalAttempt: false });
+    await asPlatform("Run the deployment-wide plugin scope job", () =>
+      sync.process({ kind: "item", itemId }, { jobId, finalAttempt: false }),
+    );
     const all = await liveOrgIds();
     const chunks = await owed();
     // two orgs per chunk in these tests, every live org in exactly one chunk, ids after the item's

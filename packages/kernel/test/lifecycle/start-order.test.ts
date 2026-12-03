@@ -23,6 +23,7 @@ import {
 } from "../../src/sandbox/permission-config-publication.js";
 import { SLOW_GATES_KEY, type SlowGates } from "../fixtures/plugins/slow/index.js";
 import { lifePkg } from "../helpers/plugin-packages.js";
+import { prepareRlsTestConfig } from "../helpers/runs.js";
 
 /**
  * Start order (nest kernel spec §4): nothing is served before the bootstrap step and the extension
@@ -213,12 +214,14 @@ describe("start order", () => {
     g[SLOW_GATES_KEY].set(key, slow);
     try {
       const starting = startKernelApp(
-        cfg({
-          http: { port },
-          packages: { npmRegistry: registry.url },
-          extensions: [SLOW],
-          extensionConfig: { slow: { key } },
-        }),
+        await prepareRlsTestConfig(
+          cfg({
+            http: { port },
+            packages: { npmRegistry: registry.url },
+            extensions: [SLOW],
+            extensionConfig: { slow: { key } },
+          }),
+        ),
         {
           env: {},
           logger: silent(),
@@ -258,12 +261,15 @@ describe("start order", () => {
     const registry = await gatedRegistry(Promise.resolve());
     const baseline = await redisClients();
     await expect(
-      createKernelApp(cfg({ packages: { npmRegistry: registry.url } }), {
-        env: {},
-        logger: silent(),
-        bootstrap: { dir: bootstrapDir },
-        bootstrapManifest: manifest(ABSENT),
-      }),
+      createKernelApp(
+        await prepareRlsTestConfig(cfg({ packages: { npmRegistry: registry.url } })),
+        {
+          env: {},
+          logger: silent(),
+          bootstrap: { dir: bootstrapDir },
+          bootstrapManifest: manifest(ABSENT),
+        },
+      ),
     ).rejects.toMatchObject({ code: "bootstrap.download_failed" });
     expect(await eventually(async () => (await redisClients()) === baseline)).toBe(true);
     expect(await eventually(async () => (await kernelPgConnections()) === 0)).toBe(true);
@@ -273,12 +279,17 @@ describe("start order", () => {
     const port = await freePort();
     const registry = await gatedRegistry(Promise.resolve());
     await expect(
-      startKernelApp(cfg({ http: { port }, packages: { npmRegistry: registry.url } }), {
-        env: {},
-        logger: silent(),
-        bootstrap: { dir: bootstrapDir },
-        bootstrapManifest: manifest(ABSENT),
-      }),
+      startKernelApp(
+        await prepareRlsTestConfig(
+          cfg({ http: { port }, packages: { npmRegistry: registry.url } }),
+        ),
+        {
+          env: {},
+          logger: silent(),
+          bootstrap: { dir: bootstrapDir },
+          bootstrapManifest: manifest(ABSENT),
+        },
+      ),
     ).rejects.toMatchObject({ code: "bootstrap.download_failed" });
     expect(await canConnect(port)).toBe(false);
   });
@@ -286,7 +297,10 @@ describe("start order", () => {
 
 it("postcommit-bootstrap-failure-keeps-activation", async () => {
   const initial = cfg({ roles: ["api"], extensions: [], devices: { outsideSandbox: "allowed" } });
-  const seed = await createKernelApp(initial, { env: {}, logger: silent() });
+  const seed = await createKernelApp(await prepareRlsTestConfig(initial), {
+    env: {},
+    logger: silent(),
+  });
   await seed.get(KernelDb).deleteFrom("permission_config_publication").execute();
   await seed.get(PermissionConfigPublication).initialize();
   await closeKernelApp(seed);
@@ -297,7 +311,7 @@ it("postcommit-bootstrap-failure-keeps-activation", async () => {
   const records: string[] = [];
   const logger = createLogger("info", { write: (line) => records.push(line) });
   const activation = { expectedActiveHash: permissionConfigFingerprint(initial) };
-  const app = await buildKernelApp(next, {
+  const app = await buildKernelApp(await prepareRlsTestConfig(next), {
     env: {},
     logger,
     permissionConfigActivation: activation,
@@ -327,7 +341,7 @@ it("postcommit-bootstrap-failure-keeps-activation", async () => {
 
 it("explicit CAS conflict fails before extension or role startup", async () => {
   const next = cfg({ roles: ["api"], extensions: [], devices: { outsideSandbox: "allowed" } });
-  const app = await buildKernelApp(next, {
+  const app = await buildKernelApp(await prepareRlsTestConfig(next), {
     env: {},
     logger: silent(),
     permissionConfigActivation: { expectedActiveHash: "0".repeat(64) },

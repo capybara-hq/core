@@ -8,6 +8,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
 import type { OrgsService } from "../../src/orgs/orgs.service.js";
@@ -108,6 +109,21 @@ const def = (over: Partial<AgentDefinition> = {}): AgentDefinition =>
     ...over,
   });
 
+/** Direct service calls use the organization scope normally bound by the HTTP guard. */
+function agentsIn(orgId: string) {
+  const scoped =
+    <Args extends unknown[], Result>(call: (orgId: string, ...args: Args) => Result) =>
+    (...args: Args) =>
+      withOrgScope(orgId, () => call.call(agents, orgId, ...args));
+  return {
+    create: scoped(agents.create),
+    update: scoped(agents.update),
+    get: scoped(agents.get),
+    listVisible: scoped(agents.listVisible),
+    softDelete: scoped(agents.softDelete),
+  };
+}
+
 describe("AgentDefinitionSchema", () => {
   it("填默认值", () => {
     expect(def()).toEqual({
@@ -160,7 +176,7 @@ describe("AgentDefinitionSchema", () => {
 describe("AgentsService 版本", () => {
   it("创建后版本为 1；只改 visibility 不产生新版本；改 instructions 版本变 2，旧版本仍可读", async () => {
     const { orgId, owner } = await orgWith({});
-    const { agent, warnings } = await agents.create(orgId, owner.id, {
+    const { agent, warnings } = await agentsIn(orgId).create(owner.id, {
       definition: def({ instructions: "v1" }),
       visibility: "private",
     });
@@ -174,24 +190,32 @@ describe("AgentsService 版本", () => {
     });
     expect(agent.definition.instructions).toBe("v1");
 
-    const vis = await agents.update(orgId, agent.id, owner.id, { visibility: "org" });
+    const vis = await agentsIn(orgId).update(agent.id, owner.id, { visibility: "org" });
     expect(vis.agent.currentVersion).toBe(1);
     expect(vis.agent.visibility).toBe("org");
 
-    const same = await agents.update(orgId, agent.id, owner.id, {
+    const same = await agentsIn(orgId).update(agent.id, owner.id, {
       definition: def({ instructions: "v1" }),
     });
     expect(same.agent.currentVersion).toBe(1);
 
-    const v2 = await agents.update(orgId, agent.id, owner.id, {
+    const v2 = await agentsIn(orgId).update(agent.id, owner.id, {
       definition: def({ instructions: "v2" }),
     });
     expect(v2.agent.currentVersion).toBe(2);
     expect(v2.agent.definition.instructions).toBe("v2");
-    expect((await agents.getVersion(agent.id, 1)).definition.instructions).toBe("v1");
-    expect((await agents.getVersion(agent.id, 2)).definition.instructions).toBe("v2");
-    expect((await agents.listVersions(agent.id)).map((v) => v.version)).toEqual([2, 1]);
-    expect(await codeOf(agents.getVersion(agent.id, 3))).toBe("agent.not_found");
+    expect(
+      (await withOrgScope(orgId, () => agents.getVersion(agent.id, 1))).definition.instructions,
+    ).toBe("v1");
+    expect(
+      (await withOrgScope(orgId, () => agents.getVersion(agent.id, 2))).definition.instructions,
+    ).toBe("v2");
+    expect(
+      (await withOrgScope(orgId, () => agents.listVersions(agent.id))).map((v) => v.version),
+    ).toEqual([2, 1]);
+    expect(await codeOf(withOrgScope(orgId, () => agents.getVersion(agent.id, 3)))).toBe(
+      "agent.not_found",
+    );
 
     const audits = await db
       .selectFrom("audit_events")
@@ -212,12 +236,12 @@ describe("AgentsService 版本", () => {
 
   it("兜底与主模型同一供应商 → warnings 含 fallback_same_provider（不拒绝）", async () => {
     const { orgId, owner } = await orgWith({});
-    const same = await agents.create(orgId, owner.id, {
+    const same = await agentsIn(orgId).create(owner.id, {
       definition: def({ fallback: { provider: "model-fake", model: "fake-2" } }),
       visibility: "private",
     });
     expect(same.warnings).toEqual(["fallback_same_provider"]);
-    const other = await agents.create(orgId, owner.id, {
+    const other = await agentsIn(orgId).create(owner.id, {
       definition: def({ fallback: { provider: "model-fake-b", model: "b-1" } }),
       visibility: "private",
     });
@@ -228,7 +252,7 @@ describe("AgentsService 版本", () => {
     const { orgId, owner } = await orgWith({});
     expect(
       await codeOf(
-        agents.create(orgId, owner.id, {
+        agentsIn(orgId).create(owner.id, {
           definition: def({ model: { provider: "model-fake", model: "nope" } }),
           visibility: "private",
         }),
@@ -236,19 +260,19 @@ describe("AgentsService 版本", () => {
     ).toBe("agent.model_unavailable");
     expect(
       await codeOf(
-        agents.create(orgId, owner.id, {
+        agentsIn(orgId).create(owner.id, {
           definition: def({ fallback: { provider: "missing", model: "x" } }),
           visibility: "private",
         }),
       ),
     ).toBe("agent.model_unavailable");
-    const { agent } = await agents.create(orgId, owner.id, {
+    const { agent } = await agentsIn(orgId).create(owner.id, {
       definition: def(),
       visibility: "private",
     });
     expect(
       await codeOf(
-        agents.update(orgId, agent.id, owner.id, {
+        agentsIn(orgId).update(agent.id, owner.id, {
           definition: def({ model: { provider: "model-fake-b", model: "b-9" } }),
         }),
       ),
@@ -268,7 +292,7 @@ describe("AgentsService 版本", () => {
     };
     // model-fake 不声明 effort=max（档位集合不同）；model-fake-b 声明五档
     const bad = await details(
-      agents.create(orgId, owner.id, {
+      agentsIn(orgId).create(owner.id, {
         definition: def({
           modelParams: { effort: "max" },
           fallback: { provider: "model-fake-b", model: "b-1" },
@@ -281,7 +305,7 @@ describe("AgentsService 版本", () => {
     expect(bad.details).toEqual([{ path: "modelParams.effort", message: expect.any(String) }]);
 
     // 同一个值放在兜底参数里合法：兜底只按兜底模型的声明校验
-    const { agent } = await agents.create(orgId, owner.id, {
+    const { agent } = await agentsIn(orgId).create(owner.id, {
       definition: def({
         fallback: { provider: "model-fake-b", model: "b-1" },
         fallbackParams: { effort: "max", "model-fake-b.mode": "fancy" },
@@ -295,7 +319,7 @@ describe("AgentsService 版本", () => {
 
     // 兜底参数不合法 / 未知键 → 逐键点名；update 同样校验，且不产生新版本
     const badFallback = await details(
-      agents.update(orgId, agent.id, owner.id, {
+      agentsIn(orgId).update(agent.id, owner.id, {
         definition: def({
           fallback: { provider: "model-fake-b", model: "b-1" },
           fallbackParams: { effort: "huge", "model-fake-b.nope": 1 },
@@ -309,7 +333,7 @@ describe("AgentsService 版本", () => {
     ]);
     // 没有兜底模型时 fallbackParams 必须为空
     const orphan = await details(
-      agents.update(orgId, agent.id, owner.id, {
+      agentsIn(orgId).update(agent.id, owner.id, {
         definition: def({ fallbackParams: { effort: "low" } }),
       }),
     );
@@ -317,18 +341,18 @@ describe("AgentsService 版本", () => {
     expect(orphan.details).toEqual([
       { path: "fallbackParams.effort", message: expect.any(String) },
     ]);
-    expect((await agents.get(orgId, agent.id, owner.id)).currentVersion).toBe(1);
+    expect((await agentsIn(orgId).get(agent.id, owner.id)).currentVersion).toBe(1);
   });
 
   it("访客不能创建；memberIds 必须是组织成员", async () => {
     const { orgId, guest, owner } = await orgWith({ guest: "guest" });
     expect(
-      await codeOf(agents.create(orgId, guest.id, { definition: def(), visibility: "org" })),
+      await codeOf(agentsIn(orgId).create(guest.id, { definition: def(), visibility: "org" })),
     ).toBe("forbidden");
     const outsider = await account();
     expect(
       await codeOf(
-        agents.create(orgId, owner.id, {
+        agentsIn(orgId).create(owner.id, {
           definition: def(),
           visibility: "members",
           memberIds: [outsider.id],
@@ -373,7 +397,7 @@ describe("AgentsService 可见性", () => {
       unlisted: "member",
     });
     const other = await orgWith({ m: "member" });
-    const { agent } = await agents.create(o.orgId, o.author.id, {
+    const { agent } = await agentsIn(o.orgId).create(o.author.id, {
       definition: def(),
       visibility: vis,
       ...(vis === "members" && { memberIds: [o.listed.id] }),
@@ -388,58 +412,63 @@ describe("AgentsService 可见性", () => {
     };
     const who = viewers[viewer].id;
     if (visible) {
-      expect((await agents.get(o.orgId, agent.id, who)).id).toBe(agent.id);
+      expect((await agentsIn(o.orgId).get(agent.id, who)).id).toBe(agent.id);
     } else {
-      expect(await codeOf(agents.get(o.orgId, agent.id, who))).toBe("agent.not_found");
+      expect(await codeOf(agentsIn(o.orgId).get(agent.id, who))).toBe("agent.not_found");
     }
-    const listed = (await agents.listVisible(o.orgId, who)).map((a: AgentView) => a.id);
+    const listed = (await agentsIn(o.orgId).listVisible(who)).map((a: AgentView) => a.id);
     expect(listed.includes(agent.id)).toBe(visible);
   });
 
   it("members 可见性回显 memberIds；其他可见性为 null", async () => {
     const o = await orgWith({ a: "member" });
-    const { agent } = await agents.create(o.orgId, o.owner.id, {
+    const { agent } = await agentsIn(o.orgId).create(o.owner.id, {
       definition: def(),
       visibility: "members",
       memberIds: [o.a.id],
     });
     expect(agent.memberIds).toEqual([o.a.id]);
-    const up = await agents.update(o.orgId, agent.id, o.owner.id, { visibility: "org" });
+    const up = await agentsIn(o.orgId).update(agent.id, o.owner.id, { visibility: "org" });
     expect(up.agent.memberIds).toBeNull();
   });
 
   it("服务令牌视角（viewer = null）只看到 visibility=org 的 agent", async () => {
     const o = await orgWith({});
-    const pub = await agents.create(o.orgId, o.owner.id, { definition: def(), visibility: "org" });
-    await agents.create(o.orgId, o.owner.id, { definition: def(), visibility: "private" });
-    expect((await agents.listVisible(o.orgId, null)).map((a) => a.id)).toEqual([pub.agent.id]);
+    const pub = await agentsIn(o.orgId).create(o.owner.id, {
+      definition: def(),
+      visibility: "org",
+    });
+    await agentsIn(o.orgId).create(o.owner.id, { definition: def(), visibility: "private" });
+    expect((await agentsIn(o.orgId).listVisible(null)).map((a) => a.id)).toEqual([pub.agent.id]);
   });
 
   it("软删除后不可见", async () => {
     const o = await orgWith({});
-    const { agent } = await agents.create(o.orgId, o.owner.id, {
+    const { agent } = await agentsIn(o.orgId).create(o.owner.id, {
       definition: def(),
       visibility: "org",
     });
-    await agents.softDelete(o.orgId, agent.id, o.owner.id);
-    expect(await codeOf(agents.get(o.orgId, agent.id, o.owner.id))).toBe("agent.not_found");
-    expect(await agents.listVisible(o.orgId, o.owner.id)).toEqual([]);
-    expect(await codeOf(agents.softDelete(o.orgId, agent.id, o.owner.id))).toBe("agent.not_found");
+    await agentsIn(o.orgId).softDelete(agent.id, o.owner.id);
+    expect(await codeOf(agentsIn(o.orgId).get(agent.id, o.owner.id))).toBe("agent.not_found");
+    expect(await agentsIn(o.orgId).listVisible(o.owner.id)).toEqual([]);
+    expect(await codeOf(agentsIn(o.orgId).softDelete(agent.id, o.owner.id))).toBe(
+      "agent.not_found",
+    );
   });
 });
 
 describe("AgentsService 修改权限（锁内复核）", () => {
   it("非负责人的 member 改别人的 agent → forbidden；admin 可以", async () => {
     const o = await orgWith({ author: "member", m: "member", adm: "admin" });
-    const { agent } = await agents.create(o.orgId, o.author.id, {
+    const { agent } = await agentsIn(o.orgId).create(o.author.id, {
       definition: def(),
       visibility: "org",
     });
-    expect(await codeOf(agents.update(o.orgId, agent.id, o.m.id, { visibility: "private" }))).toBe(
-      "forbidden",
-    );
-    expect(await codeOf(agents.softDelete(o.orgId, agent.id, o.m.id))).toBe("forbidden");
-    const r = await agents.update(o.orgId, agent.id, o.adm.id, {
+    expect(
+      await codeOf(agentsIn(o.orgId).update(agent.id, o.m.id, { visibility: "private" })),
+    ).toBe("forbidden");
+    expect(await codeOf(agentsIn(o.orgId).softDelete(agent.id, o.m.id))).toBe("forbidden");
+    const r = await agentsIn(o.orgId).update(agent.id, o.adm.id, {
       definition: def({ name: "Renamed" }),
     });
     expect(r.agent.currentVersion).toBe(2);
@@ -448,29 +477,29 @@ describe("AgentsService 修改权限（锁内复核）", () => {
 
   it("负责人被移出组织后再改 → forbidden", async () => {
     const o = await orgWith({ author: "member" });
-    const { agent } = await agents.create(o.orgId, o.author.id, {
+    const { agent } = await agentsIn(o.orgId).create(o.author.id, {
       definition: def(),
       visibility: "org",
     });
     await members.remove(o.orgId, o.author.id, o.owner.id);
     expect(
-      await codeOf(agents.update(o.orgId, agent.id, o.author.id, { visibility: "private" })),
+      await codeOf(agentsIn(o.orgId).update(agent.id, o.author.id, { visibility: "private" })),
     ).toBe("forbidden");
   });
 
   it("负责人被降为访客后不能再改；其他组织的 agent → agent.not_found", async () => {
     const o = await orgWith({ author: "member" });
     const other = await orgWith({});
-    const { agent } = await agents.create(o.orgId, o.author.id, {
+    const { agent } = await agentsIn(o.orgId).create(o.author.id, {
       definition: def(),
       visibility: "org",
     });
     await members.changeRole(o.orgId, o.author.id, "guest", o.owner.id);
     expect(
-      await codeOf(agents.update(o.orgId, agent.id, o.author.id, { visibility: "private" })),
+      await codeOf(agentsIn(o.orgId).update(agent.id, o.author.id, { visibility: "private" })),
     ).toBe("forbidden");
     expect(
-      await codeOf(agents.update(other.orgId, agent.id, other.owner.id, { visibility: "org" })),
+      await codeOf(agentsIn(other.orgId).update(agent.id, other.owner.id, { visibility: "org" })),
     ).toBe("agent.not_found");
   });
 });

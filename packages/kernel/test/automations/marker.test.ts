@@ -448,9 +448,11 @@ describe("the schedule marker", () => {
     expect(calls).toHaveLength(1);
     const c = calls[0] as Extract<ConversationEvent, { type: "model_call" }>;
     const info = (
-      await k.app
-        .get(ProviderRegistry)
-        .resolve(snap.orgId, { provider: c.payload.provider, model: c.payload.model })
+      await withOrgScope(snap.orgId, () =>
+        k.app
+          .get(ProviderRegistry)
+          .resolve(snap.orgId, { provider: c.payload.provider, model: c.payload.model }),
+      )
     ).info;
     const out = reconstructRequest(snap, c.seq, { model: info });
     expect(out.drift).toEqual([]);

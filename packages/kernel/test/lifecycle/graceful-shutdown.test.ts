@@ -33,6 +33,7 @@ import {
   eventsOf,
   PW,
   postMessage,
+  prepareRlsTestConfig,
   runConfig,
   runsOf,
   waitFor,
@@ -140,9 +141,11 @@ describe("startKernelApp signal handling", () => {
     const p = fakeProcess();
     try {
       const starting = startKernelApp(
-        runConfig(
-          { pg: pgc.url, redis: rd.url },
-          { extensions: [SLOW], extensionConfig: { slow: { key } } },
+        await prepareRlsTestConfig(
+          runConfig(
+            { pg: pgc.url, redis: rd.url },
+            { extensions: [SLOW], extensionConfig: { slow: { key } } },
+          ),
         ),
         { env: {}, logger: silent() },
         { signals: p.signals, exit: p.exit },
@@ -175,7 +178,9 @@ describe("startKernelApp signal handling", () => {
   it("SIGTERM while a conversation runs: the run stops at a step boundary and goes back to the queue within the budget", async () => {
     const p = fakeProcess();
     const app = await startKernelApp(
-      runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api", "worker"] }),
+      await prepareRlsTestConfig(
+        runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api", "worker"] }),
+      ),
       { env: {}, logger: silent() },
       { signals: p.signals, exit: p.exit },
     );
@@ -215,7 +220,7 @@ describe("startKernelApp signal handling", () => {
   it("an event stream opened after the shutdown began ends at once; readiness answers 503", async () => {
     const p = fakeProcess();
     const app = await startKernelApp(
-      runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api"] }),
+      await prepareRlsTestConfig(runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api"] })),
       { env: {}, logger: silent() },
       { signals: p.signals, exit: p.exit },
     );
@@ -270,7 +275,9 @@ describe("startKernelApp signal handling", () => {
 
   it("in-process event subscriptions still receive events emitted while the runs phase drains", async () => {
     const app = await createKernelApp(
-      runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api", "worker", "gateway"] }),
+      await prepareRlsTestConfig(
+        runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api", "worker", "gateway"] }),
+      ),
       { env: {}, logger: silent() },
     );
     apps.push(app);
@@ -308,10 +315,13 @@ describe("startKernelApp signal handling", () => {
   });
 
   it("listen() after the shutdown began rejects and opens no port", async () => {
-    const app = await createKernelApp(runConfig({ pg: pgc.url, redis: rd.url }), {
-      env: {},
-      logger: silent(),
-    });
+    const app = await createKernelApp(
+      await prepareRlsTestConfig(runConfig({ pg: pgc.url, redis: rd.url })),
+      {
+        env: {},
+        logger: silent(),
+      },
+    );
     apps.push(app);
     const lifecycle = app.get(KernelLifecycle);
     app.get(GracefulShutdown).begin();
@@ -320,10 +330,13 @@ describe("startKernelApp signal handling", () => {
   });
 
   it("a hanging webhooks unsubscribe does not hold the stop beyond its budget", async () => {
-    const app = await createKernelApp(runConfig({ pg: pgc.url, redis: rd.url }), {
-      env: {},
-      logger: silent(),
-    });
+    const app = await createKernelApp(
+      await prepareRlsTestConfig(runConfig({ pg: pgc.url, redis: rd.url })),
+      {
+        env: {},
+        logger: silent(),
+      },
+    );
     apps.push(app);
     const gateway = app.get(GatewayRole) as unknown as {
       unsubscribeWebhooks: () => Promise<void>;
@@ -337,10 +350,13 @@ describe("startKernelApp signal handling", () => {
   it("createKernelApp installs no process-wide handler", async () => {
     const events = ["SIGTERM", "SIGINT", "unhandledRejection", "uncaughtException"] as const;
     const before = events.map((e) => process.listenerCount(e));
-    const app = await createKernelApp(runConfig({ pg: pgc.url, redis: rd.url }), {
-      env: {},
-      logger: silent(),
-    });
+    const app = await createKernelApp(
+      await prepareRlsTestConfig(runConfig({ pg: pgc.url, redis: rd.url })),
+      {
+        env: {},
+        logger: silent(),
+      },
+    );
     apps.push(app);
     expect(events.map((e) => process.listenerCount(e))).toEqual(before);
   });
@@ -348,11 +364,14 @@ describe("startKernelApp signal handling", () => {
 
 it("shutdown-while-authority-blocked drains activation before closing infra", async () => {
   const initial = runConfig({ pg: pgc.url, redis: rd.url }, { extensions: [], roles: ["api"] });
-  const seed = await createKernelApp(initial, { env: {}, logger: silent() });
+  const seed = await createKernelApp(await prepareRlsTestConfig(initial), {
+    env: {},
+    logger: silent(),
+  });
   await closeKernelApp(seed);
   const next = structuredClone(initial);
   next.devices.outsideSandbox = "off";
-  const app = await buildKernelApp(next, {
+  const app = await buildKernelApp(await prepareRlsTestConfig(next), {
     env: {},
     logger: silent(),
     permissionConfigActivation: { expectedActiveHash: permissionConfigFingerprint(initial) },
@@ -431,13 +450,16 @@ it.each(["staged", "commit-ack"])(
       { pg: pgc.url, redis: rd.url },
       { extensions: [], roles: ["api"], devices: { outsideSandbox: "allowed" } },
     );
-    const seed = await createKernelApp(initial, { env: {}, logger: silent() });
+    const seed = await createKernelApp(await prepareRlsTestConfig(initial), {
+      env: {},
+      logger: silent(),
+    });
     await seed.get(KernelDb).deleteFrom("permission_config_publication").execute();
     await seed.get(PermissionConfigPublication).initialize();
     await closeKernelApp(seed);
     const next = structuredClone(initial);
     next.devices.outsideSandbox = "off";
-    const app = await buildKernelApp(next, {
+    const app = await buildKernelApp(await prepareRlsTestConfig(next), {
       env: {},
       logger: silent(),
       permissionConfigActivation: { expectedActiveHash: permissionConfigFingerprint(initial) },

@@ -7,6 +7,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { SettingsService } from "../../src/identity/settings.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxDispatcher } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { createLogger } from "../../src/log.js";
@@ -43,27 +44,28 @@ const activation = () => ({
   activation: { expectedActiveHash: hashA() },
   startup: { signal: new AbortController().signal, remainingMs: () => 30_000 },
 });
-const state = async () => ({
-  publication: await db.selectFrom("permission_config_publication").selectAll().execute(),
-  epochs: await db
-    .selectFrom("permission_authority_epochs")
-    .selectAll()
-    .orderBy("kind")
-    .orderBy("id")
-    .execute(),
-  outbox: await db.selectFrom("outbox").selectAll().orderBy("id").execute(),
-  roots: await db
-    .selectFrom("conversations")
-    .select(["id", "org_id", "permission_profile", "permission_consent", "permission_revision"])
-    .where("parent_conversation_id", "is", null)
-    .orderBy("id")
-    .execute(),
-  intents: await db
-    .selectFrom("sandbox_operation_intents")
-    .selectAll()
-    .orderBy("operation_id")
-    .execute(),
-});
+const state = () =>
+  asPlatform("read the deployment-wide activation test snapshot", async () => ({
+    publication: await db.selectFrom("permission_config_publication").selectAll().execute(),
+    epochs: await db
+      .selectFrom("permission_authority_epochs")
+      .selectAll()
+      .orderBy("kind")
+      .orderBy("id")
+      .execute(),
+    outbox: await db.selectFrom("outbox").selectAll().orderBy("id").execute(),
+    roots: await db
+      .selectFrom("conversations")
+      .select(["id", "org_id", "permission_profile", "permission_consent", "permission_revision"])
+      .where("parent_conversation_id", "is", null)
+      .orderBy("id")
+      .execute(),
+    intents: await db
+      .selectFrom("sandbox_operation_intents")
+      .selectAll()
+      .orderBy("operation_id")
+      .execute(),
+  }));
 function gate() {
   let resolve!: () => void;
   const promise = new Promise<void>((r) => {
@@ -81,8 +83,10 @@ beforeAll(async () => {
     vi.spyOn(replica.app.get(OutboxDispatcher), "dispatchOwn").mockResolvedValue();
 });
 beforeEach(async () => {
-  await db.deleteFrom("sandbox_operation_intents").execute();
-  await db.deleteFrom("outbox").where("job_name", "=", "sandbox-operation-revoke").execute();
+  await asPlatform("clear operation fixture rows across the test organizations", async () => {
+    await db.deleteFrom("sandbox_operation_intents").execute();
+    await db.deleteFrom("outbox").where("job_name", "=", "sandbox-operation-revoke").execute();
+  });
   await db.deleteFrom("permission_config_publication").execute();
   await db.deleteFrom("deployment_settings").where("key", "=", "devicesOutsideSandbox").execute();
   await pub(a).initialize();
@@ -171,117 +175,129 @@ async function consent() {
     .insertInto("orgs")
     .values({ id: orgId, slug: orgId, name: "Dual test", created_by: accountId })
     .execute();
-  await db
-    .insertInto("memberships")
-    .values({ org_id: orgId, account_id: accountId, role: "owner" })
-    .execute();
-  await db
-    .insertInto("agents")
-    .values({
-      id: agentId,
-      org_id: orgId,
-      owner_account_id: accountId,
-      visibility: "org",
-      current_version: 1,
-    })
-    .execute();
-  await db
-    .insertInto("devices")
-    .values({
-      id: deviceId,
-      org_id: orgId,
-      owner_kind: "personal",
-      owner_account_id: accountId,
+  return withOrgScope(orgId, async () => {
+    await db
+      .insertInto("memberships")
+      .values({ org_id: orgId, account_id: accountId, role: "owner" })
+      .execute();
+    await db
+      .insertInto("agents")
+      .values({
+        id: agentId,
+        org_id: orgId,
+        owner_account_id: accountId,
+        visibility: "org",
+        current_version: 1,
+      })
+      .execute();
+    await db
+      .insertInto("devices")
+      .values({
+        id: deviceId,
+        org_id: orgId,
+        owner_kind: "personal",
+        owner_account_id: accountId,
+        provider: "@activation-dual",
+      })
+      .execute();
+    await db
+      .insertInto("conversations")
+      .values({
+        id: conversationId,
+        org_id: orgId,
+        account_id: accountId,
+        agent_id: agentId,
+        title: null,
+        source: "web",
+        device_id: deviceId,
+      })
+      .execute();
+    for (const replica of [a, b])
+      replica.app.get(DeviceProviders).register({
+        plugin: "@activation-dual",
+        version: "test",
+        impl: {
+          operation() {
+            throw new Error("no provider IO");
+          },
+          permissionSupport() {
+            throw new Error("no provider IO");
+          },
+          revokeOperation() {
+            throw new Error("no provider IO");
+          },
+        } as unknown as DeviceProvider,
+      });
+    // a provisioned instance (created under the open default) with its cloud evidence (B-15)
+    await seedCloudInstance(a, {
+      orgId,
+      deviceId,
       provider: "@activation-dual",
-    })
-    .execute();
-  await db
-    .insertInto("conversations")
-    .values({
-      id: conversationId,
-      org_id: orgId,
-      account_id: accountId,
-      agent_id: agentId,
-      title: null,
-      source: "web",
-      device_id: deviceId,
-    })
-    .execute();
-  for (const replica of [a, b])
-    replica.app.get(DeviceProviders).register({
-      plugin: "@activation-dual",
       version: "test",
-      impl: {
-        operation() {
-          throw new Error("no provider IO");
-        },
-        permissionSupport() {
-          throw new Error("no provider IO");
-        },
-        revokeOperation() {
-          throw new Error("no provider IO");
-        },
-      } as unknown as DeviceProvider,
+      applied: { mode: "auto", network: { kind: "open-public", hosts: [] } },
     });
-  // a provisioned instance (created under the open default) with its cloud evidence (B-15)
-  await seedCloudInstance(a, {
-    orgId,
-    deviceId,
-    provider: "@activation-dual",
-    version: "test",
-    applied: { mode: "auto", network: { kind: "open-public", hosts: [] } },
-  });
-  const preview = await a.app.get(PermissionFacts).preview(orgId, accountId, deviceId);
-  await db
-    .updateTable("conversations")
-    .set({
-      permission_profile: "full-access",
-      // what the profile service stores: the scope confirmed, the identity and the reach covered
-      permission_consent: JSON.stringify({
-        deviceId,
-        scopeRevision: preview.scopeRevision,
-        identity: preview.consentIdentity,
-        reach: preview.consentReach,
-      }),
-    })
-    .where("id", "=", conversationId)
-    .execute();
-  const row = () =>
-    db
-      .selectFrom("conversations")
-      .selectAll()
+    const preview = await a.app.get(PermissionFacts).preview(orgId, accountId, deviceId);
+    await db
+      .updateTable("conversations")
+      .set({
+        permission_profile: "full-access",
+        // what the profile service stores: the scope confirmed, the identity and the reach covered
+        permission_consent: JSON.stringify({
+          deviceId,
+          scopeRevision: preview.scopeRevision,
+          identity: preview.consentIdentity,
+          reach: preview.consentReach,
+        }),
+      })
       .where("id", "=", conversationId)
-      .executeTakeFirstOrThrow();
-  const view = async (replica: TestKernel) =>
-    replica.app.get(PermissionFacts).view(orgId, accountId, await row());
-  const ctx = {
-    orgId,
-    deviceId,
-    holderConversationId: conversationId,
-    actor: { accountId, conversationId },
-  };
-  // a real use's lifecycle lease applies the replica's current desired limits (and records the
-  // cloud evidence) before it admits anything (B-15)
-  const applyDesired = (replica: TestKernel) =>
-    seedCloudInstance(replica, { orgId, deviceId, provider: "@activation-dual", version: "test" });
-  const admit = async (replica: TestKernel) => {
-    await applyDesired(replica);
-    return replica.app
-      .get(SandboxOperationAuthority)
-      .resolve(ctx, "exec", new AbortController().signal);
-  };
-  return {
-    row,
-    view,
-    admit,
-    applyDesired,
-    ctx,
-    accountId,
-    orgId,
-    deviceId,
-    conversationId,
-    scopeRevision: preview.scopeRevision,
-  };
+      .execute();
+    const row = () =>
+      withOrgScope(orgId, () =>
+        db
+          .selectFrom("conversations")
+          .selectAll()
+          .where("id", "=", conversationId)
+          .executeTakeFirstOrThrow(),
+      );
+    const view = (replica: TestKernel) =>
+      withOrgScope(orgId, async () =>
+        replica.app.get(PermissionFacts).view(orgId, accountId, await row()),
+      );
+    const ctx = {
+      orgId,
+      deviceId,
+      holderConversationId: conversationId,
+      actor: { accountId, conversationId },
+    };
+    // a real use's lifecycle lease applies the replica's current desired limits (and records the
+    // cloud evidence) before it admits anything (B-15)
+    const applyDesired = (replica: TestKernel) =>
+      seedCloudInstance(replica, {
+        orgId,
+        deviceId,
+        provider: "@activation-dual",
+        version: "test",
+      });
+    const admit = (replica: TestKernel) =>
+      withOrgScope(orgId, async () => {
+        await applyDesired(replica);
+        return replica.app
+          .get(SandboxOperationAuthority)
+          .resolve(ctx, "exec", new AbortController().signal);
+      });
+    return {
+      row,
+      view,
+      admit,
+      applyDesired,
+      ctx,
+      accountId,
+      orgId,
+      deviceId,
+      conversationId,
+      scopeRevision: preview.scopeRevision,
+    };
+  });
 }
 
 it("full-scope-a-b-a-does-not-resurrect-consent", async () => {
@@ -525,44 +541,46 @@ async function admittedIntent(
   restricted = false,
   method: "exec" | "readFile" = "exec",
 ) {
-  if (restricted)
+  return withOrgScope(f.orgId, async () => {
+    if (restricted)
+      await db
+        .updateTable("conversations")
+        .set({ permission_profile: "approve-for-me", permission_consent: null })
+        .where("id", "=", f.conversationId)
+        .execute();
+    await f.applyDesired(a);
+    const scope = await a.app
+      .get(SandboxOperationAuthority)
+      .resolve(f.ctx, method, new AbortController().signal);
     await db
-      .updateTable("conversations")
-      .set({ permission_profile: "approve-for-me", permission_consent: null })
-      .where("id", "=", f.conversationId)
+      .insertInto("sandbox_operation_intents")
+      .values({
+        operation_id: scope.operationId,
+        org_id: f.orgId,
+        account_id: f.accountId,
+        device_id: f.deviceId,
+        root_conversation_id: f.conversationId,
+        conversation_id: f.conversationId,
+        run_id: null,
+        call_id: null,
+        ordinal: 0,
+        method,
+        input_hash: "a".repeat(64),
+        admission_hash: "b".repeat(64),
+        input: "{}",
+        scope: JSON.stringify(scope),
+        epochs: JSON.stringify({ platform: 0, org: 0, device: 0, root: 0 }),
+        provider: "@activation-dual",
+        provider_version: "test",
+        instance_generation: "test",
+        deadline: new Date(Date.now() + 30_000),
+        retain_until: new Date(Date.now() + 60_000),
+        state: "admitted",
+        execution_id: randomUUID(),
+      })
       .execute();
-  await f.applyDesired(a);
-  const scope = await a.app
-    .get(SandboxOperationAuthority)
-    .resolve(f.ctx, method, new AbortController().signal);
-  await db
-    .insertInto("sandbox_operation_intents")
-    .values({
-      operation_id: scope.operationId,
-      org_id: f.orgId,
-      account_id: f.accountId,
-      device_id: f.deviceId,
-      root_conversation_id: f.conversationId,
-      conversation_id: f.conversationId,
-      run_id: null,
-      call_id: null,
-      ordinal: 0,
-      method,
-      input_hash: "a".repeat(64),
-      admission_hash: "b".repeat(64),
-      input: "{}",
-      scope: JSON.stringify(scope),
-      epochs: JSON.stringify({ platform: 0, org: 0, device: 0, root: 0 }),
-      provider: "@activation-dual",
-      provider_version: "test",
-      instance_generation: "test",
-      deadline: new Date(Date.now() + 30_000),
-      retain_until: new Date(Date.now() + 60_000),
-      state: "admitted",
-      execution_id: randomUUID(),
-    })
-    .execute();
-  return scope.operationId;
+    return scope.operationId;
+  });
 }
 
 it("lost COMMIT acknowledgment across replicas preserves exactly one semantic and revoke transition", async () => {
@@ -633,9 +651,11 @@ it("delegated DB writer serializes before frozen startup activation using curren
     entered.resolve();
     await release.promise;
   });
-  const setting = a.app
-    .get(SettingsService)
-    .update({ devicesOutsideSandbox: { permission: "off" } }, f.accountId);
+  const setting = asPlatform("apply the delegated deployment setting as super admin", () =>
+    a.app
+      .get(SettingsService)
+      .update({ devicesOutsideSandbox: { permission: "off" } }, f.accountId),
+  );
   const settingResult = setting.catch((e: unknown) => e);
   try {
     await entered.promise;

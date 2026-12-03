@@ -353,9 +353,11 @@ describe("the other upload operations on fixture packages", () => {
     await viaAgent("skill.created", "agents.upload-skill");
     // a second card for the same name says it adds a version
     const o = op("agents.upload-skill");
-    const again = await o.summary?.(
-      o.input.parse({ agentId, file: { fileId: randomUUID() } }),
-      ctxOf(fileOf("triage.zip", "application/zip", skillZip("triage"))),
+    const again = await withOrgScope(orgId, () =>
+      o.summary?.(
+        o.input.parse({ agentId, file: { fileId: randomUUID() } }),
+        ctxOf(fileOf("triage.zip", "application/zip", skillZip("triage"))),
+      ),
     );
     expect(again?.en).toBe(
       'Add a new version of skill "triage" of agent "Builder" from the package "triage.zip"',
@@ -373,11 +375,15 @@ describe("the other upload operations on fixture packages", () => {
     const o = op("agents.upload-skill");
     const input = o.input.parse({ agentId, file: { fileId: randomUUID() } });
     const ctx = { ...ctxOf(fileOf("x.zip", "application/zip", skillZip("x"))) };
-    expect(await o.precheck?.(input, { ...ctx, conversationId: child })).toMatchObject({
+    expect(
+      await withOrgScope(orgId, () => o.precheck?.(input, { ...ctx, conversationId: child })),
+    ).toMatchObject({
       ok: false,
       code: "skill.subagent_register",
     });
-    expect(await o.precheck?.(input, { ...ctx, conversationId: parent })).toEqual({ ok: true });
+    expect(
+      await withOrgScope(orgId, () => o.precheck?.(input, { ...ctx, conversationId: parent })),
+    ).toEqual({ ok: true });
   });
 
   it("skills.create-from-file gives up the stored package when the write fails", async () => {
@@ -592,9 +598,8 @@ describe("files.add: a conversation file into the person's files", () => {
     const input = o.input.parse({ file: { fileId }, name: "final.txt" });
     const file = fileOf("draft.txt", "text/plain", bytes);
     const ctx = { ...ctxOf(file), conversationId: conv };
-    expect((await o.summary?.(input, ctx))?.en).toBe(
-      'Add the file "draft.txt" to your files as "final.txt"',
-    );
+    const summary = await inTestOperationScope(o, ctx, () => o.summary?.(input, ctx));
+    expect(summary?.en).toBe('Add the file "draft.txt" to your files as "final.txt"');
     const out = await add({ file: { fileId }, name: "final.txt" }, file, conv);
     expect(out).toMatchObject({ name: "final.txt", added: true });
     expect(out.id).not.toBe(fileId);

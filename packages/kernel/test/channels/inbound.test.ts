@@ -418,7 +418,13 @@ describe("渠道入站", () => {
 describe("入站持久化（Ruling A21）", () => {
   it("处理中途失败（用户消息已写入之后）→ 入站任务由队列重试，消息只写一次、投递目标补上", async () => {
     // 注入一次失败：话题 dm-u-retry 的第一次投递目标写入抛错（序列不随事务回滚，只失败一次）
-    await sql.raw(`CREATE SEQUENCE IF NOT EXISTS public.w2_inbound_fail`).execute(raw);
+    await sql`CREATE SEQUENCE public.w2_inbound_fail`.execute(raw);
+    // The trigger runs as the serving login, which needs usage of this test-only sequence.
+    await sql`DO $$ BEGIN
+      IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'capybara_runtime') THEN
+        GRANT USAGE ON SEQUENCE public.w2_inbound_fail TO capybara_runtime;
+      END IF;
+    END $$`.execute(raw);
     await sql
       .raw(
         `CREATE OR REPLACE FUNCTION public.w2_inbound_fail() RETURNS trigger AS $$
@@ -462,6 +468,8 @@ describe("入站持久化（Ruling A21）", () => {
       await sql
         .raw(`DROP TRIGGER IF EXISTS w2_inbound_fail ON capybara.channel_deliveries`)
         .execute(raw);
+      await sql`DROP FUNCTION public.w2_inbound_fail()`.execute(raw);
+      await sql`DROP SEQUENCE public.w2_inbound_fail`.execute(raw);
     }
   });
 

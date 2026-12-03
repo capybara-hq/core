@@ -950,7 +950,8 @@ describe("引导插件（取代内置插件）", () => {
       "plugin__fake-tools-ui__write",
       "plugin__fake-tools-ui__web-only",
     ]);
-    expect((await k.app.get(ExtensionHost).enabledPlugins(orgId)).has("fake-tools-ui")).toBe(true);
+    const enabled = await withOrgScope(orgId, () => k.app.get(ExtensionHost).enabledPlugins(orgId));
+    expect(enabled.has("fake-tools-ui")).toBe(true);
     // The same package uploaded again is just the installed package (nothing new to approve)
     const res = await upload(admin, toolsUi);
     expect(res.statusCode, res.body).toBe(200);

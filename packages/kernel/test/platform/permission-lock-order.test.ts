@@ -12,7 +12,7 @@ import { DevicesService } from "../../src/devices/devices.service.js";
 import { AccountsService } from "../../src/identity/accounts.js";
 import { SettingsService } from "../../src/identity/settings.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
@@ -77,6 +77,15 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+/** A fixture operation may reject before it reaches the intended barrier. */
+const waitForGate = (gate: Promise<void>, work: Promise<unknown>, label: string) =>
+  Promise.race([
+    gate,
+    work.then(() => {
+      throw new Error(`Operation completed before reaching ${label}`);
+    }),
+  ]);
+
 /** An org whose owner (a super admin) runs a claimed run in tree X, with a cloud device. */
 async function seed() {
   const s = await seedConversation(raw);
@@ -125,22 +134,24 @@ const waitingLocks = async (): Promise<number> =>
  * A prelude-first reader (an approval job, a review): the shared authority locks of `subject`,
  * paused, then tree X's root row.
  */
-function reader(subject: AuthoritySubject, rootId: string, afterAuthority?: () => Promise<void>) {
+function reader(f: Fixture, subject: AuthoritySubject, afterAuthority?: () => Promise<void>) {
   const held = deferred();
   const go = deferred();
-  const done = k.app.get(TransactionHost).run(async () => {
-    await k.app.get(PermissionAuthorityLock).acquire(subject, { kind: "admit" });
-    await afterAuthority?.();
-    held.resolve();
-    await go.promise;
-    await k.app
-      .get(KernelDb)
-      .selectFrom("conversations")
-      .select("id")
-      .where("id", "=", rootId)
-      .forNoKeyUpdate()
-      .execute();
-  });
+  const done = withOrgScope(f.orgId, () =>
+    k.app.get(TransactionHost).run(async () => {
+      await k.app.get(PermissionAuthorityLock).acquire(subject, { kind: "admit" });
+      await afterAuthority?.();
+      held.resolve();
+      await go.promise;
+      await k.app
+        .get(KernelDb)
+        .selectFrom("conversations")
+        .select("id")
+        .where("id", "=", f.rootId)
+        .forNoKeyUpdate()
+        .execute();
+    }),
+  );
   return { held: held.promise, go: go.resolve, done };
 }
 
@@ -151,8 +162,8 @@ async function againstReader(
   write: () => Promise<unknown>,
   afterAuthority?: () => Promise<void>,
 ): Promise<void> {
-  const r = reader(subject, f.rootId, afterAuthority);
-  await r.held;
+  const r = reader(f, subject, afterAuthority);
+  await waitForGate(r.held, r.done, "the reader's authority locks");
   let settled = false;
   const op = k.app
     .get(RunExecution)
@@ -164,10 +175,15 @@ async function againstReader(
     .finally(() => {
       settled = true;
     });
-  // the writer waits for the reader's shared lock (or, on the old order, has been refused)
-  await expect.poll(async () => settled || (await waitingLocks()) > 0).toBe(true);
-  r.go();
-  const [a, b] = await Promise.allSettled([op, r.done]);
+  const results = Promise.allSettled([op, r.done]);
+  try {
+    // The writer waits for the reader's shared lock, or already finished with a refusal.
+    await expect.poll(async () => settled || (await waitingLocks()) > 0).toBe(true);
+  } finally {
+    r.go();
+    await results;
+  }
+  const [a, b] = await results;
   expect(a.status === "rejected" ? String(a.reason) : "fulfilled").toBe("fulfilled");
   expect(b.status === "rejected" ? String(b.reason) : "fulfilled").toBe("fulfilled");
 }
@@ -360,17 +376,21 @@ describe("org network allowance add and a fenced super admin write in the org", 
           accounts.updateAccount(target, { displayName: "Renamed" }, f.accountId),
         ),
     );
-    await held.promise;
+    await waitForGate(held.promise, fenced, "the fenced writer's prelude");
     let settled = false;
-    const add = k.app
-      .get(OrgNetworkAdmin)
-      .add(f.orgId, "10.0.0.5", { accountId: f.accountId }, false)
-      .finally(() => {
-        settled = true;
-      });
-    await expect.poll(async () => settled || (await waitingLocks()) > 0).toBe(true);
-    go.resolve();
-    const [a, b] = await Promise.allSettled([fenced, add]);
+    const add = asPlatform("super admin network allowance fixture", () =>
+      k.app.get(OrgNetworkAdmin).add(f.orgId, "10.0.0.5", { accountId: f.accountId }, false),
+    ).finally(() => {
+      settled = true;
+    });
+    const results = Promise.allSettled([fenced, add]);
+    try {
+      await expect.poll(async () => settled || (await waitingLocks()) > 0).toBe(true);
+    } finally {
+      go.resolve();
+      await results;
+    }
+    const [a, b] = await results;
     expect(a.status === "rejected" ? String(a.reason) : "fulfilled").toBe("fulfilled");
     expect(b.status === "rejected" ? String(b.reason) : "fulfilled").toBe("fulfilled");
   });
@@ -636,7 +656,7 @@ describe("retention admission", () => {
         .where("key", "=", "retention")
         .execute();
     });
-    await held.promise;
+    await waitForGate(held.promise, writer, "the retention writer's authority lock");
     const expiry = expire(f);
     try {
       await expect.poll(waitingLocks).toBeGreaterThan(0);
@@ -694,7 +714,7 @@ describe("retention admission", () => {
       writing.resolve();
       await release.promise;
     });
-    await writing.promise;
+    await waitForGate(writing.promise, writer, "the child writer's row lock");
     const attempt = expire(f);
     try {
       await vi.waitFor(async () => expect(await waitingLocks()).toBeGreaterThan(0));

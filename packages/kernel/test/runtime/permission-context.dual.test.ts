@@ -6,6 +6,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
 import { ExecutionRevoked, RunExecution } from "../../src/runtime/run-execution.js";
@@ -135,15 +136,19 @@ describe("permission context across replicas", () => {
   it("A to B to A across replicas is three snapshots decided from the persisted log", async () => {
     const f = await seedContext(a, raw);
     await recordOn(a, f);
-    await b.app.get(PermissionProfilesService).set(f.orgId, f.rootId, f.accountId, {
-      profile: "approve-for-me",
-      expectedRevision: 0,
-    });
+    await withOrgScope(f.orgId, () =>
+      b.app.get(PermissionProfilesService).set(f.orgId, f.rootId, f.accountId, {
+        profile: "approve-for-me",
+        expectedRevision: 0,
+      }),
+    );
     await recordOn(b, f);
-    await a.app.get(PermissionProfilesService).set(f.orgId, f.rootId, f.accountId, {
-      profile: "request-approval",
-      expectedRevision: 1,
-    });
+    await withOrgScope(f.orgId, () =>
+      a.app.get(PermissionProfilesService).set(f.orgId, f.rootId, f.accountId, {
+        profile: "request-approval",
+        expectedRevision: 1,
+      }),
+    );
     await recordOn(a, f);
     await recordOn(b, f);
     const events = await contexts(raw, f.rootId);
@@ -157,7 +162,9 @@ describe("permission context across replicas", () => {
 
   it("a claim replaced on the other replica cannot append, and the new claim can", async () => {
     const f = await seedContext(a, raw);
-    const replaced = await b.app.get(RunExecution).claim(f.rootId, f.runId, randomUUID());
+    const replaced = await withOrgScope(f.orgId, () =>
+      b.app.get(RunExecution).claim(f.rootId, f.runId, randomUUID()),
+    );
     if (!replaced) throw new Error("the run could not be claimed again");
     await expect(recordOn(a, f)).rejects.toBeInstanceOf(ExecutionRevoked);
     expect(await contexts(raw, f.rootId)).toEqual([]);
@@ -176,10 +183,12 @@ describe("permission context across replicas", () => {
       await release.promise;
       return original(...args);
     });
-    const writer = b.app.get(PermissionProfilesService).set(f.orgId, f.rootId, f.accountId, {
-      profile: "approve-for-me",
-      expectedRevision: 0,
-    });
+    const writer = withOrgScope(f.orgId, () =>
+      b.app.get(PermissionProfilesService).set(f.orgId, f.rootId, f.accountId, {
+        profile: "approve-for-me",
+        expectedRevision: 0,
+      }),
+    );
     await entered.promise;
     const recorder = recordOn(a, f);
     await lockWaiter();
@@ -193,23 +202,25 @@ describe("permission context across replicas", () => {
     // replica B holds the conversation (a fenced write in progress) while A's recorder waits
     const release = gate(),
       locked = gate();
-    const writer = b.app.get(TransactionHost).run(async () => {
-      await b.app
-        .get(KernelDb)
-        .selectFrom("conversations")
-        .select("id")
-        .where("id", "=", f.rootId)
-        .forUpdate()
-        .executeTakeFirst();
-      locked.open();
-      await release.promise;
-      await b.app
-        .get(KernelDb)
-        .updateTable("runs")
-        .set({ status: "completed" })
-        .where("id", "=", f.runId)
-        .execute();
-    });
+    const writer = withOrgScope(f.orgId, () =>
+      b.app.get(TransactionHost).run(async () => {
+        await b.app
+          .get(KernelDb)
+          .selectFrom("conversations")
+          .select("id")
+          .where("id", "=", f.rootId)
+          .forUpdate()
+          .executeTakeFirst();
+        locked.open();
+        await release.promise;
+        await b.app
+          .get(KernelDb)
+          .updateTable("runs")
+          .set({ status: "completed" })
+          .where("id", "=", f.runId)
+          .execute();
+      }),
+    );
     await locked.promise;
     const recorder = recordOn(a, f);
     await lockWaiter();
@@ -229,9 +240,11 @@ describe("permission context across replicas", () => {
       instanceGeneration: f.generation,
       revision:
         (
-          await a.app
-            .get(PermissionFacts)
-            .readHeldEnvironment({ orgId: f.orgId, deviceId: f.deviceId })
+          await withOrgScope(f.orgId, () =>
+            a.app
+              .get(PermissionFacts)
+              .readHeldEnvironment({ orgId: f.orgId, deviceId: f.deviceId }),
+          )
         )?.revision ?? "",
       roots: ROOTS,
       workingRoot: "/work",

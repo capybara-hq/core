@@ -25,6 +25,7 @@ import { reconstructRequest } from "../../src/evals/reconstruct.js";
 import type { RunReplayResult } from "../../src/evals/run-replay.js";
 import type { EvalResultView, EvalRunView } from "../../src/evals/runs.service.js";
 import { takeSnapshot, toEvents } from "../../src/evals/snapshot.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { BEHAVIOR_RULES } from "../../src/runtime/context/build.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { SUBAGENT_PREAMBLE } from "../../src/runtime/subagents/preamble.js";
@@ -552,9 +553,11 @@ describe("phase C acceptance: superpowers subagent-driven-development", () => {
         for (const call of calls) {
           const p = call.payload as EventPayload<"model_call">;
           const info = (
-            await k.app
-              .get(ProviderRegistry)
-              .resolve(snap.orgId, { provider: p.provider, model: p.model })
+            await withOrgScope(snap.orgId, () =>
+              k.app
+                .get(ProviderRegistry)
+                .resolve(snap.orgId, { provider: p.provider, model: p.model }),
+            )
           ).info;
           const r = reconstructRequest(snap, call.seq, { model: info });
           expect(r.drift, `${c.id} seq ${call.seq}`).toEqual([]);

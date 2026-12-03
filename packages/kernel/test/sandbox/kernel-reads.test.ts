@@ -326,6 +326,9 @@ async function bindProject(f: Fixture, path = APP): Promise<void> {
     WHERE id = ${f.conversationId}`.execute(raw);
 }
 
+const claimExecution = (f: Fixture, runId: string) =>
+  withOrgScope(f.orgId, () => k.app.get(RunExecution).claim(f.conversationId, runId, randomUUID()));
+
 /** A run of the conversation in `status`, claimed under a fresh execution. */
 async function claimRun(
   f: Fixture,
@@ -343,7 +346,7 @@ async function claimRun(
       trigger_seq: 0,
     })
     .execute();
-  const claim = await k.app.get(RunExecution).claim(f.conversationId, runId, randomUUID());
+  const claim = await claimExecution(f, runId);
   if (!claim) throw new Error("the run could not be claimed");
   return { runId, claim };
 }
@@ -448,7 +451,7 @@ describe("a run start's project knowledge read (withKernelRead)", () => {
     const first = new Set((await intentsOf(f)).map((r) => r.operation_id));
     expect(first.size).toBeGreaterThan(0);
     // the retry is a new execution of the same queued run
-    const again = await k.app.get(RunExecution).claim(f.conversationId, run.runId, randomUUID());
+    const again = await claimExecution(f, run.runId);
     await recordKnowledge(f, { runId: run.runId, claim: again as ExecutionClaim });
     const all = (await intentsOf(f)).map((r) => r.operation_id);
     expect(all.length).toBe(first.size * 2);
@@ -499,15 +502,17 @@ describe("a run start's project knowledge read (withKernelRead)", () => {
       .where("operation_id", "=", row.operation_id)
       .execute();
     // the reconcile job as the maintenance consumer builds it
-    await new SandboxOperationReconcileJob(
-      k.app.get(SandboxOperationIntents),
-      k.app.get(KernelDb),
-      k.app.get(DeviceProviders),
-      k.app.get(SandboxService),
-      k.app.get(BackgroundTaskStore),
-      k.app.get(BackgroundTaskStopper),
-      k.app.get(KernelConfigService),
-    ).reconcile(row.operation_id);
+    await withOrgScope(f.orgId, () =>
+      new SandboxOperationReconcileJob(
+        k.app.get(SandboxOperationIntents),
+        k.app.get(KernelDb),
+        k.app.get(DeviceProviders),
+        k.app.get(SandboxService),
+        k.app.get(BackgroundTaskStore),
+        k.app.get(BackgroundTaskStopper),
+        k.app.get(KernelConfigService),
+      ).reconcile(row.operation_id),
+    );
     expect(
       await f.db
         .selectFrom("sandbox_operation_intents")
@@ -521,7 +526,7 @@ describe("a run start's project knowledge read (withKernelRead)", () => {
       run_id: run.runId,
     });
     // a retried run start is not blocked by it: new identities, read again
-    const again = await k.app.get(RunExecution).claim(f.conversationId, run.runId, randomUUID());
+    const again = await claimExecution(f, run.runId);
     seen.length = 0;
     await recordKnowledge(f, { runId: run.runId, claim: again as ExecutionClaim });
     expect(seen.filter((x) => x.route === "operation").length).toBeGreaterThan(0);
@@ -691,14 +696,16 @@ async function seedOperationBoundary(report: ReportKind): Promise<Fixture> {
       }),
     })
     .execute();
-  await k.app.get(TransactionHost).run(async () => {
-    await k.app
-      .get(PermissionAuthorityLock)
-      .acquire({ orgId: f.orgId, deviceId: f.deviceId }, { kind: "write", level: "device" });
-    await k.app
-      .get(PermissionRuntimeReports)
-      .recordSupport(f.deviceId, CLOUD, "v1", REPORTS[report]);
-  });
+  await withOrgScope(f.orgId, () =>
+    k.app.get(TransactionHost).run(async () => {
+      await k.app
+        .get(PermissionAuthorityLock)
+        .acquire({ orgId: f.orgId, deviceId: f.deviceId }, { kind: "write", level: "device" });
+      await k.app
+        .get(PermissionRuntimeReports)
+        .recordSupport(f.deviceId, CLOUD, "v1", REPORTS[report]);
+    }),
+  );
   return f;
 }
 

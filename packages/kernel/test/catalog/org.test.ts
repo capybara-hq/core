@@ -973,7 +973,9 @@ describe("条目详情与图标（安装向导、网页只以 <img> 显示）", 
     await importSkill(env);
     const icons = env.k.app.get(PluginIcons);
     const member = { kind: "org", orgId: env.orgId, isAdmin: false } as const;
-    const org = await icons.many([TEMPLATE_ID, "pdf-tools", "no-such-plugin"], member);
+    const org = await withOrgScope(member.orgId, () =>
+      icons.many([TEMPLATE_ID, "pdf-tools", "no-such-plugin"], member),
+    );
     // the skill plugin has no icon, the unknown name no item: both absent
     expect([...org.keys()]).toEqual([TEMPLATE_ID]);
     const url = org.get(TEMPLATE_ID) as string;
@@ -1006,9 +1008,17 @@ describe("条目详情与图标（安装向导、网页只以 <img> 显示）", 
     const icons = env.k.app.get(PluginIcons);
     const member = { kind: "org", orgId: env.orgId, isAdmin: false } as const;
     const orgAdmin = { kind: "org", orgId: env.orgId, isAdmin: true } as const;
-    const has = async (scope: PluginIconScope) => (await icons.many([TEMPLATE_ID], scope)).size > 0;
-    // disabled: org admins still see the item (unavailable), members do not
+    const has = async (scope: PluginIconScope) => {
+      const read = () => icons.many([TEMPLATE_ID], scope);
+      const visible = scope.kind === "org" ? await withOrgScope(scope.orgId, read) : await read();
+      return visible.size > 0;
+    };
+    const iconUrl = `/api/v1/orgs/${env.orgId}/catalog/${itemId}/icon`;
+    const directIcon = (viewer: OrgEnv["boss"]) => viewer({ method: "GET", url: iconUrl });
+    // Disabled items remain visible to admins. A member cannot load their icon directly.
     await setPolicy(env, itemId, "disabled");
+    expect((await directIcon(env.mem)).statusCode).toBe(404);
+    expect((await directIcon(env.boss)).statusCode).toBe(200);
     expect(await has(member)).toBe(false);
     expect(await has(orgAdmin)).toBe(true);
     expect(await has({ kind: "admin" })).toBe(true);
@@ -1021,6 +1031,7 @@ describe("条目详情与图标（安装向导、网页只以 <img> 显示）", 
       .where("id", "=", itemId)
       .execute();
     expect(await has(orgAdmin)).toBe(false);
+    expect((await directIcon(env.boss)).statusCode).toBe(404);
     expect(await has({ kind: "admin" })).toBe(true);
     // shown to other orgs: requestable, so the org sees it
     await env.db
@@ -1029,6 +1040,7 @@ describe("条目详情与图标（安装向导、网页只以 <img> 显示）", 
       .where("id", "=", itemId)
       .execute();
     expect(await has(member)).toBe(true);
+    expect((await directIcon(env.mem)).statusCode).toBe(200);
     // listed: on the list
     await setScope(env, itemId, "named", [env.orgId]);
     expect(await has(member)).toBe(true);
@@ -1228,7 +1240,10 @@ describe("条目详情与图标（安装向导、网页只以 <img> 显示）", 
     expect(unknownConn.json().error.code).toBe("connector.not_found");
     const icons = env.k.app.get(PluginIcons);
     const member = { kind: "org", orgId: env.orgId, isAdmin: false } as const;
-    expect((await icons.ofTemplates([tpl.mail as string], member)).size).toBe(0);
+    const visible = await withOrgScope(member.orgId, () =>
+      icons.ofTemplates([tpl.mail as string], member),
+    );
+    expect(visible.size).toBe(0);
     expect((await env.root({ method: "GET", url: adminTplUrl("mail") })).statusCode).toBe(200);
   });
 
@@ -1709,12 +1724,26 @@ describe("the org switch (plugin scope)", () => {
       expect(r.statusCode, r.body).toBe(200);
       return (r.json() as { extensions: { plugin: string }[] }).extensions.map((e) => e.plugin);
     };
+    const [connector] = await connectors();
+    if (!connector) throw new Error("missing the plugin's template connector");
+    await configureConnector(env, connector.id, { tools: false });
+    const credentials = () =>
+      env.db
+        .selectFrom("secrets")
+        .select(["namespace", "key", "updated_at"])
+        .where("org_id", "=", env.orgId)
+        .where("key", "like", `%${connector.id}%`)
+        .orderBy("namespace")
+        .orderBy("key")
+        .execute();
     const before = {
       installs: await installs(),
       components: await components(),
       connectors: await connectors(),
       skills: await skills(),
+      credentials: await credentials(),
     };
+    expect(before.credentials).not.toHaveLength(0);
     expect(before.installs).toHaveLength(1);
     expect(before.connectors).toHaveLength(1);
     expect(before.skills).toEqual([["platform", "pdf-tools"]]);
@@ -1738,6 +1767,7 @@ describe("the org switch (plugin scope)", () => {
     expect(await installs()).toEqual(before.installs);
     expect(await components()).toEqual(before.components);
     expect(await connectors()).toEqual(before.connectors);
+    expect(await credentials()).toEqual(before.credentials);
     expect(await skills()).toEqual(before.skills);
     expect(await switchRow(itemId)).toEqual({ enabled: true });
     expect((await orgList(env.boss)).find((i) => i.id === itemId)).toMatchObject({ state: "on" });
@@ -1772,6 +1802,33 @@ describe("the org switch (plugin scope)", () => {
     expect((await put(env.boss, itemId, { enabled: true })).statusCode).toBe(200);
     expect(await listed()).toMatchObject({ enabled: false });
     expect(await installs()).toEqual(before.installs);
+  });
+
+  it("a concurrent extension enable cannot leave it enabled after its bundle is turned off", async () => {
+    const { itemId } = await importDeployedPlugin(env, "racing-extension");
+    expect((await put(env.boss, itemId, { enabled: true })).statusCode).toBe(200);
+    const url = `/api/v1/orgs/${env.orgId}/extensions/racing-extension`;
+    const extensionSwitch = (enabled: boolean) =>
+      env.boss({ method: "PUT", url, payload: { enabled } });
+    expect((await extensionSwitch(false)).statusCode).toBe(200);
+    const preview = await put(env.boss, itemId, { enabled: false });
+    expect(preview.statusCode, preview.body).toBe(200);
+    const [bundleOff, extensionOn] = await Promise.all([
+      put(env.boss, itemId, { enabled: false, confirm: preview.json().confirm }),
+      extensionSwitch(true),
+    ]);
+    expect(bundleOff.statusCode, bundleOff.body).toBe(200);
+    if (extensionOn.statusCode !== 200) {
+      expect(extensionOn.statusCode, extensionOn.body).toBe(409);
+      expect(extensionOn.json().error.code).toBe("extension.plugin_not_installed");
+    }
+    const enabled = async () =>
+      (await enabledExtensionsQuery(env.db, env.orgId).execute()).map(({ plugin }) => plugin);
+    expect(await switchRow(itemId)).toEqual({ enabled: false });
+    expect(await enabled()).not.toContain("racing-extension");
+
+    expect((await put(env.boss, itemId, { enabled: true })).statusCode).toBe(200);
+    expect(await enabled()).toContain("racing-extension");
   });
 
   it("switching on an extension whose plugin is not installed is extension.plugin_not_installed; off writes nothing", async () => {

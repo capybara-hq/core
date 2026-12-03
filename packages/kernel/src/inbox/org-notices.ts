@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { type OwnedRef, type Owner, orgsUsing, ownerOf, ownersOf } from "../catalog/ownership.js";
 import type { KernelSchemaDb, OrgNoticeKind } from "../db/kernel-schema.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 
 export type { OrgNoticeKind };
 
@@ -123,14 +124,16 @@ export async function notifySharedUpdate(
   const using = await orgsUsing(db, ref, { except: row.owner_org_id });
   const displayName = await refDisplayName(db, ref);
   for (const o of using) {
-    await addOrgNotice(db, o.id, "shared_item_updated", {
-      ref,
-      name: change.name,
-      displayName,
-      from: change.from,
-      to: change.to,
-      owner,
-    });
+    await withOrgScope(o.id, () =>
+      addOrgNotice(db, o.id, "shared_item_updated", {
+        ref,
+        name: change.name,
+        displayName,
+        from: change.from,
+        to: change.to,
+        owner,
+      }),
+    );
   }
   return using.length;
 }

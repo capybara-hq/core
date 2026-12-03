@@ -92,19 +92,24 @@ beforeEach(async () => {
 
 /** Enables `plugin` in `org` with the org's copy holding its token (the platform leaves it empty). */
 const enable = async (org: string, plugin: string, token = "tok") => {
-  // under the org's scope, as the org guard sets it for the switch route
-  await withOrgScope(org, () =>
-    k.app.get(OrgExtensionConfigs).put(org, plugin, { enabled: true }, ownerId),
-  );
-  await k.app.get(OrgOverrides).save(org, plugin, { token }, [], { accountId: ownerId });
+  await withOrgScope(org, async () => {
+    await k.app.get(OrgExtensionConfigs).put(org, plugin, { enabled: true }, ownerId);
+    await k.app.get(OrgOverrides).save(org, plugin, { token }, [], { accountId: ownerId });
+  });
 };
 
-const tool = (now = () => new Date("2026-11-04T23:30:00Z")) =>
-  webSearchTool({
+function tool(now = () => new Date("2026-11-04T23:30:00Z")): ReturnType<typeof webSearchTool> {
+  const builtin = webSearchTool({
     points: k.app.get(ExtensionPointDefaults),
     config: k.app.get(KernelConfigService),
     now,
   });
+  return {
+    ...builtin,
+    // Direct fixture calls enter the org scope supplied by the worker on a live run.
+    run: (input, ctx) => withOrgScope(ctx.orgId, () => builtin.run(input, ctx)),
+  };
+}
 
 const callCtx = (org = orgId) => ({
   orgId: org,
@@ -398,11 +403,12 @@ describe("WebSearch: approval", () => {
 describe("WebSearch: availability", () => {
   it("no provider / ambiguous → unavailable with the exact reason", async () => {
     const t = tool();
-    expect(await t.unavailable?.({ orgId })).toBe(NONE_REASON);
+    const unavailable = () => withOrgScope(orgId, () => t.unavailable?.({ orgId }));
+    expect(await unavailable()).toBe(NONE_REASON);
     await enable(orgId, "fake-web");
-    expect(await t.unavailable?.({ orgId })).toBeNull();
+    expect(await unavailable()).toBeNull();
     await enable(orgId, "fake-web-2");
-    expect(await t.unavailable?.({ orgId })).toBe(AMBIGUOUS_REASON);
+    expect(await unavailable()).toBe(AMBIGUOUS_REASON);
   });
 
   it("an org without a provider: the tool is not offered, nothing is reported, the run continues", async () => {

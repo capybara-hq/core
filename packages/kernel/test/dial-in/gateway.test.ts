@@ -9,9 +9,11 @@ import {
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { EXTENSION_RLS_PREDICATE } from "../../src/db/extension-rls-predicate.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
+import { DialInAccess } from "../../src/dial-in/access.js";
 import { DialInGateway } from "../../src/dial-in/gateway.js";
 import {
   deviceLeaseKey,
@@ -34,6 +36,7 @@ import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
 import {
   createOrg,
   enableExtensions,
+  gate,
   PW,
   runConfig,
   session,
@@ -271,6 +274,19 @@ describe("GET /device/connect", () => {
     expect(await relay.capacity(m.deviceId)).toEqual({ maxFrameBytes });
     machine.close();
     await machine.closed;
+  });
+
+  it("resolves the device owner for its provider and refuses a different provider or org", async () => {
+    const { deviceId } = await connected();
+    const sibling = await createOrg(await session(k, "owner"), "Sibling");
+    await enableExtensions(raw, sibling, "fake-dial-in");
+    const access = k.app.get(DialInAccess);
+
+    expect(await access.servedOrg("fake-dial-in", deviceId)).toBe(orgId);
+    expect(await access.servedOrg("different-provider", deviceId)).toBeUndefined();
+    expect(
+      await withOrgScope(sibling, () => access.servedOrg("fake-dial-in", deviceId)),
+    ).toBeUndefined();
   });
 
   it("a result is stored with the grace + deadline TTL and a cancel is forwarded", async () => {
@@ -592,6 +608,73 @@ describe("GET /device/connect", () => {
       await waitFor(async () => (await redis.get(deviceLeaseKey(m.deviceId))) === null);
     } finally {
       gw.pingIntervalMs = 20_000;
+    }
+  });
+
+  it("binds a hello row to the credential's org under RLS and keeps detached work scoped", async () => {
+    const signed = await connected();
+    const handler = k.app.get(DeviceProviders).forDevice("fake-dial-in")?.impl.dialIn;
+    if (!handler) throw new Error("The fixture has no dial-in handler");
+
+    const login = `hello_scope_${randomUUID().replaceAll("-", "")}`;
+    const address = new URL(pgc.url);
+    address.username = login;
+    address.password = randomUUID();
+    await sql`CREATE ROLE ${sql.id(login)} LOGIN PASSWORD ${sql.lit(address.password)}`.execute(
+      raw,
+    );
+    const pool = createDb(address.toString(), 1, undefined, { rls: "enforce" });
+    try {
+      await raw.transaction().execute(async (tx) => {
+        await sql`CREATE SCHEMA hello_scope; SET LOCAL search_path TO hello_scope`.execute(tx);
+        await sql.raw(EXTENSION_RLS_PREDICATE).execute(tx);
+        await sql`CREATE TABLE connections (id text PRIMARY KEY, org_id text NOT NULL);
+          ALTER TABLE connections ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE connections FORCE ROW LEVEL SECURITY;
+          CREATE POLICY org_scope ON connections USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id));
+          GRANT USAGE ON SCHEMA hello_scope TO ${sql.id(login)};
+          GRANT SELECT, INSERT ON connections TO ${sql.id(login)}`.execute(tx);
+      });
+
+      const onHello = handler.onHello.bind(handler);
+      const resume = gate();
+      const detached = gate();
+      let detachedScope: ReturnType<typeof currentScope>;
+      const spy = vi.spyOn(handler, "onHello").mockImplementation(async (...args) => {
+        void resume.promise.then(() => {
+          detachedScope = currentScope();
+          detached.open();
+        });
+        const [deviceId, , , connection] = args;
+        await sql`INSERT INTO hello_scope.connections (id, org_id)
+          VALUES (${deviceId}, ${connection.orgId})`.execute(pool);
+        return onHello(...args);
+      });
+      const machine = new EnvelopeMachine(url, signed.credential);
+      try {
+        await Promise.race([
+          machine.ready,
+          machine.closed.then(({ code, reason }) => {
+            throw new Error(`Hello was refused (${code}): ${reason}`);
+          }),
+        ]);
+        expect(spy.mock.calls[0]?.[3].orgId).toBe(orgId);
+        resume.open();
+        await detached.promise;
+        expect(detachedScope).toEqual({ kind: "org", orgId });
+
+        const read = () =>
+          sql<{ org_id: string }>`SELECT org_id FROM hello_scope.connections`.execute(pool);
+        expect((await withOrgScope(orgId, read)).rows).toEqual([{ org_id: orgId }]);
+        expect((await withOrgScope("sibling-org", read)).rows).toEqual([]);
+      } finally {
+        resume.open();
+        spy.mockRestore();
+        machine.close();
+      }
+    } finally {
+      await pool.destroy();
+      await sql`DROP SCHEMA IF EXISTS hello_scope CASCADE; DROP ROLE ${sql.id(login)}`.execute(raw);
     }
   });
 

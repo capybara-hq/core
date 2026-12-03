@@ -295,6 +295,20 @@ function compareOrgColumns(
   return problems;
 }
 
+// PostgreSQL deparses the uncorrelated subqueries with result aliases. Check the
+// policy expression in full so an extra condition or a substituted setting is drift.
+function admitsOrg(clause: string | null): boolean {
+  const normalized = clause
+    ?.replace(/\s+/g, " ")
+    .replace(/\b(?:capybara|pg_catalog)\.(?=\w+\()/g, "");
+  return (
+    normalized === "rls_admits(org_id)" ||
+    normalized ===
+      "rls_admits(org_id, ( SELECT rls_scope_unrestricted() AS rls_scope_unrestricted), " +
+        "( SELECT current_setting('capybara.org_id'::text, true) AS current_setting))"
+  );
+}
+
 function compareRlsPolicies(
   real: ReadonlyMap<string, ReadonlyMap<string, ActualColumn>>,
   rlsFlags: ReadonlyMap<string, TableRlsFlags>,
@@ -324,10 +338,10 @@ function compareRlsPolicies(
             `${table}: org_scope policy must apply to ALL commands, got ${orgScope.cmd}`,
           );
         }
-        if (!orgScope.qual?.includes("rls_admits(org_id)")) {
+        if (!admitsOrg(orgScope.qual)) {
           problems.push(`${table}: org_scope USING clause does not call rls_admits(org_id)`);
         }
-        if (!orgScope.withCheck?.includes("rls_admits(org_id)")) {
+        if (!admitsOrg(orgScope.withCheck)) {
           problems.push(`${table}: org_scope WITH CHECK clause does not call rls_admits(org_id)`);
         }
       }
@@ -476,7 +490,14 @@ describe("kernel-schema.ts matches the migrated database", () => {
       ["widgets", []],
       [
         "unlisted_table",
-        [{ policyname: "org_scope", cmd: "SELECT", qual: "true", withCheck: "true" }],
+        [
+          {
+            policyname: "org_scope",
+            cmd: "SELECT",
+            qual: "rls_admits(org_id) OR true",
+            withCheck: "rls_admits(org_id, true, null)",
+          },
+        ],
       ],
     ]);
     expect(compareRlsPolicies(sampleActual, sampleFlags, samplePolicies)).toEqual([

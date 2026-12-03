@@ -11,6 +11,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
 import type { OrgsService } from "../../src/orgs/orgs.service.js";
@@ -125,30 +126,38 @@ beforeEach(async () => {
   for (const id of [orgA, orgB, orgC]) await enableModelProviders(k, id);
 
   const agentA = (
-    await agents.create(orgA, memberA.id, {
-      definition: def({ name: "Support bot", instructions: "Answer support tickets politely." }),
-      visibility: "private",
-      profile: {
-        description: "Helps customers",
-        quickActions: [{ title: "Triage", body: "Triage the latest ticket in full detail" }],
-      },
-    })
+    await withOrgScope(orgA, () =>
+      agents.create(orgA, memberA.id, {
+        definition: def({ name: "Support bot", instructions: "Answer support tickets politely." }),
+        visibility: "private",
+        profile: {
+          description: "Helps customers",
+          quickActions: [{ title: "Triage", body: "Triage the latest ticket in full detail" }],
+        },
+      }),
+    )
   ).agent.id;
   const agentB = (
-    await agents.create(orgB, memberB.id, {
-      definition: def({ name: "Sales bot" }),
-      visibility: "private",
-    })
+    await withOrgScope(orgB, () =>
+      agents.create(orgB, memberB.id, {
+        definition: def({ name: "Sales bot" }),
+        visibility: "private",
+      }),
+    )
   ).agent.id;
   const deleted = (
-    await agents.create(orgA, memberA.id, {
-      definition: def({ name: "Support old" }),
-      visibility: "private",
-    })
+    await withOrgScope(orgA, () =>
+      agents.create(orgA, memberA.id, {
+        definition: def({ name: "Support old" }),
+        visibility: "private",
+      }),
+    )
   ).agent.id;
-  await agents.softDelete(orgA, deleted, memberA.id);
+  await withOrgScope(orgA, () => agents.softDelete(orgA, deleted, memberA.id));
   const inDeletedOrg = (
-    await agents.create(orgC, ownerC.id, { definition: def({ name: "Ghost" }), visibility: "org" })
+    await withOrgScope(orgC, () =>
+      agents.create(orgC, ownerC.id, { definition: def({ name: "Ghost" }), visibility: "org" }),
+    )
   ).agent.id;
   await db.updateTable("orgs").set({ deleted_at: sql`now()` }).where("id", "=", orgC).execute();
   f = { orgA, orgB, ownerA, memberA, ownerB, memberB, agentA, agentB, deleted, inDeletedOrg };
@@ -213,7 +222,9 @@ async function seedConnector(orgId: string, by: string, name: string, tools: str
 
 describe("AdminAgents", () => {
   it("lists live agents of every org, private ones included", async () => {
-    const { agents: rows, next } = await admin.list({ limit: 50 });
+    const { agents: rows, next } = await asPlatform("Test a super-admin agent operation", () =>
+      admin.list({ limit: 50 }),
+    );
     expect(rows.map((r) => r.id).sort()).toEqual([f.agentA, f.agentB].sort());
     expect(next).toBeNull();
     const a = rows.find((r) => r.id === f.agentA);
@@ -232,7 +243,9 @@ describe("AdminAgents", () => {
 
   it("names each owner's avatar URL: the upload of one, null for the other", async () => {
     await giveUploadAvatar(db, f.memberA.id);
-    const { agents: rows } = await admin.list({ limit: 50 });
+    const { agents: rows } = await asPlatform("Test a super-admin agent operation", () =>
+      admin.list({ limit: 50 }),
+    );
     expect(rows.find((r) => r.id === f.agentA)?.ownerAvatarUrl).toEqual(
       expect.stringContaining(UPLOAD_AVATAR_URL(f.memberA.id)),
     );
@@ -240,19 +253,43 @@ describe("AdminAgents", () => {
   });
 
   it("filters by org and searches the name case-insensitively", async () => {
-    const { agents: rows } = await admin.list({ orgId: f.orgA, q: "SUPP", limit: 50 });
+    const { agents: rows } = await asPlatform("Test a super-admin agent operation", () =>
+      admin.list({ orgId: f.orgA, q: "SUPP", limit: 50 }),
+    );
     expect(rows.map((r) => r.id)).toEqual([f.agentA]);
-    expect((await admin.list({ orgId: f.orgB, q: "SUPP", limit: 50 })).agents).toEqual([]);
+    expect(
+      (
+        await asPlatform("Test a super-admin agent operation", () =>
+          admin.list({ orgId: f.orgB, q: "SUPP", limit: 50 }),
+        )
+      ).agents,
+    ).toEqual([]);
     // LIKE wildcards in the search are matched literally
-    expect((await admin.list({ q: "%", limit: 50 })).agents).toEqual([]);
-    expect((await admin.list({ q: "_", limit: 50 })).agents).toEqual([]);
+    expect(
+      (
+        await asPlatform("Test a super-admin agent operation", () =>
+          admin.list({ q: "%", limit: 50 }),
+        )
+      ).agents,
+    ).toEqual([]);
+    expect(
+      (
+        await asPlatform("Test a super-admin agent operation", () =>
+          admin.list({ q: "_", limit: 50 }),
+        )
+      ).agents,
+    ).toEqual([]);
   });
 
   it("pages by id with next", async () => {
-    const first = await admin.list({ limit: 1 });
+    const first = await asPlatform("Test a super-admin agent operation", () =>
+      admin.list({ limit: 1 }),
+    );
     expect(first.agents).toHaveLength(1);
     expect(first.next).toBe(first.agents[0]?.id);
-    const second = await admin.list({ limit: 1, after: first.next ?? "" });
+    const second = await asPlatform("Test a super-admin agent operation", () =>
+      admin.list({ limit: 1, after: first.next ?? "" }),
+    );
     expect(second.agents).toHaveLength(1);
     expect(second.next).toBeNull();
     expect([first.agents[0]?.id, second.agents[0]?.id].sort()).toEqual([f.agentA, f.agentB].sort());
@@ -263,27 +300,33 @@ describe("AdminAgents", () => {
     const a = await seedSkill(f.orgA, by, "alpha");
     const b = await seedSkill(f.orgA, by, "beta");
     const narrow = (
-      await agents.create(f.orgA, f.memberA.id, {
-        definition: def({
-          name: "Narrow",
-          disabledSkills: [
-            { kind: "skill", skillId: a },
-            { kind: "skill", skillId: b },
-          ],
+      await withOrgScope(f.orgA, () =>
+        agents.create(f.orgA, f.memberA.id, {
+          definition: def({
+            name: "Narrow",
+            disabledSkills: [
+              { kind: "skill", skillId: a },
+              { kind: "skill", skillId: b },
+            ],
+          }),
+          visibility: "private",
         }),
-        visibility: "private",
-      })
+      )
     ).agent.id;
     // `beta` is an org skill this agent shared: it always has it, so it is not counted as off
     await db.updateTable("skills").set({ origin_agent_id: narrow }).where("id", "=", b).execute();
-    const { agents: rows } = await admin.list({ orgId: f.orgA, limit: 50 });
+    const { agents: rows } = await asPlatform("Test a super-admin agent operation", () =>
+      admin.list({ orgId: f.orgA, limit: 50 }),
+    );
     const off = Object.fromEntries(rows.map((r) => [r.name, r.skillsOff]));
     expect(off).toMatchObject({ Narrow: 1, "Support bot": 0 });
-    expect((await admin.get(narrow)).skillsOff).toBe(1);
+    expect(
+      (await asPlatform("Test a super-admin agent operation", () => admin.get(narrow))).skillsOff,
+    ).toBe(1);
   });
 
   it("detail has instructions and quick action labels only", async () => {
-    const d = await admin.get(f.agentA);
+    const d = await asPlatform("Test a super-admin agent operation", () => admin.get(f.agentA));
     expect(d.definition.instructions).toBe("Answer support tickets politely.");
     expect(d.profile).toEqual({
       description: "Helps customers",
@@ -314,20 +357,22 @@ describe("AdminAgents", () => {
     const removed = await seedConnector(f.orgA, by, "Removed", ["x"]);
     await seedConnector(f.orgB, f.ownerB.id, "Other org", ["y"]);
     const id = (
-      await agents.create(f.orgA, f.memberA.id, {
-        definition: def({
-          name: "Skilled",
-          disabledSkills: [{ kind: "skill", skillId: off }],
-          disabledTools: [
-            // one tool of two off: still listed
-            { kind: "connector", connectorId: github, tools: ["prs"] },
-            // every tool off by name, or as a unit: not listed
-            { kind: "connector", connectorId: jira, tools: ["search"] },
-            { kind: "connector", connectorId: notion, tools: "all" },
-          ],
+      await withOrgScope(f.orgA, () =>
+        agents.create(f.orgA, f.memberA.id, {
+          definition: def({
+            name: "Skilled",
+            disabledSkills: [{ kind: "skill", skillId: off }],
+            disabledTools: [
+              // one tool of two off: still listed
+              { kind: "connector", connectorId: github, tools: ["prs"] },
+              // every tool off by name, or as a unit: not listed
+              { kind: "connector", connectorId: jira, tools: ["search"] },
+              { kind: "connector", connectorId: notion, tools: "all" },
+            ],
+          }),
+          visibility: "private",
         }),
-        visibility: "private",
-      })
+      )
     ).agent.id;
     const own = await seedSkill(f.orgA, f.memberA.id, "my-notes", id);
     await db.updateTable("skills").set({ deleted_at: sql`now()` }).where("id", "=", gone).execute();
@@ -341,7 +386,7 @@ describe("AdminAgents", () => {
       .set({ status: "disabled" })
       .where("id", "=", empty)
       .execute();
-    const d = await admin.get(id);
+    const d = await asPlatform("Test a super-admin agent operation", () => admin.get(id));
     expect(d.skills).toEqual([
       { id: own, name: "my-notes", scope: "agent" },
       { id: live, name: "triage", scope: "org" },
@@ -356,9 +401,21 @@ describe("AdminAgents", () => {
   });
 
   it("get of a deleted agent is agent.not_found", async () => {
-    expect(await codeOf(admin.get(f.deleted))).toBe("agent.not_found");
-    expect(await codeOf(admin.get(f.inDeletedOrg))).toBe("agent.not_found");
-    expect(await codeOf(admin.get("00000000-0000-0000-0000-000000000000"))).toBe("agent.not_found");
+    expect(
+      await codeOf(asPlatform("Test a super-admin agent operation", () => admin.get(f.deleted))),
+    ).toBe("agent.not_found");
+    expect(
+      await codeOf(
+        asPlatform("Test a super-admin agent operation", () => admin.get(f.inDeletedOrg)),
+      ),
+    ).toBe("agent.not_found");
+    expect(
+      await codeOf(
+        asPlatform("Test a super-admin agent operation", () =>
+          admin.get("00000000-0000-0000-0000-000000000000"),
+        ),
+      ),
+    ).toBe("agent.not_found");
   });
 });
 
@@ -370,9 +427,11 @@ describe("AgentsService platform paths", () => {
       .set({ needs_reassignment: true })
       .where("id", "=", f.agentA)
       .execute();
-    const view = await agents.reassignOwnerAsPlatform(f.agentA, f.ownerA.id, {
-      accountId: superAdmin.id,
-    });
+    const view = await asPlatform("Test a super-admin agent operation", () =>
+      agents.reassignOwnerAsPlatform(f.agentA, f.ownerA.id, {
+        accountId: superAdmin.id,
+      }),
+    );
     expect(view.ownerAccountId).toBe(f.ownerA.id);
     const row = await db
       .selectFrom("agents")
@@ -400,12 +459,18 @@ describe("AgentsService platform paths", () => {
     const superAdmin = await account();
     expect(
       await codeOf(
-        agents.reassignOwnerAsPlatform(f.agentA, f.memberB.id, { accountId: superAdmin.id }),
+        asPlatform("Test a super-admin agent operation", () =>
+          agents.reassignOwnerAsPlatform(f.agentA, f.memberB.id, { accountId: superAdmin.id }),
+        ),
       ),
     ).toBe("member.not_found");
     const guest = await anonymousGuestsFor(raw).ensure(f.orgA);
     expect(
-      await codeOf(agents.reassignOwnerAsPlatform(f.agentA, guest, { accountId: superAdmin.id })),
+      await codeOf(
+        asPlatform("Test a super-admin agent operation", () =>
+          agents.reassignOwnerAsPlatform(f.agentA, guest, { accountId: superAdmin.id }),
+        ),
+      ),
     ).toBe("member.anonymous_guest");
     const row = await db
       .selectFrom("agents")
@@ -415,19 +480,25 @@ describe("AgentsService platform paths", () => {
     expect(row.owner_account_id).toBe(f.memberA.id);
     expect(
       await codeOf(
-        agents.reassignOwnerAsPlatform(f.deleted, f.ownerA.id, { accountId: superAdmin.id }),
+        asPlatform("Test a super-admin agent operation", () =>
+          agents.reassignOwnerAsPlatform(f.deleted, f.ownerA.id, { accountId: superAdmin.id }),
+        ),
       ),
     ).toBe("agent.not_found");
     expect(
       await codeOf(
-        agents.reassignOwnerAsPlatform(f.inDeletedOrg, f.ownerA.id, { accountId: superAdmin.id }),
+        asPlatform("Test a super-admin agent operation", () =>
+          agents.reassignOwnerAsPlatform(f.inDeletedOrg, f.ownerA.id, { accountId: superAdmin.id }),
+        ),
       ),
     ).toBe("agent.not_found");
   });
 
   it("softDeleteAsPlatform deletes and audits via platform", async () => {
     const superAdmin = await account();
-    await agents.softDeleteAsPlatform(f.agentB, { accountId: superAdmin.id });
+    await asPlatform("Test a super-admin agent operation", () =>
+      agents.softDeleteAsPlatform(f.agentB, { accountId: superAdmin.id }),
+    );
     const row = await db
       .selectFrom("agents")
       .select("deleted_at")
@@ -443,11 +514,19 @@ describe("AgentsService platform paths", () => {
     expect(ev.actor_account_id).toBe(superAdmin.id);
     expect(ev.org_id).toBe(f.orgB);
     expect((ev.detail as { via?: string }).via).toBe("platform");
-    expect(await codeOf(agents.softDeleteAsPlatform(f.agentB, { accountId: superAdmin.id }))).toBe(
-      "agent.not_found",
-    );
     expect(
-      await codeOf(agents.softDeleteAsPlatform(f.inDeletedOrg, { accountId: superAdmin.id })),
+      await codeOf(
+        asPlatform("Test a super-admin agent operation", () =>
+          agents.softDeleteAsPlatform(f.agentB, { accountId: superAdmin.id }),
+        ),
+      ),
+    ).toBe("agent.not_found");
+    expect(
+      await codeOf(
+        asPlatform("Test a super-admin agent operation", () =>
+          agents.softDeleteAsPlatform(f.inDeletedOrg, { accountId: superAdmin.id }),
+        ),
+      ),
     ).toBe("agent.not_found");
   });
 });

@@ -21,6 +21,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { truncateTables } from "../helpers/db.js";
@@ -341,7 +342,9 @@ describe("importing an item's extension", () => {
         .execute(),
     ).toMatchObject([{ plugin: "fake-tools-ui", item_id: item.id }]);
     // Reinstalling the same package outside the catalog keeps the source item
-    await k.app.get(ExtensionAdminOps).install("fake-tools-ui", sha256(toolsUi), adminId);
+    await asPlatform("Reinstall the deployment extension as the test super admin", () =>
+      k.app.get(ExtensionAdminOps).install("fake-tools-ui", sha256(toolsUi), adminId),
+    );
     const kept = await db
       .selectFrom("extension_installs")
       .select("catalog_item_id")
@@ -363,8 +366,14 @@ describe("importing an item's extension", () => {
   });
 
   it("pending: an item whose extension is not installed on the deployment", async () => {
-    await k.app.get(ExtensionAdminOps).disable("fake-tools-ui", null);
-    await k.app.get(ExtensionAdminOps).uninstall("fake-tools-ui", null);
+    await asPlatform(
+      "Remove the deployment extension to make its catalog item pending",
+      async () => {
+        const ops = k.app.get(ExtensionAdminOps);
+        await ops.disable("fake-tools-ui", null);
+        await ops.uninstall("fake-tools-ui", null);
+      },
+    );
     const list = await admin({ method: "GET", url: "/api/v1/admin/catalog/items" });
     expect(
       list.json().items.find((i: { name: string }) => i.name === "fake-tools-ui"),
@@ -415,7 +424,10 @@ describe("importing an item's extension", () => {
   });
 
   it("a confirm that stopped before the enable is retried: installed, approved and disabled -> enabled", async () => {
-    await k.app.get(ExtensionAdminOps).disable("fake-tools-ui", null);
+    await asPlatform(
+      "Seed a disabled deployment extension before the next import confirmation",
+      () => k.app.get(ExtensionAdminOps).disable("fake-tools-ui", null),
+    );
     const id = (
       await db
         .selectFrom("catalog_items")
@@ -496,7 +508,9 @@ describe("importing an item's extension", () => {
         .execute(),
     ).toEqual([]);
 
-    await k.app.get(ExtensionAdminOps).disable("fake-tools-ui", null);
+    await asPlatform("Disable the deployment extension so its catalog item can be deleted", () =>
+      k.app.get(ExtensionAdminOps).disable("fake-tools-ui", null),
+    );
     const del = await admin({ method: "DELETE", url: `/api/v1/admin/catalog/items/${id}` });
     expect(del.statusCode, del.body).toBe(204);
     // the disabled extension keeps its install record: the super admin uninstalls it separately

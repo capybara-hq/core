@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { startPostgresContainer, startTestRedis } from "@capybara-hq/testing";
+import { createFreshDatabase, startPostgresContainer, startTestRedis } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
@@ -9,7 +9,8 @@ import { openKernelCli } from "../../src/infra/cli/kernel-cli.module.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { migrateAll, prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
-import { runConfig, startKernel } from "../helpers/runs.js";
+import { enableRlsForTest } from "../helpers/rls.js";
+import { buildKernelWithConfig, runConfig } from "../helpers/runs.js";
 
 const bootstrap = await readFile(
   new URL("../../../../docker/db-roles.sql", import.meta.url),
@@ -119,13 +120,27 @@ describe.each([
   });
 
   if (populated && vector) {
+    it("initializes a single-login database on a server with split roles", async () => {
+      const sibling = await createFreshDatabase(pg.url);
+      try {
+        await expect(
+          prepareKernelDatabase(config({ url: sibling.url }).db),
+        ).resolves.toBeUndefined();
+        await expect(migrateAll(config({ url: sibling.url }))).resolves.toEqual([
+          { schema: "capybara", applied: [] },
+        ]);
+      } finally {
+        await sibling.drop();
+      }
+    });
+
     it("starts the API and administrative context with the restricted runtime login", async () => {
       const redis = await startTestRedis();
       try {
         const cfg = runConfig(
           { pg: runtimeUrl, redis: redis.url },
           {
-            db: { url: runtimeUrl, extensionsUrl },
+            db: { url: runtimeUrl, extensionsUrl, rls: "enforce" },
             roles: ["api"],
             extensions: [],
           },
@@ -145,8 +160,10 @@ describe.each([
         } finally {
           await cli.close();
         }
-        const kernel = await startKernel(cfg);
+        await enableRlsForTest(admin);
+        const kernel = await buildKernelWithConfig(cfg);
         try {
+          await kernel.start();
           const query = sql`SELECT current_user AS role`;
           expect((await query.execute(kernel.app.get(KernelDb).db)).rows).toEqual([
             { role: "capybara_runtime" },

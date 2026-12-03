@@ -18,6 +18,7 @@ import {
 } from "../../src/extensions/bootstrap-extra.js";
 import { bootstrapManifestSha256 } from "../../src/extensions/bootstrap-manifest.js";
 import { SettingsService } from "../../src/identity/settings.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
 import { truncateTables } from "../helpers/db.js";
@@ -333,10 +334,9 @@ describe("the extra manifest's default theme", () => {
       .where("action", "=", "deployment.settings.updated")
       .execute();
     const settings = k.app.get(SettingsService);
-    const outcomes = await Promise.all([
-      settings.applyBootstrapUiTheme(paper),
-      settings.applyBootstrapUiTheme(paper),
-    ]);
+    const outcomes = await asPlatform("Apply the default theme as concurrent kernel starts", () =>
+      Promise.all([settings.applyBootstrapUiTheme(paper), settings.applyBootstrapUiTheme(paper)]),
+    );
     expect(outcomes.sort()).toEqual(["applied", "kept"]);
     expect(await uiThemeRow()).toEqual({ value: { id: paper }, updated_by: null });
     expect(await bootstrapWrites()).toHaveLength(1);

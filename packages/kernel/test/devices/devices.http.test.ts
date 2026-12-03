@@ -585,6 +585,11 @@ describe("devices API", () => {
 });
 
 describe("device providers (device-provider spec §6.1)", () => {
+  const checkCreate = (accountId: string, name: string, provider?: string) =>
+    withOrgScope(orgId, () =>
+      k.app.get(DevicesService).checkCreate(orgId, accountId, name, provider),
+    );
+
   it("POST /devices with provider binds the device to it for life", async () => {
     const m = await member();
     const before = new Set(await fakeFileSystems(root));
@@ -626,7 +631,6 @@ describe("device providers (device-provider spec §6.1)", () => {
       .where("action", "=", "device.created")
       .executeTakeFirstOrThrow();
     expect(created.detail).toMatchObject({ provider: "device-fake" });
-    const service = k.app.get(DevicesService);
     for (const stale of [null, "nope"]) {
       // no default, or one naming no provider on in the org: never bound to another provider
       await setDefaultProvider(stale);
@@ -642,9 +646,9 @@ describe("device providers (device-provider spec §6.1)", () => {
         });
         expect(await countDevices(m.id)).toBe(count);
         // the precheck answers the same, and naming one still works
-        expect(
-          await service.checkCreate(orgId, m.id, "No default").catch((e: ApiError) => e.code),
-        ).toBe("device.provider_required");
+        expect(await checkCreate(m.id, "No default").catch((e: ApiError) => e.code)).toBe(
+          "device.provider_required",
+        );
         expect((await create(m.req, `Named ${stale}`, "device-fake-b")).provider).toBe(
           "device-fake-b",
         );
@@ -658,7 +662,6 @@ describe("device providers (device-provider spec §6.1)", () => {
     const m = await member();
     await list(m.req); // makes the default
     const before = await countDevices(m.id);
-    const service = k.app.get(DevicesService);
     await setEnabled("device-fake-b", false);
     try {
       for (const provider of [
@@ -674,9 +677,9 @@ describe("device providers (device-provider spec §6.1)", () => {
           .error;
         expect(error.code, provider).toBe("validation_failed");
         expect(error.details?.map((d) => d.path)).toEqual(["provider"]);
-        expect(
-          await service.checkCreate(orgId, m.id, "x", provider).catch((e: ApiError) => e.code),
-        ).toBe("validation_failed");
+        expect(await checkCreate(m.id, "x", provider).catch((e: ApiError) => e.code)).toBe(
+          "validation_failed",
+        );
       }
       expect(await countDevices(m.id)).toBe(before);
     } finally {
@@ -763,12 +766,9 @@ describe("device providers (device-provider spec §6.1)", () => {
       });
       expect(res.statusCode, res.body).toBe(409);
       expect(errCode(res)).toBe("device.provider_dial_in");
-      expect(
-        await k.app
-          .get(DevicesService)
-          .checkCreate(orgId, m.id, "Box", "fake-dial-in")
-          .catch((e: ApiError) => e.code),
-      ).toBe("device.provider_dial_in");
+      expect(await checkCreate(m.id, "Box", "fake-dial-in").catch((e: ApiError) => e.code)).toBe(
+        "device.provider_dial_in",
+      );
       expect(await countDevices(m.id)).toBe(before);
     } finally {
       await setEnabled("fake-dial-in", false);
@@ -786,15 +786,19 @@ describe("device providers (device-provider spec §6.1)", () => {
       expect(await countDevices(m.id)).toBe(0);
       // a conversation resolves its default device as with no default provider
       const devices = k.app.get(ConversationDevices);
-      expect(await devices.forNew(orgId, m.id)).toBeNull();
+      expect(await withOrgScope(orgId, () => devices.forNew(orgId, m.id))).toBeNull();
       const agentId = randomUUID();
       await sql`INSERT INTO capybara.agents (id, org_id, owner_account_id, visibility, current_version)
         VALUES (${agentId}, ${orgId}, ${m.id}, 'org', 1)`.execute(raw);
       const conv = randomUUID();
       await sql`INSERT INTO capybara.conversations (id, org_id, agent_id, account_id, device_id)
         VALUES (${conv}, ${orgId}, ${agentId}, ${m.id}, NULL)`.execute(raw);
-      expect(await devices.unusableReason(orgId, conv)).toBe("no-device");
-      const err = await devices.forTool(orgId, conv).catch((e: unknown) => e);
+      expect(await withOrgScope(orgId, () => devices.unusableReason(orgId, conv))).toBe(
+        "no-device",
+      );
+      const err = await withOrgScope(orgId, () => devices.forTool(orgId, conv)).catch(
+        (e: unknown) => e,
+      );
       expect(err).toBeInstanceOf(ApiError);
       expect((err as ApiError).code).toBe("sandbox.unavailable");
       expect((err as ApiError).details).toEqual([{ reason: NO_DEVICE }]);
@@ -1067,12 +1071,14 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
       const me = await member();
       const env = await create(me.req, "Adds");
       const svc = k.app.get(DevicesService);
+      const addHosts = (hosts: string[], via: "web" | "im", accountId = me.id) =>
+        withOrgScope(orgId, () => svc.addNetworkHostsIn(orgId, accountId, env.id, hosts, via));
       // each refusal names its reason in its detail (the decision's copy reads it)
       const refused = async (
         hosts: string[],
         reason: "network_closed" | "follows_org" | "host_not_addable" = "host_not_addable",
       ) => {
-        const err = await svc.addNetworkHostsIn(orgId, me.id, env.id, hosts, "web").then(
+        const err = await addHosts(hosts, "web").then(
           () => null,
           (e: unknown) => e,
         );
@@ -1100,7 +1106,7 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
             .executeTakeFirst()
         )?.revision ?? 0;
       const before = await epoch();
-      await svc.addNetworkHostsIn(orgId, me.id, env.id, ["B.dev"], "im");
+      await addHosts(["B.dev"], "im");
       const view = viewOf(await me.req({ method: "GET", url: `${base()}/${env.id}` }));
       expect(view.sandbox.allowedDomains).toEqual(["a.dev", "b.dev"]);
       expect(view.sandbox.hosts).toEqual(["a.dev", "b.dev"]);
@@ -1125,7 +1131,7 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
       });
       expect(await epoch()).toBeGreaterThan(before);
       // a host already listed changes nothing
-      await svc.addNetworkHostsIn(orgId, me.id, env.id, ["a.dev"], "web");
+      await addHosts(["a.dev"], "web");
       expect(await networkAudits(env.id)).toHaveLength(audits + 1);
 
       // a host outside the org's list, even next to an addable one: nothing is written
@@ -1146,9 +1152,9 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
             .executeTakeFirstOrThrow()
         ).network_hosts;
       // in a caller's transaction without the prelude's device write lock: refused, nothing written
-      await expect(
-        tx.run(() => svc.addNetworkHostsIn(orgId, me.id, env.id, ["c.dev"], "web")),
-      ).rejects.toThrow("The matching authority lock is required");
+      await expect(tx.run(() => addHosts(["c.dev"], "web"))).rejects.toThrow(
+        "The matching authority lock is required",
+      );
       expect(await ownHosts()).toEqual(["a.dev", "b.dev"]);
       // the device write lock alone is not the prelude: the platform and org levels it takes
       // (shared) are required too, checked before anything is locked or written
@@ -1157,7 +1163,7 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
           const store = currentStore();
           if (!store) throw new Error("no transaction");
           store.permissionLocks = new Map(held);
-          await svc.addNetworkHostsIn(orgId, me.id, env.id, ["c.dev"], "web");
+          await addHosts(["c.dev"], "web");
         });
       const deviceKey = `permission-authority-device-${env.id}`;
       const orgKey = `permission-authority-org-${orgId}`;
@@ -1182,43 +1188,47 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
       // it joins the caller's transaction after the caller's prelude: a rollback there takes the
       // addition with it
       const inCaller = (fn: () => Promise<void>) =>
-        withOrderedLocks(
-          () => svc.lockNetworkAddSubject(orgId, me.id, env.id),
-          () => tx.run(fn),
+        withOrgScope(orgId, () =>
+          withOrderedLocks(
+            () => svc.lockNetworkAddSubject(orgId, me.id, env.id),
+            () => tx.run(fn),
+          ),
         );
       await expect(
         inCaller(async () => {
-          await svc.addNetworkHostsIn(orgId, me.id, env.id, ["c.dev"], "web");
+          await addHosts(["c.dev"], "web");
           throw new Error("rolled back");
         }),
       ).rejects.toThrow("rolled back");
       expect(await ownHosts()).toEqual(["a.dev", "b.dev"]);
       expect(await networkAudits(env.id)).toHaveLength(audits + 1);
       // and commits with it
-      await inCaller(() => svc.addNetworkHostsIn(orgId, me.id, env.id, ["c.dev"], "web"));
+      await inCaller(() => addHosts(["c.dev"], "web"));
       expect(await ownHosts()).toEqual(["a.dev", "b.dev", "c.dev"]);
       expect(await networkAudits(env.id)).toHaveLength(audits + 2);
       // the prelude needs a transaction and the person's own device
-      await expect(svc.lockNetworkAddSubject(orgId, me.id, env.id)).rejects.toThrow();
+      await expect(
+        withOrgScope(orgId, () => svc.lockNetworkAddSubject(orgId, me.id, env.id)),
+      ).rejects.toThrow();
 
       // a host an own wildcard already covers changes nothing (no audit row, no epoch bump)
       await setOrgNetwork({ extraHosts: ["a.dev", "b.dev", "c.dev", "*.w.dev"] });
       await patch(me.req, env.id, { network: { mode: "allowlist", hosts: ["a.dev", "*.w.dev"] } });
       const wildAudits = (await networkAudits(env.id)).length;
       const wildEpoch = await epoch();
-      await svc.addNetworkHostsIn(orgId, me.id, env.id, ["x.w.dev"], "web");
+      await addHosts(["x.w.dev"], "web");
       expect(await networkAudits(env.id)).toHaveLength(wildAudits);
       expect(await epoch()).toBe(wildEpoch);
       // an own host the org dropped since leaves the list with the next addition
       await setOrgNetwork({ extraHosts: ["b.dev", "c.dev", "*.w.dev"] });
-      await svc.addNetworkHostsIn(orgId, me.id, env.id, ["b.dev"], "web");
+      await addHosts(["b.dev"], "web");
       expect(await ownHosts()).toEqual(["*.w.dev", "b.dev"]);
 
       // closed: refused; another member's device: not found
       const other = await member();
-      await expect(
-        svc.addNetworkHostsIn(orgId, other.id, env.id, ["c.dev"], "web"),
-      ).rejects.toMatchObject({ code: "device.not_found" });
+      await expect(addHosts(["c.dev"], "web", other.id)).rejects.toMatchObject({
+        code: "device.not_found",
+      });
       expect((await patch(me.req, env.id, { network: { mode: "none" } })).statusCode).toBe(200);
       await refused(["c.dev"], "network_closed");
     } finally {

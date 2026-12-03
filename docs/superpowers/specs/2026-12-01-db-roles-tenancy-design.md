@@ -108,9 +108,10 @@ The rule applies to reads as well as writes and recognizes quoted identifiers an
 forms. Permit unqualified names and the plugin's own schema. Preserve the narrow use of built-in
 PostgreSQL objects and resolve pgvector via the controlled `public` search path.
 Use fixtures that fail before the rule lands and record the rule and CI scope in
-`tools/checks/README.md`. Keep package review for other sensitive SQL. The static check complements
-the PostgreSQL privilege boundary and cannot establish isolation between schemas owned by the
-shared login.
+`tools/checks/README.md`. Package review exempts only a byte-for-byte copy of the local
+`rls_admits` statement that the host installs. Every other function definition keeps its
+review warning. The static check complements the PostgreSQL privilege boundary and cannot
+establish isolation between schemas owned by the shared login.
 
 ## Row ownership
 
@@ -145,10 +146,16 @@ the scope-aware driver on extension pools. Resolve scope from verified host entr
 (tools, RPC handlers, routes, and jobs), with reasoned platform scope for actual deployment
 work. Establish platform scope on startup and migration sessions explicitly. Re-scope after
 connection checkout and through transactions, including savepoint rollback. An unscoped session
-and a nullable org never pass an enforcing org policy. Platform-only bootstrap rows, including
-a device-local connection before binding, use the host's authenticated platform path.
-Before enabling policy on that plugin, test the null-to-org bind and prove another org cannot
-read or update the result.
+and a nullable org never pass an enforcing org policy. Extension queue producers preserve the
+caller's scope in kernel-owned job options. Workers ignore the extension's data for scope and
+run older jobs without recorded scope unscoped. Lifecycle hook workers recover the organization
+from the original kernel-owned queued payload before calling an extension.
+
+The gateway resolves the device credential and calls hello, frame and disconnect handlers in
+that organization's scope. Connection metadata supplies the authenticated organization so
+the provider can write an owned row from the first hello. Before enabling device-local RLS,
+ship that change in the provider and verify that a sibling organization cannot read or update
+the resulting row. Keep the policy dark while any serving provider still creates unowned rows.
 
 Each extension migration that adds an `org_id` table or column ships matching read/write
 policies. Official plugins add new policy migrations for existing org tables in the plugins

@@ -151,8 +151,9 @@ export class AgentsController {
     @CurrentPrincipal() principal: Principal,
     @CurrentOrg() org: OrgContext,
   ): Promise<{ agents: AgentView[] }> {
-    const agents = await this.agents.listVisible(org.orgId, viewerOf(principal));
-    return { agents: await this.agents.withTemplateLinks(org.orgId, agents) };
+    return {
+      agents: await this.agents.listVisibleWithTemplateLinks(org.orgId, viewerOf(principal)),
+    };
   }
 
   @Get(":agentId")

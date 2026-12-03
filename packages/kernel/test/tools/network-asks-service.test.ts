@@ -8,6 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import {
@@ -409,15 +410,17 @@ describe("network asks for extension service calls", () => {
       setFakeDeviceAccessBeforeReport(undefined);
       review.mockRestore();
       // no service process outlives the test
-      await k.app.get(DeviceServices).stop(
-        {
-          orgId,
-          deviceId: s.deviceId,
-          holderConversationId: s.conversationId,
-          actor: { accountId: s.accountId, conversationId: s.conversationId },
-        },
-        "fake-device-access.echo",
-        AbortSignal.timeout(30_000),
+      await withOrgScope(orgId, () =>
+        k.app.get(DeviceServices).stop(
+          {
+            orgId,
+            deviceId: s.deviceId,
+            holderConversationId: s.conversationId,
+            actor: { accountId: s.accountId, conversationId: s.conversationId },
+          },
+          "fake-device-access.echo",
+          AbortSignal.timeout(30_000),
+        ),
       );
     }
     await waitForTerminal(db, s.conversationId, 1, 20_000);

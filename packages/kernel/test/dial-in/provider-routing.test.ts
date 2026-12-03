@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type DeviceProvider,
+  type DialInConnectionInfo,
   ExtensionPermissionError,
   isDeviceOfflineError,
   type SandboxPermissionSupport,
@@ -352,9 +353,9 @@ describe("GET /device/connect routes by the device's provider", () => {
   });
 });
 
-describe("DialInHandler callbacks name the machine and the connection", () => {
+describe("DialInHandler callbacks identify the organization, machine and connection", () => {
   const connectionOf = async (key: string) =>
-    JSON.parse((await kv(key)) ?? "null") as { machineId: string; connectionId: string } | null;
+    JSON.parse((await kv(key)) ?? "null") as DialInConnectionInfo | null;
 
   it("a second machine of the device gets another machineId; the old onClose(replaced) names the old one", async () => {
     const d = await device();
@@ -363,7 +364,11 @@ describe("DialInHandler callbacks name the machine and the connection", () => {
       credential: d.credential,
       hello: { revision: "r1" },
     });
-    const firstConn = { machineId: d.machineId, connectionId: first.connectionId };
+    const firstConn: DialInConnectionInfo = {
+      orgId,
+      machineId: d.machineId,
+      connectionId: first.connectionId,
+    };
     expect(await connectionOf(`hello-connection:${d.deviceId}`)).toEqual(firstConn);
     await first.send({ revision: "r2" });
     await waitFor(async () => connectionOf(`frame-connection:${d.deviceId}`));
@@ -396,6 +401,7 @@ describe("DialInHandler callbacks name the machine and the connection", () => {
     });
     expect(next.connectionId).not.toBe(first.connectionId);
     expect(await connectionOf(`hello-connection:${d.deviceId}`)).toEqual({
+      orgId,
       machineId: second.machineId,
       connectionId: next.connectionId,
     });
@@ -545,8 +551,11 @@ describe("ctx.devices.reportChanged and the device authority epoch", () => {
         .executeTakeFirst()
     )?.full_revision ?? 0;
 
+  const currentReport = (deviceId: string) =>
+    withOrgScope(orgId, () => k.app.get(DeviceReports).current(deviceId));
+
   const storedRevision = async (deviceId: string) =>
-    (await k.app.get(DeviceReports).current(deviceId))?.revision ?? null;
+    (await currentReport(deviceId))?.revision ?? null;
 
   const reportAt = async (deviceId: string) =>
     (
@@ -751,13 +760,13 @@ describe("ctx.devices.reportChanged and the device authority epoch", () => {
         })
         .execute();
       await d.report(id, "r2");
-      expect((await k.app.get(DeviceReports).current(id))?.support?.outsideSandbox).toBe(true);
+      expect((await currentReport(id))?.support?.outsideSandbox).toBe(true);
       const full = await fullRevision(id);
       const before = await askedUnder(id);
       await d.report(id, "r3", { outsideSandbox: false });
       expect(await fullRevision(id)).toBe(full + 1);
       expect(await askedUnder(id)).not.toBe(before);
-      expect((await k.app.get(DeviceReports).current(id))?.support?.outsideSandbox).toBe(false);
+      expect((await currentReport(id))?.support?.outsideSandbox).toBe(false);
       // another revision that keeps it off: the epoch moves, the consent stays
       await d.report(id, "r4");
       expect(await fullRevision(id)).toBe(full + 1);

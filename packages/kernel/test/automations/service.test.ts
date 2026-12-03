@@ -140,8 +140,10 @@ async function codeOf(p: Promise<unknown>): Promise<string> {
   throw new Error("expected a refusal");
 }
 
+const inOrg = <T>(call: () => Promise<T>) => withOrgScope(orgId, call);
+
 const setAutomations = (patch: Record<string, unknown>) =>
-  k.app.get(OrgSettingsService).update(orgId, { automations: patch }, ownerId);
+  inOrg(() => k.app.get(OrgSettingsService).update(orgId, { automations: patch }, ownerId));
 
 async function seedConnection(agent = agentId): Promise<string> {
   // a connection exists only on an extension the org has enabled (a chat target asks for it)
@@ -237,8 +239,8 @@ describe("AutomationsService", () => {
     await withOrgScope(orgId, () => svc.create(orgId, bobId, daily()));
     await setAutomations({ maxTasksPerMember: 1 });
     // existing tasks keep working: pause, resume, edit
-    await svc.pause(orgId, me(aliceId), a.id);
-    expect((await svc.resume(orgId, me(aliceId), a.id)).status).toBe("active");
+    await inOrg(() => svc.pause(orgId, me(aliceId), a.id));
+    expect((await inOrg(() => svc.resume(orgId, me(aliceId), a.id))).status).toBe("active");
     expect(
       (await withOrgScope(orgId, () => svc.update(orgId, aliceId, a.id, { name: "Renamed" }))).name,
     ).toBe("Renamed");
@@ -268,7 +270,7 @@ describe("AutomationsService", () => {
     const a = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
     const b = await withOrgScope(orgId, () => svc.create(orgId, bobId, daily()));
     await giveUploadAvatar(db, aliceId);
-    const listed = await svc.list(orgId, me(adminId, "admin"), { all: true });
+    const listed = await inOrg(() => svc.list(orgId, me(adminId, "admin"), { all: true }));
     const account = (id: string) => listed.find((t) => t.id === id)?.account;
     expect(account(a.id)).toEqual({
       id: aliceId,
@@ -276,34 +278,42 @@ describe("AutomationsService", () => {
       avatarUrl: expect.stringContaining(UPLOAD_AVATAR_URL(aliceId)),
     });
     expect(account(b.id)).toMatchObject({ id: bobId, avatarUrl: null });
-    expect((await svc.get(orgId, me(adminId, "admin"), a.id)).account?.avatarUrl).toEqual(
-      expect.stringContaining(UPLOAD_AVATAR_URL(aliceId)),
-    );
+    expect(
+      (await inOrg(() => svc.get(orgId, me(adminId, "admin"), a.id))).account?.avatarUrl,
+    ).toEqual(expect.stringContaining(UPLOAD_AVATAR_URL(aliceId)));
   });
 
   it("admin lists, pauses, deletes others' tasks", async () => {
     const a = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
     const b = await withOrgScope(orgId, () => svc.create(orgId, bobId, daily()));
-    expect((await svc.list(orgId, me(aliceId))).map((t) => t.id)).toEqual([a.id]);
-    expect(await codeOf(svc.list(orgId, me(aliceId), { all: true }))).toBe("forbidden");
+    expect((await inOrg(() => svc.list(orgId, me(aliceId)))).map((t) => t.id)).toEqual([a.id]);
+    expect(await codeOf(inOrg(() => svc.list(orgId, me(aliceId), { all: true })))).toBe(
+      "forbidden",
+    );
     expect(
-      (await svc.list(orgId, me(adminId, "admin"), { all: true })).map((t) => t.id).sort(),
+      (await inOrg(() => svc.list(orgId, me(adminId, "admin"), { all: true })))
+        .map((t) => t.id)
+        .sort(),
     ).toEqual([a.id, b.id].sort());
     // a member cannot see another member's task
-    expect(await codeOf(svc.get(orgId, me(bobId), a.id))).toBe("automation.not_found");
-    expect(await codeOf(svc.pause(orgId, me(bobId), a.id))).toBe("automation.not_found");
-    expect((await svc.get(orgId, me(adminId, "admin"), a.id)).id).toBe(a.id);
+    expect(await codeOf(inOrg(() => svc.get(orgId, me(bobId), a.id)))).toBe("automation.not_found");
+    expect(await codeOf(inOrg(() => svc.pause(orgId, me(bobId), a.id)))).toBe(
+      "automation.not_found",
+    );
+    expect((await inOrg(() => svc.get(orgId, me(adminId, "admin"), a.id))).id).toBe(a.id);
 
-    const paused = await svc.pause(orgId, me(adminId, "admin"), a.id);
+    const paused = await inOrg(() => svc.pause(orgId, me(adminId, "admin"), a.id));
     expect(paused).toMatchObject({
       status: "paused",
       pauseReason: "admin",
       pausedBy: adminId,
       nextRunAt: null,
     });
-    expect((await svc.resume(orgId, me(adminId, "admin"), a.id)).status).toBe("active");
-    await svc.remove(orgId, me(adminId, "admin"), b.id);
-    expect(await codeOf(svc.get(orgId, me(bobId), b.id))).toBe("automation.not_found");
+    expect((await inOrg(() => svc.resume(orgId, me(adminId, "admin"), a.id))).status).toBe(
+      "active",
+    );
+    await inOrg(() => svc.remove(orgId, me(adminId, "admin"), b.id));
+    expect(await codeOf(inOrg(() => svc.get(orgId, me(bobId), b.id)))).toBe("automation.not_found");
     const actions = await db
       .selectFrom("audit_events")
       .select(["action", "actor_account_id", "target"])
@@ -317,9 +327,10 @@ describe("AutomationsService", () => {
       { action: "automation.deleted", actor_account_id: adminId, target: b.id },
     ]);
     // another org's admin sees nothing
-    expect(await codeOf(svc.get(randomUUID(), me(adminId, "admin"), a.id))).toBe(
-      "automation.not_found",
-    );
+    const otherOrg = randomUUID();
+    expect(
+      await codeOf(withOrgScope(otherOrg, () => svc.get(otherOrg, me(adminId, "admin"), a.id))),
+    ).toBe("automation.not_found");
   });
 
   it("admin cannot update another's task (automation.forbidden)", async () => {
@@ -482,8 +493,8 @@ describe("AutomationsService", () => {
       ),
     ).toBe("automation.grant_not_allowed");
     // the refused create left nothing behind
-    expect(await svc.list(orgId, me(aliceId))).toHaveLength(1);
-    await svc.removeGrant(orgId, aliceId, t.id, "AskUserQuestion");
+    expect(await inOrg(() => svc.list(orgId, me(aliceId)))).toHaveLength(1);
+    await inOrg(() => svc.removeGrant(orgId, aliceId, t.id, "AskUserQuestion"));
     expect(await withOrgScope(orgId, () => svc.grants(orgId, me(aliceId), t.id))).toEqual([]);
 
     // role escalation and fixed asks (no live tool declares requiredRole yet: checked directly)
@@ -627,7 +638,7 @@ describe("AutomationsService", () => {
     expect(
       await codeOf(withOrgScope(orgId, () => svc.update(orgId, aliceId, t.id, { agentId: bare }))),
     ).toBe("automation.grant_not_allowed");
-    expect((await svc.get(orgId, me(aliceId), t.id)).agentId).toBe(agentId);
+    expect((await inOrg(() => svc.get(orgId, me(aliceId), t.id))).agentId).toBe(agentId);
     // the new agent has it: the grant carries over
     const asks = await mkAgent(["AskUserQuestion"]);
     expect(
@@ -644,7 +655,7 @@ describe("AutomationsService", () => {
     const t = await withOrgScope(orgId, () =>
       svc.create(orgId, aliceId, daily({ trigger, timeZone: "UTC" })),
     );
-    const paused = await svc.pause(orgId, me(aliceId), t.id);
+    const paused = await inOrg(() => svc.pause(orgId, me(aliceId), t.id));
     expect(paused).toMatchObject({ status: "paused", pauseReason: "creator", pausedBy: aliceId });
     // a stale next run and failures from before the pause do not survive the resume
     await db
@@ -653,7 +664,7 @@ describe("AutomationsService", () => {
       .where("id", "=", t.id)
       .execute();
     const from = new Date();
-    const resumed = await svc.resume(orgId, me(aliceId), t.id);
+    const resumed = await inOrg(() => svc.resume(orgId, me(aliceId), t.id));
     const to = new Date();
     const full: AutomationTrigger = { ...trigger, timeZone: "UTC" };
     const expected = [from, to].map(
@@ -667,14 +678,14 @@ describe("AutomationsService", () => {
       consecutiveFailures: 0,
     });
     // a guest (demoted creator) may pause but not resume
-    await svc.pause(orgId, me(aliceId), t.id);
+    await inOrg(() => svc.pause(orgId, me(aliceId), t.id));
     await db
       .updateTable("memberships")
       .set({ role: "guest" })
       .where("org_id", "=", orgId)
       .where("account_id", "=", aliceId)
       .execute();
-    expect(await codeOf(svc.resume(orgId, me(aliceId), t.id))).toBe("forbidden");
+    expect(await codeOf(inOrg(() => svc.resume(orgId, me(aliceId), t.id)))).toBe("forbidden");
   });
 
   it("model, effort and device are for new-conversation tasks only, and must resolve", async () => {
@@ -762,17 +773,17 @@ describe("AutomationsService", () => {
       .where("org_id", "=", orgId)
       .where("account_id", "=", aliceId)
       .execute();
-    expect((await svc.list(orgId, me(aliceId))).map((x) => x.id)).toEqual([t.id]);
-    expect((await svc.pause(orgId, me(aliceId), t.id)).status).toBe("paused");
-    await svc.remove(orgId, me(aliceId), t.id);
-    expect(await svc.list(orgId, me(aliceId))).toEqual([]);
+    expect((await inOrg(() => svc.list(orgId, me(aliceId)))).map((x) => x.id)).toEqual([t.id]);
+    expect((await inOrg(() => svc.pause(orgId, me(aliceId), t.id))).status).toBe("paused");
+    await inOrg(() => svc.remove(orgId, me(aliceId), t.id));
+    expect(await inOrg(() => svc.list(orgId, me(aliceId)))).toEqual([]);
   });
 
   it("pauseFor pauses an active task once, with the reason", async () => {
     const t = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
-    await svc.pauseFor(db, t.id, "agent_gone", null);
-    await svc.pauseFor(db, t.id, "failures", null);
-    expect(await svc.get(orgId, me(aliceId), t.id)).toMatchObject({
+    await inOrg(() => svc.pauseFor(db, t.id, "agent_gone", null));
+    await inOrg(() => svc.pauseFor(db, t.id, "failures", null));
+    expect(await inOrg(() => svc.get(orgId, me(aliceId), t.id))).toMatchObject({
       status: "paused",
       pauseReason: "agent_gone",
       pausedBy: null,
@@ -821,7 +832,7 @@ describe("AutomationsService.calendar", () => {
     );
     const runId = await pastRun(mine.id);
     await pastRun(theirs.id);
-    const a = await svc.calendar(orgId, me(aliceId), week());
+    const a = await inOrg(() => svc.calendar(orgId, me(aliceId), week()));
     expect(a.tasks.map((t) => t.id)).toEqual([mine.id]);
     expect(new Set(a.items.map((i) => i.taskId))).toEqual(new Set([mine.id]));
     expect(a.items.find((i) => i.kind === "run")).toMatchObject({
@@ -830,7 +841,9 @@ describe("AutomationsService.calendar", () => {
       error: "The model failed",
       missingGrants: 1,
     });
-    expect(await codeOf(svc.calendar(orgId, me(aliceId), week({ all: true })))).toBe("forbidden");
+    expect(await codeOf(inOrg(() => svc.calendar(orgId, me(aliceId), week({ all: true }))))).toBe(
+      "forbidden",
+    );
   });
 
   it("an admin's all sees every task, without another member's conversation, error or grants", async () => {
@@ -840,7 +853,7 @@ describe("AutomationsService.calendar", () => {
     const theirs = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
     await pastRun(mine.id);
     await pastRun(theirs.id);
-    const a = await svc.calendar(orgId, me(adminId, "admin"), week({ all: true }));
+    const a = await inOrg(() => svc.calendar(orgId, me(adminId, "admin"), week({ all: true })));
     expect(a.tasks.map((t) => t.id).sort()).toEqual([mine.id, theirs.id].sort());
     const runs = a.items.filter((i) => i.kind === "run");
     expect(runs.find((r) => r.taskId === theirs.id)).toMatchObject({
@@ -854,24 +867,30 @@ describe("AutomationsService.calendar", () => {
       missingGrants: 1,
     });
     // without all an admin reads their own; with taskId any task of the org
-    expect((await svc.calendar(orgId, me(adminId), week())).tasks.map((t) => t.id)).toEqual([
-      mine.id,
-    ]);
-    const one = await svc.calendar(orgId, me(adminId), {
-      ...week({ taskId: theirs.id }),
-      to: new Date(week().from.getTime() + 2 * DAY),
-    });
+    expect(
+      (await inOrg(() => svc.calendar(orgId, me(adminId), week()))).tasks.map((t) => t.id),
+    ).toEqual([mine.id]);
+    const one = await inOrg(() =>
+      svc.calendar(orgId, me(adminId), {
+        ...week({ taskId: theirs.id }),
+        to: new Date(week().from.getTime() + 2 * DAY),
+      }),
+    );
     expect(one.items.find((i) => i.kind === "run")).toMatchObject({ error: null });
   });
 
   it("taskId must be a task the caller may see", async () => {
     const theirs = await withOrgScope(orgId, () => svc.create(orgId, bobId, daily()));
     const range = { ...week({ taskId: theirs.id }), to: new Date(week().from.getTime() + DAY) };
-    expect(await codeOf(svc.calendar(orgId, me(aliceId), range))).toBe("automation.not_found");
-    expect(await codeOf(svc.calendar(orgId, me(aliceId), { ...range, taskId: randomUUID() }))).toBe(
+    expect(await codeOf(inOrg(() => svc.calendar(orgId, me(aliceId), range)))).toBe(
       "automation.not_found",
     );
-    expect((await svc.calendar(orgId, me(bobId), range)).collapsed).toEqual([]);
+    expect(
+      await codeOf(
+        inOrg(() => svc.calendar(orgId, me(aliceId), { ...range, taskId: randomUUID() })),
+      ),
+    ).toBe("automation.not_found");
+    expect((await inOrg(() => svc.calendar(orgId, me(bobId), range))).collapsed).toEqual([]);
   });
 
   it("a creator demoted to guest still reads their own", async () => {
@@ -882,13 +901,17 @@ describe("AutomationsService.calendar", () => {
       .where("org_id", "=", orgId)
       .where("account_id", "=", aliceId)
       .execute();
-    expect((await svc.calendar(orgId, me(aliceId), week())).tasks.map((x) => x.id)).toEqual([t.id]);
-    expect(await codeOf(svc.calendar(orgId, me(guestId), week({ all: true })))).toBe("forbidden");
+    expect(
+      (await inOrg(() => svc.calendar(orgId, me(aliceId), week()))).tasks.map((x) => x.id),
+    ).toEqual([t.id]);
+    expect(await codeOf(inOrg(() => svc.calendar(orgId, me(guestId), week({ all: true }))))).toBe(
+      "forbidden",
+    );
   });
 
   it("the first occurrence is next_run_at - jitter, and its at is next_run_at", async () => {
     const t = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
-    const a = await svc.calendar(orgId, me(aliceId), week());
+    const a = await inOrg(() => svc.calendar(orgId, me(aliceId), week()));
     const first = a.items.find((i) => i.kind === "occurrence");
     const next = t.nextRunAt?.getTime() ?? 0;
     expect(first).toEqual({
@@ -904,21 +927,21 @@ describe("AutomationsService.calendar", () => {
       svc.create(orgId, aliceId, daily({ name: "Gone" })),
     );
     await pastRun(gone.id);
-    await svc.remove(orgId, me(aliceId), gone.id);
+    await inOrg(() => svc.remove(orgId, me(aliceId), gone.id));
     const paused = await withOrgScope(orgId, () =>
       svc.create(orgId, aliceId, daily({ name: "Paused" })),
     );
     await pastRun(paused.id);
-    await svc.pause(orgId, me(aliceId), paused.id);
+    await inOrg(() => svc.pause(orgId, me(aliceId), paused.id));
     const live = await withOrgScope(orgId, () =>
       svc.create(orgId, aliceId, daily({ name: "Live" })),
     );
-    const a = await svc.calendar(orgId, me(aliceId), week());
+    const a = await inOrg(() => svc.calendar(orgId, me(aliceId), week()));
     expect(a.tasks.map((t) => t.id).sort()).toEqual([paused.id, live.id].sort());
     expect(a.items.filter((i) => i.taskId === paused.id).map((i) => i.kind)).toEqual(["run"]);
     expect(a.items.some((i) => i.taskId === live.id && i.kind === "occurrence")).toBe(true);
     await setAutomations({ enabled: false });
-    const off = await svc.calendar(orgId, me(aliceId), week());
+    const off = await inOrg(() => svc.calendar(orgId, me(aliceId), week()));
     expect(off.items.map((i) => i.kind)).toEqual(["run"]);
   });
 
@@ -930,18 +953,26 @@ describe("AutomationsService.calendar", () => {
       timeZone: "UTC",
       ...(taskId !== undefined && { taskId }),
     });
-    expect(await codeOf(svc.calendar(orgId, me(aliceId), q(from)))).toBe("validation_failed");
-    expect(await codeOf(svc.calendar(orgId, me(aliceId), q(new Date(from.getTime() - DAY))))).toBe(
+    expect(await codeOf(inOrg(() => svc.calendar(orgId, me(aliceId), q(from))))).toBe(
       "validation_failed",
     );
     expect(
-      await codeOf(svc.calendar(orgId, me(aliceId), q(new Date(from.getTime() + 43 * DAY + 1)))),
+      await codeOf(
+        inOrg(() => svc.calendar(orgId, me(aliceId), q(new Date(from.getTime() - DAY)))),
+      ),
     ).toBe("validation_failed");
-    await svc.calendar(orgId, me(aliceId), q(new Date(from.getTime() + 43 * DAY)));
+    expect(
+      await codeOf(
+        inOrg(() => svc.calendar(orgId, me(aliceId), q(new Date(from.getTime() + 43 * DAY + 1)))),
+      ),
+    ).toBe("validation_failed");
+    await inOrg(() => svc.calendar(orgId, me(aliceId), q(new Date(from.getTime() + 43 * DAY))));
     const t = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
     expect(
       await codeOf(
-        svc.calendar(orgId, me(aliceId), q(new Date(from.getTime() + 2 * DAY + 1), t.id)),
+        inOrg(() =>
+          svc.calendar(orgId, me(aliceId), q(new Date(from.getTime() + 2 * DAY + 1), t.id)),
+        ),
       ),
     ).toBe("validation_failed");
   });

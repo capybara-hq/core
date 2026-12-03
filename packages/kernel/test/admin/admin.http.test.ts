@@ -171,6 +171,13 @@ describe("初始化向导（配置了 auth.setupToken）", () => {
     }
     expect(await db.selectFrom("accounts").select("id").execute()).toEqual([]);
     expect(await db.selectFrom("orgs").select("id").execute()).toEqual([]);
+    expect(
+      await db
+        .selectFrom("audit_events")
+        .select("id")
+        .where("action", "=", "deployment.setup_completed")
+        .execute(),
+    ).toEqual([]);
     expect((await anon({ method: "GET", url: "/api/v1/setup" })).json()).toEqual({
       needsSetup: true,
     });
@@ -213,9 +220,16 @@ describe("初始化向导（配置了 auth.setupToken）", () => {
       payload: setupBody({ setupToken: SETUP_TOKEN, orgName: "Acme" }),
     });
     expect(ok.statusCode).toBe(201);
-    const body = ok.json() as { account: Account; org?: { name: string } };
+    const body = ok.json() as { account: Account; org?: { id: string; name: string } };
     expect(body.account.isSuperAdmin).toBe(true);
     expect(body.org?.name).toBe("Acme");
+    expect(
+      await db
+        .selectFrom("audit_events")
+        .select(["org_id", "actor_account_id"])
+        .where("action", "=", "deployment.setup_completed")
+        .execute(),
+    ).toEqual([{ org_id: body.org?.id, actor_account_id: body.account.id }]);
     expect(setCookies(ok).map((c) => c.name)).toEqual(expect.arrayContaining(["cap_at", "cap_rt"]));
     const me = await req({ method: "GET", url: "/api/v1/me" });
     expect(me.statusCode).toBe(200);

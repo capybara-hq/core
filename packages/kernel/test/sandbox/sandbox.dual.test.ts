@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { SANDBOX_DESTROY_JOB, SANDBOX_SUSPEND_JOB } from "../../src/sandbox/jobs.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { readFakeSandboxOps, setFakeSandboxDelays } from "../fixtures/plugins/device-fake/index.js";
@@ -117,6 +118,9 @@ async function secondHolder(ctx: Seeded & { agentId: string }): Promise<Seeded> 
   };
 }
 
+const availableFor = (kernel: TestKernel, { deviceId, orgId }: Seeded) =>
+  withOrgScope(orgId, () => kernel.app.get(SandboxService).availableFor(deviceId, orgId));
+
 describe("sandbox (two replicas)", () => {
   it("two replicas using one device for the first time at once: one file system and one instance, both get the same handle", async () => {
     const [k1, k2] = await Promise.all([
@@ -125,8 +129,8 @@ describe("sandbox (two replicas)", () => {
     ]);
     kernels.push(k1, k2);
     const ctx = await seedConversation();
-    expect(await k1.app.get(SandboxService).availableFor(ctx.deviceId, ctx.orgId)).toBe(true);
-    expect(await k2.app.get(SandboxService).availableFor(ctx.deviceId, ctx.orgId)).toBe(true);
+    expect(await availableFor(k1, ctx)).toBe(true);
+    expect(await availableFor(k2, ctx)).toBe(true);
     await setFakeSandboxDelays(root, { create: 300 });
 
     // each replica's use is a tool call of its own conversation's claimed run on the device
@@ -159,7 +163,7 @@ describe("sandbox (two replicas)", () => {
     const k = await startKernel(cfg([]));
     kernels.push(k);
     const ctx = await seedConversation();
-    expect(await k.app.get(SandboxService).availableFor(ctx.deviceId, ctx.orgId)).toBe(false);
+    expect(await availableFor(k, ctx)).toBe(false);
     const fn = vi.fn(async () => 1);
     const err = await managedUseOn(k, raw, ctx, fn).catch((e: unknown) => e);
     expect(fn).not.toHaveBeenCalled();

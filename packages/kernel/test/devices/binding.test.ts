@@ -256,7 +256,9 @@ describe("conversations bound to devices", () => {
     expect(await defaultOf(m.id)).toBeUndefined();
 
     const envs = k.app.get(ConversationDevices);
-    const [a, b] = await Promise.all([envs.forTool(orgId, conv.id), envs.forTool(orgId, conv.id)]);
+    const [a, b] = await withOrgScope(orgId, () =>
+      Promise.all([envs.forTool(orgId, conv.id), envs.forTool(orgId, conv.id)]),
+    );
     expect(a).toBe(b);
     expect(await boundTo(conv.id)).toBe(a);
     expect(await defaultOf(m.id)).toBe(a);
@@ -458,7 +460,7 @@ describe("conversations bound to devices", () => {
   });
 
   it("anonymous IM conversation has no sandbox", async () => {
-    const guest = await k.app.get(AnonymousGuests).ensure(orgId);
+    const guest = await withOrgScope(orgId, () => k.app.get(AnonymousGuests).ensure(orgId));
     const convs = k.app.get(ConversationsService);
     const conv = await withOrgScope(orgId, () =>
       convs.create(orgId, guest, agentId, { im: true }, { source: "channel_dm" }),

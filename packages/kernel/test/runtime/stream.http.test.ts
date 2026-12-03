@@ -1465,7 +1465,9 @@ describe("streaming tool input, end to end (spec 2026-11-26)", () => {
       const registry = k.app.get(ProviderRegistry);
       for (const [i, c] of calls.entries()) {
         const info = (
-          await registry.resolve(orgId, { provider: c.payload.provider, model: c.payload.model })
+          await withOrgScope(orgId, () =>
+            registry.resolve(orgId, { provider: c.payload.provider, model: c.payload.model }),
+          )
         ).info;
         const out = reconstructRequest(snap, c.seq, { model: info });
         expect(out.drift).toEqual([]);

@@ -14,7 +14,7 @@ import { DeviceProjectFilesService } from "../../src/devices/device-project-file
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { deviceNotRunning, SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -133,19 +133,21 @@ async function owned() {
     await accountsFor(db).createLocal({ login, password: PW, displayName: `Name ${login}` })
   ).id;
   await testMembers(db).add(orgId, accountId, "member", ownerId);
-  const d = await txHost.run(async () => {
-    const { id: deviceId } = await devices.createDialIn(orgId, accountId, "fake-dial-in", "Box");
-    const issued = await machines.issue({
-      orgId,
-      deviceId,
-      accountId,
-      name: "box",
-      os: "linux",
-      arch: "x64",
-      programVersion: "0.1.0",
-    });
-    return { deviceId, ...issued };
-  });
+  const d = await withOrgScope(orgId, () =>
+    txHost.run(async () => {
+      const { id: deviceId } = await devices.createDialIn(orgId, accountId, "fake-dial-in", "Box");
+      const issued = await machines.issue({
+        orgId,
+        deviceId,
+        accountId,
+        name: "box",
+        os: "linux",
+        arch: "x64",
+        programVersion: "0.1.0",
+      });
+      return { deviceId, ...issued };
+    }),
+  );
   await db
     .insertInto("device_projects")
     .values({ device_id: d.deviceId, name: "app", path: ROOT, created_by: accountId })
@@ -491,7 +493,9 @@ describe("project file tokens on send", () => {
           .executeTakeFirst()
       )?.status;
     // the idle sweep as it runs a day later
-    await sandbox.suspendIdle(new Date(Date.now() + 24 * 60 * 60_000));
+    await asPlatform("Test the deployment-wide sandbox suspension sweep", () =>
+      sandbox.suspendIdle(new Date(Date.now() + 24 * 60 * 60_000)),
+    );
     expect(await status()).toBe("suspended");
     const resumes = () => machine.frames.filter((f) => f.type === "req" && f.op === "resume");
     const before = resumes().length;

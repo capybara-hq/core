@@ -22,6 +22,7 @@ import { SuperAdminLock } from "../identity/super-admin.js";
 import { notifySharedUpdate } from "../inbox/org-notices.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
@@ -478,11 +479,18 @@ export class PlatformPluginUpdater {
         `internal: previewForOwner got the staged target of version ${staged.version} for version ${version}`,
       );
     }
-    const preview = await this.withGuideChanges(
-      await this.diff(itemId, version, {
-        owner: { orgId },
-        ...(staged !== undefined && { target: staged }),
-      }),
+    if (!UUID_RE.test(itemId)) throw itemNotFound();
+    await this.assertOwnedItem(orgId, itemId);
+    // org-filter: deployment-wide impact preview for this owned plugin across its subscribers.
+    const preview = await asPlatform(
+      "preview the owned plugin update across affected organizations",
+      async () =>
+        this.withGuideChanges(
+          await this.diff(itemId, version, {
+            owner: { orgId },
+            ...(staged !== undefined && { target: staged }),
+          }),
+        ),
     );
     // The owner sees the names of the orgs whose default a removed theme is (named like the other
     // orgs the preview mentions, P3-14 / P3-19), but people only of its own org: other orgs'
@@ -537,7 +545,9 @@ export class PlatformPluginUpdater {
     const live = new Set<string>();
     for (const orgId of [...ids].sort()) {
       if (orgId === acting?.orgId) {
-        await this.orgLock.lockAndAuthorize(orgId, acting.actor, "catalog.upload");
+        await withOrgScope(orgId, () =>
+          this.orgLock.lockAndAuthorize(orgId, acting.actor, "catalog.upload"),
+        );
         live.add(orgId);
       } else if (await this.orgLock.tryLock(orgId)) {
         live.add(orgId);
@@ -583,9 +593,25 @@ export class PlatformPluginUpdater {
   ): Promise<PlatformUpdateResult> {
     if (!UUID_RE.test(itemId)) throw itemNotFound();
     await this.authorizeOwner(orgId, actor);
-    return this.locked(itemId, () =>
-      this.updateLocked(actor, itemId, { version, diffHash }, opts, { orgId }),
-    );
+    await this.assertOwnedItem(orgId, itemId);
+    return this.locked(itemId, () => {
+      // org-filter: deployment-wide update of this owned plugin and its subscribers in one transaction.
+      return asPlatform("apply the owned plugin update across affected organizations", () =>
+        this.updateLocked(actor, itemId, { version, diffHash }, opts, { orgId }),
+      );
+    });
+  }
+
+  /** Check ownership before widening the preview or update. The diff checks it again. */
+  private async assertOwnedItem(orgId: string, itemId: string): Promise<void> {
+    const item = await this.db
+      .selectFrom("catalog_items")
+      .select("id")
+      .where("id", "=", itemId)
+      .where("owner_org_id", "=", orgId)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    if (!item) throw itemNotFound();
   }
 
   /** The actor is an admin of the owner org (a read of the membership under the org row lock). */

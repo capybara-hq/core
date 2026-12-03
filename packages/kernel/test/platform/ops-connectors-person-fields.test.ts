@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { PLATFORM_EXCLUSIONS } from "../../src/platform/exclusions.js";
 import type { OperationContext } from "../../src/platform/operation.js";
@@ -92,8 +93,10 @@ const ctxOf = (over: Partial<OperationContext> = {}): OperationContext => ({
 
 const personFieldsOf = async (id: string, input: unknown) => {
   const o = op(id);
-  if (o.personFields === undefined) throw new Error(`${id} has no person fields`);
-  return o.personFields(o.input.parse(input), ctxOf());
+  const personFields = o.personFields;
+  if (personFields === undefined) throw new Error(`${id} has no person fields`);
+  const ctx = ctxOf();
+  return withOrgScope(ctx.orgId, () => personFields(o.input.parse(input), ctx));
 };
 
 type Ev<T extends ConversationEvent["type"]> = Extract<ConversationEvent, { type: T }>;
@@ -239,9 +242,11 @@ describe("connectors.create", () => {
 
   it("refuses custom header credentials before the card: the person enters them on the web", async () => {
     const o = op("connectors.create");
-    const pre = await o.precheck?.(
-      o.input.parse(params({ auth: { type: "headers", ownership: "org", names: ["X-Key"] } })),
-      ctxOf(),
+    const pre = await withOrgScope(env.orgId, () =>
+      o.precheck?.(
+        o.input.parse(params({ auth: { type: "headers", ownership: "org", names: ["X-Key"] } })),
+        ctxOf(),
+      ),
     );
     expect(pre).toMatchObject({ ok: false, code: "platform.secret_record_web_only" });
   });
@@ -254,17 +259,20 @@ describe("connectors.create", () => {
       tokenUrl: "https://auth.example.com/token",
     };
     expect(
-      await o.precheck?.(o.input.parse(params({ auth: oauth, askPerson: [] })), ctxOf()),
+      await withOrgScope(env.orgId, () =>
+        o.precheck?.(o.input.parse(params({ auth: oauth, askPerson: [] })), ctxOf()),
+      ),
     ).toMatchObject({ ok: false, code: "validation_failed" });
     expect(
-      await o.precheck?.(
-        o.input.parse(params({ auth: oauth, client: { clientId: "cid" }, askPerson: [] })),
-        ctxOf(),
+      await withOrgScope(env.orgId, () =>
+        o.precheck?.(
+          o.input.parse(params({ auth: oauth, client: { clientId: "cid" }, askPerson: [] })),
+          ctxOf(),
+        ),
       ),
     ).toEqual({ ok: true });
-    const bearer = await o.precheck?.(
-      o.input.parse(params({ client: { clientId: "cid" } })),
-      ctxOf(),
+    const bearer = await withOrgScope(env.orgId, () =>
+      o.precheck?.(o.input.parse(params({ client: { clientId: "cid" } })), ctxOf()),
     );
     expect(bearer).toMatchObject({ ok: false, code: "validation_failed" });
     expect((bearer as { message: string }).message).toContain("leave client out");
@@ -286,7 +294,9 @@ describe("connectors.create", () => {
       .where("slug", "=", "docs")
       .where("deleted_at", "is", null)
       .executeTakeFirstOrThrow();
-    const read = (await op("connectors.get").run({ connectorId: c.id }, ctxOf())) as {
+    const read = (await withOrgScope(env.orgId, () =>
+      op("connectors.get").run({ connectorId: c.id }, ctxOf()),
+    )) as {
       connector: { credential: unknown; tools: { name: string }[] };
     };
     expect(read.connector.credential).toMatchObject({ ownership: "org", status: "connected" });
@@ -310,7 +320,9 @@ describe("connectors.create", () => {
 });
 
 const injectionOf = async (connectorId: string, auth: unknown) =>
-  env.k.app.get(Credentials).injection(env.orgId, connectorId, auth as never, env.rootId);
+  withOrgScope(env.orgId, () =>
+    env.k.app.get(Credentials).injection(env.orgId, connectorId, auth as never, env.rootId),
+  );
 
 describe("credentials", () => {
   const NEW_ORG_TOKEN = "tok-org-rotated-Pq83Zx51";
@@ -377,7 +389,11 @@ describe("credentials", () => {
     const id = (created.json() as { connector: { id: string } }).connector.id;
     const o = op("connectors.set-org-credential");
     // the client id is required for an OAuth connector
-    expect(await o.precheck?.(o.input.parse({ connectorId: id }), ctxOf())).toMatchObject({
+    expect(
+      await withOrgScope(env.orgId, () =>
+        o.precheck?.(o.input.parse({ connectorId: id }), ctxOf()),
+      ),
+    ).toMatchObject({
       ok: false,
       code: "validation_failed",
     });
@@ -390,7 +406,9 @@ describe("credentials", () => {
     );
     expect(paths).toEqual(["client.clientSecret"]);
     expect(result?.isError, result?.content).toBe(false);
-    const client = await env.k.app.get(Credentials).oauthClient(env.orgId, id);
+    const client = await withOrgScope(env.orgId, () =>
+      env.k.app.get(Credentials).oauthClient(env.orgId, id),
+    );
     expect(client).toMatchObject({ clientId: "cid-new", clientSecret: NEW_SECRET });
     await foundNowhere(NEW_SECRET);
   });
@@ -410,8 +428,12 @@ describe("credentials", () => {
     expect(created.statusCode, created.body).toBe(201);
     const id = (created.json() as { connector: { id: string } }).connector.id;
     // cleared first, so the stored token can only come from the card
-    await op("connectors.clear-my-credential").run({ connectorId: id }, ctxOf());
-    const cleared = (await op("connectors.get").run({ connectorId: id }, ctxOf())) as {
+    await withOrgScope(env.orgId, () =>
+      op("connectors.clear-my-credential").run({ connectorId: id }, ctxOf()),
+    );
+    const cleared = (await withOrgScope(env.orgId, () =>
+      op("connectors.get").run({ connectorId: id }, ctxOf()),
+    )) as {
       connector: { credential: { status: string } };
     };
     expect(cleared.connector.credential.status).toBe("missing");
@@ -466,7 +488,9 @@ describe("a plugin with a template connector", () => {
       .where("catalog_item_id", "=", itemId)
       .where("deleted_at", "is", null)
       .executeTakeFirstOrThrow();
-    const before = (await op("connectors.get").run({ connectorId: connector.id }, ctxOf())) as {
+    const before = (await withOrgScope(env.orgId, () =>
+      op("connectors.get").run({ connectorId: connector.id }, ctxOf()),
+    )) as {
       connector: { credential: unknown; setup: string };
     };
     expect(before.connector).toMatchObject({
@@ -480,7 +504,9 @@ describe("a plugin with a template connector", () => {
       { "credential.token": MCP_TOKEN },
     );
     expect(set.result?.isError, set.result?.content).toBe(false);
-    const read = (await op("connectors.get").run({ connectorId: connector.id }, ctxOf())) as {
+    const read = (await withOrgScope(env.orgId, () =>
+      op("connectors.get").run({ connectorId: connector.id }, ctxOf()),
+    )) as {
       connector: { credential: unknown; setup: string };
     };
     expect(read.connector).toMatchObject({
@@ -491,7 +517,9 @@ describe("a plugin with a template connector", () => {
 
     // installed now: a second install is refused before the card
     const o = op("plugins.install");
-    expect(await o.precheck?.(o.input.parse({ itemId }), ctxOf())).toMatchObject({
+    expect(
+      await withOrgScope(env.orgId, () => o.precheck?.(o.input.parse({ itemId }), ctxOf())),
+    ).toMatchObject({
       ok: false,
       code: "plugin.already_installed",
     });
@@ -516,7 +544,9 @@ describe("a plugin with a template connector", () => {
       .set({ guide_ack: null })
       .where("id", "=", c.id)
       .execute();
-    const read = (await op("connectors.get").run({ connectorId: c.id }, ctxOf())) as {
+    const read = (await withOrgScope(env.orgId, () =>
+      op("connectors.get").run({ connectorId: c.id }, ctxOf()),
+    )) as {
       connector: { setupGuide: { guideId: string; hash: string } | null };
     };
     expect(read.connector.setupGuide).toMatchObject({ guideId: "gh" });
@@ -524,7 +554,9 @@ describe("a plugin with a template connector", () => {
     // a hash that is not the current guide's is refused before the card
     const o = op("connectors.guide-ack");
     expect(
-      await o.precheck?.(o.input.parse({ connectorId: c.id, hash: "0".repeat(64) }), ctxOf()),
+      await withOrgScope(env.orgId, () =>
+        o.precheck?.(o.input.parse({ connectorId: c.id, hash: "0".repeat(64) }), ctxOf()),
+      ),
     ).toMatchObject({ ok: false, code: "connector.guide_changed" });
     const agentId = await platformAgent("Guide acker");
     const { paths, result } = await callWithCard(
@@ -569,7 +601,9 @@ describe("a plugin with a template connector", () => {
     expect(result?.isError, result?.content).toBe(false);
     const all = await templateConnectors();
     expect(all).toHaveLength(2);
-    const read = (await op("connectors.get").run({ connectorId: all[1]?.id }, ctxOf())) as {
+    const read = (await withOrgScope(env.orgId, () =>
+      op("connectors.get").run({ connectorId: all[1]?.id }, ctxOf()),
+    )) as {
       connector: { name: string; credential: unknown };
     };
     expect(read.connector).toMatchObject({

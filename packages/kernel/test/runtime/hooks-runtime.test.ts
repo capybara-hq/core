@@ -17,6 +17,7 @@ import { takeSnapshot } from "../../src/evals/snapshot.js";
 import type { TrajectoryDetail } from "../../src/evals/trajectory.service.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ModelPurposesService } from "../../src/models/purposes.js";
 import { hookRequestOf } from "../../src/runtime/hook-calls.js";
 import { type BoundProvider, ProviderRegistry } from "../../src/runtime/providers.js";
@@ -265,7 +266,9 @@ describe("model hooks", () => {
     });
     const snap = await takeSnapshot(db, orgId, conv, call?.runId as string, 4_194_304);
     const info = (
-      await k.app.get(ProviderRegistry).resolve(orgId, { provider: "model-fake", model: "fake-1" })
+      await withOrgScope(orgId, () =>
+        k.app.get(ProviderRegistry).resolve(orgId, { provider: "model-fake", model: "fake-1" }),
+      )
     ).info;
     const out = reconstructRequest(snap, call?.seq as number, {
       model: info,
@@ -495,11 +498,18 @@ describe("scope", () => {
     await probe({ denyModelPurposes: ["eval"] });
     try {
       const sent = sentCount;
-      const verdict = await judge(
-        { purposes: k.app.get(ModelPurposesService), hooks: k.app.get(ExtensionHost).hooks },
-        orgId,
-        { userRequest: "Choose a response", baseline: "first", candidate: "second", rubric: null },
-        new AbortController().signal,
+      const verdict = await withOrgScope(orgId, () =>
+        judge(
+          { purposes: k.app.get(ModelPurposesService), hooks: k.app.get(ExtensionHost).hooks },
+          orgId,
+          {
+            userRequest: "Choose a response",
+            baseline: "first",
+            candidate: "second",
+            rubric: null,
+          },
+          new AbortController().signal,
+        ),
       );
       expect(verdict).toEqual({ error: "model.hook_denied", tokens: 0 });
       expect(sentCount).toBe(sent);

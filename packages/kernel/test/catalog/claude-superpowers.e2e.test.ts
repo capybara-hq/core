@@ -22,6 +22,7 @@ import { reconstructRequest } from "../../src/evals/reconstruct.js";
 import type { RunReplayResult } from "../../src/evals/run-replay.js";
 import type { EvalResultView, EvalRunView } from "../../src/evals/runs.service.js";
 import { takeSnapshot, toEvents } from "../../src/evals/snapshot.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { CLAUDE_CODE_TOOL_MAP } from "../../src/runtime/context/claude-tools.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { agentTemplatesFor } from "../helpers/conversations.js";
@@ -319,9 +320,11 @@ describe("phase B acceptance: superpowers from a git marketplace", () => {
     expect(calls.length).toBe(6);
     for (const [i, c] of calls.entries()) {
       const info = (
-        await k.app
-          .get(ProviderRegistry)
-          .resolve(snap.orgId, { provider: c.payload.provider, model: c.payload.model })
+        await withOrgScope(snap.orgId, () =>
+          k.app
+            .get(ProviderRegistry)
+            .resolve(snap.orgId, { provider: c.payload.provider, model: c.payload.model }),
+        )
       ).info;
       const out = reconstructRequest(snap, c.seq, { model: info });
       expect(out.drift, `model_call seq ${c.seq}`).toEqual([]);

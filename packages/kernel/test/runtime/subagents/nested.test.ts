@@ -12,6 +12,7 @@ import type { ConversationEvent, EventPayload } from "../../../src/conversations
 import type { KernelSchemaDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
 import { KernelConfigService } from "../../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { ModelPurposesService } from "../../../src/models/purposes.js";
 import { ProviderRegistry } from "../../../src/runtime/providers.js";
 import { type DispatchDeps, dispatchSubagent } from "../../../src/runtime/subagents/dispatch.js";
@@ -446,6 +447,9 @@ describe("the depth limit and gates on a forged call", () => {
     commitDispatch: commitDispatchOwing(k.app, k.app.get(EventLog), async () => true),
   });
 
+  const dispatch = (args: Parameters<typeof dispatchSubagent>[1]) =>
+    withOrgScope(args.ctx.orgId, () => dispatchSubagent(deps(), args));
+
   /** A `running` run of a new conversation of `agentId`, as the run at `depth` would see it. */
   async function runAt(agentId: string, depth: number, agent?: AgentDefinition) {
     const conv = await createConv(owner, orgId, agentId);
@@ -498,7 +502,7 @@ describe("the depth limit and gates on a forged call", () => {
       "Sub-agents can be nested at most 3 levels deep, and you are at the deepest level; do this task yourself.",
     );
     const { conv, ctx } = await runAt(leadId, 3);
-    const out = await dispatchSubagent(deps(), {
+    const out = await dispatch({
       ctx,
       callId: "c1",
       input: { description: "Too deep", prompt: "x" },
@@ -507,7 +511,7 @@ describe("the depth limit and gates on a forged call", () => {
     expect(await childOf(conv)).toEqual([]);
     // depth 2 may still dispatch: its child is created at depth 3
     const ok = await runAt(leadId, 2);
-    const two = await dispatchSubagent(deps(), {
+    const two = await dispatch({
       ctx: ok.ctx,
       callId: "c1",
       input: { description: "Deep", prompt: "x" },
@@ -536,7 +540,7 @@ describe("the depth limit and gates on a forged call", () => {
       subagents: { agents: [{ agentId: target, as: "target", description: "Target." }] },
     });
     const { conv, ctx } = await runAt(leadId, 1, frozen);
-    const out = await dispatchSubagent(deps(), {
+    const out = await dispatch({
       ctx,
       callId: "c1",
       input: { description: "Target", prompt: "x", subagent_type: "target" },

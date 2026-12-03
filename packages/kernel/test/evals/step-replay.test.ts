@@ -14,6 +14,7 @@ import {
   type StepReplayDeps,
 } from "../../src/evals/step-replay.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { MediaSourceDeps } from "../../src/runtime/model-call.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { evalModelState, resetEvalModel } from "../fixtures/plugins/model-eval/index.js";
@@ -89,6 +90,9 @@ const deps = (media?: MediaSourceDeps): StepReplayDeps => ({
   config: { get: () => k.app.get(KernelConfigService).get() },
   ...(media !== undefined && { media }),
 });
+
+const replayInOrg = (...args: Parameters<typeof replayStep>) =>
+  withOrgScope(args[1].orgId, () => replayStep(...args));
 
 const firstCall = () => {
   const c = replayableCalls(snap)[0];
@@ -185,7 +189,7 @@ describe("resolveCandidate", () => {
 describe("replayStep", () => {
   it("a candidate equal to the baseline reproduces the recorded reply", async () => {
     const call = firstCall();
-    const out = await replayStep(
+    const out = await replayInOrg(
       deps(),
       snap,
       call,
@@ -205,7 +209,7 @@ describe("replayStep", () => {
   });
 
   it("swapping the model sends the request to the other provider", async () => {
-    const out = await replayStep(
+    const out = await replayInOrg(
       deps(),
       snap,
       firstCall(),
@@ -232,7 +236,7 @@ describe("replayStep", () => {
       });
     expect((await disable(["eval-1"])).statusCode).toBe(200);
     try {
-      const err = await replayStep(
+      const err = await replayInOrg(
         deps(),
         snap,
         firstCall(),
@@ -247,7 +251,7 @@ describe("replayStep", () => {
   });
 
   it("changed instructions reach the system prompt", async () => {
-    await replayStep(
+    await replayInOrg(
       deps(),
       snap,
       firstCall(),
@@ -301,7 +305,7 @@ describe("replayStep", () => {
         );
       },
     };
-    const out = await replayStep(
+    const out = await replayInOrg(
       deps(media),
       withImage,
       firstCall(),
@@ -322,7 +326,7 @@ describe("replayStep", () => {
 
     // 不给附件来源：按「不再可用」占位，drift 含 media_missing
     resetEvalModel();
-    const gone = await replayStep(
+    const gone = await replayInOrg(
       deps(),
       withImage,
       firstCall(),
@@ -336,7 +340,7 @@ describe("replayStep", () => {
     const ac = new AbortController();
     ac.abort();
     await expect(
-      replayStep(
+      replayInOrg(
         deps(),
         snap,
         firstCall(),
@@ -376,7 +380,7 @@ describe("a run on a person's model switch (UI refresh B)", () => {
     const call = replayableCalls(switched)[0];
     if (!call || !b) throw new Error("no call");
     resetEvalModel();
-    const same = await replayStep(
+    const same = await replayInOrg(
       deps(),
       switched,
       call,
@@ -386,7 +390,7 @@ describe("a run on a person's model switch (UI refresh B)", () => {
     expect(same.drift).toEqual([]);
     expect(same.candidate.model).toBe("eval-1");
     resetEvalModel();
-    const out = await replayStep(
+    const out = await replayInOrg(
       deps(),
       switched,
       call,
@@ -404,7 +408,7 @@ describe("a run on a person's model switch (UI refresh B)", () => {
     if (!call || !b) throw new Error("no call");
     const r = resolveCandidate(b, { model: { provider: "model-fake", model: "fake-1" } });
     expect(r.overridesSwitch).toBe(true);
-    const out = await replayStep(deps(), switched, call, r, new AbortController().signal);
+    const out = await replayInOrg(deps(), switched, call, r, new AbortController().signal);
     expect(out.candidate.model).toBe("fake-1");
     expect(out.drift).toEqual(["model_switched"]);
   });

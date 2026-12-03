@@ -19,8 +19,21 @@ import { readExtensionPackage } from "../../src/extensions/package.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { migrateAll } from "../../src/kernel.js";
+import { accountsFor, apiTokensFor } from "../helpers/identity.js";
+import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
-import { runConfig, startKernel } from "../helpers/runs.js";
+import {
+  buildKernelWithConfig,
+  createAgent,
+  createConv,
+  createOrgWithProviders,
+  enableExtensions,
+  PW,
+  postMessage,
+  runConfig,
+  session,
+  waitForTerminal,
+} from "../helpers/runs.js";
 
 const fixture = fileURLToPath(new URL("../fixtures/plugins/db-identity/index.ts", import.meta.url));
 const bootstrap = await readFile(
@@ -128,23 +141,24 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
   });
 
   it("uses the shared login and closes pools after failed setup, reload, upgrade, disable and shutdown", async () => {
-    const app = await startKernel(
+    const app = await buildKernelWithConfig(
       runConfig(
         { pg: url, redis: redis.url },
         {
-          db: { url, extensionsUrl, rls: "scoped" },
-          extensions: [fixture],
+          db: { url, extensionsUrl, rls: "enforce" },
+          extensions: [fixture, MODEL_FAKE],
           extensionHost: { dir: pluginDir },
-          roles: ["api"],
+          roles: ["api", "worker"],
         },
       ),
     );
     const sessions = () =>
       sql<{ pid: number }>`select pid from pg_catalog.pg_stat_activity
-    where usename = 'capybara_extensions'`
+    where usename = 'capybara_extensions' order by pid`
         .execute(admin)
         .then((r) => r.rows);
     try {
+      await app.start();
       const host = app.app.get(ExtensionHost);
       const original = await sessions();
       expect(original).toHaveLength(1);
@@ -170,6 +184,65 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
           scope: "platform",
         })),
       );
+      // Enable only the fixture's policies. The deployment policies stay dark.
+      await sql`ALTER TABLE plugin_db_identity.tenant_values ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE plugin_db_identity.tenant_values FORCE ROW LEVEL SECURITY;
+        ALTER TABLE plugin_db_identity.observations ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE plugin_db_identity.observations FORCE ROW LEVEL SECURITY`.execute(admin);
+      const testDb = kernelDb(admin);
+      const tenants: {
+        org: string;
+        token: string;
+        label: string;
+        req: Awaited<ReturnType<typeof session>>;
+      }[] = [];
+      for (const login of ["scope-alpha", "scope-beta"]) {
+        const account = await accountsFor(testDb).createLocal({
+          login,
+          password: PW,
+          displayName: login,
+        });
+        const req = await session(app, login);
+        const org = await createOrgWithProviders(app, req, login);
+        await enableExtensions(runtime, org, "db-identity");
+        await sql`INSERT INTO plugin_db_identity.tenant_values (org_id, label)
+          VALUES (${org}, ${login})`.execute(admin);
+        const { token } = await apiTokensFor(testDb).createPersonal(account.id, {
+          name: "scope-probe",
+        });
+        tenants.push({ org, token, label: login, req });
+      }
+      for (const { org, token, label, req } of tenants) {
+        const route = await app.http.inject({
+          method: "GET",
+          url: `/plugins/db-identity/orgs/${org}/scope`,
+          headers: { authorization: `Bearer ${token}` },
+        });
+        expect(route.statusCode, route.body).toBe(200);
+        expect(route.json()).toBe(label);
+        const agent = await createAgent(req, org);
+        const conv = await createConv(req, org, agent);
+        await sql`UPDATE capybara.conversations
+          SET subject = jsonb_build_object('source', 'db-identity', 'kind', 'scope', 'id', ${conv}::text, 'title', 'Tenant scope probe')
+          WHERE id = ${conv}`.execute(admin);
+        await postMessage(req, org, conv, "tool:plugin__db-identity__scope_probe:{}");
+        expect((await waitForTerminal(testDb, conv, 1))[0]?.type).toBe("run_finished");
+        await expect
+          .poll(
+            async () =>
+              (
+                await sql`select boundary, label from plugin_db_identity.observations
+            where org_id = ${org} order by boundary`.execute(admin)
+              ).rows,
+          )
+          .toEqual(
+            ["context", "event", "queue", "route", "tool"].map((boundary) => ({
+              boundary,
+              label,
+            })),
+          );
+      }
+
       const registry = app.app.get(ExtensionRegistry);
       const ops = app.app.get(ExtensionAdminOps);
       const blobs = app.app.get(ExtensionBlobs);
@@ -197,7 +270,9 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
       await asPlatform("enable the deployment extension fixture", () => ops.enable(name, null));
       await host.converge();
       expect(registry.current(name)?.version).toBe("1.0.0");
-      const upgradedFrom = (await sessions()).filter((row) => row.pid !== declared[0]?.pid);
+      const upgradedFrom = (await sessions()).filter(
+        (row) => !declared.some((previous) => previous.pid === row.pid),
+      );
       expect(upgradedFrom).toHaveLength(1);
 
       await install("2.0.0");
@@ -206,7 +281,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
       await expect
         .poll(async () => (await sessions()).map((row) => row.pid))
         .not.toContain(upgradedFrom[0]?.pid);
-      expect(await sessions()).toHaveLength(2);
+      expect(await sessions()).toHaveLength(declared.length + 1);
 
       await asPlatform("disable the deployment extension fixture", () => ops.disable(name, null));
       await host.converge();
@@ -251,7 +326,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
 
   it("evaluates the local policy predicate on a scoped extension connection", async () => {
     const identity = extensionDbIdentity({ url, extensionsUrl }).resolve("db-identity");
-    const pool = extensionDbPool(identity, "db-identity", { rls: "enforce", extensionPoolMax: 2 });
+    const pool = extensionDbPool(identity, "db-identity", { rls: "enforce", extensionPoolMax: 1 });
     try {
       const query = sql`select rls_admits('one') is true as one, rls_admits('two') is true as two,
       rls_admits(null) is true as unbound`;
@@ -261,6 +336,19 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
       ]);
       expect(one.rows).toEqual([{ one: true, two: false, unbound: false }]);
       expect(two.rows).toEqual([{ one: false, two: true, unbound: false }]);
+      const trx = await withOrgScope("one", () => pool.startTransaction().execute());
+      try {
+        expect((await withOrgScope("one", () => query.execute(trx))).rows).toEqual(one.rows);
+        const savepoint = await trx.savepoint("tenant").execute();
+        expect((await withOrgScope("two", () => query.execute(savepoint))).rows).toEqual(two.rows);
+        const rolledBack = await savepoint.rollbackToSavepoint("tenant").execute();
+        expect((await withOrgScope("two", () => query.execute(rolledBack))).rows).toEqual(two.rows);
+      } finally {
+        await trx.rollback().execute();
+      }
+      expect((await query.execute(pool)).rows).toEqual([
+        { one: false, two: false, unbound: false },
+      ]);
     } finally {
       await pool.destroy();
     }

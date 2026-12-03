@@ -31,7 +31,8 @@ import {
 } from "../../src/device-access/device-access.service.js";
 import { HostServiceGate } from "../../src/device-access/host-gate.js";
 import {
-  HOST_SERVICES_STOP_JOB,
+  hostServicesStopJobId,
+  owedMarkMicros,
   oweHostServicesStop,
 } from "../../src/device-access/host-service-stop.js";
 import { HostServiceStopSweepJob } from "../../src/device-access/host-service-stop-sweep.js";
@@ -1345,27 +1346,30 @@ describe("owed host service stops", () => {
     const queue = k.app.get<Queue>(getQueueToken(MAINTENANCE_QUEUE_NAME));
     try {
       await putOrgReach("paths");
-      // the delivery job reaches the machine, fails and waits for its retry
+      const { mark } = await db
+        .selectFrom("device_host_services")
+        .select(owedMarkMicros.as("mark"))
+        .where("device_id", "=", m.deviceId)
+        .executeTakeFirstOrThrow();
+      const deliveryId = hostServicesStopJobId({ orgId }, mark);
       await waitFor(async () => stopsTried > 0, 30_000, "stop tried");
-      let removed = 0;
-      await waitFor(
-        async () => {
-          for (const job of await queue.getJobs(["delayed", "waiting"])) {
-            if (job.name !== HOST_SERVICES_STOP_JOB) continue;
-            // its retries ran out: the queue drops it (removeOnFail), the row stays owed
-            await job.remove().then(
-              () => removed++,
-              () => {},
-            );
-          }
-          return removed > 0;
-        },
-        30_000,
-        "delivery job dropped",
-      );
-      expect(await queue.getJobs(["delayed", "waiting", "active"])).not.toContainEqual(
-        expect.objectContaining({ name: HOST_SERVICES_STOP_JOB }),
-      );
+      // Let the active attempt fail while preventing the queue from claiming this delivery again.
+      await queue.pause();
+      try {
+        const job = await waitFor(
+          async () => {
+            const delivery = await queue.getJob(deliveryId);
+            return delivery?.attemptsMade && !(await delivery.isActive()) ? delivery : null;
+          },
+          30_000,
+          "delivery attempt failed",
+        );
+        // Model the queue dropping this delivery after it runs out of attempts.
+        await job.remove();
+        expect(await queue.getJob(deliveryId)).toBeUndefined();
+      } finally {
+        await queue.resume();
+      }
       expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
       expect(await placements(m.deviceId)).toEqual([
         expect.objectContaining({ stop_owed_at: expect.any(Date) }),
