@@ -119,6 +119,13 @@ const bytes = (value: unknown) => {
   return new Uint8Array(data);
 };
 
+function incrementIsolatedKv(ctx: KernelExtensionContext, [key, opts]: unknown[], org: string) {
+  return ctx.kv.incr(
+    `${org}:${string(key)}`,
+    z.strictObject({ ttlSeconds: z.number().int().min(1).max(604800) }).parse(opts),
+  );
+}
+
 export interface BrokerOptions {
   ctx: KernelExtensionContext;
   plugin: string;
@@ -228,11 +235,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         z.strictObject({ ttlSeconds: z.number().int().min(1).max(604800) }).parse(opts),
       ),
     "kv.del": ([key], org) => ctx.kv.del(`${org}:${string(key)}`),
-    "kv.incr": ([key, opts], org) =>
-      ctx.kv.incr(
-        `${org}:${string(key)}`,
-        z.strictObject({ ttlSeconds: z.number().int().min(1).max(604800) }).parse(opts),
-      ),
+    "kv.incr": (args, org) => incrementIsolatedKv(ctx, args, org),
     "bus.publish": ([topic, payload], org) =>
       ctx.bus.publish(string(topic), { orgId: org, payload }),
 
@@ -250,16 +253,22 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
             .optional(),
         })
         .parse(opts ?? {});
-      const scopedId =
+      const idempotencyKey =
         jobId === undefined
-          ? undefined
+          ? randomUUID()
           : createHash("sha256")
-              .update(JSON.stringify([org, jobId]))
+              .update(JSON.stringify([queue, jobId]))
               .digest("hex");
-      return ctx.queue.add(queue, data, {
-        ...(scopedId && { jobId: scopedId }),
-        ...(delayMs !== undefined && { delayMs }),
-      });
+      return ctx.outbox.add(
+        {
+          kind: "queue",
+          orgId: org,
+          queue,
+          data,
+          ...(delayMs !== undefined && { runAt: new Date(Date.now() + delayMs).toISOString() }),
+        },
+        { idempotencyKey },
+      );
     },
     "ui.invalidate": unary("ui", "invalidate", "object"),
     "agents.usableBy": unary("agents", "usableBy", "object"),

@@ -8,6 +8,7 @@ import { currentScope } from "../../src/infra/database/org-scope.js";
 const current = new AbortController();
 const lookup = vi.fn(async () => currentScope());
 const put = vi.fn(async () => {});
+const owe = vi.fn(async () => {});
 const allow = vi.fn(async () => true);
 const network = vi.fn(async () => false);
 const fetcher = vi.fn(async () => new Response(null));
@@ -17,6 +18,8 @@ const ctx = {
   people: { get: lookup },
   net: { fetch: fetcher },
   models: { embed: async () => modelData },
+  hasEffectQueue: (name: string) => name === "registered",
+  outbox: { add: owe },
 } as unknown as KernelExtensionContext;
 const broker = createIsolatedBroker({
   ctx,
@@ -96,4 +99,19 @@ it("returns large model results using bounded binary pulls under the admitted ha
     chunks.push(Buffer.from(frame.bytes));
   }
   expect(JSON.parse(Buffer.concat(chunks).toString("utf8"))).toEqual(modelData);
+});
+
+it("owes only a registered queue job and derives the ID from the extension effect", async () => {
+  const args = ["registered", { unchanged: true }, { jobId: "caller-key" }];
+  await expect(
+    broker("broker.queue.add", ["invented", {}, {}], org, current.signal),
+  ).rejects.toMatchObject({ code: "refused" });
+  expect(owe).not.toHaveBeenCalled();
+  await broker("broker.queue.add", args, org, current.signal);
+  await broker("broker.queue.add", args, org, current.signal);
+  expect(owe.mock.calls[0]).toEqual(owe.mock.calls[1]);
+  expect(owe).toHaveBeenCalledWith(
+    { kind: "queue", orgId: "org-a", queue: "registered", data: { unchanged: true } },
+    { idempotencyKey: expect.stringMatching(/^[a-f0-9]{64}$/) },
+  );
 });

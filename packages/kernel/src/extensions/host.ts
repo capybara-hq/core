@@ -1892,10 +1892,9 @@ export class ExtensionHost {
   }
 
   /**
-   * 加载一个插件：权限闸门结论、部署配置、迁移、setup、登记。`fatal` 时（配置声明）出错直接抛；
-   * 否则（安装记录）记 failed 后返回。部署配置不合法时（任何来源）只记 pending（reason config），不抛（C10）。
-   * 已有同名实例时（升级）：新实例登记后旧实例才撤销（后台排空在途调用）；新实例没加载成时旧实例保持不变。
-   * 返回新登记的实例（没有加载时返回 undefined）。
+   * Admit a reviewed revision, resolve deployment config, migrate, and register it. Ineligible
+   * config leaves the extension pending. A same-tier replacement keeps the previous instance
+   * available until the new instance registers. Tier transitions drain before replacement.
    */
   private async activate(
     approvals: ExtensionApprovals,
@@ -2448,9 +2447,8 @@ export class ExtensionHost {
   }
 
   /**
-   * 按加载参数建一个新实例（setup 期间的 ctx 记在 `settingUp`，close() 时立即关闭）。
-   * `timeoutMs`（运行中重新加载）：setup 超时或宿主被关闭时关闭这个 ctx 并抛错；迟到完成的实例随即撤销。
-   * 配置声明的插件启动时不设时限（见 {@link load}）。
+   * Build a new generation. Track its context during setup so shutdown can close it immediately.
+   * A reload deadline closes incomplete setup and any late instance that reaches registration.
    */
   private async setup(spec: InstanceSpec, timeoutMs?: number): Promise<ExtensionInstance> {
     if (this.imports.record(spec.manifest.name, spec.entryUrl)) {
