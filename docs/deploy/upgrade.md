@@ -41,6 +41,11 @@ For rollback, stop the new roles and other writers, restore the pre-upgrade dump
 start the previous images. The retained column contains the pre-upgrade snapshot and
 does not track changes after the upgrade.
 
+### PostgreSQL runtime connections
+
+The kernel overrides PostgreSQL's server setting with `jit=off` for its runtime pool connections.
+Other startup options in the database URL are preserved.
+
 ### Permission configuration rollout
 
 `sandbox.limits.egress`, `orgHosts` and `allowHosts` require restart. `devices.outsideSandbox`,

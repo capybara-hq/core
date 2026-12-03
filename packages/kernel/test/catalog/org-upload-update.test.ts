@@ -206,6 +206,32 @@ describe("owner updates without an extension", () => {
     });
   });
 
+  it("publishes resolved dependency edges with an owner's applied version", async () => {
+    const dependency = await importPlugin(env, await skillPlugin("owner-update-dependency"));
+    const item = await sharedCrm();
+    const upload = await prepared(
+      env.boss,
+      orgA,
+      await bundlePlugin({
+        name: "crm",
+        version: "2.0.0",
+        skills: ["crm-notes"],
+        dependencies: [{ name: "owner-update-dependency", version: "^1.0.0" }],
+      }),
+    );
+    const response = await confirm(env.boss, orgA, upload);
+    expect(response.statusCode, response.body).toBe(201);
+    expect((await itemRow("crm")).latest_version).toBe("2.0.0");
+    const edges = await env.db
+      .selectFrom("catalog_dependency_edges")
+      .select(["item_version", "dependency_item_id", "dependency_version"])
+      .where("item_id", "=", item)
+      .execute();
+    expect(edges).toEqual([
+      { item_version: "2.0.0", dependency_item_id: dependency, dependency_version: "1.0.0" },
+    ]);
+  });
+
   it("the review hash covers the update preview", async () => {
     await sharedCrm();
     const p = await prepared(

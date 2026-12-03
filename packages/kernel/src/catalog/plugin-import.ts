@@ -105,6 +105,7 @@ import {
   type TranslationReport,
 } from "./claude/report.js";
 import { isClaudePluginTree, translateClaudePlugin } from "./claude/translate.js";
+import { refreshCatalogDependencyEdges } from "./dependency-edges.js";
 import { CatalogItemLock } from "./locks.js";
 import { requireMarketplacePublisher } from "./marketplace-fetch.js";
 import {
@@ -1627,7 +1628,11 @@ export class PluginImport {
         previous,
       };
     }
-    const { id: itemId, created } = await writeCatalogVersion(t, {
+    const {
+      id: itemId,
+      created,
+      selectedVersionChanged,
+    } = await writeCatalogVersion(t, {
       // an org's version becomes its latest only when applied or confirmed (P3-34)
       ...(owner !== undefined && { keepLatest: true }),
       actor,
@@ -1731,6 +1736,7 @@ export class PluginImport {
         await oweScopeItem(this.outbox, t, itemId);
       }
     }
+    if (selectedVersionChanged) await refreshCatalogDependencyEdges(t);
     return {
       itemId,
       created,

@@ -350,7 +350,7 @@ describe("a fresh deployment", () => {
     // The shared helpers every direct reader uses
     expect(await isExtensionEnabled(db, orgId, "alpha")).toBe(true);
     expect(await isExtensionEnabled(db, orgId, "beta")).toBe(false);
-    const pairs = await enabledExtensionsByOrg(db).execute();
+    const pairs = await enabledExtensionsByOrg(db, ["alpha", "beta"]).execute();
     expect(pairs).toContainEqual({ org_id: orgId, plugin: "alpha" });
     expect(pairs).not.toContainEqual({ org_id: orgId, plugin: "beta" });
     // A required plugin's tools are available to the org's agents
@@ -1623,7 +1623,7 @@ describe("a builtin entry", () => {
       );
       expect(enabled.has("eta")).toBe(true);
       expect(await isExtensionEnabled(db, orgId, "eta")).toBe(true);
-      expect(await enabledExtensionsByOrg(db).execute()).toContainEqual({
+      expect(await enabledExtensionsByOrg(db, ["eta"]).execute()).toContainEqual({
         org_id: orgId,
         plugin: "eta",
       });

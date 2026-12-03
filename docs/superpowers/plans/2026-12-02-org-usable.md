@@ -45,7 +45,9 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   implied providers, version changes, and denial of blocked paths without install rows.
 - [ ] Measure the narrow per-call boolean before review. Attest to one indexed query, p95 ≤ 3 ms
   and p99 ≤ 10 ms on the warmed PG fixture in the spec. Save query plans and report timings.
-  Use query-shape and query-count assertions in CI.
+  Use query-shape and query-count assertions in CI. Run the opt-in benchmark with
+  for the point read and the deployment-wide enabled-org counts:
+  `CAPYBARA_BENCH_ORG_USABLE=1 pnpm exec vitest run --disableConsoleIntercept packages/kernel/test/extensions/org-usable-benchmark.test.ts`.
 - [ ] Route `catalog-scope.service.ts` and `component-scope.service.ts` through one typed
   command pipeline, including extension switches, import, upgrades, ownership, org creation and
   Platform. Preserve previews, impact hash, collision checks, role recheck, audit, lock order

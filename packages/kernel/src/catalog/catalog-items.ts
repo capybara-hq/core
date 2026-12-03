@@ -205,7 +205,7 @@ export interface CatalogVersionWrite {
 async function liveItem(db: KernelSchemaDb, name: string) {
   const item = await db
     .selectFrom("catalog_items")
-    .select(["id", "package_name", "latest_version", "marketplace_id"])
+    .select(["id", "package_name", "latest_version", "platform_synced_version", "marketplace_id"])
     .where("name", "=", name)
     .where("deleted_at", "is", null)
     .executeTakeFirst();
@@ -387,17 +387,19 @@ export async function precheckCatalogImport(
  * the release with the same content; `version` not taken meanwhile), creates the item when there is
  * none or adds the version (latest and display fields change only for a newer version, a version
  * equal but for build metadata being newer as the later import), and writes the version row (with
- * its content digest) and the `catalog.imported` audit. Returns the item id.
+ * its content digest) and the `catalog.imported` audit. The caller refreshes dependency edges if
+ * the selected version changed, after applying the new item's components.
  */
 export async function writeCatalogVersion(
   db: KernelSchemaDb,
   w: CatalogVersionWrite,
-): Promise<{ id: string; created: boolean }> {
+): Promise<{ id: string; created: boolean; selectedVersionChanged: boolean }> {
   const t = db;
   const { name, version, listing } = w;
   const live = await liveItem(t, name);
   let id: string;
   const created = live === undefined;
+  let selectedVersionChanged = created;
   if (live) {
     id = live.id;
     assertSameSource(live, w.packageName, sourceIdentity(w.source.detail, w.marketplaceId));
@@ -414,6 +416,7 @@ export async function writeCatalogVersion(
     );
     if (existing.some((v) => v.version === version)) throw versionExists(version, false, true);
     const newer = w.keepLatest !== true && compareVersions(version, live.latest_version) >= 0;
+    selectedVersionChanged = newer && live.platform_synced_version === null;
     await t
       .updateTable("catalog_items")
       .set({
@@ -487,7 +490,7 @@ export async function writeCatalogVersion(
       ...w.auditDetail,
     },
   });
-  return { id, created };
+  return { id, created, selectedVersionChanged };
 }
 
 /**

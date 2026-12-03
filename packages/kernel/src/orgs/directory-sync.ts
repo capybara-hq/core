@@ -405,11 +405,8 @@ export class DirectorySync {
     // org-filter: deployment-wide discovery of enabled directories, with each target checked in its org
     const rows = await asPlatform("find the orgs with an enabled directory", () =>
       this.db
-        .selectFrom(enabledExtensionsByOrg(this.db.db).as("en"))
-        .innerJoin("orgs", "orgs.id", "en.org_id")
+        .selectFrom(enabledExtensionsByOrg(this.db.db, plugins).as("en"))
         .select(["en.org_id", "en.plugin"])
-        .where("orgs.deleted_at", "is", null)
-        .where("en.plugin", "in", plugins)
         .orderBy("en.org_id")
         .orderBy("en.plugin")
         .execute(),

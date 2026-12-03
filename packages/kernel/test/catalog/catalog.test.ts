@@ -29,7 +29,7 @@ import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { legacyTgz, packFake } from "../helpers/plugin-packages.js";
 import { PW, type Req, runConfig, session, startKernel, type TestKernel } from "../helpers/runs.js";
-import { skillPlugin } from "./packages.js";
+import { bundlePlugin, skillPlugin } from "./packages.js";
 
 /**
  * The platform catalog's items (one kind: every item is a plugin): list and detail, scope,
@@ -313,6 +313,34 @@ describe("items", () => {
       skills: [{ path: "./skills/pdf-tools" }],
     });
     expect(detail.hasIcon).toBe(false);
+  });
+
+  it("refreshes dependency edges when a new import changes the selected fallback version", async () => {
+    const dependency = await importFile(await skillPlugin("fallback-dependency"));
+    const root = await importFile(await skillPlugin("fallback-root"));
+    await db
+      .updateTable("catalog_items")
+      .set({ platform_synced_version: null })
+      .where("id", "=", root.id)
+      .execute();
+
+    await importFile(
+      await bundlePlugin({
+        name: "fallback-root",
+        version: "2.0.0",
+        skills: ["fallback-root"],
+        dependencies: [{ name: "fallback-dependency", version: "^1.0.0" }],
+      }),
+    );
+
+    const edges = await db
+      .selectFrom("catalog_dependency_edges")
+      .select(["item_version", "dependency_item_id", "dependency_version"])
+      .where("item_id", "=", root.id)
+      .execute();
+    expect(edges).toEqual([
+      { item_version: "2.0.0", dependency_item_id: dependency.id, dependency_version: "1.0.0" },
+    ]);
   });
 });
 

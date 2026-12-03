@@ -10,7 +10,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import type { ApiError } from "../../src/errors.js";
-import { isExtensionEnabled } from "../../src/extensions/enabled.js";
+import { enabledExtensionsByOrg, isExtensionEnabled } from "../../src/extensions/enabled.js";
 import type { ExtensionHost } from "../../src/extensions/host.js";
 import type { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
@@ -134,6 +134,15 @@ describe("OrgExtensionConfigs", () => {
     );
     expect(queries[0]).not.toContain('"plugin_installs"');
     expect(queries[0]).not.toContain('"extension_org_overrides"');
+
+    queries.length = 0;
+    const deployment = enabledExtensionsByOrg(checked, ["orgcfg", "missing"]);
+    expect(await deployment.execute()).toEqual([{ org_id: org.id, plugin: "orgcfg" }]);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toMatch(/unnest\(\$\d+::text\[\]\)/);
+    expect(queries[0]).toContain('"source_catalog"."plugin" = "requested"."plugin"');
+    expect(queries[0]).toContain('"extension_switch"."org_id" = "enabled_org"."id"');
+    expect(queries[0]).not.toContain('"candidate"');
   });
 
   it("each org has its own switch; the view says whether the extension has overridable fields", async () => {

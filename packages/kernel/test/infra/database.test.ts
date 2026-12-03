@@ -22,9 +22,11 @@ afterAll(async () => {
 
 describe("DatabaseModule", () => {
   it("provides the pool, TransactionHost and KernelDb, and closes the pool on shutdown", async () => {
+    const url = new URL(pgc.url);
+    url.searchParams.set("options", "-c jit=on -c lock_timeout=1s");
     const config = resolveConfig(
       {
-        db: { url: pgc.url },
+        db: { url: url.toString() },
         redis: { url: "redis://127.0.0.1:1" },
         masterKey: Buffer.alloc(32, 1).toString("base64"),
       },
@@ -47,8 +49,10 @@ describe("DatabaseModule", () => {
     expect(app.get(TransactionHost)).toBeDefined();
     const r = await sql<{ n: number }>`select 1 as n`.execute(kdb.pool);
     expect(r.rows[0]?.n).toBe(1);
-    const settings = await sql<{ jit: string }>`SHOW jit`.execute(kdb.pool);
-    expect(settings.rows[0]?.jit).toBe("off");
+    const settings = await sql<{ jit: string; lock_timeout: string }>`
+      SELECT current_setting('jit') AS jit, current_setting('lock_timeout') AS lock_timeout
+    `.execute(kdb.pool);
+    expect(settings.rows[0]).toEqual({ jit: "off", lock_timeout: "1s" });
     // the proxied query builders resolve against the kernel schema
     expect(kdb.selectFrom("agents").selectAll().compile().sql).toContain('"capybara"."agents"');
     const pool = app.get(KERNEL_POOL);

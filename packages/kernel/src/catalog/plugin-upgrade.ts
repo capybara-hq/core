@@ -74,6 +74,7 @@ import {
   themeIdClashes,
 } from "./component-state.js";
 import { credentialKey } from "./credential-key.js";
+import { refreshCatalogDependencyEdges } from "./dependency-edges.js";
 import { LIVE_INSTALL_STATUSES } from "./install-status.js";
 import { CatalogItemLock } from "./locks.js";
 import { requireMarketplacePublisher } from "./marketplace-fetch.js";
@@ -1049,6 +1050,7 @@ export class PlatformPluginUpdater {
         .execute();
       await markVersionApplied(t, itemId, diff.to.version);
     }
+    await refreshCatalogDependencyEdges(t);
     // The orgs using a shared org-owned plugin are told, one notice per plugin (a platform-owned
     // plugin tells nobody); a plugin never synced before has no version to come from
     if (diff.from !== null) {

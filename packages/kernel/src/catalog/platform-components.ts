@@ -36,10 +36,7 @@ import {
   themeAssetsDigest,
 } from "./catalog-content.js";
 import { putCatalogFiles } from "./catalog-items.js";
-import {
-  initializeCatalogDependencyEdges,
-  refreshCatalogDependencyEdges,
-} from "./dependency-edges.js";
+import { initializeCatalogDependencyEdges } from "./dependency-edges.js";
 import { CatalogItemLock } from "./locks.js";
 import { relinkDeletedItemConnectors } from "./plugin-connectors.js";
 
@@ -291,14 +288,14 @@ export class PlatformComponents {
 
   /**
    * The second phase: writes the prepared rows in the caller's transaction and records
-   * `platform_synced_version`. A component changed since the plan -> {@link PlanStale} (the caller
+   * `platform_synced_version`. The caller refreshes edges after all version and component changes.
+   * A component changed since the plan -> {@link PlanStale} (the caller
    * prepares again).
    */
   @Transactional({ propagation: "mandatory" })
   async applySyncIn(p: PreparedSync): Promise<PlatformSyncResult> {
     const r = await this.apply(p.plan);
     await this.markSynced(p.plan.itemId, p.plan.version);
-    await refreshCatalogDependencyEdges(this.db);
     return r;
   }
 

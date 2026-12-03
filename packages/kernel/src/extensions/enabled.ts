@@ -154,13 +154,19 @@ export function enabledExtensionsQuery(db: KernelSchemaDb, orgId: Key, plugin?: 
     .where((eb) => extensionIntent(db, orgId, eb.ref("candidate.plugin")));
 }
 
-/** The enabled (org, extension) pairs for deployment-wide readers. */
-export function enabledExtensionsByOrg(db: KernelSchemaDb) {
+/** Test only the requested extension names when a deployment-wide reader needs org pairs. */
+export function enabledExtensionsByOrg(db: KernelSchemaDb, plugins: readonly string[]) {
+  const requested = db
+    .selectNoFrom(sql<string>`unnest(${[...new Set(plugins)]}::text[])`.as("plugin"))
+    .as("requested");
   return db
     .selectFrom("orgs as enabled_org")
-    .crossJoinLateral((eb) => enabledExtensionsQuery(db, eb.ref("enabled_org.id")).as("en"))
-    .select(["enabled_org.id as org_id", "en.plugin"])
-    .where("enabled_org.deleted_at", "is", null);
+    .crossJoin(requested)
+    .select(["enabled_org.id as org_id", "requested.plugin"])
+    .where("enabled_org.deleted_at", "is", null)
+    .where(({ exists, ref }) =>
+      exists(enabledExtensionsQuery(db, ref("enabled_org.id"), ref("requested.plugin"))),
+    );
 }
 
 /** Whether the extension has committed intent in the org. Execution checks remain at the caller. */

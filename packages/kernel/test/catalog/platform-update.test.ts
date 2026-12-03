@@ -1114,7 +1114,17 @@ describe("platform plugin update: storage, dependencies, missing connectors (fix
       dependencies: [{ name: "dep-a", version: "^1.0.0" }],
     });
     const installId = await installIn(env.orgId, app);
+    const dependencyEdges = () =>
+      env.db
+        .selectFrom("catalog_dependency_edges")
+        .select(["item_version", "dependency_item_id", "dependency_version"])
+        .where("item_id", "=", app)
+        .execute();
+    expect(await dependencyEdges()).toEqual([]);
     await updateTo(app, "2.0.0");
+    expect(await dependencyEdges()).toEqual([
+      { item_version: "2.0.0", dependency_item_id: dep, dependency_version: "1.0.0" },
+    ]);
     // The sync commits the child install and the parent's ledger row in two steps: wait for both
     // (the installed dep-a recorded on app's install), not for the child alone
     const depInstall = await waitFor(

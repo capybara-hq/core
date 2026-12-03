@@ -444,11 +444,8 @@ export class ExtensionAdmin {
     const counts = new Map(
       (
         await this.db
-          .selectFrom(enabledExtensionsByOrg(this.db).as("en"))
-          .innerJoin("orgs", "orgs.id", "en.org_id")
+          .selectFrom(enabledExtensionsByOrg(this.db, names).as("en"))
           .select(["en.plugin", (eb) => eb.fn.countAll<string>().as("n")])
-          .where("orgs.deleted_at", "is", null)
-          .where("en.plugin", "in", names)
           .groupBy("en.plugin")
           .execute()
       ).map((r) => [r.plugin, Number(r.n)] as const),
