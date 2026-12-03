@@ -664,7 +664,6 @@ export async function countInstalls(
   itemIds: string[],
 ): Promise<Map<string, number>> {
   if (itemIds.length === 0) return new Map();
-  // org-filter: platform diagnostics count applied setup across organizations.
   const applied = await db
     .selectFrom("plugin_installs as install")
     .innerJoin("orgs as org", "org.id", "install.org_id")
