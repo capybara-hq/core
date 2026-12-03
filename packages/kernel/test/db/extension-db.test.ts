@@ -362,6 +362,53 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
     }
   });
 
+  it("refuses stale logins and rotates credentials after the sessions drain", async () => {
+    const name = "db-peer";
+    const config = runConfig(
+      { pg: url, redis: redis.url },
+      {
+        db: {
+          url,
+          migrationUrl: ownerUrl,
+          extensionsUrl,
+          extensionCredentialsDir,
+          extensionProvisioningUrl: pg.url,
+          extensionConnectionLimit: 3,
+        },
+      },
+    ).db;
+    const provision = () =>
+      transferKnownExtensionSchemas(pg.url, dedicated(), [], undefined, config);
+    const original = dedicated().resolve(name);
+    for (const [connectionString, message] of [
+      [extensionsUrl, /Drain shared extension database sessions/],
+      [original.url, /Drain sessions for extension db-peer/],
+    ] as const) {
+      const stale = new postgres.Client({ connectionString });
+      await stale.connect();
+      try {
+        await expect(provision()).rejects.toThrow(message);
+      } finally {
+        await stale.end();
+      }
+    }
+    const file = join(extensionCredentialsDir, `${name}.password`);
+    await writeFile(file, "rotated-disposable-extension-password");
+    await provision();
+    const rotated = dedicated().resolve(name);
+    expect(rotated.login).toBe(original.login);
+    const oldClient = new postgres.Client({ connectionString: original.url });
+    const newClient = new postgres.Client({ connectionString: rotated.url });
+    try {
+      await expect(oldClient.connect()).rejects.toMatchObject({ code: "28P01" });
+      await newClient.connect();
+      const result = await newClient.query("select current_user as login");
+      expect(result.rows).toEqual([{ login: original.login }]);
+    } finally {
+      await Promise.all([oldClient.end(), newClient.end()]);
+    }
+  });
+
   it("enforces dedicated login limits and refuses foreign schemas", async () => {
     const peer = dedicated().resolve("db-peer");
     const sessions = Array.from(
