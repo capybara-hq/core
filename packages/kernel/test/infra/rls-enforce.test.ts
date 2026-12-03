@@ -158,13 +158,15 @@ describe("Shipped RLS policies", () => {
       t === "model_purpose_mappings" || t === "model_disabled" ? 2 : 1;
     expect(shipped.filter((t) => t.policies !== expected(t.table))).toEqual([]);
     expect(shipped.filter((t) => !(t.enabled && t.forced))).toEqual([]);
-    expect(await rlsEnforceProblem(pool("off"))).toBeUndefined();
+    expect(await rlsEnforceProblem(pool("off"), "capybara_owner")).toBeUndefined();
   });
 
   it("are bypassed by a superuser, which the kernel reports when enforcing", async () => {
     const admin = createDb(pgc.url, 1);
     try {
-      expect(await rlsEnforceProblem(admin)).toBe("the database role is a superuser");
+      expect(await rlsEnforceProblem(admin, "capybara_owner")).toBe(
+        "the database role is a superuser",
+      );
       // even an enforcing, unscoped superuser connection sees every row
       await sql`select set_config('capybara.rls', 'enforce', false)`.execute(admin);
       const n = await sql<{

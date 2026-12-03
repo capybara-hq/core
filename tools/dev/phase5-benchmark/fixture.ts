@@ -1,13 +1,17 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import pg from "pg";
 import { closeKernelApp, kernelAppPort, startKernelApp } from "../../../packages/kernel/src/app.ts";
 import { KernelConfigSchema } from "../../../packages/kernel/src/config/schema.ts";
-import { migrate } from "../../../packages/kernel/src/db/migrator.ts";
+import { extensionDbIdentity } from "../../../packages/kernel/src/db/extension-db.ts";
 import { AccountsService } from "../../../packages/kernel/src/identity/accounts.ts";
 import { ApiTokenService } from "../../../packages/kernel/src/identity/api-tokens.ts";
 import { LockedIntervalScheduler } from "../../../packages/kernel/src/infra/schedule/locked-interval.ts";
+import { migrateAll } from "../../../packages/kernel/src/kernel.ts";
 import { createLogger } from "../../../packages/kernel/src/log.ts";
 import { toolsCountState } from "../../../packages/kernel/test/fixtures/plugins/tools-count/index.ts";
 import { builtinsOff } from "../../../packages/kernel/test/helpers/disabled-tools.ts";
@@ -16,12 +20,13 @@ const mode = process.argv[2];
 const seconds = process.argv[3] ?? "10";
 const vus = process.argv[4] ?? "4";
 const turns = process.argv[5] ?? "2";
-if (mode !== "off" && mode !== "enforce") throw new Error("usage: off|enforce [seconds vus turns]");
+if (mode !== "off" && mode !== "force-off" && mode !== "enforce")
+  throw new Error("usage: off|force-off|enforce [seconds vus turns]");
 const { BENCH_PG_PORT, BENCH_REDIS_PORT, BENCH_REDIS_DB } = process.env;
 if (!BENCH_PG_PORT || !BENCH_REDIS_PORT || !BENCH_REDIS_DB) {
   throw new Error("Run the benchmark fixture through run.sh");
 }
-const name = `bench_${mode}_${process.pid}`;
+const name = `bench_${mode.replace("-", "_")}_${process.pid}`;
 console.error("benchmark database", name);
 const conn = (role: string, db = name) =>
   `postgres://${role}:bench@127.0.0.1:${BENCH_PG_PORT}/${db}`;
@@ -39,8 +44,47 @@ await probe.query(
     readFileSync("docker/db-roles.sql", "utf8") +
     " COMMIT;",
 );
-const ownerUrl = conn("capybara_owner");
-await migrate(ownerUrl, { schema: "capybara", dir: "packages/kernel/src/migrations" });
+const runtimeUrl = conn("capybara_runtime");
+const extensionsUrl = conn("capybara_extensions");
+const extensionCredentialsDir = mkdtempSync(join(tmpdir(), "capybara-rls-benchmark-"));
+process.on("exit", () => rmSync(extensionCredentialsDir, { recursive: true, force: true }));
+for (const name of ["model-fake", "tools-count"]) {
+  writeFileSync(
+    join(extensionCredentialsDir, `${name}.password`),
+    randomBytes(24).toString("base64url"),
+    {
+      mode: 0o600,
+    },
+  );
+}
+const config = KernelConfigSchema.parse({
+  db: {
+    url: runtimeUrl,
+    extensionsUrl,
+    extensionCredentialsDir,
+    rls: mode === "enforce" ? "enforce" : "off",
+    poolMax: 10,
+  },
+  redis: { url: `redis://127.0.0.1:${BENCH_REDIS_PORT}/${BENCH_REDIS_DB}` },
+  roles: ["api", "worker"],
+  log: { level: "error" },
+  masterKey: Buffer.alloc(32, 7).toString("base64"),
+  http: { port: 0, principalRequestsPerMinute: 1000000 },
+  extensions: [
+    "plugins/model-fake/src/index.ts",
+    "packages/kernel/test/fixtures/plugins/tools-count/index.ts",
+  ].map((path) => new URL(`../../../${path}`, import.meta.url).pathname),
+  extensionPermissions: { autoApprove: true },
+  marketplaces: { official: { enabled: false } },
+});
+await migrateAll({
+  ...config,
+  db: {
+    ...config.db,
+    migrationUrl: conn("capybara_owner"),
+    extensionProvisioningUrl: conn("postgres"),
+  },
+});
 if (mode === "off") {
   // The #1279 control had dark policies. Reproduce that state in this disposable database.
   await probe.query(`
@@ -62,10 +106,10 @@ if (mode === "off") {
     $$;
   `);
 }
-const runtimeUrl = conn("capybara_runtime");
-const extensionsUrl = conn("capybara_extensions");
 const runtimeProbe = new pg.Client({ connectionString: runtimeUrl });
-const extensionProbe = new pg.Client({ connectionString: extensionsUrl });
+const extensionProbe = new pg.Client({
+  connectionString: extensionDbIdentity(config.db).resolve("model-fake").url,
+});
 for (const client of [runtimeProbe, extensionProbe]) {
   await client.connect();
   console.error(
@@ -90,20 +134,7 @@ for (const client of [runtimeProbe, extensionProbe]) {
 }
 
 const app = await startKernelApp(
-  KernelConfigSchema.parse({
-    db: { url: runtimeUrl, extensionsUrl, rls: mode, poolMax: 10 },
-    redis: { url: `redis://127.0.0.1:${BENCH_REDIS_PORT}/${BENCH_REDIS_DB}` },
-    roles: ["api", "worker"],
-    log: { level: "error" },
-    masterKey: Buffer.alloc(32, 7).toString("base64"),
-    http: { port: 0, principalRequestsPerMinute: 1000000 },
-    extensions: [
-      "plugins/model-fake/src/index.ts",
-      "packages/kernel/test/fixtures/plugins/tools-count/index.ts",
-    ].map((path) => new URL(`../../../${path}`, import.meta.url).pathname),
-    extensionPermissions: { autoApprove: true },
-    marketplaces: { official: { enabled: false } },
-  }),
+  config,
   { env: {}, logger: createLogger("error") },
   { signals: new EventEmitter() },
 );

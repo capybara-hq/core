@@ -183,13 +183,13 @@ before finalizing the list.
 - [ ] Stage the credential and scope-ready expansion with dark policies and the nullable event
       column. Drain old event writers, complete the final backfill and apply `NOT NULL` in the
       next release. Check the official plugin migrations and PUBLIC/schema privilege inventory.
-- [ ] Enable and force RLS with the owner migration and roll the production enforce config
-      only after CI and credential gates pass. Fail readiness on bypass roles, unexpected
-      ownership, null event orgs or missing policies. Preserve the existing rollback mode
+- [ ] Apply the owner migration during the normal upgrade with the serving replicas stopped.
+      Roll the production enforce config after the upgrade and the credential gates pass.
+      Fail readiness on bypass roles, unexpected ownership, null event orgs or missing policies. Preserve the existing rollback mode
       through the initial observation period. After one clean release, retire it as specified.
       Update the Migrations RLS phase line in `AGENTS.md` when production sequencing changes.
       Keep `db.rls` defaulted to `off` during the rollout. Set `enforce` explicitly after the
-      owner migration and verify canaries with both orgs.
+      role split and verify canaries with both orgs.
 
 ## Review Focus
 

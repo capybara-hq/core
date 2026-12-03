@@ -1,7 +1,24 @@
 import { type QueryExecutorProvider, sql } from "kysely";
 
+// PostgreSQL deparses the uncorrelated subqueries with result aliases. Check the
+// policy expression in full so an extra condition or a substituted setting is drift.
+export function matchesOrgScopePredicate(clause: string | null): boolean {
+  const normalized = clause
+    ?.replace(/\s+/g, " ")
+    .replace(/\b(?:capybara|pg_catalog)\.(?=\w+\()/g, "");
+  return (
+    normalized === "rls_admits(org_id)" ||
+    normalized ===
+      "rls_admits(org_id, ( SELECT rls_scope_unrestricted() AS rls_scope_unrestricted), " +
+        "( SELECT current_setting('capybara.org_id'::text, true) AS current_setting))"
+  );
+}
+
 /** Checks the serving login and migrated schema before the kernel starts in enforce mode. */
-export async function rlsEnforceProblem(pool: QueryExecutorProvider): Promise<string | undefined> {
+export async function rlsEnforceProblem(
+  pool: QueryExecutorProvider,
+  expectedOwner: string,
+): Promise<string | undefined> {
   const {
     rows: [role],
   } = await sql<{ superuser: boolean; bypass: boolean }>`
@@ -20,40 +37,59 @@ export async function rlsEnforceProblem(pool: QueryExecutorProvider): Promise<st
   if (!schema) return "the capybara schema is missing";
   if (schema.canOwn)
     return "the database role owns or is a member of the owner of the capybara schema";
-  if (schema.owner !== "capybara_owner")
-    return `the capybara schema has unexpected owner ${schema.owner}; expected capybara_owner`;
+  if (schema.owner !== expectedOwner)
+    return `the capybara schema has unexpected owner ${schema.owner}; expected ${expectedOwner}`;
 
-  const {
-    rows: [problem],
-  } = await sql<{
+  // The deparser may omit a visible function's schema. Check its catalog dependencies too.
+  const { rows: tables } = await sql<{
     table: string;
     owner: string;
     active: boolean;
-    hasPolicy: boolean;
+    command: string | null;
+    using: string | null;
+    withCheck: string | null;
+    hasOtherFunctions: boolean;
     nullableEventOrg: boolean;
   }>`
     select c.relname as "table", pg_catalog.pg_get_userbyid(c.relowner) as owner,
       (c.relrowsecurity and c.relforcerowsecurity) as active,
-      (p.oid is not null) as "hasPolicy",
+      p.polcmd as command,
+      pg_catalog.pg_get_expr(p.polqual, c.oid) as "using",
+      pg_catalog.pg_get_expr(p.polwithcheck, c.oid) as "withCheck",
+      exists (
+        select from pg_catalog.pg_depend d
+        where d.classid = 'pg_catalog.pg_policy'::pg_catalog.regclass and d.objid = p.oid
+          and d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+          and not exists (
+            select from (values
+              (pg_catalog.to_regprocedure('capybara.rls_admits(text)')),
+              (pg_catalog.to_regprocedure('capybara.rls_admits(text,boolean,text)')),
+              (pg_catalog.to_regprocedure('capybara.rls_scope_unrestricted()'))
+            ) as allowed(oid) where allowed.oid = d.refobjid
+          )
+      ) as "hasOtherFunctions",
       (c.relname = 'conversation_events' and not a.attnotnull) as "nullableEventOrg"
     from pg_catalog.pg_class c
     join pg_catalog.pg_namespace n on n.oid = c.relnamespace and n.nspname = 'capybara'
     join pg_catalog.pg_attribute a on a.attrelid = c.oid and a.attname = 'org_id' and not a.attisdropped
     left join pg_catalog.pg_policy p on p.polrelid = c.oid and p.polname = 'org_scope'
-    where c.relkind in ('r', 'p') and (
-      c.relowner <> n.nspowner or not (c.relrowsecurity and c.relforcerowsecurity)
-      or p.oid is null
-      or (c.relname = 'conversation_events' and not a.attnotnull)
-    )
-    order by c.relname
-    limit 1`.execute(pool);
+    where c.relkind in ('r', 'p')
+    order by c.relname`.execute(pool);
 
-  if (!problem) return undefined;
-  if (problem.owner !== schema.owner)
-    return `capybara.${problem.table} has unexpected owner ${problem.owner}; expected ${schema.owner}`;
-  if (!problem.hasPolicy) return `capybara.${problem.table} is missing its org_scope policy`;
-  if (!problem.active)
-    return `row level security is not enabled and forced on capybara.${problem.table}`;
-  if (problem.nullableEventOrg) return "capybara.conversation_events.org_id must be NOT NULL";
+  for (const table of tables) {
+    const name = `capybara.${table.table}`;
+    if (table.owner !== expectedOwner)
+      return `${name} has unexpected owner ${table.owner}; expected ${expectedOwner}`;
+    if (table.command === null) return `${name} is missing its org_scope policy`;
+    if (!table.active) return `row level security is not enabled and forced on ${name}`;
+    if (table.command !== "*") return `${name} org_scope policy must apply to ALL commands`;
+    if (
+      table.hasOtherFunctions ||
+      !matchesOrgScopePredicate(table.using) ||
+      !matchesOrgScopePredicate(table.withCheck)
+    )
+      return `${name} org_scope policy must use the kernel rls_admits(org_id) predicate for USING and WITH CHECK`;
+    if (table.nullableEventOrg) return "capybara.conversation_events.org_id must be NOT NULL";
+  }
   return undefined;
 }

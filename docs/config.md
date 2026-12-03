@@ -23,6 +23,7 @@ The defaults of secret fields do not appear in this document.
 | `db.poolMax` | `CAPYBARA_DB__POOL_MAX` | `number` | `10` | no | no | Maximum PostgreSQL pool size |
 | `db.connectTimeoutMs` | `CAPYBARA_DB__CONNECT_TIMEOUT_MS` | `number` | `5000` | no | no | PostgreSQL connect timeout in milliseconds |
 | `db.idleTimeoutMs` | `CAPYBARA_DB__IDLE_TIMEOUT_MS` | `number` | `60000` | no | no | How long an idle PostgreSQL connection stays in the pool, in milliseconds |
+| `db.rlsOwnerRole` | `CAPYBARA_DB__RLS_OWNER_ROLE` | `string` | `"capybara_owner"` | no | no | PostgreSQL role expected to own the kernel schema and org tables in enforce mode |
 | `db.rls` | `CAPYBARA_DB__RLS` | `"off" \| "scoped" \| "enforce"` | `"off"` | no | no | PostgreSQL row-level security mode where off leaves scope unset, scoped sets transaction-local scope while policies admit all rows, and enforce filters by transaction-local scope. Enforce requires the split database roles, the owner migration, and enabled and forced org policies at startup. Both scoped modes require session-capable connections, with ordinary standalone queries sharing a round trip with their scope setup. |
 | `redis.url` | `CAPYBARA_REDIS__URL` | `string` | required | no | yes | Redis connection URL |
 | `masterKey` | `CAPYBARA_MASTER_KEY` | `string` | required | no | yes | Base64 master key (32 bytes) for secret encryption |

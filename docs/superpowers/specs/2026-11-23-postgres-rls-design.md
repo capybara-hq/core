@@ -230,12 +230,35 @@ comparison. The accepted baseline is +6.3% workspace home p95, +7.3% conversatio
 Proceed with the production cutover in §10 using those measurements.
 
 The weekly [CI regression benchmark](../../../.github/workflows/phase5-rls-benchmark.yml)
-repeats the equal-cache comparison, alternating the order of the off and enforce runs. The
-off control restores dark flags in its disposable database to match the #1279 baseline.
-Changes to the benchmark or scope driver run a smoke comparison on pull requests. It alerts when the median p95 overhead in either HTTP flow or the
-agent turn exceeds **+12.5%**, or when median database CPU overhead per HTTP flow or per turn
-exceeds **+30%**. These alert thresholds leave room for runner variance above the accepted
-baseline. The benchmark publishes the per-run data and the comparison to the Actions summary.
+runs three balanced groups. Each group pairs the dark off control from #1279 with
+enforce and adds a third measurement with policies forced and `db.rls=off`. The same
+prepared-read cache is used in all three modes. Changes to the benchmark, readiness,
+the scope driver or a kernel migration run three shorter groups on pull requests.
+The full job emits a warning when median enforce overhead versus the dark control
+exceeds **+12.5% p95** in either HTTP flow or the turn, or **+30% database CPU** per HTTP
+flow or turn. Threshold warnings leave the job green. The Actions summary and
+artifacts include the forced-off measurements and per-run data.
+
+### Phase 5 migration locks
+
+Migration 0226 was measured on a disposable PostgreSQL 17.12 ARM64 container with the
+schema migrated through 0225. The synthetic copy held 20 orgs, 10,000 conversations, and
+1 million events (355 MB including indexes). The same kernel schema owner applied 0226
+in a transaction and reset the policy flags with the workload stopped between samples.
+A catalog query immediately before commit counted **82 granted AccessExclusiveLock table
+locks** in `capybara`.
+
+| Workload at migration start | Runs | Median start to commit | Observed range |
+| --- | ---: | ---: | ---: |
+| Quiesced | 7 | 4.7 ms | 4.3–17.6 ms |
+| Four active read/write transactions | 7 | 39.8 ms | 39.3–198.0 ms |
+
+Each active transaction read a 100-event page and updated its conversation, then held
+those locks for 20–35 ms before committing. The duration includes lock acquisition, the
+catalog probe, and commit, so it is an upper bound on how long any one exclusive lock
+was held. The slowest loaded sample overlapped longer client scheduling delays on the
+shared host. A separate transaction left open after reading an event caused SQLSTATE
+`55P03` at 2.00 seconds. Apply the upgrade with serving replicas stopped.
 
 ### Phase 5 production gate
 
@@ -423,13 +446,15 @@ Made while building phases 2–3 (within the decisions above):
   cached for another.
 - **Enforce startup** checks the actual serving session. A superuser, BYPASSRLS login, or
   owner login cannot start in enforce mode. The kernel also checks for ownership by
-  `capybara_owner`, active and forced RLS flags, every org table's `org_scope` policy, and
+  the configured `db.rlsOwnerRole` (default `capybara_owner`), active and forced RLS flags,
+  every org table's `org_scope` command and predicates, and
   the non-null conversation event ownership contract.
 - **Phase 5 migration** enables and forces the policies previously shipped dark by migration
   0182 and its successors. It verifies policy presence before taking the table locks. Test
   databases apply the same migration as production. Follow the
   [rollout order in the deployment guide](../../deploy/README.md#row-level-security-dbrls).
-  The collab, memory and todo policies stay dark until their plugin enforce tests exist.
+  The collab, memory, todo and device-local policies stay dark until plugin enforce tests
+  exist. Device-local also needs the first-hello organization binding fix.
 - **Platform defaults are read-only to orgs** (security review of phase 3): on
   `model_purpose_mappings` and `model_disabled` the `org_scope` policy is the plain one, and a second,
   `FOR SELECT` policy admits `org_id IS NULL`, so an org scope reads the defaults but cannot delete

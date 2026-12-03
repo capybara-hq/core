@@ -301,7 +301,7 @@ Compose merges these entries into each service's existing `environment`.
 
 ## Prepare separate PostgreSQL logins
 
-The `db-roles` Compose profile prepares database identities with RLS policies still dark.
+The `db-roles` Compose profile prepares separate database identities.
 The default Compose services do not start this profile or switch serving credentials.
 
 For the bundled PostgreSQL, place `db-roles.sql` beside `compose.yaml`, put three independent
@@ -341,7 +341,7 @@ schema owner.
 
 ### Provision and transfer dedicated extension logins
 
-1. For the first transfer, keep RLS policies dark and drain serving replicas and their extension
+1. For the first transfer, keep plugin RLS policies dark and drain serving replicas and their extension
    sessions. Prepare an
    operator-managed credential directory. Each enabled, installed, config-declared or staged
    extension and each retained plugin schema needs its own regular `<extension-name>.password`
@@ -1070,31 +1070,62 @@ plugin's `egressProxyImage` in **Admin → Extensions → device-docker** to the
 
 ## Row level security (`db.rls`)
 
-The kernel's owner migration enables and forces PostgreSQL row-level security on every
-`capybara` table with an `org_id` column. The migration requires an `org_scope` policy on each table.
-Use the [database roles setup](#prepare-separate-postgresql-logins) before switching enforcement on.
+### Upgrade to migration 0226
 
-1. Run `docker/db-roles.sql` as the bootstrap administrator, or use the `db-roles` Compose
-   profile. The kernel schema and its tables must belong to `capybara_owner`.
-2. Set the serving `CAPYBARA_DB__URL` to the `capybara_runtime` URL and
-   `CAPYBARA_DB__EXTENSIONS_URL` to the `capybara_extensions` URL. Keep the owner URL in the
-   one-shot migration environment. Verify the serving roles can connect.
-3. Run `capybara migrate` with `CAPYBARA_DB__MIGRATION_URL` set to the owner URL. If active
-   traffic prevents the migration from taking its table locks, quiesce the traffic and run
-   the migration again before proceeding.
-4. Set `CAPYBARA_DB__RLS=enforce` and roll the API, worker and gateway replicas. The default is
-   `off`. Startup in enforce mode refuses a superuser, a BYPASSRLS login, a schema owner or
-   member of the owner role, unexpected kernel ownership, and missing or inactive policies.
-5. Check readiness and verify canaries in two orgs. Open a workspace and a conversation in
+The normal upgrade applies 0226, including on installations using their original database login.
+Compose applies it through `init`. The migration requires an `org_scope` policy on each kernel
+table with an `org_id` column and enables and forces those policies in one transaction.
+A non-superuser schema owner can continue to serve requests with `db.rls=off` (the default)
+or `scoped`, because the policies admit all rows in these modes.
+
+**Backups and restores.** After 0226, a non-superuser owner subject to RLS must pass
+`pg_dump --enable-row-security` when dumping table data. A superuser or a role with
+`BYPASSRLS` and the required grants can take a full dump and restore data via `COPY FROM`.
+For a restore as an owner subject to RLS, make the dump with `--inserts` and enable row
+security during restore. Restore through this path only when the policies admit the complete
+data set. Rehearse the restore with the deployment's backup identity and options.
+[PostgreSQL pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html#APP-PGDUMP-OPTIONS)
+· [PostgreSQL COPY](https://www.postgresql.org/docs/17/sql-copy.html#SQL-COPY-NOTES)
+
+**Apply this upgrade with writers stopped.** After pulling the new images, stop every API,
+worker and gateway replica and let their database transactions finish. Leave PostgreSQL and
+Valkey running. For Compose, run:
+
+```sh
+docker compose stop api worker gateway
+docker compose up --no-deps --force-recreate --exit-code-from init init
+docker compose up -d api worker gateway
+```
+
+Start the serving replicas after `init` exits successfully. Locks are held through commit,
+and an open transaction can block the whole upgrade. On a disposable PostgreSQL 17.12 copy
+with 20 orgs, 10,000 conversations, and 1 million events (355 MB including indexes), 0226 held
+82 granted table-level `ACCESS EXCLUSIVE` locks before commit. Over seven runs per condition,
+the observed transaction wall time through commit was 4.7 ms median (4.3–17.6 ms) with writers
+stopped and 39.8 ms median (39.3–198.0 ms) with four concurrent short read/write transactions.
+An open reader caused the migration to abort at 2.00 seconds with lock timeout. The
+[measurement notes](../superpowers/specs/2026-11-23-postgres-rls-design.md#phase-5-migration-locks)
+describe the fixture and timing.
+
+### Enable enforcement after the upgrade
+
+1. Run `docker/db-roles.sql` as the bootstrap administrator or use the `db-roles` Compose
+   profile. The default kernel schema owner is `capybara_owner`. For a custom split-role
+   setup, set `CAPYBARA_DB__RLS_OWNER_ROLE` to the actual owner of the kernel schema and its
+   org tables.
+2. Set the serving `CAPYBARA_DB__URL` to the restricted runtime login. Where applicable,
+   complete the [dedicated extension login transfer](#provision-and-transfer-dedicated-extension-logins).
+   Keep the owner URL in the one-shot migration environment.
+3. Set `CAPYBARA_DB__RLS=enforce` and roll the replicas. Startup in enforce mode refuses
+   privileged or owner logins, unexpected kernel ownership, and missing, inactive, or
+   mismatched org policies.
+4. Check readiness and verify canaries in two orgs. Open a workspace and a conversation in
    each org, complete an agent turn, and verify that a request in one org cannot read a
    conversation from the other.
 
 For rollback during the observation period, set `CAPYBARA_DB__RLS=scoped` or
 `CAPYBARA_DB__RLS=off` and roll the replicas. The installed policies admit every row in
-these modes. PostgreSQL still treats the tables as RLS-enabled. Use a dedicated backup and
-restore identity that bypasses RLS to take a full dump and restore it with the planned
-restore procedure. Rehearse the restore before the rollout, since `COPY FROM` is unavailable
-to a role subject to RLS on those tables.
+these modes, and the backup and restore requirements above still apply.
 
 In `scoped` and `enforce` modes, the kernel sets scope for each transaction and reuses prepared
 reads on the same session. Give its pool direct connections or a session-mode proxy.
@@ -1102,8 +1133,8 @@ The integration and container tests apply the same owner migration to disposable
 and use the restricted runtime login. Set `CAPYBARA_TEST_RLS=off` for the control run of
 those test projects.
 
-This rollout covers the kernel schema. The collab, memory and todo plugin policies stay
-dark until their two-org enforce tests pass.
+The collab, memory, todo and device-local plugin policies stay dark until their two-org
+enforce tests pass. Device-local also needs the first-hello organization binding fix.
 
 ## Rotating the master key
 

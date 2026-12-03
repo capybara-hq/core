@@ -144,17 +144,23 @@ describe.each([
     });
 
     it("rejects unsafe roles and refuses to start with incomplete RLS activation", async () => {
-      expect(await rlsEnforceProblem(owner)).toMatch(/owns or is a member of the owner/);
+      expect(await rlsEnforceProblem(owner, "capybara_owner")).toMatch(
+        /owns or is a member of the owner/,
+      );
       await sql`ALTER ROLE capybara_runtime BYPASSRLS`.execute(admin);
       try {
-        expect(await rlsEnforceProblem(runtime)).toBe("the database role has BYPASSRLS");
+        expect(await rlsEnforceProblem(runtime, "capybara_owner")).toBe(
+          "the database role has BYPASSRLS",
+        );
       } finally {
         await sql`ALTER ROLE capybara_runtime NOBYPASSRLS`.execute(admin);
       }
 
       await sql`ALTER SCHEMA capybara OWNER TO capybara_extensions`.execute(admin);
       try {
-        expect(await rlsEnforceProblem(runtime)).toMatch(/unexpected owner capybara_extensions/);
+        expect(await rlsEnforceProblem(runtime, "capybara_owner")).toMatch(
+          /unexpected owner capybara_extensions/,
+        );
       } finally {
         await sql`ALTER SCHEMA capybara OWNER TO capybara_owner`.execute(admin);
       }
@@ -183,6 +189,47 @@ describe.each([
       } finally {
         await sql`ALTER TABLE capybara.memberships FORCE ROW LEVEL SECURITY`.execute(owner);
         await redis.stop();
+      }
+    });
+
+    it("accepts a configured owner name and rejects org policy drift", async () => {
+      await sql`ALTER ROLE capybara_owner RENAME TO fixture_kernel_owner`.execute(admin);
+      try {
+        expect(await rlsEnforceProblem(runtime, "fixture_kernel_owner")).toBeUndefined();
+        expect(await rlsEnforceProblem(runtime, "capybara_owner")).toContain(
+          "unexpected owner fixture_kernel_owner",
+        );
+      } finally {
+        await sql`ALTER ROLE fixture_kernel_owner RENAME TO capybara_owner`.execute(admin);
+      }
+
+      try {
+        await sql`
+          DROP POLICY org_scope ON capybara.memberships;
+          CREATE POLICY org_scope ON capybara.memberships FOR SELECT
+            USING (capybara.rls_admits(org_id))
+        `.execute(admin);
+        const check = () => rlsEnforceProblem(runtime, "capybara_owner");
+        expect(await check()).toContain("org_scope policy must apply to ALL commands");
+
+        await sql`
+          DROP POLICY org_scope ON capybara.memberships;
+          CREATE POLICY org_scope ON capybara.memberships
+            USING (capybara.rls_admits(org_id)) WITH CHECK (true)
+        `.execute(admin);
+        expect(await check()).toContain("org_scope policy must use the kernel rls_admits");
+
+        await sql`
+          ALTER POLICY org_scope ON capybara.memberships
+            USING (true) WITH CHECK (capybara.rls_admits(org_id))
+        `.execute(admin);
+        expect(await check()).toContain("org_scope policy must use the kernel rls_admits");
+      } finally {
+        await sql`
+          DROP POLICY IF EXISTS org_scope ON capybara.memberships;
+          CREATE POLICY org_scope ON capybara.memberships
+            USING (capybara.rls_admits(org_id)) WITH CHECK (capybara.rls_admits(org_id))
+        `.execute(admin);
       }
     });
 

@@ -99,7 +99,7 @@ describe("RLS enforced on two replicas", () => {
         FROM pg_class WHERE oid = 'capybara.memberships'::regclass
       `.execute(runtime);
       expect(ownership.rows).toEqual([{ owns: false }]);
-      expect(await rlsEnforceProblem(runtime)).toBeUndefined();
+      expect(await rlsEnforceProblem(runtime, "capybara_owner")).toBeUndefined();
       const rows = await kernelDb(runtime).selectFrom("memberships").select("org_id").execute();
       expect(rows).toEqual([]);
     } finally {
@@ -107,7 +107,9 @@ describe("RLS enforced on two replicas", () => {
     }
     await raw.transaction().execute(async (tx) => {
       await sql`SET LOCAL ROLE capybara_runtime`.execute(tx);
-      expect(await rlsEnforceProblem(tx)).toBe("the database role is a superuser");
+      expect(await rlsEnforceProblem(tx, "capybara_owner")).toBe(
+        "the database role is a superuser",
+      );
     });
   });
 

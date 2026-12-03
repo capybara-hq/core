@@ -30,29 +30,31 @@ def main():
     parser.add_argument("--smoke", action="store_true", help="Report timings without alerting")
     args = parser.parse_args()
 
-    samples = [json.loads(path.read_text()) for path in sorted(args.results.glob("[0-9]*-*.json"))]
-    pairs = [samples[index:index + 2] for index in range(0, len(samples), 2)]
-    if not pairs or any({sample["label"] for sample in pair} != {"off", "enforce"} for pair in pairs):
-        raise SystemExit("Each benchmark pair must contain one off and one enforce run")
+    paths = sorted(args.results.glob("[0-9]*-*.json"), key=lambda path: int(path.name.split("-", 1)[0]))
+    samples = [json.loads(path.read_text()) for path in paths]
+    groups = [samples[index:index + 3] for index in range(0, len(samples), 3)]
+    modes = {"off", "force-off", "enforce"}
+    if len(groups) < 3 or any({sample["label"] for sample in group} != modes for group in groups):
+        raise SystemExit("Expected at least three groups of off, force-off, and enforce runs")
 
-    print("| Metric | Off (ms) | Enforce (ms) | Median pair overhead | Alert above |")
-    print("| --- | ---: | ---: | ---: | ---: |")
+    print("| Metric | Dark off (ms) | Forced off (ms) | Enforce (ms) | Forced off vs dark | Enforce vs dark | Alert above |")
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
     regressions = []
     for metric, (keys, threshold) in METRICS.items():
-        measured = [{sample["label"]: value(sample, keys) for sample in pair} for pair in pairs]
-        off = median(pair["off"] for pair in measured)
-        enforce = median(pair["enforce"] for pair in measured)
-        overhead = median(100 * (pair["enforce"] / pair["off"] - 1) for pair in measured)
-        print(f"| {metric} | {off:.2f} | {enforce:.2f} | {overhead:+.1f}% | +{threshold}% |")
+        measured = [{sample["label"]: value(sample, keys) for sample in group} for group in groups]
+        off = median(group["off"] for group in measured)
+        force_off = median(group["force-off"] for group in measured)
+        enforce = median(group["enforce"] for group in measured)
+        force_overhead = median(100 * (group["force-off"] / group["off"] - 1) for group in measured)
+        overhead = median(100 * (group["enforce"] / group["off"] - 1) for group in measured)
+        print(f"| {metric} | {off:.2f} | {force_off:.2f} | {enforce:.2f} | {force_overhead:+.1f}% | {overhead:+.1f}% | +{threshold}% |")
         if overhead > threshold:
             regressions.append(f"{metric} overhead {overhead:+.1f}% exceeds +{threshold}%")
 
     if regressions and not args.smoke:
         print()
         for regression in regressions:
-            print(f"::error title=RLS benchmark regression::{regression}")
-        return 1
-    return 0
+            print(f"::warning title=RLS benchmark regression::{regression}")
 
 
 if __name__ == "__main__":

@@ -225,7 +225,7 @@ export class KernelLifecycle
     await sql`select 1`.execute(this.pool);
     this.checkpoint();
     if (cfg().db.rls === "enforce") {
-      const problem = await rlsEnforceProblem(this.pool);
+      const problem = await rlsEnforceProblem(this.pool, cfg().db.rlsOwnerRole);
       if (problem !== undefined) {
         throw new Error(
           `Cannot start with db.rls=enforce: ${problem}. Prepare separate database logins and run capybara migrate before enabling enforcement.`,

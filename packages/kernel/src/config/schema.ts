@@ -495,6 +495,16 @@ export const KernelConfigSchema = z.strictObject({
               "How long an idle PostgreSQL connection stays in the pool, in milliseconds",
           }),
         ),
+      rlsOwnerRole: z
+        .string()
+        .min(1)
+        .default("capybara_owner")
+        .meta(
+          meta({
+            description:
+              "PostgreSQL role expected to own the kernel schema and org tables in enforce mode",
+          }),
+        ),
       rls: z
         .enum(["off", "scoped", "enforce"])
         .default("off")

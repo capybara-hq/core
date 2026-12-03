@@ -22,7 +22,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Give both modes the same ReadPlans implementation for this comparison only.
+# Give all modes the same ReadPlans implementation for this comparison only.
 # Use a dedicated checkout. The patch is removed when the benchmark exits.
 git apply "$harness/equal-cache.patch"
 patch_applied=true
