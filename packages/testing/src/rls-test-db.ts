@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { KERNEL_MIGRATIONS_DIR, type KernelConfig, migrate } from "@capybara-hq/kernel";
 import pg from "pg";
@@ -22,8 +23,11 @@ function asLogin(url: string, login: string): string {
 type InspectDarkPolicies = (runtime: RuntimeDb) => Promise<void>;
 
 async function prepare(adminUrl: string, inspect?: InspectDarkPolicies): Promise<RuntimeDb> {
+  const packagedBootstrap = new URL("./db-roles.sql", import.meta.url);
   const bootstrap = await readFile(
-    new URL("../../../docker/db-roles.sql", import.meta.url),
+    existsSync(packagedBootstrap)
+      ? packagedBootstrap
+      : new URL("../../../docker/db-roles.sql", import.meta.url),
     "utf8",
   );
   // The canonical roles are cluster-wide. A lock on the shared server's admin database

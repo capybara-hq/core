@@ -50,7 +50,8 @@
     "NOTICE"
   ],
   "scripts": {
-    "build": "tsc -b"
+    "build": "tsc -b",
+    "prepack": "node -e \"require('node:fs').copyFileSync('../../docker/db-roles.sql', 'dist/db-roles.sql')\""
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1154.0",
