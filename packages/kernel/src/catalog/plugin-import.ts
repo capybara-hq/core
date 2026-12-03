@@ -106,6 +106,10 @@ import {
 import { isClaudePluginTree, translateClaudePlugin } from "./claude/translate.js";
 import { CatalogItemLock } from "./locks.js";
 import {
+  hasOfficialPublisherMarketplace,
+  requireMarketplacePublisher,
+} from "./marketplace-fetch.js";
+import {
   assertNameFree,
   assertPackageFree,
   assertShareable,
@@ -391,9 +395,8 @@ export interface PluginReview {
   dependencies: { name: string; range: string; resolved: string | null }[];
   source: PluginImportSource;
   /**
-   * npm provenance (spec §5.5, display only): "built from `repository`@`commit` by `workflow`" for
-   * npm and npm-backed marketplace imports when the registry has it; otherwise not checked, with
-   * the reason ("not an npm package" for every other source).
+   * npm provenance names the build repository, commit and workflow. Official marketplace reviews
+   * carry verified publisher proof in the source detail; other npm provenance is display only.
    */
   provenance: ProvenanceResult;
   /** A git marketplace's repository differs from the attested one (a warning, never a refusal). */
@@ -1337,6 +1340,28 @@ export class PluginImport {
     const staged = row.manifest as StagedPlugin;
     const src = row.source as PluginImportSource;
     if (input.reviewHash !== review.reviewHash) throw reviewStale(review);
+    const config = this.config.get();
+    const publisherProof =
+      src.detail && "registry" in src.detail ? src.detail.publisherProof : undefined;
+    if (
+      publisherProof ||
+      (src.kind === "marketplace" &&
+        src.marketplaceId === "official" &&
+        (await hasOfficialPublisherMarketplace(this.db)))
+    ) {
+      if (
+        !publisherProof ||
+        publisherProof.revision.name !== staged.packageName ||
+        publisherProof.revision.version !== staged.manifest.version ||
+        publisherProof.revision.integrity !== src.integrity ||
+        canonicalJson(src) !== canonicalJson(review.source) ||
+        pluginReviewHash(review, staged.files) !== review.reviewHash
+      ) {
+        throw reviewStale(review);
+      }
+      const verified = await requireMarketplacePublisher(config, publisherProof.revision);
+      if (canonicalJson(verified) !== canonicalJson(publisherProof)) throw reviewStale(review);
+    }
     const manifest = staged.manifest;
     if (owner !== undefined) assertDeclarativeUpload(manifest);
     const reviewed = review.extension;
@@ -1607,6 +1632,9 @@ export class PluginImport {
       licenseTruncated: staged.licenseTruncated === true,
       auditDetail: {
         stagingId,
+        ...(src.detail && "registry" in src.detail && src.detail.publisherProof
+          ? { publisherProof: src.detail.publisherProof }
+          : {}),
         scope: actual.scope,
         ...(actual.scope === "named" && { orgs: actual.orgs }),
         ...(now && { extension: { name: now.name, version: now.version, action: now.action } }),
@@ -2406,6 +2434,7 @@ export function pluginReviewHash(
     | "themes"
     | "skills"
     | "dependencies"
+    | "source"
     | "format"
     | "translation"
     | "licenseText"
@@ -2420,6 +2449,9 @@ export function pluginReviewHash(
   // so a template's auth / endpoint object would hash differently at confirm (plugin.review_stale
   // on every import of a plugin whose connector template has a non-trivial auth block).
   const canonical = canonicalJson([
+    ...(r.source.detail && "registry" in r.source.detail && r.source.detail.publisherProof
+      ? [r.source]
+      : []),
     r.name,
     r.version,
     r.contentDigest,

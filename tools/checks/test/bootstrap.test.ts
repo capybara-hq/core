@@ -371,6 +371,13 @@ describe("checkBootstrap --network (npm entries and the marketplace commit)", ()
   });
   const rules = (f: { rule: string }[]) => f.map((x) => x.rule);
 
+  it("refuses a pin with correct bytes and no publisher proof", async () => {
+    const result = await checkBootstrap(await npmManifest(good), dir, {
+      network: { ...network(), verifyPublisher: true },
+    });
+    expect(result.map((f) => f.rule)).toEqual(["bootstrap-publisher"]);
+  });
+
   it("passes when every npm entry is published as pinned and listed at the marketplace commit", async () => {
     expect(await checkBootstrap(await npmManifest(good), dir, { network: network() })).toEqual([]);
   });

@@ -47,6 +47,8 @@ const NPM_NAME_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
 const SEMVER_RE = /^[0-9A-Za-z.+-]{1,256}$/;
 const COMMIT_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
+class NpmAttestationsError extends Error {}
+
 const notChecked = (reason: string): ProvenanceNotChecked => ({ checked: false, reason });
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -55,7 +57,7 @@ const str = (v: unknown): string | undefined =>
   typeof v === "string" && v.length > 0 && v.length <= 2048 ? v : undefined;
 
 /** The hex sha512 of a `sha512-<base64>` integrity (undefined for anything else). */
-function sha512Hex(integrity: string): string | undefined {
+export function sha512Hex(integrity: string): string | undefined {
   for (const part of integrity.trim().split(/\s+/)) {
     const m = /^sha512-([A-Za-z0-9+/]+={0,2})$/.exec(part);
     if (m) {
@@ -78,13 +80,30 @@ export async function fetchProvenance(
   signal: AbortSignal,
   opts: { integrity?: string } = {},
 ): Promise<ProvenanceResult> {
-  if (!NPM_NAME_RE.test(name) || name.length > 214 || !SEMVER_RE.test(version)) {
-    return notChecked("not a valid npm package name and version");
+  try {
+    return parseAttestations(
+      await fetchNpmAttestations(cfg, name, version, signal),
+      opts.integrity,
+    );
+  } catch (e) {
+    return notChecked(
+      e instanceof NpmAttestationsError ? e.message : `cannot read the attestations: ${errMsg(e)}`,
+    );
   }
-  let body: unknown;
+}
+
+/** Fetches bounded attestation evidence without accepting it as publisher proof. */
+export async function fetchNpmAttestations(
+  cfg: NpmFetchConfig,
+  name: string,
+  version: string,
+  signal: AbortSignal,
+): Promise<unknown> {
+  if (!NPM_NAME_RE.test(name) || name.length > 214 || !SEMVER_RE.test(version)) {
+    throw new NpmAttestationsError("not a valid npm package name and version");
+  }
   try {
     const registry = new URL(cfg.registry.endsWith("/") ? cfg.registry : `${cfg.registry}/`);
-    // the npm client's escaping: a scoped name's `/` is %2f
     const url = new URL(
       `-/npm/v1/attestations/${name.replace("/", "%2f")}@${encodeURIComponent(version)}`,
       registry,
@@ -101,31 +120,29 @@ export async function fetchProvenance(
       cfg.net,
       cfg.lookup !== undefined ? { lookup: cfg.lookup } : {},
     );
-    if (res.status === 404) {
-      await res.body?.cancel().catch(() => {});
-      return notChecked("the registry has no provenance for this version");
-    }
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
-      return notChecked(`the registry answered HTTP ${res.status} for the attestations`);
+      throw new NpmAttestationsError(
+        res.status === 404
+          ? "the registry has no provenance for this version"
+          : `the registry answered HTTP ${res.status} for the attestations`,
+      );
     }
     const raw = await readCapped(
       res,
       MAX_ATTESTATION_BYTES,
       () => new Error("the attestations are too large"),
     );
-    body = JSON.parse(raw.toString("utf8"));
+    return JSON.parse(raw.toString("utf8"));
   } catch (e) {
-    if (signal.aborted) return notChecked("the registry did not answer in time");
+    if (signal.aborted)
+      throw new NpmAttestationsError("the registry did not answer in time", { cause: e });
     if (e instanceof NetDeniedError) {
-      return notChecked(`the network rules refused the attestations: ${e.message}`);
+      throw new NpmAttestationsError(`the network rules refused the attestations: ${e.message}`, {
+        cause: e,
+      });
     }
-    return notChecked(`cannot read the attestations: ${errMsg(e)}`);
-  }
-  try {
-    return parseAttestations(body, opts.integrity);
-  } catch (e) {
-    return notChecked(`cannot read the attestations: ${errMsg(e)}`);
+    throw e;
   }
 }
 

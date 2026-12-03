@@ -285,6 +285,15 @@ describe("planFromFiles: by diff", () => {
     }
     // the SDK runtime sources the device-docker image stages (bootstrap-sandbox-runtime); this
     // workspace holds packages/plugin-sdk, so its other files do not run everything
+    const kernel: Workspace = { ...ws, packages: [...ws.packages, pkg("packages/kernel")] };
+    for (const f of [
+      "packages/kernel/src/packages/official-publisher.ts",
+      "packages/kernel/src/packages/provenance.ts",
+      "packages/kernel/src/packages/sigstore-trusted-root.json",
+      "packages/kernel/src/packages/npm-publish-keys.json",
+    ]) {
+      expect(planFromFiles([f], kernel).bootstrapNetwork, f).toBe(true);
+    }
     const sdk: Workspace = { ...ws, packages: [...ws.packages, pkg("packages/plugin-sdk")] };
     const sdkPlan = (f: string) => planFromFiles([f], sdk);
     for (const f of [

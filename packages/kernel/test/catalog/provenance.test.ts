@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -8,6 +9,7 @@ import {
 } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { LookupFn, NetPolicy } from "../../src/net/public-address.js";
+import { verifyOfficialPublisher } from "../../src/packages/official-publisher.js";
 import {
   fetchProvenance,
   parseAttestations,
@@ -206,5 +208,55 @@ describe("sameRepository", () => {
   it("ignores git+, .git, a trailing slash and case", () => {
     expect(sameRepository("git+https://GitHub.com/Acme/Plugins.git", `${REPO}/`)).toBe(true);
     expect(sameRepository(REPO, "https://github.com/acme/other")).toBe(false);
+  });
+});
+
+describe("official npm publisher proof", () => {
+  const readFixture = () =>
+    JSON.parse(
+      readFileSync(
+        new URL("./fixtures/official-object-store-attestations.json", import.meta.url),
+        "utf8",
+      ),
+    );
+  const revision = {
+    name: "@capybara-hq/plugin-object-store-s3",
+    version: "0.1.0-rc.13",
+    integrity:
+      "sha512-J0bhmRafIoifcZsI6ESTTKClZMSN/cPLVFKfVBIjGTzhGcZobAuTY5+m+j3zMeZCQcEzirBhtF3t76KpslWTZg==",
+  };
+
+  it("verifies the genuine signed registry and workflow attestations offline", () => {
+    const proof = verifyOfficialPublisher(readFixture(), revision);
+    expect(proof).toMatchObject({
+      checked: true,
+      repository: "https://github.com/capybara-hq/plugins",
+      workflow: ".github/workflows/release.yml",
+      commit: "e5cc914a56d4c1dbb1383ba1729fcac8233dfd16",
+      evidenceDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
+      policyVersion: 1,
+    });
+  });
+
+  it("rejects attestations for a different tarball, package or version", () => {
+    for (const wrong of [
+      { integrity: sri(other) },
+      { name: "@capybara-hq/plugin-other" },
+      { version: "0.1.0-rc.14" },
+    ]) {
+      expect(() => verifyOfficialPublisher(readFixture(), { ...revision, ...wrong })).toThrow();
+    }
+  });
+
+  it("rejects a missing attestation, a changed signed envelope or a missing inclusion proof", () => {
+    const missing = readFixture();
+    missing.attestations.shift();
+    expect(() => verifyOfficialPublisher(missing, revision)).toThrow();
+    const tampered = readFixture();
+    tampered.attestations[1].bundle.dsseEnvelope.signatures[0].sig = "AAAA";
+    expect(() => verifyOfficialPublisher(tampered, revision)).toThrow();
+    const noProof = readFixture();
+    delete noProof.attestations[1].bundle.verificationMaterial.tlogEntries[0].inclusionProof;
+    expect(() => verifyOfficialPublisher(noProof, revision)).toThrow();
   });
 });
