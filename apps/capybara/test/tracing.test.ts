@@ -221,6 +221,7 @@ it("sends metrics-only OTLP to a receiver and flushes on shutdown", async () => 
     expect(received[0]?.path).toBe("/v1/metrics");
     expect(JSON.stringify(received[0]?.payload)).toContain("capybara.test.probe");
     expect(JSON.stringify(received[0]?.payload)).toContain("cap-metric-test");
+    expect(JSON.stringify(received[0]?.payload)).toContain("service.instance.id");
   } finally {
     await new Promise<void>((resolve) => receiver.close(() => resolve()));
   }

@@ -2,6 +2,7 @@
  * OpenTelemetry bootstrap for `capybara start`, loaded when tracing or metrics are enabled
  * (see tracing-env.ts and main.ts). Must run before any kernel module is imported.
  */
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import { isSpanContextValid, type Span, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
@@ -76,6 +77,7 @@ export async function startTracing(opts: StartTracingOptions): Promise<{
   const sdk = new NodeSDK({
     serviceName: env.OTEL_SERVICE_NAME?.trim() || "capybara",
     resource: resourceFromAttributes({
+      "service.instance.id": randomUUID(),
       ...(version !== undefined && { "service.version": version }),
       ...(roles !== undefined && roles !== "" && { "capybara.roles": roles }),
     }),

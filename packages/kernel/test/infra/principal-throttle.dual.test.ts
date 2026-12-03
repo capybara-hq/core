@@ -175,7 +175,8 @@ it("publishes one fresh shared sample per tick and distinguishes empty and faile
     await expect.poll(() => replica.app.get(ScheduledRuns).inFlightCount).toBe(0);
   }
   const lock = a.app.get(LockService);
-  const tick = intervalTick(METRICS_SAMPLE_INTERVAL_MS, Date.now()).tick;
+  const now = Date.now();
+  const tick = intervalTick(METRICS_SAMPLE_INTERVAL_MS, now).tick;
   const marker = `cron:operational-metrics:${tick}`;
   const holder = await lock.holderOf(marker);
   if (holder) await lock.releaseIf(marker, holder);
@@ -190,7 +191,12 @@ it("publishes one fresh shared sample per tick and distinguishes empty and faile
         ('metrics-test', 'metrics-test', 'metrics-deferred', '{}', now() + interval '1 hour', now() - interval '1 hour', null),
         ('metrics-test', 'metrics-test', 'metrics-dead', '{}', now() - interval '1 hour', null, now())
     `.execute(raw);
-    await Promise.all(samplers.map((sampler) => sampler.run()));
+    const tickClock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      await Promise.all(samplers.map((sampler) => sampler.run()));
+    } finally {
+      tickClock.mockRestore();
+    }
     expect(reads.reduce((count, spy) => count + spy.mock.calls.length, 0)).toBe(1);
     // Remove each startup observation before checking the winner's sample.
     const winner = reads.findIndex((spy) => spy.mock.calls.length === 1);
@@ -223,14 +229,14 @@ it("publishes one fresh shared sample per tick and distinguishes empty and faile
     );
     expect((await instruments()).get("capybara.outbox.dead")?.dataPoints[0]?.value).toBe(0);
 
-    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 100_000);
+    const staleClock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 100_000);
     try {
       const stale = await instruments();
       expect(
         stale.get("capybara.operations.sample.fresh")?.dataPoints.map(({ value }) => value),
       ).toEqual([0, 0]);
     } finally {
-      now.mockRestore();
+      staleClock.mockRestore();
     }
 
     const app = replicas[winner]?.app;

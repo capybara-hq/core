@@ -1034,7 +1034,7 @@ Export errors stay in the SDK. Health remains available on `/healthz` and `/read
 Traces cover HTTP requests, Nest handlers, outgoing HTTP and `fetch`, PostgreSQL and Redis commands
 inside an active span, and BullMQ consumers. Probe requests and Loki pushes are excluded. Log records
 written in an active span include `traceId` and `spanId`. Resources include `service.version` and
-`capybara.roles`.
+`capybara.roles` and a unique `service.instance.id` for each replica process.
 
 | Kernel instrument | Unit and dimensions |
 |---|---|
