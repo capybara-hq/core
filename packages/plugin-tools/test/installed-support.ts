@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { build } from "esbuild";
@@ -33,13 +33,14 @@ export async function linkDeps(from: string, nm: string): Promise<void> {
   }
 }
 
-/** Every non-declaration `.ts` file under `dir`. */
-async function tsFiles(dir: string): Promise<string[]> {
+/** The TypeScript and JSON files copied into the compiled distribution. */
+async function sourceFiles(dir: string): Promise<string[]> {
   const out: string[] = [];
   for (const e of await readdir(dir, { withFileTypes: true })) {
     const p = join(dir, e.name);
-    if (e.isDirectory()) out.push(...(await tsFiles(p)));
-    else if (e.name.endsWith(".ts") && !e.name.endsWith(".d.ts")) out.push(p);
+    if (e.isDirectory()) out.push(...(await sourceFiles(p)));
+    else if ((e.name.endsWith(".ts") && !e.name.endsWith(".d.ts")) || e.name.endsWith(".json"))
+      out.push(p);
   }
   return out;
 }
@@ -62,10 +63,12 @@ export async function installCompiled(
     version: string;
     publishConfig: { exports: unknown };
   };
+  const source = join(src, "src");
+  const files = await sourceFiles(source);
   await build({
-    entryPoints: await tsFiles(join(src, "src")),
+    entryPoints: files.filter((file) => file.endsWith(".ts")),
     outdir: join(out, "dist"),
-    outbase: join(src, "src"),
+    outbase: source,
     bundle: false,
     platform: "node",
     format: "esm",
@@ -73,6 +76,11 @@ export async function installCompiled(
     tsconfig: join(src, "tsconfig.json"),
     logLevel: "error",
   });
+  for (const file of files.filter((path) => path.endsWith(".json"))) {
+    const target = join(out, "dist", relative(source, file));
+    await mkdir(dirname(target), { recursive: true });
+    await cp(file, target);
+  }
   for (const p of extra) await cp(join(src, p), join(out, p), { recursive: true });
   await writeFile(
     join(out, "package.json"),

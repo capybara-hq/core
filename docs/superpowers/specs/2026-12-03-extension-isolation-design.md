@@ -61,11 +61,14 @@ matching bytes authorize that bootstrap revision. Installs using a mirror or loc
 require no attestation endpoint at startup. Preserve the distinction between required builtins
 and later builtin imports whose failure may leave startup running.
 
-Official marketplace imports and upgrades verify the exact package revision online before code
-or SQL can run. The kernel-owned publisher policy and official source identity determine trust.
+Official marketplace imports and upgrades require publisher proof for the exact package revision
+by default, before code or SQL can run. The kernel-owned publisher policy and the built-in official
+marketplace identity determine trust, including when that marketplace is configured to use a mirror.
 `bootstrap.extraManifest`, local/config-declared entries, third-party marketplaces and other
-sources go through isolated admission, even when they reuse an official name. Org uploads remain
-declarative-only. Reject an official marketplace revision with missing or invalid proof. Previously
+sources go through isolated admission, even when they reuse an official name. Direct npm imports
+of `@capybara-hq/plugin-*` remain ordinary npm imports and do not acquire official trust. Org
+uploads remain declarative-only. Under the default policy, reject an official marketplace revision
+with missing or invalid proof. Previously
 installed marketplace artifacts must pass verification before trusted admission under this rule.
 Only vetted built-in fixtures may bypass production admission in test harnesses.
 
@@ -331,7 +334,21 @@ Pin the GitHub Actions OIDC issuer, immutable repository/owner identity, exact r
 workflow identity and main ref. Bind the attested subject digest and name/version to the
 actual tarball and npm registry publish attestation. Persist the verified identity and
 evidence digest with review and the installed revision. On a protected official marketplace
-upgrade failure, keep the previous verified revision where policy allows.
+upgrade failure, keep the previous verified revision where policy allows. A requested rollback
+to an older official marketplace revision re-verifies publisher proof online before deployment
+under the default policy.
+
+The platform-only `officialPublisherProof` deployment setting defaults to `require`. The built-in
+official marketplace retains that policy when `marketplaces.official.url` points at a mirror.
+Under `require`, the configured npm registry must serve both signed attestations for the pinned
+revision. A missing attestation endpoint fails admission. A super admin can choose `pin-only`
+in the admin console for a mirror that cannot provide attestations. That choice is audited and
+still requires an exact npm revision and matching marketplace SHA-512. It skips online
+attestation checks and grants no verified-publisher evidence. An org cannot change the policy.
+Every new or changed shipped bootstrap pin still requires proof in tooling and CI.
+
+Refresh the bundled trust inputs with `pnpm gen:sigstore-root`. The scheduled trust check compares
+them with the authenticated Sigstore TUF targets and fails when coverage falls short of 30 days.
 [npm provenance](https://docs.npmjs.com/generating-provenance-statements/)
 [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
 

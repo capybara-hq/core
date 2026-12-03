@@ -122,12 +122,16 @@ export function PluginContents({
                 k: t("build"),
                 v:
                   "notChecked" in build ? (
-                    t("facts.provenanceNotChecked", { reason: build.notChecked })
+                    build.pinOnly ? (
+                      t("facts.provenancePinOnly")
+                    ) : (
+                      t("facts.provenanceNotChecked", { reason: build.notChecked })
+                    )
                   ) : (
                     <Stack direction="row" gap={8} align="center">
                       <Text truncate>{`${build.repository}@${shortCommit(build.commit)}`}</Text>
                       <Text variant="small" tone="muted">
-                        {t("unverified")}
+                        {t(build.verified ? "verified" : "unverified")}
                       </Text>
                     </Stack>
                   ),

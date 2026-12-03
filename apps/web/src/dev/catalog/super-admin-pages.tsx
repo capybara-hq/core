@@ -82,6 +82,7 @@ const ORGS: AdminOrg[] = [
 ];
 
 const SETTINGS: DeploymentSettings = {
+  officialPublisherProof: "require",
   retention: OFF_RETENTION,
   orgCreation: "super_admin",
   runConcurrencyOverrides: {},

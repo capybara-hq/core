@@ -19,6 +19,7 @@ import {
   MARKETPLACE_ENTRIES_MAX,
   MarketplacesService,
 } from "../../src/catalog/marketplaces.service.js";
+import { PluginImport } from "../../src/catalog/plugin-import.js";
 import { resolveConfig } from "../../src/config/load.js";
 import { type KernelConfig, MARKETPLACE_OFFICIAL_URL_DEFAULT } from "../../src/config/schema.js";
 import { ConfigError } from "../../src/config/types.js";
@@ -601,6 +602,151 @@ describe("从清单引入", () => {
     await resetAll();
     id = await addAcme();
     expect((await refresh(admin, id)).json().lastStatus).toBe("ok");
+  });
+
+  it.each([false, true])(
+    "refuses official marketplace mirror admission without publisher proof (upgrade: %s)",
+    async (upgrade) => {
+      if (upgrade) await importAndConfirm(id, "cat-a");
+      const version = upgrade ? "2.0.0" : "1.0.0";
+      const name = "cat-a";
+      const bytes = pkgs[upgrade ? "cat-a@2" : name] as Uint8Array;
+      await db
+        .insertInto("marketplace_entries")
+        .values({
+          source_id: "official",
+          name,
+          version,
+          entry: JSON.stringify(entry(name, bytes, {}, version)),
+        })
+        .execute();
+      try {
+        const result = await importEntry(admin, "official", name);
+        expect(result.statusCode, result.body).toBe(502);
+        expect(result.json().error.code).toBe("marketplace.publisher_unverified");
+        if (upgrade) {
+          const installed = await db
+            .selectFrom("extension_installs")
+            .select("version")
+            .where("name", "=", name)
+            .executeTakeFirstOrThrow();
+          expect(installed.version).toBe("1.0.0");
+          expect(await db.selectFrom("catalog_item_versions").select("version").execute()).toEqual([
+            { version: "1.0.0" },
+          ]);
+          expect(await db.selectFrom("plugin_import_staging").select("id").execute()).toEqual([]);
+        } else {
+          await nothingImported();
+        }
+      } finally {
+        await db
+          .deleteFrom("marketplace_entries")
+          .where("source_id", "=", "official")
+          .where("name", "=", name)
+          .execute();
+      }
+    },
+  );
+
+  it("requires an audited pin-only choice to import from an official mirror without attestations", async () => {
+    const name = "cat-a";
+    await db
+      .insertInto("marketplace_entries")
+      .values({
+        source_id: "official",
+        name,
+        version: "1.0.0",
+        entry: JSON.stringify(entry(name, pkgs[name] as Uint8Array)),
+      })
+      .execute();
+    const setMode = (officialPublisherProof: "require" | "pin-only") =>
+      admin({ method: "PUT", url: "/api/v1/admin/settings", payload: { officialPublisherProof } });
+    try {
+      expect((await setMode("pin-only")).statusCode).toBe(200);
+      const requested = reg.requests.length;
+      const prepared = await importEntry(admin, "official", name);
+      expect(prepared.statusCode, prepared.body).toBe(200);
+      expect(prepared.json().review.provenance.checked).toBe(false);
+      const confirm = () =>
+        admin({
+          method: "POST",
+          url: `/api/v1/admin/catalog/imports/${prepared.json().stagingId}/confirm`,
+          payload: { reviewHash: prepared.json().review.reviewHash },
+        });
+      expect((await setMode("require")).statusCode).toBe(200);
+      const refused = await confirm();
+      expect(refused.statusCode, refused.body).toBe(409);
+      expect(refused.json().error.code).toBe("plugin.review_stale");
+      expect((await setMode("pin-only")).statusCode).toBe(200);
+      const accepted = await confirm();
+      expect(accepted.statusCode, accepted.body).toBe(201);
+      expect(reg.requests.slice(requested).some((path) => path.includes("/attestations/"))).toBe(
+        false,
+      );
+    } finally {
+      await setMode("require");
+      await db
+        .deleteFrom("marketplace_entries")
+        .where("source_id", "=", "official")
+        .where("name", "=", name)
+        .execute();
+    }
+  });
+
+  it("refuses to switch to an already-imported official revision without proof", async () => {
+    const { confirmed } = await importAndConfirm(id, "cat-a");
+    const pkg = "@acme/plugin-cat-a";
+    const actor = await db
+      .selectFrom("accounts")
+      .select("id")
+      .where("is_super_admin", "=", true)
+      .executeTakeFirstOrThrow();
+    const pluginImport = k.app.get(PluginImport);
+    await asPlatform("stage an older catalog version without publisher evidence", async () => {
+      const staging = await pluginImport.prepareNpm(actor.id, { package: pkg, version: "2.0.0" });
+      await pluginImport.confirm(actor.id, staging.stagingId, {
+        reviewHash: staging.review.reviewHash,
+        deploy: false,
+      });
+    });
+    const itemId = confirmed.item.id as string;
+    await db
+      .updateTable("catalog_item_versions")
+      .set({ source: "marketplace", source_ref: `official:${pkg}@2.0.0` })
+      .where("item_id", "=", itemId)
+      .where("version", "=", "2.0.0")
+      .execute();
+    const source = await db
+      .selectFrom("marketplaces")
+      .select(["url", "form"])
+      .where("id", "=", "official")
+      .executeTakeFirstOrThrow();
+    await db
+      .updateTable("marketplaces")
+      .set({ url: MARKETPLACE_OFFICIAL_URL_DEFAULT, form: "git" })
+      .where("id", "=", "official")
+      .execute();
+    try {
+      const url = `/api/v1/admin/catalog/items/${itemId}/update`;
+      const payload = { version: "2.0.0" };
+      const preview = await admin({ method: "POST", url: `${url}/preview`, payload });
+      expect(preview.statusCode, preview.body).toBe(200);
+      const updated = await admin({
+        method: "PUT",
+        url,
+        payload: { ...payload, diffHash: preview.json().diffHash },
+      });
+      expect(updated.statusCode, updated.body).toBe(502);
+      expect(updated.json().error.code).toBe("marketplace.publisher_unverified");
+      const installed = await db
+        .selectFrom("extension_installs")
+        .select("version")
+        .where("name", "=", "cat-a")
+        .executeTakeFirstOrThrow();
+      expect(installed.version).toBe("1.0.0");
+    } finally {
+      await db.updateTable("marketplaces").set(source).where("id", "=", "official").execute();
+    }
   });
 
   it("the staged review keeps the marketplace's permission mismatch: GET imports/:stagingId returns it", async () => {

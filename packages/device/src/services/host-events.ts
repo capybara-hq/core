@@ -67,8 +67,8 @@ export class HostServiceEvents {
   private resending = false;
   /** An event was kept during the resend: it takes another pass. */
   private dirty = false;
-  /** When each kept event was last sent on the current connection (`<name>/<seq>`). */
-  private readonly sentAt = new Map<string, number>();
+  /** The timer epoch in which each kept event was last sent on this connection (`<name>/<seq>`). */
+  private readonly sentEpoch = new Map<string, number>();
   /** The last seq given per service, once read from its record. */
   private readonly lastSeq = new Map<string, number>();
   /** Accepts per service, one at a time (the numbering). */
@@ -76,6 +76,14 @@ export class HostServiceEvents {
   private timer: NodeJS.Timeout | undefined;
   private readonly baseMs: number;
   private delayMs: number;
+  /** Incremented on every `setSink` so an in-flight pass for an older connection cannot interfere. */
+  private connectionGen = 0;
+  /** Incremented each time a resend wait is armed; a tick resends only events sent before its epoch. */
+  private epoch = 0;
+  /** A timer pass is running; a live accept asks it to arm the next wait instead of racing it. */
+  private ticking = false;
+  /** A live event arrived while a resend or timer pass was running and needs a wait armed after it. */
+  private needsSchedule = false;
 
   constructor(
     private readonly root: string,
@@ -88,17 +96,28 @@ export class HostServiceEvents {
 
   /** The current connection's sender (undefined while disconnected); a new one gets the backlog. */
   setSink(sink: ServiceEventSink | undefined): void {
+    const gen = ++this.connectionGen;
     this.sink = sink;
-    this.sentAt.clear();
+    this.resending = false;
+    this.dirty = false;
+    this.ticking = false;
+    this.needsSchedule = false;
+    this.sentEpoch.clear();
     clearTimeout(this.timer);
     this.timer = undefined;
     this.delayMs = this.baseMs;
+    this.epoch = 0;
     if (!sink) return;
-    void this.resend()
-      .catch((error) =>
-        this.warn?.(`Cannot resend the kept host service events: ${(error as Error).message}`),
-      )
-      .finally(() => this.schedule());
+    void this.resendFor(gen).then(
+      (pending) => {
+        if (this.connectionGen !== gen) return;
+        if (pending || this.needsSchedule) this.schedule();
+      },
+      (error) => {
+        this.warn?.(`Cannot resend the kept host service events: ${(error as Error).message}`);
+        if (this.connectionGen === gen) this.schedule();
+      },
+    );
   }
 
   /** Drops `sink` if it is still the current sender (its connection closed). */
@@ -126,8 +145,19 @@ export class HostServiceEvents {
     this.checkName(name);
     if (!Number.isSafeInteger(seq) || seq < 0)
       throw new RangeError("service.event.ack seq must be a non-negative safe integer");
-    this.sentAt.delete(`${name}/${seq}`);
+    this.sentEpoch.delete(`${name}/${seq}`);
     await rm(join(this.root, name, fileOf(seq)), { force: true });
+    if (
+      this.sink &&
+      this.timer &&
+      this.sentEpoch.size === 0 &&
+      this.delayMs > this.baseMs &&
+      !this.resending &&
+      !this.ticking
+    ) {
+      this.delayMs = this.baseMs;
+      this.schedule();
+    }
   }
 
   /**
@@ -135,71 +165,114 @@ export class HostServiceEvents {
    * events kept meanwhile, until a pass finds none new; live sends wait until it is done.
    */
   async resend(): Promise<void> {
-    const start = Date.now();
+    if (!this.sink) return;
+    await this.resendFor(this.connectionGen);
+  }
+
+  private async resendFor(gen: number): Promise<boolean> {
+    const passEpoch = this.epoch;
     this.resending = true;
+    let pending = false;
     try {
       do {
         this.dirty = false;
-        await this.sendKept(start, Number.POSITIVE_INFINITY);
-      } while (this.dirty && this.sink);
+        const result = await this.sendKept(gen, passEpoch, Number.POSITIVE_INFINITY);
+        if (result.sent > 0 || result.remaining) pending = true;
+      } while (this.dirty && this.connectionGen === gen && this.sink);
     } finally {
-      this.resending = false;
+      if (this.connectionGen === gen) this.resending = false;
     }
+    return pending;
+  }
+
+  private ensureScheduled(): void {
+    if (!this.sink) return;
+    if (this.ticking || this.resending) {
+      this.needsSchedule = true;
+      return;
+    }
+    if (!this.timer) this.schedule();
   }
 
   private schedule(): void {
     if (!this.sink) return;
+    const gen = this.connectionGen;
+    this.epoch++;
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.tick(), this.delayMs);
+    this.timer = setTimeout(() => void this.tick(gen), this.delayMs);
     this.timer.unref?.();
   }
 
-  /** The timer: resends what was sent at least one wait ago and is still unacknowledged. */
-  private async tick(): Promise<void> {
-    if (!this.sink) return;
+  /** The timer: resends what was sent before this wait and is still unacknowledged. */
+  private async tick(gen: number): Promise<void> {
+    if (this.connectionGen !== gen || !this.sink) return;
+    this.timer = undefined;
+    this.ticking = true;
+    this.needsSchedule = false;
+    let pending = false;
     try {
-      const sent = this.resending
-        ? 0
-        : await this.sendKept(Date.now() - this.delayMs, RESEND_BATCH);
-      this.delayMs = sent > 0 ? Math.min(this.delayMs * 2, RESEND_MAX_MS) : this.baseMs;
+      const result = this.resending
+        ? { sent: 0, remaining: true }
+        : await this.sendKept(gen, this.epoch, RESEND_BATCH);
+      if (this.connectionGen !== gen || !this.sink) return;
+      this.delayMs = result.sent > 0 ? Math.min(this.delayMs * 2, RESEND_MAX_MS) : this.baseMs;
+      pending = result.sent > 0 || result.remaining;
     } catch (error) {
+      if (this.connectionGen !== gen || !this.sink) return;
       this.warn?.(`Cannot resend the kept host service events: ${(error as Error).message}`);
+      pending = true;
+    } finally {
+      if (this.connectionGen === gen) this.ticking = false;
     }
-    this.schedule();
+    if (this.connectionGen === gen && (pending || this.needsSchedule)) {
+      this.schedule();
+    }
   }
 
   /**
-   * Sends the kept events not sent on this connection since `since` (ms), per service in seq
-   * order, at most `max`; stops when the connection refuses one. Returns how many were sent.
+   * Sends the kept events not sent on this connection at or after `beforeEpoch`, per service in
+   * seq order, at most `max`; stops when the connection refuses one. Reports how many were sent
+   * and whether other kept events remain on disk.
    */
-  private async sendKept(since: number, max: number): Promise<number> {
+  private async sendKept(
+    gen: number,
+    beforeEpoch: number,
+    max: number,
+  ): Promise<{ sent: number; remaining: boolean }> {
     let names: string[];
     try {
       names = (await readdir(this.root)).filter((n) => DEVICE_SERVICE_ID_RE.test(n)).sort();
     } catch {
-      return 0;
+      return { sent: 0, remaining: false };
     }
     let sent = 0;
+    let remaining = false;
     for (const name of names) {
+      if (this.connectionGen !== gen) return { sent, remaining: false };
       const files = (await readdir(join(this.root, name)).catch(() => [] as string[]))
         .filter((f) => EVENT_FILE_RE.test(f))
         .sort();
       for (const f of files) {
-        if (sent >= max) return sent;
+        if (this.connectionGen !== gen) return { sent, remaining: false };
+        if (sent >= max) return { sent, remaining: true };
         const seq = Number(f);
-        const at = this.sentAt.get(`${name}/${seq}`);
-        if (at !== undefined && at >= since) continue;
+        const at = this.sentEpoch.get(`${name}/${seq}`);
+        if (at !== undefined && at >= beforeEpoch) {
+          remaining = true;
+          continue;
+        }
         let body: Buffer;
         try {
           body = await readFile(join(this.root, name, f));
         } catch {
           continue; // acknowledged meanwhile
         }
-        if (!this.send(name, seq, body)) return sent;
+        if (this.connectionGen !== gen) return { sent, remaining: false };
+        if (!this.send(name, seq, body)) return { sent, remaining: true };
         sent++;
       }
     }
-    return sent;
+    return { sent, remaining };
   }
 
   private checkName(name: string): void {
@@ -268,20 +341,32 @@ export class HostServiceEvents {
       return;
     }
     const seq = (await this.lastSeqOf(name, dir, kept)) + 1;
+    const key = `${name}/${seq}`;
     const file = join(dir, fileOf(seq));
     // written whole, then renamed: a resend never reads half an event; the seq is recorded after,
     // and a lost record is recovered from the kept events
     const tmp = `${file}.tmp`;
     await writeFile(tmp, body, { mode: 0o600 });
-    await rename(tmp, file);
-    this.lastSeq.set(name, seq);
-    await writeFile(join(dir, `${SEQ_FILE}.tmp`), `${seq}\n`, { mode: 0o600 });
-    await rename(join(dir, `${SEQ_FILE}.tmp`), join(dir, SEQ_FILE));
+    // mark before publishing the file so a concurrent timer tick does not resend this live event
+    // before accept() sends it
+    const marked = this.sink !== undefined && !this.resending;
+    if (marked) this.sentEpoch.set(key, this.epoch);
+    try {
+      await rename(tmp, file);
+      this.lastSeq.set(name, seq);
+      await writeFile(join(dir, `${SEQ_FILE}.tmp`), `${seq}\n`, { mode: 0o600 });
+      await rename(join(dir, `${SEQ_FILE}.tmp`), join(dir, SEQ_FILE));
+    } catch (error) {
+      if (marked) this.sentEpoch.delete(key);
+      throw error;
+    }
     if (this.resending) {
+      if (marked) this.sentEpoch.delete(key);
       this.dirty = true;
       return;
     }
-    this.send(name, seq, body);
+    if (!this.send(name, seq, body) && marked) this.sentEpoch.delete(key);
+    this.ensureScheduled();
   }
 
   private send(name: string, seq: number, body: Uint8Array): boolean {
@@ -292,7 +377,7 @@ export class HostServiceEvents {
         seq,
         body: Buffer.from(body).toString("base64"),
       }) ?? false;
-    if (ok) this.sentAt.set(`${name}/${seq}`, Date.now());
+    if (ok) this.sentEpoch.set(`${name}/${seq}`, this.epoch);
     return ok;
   }
 }

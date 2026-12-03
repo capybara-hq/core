@@ -128,7 +128,7 @@ import NotFound from "../../not-found";
  */
 type Simple = Pick<
   DeploymentSettings,
-  "orgCreation" | "priceCurrency" | "customConnectors" | "customSkills"
+  "orgCreation" | "priceCurrency" | "customConnectors" | "customSkills" | "officialPublisherProof"
 >;
 
 const POLICIES = ["allow", "deny"] as const;
@@ -394,7 +394,13 @@ function AdminSettings({
   const patch: DeploymentSettingsPatch = {};
   if (budget.changed)
     patch.modelBudgets = Object.keys(budget.budgets).length ? budget.budgets : null;
-  for (const k of ["orgCreation", "priceCurrency", "customConnectors", "customSkills"] as const) {
+  for (const k of [
+    "orgCreation",
+    "priceCurrency",
+    "customConnectors",
+    "customSkills",
+    "officialPublisherProof",
+  ] as const) {
     const v = draft[k];
     if (v !== undefined && v !== saved[k]) Object.assign(patch, { [k]: v });
   }
@@ -556,6 +562,28 @@ function AdminSettings({
             value: v,
             label: t(`orgCreation.${v}`),
             description: t(`orgCreation.${v}Hint`),
+          }))}
+        />
+      </FormSection>
+      <FormSection
+        id="official-publisher-proof"
+        title={t("publisherProof.title")}
+        description={t("publisherProof.description")}
+      >
+        <RadioGroup
+          label={t("publisherProof.title")}
+          variant="card"
+          value={value("officialPublisherProof") ?? "require"}
+          onChange={(v) =>
+            setDraft((d) => ({
+              ...d,
+              officialPublisherProof: v as Simple["officialPublisherProof"],
+            }))
+          }
+          options={(["require", "pin-only"] as const).map((v) => ({
+            value: v,
+            label: t(`publisherProof.${v}`),
+            description: t(`publisherProof.${v}Hint`),
           }))}
         />
       </FormSection>

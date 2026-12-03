@@ -191,6 +191,10 @@ const BOOTSTRAP_NETWORK_INPUTS: ((f: string) => boolean)[] = [
   (f) => /^tools\/checks\/src\/bootstrap[^/]*\.ts$/.test(f),
   (f) => f === "tools/checks/src/cli/bootstrap.ts",
   (f) => f === "packages/plugin-tools/src/pack/npm.ts",
+  (f) =>
+    /^packages\/kernel\/src\/packages\/(official-publisher\.ts|provenance\.ts|sigstore-trusted-root\.json|npm-publish-keys\.json)$/.test(
+      f,
+    ),
   (f) => f === "packages/plugin-sdk/src/bootstrap.ts",
   (f) => /^packages\/plugin-sdk\/src\/sandbox-[^/]*runtime-source\.ts$/.test(f),
 ];

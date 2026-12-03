@@ -7,7 +7,7 @@ import { SandboxGoneError, ToolError } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { BackgroundTaskPollJob } from "../../src/background/poll.job.js";
+import { BACKGROUND_POLL_JOB, BackgroundTaskPollJob } from "../../src/background/poll.job.js";
 import { type BackgroundTaskRow, BackgroundTaskStore } from "../../src/background/store.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -15,6 +15,7 @@ import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { ApiError } from "../../src/errors.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import { CLAUDE_CODE_TOOL_MAP } from "../../src/runtime/context/claude-tools.js";
 import type { ExecutionClaim } from "../../src/runtime/run-execution.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -31,12 +32,12 @@ import { accountsFor } from "../helpers/identity.js";
 import { runClaimed, startClaimedRun } from "../helpers/managed-calls.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
+  buildKernel,
   createOrgWithProviders,
   eventsOf,
   PW,
   runConfig,
   session,
-  startKernel,
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
@@ -45,8 +46,8 @@ import { seedConversation } from "../helpers/tool-fixtures.js";
 
 /**
  * `TaskOutput` and `TaskStop` (spec 2026-11-05-background-bash-design §2.2, §2.3) on one kernel
- * with the fake sandbox; tasks are started with `Bash` and `run_in_background`. The scheduled poll
- * runs hourly here, so every finish below is one these tools observed.
+ * with the fake sandbox. Tasks start with `Bash` and `run_in_background`. Tests that exercise the
+ * background poller call it directly so they control which code records completion.
  */
 
 const SANDBOX_FAKE = fileURLToPath(
@@ -72,7 +73,7 @@ beforeAll(async () => {
   raw = createDb(pgc.url, 3);
   db = legacyDbFor(raw);
   root = await mkdtemp(join(tmpdir(), "cap-task-tools-"));
-  k = await startKernel(
+  const built = await buildKernel(
     runConfig(
       { pg: pgc.url, redis: rd.url },
       {
@@ -80,11 +81,24 @@ beforeAll(async () => {
         extensions: [MODEL_FAKE, SANDBOX_FAKE],
         extensionConfig: { "device-fake": { root } },
         // one command at a time: a blocking TaskOutput must not hold the slot while it waits
-        sandbox: { background: { pollSeconds: 3600 }, maxConcurrentCommands: 1 },
+        sandbox: { maxConcurrentCommands: 1 },
         tools: { outputSpillChars: SPILL },
       },
     ),
   );
+  k = built;
+  const scheduler = k.app.get(LockedIntervalScheduler);
+  const bootstrap = scheduler.onApplicationBootstrap.bind(scheduler);
+  const hook = vi.spyOn(scheduler, "onApplicationBootstrap").mockImplementation(() => {
+    bootstrap();
+    // Stop the epoch-aligned timer before the worker opens the schedule gate.
+    scheduler.stop(BACKGROUND_POLL_JOB);
+  });
+  try {
+    await built.start();
+  } finally {
+    hook.mockRestore();
+  }
   sandbox = k.app.get(SandboxService);
   store = k.app.get(BackgroundTaskStore);
   tools = k.app.get(BuiltinTools).list();

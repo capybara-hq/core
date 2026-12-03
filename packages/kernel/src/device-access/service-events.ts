@@ -503,9 +503,36 @@ export class ServiceEvents {
     return row?.owner_account_id;
   }
 
-  /** Marks the event delivered and moves the service's cursor to it, in one transaction. */
+  /**
+   * Marks the event delivered and moves the service's cursor to it, in one transaction.
+   *
+   * Lock order: `devices` (`FOR KEY SHARE`), then `device_service_events`, then
+   * `device_service_event_cursors`, matching `DELETE FROM devices` (cascade order from migration
+   * 0223) and `AccountDeviceCleanup.batch`. Taking `FOR KEY SHARE` on `devices` first prevents a
+   * deadlock when inserting a new cursor row (whose foreign key check locks `devices`), and
+   * updating `device_service_events` before `device_service_event_cursors` prevents a deadlock
+   * against the cascade order when updating an existing cursor.
+   */
   @Transactional()
   private async markDelivered(d: ServiceEventsJobData, seq: number): Promise<void> {
+    const device = await this.kdb.db
+      .selectFrom("devices")
+      .select("id")
+      .where("org_id", "=", d.orgId)
+      .where("id", "=", d.deviceId)
+      .forKeyShare()
+      .executeTakeFirst();
+    if (!device) return;
+    await this.kdb.db
+      .updateTable("device_service_events")
+      .set({ delivered_at: sql<Date>`now()` as unknown as Date })
+      .where("org_id", "=", d.orgId)
+      .where("device_id", "=", d.deviceId)
+      .where("extension", "=", d.extension)
+      .where("service", "=", d.service)
+      .where("seq", "=", String(seq))
+      .where("delivered_at", "is", null)
+      .execute();
     await this.kdb.db
       .insertInto("device_service_event_cursors")
       .values({
@@ -521,16 +548,6 @@ export class ServiceEvents {
           updated_at: sql`now()`,
         }),
       )
-      .execute();
-    await this.kdb.db
-      .updateTable("device_service_events")
-      .set({ delivered_at: sql<Date>`now()` as unknown as Date })
-      .where("org_id", "=", d.orgId)
-      .where("device_id", "=", d.deviceId)
-      .where("extension", "=", d.extension)
-      .where("service", "=", d.service)
-      .where("seq", "=", String(seq))
-      .where("delivered_at", "is", null)
       .execute();
   }
 

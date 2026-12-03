@@ -20,6 +20,7 @@ const BASE: HashInput = {
   connectorTemplates: [],
   skills: [{ name: "one", path: "skills/one", files: 1 } as HashInput["skills"][number]],
   dependencies: [],
+  source: { kind: "file", ref: "solo.tgz" },
   format: "claude-code",
   translation: {
     format: "claude-code",
@@ -40,6 +41,43 @@ describe("pluginReviewHash", () => {
   it("is stable for the same input", () => {
     expect(hash({})).toBe(pluginReviewHash({ ...BASE }, [...FILES]));
     expect(hash({})).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it("binds an official review to the publisher evidence and exact revision", () => {
+    const name = "@capybara-hq/plugin-solo";
+    const version = "1.0.0";
+    const revision = { name, version, integrity: "sha512-example" };
+    const proof = {
+      revision,
+      checked: true as const,
+      repository: "https://github.com/capybara-hq/plugins",
+      commit: "a".repeat(40),
+      workflow: ".github/workflows/release.yml",
+      buildType: "workflow/v1",
+      evidenceDigest: "a".repeat(64),
+      policyVersion: 1 as const,
+    };
+    const source = {
+      kind: "marketplace" as const,
+      ref: `official:${name}@${version}`,
+      integrity: revision.integrity,
+      marketplaceId: "official",
+      detail: { registry: "https://registry.npmjs.org", publisherProof: proof },
+    };
+    const reviewed = hash({ source });
+    expect(reviewed).not.toBe(hash({}));
+    expect(
+      hash({
+        source: {
+          ...source,
+          detail: {
+            ...source.detail,
+            publisherProof: { ...proof, evidenceDigest: "b".repeat(64) },
+          },
+        },
+      }),
+    ).not.toBe(reviewed);
+    expect(hash({ source: { ...source, integrity: "sha512-tampered" } })).not.toBe(reviewed);
   });
 
   it("changes with one more translation item, one changed detail, the license text and the format", () => {

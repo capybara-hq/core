@@ -160,7 +160,9 @@ export interface ContentsFacts {
   /** A Claude plugin's declared repository (display only, never verified). */
   repository?: string;
   /** The npm provenance, or why it was not checked (platform only). */
-  build?: { repository: string; commit: string } | { notChecked: string };
+  build?:
+    | { repository: string; commit: string; verified: boolean }
+    | { notChecked: string; pinOnly: boolean };
   license?: ContentsLicense;
 }
 

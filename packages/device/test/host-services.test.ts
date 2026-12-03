@@ -1022,27 +1022,74 @@ it("relays frames and resends unacknowledged ones after reconnect", async () => 
 });
 
 it("resends unacknowledged events on a timer while connected, backing off", async () => {
-  const { supervisor, host, consent } = await fixture({ eventResendMs: 50 });
+  const { supervisor, host, consent } = await fixture({ eventResendMs: 50, watch: false });
   await serveServiceOp(supervisor, hostEnsure(), signal());
   consent.allow(KEY);
   await serveServiceOp(supervisor, hostEnsure(), signal());
-  const sentAt: number[] = [];
   const sent: ServiceEventMessage[] = [];
+  let onSent: (() => void) | undefined;
+  const nextSend = () =>
+    new Promise<void>((resolve) => {
+      onSent = resolve;
+    });
   supervisor.setEventSink((m) => {
     sent.push(m);
-    sentAt.push(Date.now());
+    const wake = onSent;
+    onSent = undefined;
+    wake?.();
     return true;
   });
   const conn = createConnection(host.calls[0]?.env[DEVICE_SERVICE_EVENT_SOCKET_ENV] as string);
   cleanups.push(async () => conn.destroy());
   await new Promise<void>((resolve) => conn.once("connect", () => resolve()));
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  cleanups.push(async () => {
+    vi.useRealTimers();
+  });
+  const waitForTimer = async () => {
+    while (vi.getTimerCount() === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+
   // the provider's store failed: no ack comes, and the connection stays up
+  const initial = nextSend();
   conn.write(encodeServiceEventFrame({ seq: 0, body: new TextEncoder().encode("x") }));
-  await vi.waitFor(() => expect(sent.length).toBeGreaterThanOrEqual(4), { timeout: 5_000 });
+  await initial;
+  await waitForTimer();
+  expect(sent).toHaveLength(1);
+
+  // each resend waits twice as long as the last: 50 -> 100 -> 200 ms, even with exact timers
+  for (const [index, waitMs] of [50, 100, 200].entries()) {
+    await vi.advanceTimersByTimeAsync(waitMs - 1);
+    expect(sent).toHaveLength(index + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    await waitForTimer();
+    expect(sent).toHaveLength(index + 2);
+  }
   expect(new Set(sent.map((m) => m.seq))).toEqual(new Set([1]));
-  // the waits between resends grow
-  const gaps = sentAt.slice(1).map((t, i) => t - (sentAt[i] as number));
-  expect(gaps[2] as number).toBeGreaterThan(gaps[0] as number);
+
+  // a fresh live event near the end of the 400 ms wait is not resent on that tick, only on the next
+  await vi.advanceTimersByTimeAsync(390);
+  expect(sent).toHaveLength(4);
+  const liveSecond = nextSend();
+  conn.write(encodeServiceEventFrame({ seq: 0, body: new TextEncoder().encode("y") }));
+  await liveSecond;
+  expect(sent.at(-1)).toMatchObject({ seq: 2, body: b64("y") });
+
+  await vi.advanceTimersByTimeAsync(10);
+  await waitForTimer();
+  expect(sent.slice(5).map((m) => m.seq)).toEqual([1]);
+
+  await vi.advanceTimersByTimeAsync(799);
+  expect(sent).toHaveLength(6);
+  await vi.advanceTimersByTimeAsync(1);
+  await waitForTimer();
+  expect(sent.slice(6).map((m) => m.seq)).toEqual([1, 2]);
+
+  // once acknowledged, resends stop
   await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq: 1 }, signal());
+  await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq: 2 }, signal());
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(sent).toHaveLength(8);
   supervisor.setEventSink(undefined);
 });

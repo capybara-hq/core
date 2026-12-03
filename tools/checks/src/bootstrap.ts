@@ -223,7 +223,6 @@ export async function checkBootstrap(
   } finally {
     await rm(out, { recursive: true, force: true });
   }
-  if (rewritten) await writeFile(manifestFile, `${JSON.stringify(raw, null, 2)}\n`);
   const remote = (
     await Promise.all((opts.composeFiles ?? []).map((f) => composeRemoteContexts(f)))
   ).flat();
@@ -250,6 +249,9 @@ export async function checkBootstrap(
       }
       findings.push(at(p.entry === undefined ? 1 : lineOf(text, p.entry), p.rule, p.message));
     }
+  }
+  if (rewritten && findings.length === 0) {
+    await writeFile(manifestFile, `${JSON.stringify(raw, null, 2)}\n`);
   }
   return findings;
 }

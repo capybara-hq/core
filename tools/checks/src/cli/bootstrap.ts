@@ -6,7 +6,7 @@ import { BOOTSTRAP_COMPOSE_FILES, checkBootstrap, SANDBOX_PROXY_HAPROXY } from "
 import { report, root } from "./report.js";
 
 // `--write` updates stale versions and integrities in bootstrap.json instead of reporting them.
-// `--network` also checks the npm entries against the registry (`--registry`, default
+// `--network` and `--write` also check publisher proof and check the npm entries against the registry (`--registry`, default
 // CAPYBARA_PACKAGES__NPM_REGISTRY or the public registry) and the official marketplace commit
 // (`--marketplace-url` reads it from a mirror repository instead of `marketplace.url`);
 // CAPYBARA_PACKAGES__NPM_TOKEN is sent to a private registry's origin. The compose files' git build
@@ -28,7 +28,9 @@ const marketplaceUrl = values["marketplace-url"];
 const npmToken = process.env.CAPYBARA_PACKAGES__NPM_TOKEN || undefined;
 
 report(
-  values.network ? "Bootstrap manifest (with npm and the marketplace)" : "Bootstrap manifest",
+  values.network || values.write
+    ? "Bootstrap manifest (with npm and the marketplace)"
+    : "Bootstrap manifest",
   await checkBootstrap(join(root, "packages/kernel/bootstrap.json"), root, {
     write: values.write,
     fixedSet: true,
@@ -38,9 +40,12 @@ report(
       files: SANDBOX_RUNTIME_SOURCE.files,
       accepted: SANDBOX_RUNTIME_SOURCE.accepted,
     },
-    ...(values.network && {
+    ...((values.network || values.write) && {
       network: {
         registry,
+        verifyPublisher: true,
+        reportProof: (revision, digest) =>
+          console.log(`Verified publisher ${revision} (${digest})`),
         ...(marketplaceUrl !== undefined && { marketplaceUrl }),
         ...(npmToken !== undefined && { npmToken }),
       },

@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import {
+  fetchOfficialPublisher,
   GitSourceError,
   MARKETPLACE_OFFICIAL_URL_DEFAULT,
   PACKAGES_MAX_BYTES_DEFAULT,
@@ -27,6 +28,9 @@ export interface BootstrapNetworkOptions {
   allowInsecureLoopback?: boolean;
   /** Bearer token for a private registry, sent to the registry origin only. */
   npmToken?: string;
+  /** Enforce official publisher proof and report the evidence digest for pin review. */
+  verifyPublisher?: boolean;
+  reportProof?: (revision: string, evidenceDigest: string) => void;
 }
 
 type NpmEntry = Extract<BootstrapEntry, { source: "npm" }>;
@@ -40,6 +44,7 @@ export interface NetworkProblem {
   line?: number;
   rule:
     | "bootstrap-npm"
+    | "bootstrap-publisher"
     | "bootstrap-client-code"
     | "bootstrap-marketplace"
     | "bootstrap-marketplace-url"
@@ -80,9 +85,9 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
  */
 async function checkNpmEntry(
   e: NpmEntry,
-  registry: string,
-  token: string | undefined,
+  opts: BootstrapNetworkOptions,
 ): Promise<NetworkProblem[]> {
+  const { registry, npmToken: token } = opts;
   const at = (message: string): NetworkProblem => ({
     entry: e.name,
     rule: "bootstrap-npm",
@@ -136,6 +141,30 @@ async function checkNpmEntry(
       rule: "bootstrap-client-code",
       message: `${e.name}: ${e.npm}@${e.version} carries client code (extension.client); a bootstrap plugin may not (its client files are kept in object storage, which a bootstrap run may not have, and the kernel refuses it): take it out of bootstrap.json`,
     });
+  }
+  if (opts.verifyPublisher === true && out.length === 0) {
+    try {
+      const proof = await fetchOfficialPublisher(
+        {
+          registry,
+          maxBytes: PACKAGES_MAX_BYTES_DEFAULT,
+          ...(token !== undefined && { token }),
+          net: {
+            allowInsecureLoopback: opts.allowInsecureLoopback === true,
+            allowPrivateHosts: [],
+            trustedOrigins: [new URL(registry).origin],
+          },
+        },
+        { name: e.npm, version: e.version, integrity: actual },
+      );
+      opts.reportProof?.(`${e.npm}@${e.version}`, proof.evidenceDigest);
+    } catch (err) {
+      out.push({
+        entry: e.name,
+        rule: "bootstrap-publisher",
+        message: `${e.name}: cannot verify official publisher proof: ${errText(err)}`,
+      });
+    }
   }
   return out;
 }
@@ -338,7 +367,7 @@ export async function checkBootstrapNetwork(
       message: `marketplace.url is ${m.url}; the bootstrap plugins must come from the official marketplace ${MARKETPLACE_OFFICIAL_URL_DEFAULT}`,
     });
   }
-  for (const e of npm) out.push(...(await checkNpmEntry(e, opts.registry, opts.npmToken)));
+  for (const e of npm) out.push(...(await checkNpmEntry(e, opts)));
   const needsRepo =
     npm.length > 0 ||
     extra.haproxy !== undefined ||

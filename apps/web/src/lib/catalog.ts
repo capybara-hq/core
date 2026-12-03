@@ -442,12 +442,19 @@ export interface PluginReviewTemplate {
 }
 
 /**
- * npm provenance (kernel `ProvenanceResult`, display only): what the registry's SLSA provenance says
+ * npm provenance (kernel `ProvenanceResult`): what the registry's SLSA provenance says
  * the package was built from, or why it was not checked.
  */
 export type Provenance =
-  | { checked: true; repository: string; commit: string; workflow: string; buildType: string }
-  | { checked: false; reason: string };
+  | {
+      checked: true;
+      repository: string;
+      commit: string;
+      workflow: string;
+      buildType: string;
+      evidenceDigest?: string;
+    }
+  | { checked: false; reason: string; reasonCode?: "official_pin_only" };
 
 /** Where an import comes from (kernel `PluginImportSource`). */
 export interface PluginImportSource {

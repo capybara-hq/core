@@ -97,6 +97,32 @@ describe("SettingsService", () => {
         .platformAuditDays,
     ).toBeNull();
   });
+  it("defaults to requiring publisher proof and audits a super admin's pin-only decision", async () => {
+    const s = settingsFor(db);
+    const admin = await accountsFor(db).createLocal({
+      login: "publisher-admin",
+      displayName: "Admin",
+      password: "correct horse battery",
+      superAdmin: true,
+    });
+    expect((await s.get()).officialPublisherProof).toBe("require");
+    const patch = { officialPublisherProof: "pin-only" as const };
+    await expect(
+      s.update(patch, admin.id, undefined, undefined, { onlyNarrows: true }),
+    ).rejects.toMatchObject({ code: "deployment.publisher_policy_requires_session" });
+    expect((await s.update(patch, admin.id)).officialPublisherProof).toBe("pin-only");
+    const row = await db
+      .selectFrom("audit_events")
+      .select("detail")
+      .where("actor_account_id", "=", admin.id)
+      .where("action", "=", "deployment.settings.updated")
+      .executeTakeFirstOrThrow();
+    expect(row.detail).toMatchObject({ ...patch, officialPublisherProofPrevious: "require" });
+    expect(
+      (await s.update({ officialPublisherProof: "require" }, admin.id)).officialPublisherProof,
+    ).toBe("require");
+  });
+
   it("requires a current super admin to configure and clear live model budgets", async () => {
     const s = settingsFor(db);
     const accounts = accountsFor(db);
@@ -170,6 +196,7 @@ describe("SettingsService", () => {
         usageDays: null,
         platformAuditDays: null,
       },
+      officialPublisherProof: "require",
       modelBudgets: {},
       priceCurrency: "USD",
       sandboxLimitOverrides: {},

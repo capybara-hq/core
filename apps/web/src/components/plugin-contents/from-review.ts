@@ -130,11 +130,21 @@ function factsOf(review: PluginReview): ContentsFacts {
     }),
     // display only: never fetched or compared with the source
     ...(review.repository !== undefined && { repository: review.repository }),
-    // display only: the attestation's signatures are not verified
     ...(provenance.checked
-      ? { build: { repository: provenance.repository, commit: provenance.commit } }
+      ? {
+          build: {
+            repository: provenance.repository,
+            commit: provenance.commit,
+            verified: provenance.evidenceDigest !== undefined,
+          },
+        }
       : fromNpm
-        ? { build: { notChecked: provenance.reason } }
+        ? {
+            build: {
+              notChecked: provenance.reason,
+              pinOnly: provenance.reasonCode === "official_pin_only",
+            },
+          }
         : {}),
     ...(license !== undefined && { license }),
   };
