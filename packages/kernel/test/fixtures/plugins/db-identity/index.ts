@@ -44,11 +44,11 @@ export default defineExtension({
       },
       { mode: "observe" },
     );
-    ctx.provide<ContextProvider>("context@1", {
+    ctx.provide("context@1", {
       async provide() {
         return { text: await observe("context") };
       },
-    });
+    } satisfies ContextProvider);
     ctx.tools.register(
       {
         name: "scope_probe",
