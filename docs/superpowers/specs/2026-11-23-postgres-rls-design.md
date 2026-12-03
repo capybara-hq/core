@@ -260,10 +260,31 @@ overlapped the first enforced run. These results describe a shared-host diagnost
 | Database container CPU per completed HTTP flow | 1.823 ms | 2.216 ms | +21.6% |
 | Database container CPU per completed turn | 32.093 ms | 37.209 ms | +15.9% |
 
-The database container CPU counter includes planning and background activity. Both local pairs
-used the Docker database path. Keep production enforcement off until a matched benchmark on a
-quiet host with production-like database latency meets the phase 5 bars. CI enforcement proceeds
-independently.
+The final candidate (`378d6958d`) added bounded prepared reads and kept the partial
+conversation index usable under generic plans. A dedicated four-vCPU Linux runner replayed the
+same workloads with PostgreSQL 17.12, the restricted runtime login, 50 HTTP users for five
+minutes per mode, 200 fixture events per conversation page, and 20 turns with three tool calls
+each. Application-to-PostgreSQL p95 RTT over the Docker network was 0.191 ms off and 0.189 ms
+enforced. [Final benchmark and raw results](https://github.com/capybara-hq/core/actions/runs/47079356797)
+
+| Final candidate | Off | Enforce | Change |
+| --- | ---: | ---: | ---: |
+| Workspace home p95 | 319.51 ms | 297.60 ms | −6.9% |
+| Conversation open p95 | 224.38 ms | 203.59 ms | −9.3% |
+| Agent turn p95 | 423.78 ms | 420.75 ms | −0.7% |
+| PostgreSQL execution time per completed HTTP flow | 0.749 ms | 0.598 ms | −20.2% |
+| PostgreSQL planning and execution time per completed HTTP flow | 4.160 ms | 0.990 ms | −76.2% |
+| Database container CPU per completed HTTP flow | 6.267 ms | 2.582 ms | −58.8% |
+| Database container CPU per completed turn | 104.984 ms | 92.104 ms | −12.3% |
+
+Database CPU uses the PostgreSQL container's cgroup CPU counter, which includes planning and
+background activity. Two earlier hosted pairs with prepared reads also cleared each bar.
+Workspace p95 fell 6.7–12.0%, conversation p95 fell 10.9–13.5%, and database CPU per HTTP flow
+fell 57.8–57.9%. [Reversed-order benchmark and raw results](https://github.com/capybara-hq/core/actions/runs/47076627126)
+
+The final run clears the phase 5 performance bars on the measured topology. Production
+activation remains subject to the rollout prerequisites in §10. The RTTs characterize the
+benchmark's database path.
 
 ## 9. Open questions for the maintainer
 
