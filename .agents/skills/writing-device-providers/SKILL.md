@@ -528,7 +528,7 @@ treats a dial-in device like any other (its provider, report and permission supp
   → the provider's `host_consent_missing`. No command
   review runs; each new process is audited `device.host_service.started` (`{ deviceId,
   extension, service, digest, serviceId, startedAt }`, deduped like `device.service_started`).
-  Placement is state, `device_host_services` (0216): the row is written before the machine is
+  Placement is state, `device_host_services` (0219): the row is written before the machine is
   asked to start (intent first; the extension's enablement is read again after it), updated with
   the digest and start time, and deleted on a confirmed stop or a start refused before anything
   ran. Starts, explicit stops and owed-stop deliveries of one placement run under its
@@ -569,7 +569,7 @@ treats a dial-in device like any other (its provider, report and permission supp
   (`queryDeclaredDeviceServices`). Tests: `device-access/host-services.test.ts` on `fake-dial-in` with
   `fakeHostServiceHandler` / `setFakeHostConsent` (consent binds a digest) from
   `@capybara-hq/testing`.
-- **Device service events** (local agents spec, Part 1; `device-access/service-events.ts`, 0217).
+- **Device service events** (local agents spec, Part 1; `device-access/service-events.ts`, 0220).
   A host service writes events to `CAPYBARA_SERVICE_EVENT_SOCKET`; `capybara-device` numbers
   them (from 1 per service, its own count, never the frame's), keeps each on disk and sends
   `service.event` until the provider acks it (`service.event.ack`), resending on every

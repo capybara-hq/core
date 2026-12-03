@@ -1505,7 +1505,7 @@ export interface DeviceSiteGrantsTable {
 }
 
 /**
- * 0216: a host device service running, or being started, on a personal machine (intent first,
+ * 0219: a host device service running, or being started, on a personal machine (intent first,
  * deleted on a confirmed stop); `stop_owed_at` marks a stop the kernel owes until the machine
  * confirms it.
  */
@@ -1523,7 +1523,7 @@ export interface DeviceHostServicesTable {
 }
 
 /**
- * 0217: an event a host device service emitted (`ctx.devices.serviceEvent`), delivered in `seq`
+ * 0220: an event a host device service emitted (`ctx.devices.serviceEvent`), delivered in `seq`
  * order per (device, extension, service) to the extension's `onServiceEvent` handler;
  * `delivered_at` is set once delivered or dropped.
  */
@@ -1542,7 +1542,7 @@ export interface DeviceServiceEventsTable {
   stalled_at: TsNullable;
 }
 
-/** 0217: the last seq delivered per (device, extension, service); never swept. */
+/** 0220: the last seq delivered per (device, extension, service); never swept. */
 export interface DeviceServiceEventCursorsTable {
   org_id: string;
   device_id: string;
