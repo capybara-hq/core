@@ -327,7 +327,7 @@ export function useConversationGroups(
     }
   };
 
-  // Group ＋ opens a new conversation with that agent (or local agent) picked; it is created on
+  // Group + opens a new conversation with that agent (or local agent) picked; it is created on
   // first send.
   const onNew = (pickId: string) => router.push(newConversationPath(pickId));
 
