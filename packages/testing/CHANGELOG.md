@@ -1,5 +1,36 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.54
+
+### Minor Changes
+
+- 31980aa: Add the host device service fakes for kernel and plugin tests: `fakeHostServiceHandler` (a
+  `FakeDialInMachine` request handler that answers the service ops like `capybara-device`, host
+  services included), `setFakeHostConsent` (the machine owner's consent, bound to a files digest)
+  and `fakeHostServiceRunning`.
+
+### Patch Changes
+
+- 5bb1128: Exercise kernel row-level security in disposable integration databases through the split database
+  identities and bind org scope at the application entry points covered by the enforced tests.
+  
+  Determine split-role migration ownership from the kernel schema in the current database. Before
+  the schema exists, the migration preflight admits a login with database-level `CREATE`, even if
+  another database on the cluster already uses `capybara_owner`. Once a split-role schema exists,
+  the migration login must own it.
+- Updated dependencies [5b81d4c]
+- Updated dependencies [354c5f2]
+- Updated dependencies [31980aa]
+- Updated dependencies [f89ed4f]
+- Updated dependencies [84ae525]
+- Updated dependencies [5bb1128]
+- Updated dependencies [dbfb9a7]
+- Updated dependencies [81644ba]
+- Updated dependencies [b57c7dd]
+  - @capybara-hq/kernel@0.1.0-rc.133
+  - @capybara-hq/plugin-sdk@0.1.0-rc.98
+  - @capybara-hq/plugin-tools@0.1.0-rc.29
+
 ## 0.1.0-rc.53
 
 ### Patch Changes

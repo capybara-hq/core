@@ -1,5 +1,19 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.161
+
+### Patch Changes
+
+- 84ae525: Pin device-local rc.20 and todo rc.17, which stage dark org-scope row policies for their tenant tables.
+- Updated dependencies [5b81d4c]
+- Updated dependencies [31980aa]
+- Updated dependencies [84ae525]
+- Updated dependencies [5bb1128]
+- Updated dependencies [dbfb9a7]
+- Updated dependencies [81644ba]
+- Updated dependencies [b57c7dd]
+  - @capybara-hq/kernel@0.1.0-rc.133
+
 ## 0.1.0-rc.160
 
 ### Patch Changes

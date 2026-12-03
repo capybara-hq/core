@@ -1,5 +1,54 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.133
+
+### Minor Changes
+
+- 31980aa: Run host device services for platform plugins (local agents spec, Part 1): `ctx.deviceAccess`
+  `ensureHostService` / `hostRequest` / `stopHostService` / `personalDevices`, admitted only for a
+  declared host service of an enabled platform plugin, on the owner's own personal machine, under
+  the host gate (outside-sandbox work allowed and project reach `machine` under the platform and
+  org caps) and the machine owner's consent to the files digest; each new process is audited
+  `device.host_service.started`. Placement is state (`device_host_services`, migration 0222): the
+  stop is owed in the same transaction when the plugin is switched off or disabled, the gate
+  closes, the device is deleted, the person is removed from the org or their account is disabled,
+  and delivered by the `device-host-services-stop` maintenance job, again on the machine's next
+  connect and by a 5-minute sweep while it stays connected. Device service events
+  (`ctx.devices.serviceEvent`, `ctx.deviceAccess.onServiceEvent`, migration 0223 and the
+  `cap-device-service-events` queue) are stored once per device seq and delivered in order, at
+  least once, with a stall sweep. Host services are not counted for the conversation-deleted
+  notice.
+
+### Patch Changes
+
+- 5b81d4c: Keep authenticated dial-in hello callbacks in the device organization and provide verified ownership.
+  Capture extension queue scope in kernel-owned job options and ignore scope claims in job data.
+  Deliver extension lifecycle hooks under the organization scope carried by their existing job payloads.
+  
+  Recognize the exact host-installed tenant predicate in plugin migration reviews.
+- 84ae525: Pin device-local rc.20 and todo rc.17, which stage dark org-scope row policies for their tenant tables.
+- 5bb1128: Exercise kernel row-level security in disposable integration databases through the split database
+  identities and bind org scope at the application entry points covered by the enforced tests.
+  
+  Determine split-role migration ownership from the kernel schema in the current database. Before
+  the schema exists, the migration preflight admits a login with database-level `CREATE`, even if
+  another database on the cluster already uses `capybara_owner`. Once a split-role schema exists,
+  the migration login must own it.
+- dbfb9a7: Lock `devices` (`FOR KEY SHARE`), `device_service_events`, and `device_service_event_cursors` in parent-to-child order inside `ServiceEvents.markDelivered` to prevent PostgreSQL deadlocks (`40P01`) against concurrent device deletion.
+- 81644ba: Apply PostgreSQL row-level security scope within a transaction. Standalone queries send their
+  scope and application statements in one round trip, and conversation and event policies read the
+  scope settings once per statement. Reuse a bounded set of prepared reads on scoped connections
+  and group related workspace reads in read-only transactions.
+  Each transaction reasserts its enforcement mode and scope after session resets. A connection
+  with missing prepared statements is discarded.
+- b57c7dd: Verify official plugin publisher proof at bootstrap pin review and official marketplace admission.
+  Official marketplace mirrors require signed evidence by default. A super admin can choose
+  audited pin-only mode when the npm mirror cannot serve attestations. Bootstrap startup uses the reviewed SHA-512 with mirrored or cached artifacts.
+  The kernel requires Node 24.15 or later in the Node 24 series, or Node 26 and newer.
+- Updated dependencies [354c5f2]
+- Updated dependencies [f89ed4f]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.98
+
 ## 0.1.0-rc.132
 
 ### Minor Changes
