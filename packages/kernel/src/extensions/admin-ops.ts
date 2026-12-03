@@ -78,7 +78,7 @@ type InstallOptions = {
   catalogItemId?: string;
   liveItem?: true;
   owner?: ExtensionOpsOwner;
-  /** Used only by the bootstrap loader after verifying the pinned artifact. */
+  /** Selects a verified bootstrap installation, including restoration during rollback. */
   bootstrap?: true;
 };
 
