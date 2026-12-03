@@ -2,6 +2,7 @@ import { PassThrough } from "node:stream";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  type BrokerCall,
   type Invocation,
   IsolatedExtensionQuota,
   IsolatedLanes,
@@ -34,6 +35,10 @@ function supervisor(
   quota = new IsolatedExtensionQuota(),
   revision = "revision-a",
   onCrash = vi.fn(),
+  broker: BrokerCall = async (_method, _args, invocation) => ({
+    org: invocation.orgId,
+    role: invocation.role,
+  }),
 ) {
   const lanes = new IsolatedLanes({
     entry: "index.js",
@@ -52,10 +57,7 @@ function supervisor(
     revision,
     onCrash,
     cleanupFault: () => {},
-    broker: async (_method, _args, invocation) => ({
-      org: invocation.orgId,
-      role: invocation.role,
-    }),
+    broker,
   });
   supervisors.push(lanes);
   return lanes;
@@ -361,6 +363,35 @@ it("admits eight simultaneous calls to a warm lane without consuming its queue",
   const args = Array.from({ length: 8 }, (_, index) => index);
   const wave = args.map((index) => lanes.invoke("run", [index], org("a")));
   await expect(Promise.all(wave)).resolves.toEqual(args);
+});
+
+it("serves 32 overlapping broker requests from four warm org lanes", async () => {
+  const entered = gate();
+  const release = gate();
+  let active = 0;
+  const lanes = supervisor(undefined, undefined, undefined, async (_method, _args, scope) => {
+    if (++active === 32) entered.resolve();
+    await release.promise;
+    return scope.orgId;
+  });
+  await lanes.register();
+  const orgIds = ["a", "b", "c", "d"];
+  for (const orgId of orgIds) await lanes.invoke("run", ["warm"], org(orgId));
+  handleInvocation = (_method, payload) => {
+    const { invocation, args } = payload as Request;
+    const lane = created.find((candidate) => candidate.org === args[0]);
+    if (!lane) throw new Error("Expected a serving lane");
+    return lane.peer.call("broker.scope", { invocation, args: [] });
+  };
+  const requested = orgIds.flatMap((orgId) => Array.from({ length: 8 }, () => orgId));
+  const wave = Promise.all(requested.map((orgId) => lanes.invoke("run", [orgId], org(orgId))));
+  try {
+    await Promise.race([entered.promise, wave]);
+    expect(active).toBe(32);
+  } finally {
+    release.resolve();
+  }
+  await expect(wave).resolves.toEqual(requested);
 });
 
 it("admits an organization's worker call behind an API waiter", async () => {

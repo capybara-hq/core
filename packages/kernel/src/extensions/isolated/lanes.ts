@@ -69,8 +69,8 @@ const MAX_WAITING_PER_LANE = 4;
 const MAX_CALLS_PER_LANE = 8;
 const MAX_CALLS = MAX_ISOLATED_LANES * MAX_CALLS_PER_LANE;
 const MAX_PREFLIGHTS_PER_ORG = 8;
-const MAX_SERVICES = 32;
-const MAX_SERVICES_PER_LANE = Math.floor(MAX_SERVICES / INGRESS_LANES);
+// Each serving callback can hold one concurrent broker request at full admission.
+const MAX_SERVICES_PER_LANE = { serving: MAX_CALLS_PER_LANE, control: 6 };
 const CANCELLATION_GRACE_MS = 250;
 const CRASH_HISTORY_MS = 120_000;
 const CLEANUP_RETRY_MS = 250;
@@ -105,7 +105,7 @@ function processIngress(): ProcessIngress {
 export class IsolatedExtensionQuota {
   private readonly processes = { serving: 0, control: 0 };
   private calls = 0;
-  private services = 0;
+  private readonly services = { serving: 0, control: 0 };
   private readonly preflights = new Map<string, number>();
   private readonly starts = {
     serving: createRpcBudget({
@@ -186,11 +186,12 @@ export class IsolatedExtensionQuota {
     };
   }
 
-  service(): () => void {
-    if (this.services >= MAX_SERVICES) throw new IsolatedRpcError("overloaded");
-    this.services++;
+  service(kind: ProcessKind): () => void {
+    if (this.services[kind] >= PROCESS_LIMITS[kind] * MAX_SERVICES_PER_LANE[kind])
+      throw new IsolatedRpcError("overloaded");
+    this.services[kind]++;
     return () => {
-      this.services--;
+      this.services[kind]--;
     };
   }
 
@@ -641,6 +642,7 @@ export class IsolatedLanes {
     removed: () => void,
     lease: ProcessLease,
   ): Promise<Lane> {
+    const kind = mode === "registration" || mode === "setupCheck" ? "control" : "serving";
     const nonce = randomUUID();
     const invocations = new Map<string, Invocation>();
     let close: (() => Promise<void>) | undefined;
@@ -706,8 +708,8 @@ export class IsolatedLanes {
           ) {
             throw new IsolatedRpcError("refused");
           }
-          if (services >= MAX_SERVICES_PER_LANE) throw new IsolatedRpcError("overloaded");
-          const releaseService = this.options.quota.service();
+          if (services >= MAX_SERVICES_PER_LANE[kind]) throw new IsolatedRpcError("overloaded");
+          const releaseService = this.options.quota.service(kind);
           services++;
           try {
             return await this.options.broker(
