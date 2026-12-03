@@ -753,7 +753,9 @@ describe("automation tools (spec §11)", () => {
     expect(before.tools.map((t) => t.key)).toEqual(
       expect.arrayContaining([...AUTOMATION_TOOL_NAMES]),
     );
-    await k.app.get(OrgSettingsService).update(orgId, { automations: { enabled: false } }, ownerId);
+    await withOrgScope(orgId, () =>
+      k.app.get(OrgSettingsService).update(orgId, { automations: { enabled: false } }, ownerId),
+    );
     const after = await withOrgScope(orgId, () =>
       k.app.get(ToolRegistry).forAgent(orgId, { ...definition, source: "web" }),
     );
