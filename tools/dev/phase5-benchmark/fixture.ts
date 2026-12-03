@@ -119,22 +119,22 @@ try {
   const { token } = await app
     .get(ApiTokenService)
     .createPersonal(account, { name: "RLS benchmark" });
-  const req = async (path: string, payload?: unknown) => {
+  const req = async <Result>(path: string, payload?: unknown): Promise<Result> => {
     const response = await fetch(`${base}/api/v1${path}`, {
       method: payload === undefined ? "GET" : "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
     });
     if (!response.ok) throw new Error(`${path} ${response.status}: ${await response.text()}`);
-    return await response.json();
+    return (await response.json()) as Result;
   };
   const createFixtureOrg = async (name: string) => {
-    const { org } = await req("/orgs", { name });
+    const { org } = await req<{ org: { id: string } }>("/orgs", { name });
     await probe.query(
       "INSERT INTO capybara.extension_org_configs (org_id, plugin, enabled) VALUES ($1, 'model-fake', true), ($1, 'tools-count', true)",
       [org.id],
     );
-    const { agent } = await req(`/orgs/${org.id}/agents`, {
+    const { agent } = await req<{ agent: { id: string } }>(`/orgs/${org.id}/agents`, {
       definition: {
         name: "Bench agent",
         instructions: "Run the requested tools.",
@@ -147,8 +147,13 @@ try {
   };
   const { org, agent } = await createFixtureOrg("Benchmark A");
   const other = await createFixtureOrg("Benchmark B");
-  const conv = async (org: string, agent: string) =>
-    (await req(`/orgs/${org}/conversations`, { agentId: agent })).conversation.id as string;
+  const conv = async (org: string, agent: string) => {
+    const { conversation } = await req<{ conversation: { id: string } }>(
+      `/orgs/${org}/conversations`,
+      { agentId: agent },
+    );
+    return conversation.id;
+  };
   const main = await conv(org, agent);
   const turnConv = await conv(org, agent);
   const sibling = await conv(other.org, other.agent);
@@ -170,10 +175,10 @@ try {
   }
   for (let i = 0; i < 48; i++) await conv(org, agent);
   await probe.query("ANALYZE");
-  console.error(
-    "fixture route events",
-    (await req(`/orgs/${org}/conversations/${main}/events?limit=200`)).events.length,
+  const { events } = await req<{ events: unknown[] }>(
+    `/orgs/${org}/conversations/${main}/events?limit=200`,
   );
+  if (events.length !== 200) throw new Error(`Expected 200 fixture events, got ${events.length}`);
   const turnMessage =
     "tools:" +
     JSON.stringify([1, 2, 3].map((n) => ({ name: "plugin__tools-count__count", input: { n } })));

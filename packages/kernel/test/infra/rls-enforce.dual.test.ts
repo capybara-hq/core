@@ -1,8 +1,14 @@
-import { createDualReplicaHarness, type Harness, replicaOf } from "@capybara-hq/testing";
+import {
+  createDualReplicaHarness,
+  type Harness,
+  prepareRlsTestDb,
+  replicaOf,
+} from "@capybara-hq/testing";
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { KernelConfigSchema } from "../../src/config/schema.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb, KERNEL_APPLICATION_NAME } from "../../src/db/pool.js";
 import { rlsEnforceProblem } from "../../src/infra/database/rls-role.js";
@@ -80,17 +86,28 @@ describe("RLS enforced on two replicas", () => {
     `.execute(raw);
     expect(sessions.rows).toContainEqual({ login: "capybara_runtime" });
     expect(sessions.rows).not.toContainEqual({ login: "capybara_owner" });
-    await raw.transaction().execute(async (tx) => {
-      await sql`SET LOCAL ROLE capybara_runtime`.execute(tx);
+    const db = await prepareRlsTestDb(
+      KernelConfigSchema.shape.db.parse({
+        url: h.dbUrl,
+        rls: "enforce",
+      }),
+    );
+    const runtime = createDb(db.url, 1, undefined, { rls: "enforce" });
+    try {
       const ownership = await sql<{ owns: boolean }>`
         SELECT pg_has_role(relowner, 'MEMBER') AS owns
         FROM pg_class WHERE oid = 'capybara.memberships'::regclass
-      `.execute(tx);
+      `.execute(runtime);
       expect(ownership.rows).toEqual([{ owns: false }]);
-      expect(await rlsEnforceProblem(tx)).toBeUndefined();
-      await sql`SELECT set_config('capybara.rls', 'enforce', true)`.execute(tx);
-      const rows = await kernelDb(tx).selectFrom("memberships").select("org_id").execute();
+      expect(await rlsEnforceProblem(runtime)).toBeUndefined();
+      const rows = await kernelDb(runtime).selectFrom("memberships").select("org_id").execute();
       expect(rows).toEqual([]);
+    } finally {
+      await runtime.destroy();
+    }
+    await raw.transaction().execute(async (tx) => {
+      await sql`SET LOCAL ROLE capybara_runtime`.execute(tx);
+      expect(await rlsEnforceProblem(tx)).toBe("the database role is a superuser");
     });
   });
 
