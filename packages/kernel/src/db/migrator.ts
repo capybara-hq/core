@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type QueryExecutorProvider, sql } from "kysely";
 import pg from "pg";
+import { assertExtensionSession } from "./extension-db.js";
 import { pgConnectOptions } from "./pool.js";
 
 /** 迁移文件名：`NNNN_<snake_desc>.sql`（其他文件忽略）。 */
@@ -14,8 +15,46 @@ export interface MigrationOwner {
   dir: string;
 }
 
+// Keep this local to each extension schema so its login never needs USAGE on capybara.
+const extensionRlsPredicate = `
+  create or replace function rls_admits(row_org text) returns boolean
+  language sql stable parallel safe as $$
+    select coalesce(pg_catalog.current_setting('capybara.rls', true), '') <> 'enforce'
+        or pg_catalog.current_setting('capybara.scope', true) = 'platform'
+        or row_org = pg_catalog.current_setting('capybara.org_id', true)
+  $$
+`;
+
 const ident = (s: string) => `"${s.replaceAll('"', '""')}"`;
 const num = (name: string) => Number.parseInt(name.slice(0, 4), 10);
+
+export async function lockMigrationSchema(
+  client: pg.ClientBase,
+  schema: string,
+  scope: "session" | "transaction",
+): Promise<void> {
+  const lock = scope === "session" ? "pg_advisory_lock" : "pg_advisory_xact_lock";
+  await client.query(`select pg_catalog.${lock}(pg_catalog.hashtext($1))`, [
+    `capybara-migrate:${schema}`,
+  ]);
+}
+
+/** A held two-key lock conflicts only with sessions in the same database. */
+export async function assertSameMigrationDatabase(
+  owner: pg.ClientBase,
+  extension: pg.ClientBase,
+): Promise<void> {
+  const challenge = randomBytes(8);
+  const keys = [challenge.readInt32BE(0), challenge.readInt32BE(4)];
+  await owner.query("select pg_catalog.pg_advisory_xact_lock($1::int, $2::int)", keys);
+  const {
+    rows: [lock],
+  } = await extension.query<{ acquired: boolean }>(
+    "select pg_catalog.pg_try_advisory_xact_lock($1::int, $2::int) as acquired",
+    keys,
+  );
+  if (lock?.acquired !== false) throw new Error("The extension URL points to another database");
+}
 
 async function migrationFiles(dir: string) {
   const names = (await readdir(dir)).filter((file) => MIGRATION_FILE_RE.test(file)).sort();
@@ -103,6 +142,8 @@ export async function migrate(
   opts: {
     connectTimeoutMs?: number | undefined;
     signal?: AbortSignal | undefined;
+    /** Verify the effective PostgreSQL role before running an isolated extension migration. */
+    extensionLogin?: string | undefined;
     /** 迁移会话的 `statement_timeout`（毫秒）；不给不设。 */
     statementTimeoutMs?: number | undefined;
     /** 迁移会话的 `lock_timeout`（毫秒，含按 schema 的咨询锁）；不给不设。 */
@@ -163,6 +204,8 @@ export async function migrate(
   signal?.addEventListener("abort", onAbort, { once: true });
   try {
     await client.connect();
+    if (opts.extensionLogin !== undefined)
+      await assertExtensionSession(client, opts.extensionLogin);
     if (opts.statementTimeoutMs !== undefined) {
       await client.query(
         `set statement_timeout = ${Math.max(1, Math.floor(opts.statementTimeoutMs))}`,
@@ -171,9 +214,7 @@ export async function migrate(
     if (opts.lockTimeoutMs !== undefined) {
       await client.query(`set lock_timeout = ${Math.max(1, Math.floor(opts.lockTimeoutMs))}`);
     }
-    await client.query("select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1))", [
-      `capybara-migrate:${schema}`,
-    ]);
+    await lockMigrationSchema(client, schema, "session");
     if (schema === "capybara") {
       const {
         rows: [privileges],
@@ -211,11 +252,18 @@ export async function migrate(
     }
 
     const applied: string[] = [];
+    const extensionSchema = schema.startsWith("plugin_");
     for (const f of files) {
       if (done.has(f.name)) continue;
       try {
         await client.query("begin");
         await client.query(`set local search_path to ${ident(schema)}, public`);
+        if (extensionSchema) {
+          await client.query(`select pg_catalog.set_config('capybara.scope', 'platform', true),
+            pg_catalog.set_config('capybara.org_id', '', true),
+            pg_catalog.set_config('capybara.rls', 'off', true)`);
+          if (applied.length === 0) await client.query(extensionRlsPredicate);
+        }
         await client.query(f.content);
         await client.query(`insert into ${table} (name, checksum) values ($1, $2)`, [
           f.name,

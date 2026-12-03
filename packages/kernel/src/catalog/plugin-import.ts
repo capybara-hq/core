@@ -17,6 +17,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { type ExpressionBuilder, sql } from "kysely";
 import semver from "semver";
 import { checkClientFiles } from "../client/client-files.js";
+import { ConfiguredExtensionDbIdentity, type ExtensionDbIdentity } from "../db/extension-db.js";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { ExtensionAdminOps, type InstallView } from "../extensions/admin-ops.js";
@@ -619,6 +620,8 @@ export class PluginImport {
     @Inject(PluginApproveLock) private readonly approveLock: PluginApproveLock,
     @Inject(CatalogItemLock) private readonly itemLock: CatalogItemLock,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
+    @Inject(ConfiguredExtensionDbIdentity)
+    private readonly extensionDbIdentity: ExtensionDbIdentity,
     @Inject(StorageService) storage: StorageService,
     @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
     @Inject(ExtensionAdminOps) private readonly ops: ExtensionAdminOps,
@@ -912,7 +915,13 @@ export class PluginImport {
         ext,
         await this.extensionState(m.name, packageName as string),
       );
-      await assertDowngradable(this.db, extension, ext.migrationSql);
+      await assertDowngradable(
+        this.db,
+        extension,
+        ext.migrationSql,
+        this.extensionDbIdentity,
+        this.config.get().db.connectTimeoutMs,
+      );
     }
     // Display files go to PG with the staging row; skills and templates need object storage, which a
     // bootstrap import never has (the object store may be a bootstrap plugin itself). A file that is
@@ -1509,7 +1518,13 @@ export class PluginImport {
       // A foreseeable deploy failure (a downgrade to a version with unrun migrations) is refused
       // before anything is written
       if (now.action === "upgrade" && stored) {
-        await assertDowngradable(t, now, stored.migrationSql);
+        await assertDowngradable(
+          t,
+          now,
+          stored.migrationSql,
+          this.extensionDbIdentity,
+          this.config.get().db.connectTimeoutMs,
+        );
       }
       if (now.action === "install" || now.action === "upgrade") {
         previous = await this.approve(actor, review, staged, now, stored as ExtensionPackage, opts);
@@ -2485,10 +2500,18 @@ async function assertDowngradable(
   db: KernelSchemaDb,
   p: Pick<PluginReviewExtension, "name" | "action" | "version" | "currentVersion">,
   migrationSql: { file: string; sql: string }[],
+  identity: ExtensionDbIdentity,
+  connectTimeoutMs?: number,
 ): Promise<void> {
   if (p.action !== "upgrade" || p.currentVersion === null) return;
   if (!semver.valid(p.currentVersion) || !semver.lt(p.version, p.currentVersion)) return;
-  const unrun = await unrunMigrations(db, p.name, migrationSql);
+  const unrun = await unrunMigrations(
+    db,
+    p.name,
+    migrationSql,
+    identity.resolve(p.name),
+    connectTimeoutMs,
+  );
   if (unrun.length > 0) {
     throw new ApiError(
       "extension.downgrade_unsupported",

@@ -66,7 +66,8 @@ boundary and the `device` edge are checked automatically (`pnpm check:deps`); th
 - Every query on a kernel table with `org_id` runs under an org scope, set only at entry points (org
   guard, `runJob`, run claims, gateway events), or inside `asPlatform(reason)` for deployment-wide work
   (a `// org-filter: deployment-wide …` marker sits in one: `check:org-filter`); the kernel pool puts
-  the scope on each connection for the RLS policies (`db.rls`).
+  the scope on each connection for the RLS policies (`db.rls`), and split extension pools use the
+  same scoped dialect.
 - State whose writer and reader may be in different requests or processes never lives in process
   memory (no in-process Maps, timers, local events); use Redis / PG.
 - BullMQ queue names and job ids contain no `:`. One-off and delayed work is a BullMQ job with a
@@ -98,7 +99,9 @@ Each line is the rule you must not miss; the skill has the rest.
 - **Migrations:** plain SQL `NNNN_<snake_desc>.sql`, `IF [NOT] EXISTS`, applied files are immutable,
   kernel schema `capybara`, extension schema `plugin_<name>`; a kernel table with `org_id` ships its
   RLS policy (`org_scope` through `rls_admits(org_id)`; RLS stays disabled until phase 5) in the same
-  migration (`check:org-filter`).
+  migration (`check:org-filter`). Extension schemas, objects and journals use the resolved
+  extension login. The one-shot migrator validates and transfers existing schema ownership
+  under the schema migration lock. Extension migrations use their schema's own `rls_admits`.
   [writing-migrations](.agents/skills/writing-migrations/SKILL.md)
 - **Config:** env prefix `CAPYBARA_`, nesting with `__`, env wins. Database URLs are secret and
   non-hot. `db.url` is the runtime connection, `db.migrationUrl` is passed only to the one-shot
@@ -140,7 +143,10 @@ Each line is the rule you must not miss; the skill has the rest.
   input needs a `DriftReason`. Run the zero-drift fixture tests before and after changing request
   building. [replay-evals](.agents/skills/replay-evals/SKILL.md)
 - **Extensions:** in-process, full trust (approval is governance, not a sandbox); lifecycle changes
-  never restart; migrations expand-only; bootstrap plugins pinned in `packages/kernel/bootstrap.json`
+  never restart; migrations expand-only; split `ctx.db` pools authenticate directly as the resolved
+  extension login and are bounded per active instance, with its schema followed by `public` in
+  `search_path`. The host closes them with the instance. Never change roles on a shared connection.
+  Bootstrap plugins are pinned in `packages/kernel/bootstrap.json`
   (required ones are `builtin`; `builtin: true` entries are builtin but imported after the
   extensions load and may fail without stopping the start; the required / builtin set is exactly
   object-store-s3, skills-core and file-preview (`check:bootstrap`); the rest optional preinstalls,

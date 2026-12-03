@@ -302,8 +302,7 @@ Compose merges these entries into each service's existing `environment`.
 ## Prepare separate PostgreSQL logins
 
 The `db-roles` Compose profile prepares database identities with RLS policies still dark.
-Keep the serving URL unchanged until the extension host and all plugin migrations support the
-shared login. The default Compose services do not start this profile.
+The default Compose services do not start this profile or switch serving credentials.
 
 For the bundled PostgreSQL, place `db-roles.sql` beside `compose.yaml`, put three independent
 hexadecimal passwords in `.env` (`CAPYBARA_DB_OWNER_PASSWORD`,
@@ -338,6 +337,29 @@ configuration uses split roles, `CAPYBARA_DB__URL` is the runtime URL and
 commands whose login lacks database `CREATE` or does not own the kernel schema verify the
 migration journal read-only. A stale schema stops startup with instructions to migrate as the
 schema owner.
+
+### Stage the extension schemas before switching serving logins
+
+Use a build with the split extension host and keep RLS policies dark. Rehearse the currently
+running plugins on a copy of the deployment database. Verify both versions can run while the
+old replicas drain. The steps below do not change the default Compose service URLs.
+
+1. Run the one-shot migrator with the owner URL and the extension URL set. For this run,
+   `CAPYBARA_DB__URL` still uses the legacy database login that owns the existing plugin schemas
+   and can transfer ownership to the extension login. With bundled PostgreSQL this is the
+   original bootstrap administrator. All three URLs point to the same database.
+   The migrator checks known plugin schemas under their migration locks. It transfers their
+   owned objects and journals to the extension identity while preserving existing data and checksums.
+   If a schema or object has an unexpected owner, review the reported object before proceeding.
+2. Before starting the new serving replicas, use a Compose override or equivalent environment
+   configuration to set `CAPYBARA_DB__URL` to the restricted runtime URL and
+   `CAPYBARA_DB__EXTENSIONS_URL` to the shared extension URL on init, API, worker and gateway.
+   Init keeps the migrator URL for the migrate command only. A repeat migration checks existing
+   ownership and requires no ownership changes after a successful transfer.
+3. Once every previous replica has drained, retire use of the old serving credential. Keep
+   the bootstrap administrator credential confined to database administration.
+
+With `CAPYBARA_DB__EXTENSIONS_URL` unset, the extension host uses the existing single URL.
 
 ## Roles and scaling
 
