@@ -96,7 +96,7 @@ async function fixture(maxFrameBytes?: number, binary = false) {
     launcher: () => echo.launcher,
     socketAliasRoot: join(root, "a"),
   });
-  cleanups.push(() => supervisor.stopAll(signal()));
+  cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
   await supervisor.ensure(
     { name: "browser.browser", entry: "main.js", args: [], files: { "main.js": bytes("//") } },
     undefined,

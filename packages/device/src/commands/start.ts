@@ -309,5 +309,15 @@ async function serveStaged(
   signals.connected(conn);
   if (signals.drainRequested()) conn.drain();
   out(`capybara-device: serving device ${cred.deviceId} (${cred.mode} mode)`);
-  return await conn.done;
+  try {
+    return await conn.done;
+  } finally {
+    // The connection ends only for good (a network loss reconnects inside it and never gets
+    // here): stopped or drained here (`stop`, `drain`, SIGTERM / SIGINT), the deployment's stop,
+    // the machine deleted or revoked (4003), its credential refused (401), replaced (4002), a new
+    // login, an outdated program (426). The program ends, and every service it runs ends with it,
+    // host services included, so nothing outside the sandbox outlives the program and the process
+    // can exit (the kernel relies on it to settle a deleted device's owed host service stops).
+    await device.dispose().catch((e: unknown) => err(`Cleanup failed: ${(e as Error).message}`));
+  }
 }

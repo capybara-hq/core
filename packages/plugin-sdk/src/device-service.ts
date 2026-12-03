@@ -26,6 +26,21 @@
  * never context. Providers and the device program pass the viewer context through like any
  * stream message.
  *
+ * **Service events.** A host service may also emit events: it connects to the unix socket named
+ * by {@link DEVICE_SERVICE_EVENT_SOCKET_ENV} and writes frames ({@link encodeServiceEventFrame}),
+ * each a length-prefixed JSON message `{"seq":<int>,"body":"<base64>"}`. The device reports them
+ * to the kernel as `service.event` messages; the kernel stores them and delivers them to the
+ * extension's `onServiceEvent` handler.
+ *
+ * **Event seqs.** The seq an event is delivered with is the device's: it numbers the events of a
+ * service in the order it accepts them, starting at 1 and rising by exactly 1 per (device,
+ * service), kept across restarts of the service and across a stop and start of it. The seq a
+ * service writes in its frame is not relayed. The device keeps each event until the provider
+ * acknowledges it (`{ op: "service.event.ack", name, seq }`, sent once `ctx.devices.serviceEvent`
+ * resolved) and resends what is unacknowledged; the kernel stores each seq once and delivers in
+ * seq order, waiting for a missing seq at most a few minutes before it skips past it with a
+ * warning.
+ *
  * **Kernel requests.** Besides the extension's own requests (`ctx.deviceAccess.request`), the
  * kernel sends two request bodies of its own: the roll check ({@link DEVICE_SERVICE_ROLL_CHECK})
  * and the conversation-deleted notice ({@link encodeConversationDeleted}).
@@ -357,4 +372,55 @@ export function parseViewerContext(body: Uint8Array | string): DeviceServiceView
   if (typeof conversationId !== "string" || conversationId === "") return null;
   if (typeof rootConversationId !== "string" || rootConversationId === "") return null;
   return { kind: "viewer", conversationId, rootConversationId };
+}
+
+/** The environment variable naming the unix socket a host service writes its events to. */
+export const DEVICE_SERVICE_EVENT_SOCKET_ENV = "CAPYBARA_SERVICE_EVENT_SOCKET";
+
+/** The largest event body a frame carries. */
+export const DEVICE_SERVICE_EVENT_MAX_BODY = 256 * 1024;
+
+/**
+ * Frames one service event: a length-prefixed JSON message `{ seq, body }` with the body in
+ * base64. The `seq` is the service's own count (the device numbers relayed events itself). Throws a `RangeError` for a `seq` that is not a non-negative safe integer or a body
+ * above {@link DEVICE_SERVICE_EVENT_MAX_BODY}.
+ */
+export function encodeServiceEventFrame(e: { seq: number; body: Uint8Array }): Uint8Array {
+  if (!Number.isSafeInteger(e.seq) || e.seq < 0)
+    throw new RangeError("service event seq must be a non-negative safe integer");
+  if (e.body.byteLength > DEVICE_SERVICE_EVENT_MAX_BODY)
+    throw new RangeError(
+      `service event body of ${e.body.byteLength} bytes exceeds ${DEVICE_SERVICE_EVENT_MAX_BODY} bytes`,
+    );
+  const json = JSON.stringify({ seq: e.seq, body: Buffer.from(e.body).toString("base64") });
+  return encodeServiceMessage(new TextEncoder().encode(json));
+}
+
+/**
+ * Reads one frame made by {@link encodeServiceEventFrame} (the whole length-prefixed message).
+ * Null for anything malformed: a wrong length prefix, not JSON, a `seq` that is not a
+ * non-negative safe integer, a body that is not base64 or is above
+ * {@link DEVICE_SERVICE_EVENT_MAX_BODY}.
+ */
+export function parseServiceEventFrame(b: Uint8Array): { seq: number; body: Uint8Array } | null {
+  if (b.byteLength < HEADER) return null;
+  const len = new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(0);
+  if (len !== b.byteLength - HEADER) return null;
+  let msg: unknown;
+  try {
+    msg = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(b.subarray(HEADER)));
+  } catch {
+    return null;
+  }
+  if (typeof msg !== "object" || msg === null || Array.isArray(msg)) return null;
+  const { seq, body } = msg as Record<string, unknown>;
+  if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0) return null;
+  if (
+    typeof body !== "string" ||
+    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(body)
+  )
+    return null;
+  const bytes = new Uint8Array(Buffer.from(body, "base64"));
+  if (bytes.byteLength > DEVICE_SERVICE_EVENT_MAX_BODY) return null;
+  return { seq, body: bytes };
 }

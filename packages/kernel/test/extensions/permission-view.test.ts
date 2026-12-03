@@ -37,6 +37,31 @@ describe("permissionGroups", () => {
     expect(permissionGroups(base)).toEqual([]);
   });
 
+  it("a host service is a sensitive host_service entry in the deviceAccess group", () => {
+    const groups = permissionGroups({
+      ...base,
+      permissions: {
+        ...base.permissions,
+        deviceAccess: { services: ["agents"], hostServices: ["agents"] },
+      },
+    });
+    expect(groups.find((g) => g.category === "deviceAccess")).toMatchObject({
+      sensitive: true,
+      entries: [
+        { value: "agents", sensitive: true, reason: "device_access" },
+        { value: "host:agents", sensitive: true, reason: "device_host_service" },
+      ],
+    });
+    expect(permissionKeyItems(["permissions.deviceaccess.host:agents"])).toEqual([
+      {
+        value: "permissions.deviceaccess.host:agents",
+        sensitive: true,
+        reason: "device_host_service",
+      },
+    ]);
+    expect(isSensitivePermissionKey("permissions.deviceaccess.host:agents")).toBe(true);
+  });
+
   it("event types (permissions.triggers) form the last group, not sensitive", () => {
     const groups = permissionGroups({
       ...base,

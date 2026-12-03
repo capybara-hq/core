@@ -61,7 +61,7 @@ async function fixture() {
     launcher: () => echo.launcher,
     socketAliasRoot: aliasRoot,
   });
-  cleanups.push(() => supervisor.stopAll(signal()));
+  cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
   return { root, deviceDir, workspace, supervisor, echo };
 }
 
@@ -276,7 +276,7 @@ it("a service that removed its socket but does not exit is stopped after the gra
     socketAliasRoot: join(root, "a"),
     exitingGraceMs: 1,
   });
-  cleanups.push(() => supervisor.stopAll(signal()));
+  cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
   await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal());
   await request(supervisor, "retire-hold");
   expect(await request(supervisor, "hello")).toEqual({
@@ -395,7 +395,7 @@ it("a long device directory still serves the socket inside the state dir", async
     launcher: () => echo.launcher,
     socketAliasRoot: join(aliasRoot, "r"),
   });
-  cleanups.push(() => supervisor.stopAll(signal()));
+  cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
   const name = `e${"x".repeat(40)}.a${"b".repeat(31)}`;
   await supervisor.ensure(
     { ...spec(), name, files: { "main.js": bytes("//") } },
@@ -685,7 +685,7 @@ async function macFixture(
     launcher: () => launcher,
     socketAliasRoot: join(f.root, "a"),
   });
-  cleanups.push(() => supervisor.stopAll(signal()));
+  cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
   return { ...f, supervisor, requests };
 }
 
@@ -755,7 +755,7 @@ it("a downloads directory swapped for a link right before the launch is refused"
       await symlink(outside, join(f.workspace, "downloads"));
     },
   });
-  cleanups.push(() => supervisor.stopAll(signal()));
+  cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
   expect(
     await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal()),
   ).toMatchObject({
@@ -806,7 +806,7 @@ it("every service gets the device's resolved workspace root, which a spec cannot
     launcher: () => f.echo.launcher,
     socketAliasRoot: join(f.root, "a"),
   });
-  cleanups.push(() => supervisor.stopAll(signal()));
+  cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
   await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal());
   expect(f.echo.calls[0]?.env[DEVICE_SERVICE_WORKSPACE_ENV]).toBe(f.workspace);
   const refused = await serveServiceOp(
@@ -1127,7 +1127,7 @@ it("a service naming its install key gets the machine-wide cache, shared across 
       socketAliasRoot: join(root, "a"),
       installCache: cache,
     });
-    cleanups.push(() => s.stopAll(signal()));
+    cleanups.push(() => s.stopAll({ includeHost: true, signal: signal() }));
     return s;
   };
   const supervisor = supervisorOf(deviceDir, workspace);
@@ -1184,7 +1184,7 @@ it("a cache this start cannot use falls back to the device's own install directo
     warn: (line) => warnings.push(line),
   });
   const warnings: string[] = [];
-  cleanups.push(() => supervisor.stopAll(signal()));
+  cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
   const files = spec({ "main.js": "// v1", [DEVICE_SERVICE_INSTALL_KEY_FILE]: "chromium-1255\n" });
   expect(
     await serveServiceOp(
@@ -1213,7 +1213,7 @@ it("a device copy made for the running files is kept beside the cache for a late
     socketAliasRoot: join(root, "a"),
     installCache: cache,
   });
-  cleanups.push(() => supervisor.stopAll(signal()));
+  cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
   const own = join(deviceDir, "svc-install", "browser.browser");
   // a fallback start earlier installed and sealed the device's own copy for files d1
   await mkdir(own, { recursive: true });

@@ -1,4 +1,5 @@
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
+import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
 import type { DeviceNetworkMode } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { ProjectReach } from "./exec/read-model.js";
 import { isKeepAwakeMode, type KeepAwakeMode } from "./state.js";
@@ -68,6 +69,18 @@ export type Command =
       /** `service status --json`. */
       json?: true;
     }
+  /** Host device services: the owner's consent for one connection (device registration). */
+  | { command: "services"; action: "list"; connection?: string }
+  | {
+      command: "services";
+      action: "allow";
+      connection?: string;
+      /** `<extension>.<service>`. */
+      key: string;
+      /** `--yes`: allows without asking. */
+      yes?: true;
+    }
+  | { command: "services"; action: "revoke"; key: string; connection?: string }
   | { command: "help" };
 
 export const USAGE = `Usage:
@@ -114,7 +127,15 @@ export const USAGE = `Usage:
                                   Start, stop or restart the login service
   capybara-device service status [--json] [-c <connection>]
                                   Report whether the login service is loaded, what is running,
-                                  and whether it is older than the installed program`;
+                                  and whether it is older than the installed program
+  capybara-device services list [-c <connection>]
+                                  Show the host services allowed for the connection and the ones
+                                  waiting for consent
+  capybara-device services allow <extension>.<service> [--yes] [-c <connection>]
+                                  Let a host service run outside the sandbox as you, with the
+                                  files it asked with; asks unless --yes
+  capybara-device services revoke <extension>.<service> [-c <connection>]
+                                  Stop allowing a host service; a running one stops`;
 
 /** Thrown for a bad command line; the message is shown with the usage. */
 export class UsageError extends Error {}
@@ -323,6 +344,37 @@ export function parseCommandLine(argv: string[]): Command {
         };
       }
       throw new UsageError("usage: service install|uninstall|start|stop|restart|status");
+    }
+    case "services": {
+      const { values, positionals } = parse(rest, {
+        yes: { type: "boolean", short: "y" },
+        ...CONNECTION_OPTION,
+      });
+      const connection = connectionOf(values.connection);
+      const usage =
+        "usage: services list | services allow <extension>.<service> [--yes] | services revoke <extension>.<service>";
+      const [action, key, ...extra] = positionals;
+      if (extra.length > 0) throw new UsageError(usage);
+      if (action === "list" && key === undefined && values.yes !== true)
+        return { command: "services", action: "list", ...connection };
+      if ((action === "allow" || action === "revoke") && key !== undefined) {
+        if (!DEVICE_SERVICE_ID_RE.test(key))
+          throw new UsageError(
+            `${JSON.stringify(key)} is not a host service: name it <extension>.<service>. ${usage}`,
+          );
+        if (action === "revoke") {
+          if (values.yes === true) throw new UsageError(usage);
+          return { command: "services", action: "revoke", key, ...connection };
+        }
+        return {
+          command: "services",
+          action: "allow",
+          key,
+          ...(values.yes === true && { yes: true as const }),
+          ...connection,
+        };
+      }
+      throw new UsageError(usage);
     }
     default:
       throw new UsageError(`unknown command ${name}`);

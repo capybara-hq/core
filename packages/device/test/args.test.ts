@@ -29,6 +29,44 @@ describe("parseCommandLine", () => {
     expect((thrown as Error).message).not.toMatch(/os-user/);
   });
 
+  it("parses services allow ext.agents", () => {
+    expect(parseCommandLine(["services", "allow", "ext.agents"])).toEqual({
+      command: "services",
+      action: "allow",
+      key: "ext.agents",
+    });
+    expect(parseCommandLine(["services", "allow", "ext.agents", "--yes"])).toEqual({
+      command: "services",
+      action: "allow",
+      key: "ext.agents",
+      yes: true,
+    });
+    expect(parseCommandLine(["services", "revoke", "ext.agents"])).toEqual({
+      command: "services",
+      action: "revoke",
+      key: "ext.agents",
+    });
+    expect(parseCommandLine(["services", "list"])).toEqual({ command: "services", action: "list" });
+    // consent is per connection: -c names it like every per-connection command
+    expect(parseCommandLine(["services", "revoke", "ext.agents", "-c", "dev-a"])).toEqual({
+      command: "services",
+      action: "revoke",
+      key: "ext.agents",
+      connection: "dev-a",
+    });
+  });
+
+  it("refuses services allow nodot", () => {
+    expect(() => parseCommandLine(["services", "allow", "nodot"])).toThrow(
+      /<extension>\.<service>/,
+    );
+    expect(() => parseCommandLine(["services", "allow"])).toThrow(UsageError);
+    expect(() => parseCommandLine(["services", "revoke", "ext.agents", "--yes"])).toThrow(
+      UsageError,
+    );
+    expect(() => parseCommandLine(["services"])).toThrow(UsageError);
+  });
+
   it("parses --json for ceiling show and service status only", () => {
     expect(parseCommandLine(["ceiling", "show", "--json"])).toEqual({
       command: "ceiling",

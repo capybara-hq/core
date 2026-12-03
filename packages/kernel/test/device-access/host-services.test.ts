@@ -1,0 +1,1587 @@
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import {
+  DeviceAccessError,
+  type DevicePersonScope,
+  type DeviceServiceSpec,
+  type DeviceToolScope,
+  deviceServiceFilesDigest,
+  type ToolCallContext,
+} from "@capybara-hq/plugin-sdk";
+import {
+  FakeDialInMachine,
+  fakeHostServiceHandler,
+  fakeHostServiceRunning,
+  setFakeHostConsent,
+  startTestPostgres,
+  startTestRedis,
+  type TestContainer,
+} from "@capybara-hq/testing";
+import { getQueueToken } from "@nestjs/bullmq";
+import type { Queue } from "bullmq";
+import { Redis } from "ioredis";
+import { sql } from "kysely";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { ConversationEvent } from "../../src/conversations/events.js";
+import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
+import { createDb } from "../../src/db/pool.js";
+import {
+  type DeviceAccessCaller,
+  DeviceAccessService,
+} from "../../src/device-access/device-access.service.js";
+import { HostServiceGate } from "../../src/device-access/host-gate.js";
+import {
+  HOST_SERVICES_STOP_JOB,
+  oweHostServicesStop,
+} from "../../src/device-access/host-service-stop.js";
+import { HostServiceStopSweepJob } from "../../src/device-access/host-service-stop-sweep.js";
+import {
+  HOST_NOT_OWNER_TEXT,
+  HOST_SCOPE_TEXT,
+  HostServiceAccess,
+} from "../../src/device-access/host-services.js";
+import { issuePersonHandle } from "../../src/device-access/person-handles.js";
+import { DevicesService } from "../../src/devices/devices.service.js";
+import { deviceLeaseKey } from "../../src/dial-in/keys.js";
+import { DialInMachines } from "../../src/dial-in/machines.js";
+import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { OrgSettingsService } from "../../src/orgs/settings.service.js";
+import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
+import { DeviceServices } from "../../src/sandbox/device-services.js";
+import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
+import { DeviceProviders } from "../../src/sandbox/providers.js";
+import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
+import { attachCallScope, markCallLive } from "../../src/tools/call-scope.js";
+import {
+  echoHostServiceSpec,
+  echoServiceSpec,
+} from "../fixtures/extensions/fake-device-access/index.js";
+import { legacyDbFor } from "../helpers/conversations.js";
+import { accountsFor } from "../helpers/identity.js";
+import { testMembers } from "../helpers/members.js";
+import { MODEL_FAKE } from "../helpers/model-plugins.js";
+import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
+import {
+  createAgent,
+  createConv,
+  createOrgWithProviders,
+  enableExtensions,
+  eventsOf,
+  PW,
+  postMessage,
+  type Req,
+  runConfig,
+  session,
+  startKernel,
+  type TestKernel,
+  waitFor,
+  waitForTerminal,
+} from "../helpers/runs.js";
+
+/**
+ * Host device services (local agents spec, Part 1): a platform extension's service on its owner's
+ * personal machine, outside the device sandbox. Through the `fake-device-access` fixture (its
+ * `host_echo` tool and `host-echo-page` action use the real ctx) and, for the refusals and the
+ * person scope, through `DeviceAccessService` directly, on `fake-dial-in` devices whose
+ * `FakeDialInMachine` answers the service ops like `capybara-device` (`fakeHostServiceHandler`).
+ */
+
+const EXT = "fake-device-access";
+const FAKE_DEVICE_ACCESS = fileURLToPath(
+  new URL("../fixtures/extensions/fake-device-access/index.ts", import.meta.url),
+);
+const HOST_ECHO_TOOL = `plugin__${EXT}__host_echo`;
+/** The id the machine knows the service by, and its consent key (`<extension>.<service>`). */
+const KEY = `${EXT}.echo-host`;
+const ALLOW_TEXT = `Allow it on the machine: capybara-device services allow ${KEY}`;
+const CALLER: DeviceAccessCaller = {
+  extension: EXT,
+  services: ["echo", "echo-host"],
+  hostServices: ["echo-host"],
+  loopbackPorts: false,
+};
+
+let pgc: TestContainer;
+let rd: TestContainer;
+let raw: ReturnType<typeof createDb>;
+let db: KernelSchemaDb;
+let redis: Redis;
+let k: TestKernel;
+let ownerId: string;
+let orgId: string;
+let wsUrl: string;
+let access: DeviceAccessService;
+let bootstrap: Awaited<ReturnType<typeof bootstrapFixture>>;
+const open: FakeDialInMachine[] = [];
+
+beforeAll(async () => {
+  [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  raw = createDb(pgc.url, 3);
+  db = legacyDbFor(raw);
+  redis = new Redis(rd.url);
+  bootstrap = await bootstrapFixture([{ bytes: await fakeDialInPkg(), required: false }]);
+  k = await startKernel(
+    runConfig(
+      { pg: pgc.url, redis: rd.url },
+      {
+        roles: ["api", "worker", "gateway"],
+        extensions: [MODEL_FAKE, FAKE_DEVICE_ACCESS],
+        devices: { dialIn: { reconnectGraceSeconds: 1, leaseTtlMs: 6000 } },
+      },
+    ),
+    { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest },
+  );
+  access = scoped(k.app.get(DeviceAccessService));
+  ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
+    .id;
+  orgId = await createOrgWithProviders(k, await session(k, "owner"));
+  await enableExtensions(raw, orgId, "fake-dial-in", EXT);
+  await waitFor(async () => k.app.get(DeviceProviders).forDevice("fake-dial-in") ?? null);
+  wsUrl = `ws://127.0.0.1:${k.port}/device/connect`;
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const m of open.splice(0)) await m.close();
+});
+
+afterAll(async () => {
+  await k?.close();
+  redis?.disconnect();
+  await raw?.destroy();
+  await bootstrap?.cleanup();
+  await Promise.all([pgc?.stop(), rd?.stop()]);
+});
+
+/** Runs `fn` in the test org's scope, as the kernel's entry points (org guard, run claims) do. */
+const inOrg = <T>(fn: () => T): T => withOrgScope(orgId, fn);
+
+/** `service` with every method called in the test org's scope ({@link inOrg}). */
+function scoped<T extends object>(service: T): T {
+  return new Proxy(service, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function"
+        ? (...args: unknown[]) => inOrg(() => value.apply(target, args))
+        : value;
+    },
+  });
+}
+
+interface Member {
+  accountId: string;
+  login: string;
+  req: Req;
+}
+
+const newMember = async (): Promise<Member> => {
+  const login = `m-${randomUUID().slice(0, 8)}`;
+  const accountId = (
+    await accountsFor(db).createLocal({ login, password: PW, displayName: `Dev ${login}` })
+  ).id;
+  await testMembers(db).add(orgId, accountId, "member", ownerId);
+  return { accountId, login, req: await session(k, login) };
+};
+
+/** A device of a member's and its machine credential. */
+interface Machine {
+  deviceId: string;
+  credential: string;
+}
+
+type Handler = ReturnType<typeof fakeHostServiceHandler>;
+
+/**
+ * Connects a fake machine for the device; its hello says whether its owner allows outside work,
+ * plus `extra` hello fields. `wrap` wraps the machine's request handler (a test holding a start).
+ */
+async function connect(
+  m: Machine,
+  outsideSandbox = true,
+  wrap: (h: Handler) => Handler = (h) => h,
+  extra: Record<string, unknown> = {},
+): Promise<FakeDialInMachine> {
+  const machine = await FakeDialInMachine.connect({
+    url: wsUrl,
+    credential: m.credential,
+    hello: { ...extra, revision: "r1", outsideSandbox },
+  });
+  open.push(machine);
+  machine.onRequest(wrap(fakeHostServiceHandler(m.deviceId, EXT)));
+  await waitFor(
+    async () => (await redis.get(deviceLeaseKey(m.deviceId))) !== null,
+    10_000,
+    "lease held",
+  );
+  // the provider stored the hello's report
+  await waitFor(
+    async () =>
+      (
+        await db
+          .selectFrom("devices")
+          .select("report")
+          .where("id", "=", m.deviceId)
+          .executeTakeFirst()
+      )?.report != null,
+    10_000,
+    "report stored",
+  );
+  return machine;
+}
+
+/**
+ * A `fake-dial-in` device of `member`'s, with its machine connected (unless `connect: false`):
+ * the machine's hello says whether its owner allows running outside the sandbox.
+ */
+async function machineOf(
+  member: Member,
+  opts: {
+    outsideSandbox?: boolean;
+    connect?: boolean;
+    wrap?: (h: Handler) => Handler;
+    hello?: Record<string, unknown>;
+  } = {},
+): Promise<Machine> {
+  const device = await inOrg(() =>
+    k.app.get(TransactionHost).run(async () => {
+      const { id: deviceId } = await k.app
+        .get(DevicesService)
+        .createDialIn(orgId, member.accountId, "fake-dial-in", `Box ${randomUUID().slice(0, 6)}`);
+      const issued = await k.app.get(DialInMachines).issue({
+        orgId,
+        deviceId,
+        accountId: member.accountId,
+        name: "box",
+        os: "darwin",
+        arch: "arm64",
+        programVersion: "0.1.0",
+      });
+      return { deviceId, credential: issued.credential };
+    }),
+  );
+  if (opts.connect !== false)
+    await connect(device, opts.outsideSandbox ?? true, opts.wrap, opts.hello);
+  return device;
+}
+
+/** A conversation of `member`'s with an agent, bound to `deviceId`. */
+async function conversationOn(member: Member, deviceId: string) {
+  const agentId = await createAgent(member.req, orgId);
+  const conversationId = await createConv(member.req, orgId, agentId);
+  await db
+    .updateTable("conversations")
+    .set({ device_id: deviceId })
+    .where("id", "=", conversationId)
+    .execute();
+  return { agentId, conversationId };
+}
+
+/** A tool call context as the pipeline makes it, in `conv` owned by `owner`. */
+function callIn(
+  conv: { agentId: string; conversationId: string },
+  owner: string,
+  over: Partial<ToolCallContext> = {},
+  facts: { unattended?: boolean } = {},
+): ToolCallContext {
+  const call: ToolCallContext = {
+    orgId,
+    accountId: owner,
+    ownerAccountId: owner,
+    agentId: conv.agentId,
+    conversationId: conv.conversationId,
+    rootConversationId: conv.conversationId,
+    callId: `call-${randomUUID().slice(0, 8)}`,
+    idempotencyKey: randomUUID().replaceAll("-", "").padEnd(64, "0"),
+    signal: AbortSignal.timeout(30_000),
+    ...over,
+  };
+  attachCallScope(call, {
+    runId: randomUUID(),
+    step: 0,
+    rootConversationId: conv.conversationId,
+    unattended: facts.unattended === true,
+    agentVersion: 1,
+  });
+  // live as while the pipeline runs the call's handler
+  markCallLive(call);
+  return call;
+}
+
+/** A person scope as a page action gets it: a kernel-issued handle (never revoked here). */
+const person = (member: Member, deviceId: string): DevicePersonScope => ({
+  person: issuePersonHandle(orgId, member.accountId),
+  deviceId,
+});
+
+/** The refusal `p` rejects with, as `{ code, message }`. */
+const refusal = async (p: Promise<unknown>) => {
+  try {
+    await p;
+  } catch (e) {
+    expect(e).toBeInstanceOf(DeviceAccessError);
+    return { code: (e as DeviceAccessError).code, message: (e as DeviceAccessError).message };
+  }
+  throw new Error("expected a DeviceAccessError");
+};
+
+const startAudits = (deviceId: string) =>
+  db
+    .selectFrom("audit_events")
+    .select(["actor_account_id", "org_id", "detail"])
+    .where("action", "=", "device.host_service.started")
+    .where("target", "=", deviceId)
+    .orderBy("at")
+    .execute();
+
+/** The placement rows of the device (`device_host_services`). */
+const placements = (deviceId: string) =>
+  db
+    .selectFrom("device_host_services")
+    .select(["extension", "service", "digest", "started_at", "stop_owed_at"])
+    .where("device_id", "=", deviceId)
+    .execute();
+
+const echo = (at: DeviceToolScope | DevicePersonScope, text: string) =>
+  access
+    .hostRequest(CALLER, at, {
+      service: "echo-host",
+      body: new TextEncoder().encode(text),
+      timeoutMs: 10_000,
+    })
+    .then((b) => new TextDecoder().decode(b));
+
+/** Sets the org's project reach cap (null: follow the platform) as its owner, on the web route. */
+async function putOrgReach(projectReach: "workspace" | "paths" | "machine" | null) {
+  const req = await session(k, "owner");
+  const url = `/api/v1/orgs/${orgId}/settings/security`;
+  const current = await req({ method: "GET", url });
+  expect(current.statusCode, current.body).toBe(200);
+  const saved = await req({
+    method: "PATCH",
+    url,
+    payload: { expectedRevision: current.json().revision, projectReach },
+  });
+  expect(saved.statusCode, saved.body).toBe(200);
+}
+
+/** Sets the platform's project reach cap (null: the default) as a super admin. */
+async function putPlatformReach(ceiling: "workspace" | "paths" | "machine" | null) {
+  const res = await (await superAdmin())({
+    method: "PUT",
+    url: "/api/v1/admin/settings",
+    payload: { devicesProjectReach: { ceiling } },
+  });
+  expect(res.statusCode, res.body).toBe(200);
+}
+
+/** Sets the org's outside-sandbox switch as its owner (null: back to allowed). */
+async function putOrgOutside(outsideSandbox: "off" | null) {
+  const res = await (await session(k, "owner"))({
+    method: "PATCH",
+    url: `/api/v1/orgs/${orgId}/settings`,
+    payload: { outsideSandbox: outsideSandbox ?? "allowed" },
+  });
+  expect(res.statusCode, res.body).toBe(200);
+}
+
+/** Sets the platform's outside-sandbox ceiling as a super admin (null: the default). */
+async function putPlatformOutside(permission: "off" | null) {
+  const res = await (await superAdmin())({
+    method: "PUT",
+    url: "/api/v1/admin/settings",
+    payload: { devicesOutsideSandbox: { permission } },
+  });
+  expect(res.statusCode, res.body).toBe(200);
+}
+
+let superAdminLogin: string | undefined;
+async function superAdmin(): Promise<Req> {
+  if (superAdminLogin === undefined) {
+    superAdminLogin = `sa-${randomUUID().slice(0, 8)}`;
+    await accountsFor(db).createLocal({
+      login: superAdminLogin,
+      password: PW,
+      displayName: "Platform admin",
+      superAdmin: true,
+    });
+  }
+  return session(k, superAdminLogin);
+}
+
+const ofType = <T extends ConversationEvent["type"]>(evs: ConversationEvent[], type: T) =>
+  evs.filter((e): e is Extract<ConversationEvent, { type: T }> => e.type === type);
+
+/** Runs the fixture's `host_echo` tool in `conv` and returns its result text. */
+async function runTool(member: Member, conv: { conversationId: string }, input: object) {
+  await postMessage(
+    member.req,
+    orgId,
+    conv.conversationId,
+    `tool:${HOST_ECHO_TOOL}:${JSON.stringify(input)}`,
+  );
+  const n = ofType(await eventsOf(db, conv.conversationId), "tool_result").length + 1;
+  await waitFor(
+    async () => ofType(await eventsOf(db, conv.conversationId), "tool_result").length >= n,
+    30_000,
+    "tool result",
+  );
+  await waitForTerminal(db, conv.conversationId, n, 30_000);
+  return ofType(await eventsOf(db, conv.conversationId), "tool_result").map((e) => e.payload)[
+    n - 1
+  ];
+}
+
+/** The same echo service on other files (an upgraded extension). */
+const v2 = (): DeviceServiceSpec => {
+  const v1 = echoHostServiceSpec();
+  const script = new TextDecoder().decode(v1.files["echo.mjs"]);
+  return { ...v1, files: { "echo.mjs": new TextEncoder().encode(`${script}\n// v2\n`) } };
+};
+
+describe("host device services", () => {
+  it("starts a host service from a tool call of the owner, without a command review record", async () => {
+    const review = vi.spyOn(k.app.get(CommandReviewService), "review");
+    const me = await newMember();
+    const m = await machineOf(me);
+    setFakeHostConsent(m.deviceId, KEY, true);
+    // the conversation has no device of its own: the tool chooses the owner's machine
+    const conv = await conversationOn(me, (await machineOf(me, { connect: false })).deviceId);
+    const r = await runTool(me, conv, { text: "hello host", deviceId: m.deviceId });
+    expect(r?.isError).not.toBe(true);
+    expect(r?.content).toBe("hello host");
+    // no command review ran, and none is recorded on the call
+    expect(review).not.toHaveBeenCalled();
+    expect(r?.review).toBeUndefined();
+    expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
+    const audits = await startAudits(m.deviceId);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ actor_account_id: me.accountId, org_id: orgId });
+    expect(audits[0]?.detail).toMatchObject({
+      deviceId: m.deviceId,
+      extension: EXT,
+      service: "echo-host",
+      digest: deviceServiceFilesDigest(echoHostServiceSpec().files),
+    });
+    expect(
+      await db
+        .selectFrom("audit_events")
+        .select("id")
+        .where("action", "=", "device.service_started")
+        .where("target", "=", m.deviceId)
+        .execute(),
+    ).toEqual([]);
+    // where it runs is recorded as state
+    expect(await placements(m.deviceId)).toEqual([
+      expect.objectContaining({
+        extension: EXT,
+        service: "echo-host",
+        digest: deviceServiceFilesDigest(echoHostServiceSpec().files),
+        stop_owed_at: null,
+      }),
+    ]);
+  });
+
+  it("starts a host service from a page action with a person scope", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    // no conversation exists: the page action names the device, the kernel names the person
+    const res = await me.req({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/ui/actions/${EXT}/host-echo-page`,
+      payload: { actionId: "run", payload: { deviceId, text: "from the page" } },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toEqual({ toast: { zh: "from the page", en: "from the page" } });
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
+    expect(await startAudits(deviceId)).toHaveLength(1);
+  });
+
+  it("refuses a person scope a tool handler builds or keeps past its page action", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const conv = await conversationOn(me, deviceId);
+    // a scope of plain strings (and a look-alike handle) built in the tool handler
+    const forged = await runTool(me, conv, { text: "x", deviceId, forge: "person" });
+    expect(forged?.content).toBe(`invalid_request: ${HOST_SCOPE_TEXT}`);
+    // a real handle, kept by the extension after its page action ended
+    const res = await me.req({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/ui/actions/${EXT}/host-echo-page`,
+      payload: { actionId: "run", payload: {} },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const kept = await runTool(me, conv, { text: "x", deviceId, forge: "kept" });
+    expect(kept?.content).toBe(`invalid_request: ${HOST_SCOPE_TEXT}`);
+    // a bare tool call context is not a scope either
+    expect(
+      (
+        await refusal(
+          access.ensureHostService(
+            CALLER,
+            callIn(conv, me.accountId) as unknown as DeviceToolScope,
+            echoHostServiceSpec(),
+          ),
+        )
+      ).code,
+    ).toBe("invalid_request");
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+  });
+
+  it("a call kept after its handler settled is refused", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const conv = await conversationOn(me, deviceId);
+    // the first call runs as it should; the extension keeps its context
+    expect((await runTool(me, conv, { text: "first", deviceId }))?.content).toBe("first");
+    await access.stopHostService(CALLER, person(me, deviceId), "echo-host");
+    // a later handler reuses the kept context: no longer live
+    const kept = await runTool(me, conv, { text: "x", deviceId, forge: "keptCall" });
+    expect(kept?.content).toBe(`invalid_request: ${HOST_SCOPE_TEXT}`);
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+  });
+
+  it("a call built from strings is refused", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const conv = await conversationOn(me, deviceId);
+    const built = await runTool(me, conv, { text: "x", deviceId, forge: "strings" });
+    expect(built?.content).toBe(`invalid_request: ${HOST_SCOPE_TEXT}`);
+    // a copy of a live call is not the live call either
+    const live = callIn(conv, me.accountId);
+    expect(
+      (
+        await refusal(
+          access.ensureHostService(CALLER, { call: { ...live }, deviceId }, echoHostServiceSpec()),
+        )
+      ).code,
+    ).toBe("invalid_request");
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+  });
+
+  it("a switch-off during a start still owes the stop", async () => {
+    const me = await newMember();
+    // the machine holds a host start until the test releases it
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    let entered: () => void = () => {};
+    const reached = new Promise<void>((r) => {
+      entered = r;
+    });
+    const { deviceId } = await machineOf(me, {
+      wrap: (h) => async (body) => {
+        const b = body as { op?: string; host?: boolean; ifRunning?: boolean };
+        if (b.op === "service.ensure" && b.host === true && b.ifRunning !== true) {
+          entered();
+          await held;
+        }
+        return h(body);
+      },
+    });
+    setFakeHostConsent(deviceId, KEY, true);
+    const configs = scoped(k.app.get(OrgExtensionConfigs));
+    try {
+      const start = access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec());
+      await reached;
+      // the switch-off commits while the machine is starting the service
+      await configs.put(orgId, EXT, { enabled: false }, ownerId);
+      release();
+      expect((await start).state).toBe("running");
+      // the stop the switch-off owed is delivered after the start: nothing keeps running
+      await waitFor(
+        async () => !fakeHostServiceRunning(deviceId, KEY),
+        30_000,
+        "host service stopped after the start",
+      );
+      await waitFor(
+        async () => (await placements(deviceId)).length === 0,
+        10_000,
+        "placement removed",
+      );
+    } finally {
+      release();
+      await configs.put(orgId, EXT, { enabled: true }, ownerId);
+    }
+  });
+
+  it("a switch-off held open across a start still stops the service", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const configs = scoped(k.app.get(OrgExtensionConfigs));
+    // the switch-off's transaction writes the org's row and marks placements (none yet), then
+    // stays open (as an uninstall that goes on removing other components does)
+    let commit: () => void = () => {};
+    const committing = new Promise<void>((r) => {
+      commit = r;
+    });
+    let written: () => void = () => {};
+    const switched = new Promise<void>((r) => {
+      written = r;
+    });
+    const switchOff = inOrg(() =>
+      k.app.get(TransactionHost).run(async () => {
+        await configs.put(orgId, EXT, { enabled: false }, ownerId);
+        written();
+        await committing;
+      }),
+    );
+    try {
+      await switched;
+      // the start reads the committed (still enabled) state at admission, then its recheck after
+      // the intent row waits for the open switch-off
+      const start = access
+        .ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec())
+        .then(
+          (st) => ({ ok: true as const, st }),
+          (e: unknown) => ({ ok: false as const, e }),
+        );
+      let settled = false;
+      void start.then(() => {
+        settled = true;
+      });
+      await waitFor(
+        async () =>
+          settled ||
+          Number(
+            (
+              await sql<{ n: string }>`SELECT count(*) AS n FROM pg_stat_activity
+                WHERE wait_event_type = 'Lock' AND query ILIKE '%extension_org_configs%'`.execute(
+                raw,
+              )
+            ).rows[0]?.n ?? 0,
+          ) > 0,
+        30_000,
+        "the start waits for the switch-off",
+      );
+      commit();
+      await switchOff;
+      const outcome = await start;
+      // refused (or, had it started, stopped): nothing runs with the extension off
+      if (!outcome.ok) expect((outcome.e as DeviceAccessError).code).toBe("capability_missing");
+      await waitFor(
+        async () => !fakeHostServiceRunning(deviceId, KEY),
+        30_000,
+        "nothing left running",
+      );
+      await waitFor(
+        async () => (await placements(deviceId)).length === 0,
+        10_000,
+        "no placement left",
+      );
+    } finally {
+      commit();
+      await switchOff.catch(() => {});
+      await configs.put(orgId, EXT, { enabled: true }, ownerId);
+    }
+  });
+
+  it("refuses host specs and host service names on the ordinary device service path", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const conv = await conversationOn(me, deviceId);
+    const call = callIn(conv, me.accountId);
+    // a host spec through ensureService, under a sandboxed service's name
+    expect(
+      (await refusal(access.ensureService(CALLER, call, { ...echoServiceSpec(), host: true })))
+        .code,
+    ).toBe("host_not_declared");
+    // a host service's name through ensureService and request
+    expect((await refusal(access.ensureService(CALLER, call, echoHostServiceSpec()))).code).toBe(
+      "host_not_declared",
+    );
+    expect(
+      (
+        await refusal(
+          access.request(CALLER, call, {
+            service: "echo-host",
+            body: new Uint8Array(1),
+            timeoutMs: 1000,
+          }),
+        )
+      ).code,
+    ).toBe("host_not_declared");
+    // and the kernel's own device service path refuses a host spec before the device
+    const services = scoped(k.app.get(DeviceServices));
+    expect(
+      (
+        await refusal(
+          services.ensure(
+            {
+              orgId,
+              deviceId,
+              holderConversationId: conv.conversationId,
+              actor: { accountId: me.accountId, conversationId: conv.conversationId },
+            },
+            { ...echoHostServiceSpec(), name: KEY },
+            AbortSignal.timeout(10_000),
+          ),
+        )
+      ).code,
+    ).toBe("host_not_declared");
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+  });
+
+  it("runs for an unattended automation", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const conv = await conversationOn(me, deviceId);
+    const at = { call: callIn(conv, me.accountId, {}, { unattended: true }), deviceId };
+    const st = await access.ensureHostService(CALLER, at, echoHostServiceSpec());
+    expect(st).toMatchObject({ name: "echo-host", state: "running" });
+    expect(await echo(at, "nobody watching")).toBe("nobody watching");
+  });
+
+  it("refuses a group-thread member who is not the owner", async () => {
+    const me = await newMember();
+    const other = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const conv = await conversationOn(me, deviceId);
+    // a run another member triggered in the owner's conversation
+    const call = callIn(conv, me.accountId, { accountId: other.accountId });
+    expect(
+      await refusal(access.ensureHostService(CALLER, { call, deviceId }, echoHostServiceSpec())),
+    ).toEqual({ code: "not_owner", message: HOST_NOT_OWNER_TEXT });
+    expect(await refusal(echo({ call, deviceId }, "x"))).toMatchObject({ code: "not_owner" });
+    // the call's word is not enough: the conversation must be the trigger account's own
+    const forged = callIn(conv, me.accountId, {
+      accountId: other.accountId,
+      ownerAccountId: other.accountId,
+    });
+    expect(
+      await refusal(
+        access.ensureHostService(CALLER, { call: forged, deviceId }, echoHostServiceSpec()),
+      ),
+    ).toEqual({ code: "not_owner", message: HOST_NOT_OWNER_TEXT });
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+    expect(await startAudits(deviceId)).toEqual([]);
+  });
+
+  it("refuses a shared or another person's device", async () => {
+    const me = await newMember();
+    const other = await newMember();
+    const theirs = (await machineOf(other)).deviceId;
+    setFakeHostConsent(theirs, KEY, true);
+    // a person scope naming another person's device
+    expect(
+      (await refusal(access.ensureHostService(CALLER, person(me, theirs), echoHostServiceSpec())))
+        .code,
+    ).toBe("not_personal_device");
+    // a tool call of the owner choosing someone else's device
+    const conv = await conversationOn(me, (await machineOf(me, { connect: false })).deviceId);
+    expect(
+      (
+        await refusal(
+          access.ensureHostService(
+            CALLER,
+            { call: callIn(conv, me.accountId), deviceId: theirs },
+            echoHostServiceSpec(),
+          ),
+        )
+      ).code,
+    ).toBe("not_personal_device");
+    // a handle of someone outside the org
+    const outsider = (
+      await accountsFor(db).createLocal({
+        login: `x-${randomUUID().slice(0, 8)}`,
+        password: PW,
+        displayName: "X",
+      })
+    ).id;
+    expect(
+      (
+        await refusal(
+          access.ensureHostService(
+            CALLER,
+            { person: issuePersonHandle(orgId, outsider), deviceId: theirs },
+            echoHostServiceSpec(),
+          ),
+        )
+      ).code,
+    ).toBe("not_personal_device");
+    expect(fakeHostServiceRunning(theirs, KEY)).toBe(false);
+  });
+
+  it("refuses when outside-sandbox work is off", async () => {
+    const me = await newMember();
+    // the machine's owner keeps running outside the sandbox off
+    const { deviceId } = await machineOf(me, { outsideSandbox: false });
+    setFakeHostConsent(deviceId, KEY, true);
+    const r = await refusal(
+      access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec()),
+    );
+    expect(r.code).toBe("host_gate_closed");
+    expect(r.message).toMatch(/outside the sandbox/);
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+    expect(await placements(deviceId)).toEqual([]);
+  });
+
+  it("refuses when the org caps project reach at paths, and the narrowing stops running ones", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const at = person(me, deviceId);
+    await access.ensureHostService(CALLER, at, echoHostServiceSpec());
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
+    try {
+      await putOrgReach("paths");
+      // the narrowing owed the stop of the running service in its own transaction
+      await waitFor(
+        async () => !fakeHostServiceRunning(deviceId, KEY),
+        30_000,
+        "host service stopped",
+      );
+      await waitFor(
+        async () => (await placements(deviceId)).length === 0,
+        10_000,
+        "placement removed",
+      );
+      for (const call of [
+        () => access.ensureHostService(CALLER, at, echoHostServiceSpec()),
+        () => echo(at, "x"),
+      ]) {
+        const r = await refusal(call());
+        expect(r.code).toBe("host_gate_closed");
+        expect(r.message).toMatch(/whole machine in reach/);
+      }
+      expect(await inOrg(() => k.app.get(HostServiceGate).refusal(orgId, deviceId))).toBe(
+        "reach_capped",
+      );
+      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+      expect(await placements(deviceId)).toEqual([]);
+    } finally {
+      await putOrgReach(null);
+    }
+    // the cap lifted: the gate opens again
+    expect(await access.ensureHostService(CALLER, at, echoHostServiceSpec())).toMatchObject({
+      state: "running",
+    });
+  });
+
+  it("an owner reach of paths alone does not close the gate", async () => {
+    const me = await newMember();
+    // the machine's owner confines sandboxed work to the project paths (its owner ceiling, as
+    // capybara-device says it in its hello) and allows running outside the sandbox: a narrowing
+    // of the sandbox's own reach on the machine, not a cap of the platform or the org
+    const { deviceId } = await machineOf(me, {
+      hello: { ownerCeiling: { outsideSandbox: true, network: "open", projectReach: "paths" } },
+    });
+    setFakeHostConsent(deviceId, KEY, true);
+    // the org says machine explicitly (the platform keeps its default, machine)
+    await putOrgReach("machine");
+    try {
+      expect(
+        await access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec()),
+      ).toMatchObject({ state: "running" });
+      // read once the device has run (its support known)
+      expect(await inOrg(() => k.app.get(HostServiceGate).refusal(orgId, deviceId))).toBeNull();
+      expect(await echo(person(me, deviceId), "owner paths")).toBe("owner paths");
+    } finally {
+      await putOrgReach(null);
+    }
+  });
+
+  it("narrowing the platform cap stops a running host service", async () => {
+    const me = await newMember();
+    const online = await machineOf(me);
+    const away = await machineOf(me);
+    for (const m of [online, away]) {
+      setFakeHostConsent(m.deviceId, KEY, true);
+      await access.ensureHostService(CALLER, person(me, m.deviceId), echoHostServiceSpec());
+      expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
+    }
+    // the second machine goes away (its host service keeps running on it)
+    const awayMachine = open.pop() as FakeDialInMachine;
+    await awayMachine.close();
+    await waitFor(
+      async () => (await redis.get(deviceLeaseKey(away.deviceId))) === null,
+      15_000,
+      "away machine released",
+    );
+    try {
+      await putPlatformReach("paths");
+      await waitFor(
+        async () => !fakeHostServiceRunning(online.deviceId, KEY),
+        30_000,
+        "host service stopped",
+      );
+      await waitFor(
+        async () => (await placements(online.deviceId)).length === 0,
+        10_000,
+        "placement removed",
+      );
+      const r = await refusal(
+        access.ensureHostService(CALLER, person(me, online.deviceId), echoHostServiceSpec()),
+      );
+      expect(r.code).toBe("host_gate_closed");
+      expect(r.message).toMatch(/whole machine in reach/);
+      // the away machine's stop stays owed, and reaches it when it connects again
+      expect(fakeHostServiceRunning(away.deviceId, KEY)).toBe(true);
+      expect(await placements(away.deviceId)).toEqual([
+        expect.objectContaining({ stop_owed_at: expect.any(Date) }),
+      ]);
+      await connect(away);
+      await waitFor(
+        async () => !fakeHostServiceRunning(away.deviceId, KEY),
+        30_000,
+        "owed stop delivered on reconnect",
+      );
+      await waitFor(
+        async () => (await placements(away.deviceId)).length === 0,
+        10_000,
+        "owed placement removed",
+      );
+    } finally {
+      await putPlatformReach(null);
+    }
+  });
+
+  for (const level of ["platform", "org"] as const)
+    it(`${level} outside-sandbox off stops a running host service`, async () => {
+      const me = await newMember();
+      const { deviceId } = await machineOf(me);
+      setFakeHostConsent(deviceId, KEY, true);
+      const at = person(me, deviceId);
+      await access.ensureHostService(CALLER, at, echoHostServiceSpec());
+      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
+      const set = level === "platform" ? putPlatformOutside : putOrgOutside;
+      try {
+        await set("off");
+        // the switch-off owed the stop of the running service in its own transaction
+        await waitFor(
+          async () => !fakeHostServiceRunning(deviceId, KEY),
+          30_000,
+          "host service stopped",
+        );
+        await waitFor(
+          async () => (await placements(deviceId)).length === 0,
+          10_000,
+          "placement removed",
+        );
+        const r = await refusal(access.ensureHostService(CALLER, at, echoHostServiceSpec()));
+        expect(r.code).toBe("host_gate_closed");
+        expect(r.message).toMatch(/outside the sandbox/);
+      } finally {
+        await set(null);
+      }
+    });
+
+  it("a stop owed while the delivery job runs is still delivered", async () => {
+    const me = await newMember();
+    // the first machine holds its first stop until the test releases it
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    let entered: () => void = () => {};
+    const reached = new Promise<void>((r) => {
+      entered = r;
+    });
+    let first = true;
+    const slow = await machineOf(me, {
+      wrap: (h) => async (body) => {
+        if ((body as { op?: string }).op === "service.stop" && first) {
+          first = false;
+          entered();
+          await held;
+        }
+        return h(body);
+      },
+    });
+    const other = await machineOf(me);
+    for (const m of [slow, other]) setFakeHostConsent(m.deviceId, KEY, true);
+    await access.ensureHostService(CALLER, person(me, slow.deviceId), echoHostServiceSpec());
+    try {
+      // the first narrowing's delivery reads the slow machine's owed stop and waits on it
+      await putOrgReach("paths");
+      await reached;
+      // meanwhile the cap is lifted, the other machine starts the service, and the org narrows
+      // again: the same narrowing owes a second delivery while the first one still runs
+      await putOrgReach(null);
+      await access.ensureHostService(CALLER, person(me, other.deviceId), echoHostServiceSpec());
+      expect(fakeHostServiceRunning(other.deviceId, KEY)).toBe(true);
+      await putOrgReach("paths");
+      // the first delivery read its rows before this mark: the second one is a job of its own
+      // (the maintenance worker may run it only after the first finishes)
+      release();
+      for (const m of [slow, other]) {
+        await waitFor(
+          async () => !fakeHostServiceRunning(m.deviceId, KEY),
+          30_000,
+          "host service stopped",
+        );
+        await waitFor(
+          async () => (await placements(m.deviceId)).length === 0,
+          10_000,
+          "placement removed",
+        );
+      }
+    } finally {
+      release();
+      await putOrgReach(null);
+    }
+  });
+
+  it("a reach narrowing held open across a start refuses it", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    // the narrowing's transaction holds the org's authority lock, writes the cap and owes the
+    // stops of the running host services (none yet), then stays open
+    let commit: () => void = () => {};
+    const committing = new Promise<void>((r) => {
+      commit = r;
+    });
+    let written: () => void = () => {};
+    const narrowed = new Promise<void>((r) => {
+      written = r;
+    });
+    const narrowing = inOrg(() =>
+      k.app.get(TransactionHost).run(async () => {
+        await k.app.get(PermissionCeilingWrites).lock({ orgId }, "org");
+        await k.app
+          .get(OrgSettingsService)
+          .updateSecurityCeilingsLocked(
+            orgId,
+            { projectReach: "paths" },
+            ownerId,
+            undefined,
+            false,
+            undefined,
+          );
+        written();
+        await committing;
+      }),
+    );
+    try {
+      await narrowed;
+      const start = access
+        .ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec())
+        .then(
+          (st) => ({ ok: true as const, st }),
+          (e: unknown) => ({ ok: false as const, e }),
+        );
+      let settled = false;
+      void start.then(() => {
+        settled = true;
+      });
+      // the admission's gate read waits for the open narrowing (its shared authority lock)
+      await waitFor(
+        async () =>
+          settled ||
+          Number(
+            (
+              await sql<{ n: string }>`SELECT count(*) AS n FROM pg_stat_activity
+                WHERE wait_event_type = 'Lock' AND wait_event = 'advisory'`.execute(raw)
+            ).rows[0]?.n ?? 0,
+          ) > 0,
+        30_000,
+        "the start waits for the narrowing",
+      );
+      expect(settled).toBe(false);
+      commit();
+      await narrowing;
+      const outcome = await start;
+      expect(outcome.ok).toBe(false);
+      expect((outcome as { e: DeviceAccessError }).e.code).toBe("host_gate_closed");
+      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+      expect(await placements(deviceId)).toEqual([]);
+    } finally {
+      commit();
+      await narrowing.catch(() => {});
+      await putOrgReach(null);
+    }
+  });
+
+  it("refuses an undeclared service or a spec that is not a host spec", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const at = person(me, deviceId);
+    // echo is a device service, not a host service
+    expect(
+      (
+        await refusal(
+          access.ensureHostService(CALLER, at, { ...echoHostServiceSpec(), name: "echo" }),
+        )
+      ).code,
+    ).toBe("host_not_declared");
+    const { host: _host, ...sandboxed } = echoHostServiceSpec();
+    expect((await refusal(access.ensureHostService(CALLER, at, sandboxed))).code).toBe(
+      "host_not_declared",
+    );
+    expect(
+      (
+        await refusal(
+          access.ensureHostService(CALLER, at, { ...echoHostServiceSpec(), env: { A: "1" } }),
+        )
+      ).code,
+    ).toBe("invalid_request");
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+  });
+
+  it("reports host_consent_missing with the allow command, and starts after consent", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    const at = person(me, deviceId);
+    expect(await refusal(access.ensureHostService(CALLER, at, echoHostServiceSpec()))).toEqual({
+      code: "host_consent_missing",
+      message: ALLOW_TEXT,
+    });
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+    // a start refused before anything ran leaves no placement
+    expect(await placements(deviceId)).toEqual([]);
+    // the owner runs the command on the machine: it allows the files the start asked for
+    setFakeHostConsent(deviceId, KEY, true);
+    expect(await access.ensureHostService(CALLER, at, echoHostServiceSpec())).toMatchObject({
+      name: "echo-host",
+      state: "running",
+    });
+    expect(await echo(at, "allowed")).toBe("allowed");
+  });
+
+  it("asks again after an upgrade changes the files", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    const at = person(me, deviceId);
+    await refusal(access.ensureHostService(CALLER, at, echoHostServiceSpec()));
+    setFakeHostConsent(deviceId, KEY, true);
+    const first = await access.ensureHostService(CALLER, at, echoHostServiceSpec());
+    expect(first.state).toBe("running");
+    // the consent was for the old files: the new ones need it again, the old process keeps running
+    expect(await refusal(access.ensureHostService(CALLER, at, v2()))).toEqual({
+      code: "host_consent_missing",
+      message: ALLOW_TEXT,
+    });
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
+    // the old process is still placed
+    expect(await placements(deviceId)).toHaveLength(1);
+    setFakeHostConsent(deviceId, KEY, true);
+    const second = await access.ensureHostService(CALLER, at, v2());
+    expect(second.state).toBe("running");
+    expect(second.filesDigest).toBe(deviceServiceFilesDigest(v2().files));
+    expect(
+      (await startAudits(deviceId)).map((a) => (a.detail as { digest: string }).digest),
+    ).toEqual([
+      deviceServiceFilesDigest(echoHostServiceSpec().files),
+      deviceServiceFilesDigest(v2().files),
+    ]);
+  });
+
+  it("stops the host service when the extension is switched off in the org", async () => {
+    const me = await newMember();
+    const online = await machineOf(me);
+    const away = await machineOf(me);
+    for (const m of [online, away]) {
+      setFakeHostConsent(m.deviceId, KEY, true);
+      await access.ensureHostService(CALLER, person(me, m.deviceId), echoHostServiceSpec());
+      expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
+    }
+    // the second machine goes away (its host service keeps running on it)
+    const awayMachine = open.pop() as FakeDialInMachine;
+    await awayMachine.close();
+    await waitFor(
+      async () => (await redis.get(deviceLeaseKey(away.deviceId))) === null,
+      15_000,
+      "away machine released",
+    );
+    const configs = scoped(k.app.get(OrgExtensionConfigs));
+    await configs.put(orgId, EXT, { enabled: false }, ownerId);
+    try {
+      await waitFor(
+        async () => !fakeHostServiceRunning(online.deviceId, KEY),
+        30_000,
+        "host service stopped",
+      );
+      await waitFor(
+        async () => (await placements(online.deviceId)).length === 0,
+        10_000,
+        "placement removed",
+      );
+      // further calls are refused
+      const at = person(me, online.deviceId);
+      expect((await refusal(echo(at, "x"))).code).toBe("capability_missing");
+      expect(
+        (await refusal(access.ensureHostService(CALLER, at, echoHostServiceSpec()))).code,
+      ).toBe("capability_missing");
+      // the away machine's stop stays owed, and reaches it when it connects again
+      expect(fakeHostServiceRunning(away.deviceId, KEY)).toBe(true);
+      expect(await placements(away.deviceId)).toEqual([
+        expect.objectContaining({ stop_owed_at: expect.any(Date) }),
+      ]);
+      await connect(away);
+      await waitFor(
+        async () => !fakeHostServiceRunning(away.deviceId, KEY),
+        30_000,
+        "owed stop delivered on reconnect",
+      );
+      await waitFor(
+        async () => (await placements(away.deviceId)).length === 0,
+        10_000,
+        "owed placement removed",
+      );
+    } finally {
+      await configs.put(orgId, EXT, { enabled: true }, ownerId);
+    }
+  });
+
+  it("writes device.host_service.started once per process", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const at = person(me, deviceId);
+    const a = await access.ensureHostService(CALLER, at, echoHostServiceSpec());
+    // running on these files: found, not started again
+    const [b, c] = await Promise.all([
+      access.ensureHostService(CALLER, at, echoHostServiceSpec()),
+      access.ensureHostService(CALLER, at, echoHostServiceSpec()),
+    ]);
+    expect(b.startedAt).toBe(a.startedAt);
+    expect(c.startedAt).toBe(a.startedAt);
+    expect(await startAudits(deviceId)).toHaveLength(1);
+    // stopped (its placement goes with it) and started again: a new process, a new row
+    await access.stopHostService(CALLER, at, "echo-host");
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+    expect(await placements(deviceId)).toEqual([]);
+    // the fake's start times are milliseconds: the next start must not share one
+    await waitFor(async () => Date.now() > Date.parse(a.startedAt as string), 1_000, "clock", 1);
+    const d = await access.ensureHostService(CALLER, at, echoHostServiceSpec());
+    const audits = await startAudits(deviceId);
+    expect(audits).toHaveLength(2);
+    expect(audits.map((x) => (x.detail as { startedAt: string }).startedAt)).toEqual([
+      a.startedAt,
+      d.startedAt,
+    ]);
+  });
+
+  it("personalDevices lists only the person's personal devices with readiness", async () => {
+    const me = await newMember();
+    const other = await newMember();
+    const ready = (await machineOf(me)).deviceId;
+    const closed = (await machineOf(me, { outsideSandbox: false })).deviceId;
+    const offline = (await machineOf(me, { connect: false })).deviceId;
+    await machineOf(other);
+    const list = async () =>
+      new Map(
+        (await access.personalDevices(CALLER, { orgId, accountId: me.accountId })).map((d) => [
+          d.deviceId,
+          d,
+        ]),
+      );
+    let byId = await list();
+    expect([...byId.keys()].sort()).toEqual([ready, closed, offline].sort());
+    // before a device has run, the machine's own setting is not known: null, never false
+    for (const id of [ready, closed, offline])
+      expect(byId.get(id)).toMatchObject({ hostServices: null, outsideSandbox: null });
+    expect(byId.get(ready)).toMatchObject({ online: true });
+    expect(byId.get(offline)).toMatchObject({ online: false });
+    for (const d of byId.values()) expect(typeof d.name).toBe("string");
+    // once each machine ran, its setting is known
+    setFakeHostConsent(ready, KEY, true);
+    await access.ensureHostService(CALLER, person(me, ready), echoHostServiceSpec());
+    expect(
+      (await refusal(access.ensureHostService(CALLER, person(me, closed), echoHostServiceSpec())))
+        .code,
+    ).toBe("host_gate_closed");
+    byId = await list();
+    expect(byId.get(ready)).toMatchObject({ outsideSandbox: true });
+    expect(byId.get(closed)).toMatchObject({ outsideSandbox: false });
+    // someone outside the org has none
+    expect(await access.personalDevices(CALLER, { orgId, accountId: randomUUID() })).toEqual([]);
+  });
+});
+
+/** Starts the host service on a connected machine of a new member's; the member and machine. */
+async function running(opts: { wrap?: (h: Handler) => Handler } = {}) {
+  const me = await newMember();
+  const m = await machineOf(me, opts);
+  setFakeHostConsent(m.deviceId, KEY, true);
+  await access.ensureHostService(CALLER, person(me, m.deviceId), echoHostServiceSpec());
+  expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
+  return { me, m, machine: open[open.length - 1] as FakeDialInMachine };
+}
+
+/**
+ * Spies on the owed stop delivery: each call first records the device's placements as the job
+ * finds them (whether the change marked them owed), then delivers.
+ */
+function spyOnDelivery(deviceId: string) {
+  const host = k.app.get(HostServiceAccess);
+  const seen: Awaited<ReturnType<typeof placements>>[] = [];
+  const deliver = host.deliverOwedStops.bind(host);
+  vi.spyOn(host, "deliverOwedStops").mockImplementation(async (data) => {
+    if (data.deviceId === deviceId || data.deviceId === undefined)
+      seen.push(await placements(deviceId));
+    return deliver(data);
+  });
+  return seen;
+}
+
+describe("owed host service stops", () => {
+  it("a machine that stays connected gets a stop whose delivery job ran out of retries", async () => {
+    let failing = true;
+    let stopsTried = 0;
+    const { m } = await running({
+      wrap: (h) => async (body) => {
+        if ((body as { op?: string }).op === "service.stop") {
+          stopsTried++;
+          if (failing) throw new Error("the machine could not stop it");
+        }
+        return h(body);
+      },
+    });
+    const queue = k.app.get<Queue>(getQueueToken(MAINTENANCE_QUEUE_NAME));
+    try {
+      await putOrgReach("paths");
+      // the delivery job reaches the machine, fails and waits for its retry
+      await waitFor(async () => stopsTried > 0, 30_000, "stop tried");
+      let removed = 0;
+      await waitFor(
+        async () => {
+          for (const job of await queue.getJobs(["delayed", "waiting"])) {
+            if (job.name !== HOST_SERVICES_STOP_JOB) continue;
+            // its retries ran out: the queue drops it (removeOnFail), the row stays owed
+            await job.remove().then(
+              () => removed++,
+              () => {},
+            );
+          }
+          return removed > 0;
+        },
+        30_000,
+        "delivery job dropped",
+      );
+      expect(await queue.getJobs(["delayed", "waiting", "active"])).not.toContainEqual(
+        expect.objectContaining({ name: HOST_SERVICES_STOP_JOB }),
+      );
+      expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
+      expect(await placements(m.deviceId)).toEqual([
+        expect.objectContaining({ stop_owed_at: expect.any(Date) }),
+      ]);
+      // nothing else owes it while the machine stays connected: only the sweep, once the stop
+      // has been owed long enough
+      failing = false;
+      const sweep = k.app.get(HostServiceStopSweepJob);
+      await db
+        .updateTable("device_host_services")
+        .set({ stop_owed_at: sql<Date>`stop_owed_at - interval '20 minutes'` })
+        .where("device_id", "=", m.deviceId)
+        .execute();
+      expect(await sweep.runOnce()).toBeGreaterThanOrEqual(1);
+      await waitFor(
+        async () => !fakeHostServiceRunning(m.deviceId, KEY),
+        30_000,
+        "host service stopped",
+      );
+      await waitFor(
+        async () => (await placements(m.deviceId)).length === 0,
+        10_000,
+        "placement removed",
+      );
+    } finally {
+      failing = false;
+      await putOrgReach(null);
+    }
+  });
+
+  it("the sweep leaves an away machine's owed stop to its next connect", async () => {
+    const { m, machine } = await running();
+    await machine.close();
+    open.pop();
+    await waitFor(
+      async () => (await redis.get(deviceLeaseKey(m.deviceId))) === null,
+      15_000,
+      "machine released",
+    );
+    await db
+      .updateTable("device_machines")
+      .set({ last_seen_at: sql<Date>`now() - interval '1 hour'` })
+      .where("device_id", "=", m.deviceId)
+      .execute();
+    await db
+      .updateTable("device_host_services")
+      .set({ stop_owed_at: sql<Date>`now() - interval '20 minutes'` })
+      .where("device_id", "=", m.deviceId)
+      .execute();
+    const seen = spyOnDelivery(m.deviceId);
+    await k.app.get(HostServiceStopSweepJob).runOnce();
+    // no delivery of this device was owed: it is owed on the machine's next connect
+    expect(seen).toEqual([]);
+    await connect(m);
+    await waitFor(
+      async () => !fakeHostServiceRunning(m.deviceId, KEY),
+      30_000,
+      "owed stop delivered on reconnect",
+    );
+  });
+
+  it("an extension disabled on the deployment stops its host services in every org", async () => {
+    const { m } = await running();
+    const seen = spyOnDelivery(m.deviceId);
+    // the deployment-wide owe ExtensionAdminOps.setState("disabled") makes in its transaction
+    // (the fixture is config-loaded, so it has no install row to disable)
+    await k.app
+      .get(TransactionHost)
+      .run(() =>
+        oweHostServicesStop(k.app.get(KernelDb).db, k.app.get(OutboxService), { extension: EXT }),
+      );
+    await waitFor(
+      async () => !fakeHostServiceRunning(m.deviceId, KEY),
+      30_000,
+      "host service stopped",
+    );
+    await waitFor(
+      async () => (await placements(m.deviceId)).length === 0,
+      10_000,
+      "placement removed",
+    );
+    // the platform-scoped job (no org) found the row owed and stopped it in the device's org
+    expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
+    expect(vi.mocked(k.app.get(HostServiceAccess).deliverOwedStops)).toHaveBeenCalledWith({
+      extension: EXT,
+    });
+  });
+
+  it("deleting the device owes its host services' stop and closes its machine", async () => {
+    const { me, m, machine } = await running();
+    const seen = spyOnDelivery(m.deviceId);
+    const res = await me.req({
+      method: "DELETE",
+      url: `/api/v1/orgs/${orgId}/devices/${m.deviceId}`,
+    });
+    expect(res.statusCode, res.body).toBe(202);
+    // the deletion's transaction marked the placement owed and owed its delivery
+    await waitFor(async () => seen.length > 0, 30_000, "delivery owed");
+    expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
+    // the machine is closed as deleted, and the delivery settles the placement of the deleted
+    // device: capybara-device stops every host service at that terminal close (packages/device,
+    // "start: the program's end stops host services")
+    expect((await machine.closed).reason).toMatch(/deleted/);
+    await waitFor(
+      async () => (await placements(m.deviceId)).length === 0,
+      10_000,
+      "placement settled",
+    );
+  });
+
+  it("removing the person from the org owes their host services' stop", async () => {
+    const { me, m } = await running();
+    const seen = spyOnDelivery(m.deviceId);
+    const res = await (await session(k, "owner"))({
+      method: "DELETE",
+      url: `/api/v1/orgs/${orgId}/members/${me.accountId}`,
+    });
+    expect(res.statusCode, res.body).toBe(204);
+    await waitFor(async () => seen.length > 0, 30_000, "delivery owed");
+    expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
+    await waitFor(
+      async () => (await placements(m.deviceId)).length === 0,
+      10_000,
+      "placement settled",
+    );
+  });
+
+  it("disabling the account stops their host services while the machine is connected", async () => {
+    const { me, m } = await running();
+    const seen = spyOnDelivery(m.deviceId);
+    const res = await (await superAdmin())({
+      method: "PATCH",
+      url: `/api/v1/admin/accounts/${me.accountId}`,
+      payload: { status: "disabled" },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    await waitFor(async () => seen.length > 0, 30_000, "delivery owed");
+    expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
+    await waitFor(
+      async () => !fakeHostServiceRunning(m.deviceId, KEY),
+      30_000,
+      "host service stopped",
+    );
+    await waitFor(
+      async () => (await placements(m.deviceId)).length === 0,
+      10_000,
+      "placement removed",
+    );
+  });
+
+  it("disabling the account keeps the stop owed while the machine is away", async () => {
+    const { me, m, machine } = await running();
+    await machine.close();
+    open.pop();
+    await waitFor(
+      async () => (await redis.get(deviceLeaseKey(m.deviceId))) === null,
+      15_000,
+      "machine released",
+    );
+    const host = k.app.get(HostServiceAccess);
+    const deliver = host.deliverOwedStops.bind(host);
+    let delivered = 0;
+    vi.spyOn(host, "deliverOwedStops").mockImplementation(async (data) => {
+      try {
+        return await deliver(data);
+      } finally {
+        if (data.deviceId === m.deviceId) delivered++;
+      }
+    });
+    const res = await (await superAdmin())({
+      method: "PATCH",
+      url: `/api/v1/admin/accounts/${me.accountId}`,
+      payload: { status: "disabled" },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    await waitFor(async () => delivered > 0, 30_000, "delivery tried");
+    // the device is not deleted and no machine confirmed the stop: the row stays owed (its
+    // program stops the service itself when its next connect is refused)
+    expect(await placements(m.deviceId)).toEqual([
+      expect.objectContaining({ stop_owed_at: expect.any(Date) }),
+    ]);
+  });
+
+  it("refuses an extension from an org-owned catalog item", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const itemId = randomUUID();
+    await db
+      .insertInto("catalog_items")
+      .values({
+        id: itemId,
+        name: EXT,
+        package_name: `@acme/plugin-${EXT}`,
+        publisher: "Acme",
+        description: "d",
+        latest_version: "1.0.0",
+        policy: "allow",
+        owner_org_id: orgId,
+      })
+      .execute();
+    await db
+      .insertInto("extension_catalog_sources")
+      .values({ plugin: EXT, item_id: itemId })
+      .execute();
+    try {
+      const r = await refusal(
+        access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec()),
+      );
+      expect(r.code).toBe("host_not_declared");
+      expect(r.message).toMatch(/organization's own plugin/);
+      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+      expect(await placements(deviceId)).toEqual([]);
+    } finally {
+      await db.deleteFrom("extension_catalog_sources").where("item_id", "=", itemId).execute();
+      await db.deleteFrom("catalog_items").where("id", "=", itemId).execute();
+    }
+  });
+});

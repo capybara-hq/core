@@ -4,6 +4,7 @@ import { TemplateConnectorsQueueModule } from "../catalog/template-connector-job
 import { ChannelsModule } from "../channels/channels.module.js";
 import { PromptSuggestionsModule } from "../conversations/prompt-suggestions.js";
 import { TitlesModule } from "../conversations/titles.js";
+import { DeviceServiceEventsModule } from "../device-access/service-events.js";
 import { ErasureModule } from "../erasure/erasure.module.js";
 import { EvalsModule } from "../evals/evals.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
@@ -64,6 +65,8 @@ import { AdminUsageService } from "./usage.service.js";
     ConnectorToolsQueueModule,
     ToolWatchQueueModule,
     TemplateConnectorsQueueModule,
+    // the device service events queue the overview counts
+    DeviceServiceEventsModule,
     // the price table of the usage aggregate
     ModelsModule,
   ],

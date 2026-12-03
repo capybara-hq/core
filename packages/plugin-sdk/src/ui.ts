@@ -1,4 +1,5 @@
 import type { Locale } from "./cards.js";
+import type { DevicePersonHandle } from "./ctx.js";
 import { type FormAnswer, type InputForm, validateInputForm } from "./tool.js";
 import type { CompactForm, UiSlotId, UiSlotScope } from "./ui-slots.js";
 import { isHttpUrl } from "./url.js";
@@ -564,7 +565,13 @@ export interface UiActionInput {
 }
 
 /** An action of an org-scope view. */
-export interface UiOrgActionArgs extends UiOrgRenderArgs, UiActionInput {}
+export interface UiOrgActionArgs extends UiOrgRenderArgs, UiActionInput {
+  /**
+   * The person the action runs for, for `ctx.deviceAccess` host service calls
+   * (`DevicePersonScope`): valid only while this handler runs.
+   */
+  person: DevicePersonHandle;
+}
 /** An action of a `platform.page` view. */
 export interface UiPlatformActionArgs extends UiPlatformRenderArgs, UiActionInput {}
 /**
@@ -581,7 +588,10 @@ export interface UiQueryInput {
 }
 
 /** A query of an org-scope component. */
-export interface UiOrgQueryArgs extends UiOrgRenderArgs, UiQueryInput {}
+export interface UiOrgQueryArgs extends UiOrgRenderArgs, UiQueryInput {
+  /** The person the query runs for (as {@link UiOrgActionArgs.person}). */
+  person: DevicePersonHandle;
+}
 /** A query of a `platform.page` component. */
 export interface UiPlatformQueryArgs extends UiPlatformRenderArgs, UiQueryInput {}
 /**

@@ -3520,6 +3520,7 @@
       "clientItem": "在浏览器中运行插件代码",
       "loopbackItem": "设备上的本地端口（回环）",
       "siteAccessItem": "经批准的网站操作",
+      "hostServiceItem": "在主人的电脑上以沙箱外方式运行 {service}",
       "added": "新增的权限",
       "removed": "减少的权限",
       "none": "没有声明任何权限。",
@@ -3542,6 +3543,7 @@
         "push_provider": "用平台的凭据发送推送通知",
         "device_access": "在会话的设备里运行自己的常驻服务",
         "device_loopback_ports": "其设备服务可被授权访问本人设备上的本地端口",
+        "device_host_service": "其设备服务可在本人的电脑上以沙箱外方式运行",
         "device_site_access": "其设备服务可请求运行脚本或读写网站数据，由对话的权限配置决定是否批准"
       },
       "warnings": "迁移警告",

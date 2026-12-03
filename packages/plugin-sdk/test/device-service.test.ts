@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEVICE_SERVICE_EVENT_SOCKET_ENV,
   DEVICE_SERVICE_FILES_DIGEST_VECTOR,
   DEVICE_SERVICE_MAX_MESSAGE,
   DEVICE_SERVICE_RESTORE_MAX_AGE_MS,
@@ -8,12 +9,14 @@ import {
   DEVICE_SERVICE_STATE_ENV,
   deviceServiceFilesDigest,
   encodeConversationDeleted,
+  encodeServiceEventFrame,
   encodeServiceMessage,
   encodeViewerContext,
   isRollCheck,
   parseConversationDeleted,
   parseLoopbackPorts,
   parseRollCheck,
+  parseServiceEventFrame,
   parseViewerContext,
   SERVICE_CONNECTION_KINDS,
   ServiceMessageDecoder,
@@ -217,5 +220,26 @@ describe("parseLoopbackPorts", () => {
         "p",
       ),
     ).toHaveLength(32);
+  });
+});
+
+describe("service event frames", () => {
+  const encodeRaw = (v: unknown) =>
+    encodeServiceMessage(new TextEncoder().encode(JSON.stringify(v)));
+
+  it("names the event socket variable", () => {
+    expect(DEVICE_SERVICE_EVENT_SOCKET_ENV).toBe("CAPYBARA_SERVICE_EVENT_SOCKET");
+  });
+  it("round-trips a service event frame", () => {
+    const f = encodeServiceEventFrame({ seq: 7, body: new Uint8Array([1, 2]) });
+    expect(parseServiceEventFrame(f)).toEqual({ seq: 7, body: new Uint8Array([1, 2]) });
+  });
+  it("refuses a frame with a negative seq", () => {
+    expect(parseServiceEventFrame(encodeRaw({ seq: -1, body: "" }))).toBeNull();
+  });
+  it("refuses a non-integer seq, a bad body and a wrong length", () => {
+    expect(parseServiceEventFrame(encodeRaw({ seq: 1.5, body: "" }))).toBeNull();
+    expect(parseServiceEventFrame(encodeRaw({ seq: 1, body: "!!" }))).toBeNull();
+    expect(parseServiceEventFrame(new Uint8Array([0, 0, 0, 9, 1]))).toBeNull();
   });
 });

@@ -1502,6 +1502,54 @@ export interface DeviceSiteGrantsTable {
   revoked_at: TsNullable;
 }
 
+/**
+ * 0222: a host device service running, or being started, on a personal machine (intent first,
+ * deleted on a confirmed stop); `stop_owed_at` marks a stop the kernel owes until the machine
+ * confirms it.
+ */
+export interface DeviceHostServicesTable {
+  org_id: string;
+  device_id: string;
+  extension: string;
+  /** The service's name as the extension declares it (the provider's id is `<extension>.<service>`). */
+  service: string;
+  /** The files digest last started (null before the first confirmed start). */
+  digest: ColumnType<string | null, string | null | undefined, string | null>;
+  started_at: TsNullable;
+  stop_owed_at: TsNullable;
+  created_at: Ts;
+}
+
+/**
+ * 0223: an event a host device service emitted (`ctx.devices.serviceEvent`), delivered in `seq`
+ * order per (device, extension, service) to the extension's `onServiceEvent` handler;
+ * `delivered_at` is set once delivered or dropped.
+ */
+export interface DeviceServiceEventsTable {
+  org_id: string;
+  device_id: string;
+  extension: string;
+  /** The service's name as the extension declares it (the provider's id is `<extension>.<service>`). */
+  service: string;
+  /** The device's sequence number of the event (from 1, per device and service). */
+  seq: Int8;
+  body: Buffer;
+  created_at: Ts;
+  delivered_at: TsNullable;
+  /** Set when the sweep found the event's delivery stalled and owed it again. */
+  stalled_at: TsNullable;
+}
+
+/** 0223: the last seq delivered per (device, extension, service); never swept. */
+export interface DeviceServiceEventCursorsTable {
+  org_id: string;
+  device_id: string;
+  extension: string;
+  service: string;
+  delivered_seq: Int8;
+  updated_at: Ts;
+}
+
 /** 0088_environments.sql, renamed in 0105: the device a member's new conversations use by default. */
 export interface DeviceDefaultsTable {
   org_id: string;
@@ -2351,6 +2399,9 @@ export interface KernelDatabase {
   device_conversation_notices: DeviceConversationNoticesTable;
   device_loopback_grants: DeviceLoopbackGrantsTable;
   device_site_grants: DeviceSiteGrantsTable;
+  device_host_services: DeviceHostServicesTable;
+  device_service_events: DeviceServiceEventsTable;
+  device_service_event_cursors: DeviceServiceEventCursorsTable;
   background_tasks: BackgroundTasksTable;
   automations: AutomationsTable;
   automation_runs: AutomationRunsTable;

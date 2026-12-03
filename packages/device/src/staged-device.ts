@@ -1,6 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import {
   DEFAULT_SANDBOX_ROOTS,
   FileSystemGoneError,
@@ -34,6 +34,12 @@ import { issueOwnerReport } from "./owner-report.js";
 import type { PolicyStore } from "./policy-store.js";
 import { recordProjectRoot, reportedSharedProjectRoots } from "./project-roots.js";
 import { policySummary, type StagedOwnerPolicy } from "./server-ops.js";
+import { HostConsentStore } from "./services/host-consent.js";
+import {
+  hostServiceLauncher,
+  loginEnvironment,
+  sweepHostLeftovers,
+} from "./services/host-launcher.js";
 import {
   defaultInstallCacheRoot,
   InstallCache,
@@ -43,6 +49,8 @@ import { macServiceLauncher } from "./services/mac-launcher.js";
 import {
   ServiceSupervisor,
   serviceCodeRoot,
+  serviceHostInstallRoot,
+  serviceHostRoot,
   serviceInstallRoot,
   serviceRoot,
 } from "./services/supervisor.js";
@@ -51,6 +59,9 @@ import type { Credential } from "./state.js";
 import { PROGRAM_VERSION } from "./version.js";
 
 export { HOST_PYTHON };
+
+/** The directory in a connection's state directory recording its running host processes. */
+export const HOST_RECORD_DIR = "host-services-run";
 
 /** The interpreter a docker-mode device's helpers run with: the pinned image's. */
 const IMAGE_PYTHON = "/usr/bin/python3";
@@ -145,6 +156,8 @@ export interface StagedDeviceOptions {
   /** The image id (`sha256:…`) the docker-mode device's running container was created from. */
   containerImageDigest?: (containerName: string, signal: AbortSignal) => Promise<string>;
   startWorker?: (request: MacWorkerRequest, signal: AbortSignal) => Promise<MacWorkerHandle>;
+  /** The owner's login environment host services start with (default: {@link loginEnvironment}). */
+  hostLoginEnv?: () => Promise<Record<string, string>>;
   linux?: LinuxBackendDependencies;
   backendDependencies?: Pick<LinuxBackendDependencies, "now" | "watch">;
 }
@@ -182,7 +195,11 @@ export interface StagedDevice {
    * settled when `signal` aborts reports `cancel-pending`.
    */
   cancelOwners(signal: AbortSignal): Promise<OwnedStop[]>;
-  /** Releases what construction acquired (a stop before the program connected). */
+  /**
+   * The program's end: stops every service, host services included, and releases what
+   * construction acquired. `start` calls it on every end for good (a stop before the program
+   * connected, and every terminal end of the connection), never on a network loss.
+   */
   dispose(): Promise<void>;
 }
 
@@ -281,8 +298,9 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     binding: StoredBinding,
   ): Promise<MacOperationBackend> => {
     const runtimeHash = binding.runtimeIdentity.runtimeHash;
-    // a new generation's backend: no service keeps the old generation's runtime or grant
-    await services.stopAll(AbortSignal.timeout(30_000));
+    // a new generation's backend: no sandboxed service keeps the old generation's runtime or
+    // grant (a host service has neither and keeps running)
+    await services.stopAll({ includeHost: false, signal: AbortSignal.timeout(30_000) });
     const options: MacOperationBackendOptions = {
       deviceId: cred.deviceId,
       instanceGeneration: binding.instanceGeneration,
@@ -304,6 +322,8 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         serviceRoot(resolve(cred.dir)),
         serviceCodeRoot(resolve(cred.dir)),
         serviceInstallRoot(resolve(cred.dir)),
+        serviceHostRoot(resolve(cred.dir)),
+        serviceHostInstallRoot(resolve(cred.dir)),
         installCache.root,
       ],
     };
@@ -383,10 +403,34 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         signal,
       ),
   });
+  // a host service runs outside the sandbox as the machine's user with the owner's login
+  // environment, only with the owner's consent kept in this connection's directory (consent is
+  // per device registration; macOS host devices)
+  const hostServices = mode === "os" && platform === "darwin";
+  // each running host process is recorded in the connection's directory; what a previous run of
+  // this program left running (it died without stopping them) is killed now, before anything starts
+  const hostRecordDir = join(stateDir, HOST_RECORD_DIR);
+  if (hostServices) {
+    const log = o.log ?? ((line: string) => console.error(line));
+    // a failure to read the process table is logged and never blocks the start
+    const killed = sweepHostLeftovers(hostRecordDir, { warn: log });
+    if (killed.length > 0)
+      log(`Stopped ${killed.length} host service process(es) left by a previous run`);
+  }
+  const hostLauncher = hostServiceLauncher({
+    loginEnv: o.hostLoginEnv ?? loginEnvironment(),
+    recordDir: hostRecordDir,
+  });
   const services = new ServiceSupervisor({
     deviceDir: resolve(cred.dir),
     workspace: hostRoots.workspace,
     launcher: () => (mode === "os" && platform === "darwin" ? serviceLauncher : undefined),
+    hostLauncher: () => (hostServices ? hostLauncher : undefined),
+    hostConsent: new HostConsentStore(stateDir),
+    // a host service is whole-machine work: the owner's outside-sandbox ceiling bounds it too
+    // (read fresh: the policy store re-reads a changed file; an unreadable one throws, which the
+    // supervisor takes as no)
+    hostAllowed: () => policy.current().ownerCeiling.outsideSandbox,
     installCache,
     warn: o.log ?? ((line) => console.error(line)),
   });
@@ -452,6 +496,8 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         "projects",
         "projectReach",
         ...(mode === "os" && platform === "darwin" ? (["loopbackPorts"] as const) : []),
+        // host services run on macOS host devices (the host launcher and the consent store)
+        ...(hostServices ? (["hostServices"] as const) : []),
       ];
       return {
         envelope: {
@@ -484,13 +530,15 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         throw new FileSystemGoneError(
           "The device directory on this machine existed and is gone. It is not recreated automatically.",
         );
-      // a new instance replaces the bound generation: its background tasks and services end
+      // a new instance replaces the bound generation: its background tasks and sandboxed services
+      // end (host services are not the instance's)
       await binder.dropOlderGenerations(signal);
-      await services.stopAll(signal);
+      await services.stopAll({ includeHost: false, signal });
       return { roots };
     },
     async cancelOwners(signal) {
-      await services.stopAll(signal);
+      // a suspension or machine stop ends sandboxed work only: host services keep running
+      await services.stopAll({ includeHost: false, signal });
       const bound = binder.current();
       if (!bound) return [];
       bound.backend.lifecycle.beginDrain();
@@ -501,7 +549,8 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       });
     },
     async dispose() {
-      await services.stopAll(AbortSignal.timeout(10_000));
+      // this program ends: every service ends with it, host services included
+      await services.stopAll({ includeHost: true, signal: AbortSignal.timeout(10_000) });
       await o.dispose?.();
     },
   };

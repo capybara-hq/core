@@ -6,6 +6,7 @@ import {
   type Logger,
   UI_ARRANGEABLE_SLOTS,
   UI_LIMITS,
+  type UiActionArgs,
   type UiActionResult,
   type UiBlock,
   type UiContribution,
@@ -13,6 +14,7 @@ import {
   type UiOpen,
   type UiPageFrame,
   type UiPageNav,
+  type UiQueryArgs,
   type UiSlotId,
   type UiSlotScope,
   type UiView,
@@ -23,6 +25,7 @@ import { sql } from "kysely";
 import { isAgentVisibleIn } from "../agents/agent-lookup.js";
 import { ConversationsService } from "../conversations/conversations.service.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { issuePersonHandle, revokePersonHandle } from "../device-access/person-handles.js";
 import { ApiError } from "../errors.js";
 import { EffectiveConfigs, NEEDS_CONFIG_REASON } from "../extensions/effective-config.js";
 import { ExtensionHost, type LoadedUiContribution } from "../extensions/host.js";
@@ -743,15 +746,24 @@ export class UiViews {
       );
     }
     const action = entry.action as NonNullable<LoadedUiContribution["action"]>;
-    const r = await this.call(t, "action", (signal) =>
-      action({
-        ...args,
-        signal,
-        actionId: input.actionId,
-        ...(input.payload !== undefined && { payload: input.payload }),
-        ...(input.answer !== undefined && { answer: input.answer }),
-      }),
-    );
+    // an org action runs for its person: a kernel-issued handle, live only while it runs
+    const person =
+      args.scope === "platform" ? undefined : issuePersonHandle(args.orgId, args.accountId);
+    let r: unknown;
+    try {
+      r = await this.call(t, "action", (signal) =>
+        action({
+          ...args,
+          signal,
+          actionId: input.actionId,
+          ...(person !== undefined && { person }),
+          ...(input.payload !== undefined && { payload: input.payload }),
+          ...(input.answer !== undefined && { answer: input.answer }),
+        } as UiActionArgs),
+      );
+    } finally {
+      if (person !== undefined) revokePersonHandle(person);
+    }
     const component = entry.contribution.kind === "component";
     this.check(t, "action", actionResultProblems(r, component));
     const res = r as { view?: UiView; toast?: { zh: string; en: string }; invalidate?: string[] };
@@ -805,7 +817,22 @@ export class UiViews {
       failCode: "ui.query_failed",
       timeoutCode: "ui.query_timeout",
       failMessage: `Plugin ${t.plugin} failed to answer query ${input.query} of ${t.id}`,
-      fn: (signal) => handler({ ...resolved.args, query: input.query, params, signal }),
+      fn: async (signal) => {
+        const a = resolved.args;
+        // an org query runs for its person: a kernel-issued handle, live only while it runs
+        const person = a.scope === "platform" ? undefined : issuePersonHandle(a.orgId, a.accountId);
+        try {
+          return await handler({
+            ...a,
+            query: input.query,
+            params,
+            signal,
+            ...(person !== undefined && { person }),
+          } as UiQueryArgs);
+        } finally {
+          if (person !== undefined) revokePersonHandle(person);
+        }
+      },
     });
     let json: string | undefined;
     try {

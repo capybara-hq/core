@@ -9,6 +9,7 @@ import {
   CLIENT_KEY,
   CONVERSATIONS_KEY,
   DEVICE_ACCESS_KEY_PREFIX,
+  DEVICE_HOST_KEY_PREFIX,
   DEVICE_LOOPBACK_PORTS_KEY,
   DEVICE_SITE_ACCESS_KEY,
   DIAL_IN_KEY_PREFIX,
@@ -105,6 +106,7 @@ export type SensitiveReason =
   | "device_access"
   | "device_loopback_ports"
   | "device_site_access"
+  | "device_host_service"
   | "migration_warnings";
 
 /** 权限清单里的一项（分组里的一项，或 `added` 里的一个权限键）。 */
@@ -145,6 +147,8 @@ const CLIENT_ITEM = "client code";
 /** The "deviceAccess" group's item of loopback port grants (`permissions.deviceAccess.loopbackPorts`). */
 const LOOPBACK_PORTS_ITEM = "local ports on the device (loopback)";
 const SITE_ACCESS_ITEM = "profile-approved actions on websites";
+/** Item prefix of a host service (`permissions.deviceAccess.hostServices`): `host:<service>`. */
+const HOST_ITEM_PREFIX = "host:";
 
 /** The one item of the "inbox" group (collaboration spec §4.9). */
 const INBOX_ITEM = "personal inbox items";
@@ -196,6 +200,8 @@ function itemReason(category: Category, item: string): SensitiveReason | undefin
   }
   if (category === "deviceAccess" && item === LOOPBACK_PORTS_ITEM) return "device_loopback_ports";
   if (category === "deviceAccess" && item === SITE_ACCESS_ITEM) return "device_site_access";
+  if (category === "deviceAccess" && item.startsWith(HOST_ITEM_PREFIX))
+    return "device_host_service";
   return ALWAYS_SENSITIVE.has(category) ? CATEGORY_REASON[category] : undefined;
 }
 
@@ -236,6 +242,7 @@ function keyItem(key: string): { category: Category; item: string } | null {
     ["ui.view:", "ui", "view:"],
     [DIAL_IN_KEY_PREFIX, "dialIn", ""],
     [DEVICE_ACCESS_KEY_PREFIX, "deviceAccess", ""],
+    [DEVICE_HOST_KEY_PREFIX, "deviceAccess", HOST_ITEM_PREFIX],
     [TRIGGERS_KEY_PREFIX, "triggers", ""],
   ];
   for (const [prefix, category, itemPrefix] of table) {
@@ -322,6 +329,7 @@ export function permissionGroups(set: PermissionSet): PermissionGroup[] {
         ...(p.deviceAccess?.services ?? []),
         ...(p.deviceAccess?.loopbackPorts === true ? [LOOPBACK_PORTS_ITEM] : []),
         ...(p.deviceAccess?.siteAccess === true ? [SITE_ACCESS_ITEM] : []),
+        ...(p.deviceAccess?.hostServices ?? []).map((s) => `${HOST_ITEM_PREFIX}${s}`),
       ],
     },
     // the event types it emits for the orgs' event automations (not sensitive)

@@ -3532,6 +3532,7 @@
       "clientItem": "Runs plugin code in the browser",
       "loopbackItem": "Local ports on the device (loopback)",
       "siteAccessItem": "Website actions with approval",
+      "hostServiceItem": "Run {service} on the owner's machine outside the sandbox",
       "added": "Added permissions",
       "removed": "Removed permissions",
       "none": "No permissions declared.",
@@ -3554,6 +3555,7 @@
         "push_provider": "delivers push notifications with the platform's credentials",
         "device_access": "runs its own long-lived services in conversations' devices",
         "device_loopback_ports": "its device services may be granted local ports of the person's own device",
+        "device_host_service": "its device services may run on the person's own machine outside the sandbox",
         "device_site_access": "its device services may ask to run scripts or read or change site data, subject to the conversation's permission profile"
       },
       "warnings": "Migration warnings",

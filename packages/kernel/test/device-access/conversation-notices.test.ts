@@ -24,6 +24,7 @@ import {
   type DeviceAccessCaller,
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
+import { queryDeclaredDeviceServices } from "../../src/extensions/deployed-snapshots.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
@@ -308,6 +309,14 @@ describe("conversation-deleted notice", () => {
       .execute();
     // the outbox row was delivered (deleted), never left dead
     expect(owed).toEqual([]);
+  });
+
+  it("counts declared device services without the host services", async () => {
+    // fake-device-access declares echo and echo-host (a host service): the notice waits only for
+    // the instance-bound one, a host service never gets it
+    const declared = await queryDeclaredDeviceServices(db);
+    expect(declared).toContain(ID);
+    expect(declared).not.toContain("fake-device-access.echo-host");
   });
 
   it("owes nothing for a conversation without a device", async () => {

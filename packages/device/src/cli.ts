@@ -7,6 +7,7 @@ import { login } from "./commands/login.js";
 import { logout } from "./commands/logout.js";
 import { policyCommand } from "./commands/policy.js";
 import { serviceCommand } from "./commands/service.js";
+import { servicesCommand } from "./commands/services.js";
 import { start } from "./commands/start.js";
 import { status } from "./commands/status.js";
 import { stop } from "./commands/stop.js";
@@ -345,6 +346,17 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
       const dir = connected()?.stateDir;
       if (dir === undefined) return 1;
       return keepAwakeCommand(cmd, {
+        stateDir: dir,
+        out,
+        err,
+        ...((io.stdinIsTTY ?? process.stdin.isTTY === true) && { ask: io.ask ?? askOnTerminal }),
+      });
+    }
+    case "services": {
+      // consent is per device registration: the connection's own file
+      const dir = connected()?.stateDir;
+      if (dir === undefined) return 1;
+      return servicesCommand(cmd, {
         stateDir: dir,
         out,
         err,
