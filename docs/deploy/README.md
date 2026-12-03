@@ -341,7 +341,8 @@ schema owner.
 
 ### Provision and transfer dedicated extension logins
 
-1. Keep RLS policies dark and drain serving replicas and their extension sessions. Prepare an
+1. For the first transfer, keep RLS policies dark and drain serving replicas and their extension
+   sessions. Prepare an
    operator-managed credential directory. Each enabled, installed, config-declared or staged
    extension and each retained plugin schema needs its own regular `<extension-name>.password`
    file with mode `0600` and a distinct, generated printable ASCII password. Mount the directory
@@ -359,7 +360,9 @@ schema owner.
    role, schema or object has an unexpected owner, review the named object before proceeding.
 3. Restart serving replicas without the operator or migrator URL. A dedicated login owns its
    plugin schema, can resolve pgvector in `public`, and cannot create extra schemas or access
-   kernel or other plugin data. The connection limit covers all sessions for one extension across
+   kernel data. Other plugin schemas grant it no access by default. A plugin schema owner can
+   share its own data until the provisioner revokes the foreign schema grants. The connection
+   limit covers all sessions for one extension across
    replicas, including lanes and migration activity. Size the per-instance pools below that
    aggregate budget. Provision newly approved extensions before starting or enabling them.
    When no other database uses the old shared login, disable its login with the database
