@@ -3,7 +3,9 @@
 -- to the extension's `ctx.deviceAccess.onServiceEvent` handler by an outbox-owed queue job, at
 -- least once, in seq order per (device, extension, service). The seq is the service's own; a
 -- second report of the same seq is the same row. delivered_at is set once the handler resolved
--- (or the event was dropped); delivered rows are deleted after 7 days by a sweep.
+-- (or the event was dropped); delivered rows are deleted after 7 days by a sweep. stalled_at notes
+-- that the sweep found the event first in line and undelivered for too long and owed its delivery
+-- again (logged once per stall).
 CREATE TABLE IF NOT EXISTS device_service_events (
   org_id text NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   device_id text NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
@@ -13,12 +15,18 @@ CREATE TABLE IF NOT EXISTS device_service_events (
   body bytea NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   delivered_at timestamptz,
+  stalled_at timestamptz,
   PRIMARY KEY (device_id, extension, service, seq)
 );
 
 -- the deliveries' read: a service's undelivered events in seq order
 CREATE INDEX IF NOT EXISTS device_service_events_undelivered_idx
   ON device_service_events (device_id, extension, service, seq)
+  WHERE delivered_at IS NULL;
+
+-- the stall scan: undelivered events by age
+CREATE INDEX IF NOT EXISTS device_service_events_stall_idx
+  ON device_service_events (created_at)
   WHERE delivered_at IS NULL;
 
 -- the sweep: delivered events by age

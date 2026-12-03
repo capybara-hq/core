@@ -44,6 +44,14 @@ const DELIVERY_LOCK_WAIT_MS = 10_000;
 const DELIVERY_BATCH = 100;
 /** Delivered events deleted per statement of the sweep. */
 const SWEEP_BATCH = 5_000;
+/** Stalled services owed again per sweep (the next sweep takes the rest). */
+const STALL_BATCH = 1_000;
+/**
+ * How old a service's first undelivered event may get before the sweep owes its delivery again:
+ * past the delivery job's retries (about 17 minutes) only for an event whose retries ran out, but
+ * a job that is still retrying is owed under another id and simply takes the lock in turn.
+ */
+export const SERVICE_EVENTS_STALL_MS = 5 * 60_000;
 
 /** The handler an extension registers with `ctx.deviceAccess.onServiceEvent`. */
 export type ServiceEventHandler = Parameters<DeviceAccessCtx["onServiceEvent"]>[1];
@@ -210,6 +218,9 @@ export class ServiceEvents {
    * scope): the service's undelivered events in `seq` order, under the service's lock.
    */
   async deliver(d: ServiceEventsJobData, stop: AbortSignal): Promise<void> {
+    // order per service: only the run of seqs right after the last delivered one goes out; a gap
+    // (a seq the provider has not stored yet: the device resends what it was not acked for) stops
+    // the delivery until the missing seq is stored and owes its own job
     const lock = await this.locks.acquire(deliveryLockKey(d), {
       ttlMs: DELIVERY_LOCK_TTL_MS,
       waitMs: DELIVERY_LOCK_WAIT_MS,
@@ -219,6 +230,7 @@ export class ServiceEvents {
     if (!lock) throw new Error("another delivery of the service's events runs; retried");
     try {
       const signal = AbortSignal.any([stop, lock.lost]);
+      let last = await this.lastDelivered(d);
       for (;;) {
         signal.throwIfAborted();
         const rows = await this.kdb.db
@@ -235,12 +247,123 @@ export class ServiceEvents {
         if (rows.length === 0) return;
         for (const row of rows) {
           signal.throwIfAborted();
-          await this.deliverOne(d, Number(row.seq), row.body, signal);
+          const seq = Number(row.seq);
+          if (last !== undefined && seq > last + 1) {
+            this.log.info("device service events wait for a missing seq", {
+              deviceId: d.deviceId,
+              extension: d.extension,
+              service: d.service,
+              missing: last + 1,
+              next: seq,
+            });
+            return;
+          }
+          // a seq at or below the last delivered one comes only from a service that numbered its
+          // events again from a lower seq (a restart): delivered, never held back forever
+          if (last !== undefined && seq <= last)
+            this.log.warn(
+              "device service event below the last delivered seq; delivered as it came",
+              {
+                deviceId: d.deviceId,
+                extension: d.extension,
+                service: d.service,
+                seq,
+                last,
+              },
+            );
+          await this.deliverOne(d, seq, row.body, signal);
+          last = last === undefined ? seq : Math.max(last, seq);
         }
       }
     } finally {
       await lock.release();
     }
+  }
+
+  /** The highest delivered seq of the service still kept (undefined: none, the first goes). */
+  private async lastDelivered(d: ServiceEventsJobData): Promise<number | undefined> {
+    const row = await this.kdb.db
+      .selectFrom("device_service_events")
+      .select((eb) => eb.fn.max("seq").as("last"))
+      .where("org_id", "=", d.orgId)
+      .where("device_id", "=", d.deviceId)
+      .where("extension", "=", d.extension)
+      .where("service", "=", d.service)
+      .where("delivered_at", "is not", null)
+      .executeTakeFirst();
+    return row?.last == null ? undefined : Number(row.last);
+  }
+
+  /**
+   * Owes the delivery again of every service whose first undelivered event is older than
+   * {@link SERVICE_EVENTS_STALL_MS} (its job ran out of retries, or a gap holds it), under a fresh
+   * id per stall window; logs a stall once (`stalled_at`). Returns the services owed again.
+   */
+  async resumeStalled(signal?: AbortSignal): Promise<number> {
+    // org-filter: deployment-wide scan for stalled deliveries, in every org; each one is owed
+    // again in its own org's scope
+    const stalled = await asPlatform("find stalled device service event deliveries", () =>
+      this.kdb.db
+        .selectFrom("device_service_events")
+        .distinctOn(["org_id", "device_id", "extension", "service"])
+        .select(["org_id", "device_id", "extension", "service", "seq", "stalled_at"])
+        .where("delivered_at", "is", null)
+        .where(
+          "created_at",
+          "<",
+          sql<Date>`now() - make_interval(secs => ${SERVICE_EVENTS_STALL_MS / 1000})`,
+        )
+        .orderBy("org_id")
+        .orderBy("device_id")
+        .orderBy("extension")
+        .orderBy("service")
+        .orderBy("seq")
+        .limit(STALL_BATCH)
+        .execute(),
+    );
+    const windowId = Math.floor(Date.now() / SERVICE_EVENTS_STALL_MS);
+    for (const r of stalled) {
+      signal?.throwIfAborted();
+      const d: ServiceEventsJobData = {
+        orgId: r.org_id,
+        deviceId: r.device_id,
+        extension: r.extension,
+        service: r.service,
+      };
+      const seq = Number(r.seq);
+      const first = await withOrgScope(d.orgId, () => this.oweAgain(d, seq, windowId));
+      if (first)
+        this.log.warn("device service event delivery stalled; owed again", {
+          deviceId: d.deviceId,
+          extension: d.extension,
+          service: d.service,
+          seq,
+        });
+    }
+    return stalled.length;
+  }
+
+  /** The stalled delivery owed again; true when the stall of `seq` was not noted before. */
+  @Transactional()
+  private async oweAgain(d: ServiceEventsJobData, seq: number, windowId: number): Promise<boolean> {
+    const noted = await this.kdb.db
+      .updateTable("device_service_events")
+      .set({ stalled_at: sql<Date>`now()` as unknown as Date })
+      .where("org_id", "=", d.orgId)
+      .where("device_id", "=", d.deviceId)
+      .where("extension", "=", d.extension)
+      .where("service", "=", d.service)
+      .where("seq", "=", String(seq))
+      .where("stalled_at", "is", null)
+      .executeTakeFirst();
+    await this.outbox.add({
+      queue: SERVICE_EVENTS_QUEUE,
+      name: SERVICE_EVENTS_JOB,
+      jobId: `${serviceEventsJobId(d, seq)}-stall${windowId}`,
+      data: d,
+      orgId: d.orgId,
+    });
+    return Number(noted.numUpdatedRows) > 0;
   }
 
   /** One event: to the handler, or dropped with a log line; then marked delivered. */
@@ -319,7 +442,7 @@ export class ServiceEvents {
     };
     if (j.attemptsMade >= (j.opts.attempts ?? 1))
       this.log.error(
-        "device service event delivery failed on its last attempt; the next event of the service retries it",
+        "device service event delivery failed on its last attempt; the sweep owes it again",
         fields,
       );
     else this.log.warn("device service event delivery failed; retrying", fields);
@@ -401,25 +524,35 @@ export class ServiceEventProcessor extends WorkerHost<Worker<ServiceEventsJobDat
 }
 
 /**
- * Deletes delivered device service events older than {@link SERVICE_EVENTS_RETAIN_DAYS} days,
- * daily, in batches (a `@LockedCron`, once per tick across replicas, under `WorkerModule`).
+ * The device service event sweep, every 5 minutes (a `@LockedCron`, once per tick across
+ * replicas, under `WorkerModule`): owes again the deliveries that stalled
+ * ({@link ServiceEvents.resumeStalled}: a job whose retries ran out leaves its events undelivered
+ * until something owes a delivery of the service again), then deletes delivered events older
+ * than {@link SERVICE_EVENTS_RETAIN_DAYS} days, in batches.
  */
 @Injectable()
 export class ServiceEventSweepJob {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(ServiceEvents) private readonly events: Pick<ServiceEvents, "resumeStalled">,
     @Inject(LockService) readonly lockService: LockService,
     @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
   ) {}
 
-  @LockedCron("50 3 * * *", { name: SERVICE_EVENTS_SWEEP_JOB })
+  @LockedCron("*/5 * * * *", { name: SERVICE_EVENTS_SWEEP_JOB })
   async sweep(signal?: AbortSignal): Promise<void> {
-    const n = await this.runOnce(signal);
-    if (n > 0) this.log.info("delivered device service events deleted", { count: n });
+    const r = await this.runOnce(signal);
+    if (r.deleted > 0)
+      this.log.info("delivered device service events deleted", { count: r.deleted });
   }
 
-  /** One sweep; returns the rows deleted (for tests). */
-  async runOnce(signal?: AbortSignal): Promise<number> {
+  /** One sweep (the test seam): the stalled services owed again and the rows deleted. */
+  async runOnce(signal?: AbortSignal): Promise<{ resumed: number; deleted: number }> {
+    const resumed = await this.events.resumeStalled(signal);
+    return { resumed, deleted: await this.deleteDelivered(signal) };
+  }
+
+  private async deleteDelivered(signal?: AbortSignal): Promise<number> {
     let total = 0;
     for (;;) {
       signal?.throwIfAborted();

@@ -1536,6 +1536,8 @@ export interface DeviceServiceEventsTable {
   body: Buffer;
   created_at: Ts;
   delivered_at: TsNullable;
+  /** Set when the sweep found the event's delivery stalled and owed it again. */
+  stalled_at: TsNullable;
 }
 
 /** 0088_environments.sql, renamed in 0105: the device a member's new conversations use by default. */

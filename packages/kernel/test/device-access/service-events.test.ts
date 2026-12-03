@@ -279,6 +279,57 @@ it("the sweep deletes delivered events past their 7 days and keeps the rest", as
     // biome-ignore lint/suspicious/noExplicitAny: a sql expression as a column value
     .values([row(1, "8 days"), row(2, "6 days"), row(3, null)] as any)
     .execute();
-  expect(await k.app.get(ServiceEventSweepJob).runOnce()).toBeGreaterThanOrEqual(1);
+  expect((await k.app.get(ServiceEventSweepJob).runOnce()).deleted).toBeGreaterThanOrEqual(1);
   expect((await rowsOf(deviceId)).map((r) => Number(r.seq))).toEqual([2, 3]);
+});
+
+it("a later seq waits for a missing earlier seq", async () => {
+  const deviceId = await deviceWithHostService();
+  await report(deviceId, 1, "e1");
+  await waitFor(async () => seen(deviceId).length === 1, 30_000, "first event delivered");
+  // 2 is not stored yet (the provider did not get it, or failed to store it): 3 waits
+  await report(deviceId, 3, "e3");
+  await waitFor(
+    async () =>
+      logLines.some(
+        (l) => l.includes("device service events wait for a missing seq") && l.includes(deviceId),
+      ),
+    30_000,
+    "the delivery stopped at the gap",
+  );
+  expect(seen(deviceId).map((e) => e.seq)).toEqual([1]);
+  // the device resends 2 (never acknowledged): 2 then 3
+  await report(deviceId, 2, "e2");
+  await waitFor(async () => seen(deviceId).length === 3, 30_000, "the run delivered");
+  expect(seen(deviceId).map((e) => e.seq)).toEqual([1, 2, 3]);
+});
+
+it("an event whose delivery exhausted its retries is delivered by the sweep", async () => {
+  const deviceId = await deviceWithHostService();
+  holdDeliveries = true;
+  await report(deviceId, 1, "e1");
+  // its job is gone (retries ran out and the failed job was removed): nothing owes it any more
+  await asPlatform("test: drop the owed delivery", () =>
+    db.deleteFrom("outbox").where("job_id", "like", `dse-${deviceId}-%`).execute(),
+  );
+  holdDeliveries = false;
+  await db
+    .updateTable("device_service_events")
+    .set({ created_at: sql<Date>`now() - interval '10 minutes'` as unknown as Date })
+    .where("device_id", "=", deviceId)
+    .execute();
+  const stallLines = () =>
+    logLines.filter(
+      (l) =>
+        l.includes("device service event delivery stalled; owed again") && l.includes(deviceId),
+    ).length;
+  const sweep = k.app.get(ServiceEventSweepJob);
+  expect((await sweep.runOnce()).resumed).toBeGreaterThanOrEqual(1);
+  expect(stallLines()).toBe(1);
+  await drainOutbox(k.app, { queue: SERVICE_EVENTS_QUEUE });
+  await waitFor(async () => seen(deviceId).length === 1, 30_000, "delivered by the sweep's job");
+  expect((await rowsOf(deviceId))[0]?.delivered_at).not.toBeNull();
+  // delivered: a later sweep neither owes it nor logs it again
+  await sweep.runOnce();
+  expect(stallLines()).toBe(1);
 });
