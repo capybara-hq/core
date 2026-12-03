@@ -1,4 +1,5 @@
 import { Module } from "@nestjs/common";
+import { ConfiguredExtensionDbIdentity } from "../db/extension-db.js";
 import { DialInRelayModule } from "../dial-in/relay.module.js";
 import { SuperAdminLockModule } from "../identity/super-admin.js";
 import { ModelsModule } from "../models/models.module.js";
@@ -68,6 +69,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     SingleProviderLock,
     SingleProviderGuard,
     ReplicaStatusStore,
+    ConfiguredExtensionDbIdentity,
     ExtensionHost,
     ExtensionLifecycle,
     ExtensionAdmin,
@@ -88,6 +90,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     PluginInstallLock,
     PluginApproveLock,
     ReplicaStatusStore,
+    ConfiguredExtensionDbIdentity,
     ExtensionHost,
     ExtensionLifecycle,
     ExtensionAdmin,

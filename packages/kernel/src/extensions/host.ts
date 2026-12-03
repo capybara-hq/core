@@ -45,6 +45,14 @@ import {
 } from "../ctx/create-ctx.js";
 import { EXTENSION_NET_SEAMS, type ExtensionNetSeams } from "../ctx/net.js";
 import type { Keyring } from "../ctx/secrets.js";
+import {
+  ConfiguredExtensionDbIdentity,
+  type ExtensionDbConnection,
+  type ExtensionDbIdentity,
+  extensionDbIdentity,
+  extensionDbPool,
+} from "../db/extension-db.js";
+import { transferKnownExtensionSchemas } from "../db/extension-schema-transfer.js";
 import { kernelDb } from "../db/kernel-schema.js";
 import { migrate } from "../db/migrator.js";
 import { createDb } from "../db/pool.js";
@@ -324,7 +332,7 @@ function warnPending(log: KernelDeps["log"], p: PendingExtension): void {
  * 发现都已应用。
  */
 async function migratePlugin(
-  dbUrl: string,
+  connection: ExtensionDbConnection,
   manifest: ExtensionManifest,
   migrationsDir: string | undefined,
   connectTimeoutMs: number | undefined,
@@ -334,9 +342,13 @@ async function migratePlugin(
   const schema = pluginSchemaName(manifest.name);
   try {
     const { applied } = await migrate(
-      dbUrl,
+      connection.url,
       { schema, dir: migrationsDir },
-      { connectTimeoutMs, signal },
+      {
+        connectTimeoutMs,
+        signal,
+        extensionLogin: connection.separate ? connection.login : undefined,
+      },
     );
     return { schema, applied };
   } catch (e) {
@@ -493,6 +505,7 @@ export class ExtensionHost {
     specifiers: string[],
     opts: {
       dbUrl: string;
+      extensionIdentity?: ExtensionDbIdentity;
       resolveFrom?: string;
       connectTimeoutMs?: number;
       autoApprove?: boolean;
@@ -507,6 +520,10 @@ export class ExtensionHost {
       SDK_VERSION,
     );
     for (const manifest of ordered) assertSecretsReachable(manifest);
+    const identity = opts.extensionIdentity ?? extensionDbIdentity({ url: opts.dbUrl });
+    if (opts.extensionIdentity) {
+      await transferKnownExtensionSchemas(opts.dbUrl, identity, dirs.keys(), opts.connectTimeoutMs);
+    }
     let toMigrate = ordered;
     if (!opts.autoApprove && ordered.length > 0) {
       const sets = await permissionSets(ordered, dirs);
@@ -525,7 +542,7 @@ export class ExtensionHost {
     const out: { plugin: string; schema: string; applied: string[] }[] = [];
     for (const manifest of toMigrate) {
       const r = await migratePlugin(
-        opts.dbUrl,
+        identity.resolve(manifest.name),
         manifest,
         migrationsDirOf(manifest, dirs.get(manifest.name) as string),
         opts.connectTimeoutMs,
@@ -734,6 +751,8 @@ export class ExtensionHost {
     },
     /** Tests only: `ctx.net`'s DNS and dispatcher seams (`EXTENSION_NET_SEAMS`). */
     @Optional() @Inject(EXTENSION_NET_SEAMS) netSeams?: ExtensionNetSeams,
+    @Inject(ConfiguredExtensionDbIdentity)
+    private readonly dbIdentity: ExtensionDbIdentity = extensionDbIdentity(config.get().db),
   ) {
     const c = config.get();
     this.hooks = new HookRegistry({
@@ -1778,7 +1797,7 @@ export class ExtensionHost {
     const migrating: Promise<unknown> = a.migrate
       ? a.migrate()
       : migratePlugin(
-          this.deps.dbUrl,
+          this.dbIdentity.resolve(name),
           manifest,
           a.migrationsDir,
           this.deps.connectTimeoutMs,
@@ -2169,6 +2188,13 @@ export class ExtensionHost {
       warnUpgrades(this.log, this.imports);
     }
     let ctx: KernelExtensionContext | undefined;
+    const name = spec.manifest.name;
+    const identity = this.dbIdentity.resolve(name);
+    const extensionDb = identity.separate
+      ? extensionDbPool(identity, name, this.config.get().db, (err) =>
+          this.log.warn("extension database pool error", { plugin: name, err }),
+        )
+      : undefined;
     const p = setupInstance(this.loadDeps, spec.manifest, {
       entryUrl: spec.entryUrl,
       source: spec.source,
@@ -2176,10 +2202,14 @@ export class ExtensionHost {
       config: spec.config,
       configHash: spec.configHash,
       permissions: spec.permissions,
+      ...(extensionDb && { extensionDb }),
       onCtx: (c) => {
         if (c) ctx = c;
         if (c || this.settingUp === ctx) this.settingUp = c;
       },
+    }).catch(async (error: unknown) => {
+      if (!ctx) await extensionDb?.destroy();
+      throw error;
     });
     if (timeoutMs === undefined) return p.then((inst) => this.logUiResolution(inst));
     let timer: NodeJS.Timeout | undefined;

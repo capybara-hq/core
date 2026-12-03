@@ -1,0 +1,34 @@
+import { defineExtension } from "@capybara-hq/plugin-sdk";
+import { sql } from "kysely";
+
+export default defineExtension({
+  name: "db-identity",
+  version: "0.1.0",
+  sdk: "^0.1.0-rc.0",
+  provides: [],
+  migrations: "./migrations",
+  async setup(ctx) {
+    const failure = await sql`select 1 from session_info where kind = 'fail-setup'`.execute(ctx.db);
+    if (failure.rows.length) throw new Error("Requested setup failure");
+
+    for (const probe of [
+      sql`select * from capybara.orgs`,
+      sql`select capybara.rls_admits('org')`,
+      sql`select nextval('capybara.org_tool_policy_row_revision_seq')`,
+      sql`select * from capybara._migrations`,
+      sql`select * from public.operator_private`,
+    ]) {
+      try {
+        await probe.execute(ctx.db);
+      } catch (error) {
+        if ((error as { code?: string }).code === "42501") continue;
+        throw error;
+      }
+      throw new Error("The extension runtime could access a protected object");
+    }
+    await sql`insert into session_info (kind, login, path, scope)
+      select 'runtime', current_user, current_schema(), current_setting('capybara.scope', true)`.execute(
+      ctx.db,
+    );
+  },
+});
