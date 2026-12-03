@@ -243,14 +243,15 @@ version as the serving images. The first publish of the new GHCR package uses th
 Release workflow on main. Verify the release and attestations, make the package public, and
 grant the core repository Actions write access. Later releases publish it automatically.
 
-Use the release's `extension-isolation` Compose profile on a host with a dedicated Linux
-Engine, cgroup v2, the built-in seccomp profile and user namespace remapping or rootless
+Use the release's `compose.extension-isolation.yaml` overlay and `extension-isolation`
+profile on a host with a dedicated Linux Engine, cgroup v2, the built-in seccomp profile and user namespace remapping or rootless
 Docker with systemd. Pull the reviewed runtime digest on the dedicated Engine through its
 operator endpoint and set the guard and serving roles to the image ID reported there. The
 guard mounts the dedicated Engine socket. Serve the kernel through the shipped private
-HTTP proxy, and keep image management on the operator endpoint. Use per-replica package
-caches that the kernel and daemon see at the same absolute paths. Keep the upstream
-PostgreSQL socket and lane sockets outside those caches.
+HTTP proxy, and keep image management on the operator endpoint. Pin the guard by the
+reviewed runtime index digest. Mount only the guard's staging subtree into the kernel,
+and keep each replica's package cache private to the kernel. The guard owns the Docker
+bind sources and launches each sandbox before returning its ID.
 
 #### Promotion and rollback gates
 
