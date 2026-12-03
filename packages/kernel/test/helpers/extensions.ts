@@ -1,4 +1,5 @@
 // biome-ignore-all lint/suspicious/noExplicitAny: test handles over an untyped Kysely
+import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 /**
  * The extensions providers over a test's own pool and Redis, for tests that host extensions
  * without a running kernel (unit tests that need a few providers). The host takes the same
@@ -138,7 +139,10 @@ export function testHost(
     undefined as never,
     deps.locks as never,
     loggerOf(deps.log, opts.onSecrets),
-    opts.resolveFrom !== undefined ? { resolveFrom: opts.resolveFrom } : {},
+    {
+      ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
+      [KERNEL_FIXTURE_TRUST]: true,
+    },
     { get: effectiveConfig },
     // no ctx.models brokers in a hand-built host: ctx.models calls fail
     undefined as never,

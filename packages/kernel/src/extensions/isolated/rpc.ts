@@ -1,0 +1,330 @@
+import type { Readable, Writable } from "node:stream";
+import {
+  decodeFrame,
+  encodeFrame,
+  HEADER_BYTES,
+  IsolatedRpcError,
+  type IsolatedRpcErrorCode,
+  isId,
+  isMethod,
+  type RpcFrame,
+  type RpcRequest,
+  readFrameHeader,
+  VERSION,
+} from "./rpc-frame.js";
+
+export { IsolatedRpcError, type IsolatedRpcErrorCode, RpcByteChunk } from "./rpc-frame.js";
+
+export interface RpcBudget {
+  /** Charge a frame before allocating its body or dispatching its method. */
+  take(bytes: number): boolean;
+}
+
+/** Use one budget for every inbound lane of an extension on this replica. */
+export function createRpcBudget({
+  framesPerSecond = 512,
+  bytesPerSecond = 4 * 1024 * 1024,
+  now = () => performance.now(),
+}: {
+  framesPerSecond?: number;
+  bytesPerSecond?: number;
+  now?: () => number;
+} = {}): RpcBudget {
+  if (!isId(framesPerSecond) || !isId(bytesPerSecond)) throw new IsolatedRpcError("invalid");
+  let frames = framesPerSecond;
+  let bytes = bytesPerSecond;
+  let updated = now();
+  return {
+    take(size) {
+      const current = now();
+      const elapsed = Math.max(0, current - updated) / 1_000;
+      frames = Math.min(framesPerSecond, frames + elapsed * framesPerSecond);
+      bytes = Math.min(bytesPerSecond, bytes + elapsed * bytesPerSecond);
+      updated = current;
+      if (frames < 1 || bytes < size) return false;
+      frames--;
+      bytes -= size;
+      return true;
+    },
+  };
+}
+
+export interface RpcLimits {
+  frameBytes: number;
+  inFlight: number;
+  timeoutMs: number;
+  writeBytes: number;
+}
+
+const DEFAULTS: RpcLimits = {
+  frameBytes: 256 * 1024,
+  inFlight: 32,
+  timeoutMs: 60_000,
+  writeBytes: 1024 * 1024,
+};
+
+export type RpcHandler = (
+  method: string,
+  payload: unknown,
+  signal: AbortSignal,
+) => unknown | Promise<unknown>;
+
+export interface IsolatedRpcOptions {
+  limits?: Partial<RpcLimits>;
+  budget?: RpcBudget;
+  handle?: RpcHandler;
+  onClose?: (error: IsolatedRpcError) => void;
+}
+
+export interface RpcCallOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+interface Pending {
+  resolve(value: unknown): void;
+  reject(error: IsolatedRpcError): void;
+  cleanup(): void;
+}
+
+/** One authenticated supervisor pipe. The caller owns higher-level identity and method authority. */
+export class IsolatedRpcPeer {
+  private readonly limits: RpcLimits;
+  private readonly budget: RpcBudget;
+  private readonly outgoing = new Map<number, Pending>();
+  private readonly incoming = new Map<number, AbortController>();
+  private readonly header = Buffer.alloc(HEADER_BYTES);
+  private headerLength = 0;
+  private body: Buffer | undefined;
+  private bodyLength = 0;
+  private bodyIsBinary = false;
+  private lastSent = 0;
+  private lastReceived = 0;
+  private failure?: IsolatedRpcError;
+
+  constructor(
+    private readonly input: Readable,
+    private readonly output: Writable,
+    private readonly options: IsolatedRpcOptions = {},
+  ) {
+    this.limits = { ...DEFAULTS, ...options.limits };
+    for (const key of Object.keys(DEFAULTS) as (keyof RpcLimits)[]) {
+      if (!isId(this.limits[key]) || this.limits[key] > DEFAULTS[key]) {
+        throw new IsolatedRpcError("invalid");
+      }
+    }
+    this.budget = options.budget ?? createRpcBudget();
+    input.on("data", (bytes: unknown) => this.read(bytes));
+    input.on("end", () => this.close());
+    input.on("close", () => this.close());
+    input.on("error", () => this.close());
+    output.on("finish", () => this.close());
+    output.on("close", () => this.close());
+    output.on("error", () => this.close());
+    if (input.destroyed || input.readableEnded || output.destroyed || output.writableEnded) {
+      this.close();
+    }
+  }
+
+  get closed(): boolean {
+    return this.failure !== undefined;
+  }
+
+  async call(
+    method: string,
+    payload: unknown,
+    { signal, timeoutMs = this.limits.timeoutMs }: RpcCallOptions = {},
+  ): Promise<unknown> {
+    if (this.failure) throw this.failure;
+    if (signal?.aborted) throw new IsolatedRpcError("cancelled");
+    if (!isMethod(method) || !isId(timeoutMs) || timeoutMs > this.limits.timeoutMs) {
+      throw new IsolatedRpcError("invalid");
+    }
+    if (this.outgoing.size >= this.limits.inFlight) throw new IsolatedRpcError("overloaded");
+    const id = ++this.lastSent;
+    if (!isId(id)) throw new IsolatedRpcError("overloaded");
+    return new Promise((resolve, reject) => {
+      const onAbort = () => this.cancelOutgoing(id, "cancelled");
+      const timer = setTimeout(() => this.cancelOutgoing(id, "deadline"), timeoutMs);
+      this.outgoing.set(id, {
+        resolve,
+        reject,
+        cleanup: () => {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+        },
+      });
+      signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        this.write({ v: VERSION, t: "request", id, method, payload: payload ?? null, timeoutMs });
+      } catch (error) {
+        this.takeOutgoing(id)?.reject(safeError(error, "invalid"));
+      }
+    });
+  }
+
+  close(error = new IsolatedRpcError("closed")): void {
+    if (this.failure) return;
+    this.failure = error;
+    this.body = undefined;
+    for (const pending of this.outgoing.values()) {
+      pending.cleanup();
+      pending.reject(error);
+    }
+    this.outgoing.clear();
+    for (const ctrl of this.incoming.values()) ctrl.abort(error);
+    this.incoming.clear();
+    this.input.destroy();
+    this.output.destroy();
+    try {
+      void Promise.resolve(this.options.onClose?.(error)).catch(() => {});
+    } catch {
+      // A failed supervisor notification cannot reopen the closed channel.
+    }
+  }
+
+  private takeOutgoing(id: number): Pending | undefined {
+    const pending = this.outgoing.get(id);
+    if (pending) {
+      this.outgoing.delete(id);
+      pending.cleanup();
+    }
+    return pending;
+  }
+
+  private cancelOutgoing(id: number, code: "cancelled" | "deadline"): void {
+    const pending = this.takeOutgoing(id);
+    if (!pending) return;
+    pending.reject(new IsolatedRpcError(code));
+    this.writeOrClose({ v: VERSION, t: "cancel", id });
+  }
+
+  private read(chunk: unknown): void {
+    if (this.closed) return;
+    if (!Buffer.isBuffer(chunk)) {
+      this.close(new IsolatedRpcError("invalid"));
+      return;
+    }
+    try {
+      let offset = 0;
+      while (offset < chunk.length && !this.closed) {
+        if (!this.body) {
+          const copied = chunk.copy(
+            this.header,
+            this.headerLength,
+            offset,
+            offset + HEADER_BYTES - this.headerLength,
+          );
+          this.headerLength += copied;
+          offset += copied;
+          if (this.headerLength < HEADER_BYTES) return;
+          const { length, binary } = readFrameHeader(this.header);
+          this.bodyIsBinary = binary;
+          if (length === 0 || length > this.limits.frameBytes)
+            throw new IsolatedRpcError("invalid");
+          if (!this.budget.take(length + HEADER_BYTES)) throw new IsolatedRpcError("overloaded");
+          // Exposed byte views must have an exact-length backing buffer outside Node's slab.
+          this.body = this.bodyIsBinary
+            ? Buffer.allocUnsafeSlow(length)
+            : Buffer.allocUnsafe(length);
+          this.bodyLength = 0;
+          this.headerLength = 0;
+        }
+        const copied = chunk.copy(
+          this.body,
+          this.bodyLength,
+          offset,
+          offset + this.body.length - this.bodyLength,
+        );
+        this.bodyLength += copied;
+        offset += copied;
+        if (this.bodyLength === this.body.length) {
+          const frame = decodeFrame(this.body, this.bodyIsBinary, this.limits.timeoutMs);
+          this.body = undefined;
+          this.receive(frame);
+        }
+      }
+    } catch (error) {
+      this.close(safeError(error, "invalid"));
+    }
+  }
+
+  private receive(frame: RpcFrame): void {
+    switch (frame.t) {
+      case "request":
+        if (frame.id <= this.lastReceived) throw new IsolatedRpcError("invalid");
+        this.lastReceived = frame.id;
+        if (this.incoming.size >= this.limits.inFlight) {
+          this.writeOrClose({ v: VERSION, t: "error", id: frame.id, code: "overloaded" });
+          return;
+        }
+        void this.dispatch(frame);
+        return;
+      case "cancel":
+        if (frame.id > this.lastReceived) throw new IsolatedRpcError("invalid");
+        this.incoming.get(frame.id)?.abort(new IsolatedRpcError("cancelled"));
+        return;
+      case "reply":
+      case "error": {
+        if (frame.id > this.lastSent) throw new IsolatedRpcError("invalid");
+        // A reply to a cancelled outgoing request may already be in the pipe.
+        const pending = this.takeOutgoing(frame.id);
+        if (frame.t === "reply") pending?.resolve(frame.payload);
+        else pending?.reject(new IsolatedRpcError(frame.code));
+      }
+    }
+  }
+
+  private async dispatch(frame: RpcRequest): Promise<void> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      ctrl.abort(new IsolatedRpcError("deadline"));
+      this.writeOrClose({ v: VERSION, t: "error", id: frame.id, code: "deadline" });
+    }, frame.timeoutMs);
+    // A cancelled handler occupies its slot until it exits, preventing unbounded orphaned work.
+    const clear = () => clearTimeout(timer);
+    ctrl.signal.addEventListener("abort", clear, { once: true });
+    this.incoming.set(frame.id, ctrl);
+    try {
+      if (!this.options.handle) throw new IsolatedRpcError("refused");
+      const result = await this.options.handle(frame.method, frame.payload, ctrl.signal);
+      if (!ctrl.signal.aborted && !this.closed) {
+        this.writeOrClose({ v: VERSION, t: "reply", id: frame.id, payload: result ?? null });
+      }
+    } catch (error) {
+      if (!ctrl.signal.aborted && !this.closed) {
+        this.writeOrClose({
+          v: VERSION,
+          t: "error",
+          id: frame.id,
+          code: safeError(error, "failed").code,
+        });
+      }
+    } finally {
+      clear();
+      this.incoming.delete(frame.id);
+    }
+  }
+
+  private writeOrClose(frame: RpcFrame): void {
+    try {
+      this.write(frame);
+    } catch (error) {
+      this.close(safeError(error, "failed"));
+    }
+  }
+
+  private write(frame: RpcFrame): void {
+    if (this.failure) throw this.failure;
+    const remaining = Math.min(
+      this.limits.frameBytes,
+      this.limits.writeBytes - this.output.writableLength - HEADER_BYTES,
+    );
+    if (remaining < 1) throw new IsolatedRpcError("overloaded");
+    this.output.write(encodeFrame(frame, this.limits.frameBytes, remaining));
+  }
+}
+
+function safeError(error: unknown, fallback: IsolatedRpcErrorCode): IsolatedRpcError {
+  return new IsolatedRpcError(error instanceof IsolatedRpcError ? error.code : fallback);
+}

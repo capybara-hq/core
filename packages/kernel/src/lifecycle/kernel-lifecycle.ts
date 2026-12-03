@@ -10,6 +10,7 @@ import {
 import type { Redis } from "ioredis";
 import { type Kysely, sql } from "kysely";
 import type { KernelAppOptions } from "../app.js";
+import { KERNEL_FIXTURE_TRUST } from "../app.js";
 import { MarketplacesService } from "../catalog/marketplaces.service.js";
 import { PluginImport } from "../catalog/plugin-import.js";
 import { PlatformPluginUpdater } from "../catalog/plugin-upgrade.js";
@@ -36,6 +37,7 @@ import {
 } from "../extensions/bootstrap-extra.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { ExtensionInstalls } from "../extensions/installs.js";
+import { installedExtensionTier } from "../extensions/isolated/tier.js";
 import { ExtensionLifecycle } from "../extensions/lifecycle.js";
 import { ensureMigrated } from "../extensions/migrate-lock.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
@@ -291,6 +293,7 @@ export class KernelLifecycle
     if (opts.bootstrap !== undefined) {
       this.registry.declare(
         await ExtensionHost.declaredNames(config.extensions, {
+          ...(opts[KERNEL_FIXTURE_TRUST] && { [KERNEL_FIXTURE_TRUST]: true }),
           ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
         }),
       );
@@ -304,6 +307,7 @@ export class KernelLifecycle
       config: config.extensions,
       installs: {
         desired: () => this.installs.desired(),
+        tier: (d) => installedExtensionTier(d, () => this.manifest(), this.blobs),
         sync: (d) =>
           syncPackage(cfg().extensionHost.dir, d.name, d.sha256, this.blobs, {
             maxBytes: cfg().packages.maxBytes,

@@ -24,7 +24,11 @@ import type { KernelOverride } from "./overrides.js";
 import { validatePermissionConfigActivation } from "./sandbox/permission-config-publication.js";
 
 /** What {@link createKernelApp} takes besides the config. */
-export interface KernelAppOptions {
+/** Internal switch for vetted repository test fixtures. It has no config or CLI representation. */
+export const KERNEL_FIXTURE_TRUST = Symbol("KERNEL_FIXTURE_TRUST");
+export type KernelFixtureTrust = { readonly [KERNEL_FIXTURE_TRUST]?: true };
+
+export interface KernelAppOptions extends KernelFixtureTrust {
   /** Explicit startup CAS intent; never a reloadable configuration value. */
   permissionConfigActivation?: Readonly<{ expectedActiveHash: string }>;
   /** 配置来源；提供 `watch` 时启用热更新。 */

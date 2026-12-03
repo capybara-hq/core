@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import type { QueryExecutorProvider } from "kysely";
+import { KERNEL_FIXTURE_TRUST, type KernelFixtureTrust } from "./app.js";
 import type { KernelConfig } from "./config/schema.js";
 import { extensionDbIdentity } from "./db/extension-db.js";
 import { canMigrateKernel, migrate, verifyMigrations } from "./db/migrator.js";
@@ -53,7 +54,7 @@ export async function prepareKernelDatabase(
  */
 export async function migrateAll(
   config: KernelConfig,
-  opts: {
+  opts: KernelFixtureTrust & {
     resolveFrom?: string;
     onPending?: (pending: PendingExtension[]) => void;
   } = {},
@@ -63,6 +64,7 @@ export async function migrateAll(
     connectTimeoutMs,
   });
   const plugins = await ExtensionHost.migrateOnly(config.extensions, {
+    ...(opts[KERNEL_FIXTURE_TRUST] && { [KERNEL_FIXTURE_TRUST]: true }),
     dbUrl: config.db.url,
     ...(config.db.extensionsUrl !== undefined && {
       extensionIdentity: extensionDbIdentity(config.db),

@@ -55,6 +55,7 @@
   "evals/sets.unit.test.ts",
   "evals/snapshot.unit.test.ts",
   "evals/trajectory.test.ts",
+  "extensions/isolated-sandbox.test.ts",
   "extensions/bootstrap-download-retry.test.ts",
   "extensions/bootstrap-extra.test.ts",
   "extensions/config-issues.test.ts",

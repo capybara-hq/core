@@ -1,0 +1,377 @@
+import { randomUUID } from "node:crypto";
+import type { ExtensionContext, Lease, TriggerEvent } from "@capybara-hq/plugin-sdk";
+import { z } from "zod";
+import type { KernelExtensionContext } from "../../ctx/create-ctx.js";
+import {
+  assertEffectKey,
+  type ExtensionEffect,
+  type ExtensionEffects,
+} from "../../ctx/durable-effects.service.js";
+import type { ExtensionEffectKeys } from "../../ctx/durable-keys.js";
+import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
+import type { BrokerCall, Invocation } from "./lanes.js";
+import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
+
+function refuse(): never {
+  throw new IsolatedRpcError("refused");
+}
+
+function record(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return refuse();
+  return value as Record<string, unknown>;
+}
+
+function string(value: unknown): string {
+  if (typeof value !== "string" || !value) return refuse();
+  return value;
+}
+
+const CHUNK_BYTES = 64 * 1024;
+const STREAMS_PER_CALL = 4;
+
+interface Reader {
+  reader: ReadableStreamDefaultReader<Uint8Array>;
+  remainder?: Uint8Array | undefined;
+  reading: boolean;
+}
+
+class Handles {
+  private readonly owners = new WeakMap<Invocation, Map<string, unknown>>();
+
+  add<T>(scope: Invocation, value: T, close: () => Promise<unknown> | undefined): string {
+    let entries = this.owners.get(scope);
+    if (!entries) {
+      entries = new Map();
+      this.owners.set(scope, entries);
+    }
+    if (entries.size >= STREAMS_PER_CALL) {
+      void Promise.resolve()
+        .then(close)
+        .catch(() => {});
+      return refuse();
+    }
+    const id = randomUUID();
+    entries.set(id, { value, close });
+    scope.cleanup?.add(close);
+    return id;
+  }
+
+  get<T>(scope: Invocation, id: unknown): T {
+    const entry = this.owners.get(scope)?.get(string(id)) as { value: T } | undefined;
+    if (!entry) return refuse();
+    return entry.value;
+  }
+
+  async close(scope: Invocation, id: unknown) {
+    const key = string(id);
+    const entries = this.owners.get(scope);
+    const entry = entries?.get(key) as { close: () => Promise<unknown> | undefined } | undefined;
+    if (!entry) return;
+    entries?.delete(key);
+    scope.cleanup?.delete(entry.close);
+    await entry.close();
+  }
+}
+
+function wireCause(event: TriggerEvent, scope: Invocation): TriggerEvent {
+  if (!event.cause || !("call" in event.cause)) return event;
+  if (!scope.toolCall) return refuse();
+  return {
+    ...event,
+    cause: {
+      call: scope.toolCall as Extract<
+        NonNullable<TriggerEvent["cause"]>,
+        { call: unknown }
+      >["call"],
+    },
+  };
+}
+
+type Dispatch = (args: unknown[], org: string, scope: Invocation, signal: AbortSignal) => unknown;
+type Send = (args: unknown[]) => unknown;
+
+function call<Action extends (...args: never[]) => unknown>(method: Action, args: unknown[]) {
+  return method(...(args as Parameters<Action>));
+}
+
+const requestInit = z.strictObject({
+  method: z.string().max(12),
+  headers: z.array(z.tuple([z.string(), z.string()])).max(64),
+  redirect: z.enum(["error", "manual", "follow"]).optional(),
+  body: z
+    .string()
+    .max(4 * Math.ceil(CHUNK_BYTES / 3))
+    .optional(),
+});
+
+const leaseInput = z.strictObject({ ttlMs: z.number().int().min(100).max(60_000) });
+const bytes = (value: unknown) => {
+  const text = string(value);
+  if (text.length > 4 * Math.ceil(CHUNK_BYTES / 3) || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) {
+    return refuse();
+  }
+  const data = Buffer.from(text, "base64");
+  if (data.length > CHUNK_BYTES) return refuse();
+  return new Uint8Array(data);
+};
+
+export interface BrokerOptions {
+  ctx: KernelExtensionContext;
+  plugin: string;
+  effects: () => ExtensionEffects;
+  keys: () => ExtensionEffectKeys;
+  authorize: (orgId?: string) => Promise<boolean>;
+  network: (url: URL, orgId?: string) => Promise<boolean>;
+}
+
+/** The only route from an isolated process to kernel services. Authority comes from the live call. */
+export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
+  const { ctx } = options;
+  let loggedAt = 0;
+  const readers = new Handles();
+  const leases = new Handles();
+  const uploads = new Handles();
+  type Upload = {
+    writer: WritableStreamDefaultWriter<Uint8Array>;
+    result: ReturnType<ExtensionContext["storage"]["put"]>;
+  };
+  const own = (org: string, supplied: unknown) => {
+    if (org !== supplied) return refuse();
+  };
+  const unary =
+    (domain: keyof ExtensionContext, name: string, orgAt?: "first" | "object"): Dispatch =>
+    (args, org) => {
+      if (orgAt === "first") own(org, args[0]);
+      if (orgAt === "object") own(org, record(args[0]).orgId);
+      const api = ctx[domain] as unknown as Record<string, Send>;
+      const method = api[name];
+      if (typeof method !== "function") return refuse();
+      return Reflect.apply(method, api, args);
+    };
+  const openReader = (scope: Invocation, body: ReadableStream<Uint8Array>) => {
+    const reader = body.getReader();
+    return readers.add<Reader>(scope, { reader, reading: false }, () => reader.cancel());
+  };
+  const fetch = async (
+    urlValue: unknown,
+    initValue: unknown,
+    org: string | undefined,
+    signal: AbortSignal,
+  ) => {
+    const url = new URL(string(urlValue));
+    if (!(await options.network(url, org))) return refuse();
+    const init = requestInit.parse(initValue);
+    return ctx.net.fetch(
+      url.href,
+      {
+        method: init.method,
+        headers: init.headers,
+        redirect: init.redirect ?? "error",
+        ...(init.body !== undefined && { body: bytes(init.body) }),
+        signal,
+      },
+      org === undefined ? {} : { orgId: org },
+    );
+  };
+  const dispatch: Record<string, Dispatch> = {
+    "kv.get": ([key], org) => ctx.kv.get(`${org}:${string(key)}`),
+    "kv.set": ([key, value, opts], org) =>
+      ctx.kv.set(
+        `${org}:${string(key)}`,
+        string(value),
+        z.strictObject({ ttlSeconds: z.number().int().min(1).max(604800) }).parse(opts),
+      ),
+    "kv.del": ([key], org) => ctx.kv.del(`${org}:${string(key)}`),
+    "kv.incr": ([key, opts], org) =>
+      ctx.kv.incr(
+        `${org}:${string(key)}`,
+        z.strictObject({ ttlSeconds: z.number().int().min(1).max(604800) }).parse(opts),
+      ),
+    "bus.publish": ([topic, payload], org) =>
+      ctx.bus.publish(string(topic), { orgId: org, payload }),
+
+    "queue.add": unary("queue", "add"),
+    "ui.invalidate": unary("ui", "invalidate", "object"),
+    "agents.usableBy": unary("agents", "usableBy", "object"),
+    "conversations.bySubject": unary("conversations", "bySubject", "object"),
+    "people.get": unary("people", "get", "object"),
+    "people.search": unary("people", "search", "object"),
+    "storage.head": unary("storage", "head", "first"),
+    "storage.delete": unary("storage", "delete", "first"),
+    "storage.deletePrefix": unary("storage", "deletePrefix", "first"),
+    "storage.list": unary("storage", "list", "first"),
+    "inbox.resolve": unary("inbox", "resolve", "object"),
+    "inbox.post": (args, org) => {
+      own(org, record(args[0]).orgId);
+      assertEffectKey(record(args[1]).idempotencyKey);
+      return call(ctx.inbox.post.bind(ctx.inbox), args.slice(0, 2));
+    },
+    "triggers.emit": (args, org, scope) => {
+      own(org, record(args[0]).orgId);
+      assertEffectKey(record(args[1]).idempotencyKey);
+      return call(ctx.triggers.emit.bind(ctx.triggers), [
+        wireCause(args[0] as TriggerEvent, scope),
+        args[1],
+      ]);
+    },
+    "triggers.causeOf": (args, _org, scope) => {
+      if (!scope.toolCall || args.length !== 0) return refuse();
+      return call(ctx.triggers.causeOf.bind(ctx.triggers), [scope.toolCall]);
+    },
+    "outbox.add": (args, org) => {
+      own(org, record(args[0]).orgId);
+      assertEffectKey(record(args[1]).idempotencyKey);
+      return call(ctx.outbox.add.bind(ctx.outbox), args.slice(0, 2));
+    },
+    "outbox.stage": (args, org, scope) => {
+      const effect = args[0] as ExtensionEffect;
+      const key = args[1];
+      assertEffectKey(key);
+      switch (effect?.kind) {
+        case "trigger":
+          own(org, effect.data.orgId);
+          return options
+            .effects()
+            .prepare(options.plugin, org, key, { ...effect, data: wireCause(effect.data, scope) });
+        case "inbox.post":
+          own(org, effect.data.orgId);
+          break;
+        case "inbox.resolve":
+        case "queue":
+          own(org, effect.orgId);
+          break;
+        default:
+          return refuse();
+      }
+      return options.effects().prepare(options.plugin, org, key, effect);
+    },
+    "outbox.confirmKey": async ([id]) =>
+      (await options.keys().forVerification()).active === string(id),
+    "models.embed": ([input], org, _scope, signal) => {
+      own(org, record(input).orgId);
+      return call(ctx.models.embed.bind(ctx.models), [{ ...record(input), signal }]);
+    },
+    "models.generateImage": ([input], org, _scope, signal) => {
+      own(org, record(input).orgId);
+      return call(ctx.models.generateImage.bind(ctx.models), [{ ...record(input), signal }]);
+    },
+    "net.fetch": async ([url, init, requested], org, scope) => {
+      if (requested !== undefined && requested !== null) own(org, record(requested).orgId ?? org);
+      const response = await fetch(url, init, org, scope.signal ?? AbortSignal.timeout(10_000));
+      return {
+        status: response.status,
+        statusText: response.statusText,
+        headers: [...response.headers],
+        ...(response.body && { stream: openReader(scope, response.body) }),
+      };
+    },
+    "storage.get": async ([supplied, key, opts], org, scope) => {
+      own(org, supplied);
+      const found = await ctx.storage.get(org, string(key), {
+        ...record(opts ?? {}),
+        ...(scope.signal && { signal: scope.signal }),
+      });
+      return found && { head: found.head, stream: openReader(scope, found.body) };
+    },
+    "storage.openPut": ([supplied, key, opts], org, scope) => {
+      own(org, supplied);
+      const { contentType, size } = z
+        .strictObject({
+          contentType: z.string().min(1).max(256),
+          size: z.number().int().nonnegative().optional(),
+        })
+        .parse(opts);
+      const stream = new TransformStream<Uint8Array, Uint8Array>();
+      const writer = stream.writable.getWriter();
+      const result = ctx.storage.put(org, string(key), stream.readable, {
+        contentType,
+        ...(size !== undefined && { size }),
+        ...(scope.signal && { signal: scope.signal }),
+      });
+      void result.catch(() => {});
+      return uploads.add<Upload>(scope, { writer, result }, () => writer.abort());
+    },
+    "storage.write": ([id, chunk], _org, scope) =>
+      uploads
+        .get<Upload>(scope, id)
+        .writer.write(
+          chunk instanceof Uint8Array && chunk.length <= CHUNK_BYTES ? chunk : refuse(),
+        ),
+    "storage.finishPut": async ([id], _org, scope) => {
+      const upload = uploads.get<Upload>(scope, id);
+      await upload.writer.close();
+      try {
+        return await upload.result;
+      } finally {
+        await uploads.close(scope, id).catch(() => {});
+      }
+    },
+    "storage.abortPut": ([id], _org, scope) => uploads.close(scope, id),
+    "lock.acquire": async ([key, input], org, scope) => {
+      const lease = await ctx.lock.acquire(`${org}:${string(key)}`, leaseInput.parse(input));
+      return lease && leases.add<Lease>(scope, lease, () => lease.release());
+    },
+    "lock.renew": ([id], _org, scope) => leases.get<Lease>(scope, id).renew(),
+    "lock.release": ([id], _org, scope) => leases.close(scope, id),
+  };
+  const read: Dispatch = async ([id], _org, scope) => {
+    const stream = readers.get<Reader>(scope, id);
+    if (stream.reading) return refuse();
+    stream.reading = true;
+    try {
+      if (stream.remainder === undefined) {
+        const next = await stream.reader.read();
+        if (next.done) {
+          await readers.close(scope, id);
+          return { done: true };
+        }
+        stream.remainder = next.value;
+      }
+      const chunk = stream.remainder.subarray(0, CHUNK_BYTES);
+      stream.remainder =
+        stream.remainder.length > CHUNK_BYTES ? stream.remainder.subarray(CHUNK_BYTES) : undefined;
+      return new RpcByteChunk({ done: false }, chunk);
+    } finally {
+      stream.reading = false;
+    }
+  };
+  dispatch["net.read"] = read;
+  dispatch["storage.read"] = read;
+  dispatch["net.close"] = ([id], _org, scope) => readers.close(scope, id);
+  dispatch["storage.close"] = ([id], _org, scope) => readers.close(scope, id);
+
+  return async (method, args, scope, signal) => {
+    if (signal.aborted || args.length > 4 || !method.startsWith("broker.")) return refuse();
+    const org = scope.orgId;
+    const name = method.slice("broker.".length);
+    const run = async () => {
+      if (!(await options.authorize(org)) || signal.aborted) return refuse();
+      // Extension-provided log strings may contain runtime secrets. Record the event without them.
+      if (
+        name === "log.debug" ||
+        name === "log.info" ||
+        name === "log.warn" ||
+        name === "log.error"
+      ) {
+        const now = performance.now();
+        if (now - loggedAt >= 1_000) {
+          loggedAt = now;
+          ctx.log.debug("Isolated extension log event", { level: name.slice(4) });
+        }
+        return;
+      }
+      if (scope.mode === "setupCheck") {
+        if (name !== "net.probe" || args.length !== 1) return refuse();
+        const result = await fetch(args[0], { method: "HEAD", headers: [] }, org, signal);
+        await result.body?.cancel();
+        return { status: result.status };
+      }
+      if (scope.mode !== "org" || org === undefined || !Object.hasOwn(dispatch, name))
+        return refuse();
+      return dispatch[name]?.(args, org, scope, signal);
+    };
+    return org === undefined
+      ? asPlatform("Dispatch an isolated deployment callback", run)
+      : withOrgScope(org, run);
+  };
+}

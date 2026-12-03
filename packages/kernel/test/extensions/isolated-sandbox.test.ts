@@ -1,0 +1,209 @@
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import { createServer as createSocket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Duplex } from "node:stream";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
+
+const IMAGE = `sha256:${"a".repeat(64)}`;
+const ID = "b".repeat(64);
+
+let root: string;
+let daemon: Server;
+let postgres: ReturnType<typeof createSocket>;
+let daemonSocket: string;
+let packageRoot: string;
+let postgresSocket: string;
+let attached: Duplex | undefined;
+let received: Buffer[];
+let requests: string[];
+let options: Record<string, unknown>;
+let securityOptions: string[];
+let imageVolumes: Record<string, object> | null;
+let createWarning: string[];
+
+function dockerFrame(type: number, value: string): Buffer {
+  const bytes = Buffer.from(value);
+  const header = Buffer.alloc(8);
+  header[0] = type;
+  header.writeUInt32BE(bytes.length, 4);
+  return Buffer.concat([header, bytes]);
+}
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "cap-isolated-"));
+  daemonSocket = join(root, "docker.sock");
+  packageRoot = join(root, "package");
+  await mkdir(packageRoot);
+  postgresSocket = join(root, ".s.PGSQL.5432");
+  requests = [];
+  received = [];
+  options = {};
+  attached = undefined;
+  securityOptions = ["name=userns", "name=seccomp,profile=builtin", "name=cgroupns"];
+  imageVolumes = null;
+  createWarning = [];
+  postgres = createSocket();
+  postgres.listen(postgresSocket);
+  daemon = createServer(async (req, res) => {
+    const path = req.url?.replace(/^\/v\d+\.\d+/, "") ?? "";
+    requests.push(`${req.method} ${path}`);
+    if (path === "/info") {
+      res.end(
+        JSON.stringify({
+          OSType: "linux",
+          CgroupDriver: "systemd",
+          CgroupVersion: "2",
+          MemoryLimit: true,
+          SwapLimit: true,
+          CpuCfsPeriod: true,
+          CpuCfsQuota: true,
+          PidsLimit: true,
+          SecurityOptions: securityOptions,
+        }),
+      );
+    } else if (path.startsWith("/images/")) {
+      res.end(JSON.stringify({ Id: IMAGE, Os: "linux", Config: { Volumes: imageVolumes } }));
+    } else if (path.startsWith("/containers/create?")) {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      options = JSON.parse(Buffer.concat(chunks).toString());
+      res.writeHead(201).end(JSON.stringify({ Id: ID, Warnings: createWarning }));
+    } else if (path.endsWith("/start")) {
+      const stdout = dockerFrame(1, "hello");
+      attached?.write(stdout.subarray(0, 4));
+      attached?.write(Buffer.concat([stdout.subarray(4), dockerFrame(2, "diagnostic")]));
+      res.writeHead(204).end();
+    } else if (req.method === "DELETE") {
+      attached?.end();
+      res.writeHead(204).end();
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  daemon.on("upgrade", (req, socket, head) => {
+    requests.push(`ATTACH ${req.url ?? ""}`);
+    attached = socket;
+    if (head.length) received.push(head);
+    socket.on("data", (bytes: Buffer) => received.push(bytes));
+    socket.write("HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n");
+  });
+  daemon.listen(daemonSocket);
+  await Promise.all([once(postgres, "listening"), once(daemon, "listening")]);
+});
+
+afterEach(async () => {
+  attached?.destroy();
+  await Promise.all([
+    new Promise<void>((resolve) => daemon.close(() => resolve())),
+    new Promise<void>((resolve) => postgres.close(() => resolve())),
+  ]);
+  await rm(root, { recursive: true, force: true });
+});
+
+const start = (db = true) =>
+  startExtensionSandbox({
+    dockerSocket: daemonSocket,
+    image: IMAGE,
+    packageRoot,
+    ...(db && { postgresSocket }),
+  });
+
+describe("isolated extension OCI runner", () => {
+  it("refuses a daemon without a user namespace before creating any container", async () => {
+    securityOptions = ["name=seccomp,profile=builtin", "name=cgroupns"];
+    await expect(start()).rejects.toThrow(/isolation/);
+    expect(requests).toEqual(["GET /info"]);
+  });
+
+  it("refuses a runtime image that declares an unbounded writable volume", async () => {
+    imageVolumes = { "/data": {} };
+    await expect(start()).rejects.toThrow(/runtime image/);
+    expect(requests).toHaveLength(2);
+  });
+
+  it("uses only private bounded mounts and attach streams, and removes the sandbox once", async () => {
+    const running = await start();
+    const [[stdout], [stderr]] = await Promise.all([
+      once(running.output, "data"),
+      once(running.stderr, "data"),
+    ]);
+    expect(Buffer.from(stdout).toString()).toBe("hello");
+    expect(Buffer.from(stderr).toString()).toBe("diagnostic");
+    running.input.write("request");
+    await expect.poll(() => Buffer.concat(received).toString()).toBe("request");
+    expect(options).toMatchObject({
+      Env: [],
+      Image: IMAGE,
+      OpenStdin: true,
+      StdinOnce: true,
+      Tty: false,
+      HostConfig: {
+        NetworkMode: "none",
+        CgroupnsMode: "private",
+        IpcMode: "none",
+        ReadonlyRootfs: true,
+        AutoRemove: true,
+        Privileged: false,
+        CapDrop: ["ALL"],
+        SecurityOpt: ["no-new-privileges=true", "seccomp=builtin"],
+        Memory: 201326592,
+        MemorySwap: 201326592,
+        NanoCpus: 500000000,
+        PidsLimit: 32,
+        LogConfig: { Type: "none" },
+        Ulimits: expect.arrayContaining([{ Name: "nofile", Soft: 128, Hard: 128 }]),
+        Mounts: [
+          {
+            Type: "bind",
+            Source: expect.stringMatching(/cap-isolated-/),
+            Target: "/app/extension",
+            ReadOnly: true,
+            BindOptions: { NonRecursive: true },
+          },
+          {
+            Type: "bind",
+            Source: expect.stringMatching(/\.s\.PGSQL\.5432$/),
+            Target: "/run/extension-postgres/.s.PGSQL.5432",
+            ReadOnly: true,
+            BindOptions: { NonRecursive: true },
+          },
+        ],
+      },
+    });
+    expect(requests.findIndex((r) => r.startsWith("ATTACH"))).toBeLessThan(
+      requests.findIndex((r) => r.endsWith("/start")),
+    );
+    await Promise.all([running.close(), running.close(), running.exited]);
+    expect(requests.filter((r) => r.startsWith("DELETE"))).toEqual([
+      `DELETE /containers/${ID}?force=true&v=true`,
+    ]);
+  });
+
+  it("rejects package trees that contain an unreviewed service socket", async () => {
+    const service = createSocket().listen(join(packageRoot, "service.sock"));
+    try {
+      await once(service, "listening");
+      await expect(start()).rejects.toThrow(/package tree/);
+      expect(requests).toHaveLength(0);
+    } finally {
+      await new Promise<void>((resolve) => service.close(() => resolve()));
+    }
+  });
+
+  it("gives a disposable registration lane no database socket", async () => {
+    const running = await start(false);
+    expect(options.HostConfig).toMatchObject({ Mounts: [{ Target: "/app/extension" }] });
+    await running.close();
+  });
+
+  it("removes a stopped container when the daemon warns about resource limits", async () => {
+    createWarning = ["The CPU quota is unavailable"];
+    await expect(start()).rejects.toThrow(/resource/);
+    expect(requests.some((r) => r.endsWith("/start"))).toBe(false);
+    expect(requests.filter((r) => r.startsWith("DELETE"))).toHaveLength(1);
+  });
+});

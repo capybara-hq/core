@@ -1,0 +1,204 @@
+export const VERSION = 1;
+export const HEADER_BYTES = 4;
+// Bit 31 marks a JSON length followed by JSON metadata and the raw binary tail.
+const BINARY_FLAG = 0x8000_0000;
+const MAX_METHOD_LENGTH = 64;
+const MAX_JSON_DEPTH = 32;
+const METHOD = /^[a-z][A-Za-z0-9]*(?:\.[a-z][A-Za-z0-9]*)*$/;
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+const messages = {
+  closed: "Isolated RPC channel closed",
+  invalid: "Invalid isolated RPC frame",
+  overloaded: "Isolated RPC budget exhausted",
+  deadline: "Isolated RPC deadline exceeded",
+  cancelled: "Isolated RPC call cancelled",
+  refused: "Isolated RPC call refused",
+  failed: "Isolated RPC handler failed",
+} as const;
+
+export type IsolatedRpcErrorCode = keyof typeof messages;
+
+export class IsolatedRpcError extends Error {
+  constructor(readonly code: IsolatedRpcErrorCode) {
+    super(messages[code]);
+    this.name = "IsolatedRpcError";
+  }
+}
+
+/** One pull response or granted write. Stream owners account for credit per handle. */
+export class RpcByteChunk {
+  constructor(
+    readonly metadata: unknown,
+    readonly bytes: Uint8Array,
+  ) {}
+}
+
+type Message = { v: typeof VERSION; id: number };
+export type RpcRequest = Message & {
+  t: "request";
+  method: string;
+  payload: unknown;
+  timeoutMs: number;
+};
+export type RpcFrame =
+  | RpcRequest
+  | (Message & { t: "reply"; payload: unknown })
+  | (Message & { t: "error"; code: IsolatedRpcErrorCode })
+  | (Message & { t: "cancel" });
+
+export const isId = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+export const isMethod = (value: unknown): value is string =>
+  typeof value === "string" && value.length <= MAX_METHOD_LENGTH && METHOD.test(value);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+function validateDecoded(value: unknown, depth = 0): void {
+  if (depth > MAX_JSON_DEPTH || (typeof value === "number" && !Number.isFinite(value))) {
+    throw new IsolatedRpcError("invalid");
+  }
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) validateDecoded(child, depth + 1);
+  }
+}
+
+export function decodeFrame(body: Buffer, binary: boolean, timeoutMs: number): RpcFrame {
+  let json = body;
+  let binaryPayload: Buffer | undefined;
+  if (binary) {
+    if (body.length <= HEADER_BYTES) throw new IsolatedRpcError("invalid");
+    const end = body.readUInt32BE() + HEADER_BYTES;
+    if (end > body.length) throw new IsolatedRpcError("invalid");
+    json = body.subarray(HEADER_BYTES, end);
+    binaryPayload = body.subarray(end);
+  }
+  const value: unknown = JSON.parse(utf8.decode(json));
+  validateDecoded(value);
+  if (!isRecord(value) || value.v !== VERSION || !isId(value.id)) {
+    throw new IsolatedRpcError("invalid");
+  }
+  const count = Object.keys(value).length;
+  const common = { v: VERSION, id: value.id } as const;
+  const payload = binaryPayload ? new RpcByteChunk(value.payload, binaryPayload) : value.payload;
+  switch (value.t) {
+    case "request":
+      if (
+        count === 6 &&
+        isMethod(value.method) &&
+        Object.hasOwn(value, "payload") &&
+        isId(value.timeoutMs) &&
+        value.timeoutMs <= timeoutMs
+      ) {
+        return {
+          ...common,
+          t: "request",
+          method: value.method,
+          payload,
+          timeoutMs: value.timeoutMs,
+        };
+      }
+      break;
+    case "reply":
+      if (count === 4 && Object.hasOwn(value, "payload")) {
+        return { ...common, t: "reply", payload };
+      }
+      break;
+    case "error":
+      if (
+        !binary &&
+        count === 4 &&
+        typeof value.code === "string" &&
+        Object.hasOwn(messages, value.code)
+      ) {
+        return { ...common, t: "error", code: value.code as IsolatedRpcErrorCode };
+      }
+      break;
+    case "cancel":
+      if (!binary && count === 3) return { ...common, t: "cancel" };
+      break;
+  }
+  throw new IsolatedRpcError("invalid");
+}
+
+function stringBytes(value: string, limit: number): number {
+  if (value.length + 2 > limit) throw new IsolatedRpcError("invalid");
+  return Buffer.byteLength(JSON.stringify(value));
+}
+
+/** Refuse deep, cyclic or oversized values before producing a frame-sized string. */
+function jsonBytes(value: unknown, limit: number, depth = 0): number {
+  if (depth > MAX_JSON_DEPTH || limit < 1) throw new IsolatedRpcError("invalid");
+  if (value === null || value === undefined) return 4;
+  switch (typeof value) {
+    case "string":
+      return stringBytes(value, limit);
+    case "boolean":
+      return value ? 4 : 5;
+    case "number":
+      if (!Number.isFinite(value)) throw new IsolatedRpcError("invalid");
+      return String(value).length;
+    case "object": {
+      let bytes = 2;
+      if (Array.isArray(value)) {
+        if (value.length > limit) throw new IsolatedRpcError("invalid");
+        if (Object.getPrototypeOf(value) !== Array.prototype || Object.hasOwn(value, "toJSON")) {
+          throw new IsolatedRpcError("invalid");
+        }
+        for (let index = 0; index < value.length; index++) {
+          if (index !== 0) bytes++;
+          const property = Object.getOwnPropertyDescriptor(value, index);
+          if (property && !Object.hasOwn(property, "value")) throw new IsolatedRpcError("invalid");
+          bytes += jsonBytes(property?.value, limit - bytes, depth + 1);
+        }
+        return bytes;
+      }
+      const prototype = Object.getPrototypeOf(value);
+      if (prototype !== null && prototype !== Object.prototype)
+        throw new IsolatedRpcError("invalid");
+      if (Object.hasOwn(value, "toJSON")) throw new IsolatedRpcError("invalid");
+      for (const key of Object.keys(value)) {
+        const property = Object.getOwnPropertyDescriptor(value, key);
+        if (!property || !Object.hasOwn(property, "value")) throw new IsolatedRpcError("invalid");
+        if (property.value === undefined) continue;
+        if (bytes !== 2) bytes++;
+        bytes += stringBytes(key, limit - bytes) + 1;
+        bytes += jsonBytes(property.value, limit - bytes, depth + 1);
+      }
+      return bytes;
+    }
+    default:
+      throw new IsolatedRpcError("invalid");
+  }
+}
+
+export function readFrameHeader(header: Buffer): { length: number; binary: boolean } {
+  const encoded = header.readUInt32BE();
+  const binary = encoded >= BINARY_FLAG;
+  return { length: binary ? encoded - BINARY_FLAG : encoded, binary };
+}
+
+export function encodeFrame(frame: RpcFrame, maxBytes: number, remaining: number): Buffer {
+  const binary =
+    "payload" in frame && frame.payload instanceof RpcByteChunk ? frame.payload : undefined;
+  if (binary && !(binary.bytes instanceof Uint8Array)) throw new IsolatedRpcError("invalid");
+  const frameForJson = binary ? { ...frame, payload: binary.metadata ?? null } : frame;
+  const binaryBytes = binary ? HEADER_BYTES + binary.bytes.byteLength : 0;
+  if (jsonBytes(frameForJson, maxBytes - binaryBytes) + binaryBytes > maxBytes) {
+    throw new IsolatedRpcError("invalid");
+  }
+  const json = JSON.stringify(frameForJson);
+  const jsonLength = Buffer.byteLength(json);
+  const length = jsonLength + binaryBytes;
+  if (length > maxBytes) throw new IsolatedRpcError("invalid");
+  if (length > remaining) throw new IsolatedRpcError("overloaded");
+  const bytes = Buffer.allocUnsafe(HEADER_BYTES + length);
+  bytes.writeUInt32BE(length + (binary ? BINARY_FLAG : 0), 0);
+  const jsonStart = binary ? HEADER_BYTES * 2 : HEADER_BYTES;
+  if (binary) bytes.writeUInt32BE(jsonLength, HEADER_BYTES);
+  bytes.write(json, jsonStart, jsonLength, "utf8");
+  if (binary) bytes.set(binary.bytes, jsonStart + jsonLength);
+  return bytes;
+}
