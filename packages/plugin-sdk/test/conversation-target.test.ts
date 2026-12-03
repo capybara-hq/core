@@ -52,6 +52,18 @@ describe("parseExternalEvents", () => {
     ).toThrow(/status/);
   });
 
+  it("refuses an option label that is not a { zh, en } localized name", () => {
+    const request = (label: unknown) => [
+      {
+        type: "external_request",
+        payload: { requestId: "r", title: "Allow?", options: [{ id: "yes", label }] },
+      },
+    ];
+    expect(() => parseExternalEvents(request({ en: "Yes" }))).toThrow(/options\[0\]\.label/);
+    expect(() => parseExternalEvents(request("Yes"))).toThrow(/options\[0\]\.label/);
+    expect(parseExternalEvents(request({ zh: "是", en: "Yes" }))).toHaveLength(1);
+  });
+
   it("refuses an over-long title", () => {
     const long = "x".repeat(EXTERNAL_EVENT_LIMITS.titleChars + 1);
     expect(() =>

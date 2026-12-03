@@ -153,6 +153,13 @@ function title(o: Record<string, unknown>, at: string): void {
     throw new TypeError(`${at}.title is over ${EXTERNAL_EVENT_LIMITS.titleChars} characters`);
 }
 
+/** A `LocalizedName`: an object with a string `zh` and a string `en`. */
+function localizedName(x: unknown, at: string): void {
+  const o = obj(x, at);
+  if (typeof o.zh !== "string" || typeof o.en !== "string")
+    throw new TypeError(`${at} must have a string zh and a string en`);
+}
+
 function oneOf(o: Record<string, unknown>, k: string, at: string, allowed: string[]): void {
   if (typeof o[k] !== "string" || !allowed.includes(o[k] as string))
     throw new TypeError(`${at}.${k} must be one of ${allowed.join(", ")}`);
@@ -189,7 +196,7 @@ export function parseExternalEvents(x: unknown): ExternalEvent[] {
         p.options.forEach((opt, j) => {
           const o = obj(opt, `${pa}.options[${j}]`);
           str(o, "id", `${pa}.options[${j}]`);
-          obj(o.label, `${pa}.options[${j}].label`);
+          localizedName(o.label, `${pa}.options[${j}].label`);
         });
         break;
       }

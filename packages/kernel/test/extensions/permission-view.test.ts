@@ -223,6 +223,7 @@ describe("permissionGroups", () => {
       [
         "channel@1",
         "context@1",
+        "conversation-target@1",
         "directory@1",
         "identity-source@1",
         "object-store@1",
