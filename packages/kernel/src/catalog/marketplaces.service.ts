@@ -72,10 +72,12 @@ import {
   wantedIcons,
 } from "./marketplace-icons.js";
 import { withoutRemovedManifestFields } from "./plugin-package.js";
+import { OFFICIAL_MARKETPLACE_ID } from "./publisher-policy.js";
 import { compareVersions, newestFirst, sameRelease } from "./versions.js";
 
-/** 官方清单来源的 id。 */
-export const OFFICIAL_MARKETPLACE_ID = "official";
+/** The built-in official marketplace ID. */
+export { OFFICIAL_MARKETPLACE_ID };
+
 /**
  * The official marketplace lists the upstream project's plugins, so it carries the project's name
  * under any platform name.

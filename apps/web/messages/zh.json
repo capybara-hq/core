@@ -674,6 +674,7 @@
       "outside_sandbox_not_allowed": "通过 API 令牌或平台工具只能关闭平台的沙箱外运行；要重新允许，请超级管理员在管理后台设置。",
       "network_not_allowed": "平台的默认网络不能比上限更宽，通过 API 令牌或平台工具只能收窄网络；要放开，请超级管理员在管理后台设置。",
       "external_sharing_not_allowed": "通过 API 令牌或平台工具只能关闭对外分享；要允许，请超级管理员在后台设置。",
+      "publisher_policy_requires_session": "仅超级管理员可在管理控制台切换为仅验证 SHA-512 固定值。",
       "sharing_widen_not_allowed": "通过 API 令牌或平台工具只能调低分享有效期上限、移除 CDN 来源；要调高或添加，请超级管理员在后台设置。"
     },
     "share": {
@@ -5113,6 +5114,14 @@
       "allow": "允许",
       "deny": "禁止",
       "insecureOrigin": "你正在通过 http 从非 localhost 的地址访问控制台。会话 Cookie 默认带 Secure 标记，浏览器在这里不会保存它，用户登录后可能无法保持登录状态。请改用 HTTPS 访问；仅在通过 http 短期试用时，可在内核服务上设置 CAPYBARA_AUTH__COOKIE_SECURE=false（compose 的 .env 中为 CAPYBARA_COOKIE_SECURE=false），并把 CAPYBARA_PUBLIC_URL 设为当前地址，否则附件上传与下载会失败。",
+      "publisherProof": {
+        "title": "官方发布者证明",
+        "description": "选择导入或升级官方市场插件包时的验证方式。",
+        "require": "要求发布者证明",
+        "requireHint": "检查已审查的 SHA-512，并验证 npm 注册表和发布工作流的签名。",
+        "pin-only": "仅验证 SHA-512 固定值",
+        "pin-onlyHint": "当 npm 镜像无法提供证明时使用。仍检查官方市场指定的插件包内容。"
+      },
       "orgCreation": {
         "title": "谁能新建组织",
         "description": "限制后只有超级管理员能新建组织。",
@@ -5845,11 +5854,13 @@
           "repository": "仓库",
           "repositoryValue": "{repository} · 未验证",
           "origin": "来源",
+          "provenancePinOnly": "已验证 SHA-512 · 按平台设置跳过发布者证明",
           "provenanceNotChecked": "未核对 · {reason}"
         },
         "sensitiveCount": "{n} 项敏感",
         "fullDescription": "完整说明",
         "build": "构建",
+        "verified": "已验证",
         "unverified": "未验证",
         "noneOf": "没有{kinds}。",
         "newMark": "新增",

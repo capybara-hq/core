@@ -105,6 +105,7 @@ export const ERROR_CODES = {
    * Platform tool (only lowering and removing).
    */
   "deployment.sharing_widen_not_allowed": 400,
+  "deployment.publisher_policy_requires_session": 403,
   /** No live share with this code (unknown, revoked, expired, or its creator lost access). */
   "share.not_found": 404,
   /** An internal share opened without a session: sign in as a member of its org. */

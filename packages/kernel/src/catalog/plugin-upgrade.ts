@@ -31,6 +31,7 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import type { OfficialPublisherProof } from "../packages/official-publisher.js";
+import { sha512Hex } from "../packages/provenance.js";
 import { packagePath } from "../packages/tgz.js";
 import { StorageService } from "../storage/storage.service.js";
 import {
@@ -75,14 +76,12 @@ import {
 import { credentialKey } from "./credential-key.js";
 import { LIVE_INSTALL_STATUSES } from "./install-status.js";
 import { CatalogItemLock } from "./locks.js";
-import {
-  hasOfficialPublisherMarketplace,
-  requireMarketplacePublisher,
-} from "./marketplace-fetch.js";
+import { requireMarketplacePublisher } from "./marketplace-fetch.js";
 import { isUsable } from "./ownership.js";
 import { PlanStale, PlatformComponents, type PreparedSync } from "./platform-components.js";
 import { catalogSkillNames, PluginInstaller } from "./plugin-install.js";
 import { assertDeclarativeUpload } from "./plugin-package.js";
+import { OFFICIAL_MARKETPLACE_ID, officialPublisherProofMode } from "./publisher-policy.js";
 import { type PluginScope, wantedOn } from "./scope.js";
 import { PluginScopeSync } from "./scope-sync.js";
 import { oweTemplateConnectors } from "./template-connector-jobs.js";
@@ -851,17 +850,17 @@ export class PlatformPluginUpdater {
 
   /** Checks a marketplace revision chosen directly from the stored version list. */
   private async verifyStoredPublisher(to: VersionRow): Promise<OfficialPublisherProof | undefined> {
-    if (to.source !== "marketplace" || !to.source_ref?.startsWith("official:")) return undefined;
-    const detail = to.source_detail as
-      | { publisherProof?: OfficialPublisherProof }
-      | null
-      | undefined;
-    if (!detail?.publisherProof && !(await hasOfficialPublisherMarketplace(this.db)))
-      return undefined;
-
-    const name = to.source_ref.slice("official:".length).split("@")[1];
+    const prefix = `${OFFICIAL_MARKETPLACE_ID}:`;
+    if (to.source !== "marketplace" || !to.source_ref?.startsWith(prefix)) return undefined;
     const version = to.manifest.version;
-    if (!name || !to.integrity || to.source_ref !== `official:@${name}@${version}`) {
+    const suffix = `@${version}`;
+    const name = to.source_ref.slice(prefix.length, -suffix.length);
+    if (
+      !name ||
+      !to.source_ref.endsWith(suffix) ||
+      !to.integrity ||
+      sha512Hex(to.integrity) === undefined
+    ) {
       throw new ApiError(
         "marketplace.publisher_unverified",
         "The official marketplace revision has no exact npm identity",
@@ -877,8 +876,9 @@ export class PlatformPluginUpdater {
         );
       }
     }
+    if ((await officialPublisherProofMode(this.db)) === "pin-only") return undefined;
     return requireMarketplacePublisher(this.config.get(), {
-      name: `@${name}`,
+      name,
       version,
       integrity: to.integrity,
     });

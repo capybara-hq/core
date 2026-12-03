@@ -605,22 +605,12 @@ describe("从清单引入", () => {
   });
 
   it.each([false, true])(
-    "refuses official marketplace admission without publisher proof (upgrade: %s)",
+    "refuses official marketplace mirror admission without publisher proof (upgrade: %s)",
     async (upgrade) => {
       if (upgrade) await importAndConfirm(id, "cat-a");
       const version = upgrade ? "2.0.0" : "1.0.0";
-      const source = await db
-        .selectFrom("marketplaces")
-        .select(["url", "form"])
-        .where("id", "=", "official")
-        .executeTakeFirstOrThrow();
       const name = "cat-a";
       const bytes = pkgs[upgrade ? "cat-a@2" : name] as Uint8Array;
-      await db
-        .updateTable("marketplaces")
-        .set({ url: MARKETPLACE_OFFICIAL_URL_DEFAULT, form: "git" })
-        .where("id", "=", "official")
-        .execute();
       await db
         .insertInto("marketplace_entries")
         .values({
@@ -654,10 +644,54 @@ describe("从清单引入", () => {
           .where("source_id", "=", "official")
           .where("name", "=", name)
           .execute();
-        await db.updateTable("marketplaces").set(source).where("id", "=", "official").execute();
       }
     },
   );
+
+  it("requires an audited pin-only choice to import from an official mirror without attestations", async () => {
+    const name = "cat-a";
+    await db
+      .insertInto("marketplace_entries")
+      .values({
+        source_id: "official",
+        name,
+        version: "1.0.0",
+        entry: JSON.stringify(entry(name, pkgs[name] as Uint8Array)),
+      })
+      .execute();
+    const setMode = (officialPublisherProof: "require" | "pin-only") =>
+      admin({ method: "PUT", url: "/api/v1/admin/settings", payload: { officialPublisherProof } });
+    try {
+      expect((await setMode("pin-only")).statusCode).toBe(200);
+      const requested = reg.requests.length;
+      const prepared = await importEntry(admin, "official", name);
+      expect(prepared.statusCode, prepared.body).toBe(200);
+      expect(prepared.json().review.provenance.checked).toBe(false);
+      const confirm = () =>
+        admin({
+          method: "POST",
+          url: `/api/v1/admin/catalog/imports/${prepared.json().stagingId}/confirm`,
+          payload: { reviewHash: prepared.json().review.reviewHash },
+        });
+      expect((await setMode("require")).statusCode).toBe(200);
+      const refused = await confirm();
+      expect(refused.statusCode, refused.body).toBe(409);
+      expect(refused.json().error.code).toBe("plugin.review_stale");
+      expect((await setMode("pin-only")).statusCode).toBe(200);
+      const accepted = await confirm();
+      expect(accepted.statusCode, accepted.body).toBe(201);
+      expect(reg.requests.slice(requested).some((path) => path.includes("/attestations/"))).toBe(
+        false,
+      );
+    } finally {
+      await setMode("require");
+      await db
+        .deleteFrom("marketplace_entries")
+        .where("source_id", "=", "official")
+        .where("name", "=", name)
+        .execute();
+    }
+  });
 
   it("refuses to switch to an already-imported official revision without proof", async () => {
     const { confirmed } = await importAndConfirm(id, "cat-a");

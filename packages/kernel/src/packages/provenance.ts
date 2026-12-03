@@ -31,6 +31,7 @@ export interface Provenance {
 export interface ProvenanceNotChecked {
   checked: false;
   reason: string;
+  reasonCode?: "official_pin_only";
 }
 
 export type ProvenanceResult = Provenance | ProvenanceNotChecked;

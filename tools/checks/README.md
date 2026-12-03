@@ -119,6 +119,12 @@ reason in the PR description of a new check (this README entry too).
   `check:bootstrap` remains offline. Startup uses the reviewed pins without fetching publisher
   evidence.
 
+- `check:sigstore-root` (weekly workflow and manual dispatch, outside the PR gate) verifies the
+  current TUF targets and compares them with the bundled anchors. The check fails when any required
+  trust group has a gap in the next 30 days. `pnpm gen:sigstore-root` refreshes both files using
+  the authenticated Sigstore TUF repository for review. The expiration tests exercise a key about
+  to expire, an overlapping replacement and a gap between keys.
+
 ## Changing the SDK runtime sources
 
 `native-files.py` and `linux-sandbox.py` (`SANDBOX_RUNTIME_SOURCE`) have two consumers in different

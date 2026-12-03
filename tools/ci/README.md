@@ -57,3 +57,6 @@ The `changes` job decides "run everything" itself, before the plan script, when 
 `tools/ci/**` or `.github/workflows/ci.yml`: those can change the plan, so the script is not
 trusted to judge them. Every other `.github/` file goes to the script (`GITHUB_NO_TESTS`,
 `EXTRA_INPUTS`).
+
+The separate `sigstore-root.yml` workflow checks the bundled publisher trust material every
+Monday and on manual dispatch. It reports TUF changes and coverage gaps within 30 days.

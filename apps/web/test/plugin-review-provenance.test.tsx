@@ -1,6 +1,4 @@
-// The provenance fact of a plugin review is labelled as an unverified attestation: the kernel
-// does not verify the SLSA signatures (packages/kernel/src/packages/provenance.ts). The rest covers
-// the plugin contents view as the review draws it (plugin contents spec).
+// The review distinguishes verified official proof, pin-only admission and display provenance.
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
 import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -62,6 +60,31 @@ describe("PluginReviewBody provenance", () => {
       renderPage(<PluginReviewBody review={review} />, { locale });
       const build = screen.getByText("https://github.com/acme/demo@0123456");
       expect(build.parentElement?.textContent).toContain(msgs.catalog.admin.review.unverified);
+    });
+
+    it(`labels a verified publisher and localizes pin-only admission (${locale})`, () => {
+      if (!review.provenance.checked) throw new Error("Expected a checked review fixture");
+      const verified = {
+        ...review,
+        provenance: { ...review.provenance, evidenceDigest: "a".repeat(64) },
+      };
+      const page = renderPage(<PluginReviewBody review={verified} />, { locale });
+      expect(screen.getByText(msgs.catalog.admin.review.verified)).toBeTruthy();
+      page.unmount();
+      renderPage(
+        <PluginReviewBody
+          review={{
+            ...review,
+            provenance: {
+              checked: false,
+              reason: "Configured for pin-only",
+              reasonCode: "official_pin_only",
+            },
+          }}
+        />,
+        { locale },
+      );
+      expect(screen.getByText(msgs.catalog.admin.review.facts.provenancePinOnly)).toBeTruthy();
     });
   }
 });

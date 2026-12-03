@@ -122,33 +122,32 @@ function checkEnvelope(raw: unknown, type: string, revision: OfficialNpmRevision
   return { entity, predicate: statement.predicate };
 }
 
-function verifyBuildSigner(entity: SignedEntity, commit: string): void {
+function verifyBuildSigner(entity: SignedEntity): string {
   if (entity.key.$case !== "certificate") {
     throw new Error("The build attestation has no signing certificate");
   }
   const cert = entity.key.certificate;
   const signer = verifier.verify(entity, { extensions: { issuer: GITHUB_ISSUER } });
   // Fulcio extensions sign these GitHub OIDC claims independently of the predicate.
-  const claims = new Map([
-    [9, WORKFLOW_IDENTITY],
-    [12, REPOSITORY],
-    [13, commit],
-    [14, MAIN_REF],
-    [15, REPOSITORY_ID],
-    [17, OWNER_ID],
-  ]);
-  if (
-    signer.identity?.subjectAlternativeName !== WORKFLOW_IDENTITY ||
-    [...claims].some(
-      ([oid, expected]) =>
-        cert.extension(`1.3.6.1.4.1.57264.1.${oid}`)?.valueObj.subs[0]?.value.toString("utf8") !==
-        expected,
-    )
-  ) {
+  const claim = (oid: number) =>
+    cert.extension(`1.3.6.1.4.1.57264.1.${oid}`)?.valueObj.subs[0]?.value.toString("utf8");
+  if (claim(14) !== MAIN_REF || !claim(9)?.endsWith(`/${WORKFLOW}@${MAIN_REF}`)) {
     throw new Error(
-      "The signing certificate does not match the official repository and release workflow",
+      "The signing certificate does not match the official release workflow or main ref",
     );
   }
+  if (
+    signer.identity?.subjectAlternativeName !== WORKFLOW_IDENTITY ||
+    claim(9) !== WORKFLOW_IDENTITY ||
+    claim(12) !== REPOSITORY ||
+    claim(15) !== REPOSITORY_ID ||
+    claim(17) !== OWNER_ID
+  ) {
+    throw new Error("The signing certificate does not match the official repository identity");
+  }
+  const commit = claim(13);
+  if (!commit) throw new Error("The signing certificate names no source commit");
+  return commit;
 }
 
 /** Checks both signatures, transparency evidence and publisher identity with the bundled roots. */
@@ -156,9 +155,6 @@ export function verifyOfficialPublisher(
   body: unknown,
   revision: OfficialNpmRevision,
 ): OfficialPublisherProof {
-  if (!/^@capybara-hq\/plugin-[a-z0-9][a-z0-9-]*$/.test(revision.name)) {
-    throw new Error("An official plugin must belong to the Capybara npm namespace");
-  }
   const { attestations } = attestationsSchema.parse(body);
   const [publish, ...duplicatePublish] = attestations.filter(
     (a) => a.predicateType === NPM_PUBLISH,
@@ -181,10 +177,14 @@ export function verifyOfficialPublisher(
   verifier.verify(published.entity);
 
   const built = checkEnvelope(build.bundle, SLSA_PROVENANCE_V1, revision);
+  const commit = verifyBuildSigner(built.entity);
   const [source] = buildSchema.parse(built.predicate).buildDefinition.resolvedDependencies;
-  const commit = source?.digest.gitCommit;
-  if (!commit) throw new Error("The build attestation names no source commit");
-  verifyBuildSigner(built.entity, commit);
+  if (source?.digest.gitCommit !== commit) {
+    throw new Error("The signing certificate does not match the build's source commit");
+  }
+  if (!/^@capybara-hq\/plugin-[a-z0-9][a-z0-9-]*$/.test(revision.name)) {
+    throw new Error("An official plugin must belong to the Capybara npm namespace");
+  }
 
   return {
     checked: true,

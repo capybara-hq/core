@@ -872,7 +872,7 @@ describe("obtaining the packages: offline directory, else npm (startup bootstrap
     reg = undefined;
   });
 
-  it("an empty directory: downloads every entry from the registry, once each", async () => {
+  it("a registry mirror serves pinned bytes without any startup attestation request", async () => {
     const fx = await npmFixture();
     await serve(fx.packages);
     const k = await boot(fx, { packages: { npmRegistry: reg?.url } });
@@ -885,6 +885,7 @@ describe("obtaining the packages: offline directory, else npm (startup bootstrap
       "/@test/plugin-alpha/-/plugin-alpha-1.0.0.tgz",
       "/@test/plugin-beta/-/plugin-beta-1.0.0.tgz",
     ]);
+    expect(reg?.requests.some((path) => path.includes("/attestations/"))).toBe(false);
   });
 
   /** The object store (required) and a builtin skill plugin, as npm entries. */

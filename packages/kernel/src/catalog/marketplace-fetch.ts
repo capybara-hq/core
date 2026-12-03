@@ -1,7 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { type MarketplaceManifest, parseMarketplaceManifest } from "@capybara-hq/plugin-sdk";
-import { type KernelConfig, MARKETPLACE_OFFICIAL_URL_DEFAULT } from "../config/schema.js";
-import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import type { KernelConfig } from "../config/schema.js";
 import { ApiError } from "../errors.js";
 import { type LookupFn, NetDeniedError, type NetPolicy } from "../net/public-address.js";
 import { describeFetchError, safeFetch } from "../net/safe-fetch.js";
@@ -12,21 +11,6 @@ import {
   type OfficialNpmRevision,
   type OfficialPublisherProof,
 } from "../packages/official-publisher.js";
-
-export function isOfficialPublisherMarketplace(id: string | undefined, url: string): boolean {
-  return id === "official" && url === MARKETPLACE_OFFICIAL_URL_DEFAULT;
-}
-
-/** Persisted official rows can point to a configured marketplace outside the publisher policy. */
-export async function hasOfficialPublisherMarketplace(db: KernelSchemaDb): Promise<boolean> {
-  const marketplace = await db
-    .selectFrom("marketplaces")
-    .select("url")
-    .where("id", "=", "official")
-    .where("builtin", "=", true)
-    .executeTakeFirst();
-  return isOfficialPublisherMarketplace("official", marketplace?.url ?? "");
-}
 
 export async function requireMarketplacePublisher(
   config: Pick<KernelConfig, "packages" | "marketplaces" | "net">,

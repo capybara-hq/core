@@ -209,7 +209,8 @@ Each line is the rule you must not miss; the skill has the rest.
   [local agents spec](docs/superpowers/specs/2026-12-01-local-agents-design.md)
 - **Plugins and the catalog:** plugin tgz with `.capybara-plugin/plugin.json`; downloads always
   verified against recorded integrity. Official bootstrap pins and marketplace imports and upgrades
-  require verified npm publish and workflow attestations against the bundled trust root. Bootstrap
+  require verified npm publish and workflow attestations against the bundled trust root by default. Only
+  a super admin can choose audited pin-only admission for the official marketplace. Bootstrap
   startup checks the reviewed SHA-512; every admin-supplied URL goes through
   `packages/kernel/src/net` (and a URL a person supplies to a plugin, an overridable config URL included, through `ctx.net`). A
   platform item's scope (`all` / `optional` / `named`; an org admin may switch `all` off too,

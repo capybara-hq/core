@@ -43,7 +43,6 @@ import {
 } from "./git-source.js";
 import {
   fetchMarketplaceArchive,
-  isOfficialPublisherMarketplace,
   marketplaceNetPolicy,
   marketplaceUrlProblem,
   requireMarketplacePublisher,
@@ -61,6 +60,7 @@ import {
 import type { Owner } from "./ownership.js";
 import { switchOffItemConnectors } from "./plugin-connectors.js";
 import { PluginImport, type PluginReview, type ReviewProvenance } from "./plugin-import.js";
+import { OFFICIAL_MARKETPLACE_ID, officialPublisherProofMode } from "./publisher-policy.js";
 import { cancelPendingRequests } from "./request-rules.js";
 import type { PluginScope } from "./scope.js";
 import { newestFirst } from "./versions.js";
@@ -410,8 +410,7 @@ export class CatalogService {
     }
     assertEntryNotDeprecated(entry);
     const src = entry.source;
-    const official =
-      marketplace.builtin && isOfficialPublisherMarketplace(input.marketplaceId, marketplace.url);
+    const official = marketplace.builtin && input.marketplaceId === OFFICIAL_MARKETPLACE_ID;
     if (official && !("npm" in src)) {
       throw new ApiError(
         "marketplace.publisher_unverified",
@@ -451,7 +450,7 @@ export class CatalogService {
         );
         ref = `${input.marketplaceId}:${src.npm.package}@${src.npm.version}`;
         detail = { registry: new URL(config.packages.npmRegistry).origin };
-        if (official) {
+        if (official && (await officialPublisherProofMode(this.db)) === "require") {
           const publisherProof = await requireMarketplacePublisher(
             config,
             { name: src.npm.package, version: src.npm.version, integrity: got.integrity },
@@ -459,6 +458,14 @@ export class CatalogService {
           );
           detail.publisherProof = publisherProof;
           provenance = { provenance: publisherProof };
+        } else if (official) {
+          provenance = {
+            provenance: {
+              checked: false,
+              reason: "The platform uses SHA-512 pins for the official marketplace",
+              reasonCode: "official_pin_only",
+            },
+          };
         } else {
           const p = await this.installs.fetchProvenance(
             { package: src.npm.package, version: src.npm.version, integrity: got.integrity },
