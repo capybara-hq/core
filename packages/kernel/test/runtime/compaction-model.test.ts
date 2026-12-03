@@ -319,6 +319,14 @@ describe("the compaction model on the chat paths", () => {
 
     const run = async (): Promise<ConversationEvent[]> => {
       const conv = await createConv(owner, orgId, agentId);
+      // Name both conversations before their first turn so a background title job
+      // cannot add a usage event and shift the sequence numbers in one fixture.
+      const renamed = await owner({
+        method: "PATCH",
+        url: `/api/v1/orgs/${orgId}/conversations/${conv}`,
+        payload: { title: "Compaction fixture" },
+      });
+      expect(renamed.statusCode, renamed.body).toBe(200);
       for (let i = 0; i < 3; i++) await turn(orgId, conv, `echo:turn ${i} ${text(2_000)}`, i + 1);
       const res = await owner({
         method: "POST",
