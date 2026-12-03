@@ -749,7 +749,8 @@ export class ConversationsController {
     @Res({ passthrough: true }) reply: FastifyReply,
   ): Promise<{ event: ConversationEvent }> {
     const p = requireUser(principal);
-    if (await this.external.find(org.orgId, id, p.account.id)) {
+    const toExternal = async (): Promise<{ event: ConversationEvent } | null> => {
+      if (!(await this.external.find(org.orgId, id, p.account.id))) return null;
       const extra = NOT_EXTERNAL_FIELDS.filter((k) => body[k] !== undefined);
       if (extra.length > 0)
         throw new ApiError(
@@ -763,17 +764,45 @@ export class ConversationsController {
           ...(body.clientMessageId !== undefined && { clientMessageId: body.clientMessageId }),
         }),
       };
-    }
-    if (body.interrupt !== undefined)
+    };
+    if (body.interrupt !== undefined) {
+      const sent = await toExternal();
+      if (sent) return sent;
       throw new ApiError(
         "conversation.external_fields",
         "interrupt is only for a local agent's conversation",
       );
+    }
+    // A chat message pays no external lookup: the chat path's own row read refuses an external
+    // conversation (`external_read_only`, or not found while its target does not serve the org),
+    // and only then is it looked up as one.
+    try {
+      return await this.postChatMessage(org.orgId, id, p.account.id, body, reply);
+    } catch (err) {
+      if (
+        err instanceof ApiError &&
+        (err.code === "conversation.external_read_only" || err.code === "conversation.not_found")
+      ) {
+        const sent = await toExternal();
+        if (sent) return sent;
+      }
+      throw err;
+    }
+  }
+
+  /** {@link postMessage} on a conversation Capybara runs. */
+  private async postChatMessage(
+    orgId: string,
+    id: string,
+    accountId: string,
+    body: z.infer<typeof MessageBody>,
+    reply: FastifyReply,
+  ): Promise<{ event: ConversationEvent }> {
     return {
       event: await this.conversations.postUserMessage(
-        org.orgId,
+        orgId,
         id,
-        p.account.id,
+        accountId,
         {
           text: body.text,
           ...(body.clientMessageId !== undefined && { clientMessageId: body.clientMessageId }),

@@ -44,10 +44,16 @@ export class ExtensionPointServing {
 
   /**
    * Whether the one provider `extension` of `point` (the name without the major) serves `orgId`
-   * now. A provider whose status cannot be read counts as not serving (logged).
+   * now. A provider whose status cannot be read counts as not serving (logged to `log`, the
+   * caller's context logger when it passes one).
    */
-  async serves(orgId: string, point: string, extension: string): Promise<boolean> {
-    return (await this.providerOf(orgId, point, extension)) !== null;
+  async serves(
+    orgId: string,
+    point: string,
+    extension: string,
+    log: KernelLogger = this.log,
+  ): Promise<boolean> {
+    return (await this.providerOf(orgId, point, extension, log)) !== null;
   }
 
   /**
@@ -58,17 +64,19 @@ export class ExtensionPointServing {
     orgId: string,
     point: string,
     extension: string,
+    log: KernelLogger = this.log,
   ): Promise<PointProvider<T> | null> {
     const entry = this.registry.list(point).find((e) => e.plugin === extension);
     if (!entry || !(await isExtensionEnabled(this.kdb.db, orgId, extension))) return null;
-    const c = await this.evaluate(orgId, point, extension, entry.impl, new Set());
+    const c = await this.evaluate(orgId, point, extension, entry.impl, new Set(), log);
     return c === undefined ? null : { extension: c.extension, impl: c.impl as T, config: c.config };
   }
 
   /**
    * The candidacy of a provider the caller found enabled in the org: a valid effective config and
    * `configured(config)` not false. Undefined when it is off; a provider whose status could not be
-   * read is also added to `failed`.
+   * read is also added to `failed` and logged to `log` (the caller's context logger, so the warning
+   * names the service that excluded it).
    */
   async evaluate(
     orgId: string,
@@ -76,13 +84,14 @@ export class ExtensionPointServing {
     extension: string,
     impl: unknown,
     failed: Set<string>,
+    log: KernelLogger = this.log,
   ): Promise<Candidate | undefined> {
     // spec A §6: an org whose effective config is not valid gets no call from this extension
     let effective: Awaited<ReturnType<EffectiveConfigs["get"]>>;
     try {
       effective = await this.effective.get(orgId, extension);
     } catch (err) {
-      this.log.warn("extension point provider excluded, cannot read its effective config", {
+      log.warn("extension point provider excluded, cannot read its effective config", {
         orgId,
         point,
         extension,
@@ -98,7 +107,7 @@ export class ExtensionPointServing {
       try {
         ok = configured.call(impl, effective.config) !== false;
       } catch (err) {
-        this.log.warn("extension point provider excluded, configured() threw", {
+        log.warn("extension point provider excluded, configured() threw", {
           orgId,
           point,
           extension,

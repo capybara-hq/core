@@ -223,7 +223,7 @@ export class ExtensionPointDefaults {
         continue;
       }
       if (!cfg?.enabled) continue;
-      const c = await this.serving.evaluate(orgId, point, extension, impl, failed);
+      const c = await this.serving.evaluate(orgId, point, extension, impl, failed, this.log);
       if (c) out.push(c);
     }
     out.sort((a, b) => (a.extension < b.extension ? -1 : a.extension > b.extension ? 1 : 0));
@@ -236,7 +236,7 @@ export class ExtensionPointDefaults {
    * ({@link ExtensionPointServing.serves}).
    */
   async serves(orgId: string, point: string, extension: string): Promise<boolean> {
-    return this.serving.serves(orgId, point, extension);
+    return this.serving.serves(orgId, point, extension, this.log);
   }
 
   /**
@@ -244,7 +244,7 @@ export class ExtensionPointDefaults {
    * with its implementation and effective config for the org; null otherwise.
    */
   providerOf<T>(orgId: string, point: string, extension: string): Promise<PointProvider<T> | null> {
-    return this.serving.providerOf<T>(orgId, point, extension);
+    return this.serving.providerOf<T>(orgId, point, extension, this.log);
   }
 
   private async choose(
