@@ -192,7 +192,7 @@ const rules: Rule[] = [
 ];
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
-type Identity = { source: string; external_id: string; email: string | null };
+type Identity = { source: string; external_id: string; email: string | null; login: string | null };
 interface Subject {
   id: string;
   identities?: Identity[];
@@ -245,9 +245,7 @@ function redactions(
     const email =
       field === "email" &&
       (value === subject.email || subject.identities?.some((i) => i.email === value));
-    const login =
-      field === "login" &&
-      subject.identities?.some((i) => i.source === "local" && i.external_id === value);
+    const login = field === "login" && subject.identities?.some((i) => i.login === value);
     return account || email || login ? [path] : [];
   }
   const array = Array.isArray(value);
@@ -296,7 +294,8 @@ async function redactAudit(
       email: string | null;
     }>`WITH ${subject} SELECT id,actor_account_id=${accountId} AS actor,
     (${sql.raw(auditToken)}) AS token,(${sql.raw(auditTarget)}) AS target,action,detail,
-    (SELECT jsonb_agg(jsonb_build_object('source',ident.source,'external_id',ident.external_id,'email',ident.email))
+    (SELECT jsonb_agg(jsonb_build_object('source',ident.source,'external_id',ident.external_id,
+      'email',ident.email,'login',CASE WHEN ident.source='local' THEN ident.external_id END))
       ${sql.raw(relevantIdentities)}) AS identities,
     (SELECT email FROM capybara.accounts WHERE id=${accountId}) AS email
     FROM capybara.audit_events WHERE org_id IS NOT DISTINCT FROM ${orgId} AND (
