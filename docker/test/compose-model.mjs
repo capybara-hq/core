@@ -10,8 +10,18 @@ createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const { model, stream, messages } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    const lastUser = messages.findLast((message) => message.role === "user");
-    const turn = /echo:hello compose (\d+)/.exec(lastUser?.content)?.[1];
+    const prompt = messages
+      .filter((message) => message.role === "user")
+      .map(({ content }) =>
+        Array.isArray(content)
+          ? content
+              .filter((part) => part.type === "text")
+              .map((part) => part.text)
+              .join("")
+          : content,
+      )
+      .join("\n");
+    const turn = /echo:hello compose (\d+)/.exec(prompt)?.[1];
     if (model !== "echo" || stream !== true || !turn) {
       response.writeHead(400).end();
       return;
