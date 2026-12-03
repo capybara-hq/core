@@ -121,18 +121,19 @@ of `check:org-filter` can ask for that (open question 7).
 ### 5.2 Getting the setting onto the connection
 
 `SET LOCAL` (or `set_config(name, value, true)`) applies for the current transaction. The
-enforcing pool initializes each physical session with fixed `capybara.rls = enforce` and empty
-org and platform settings. An idle connection therefore denies tenant access.
+enforcing pool initializes each physical session with `capybara.rls = enforce` and empty
+org and platform settings. Each transaction supplies all three values again so session-level
+changes such as `RESET ALL` cannot affect the next transaction.
 
 - An explicit transaction gets the current scope with its `BEGIN`. `requires_new` starts another
   transaction with the same rule. If work inside a transaction enters a different scope, statements
   on that connection run in order with the scope change. After a savepoint rollback, the next
   statement reapplies its scope because PostgreSQL can roll back a setting with the savepoint.
-- A scoped statement outside an explicit transaction shares one extended-protocol transaction and
-  one network round trip with its scope prelude. The prelude is prepared once per connection.
-  PostgreSQL discards the transaction-local settings at `Sync` and skips the application statement
-  if the prelude fails. SQL batches and cursors use explicit transactions. Unscoped statements use
-  the empty session settings.
+- A standalone statement shares one extended-protocol transaction and one network round trip
+  with its scope prelude. Unscoped statements supply empty org and platform values with the
+  configured mode. PostgreSQL discards the transaction-local settings at `Sync` and skips the
+  application statement if the prelude fails. A missing prepared statement (SQLSTATE `26000`)
+  discards the connection when the checkout ends. SQL batches and cursors use explicit transactions.
 - Scoped connections can reuse prepared plans for recurring, parameterized reads with explicit
   projections. Each connection caps the number of prepared queries at 64. PostgreSQL chooses a
   custom or generic plan and reads the scope for the current execution in either case.
@@ -261,14 +262,14 @@ overlapped the first enforced run. These results describe a shared-host diagnost
 | Database container CPU per completed HTTP flow | 1.823 ms | 2.216 ms | +21.6% |
 | Database container CPU per completed turn | 32.093 ms | 37.209 ms | +15.9% |
 
-The final candidate (`08ecaa693`) used the shared policy helper, bounded prepared reads,
+The first prepared-read comparison (`08ecaa693`) used the shared policy helper, bounded prepared reads,
 and the partial conversation index under generic plans. A dedicated four-vCPU Linux runner
 replayed the same workloads with PostgreSQL 17.12, the restricted runtime login, 50 HTTP users
 for five minutes per mode, 200 fixture events per conversation page, and 20 turns with three tool
 calls each. Application-to-PostgreSQL p95 RTT over the Docker network was 0.198 ms off and
-0.167 ms enforced. [Final benchmark and raw results](https://github.com/capybara-hq/core/actions/runs/47083890577)
+0.167 ms enforced. [Prepared-read benchmark and raw results](https://github.com/capybara-hq/core/actions/runs/47083890577)
 
-| Final candidate | Off | Enforce | Change |
+| Prepared reads in enforce only | Off | Enforce | Change |
 | --- | ---: | ---: | ---: |
 | Workspace home p95 | 261.74 ms | 244.90 ms | −6.4% |
 | Conversation open p95 | 183.71 ms | 163.07 ms | −11.2% |
@@ -283,8 +284,9 @@ background activity. An earlier pair with prepared reads and the partial-index f
 bar. Workspace p95 fell 6.9%, conversation p95 fell 9.3%, turn p95 fell 0.7%, and database CPU per
 HTTP flow fell 58.8%. [Earlier hosted pair](https://github.com/capybara-hq/core/actions/runs/47079356797)
 
-The five-minute run cleared the HTTP p95 and database CPU bars. Its 20-turn sample exceeded the
-separate +3% turn p95 bar. A follow-up on the same revision ran two reversed-order pairs with
+These mode comparisons include the effect of enabling prepared reads only in the enforcing
+pool. Their deltas measure the combined effect of plan reuse and RLS. The five-minute run's
+20-turn sample exceeded the separate +3% turn p95 bar. A follow-up on the same revision ran two reversed-order pairs with
 80 turns per mode per pair, following a 30-second HTTP run. Turn p95 was 245.35 ms off and
 224.78 ms enforced in the first pair (−8.4%), and 199.91 ms off and 203.06 ms enforced in the
 second (+1.6%). Both pairs met the turn bar. [Larger turn sample and raw results](https://github.com/capybara-hq/core/actions/runs/47085996786)

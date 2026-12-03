@@ -20,46 +20,52 @@ import { currentScope, type OrgScope, scopeKey, unscopedQueryCheck } from "./org
 /**
  * `db.rls`: how the kernel pool carries the org scope to Postgres (RLS spec §5.2, §7).
  * - `off`: nothing is sent; the pool is a plain Kysely pool (no extra round trip).
- * - `scoped`: every connection carries the scope, with `capybara.rls = off`, so the policies admit
+ * - `scoped`: every transaction carries the scope, with `capybara.rls = off`, so the policies admit
  *   every row; for measuring the round-trip cost (§8) and for the unscoped-query check.
  * - `enforce`: the same with `capybara.rls = enforce`: the policies filter by the scope.
  */
 export type RlsMode = "off" | "scoped" | "enforce";
 
+type SessionMode = "off" | "enforce";
+
 const SET_SCOPE =
   "select pg_catalog.set_config('capybara.org_id', $1, true), " +
-  "pg_catalog.set_config('capybara.scope', $2, true)";
+  "pg_catalog.set_config('capybara.scope', $2, true), " +
+  "pg_catalog.set_config('capybara.rls', $3, true)";
 
-function setScopeQuery(scope: OrgScope | undefined): CompiledQuery {
-  return CompiledQuery.raw(SET_SCOPE, [
-    scope?.kind === "org" ? scope.orgId : "",
-    scope?.kind ?? "",
-  ]);
+function scopeValues(
+  scope: OrgScope | undefined,
+  mode: SessionMode,
+): [string, string, SessionMode] {
+  return [scope?.kind === "org" ? scope.orgId : "", scope?.kind ?? "", mode];
 }
 
 const PREPARED_SCOPE = "capybara_set_local_scope";
 
-/** An idle enforcing session has no tenant or platform scope, including on its first checkout. */
-function initializeScope(mode: "off" | "enforce", prepare: boolean): string {
+/** Set the idle defaults. Each transaction reasserts its settings even after a session reset. */
+function initializeScope(mode: SessionMode, prepare: boolean): string {
   const initialize =
     "select pg_catalog.set_config('capybara.org_id', '', false), " +
     "pg_catalog.set_config('capybara.scope', '', false), " +
     `pg_catalog.set_config('capybara.rls', '${mode}', false)`;
   return prepare
-    ? `${initialize}; prepare ${PREPARED_SCOPE}(text, text) as ${SET_SCOPE}`
+    ? `${initialize}; prepare ${PREPARED_SCOPE}(text, text, text) as ${SET_SCOPE}`
     : initialize;
 }
 
-function beginSql(scope: OrgScope | undefined, settings: TransactionSettings = {}): string {
+function beginSql(
+  scope: OrgScope | undefined,
+  mode: SessionMode,
+  settings: TransactionSettings,
+): string {
   let sql = "begin";
   if (settings.isolationLevel) sql += ` isolation level ${settings.isolationLevel}`;
   if (settings.accessMode) sql += ` ${settings.accessMode}`;
-  if (!scope) return sql;
-  if (scope.kind === "platform") return `${sql}; set local capybara.scope = 'platform'`;
-  if (scope.orgId.includes("\0")) throw new Error("An org scope cannot contain a NUL byte");
+  const [orgId, kind] = scopeValues(scope, mode);
+  if (orgId.includes("\0")) throw new Error("An org scope cannot contain a NUL byte");
   return (
-    `${sql}; set local capybara.scope = 'org'; ` +
-    `set local capybara.org_id = ${pg.escapeLiteral(scope.orgId)}`
+    `${sql}; set local capybara.rls = '${mode}'; set local capybara.scope = '${kind}'; ` +
+    `set local capybara.org_id = ${pg.escapeLiteral(orgId)}`
   );
 }
 
@@ -67,7 +73,7 @@ const STANDALONE = "/* scope transaction */ ";
 const COMMIT_STANDALONE = CompiledQuery.raw(`${STANDALONE}commit`);
 const ROLLBACK = CompiledQuery.raw("rollback");
 
-type StandaloneScope = AsyncLocalStorage<OrgScope>;
+type StandaloneScope = AsyncLocalStorage<{ scope: OrgScope | undefined }>;
 
 /**
  * Reuse plans for recurring scoped reads. A connection prepares at most 64 statements and
@@ -111,7 +117,8 @@ class ReadPlans {
  */
 function scopedStatement<R>(
   client: PostgresPoolClient,
-  scope: OrgScope,
+  scope: OrgScope | undefined,
+  mode: SessionMode,
   sql: string,
   parameters: ReadonlyArray<unknown>,
   name: string | undefined,
@@ -134,7 +141,7 @@ function scopedStatement<R>(
         connection.bind(
           {
             statement: PREPARED_SCOPE,
-            values: [scope.kind === "org" ? scope.orgId : "", scope.kind],
+            values: scopeValues(scope, mode),
           },
           true,
         );
@@ -154,11 +161,11 @@ function scopedStatement<R>(
 /** Initialize each physical session once, before Kysely can reserve it. */
 function withScopedConnections(
   pool: PostgresPool,
-  mode: "scoped" | "enforce",
+  mode: SessionMode,
   scopeStore: StandaloneScope | undefined,
 ): PostgresPool {
   const wrapped = new WeakMap<PostgresPoolClient, PostgresPoolClient>();
-  const initialize = initializeScope(mode === "enforce" ? "enforce" : "off", !!scopeStore);
+  const initialize = initializeScope(mode, !!scopeStore);
   return {
     ...(pool.Client ? { Client: pool.Client } : {}),
     options: pool.options,
@@ -174,27 +181,33 @@ function withScopedConnections(
         (client as pg.PoolClient).release(true);
         throw error;
       }
-      const plans = new ReadPlans();
-      const connection = scopeStore
-        ? new Proxy(client, {
-            get(target, prop) {
-              if (prop === "query") {
-                return (query: unknown, parameters: ReadonlyArray<unknown> = []) => {
-                  const pgClient = target as unknown as pg.Client;
-                  // Kysely passes a cursor object to this method when streaming.
-                  if (typeof query !== "string") return pgClient.query(query as pg.Submittable);
-                  const scope = scopeStore.getStore();
-                  const name = plans.nameFor(query, parameters);
-                  if (scope) return scopedStatement(target, scope, query, parameters, name);
-                  if (name) return pgClient.query({ text: query, values: [...parameters], name });
-                  return target.query(query, parameters);
-                };
-              }
-              const value: unknown = Reflect.get(target, prop);
-              return typeof value === "function" ? value.bind(target) : value;
-            },
-          })
-        : client;
+      const plans = scopeStore ? new ReadPlans() : undefined;
+      let discard = false;
+      const connection = new Proxy(client, {
+        get(target, prop) {
+          if (prop === "release") return () => (target as pg.PoolClient).release(discard);
+          if (prop === "query") {
+            return (query: unknown, parameters: ReadonlyArray<unknown> = []) => {
+              const pgClient = target as unknown as pg.Client;
+              // Kysely passes a cursor object to this method when streaming.
+              if (typeof query !== "string") return pgClient.query(query as pg.Submittable);
+              const binding = scopeStore?.getStore();
+              const name = plans?.nameFor(query, parameters);
+              const result = binding
+                ? scopedStatement(target, binding.scope, mode, query, parameters, name)
+                : name
+                  ? pgClient.query({ text: query, values: [...parameters], name })
+                  : target.query(query, parameters);
+              return result.catch((error: unknown) => {
+                if (error instanceof pg.DatabaseError && error.code === "26000") discard = true;
+                throw error;
+              });
+            };
+          }
+          const value: unknown = Reflect.get(target, prop);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
       wrapped.set(client, connection);
       return connection;
     },
@@ -233,6 +246,7 @@ class ScopedConnection implements DatabaseConnection {
 
   constructor(
     readonly inner: DatabaseConnection,
+    private readonly mode: SessionMode,
     private readonly standaloneScope: StandaloneScope | undefined,
     private readonly orgTables: (conn: DatabaseConnection) => Promise<ReadonlySet<string>>,
   ) {}
@@ -258,7 +272,7 @@ class ScopedConnection implements DatabaseConnection {
     const key = scopeKey(scope);
     if (this.applied === key) return;
     this.applied = undefined;
-    await this.inner.executeQuery(setScopeQuery(scope));
+    await this.inner.executeQuery(CompiledQuery.raw(SET_SCOPE, scopeValues(scope, this.mode)));
     this.applied = key;
   }
 
@@ -280,10 +294,9 @@ class ScopedConnection implements DatabaseConnection {
         await this.ensure(scope);
         return this.inner.executeQuery<R>(query);
       }
-      if (!scope) return this.inner.executeQuery<R>(query);
       // Extended protocol parses one statement. A raw SQL batch uses an explicit transaction.
       if (this.standaloneScope && (query.parameters.length || !query.sql.includes(";"))) {
-        return this.standaloneScope.run(scope, () => this.inner.executeQuery<R>(query));
+        return this.standaloneScope.run({ scope }, () => this.inner.executeQuery<R>(query));
       }
       await this.beginScoped(scope, {}, STANDALONE);
       try {
@@ -314,7 +327,7 @@ class ScopedConnection implements DatabaseConnection {
       rejected = reject;
     });
     const step = this.serial(async () => {
-      const standalone = !this.inTransaction && scope !== undefined;
+      const standalone = !this.inTransaction;
       try {
         await this.check(scope, query);
         if (standalone) await this.beginScoped(scope, {}, STANDALONE);
@@ -345,7 +358,7 @@ class ScopedConnection implements DatabaseConnection {
     settings: TransactionSettings,
     prefix = "",
   ): Promise<void> {
-    const sql = prefix + beginSql(scope, settings);
+    const sql = prefix + beginSql(scope, this.mode, settings);
     try {
       await this.inner.executeQuery(CompiledQuery.raw(sql));
     } catch (error) {
@@ -401,6 +414,7 @@ class ScopedDriver implements Driver {
 
   constructor(
     private readonly inner: Driver,
+    private readonly mode: SessionMode,
     private readonly standaloneScope: StandaloneScope | undefined,
   ) {}
 
@@ -424,7 +438,7 @@ class ScopedDriver implements Driver {
 
   async acquireConnection(): Promise<DatabaseConnection> {
     const inner = await this.inner.acquireConnection();
-    return new ScopedConnection(inner, this.standaloneScope, this.orgTables);
+    return new ScopedConnection(inner, this.mode, this.standaloneScope, this.orgTables);
   }
 
   beginTransaction(conn: DatabaseConnection, settings: TransactionSettings): Promise<void> {
@@ -494,8 +508,12 @@ export class ScopedPostgresDialect extends PostgresDialect {
     private readonly rls: RlsMode,
     extendedProtocol = false,
   ) {
-    const start = rls !== "off" && extendedProtocol ? new AsyncLocalStorage<OrgScope>() : undefined;
+    const start =
+      rls !== "off" && extendedProtocol
+        ? new AsyncLocalStorage<{ scope: OrgScope | undefined }>()
+        : undefined;
     const pool = config.pool;
+    const mode = rls === "enforce" ? "enforce" : "off";
     super(
       rls === "off"
         ? config
@@ -503,8 +521,8 @@ export class ScopedPostgresDialect extends PostgresDialect {
             ...config,
             pool:
               typeof pool === "function"
-                ? async (options) => withScopedConnections(await pool(options), rls, start)
-                : withScopedConnections(pool, rls, start),
+                ? async (options) => withScopedConnections(await pool(options), mode, start)
+                : withScopedConnections(pool, mode, start),
           },
     );
     this.standaloneScope = start;
@@ -513,6 +531,10 @@ export class ScopedPostgresDialect extends PostgresDialect {
   override createDriver(): Driver {
     const inner = super.createDriver();
     if (this.rls === "off") return inner;
-    return new ScopedDriver(inner, this.standaloneScope);
+    return new ScopedDriver(
+      inner,
+      this.rls === "enforce" ? "enforce" : "off",
+      this.standaloneScope,
+    );
   }
 }

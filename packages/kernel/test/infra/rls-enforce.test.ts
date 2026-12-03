@@ -197,6 +197,18 @@ describe("RLS policies, dark", () => {
 });
 
 describe("RLS policies, enforced", () => {
+  it("denies unscoped reads after the connection's session settings are reset", async () => {
+    const db = pool("enforce", 1);
+    await sql`reset all`.execute(db);
+    expect(await membersWithoutScope(db)).toEqual([]);
+    expect(await db.transaction().execute(membersWithoutScope)).toEqual([]);
+    await sql`select set_config('capybara.rls', 'off', false),
+      set_config('capybara.scope', 'platform', false)`.execute(db);
+    expect(await membersWithoutScope(db)).toEqual([]);
+    expect(await db.transaction().execute(membersWithoutScope)).toEqual([]);
+    expect(orgsOf(await withOrgScope(ORG_A, () => members(db)))).toEqual([ORG_A]);
+  });
+
   it("an unscoped connection sees no org row (fail closed)", async () => {
     const db = pool("enforce");
     await withUnscopedQueryCheck(undefined, async () => {

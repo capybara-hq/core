@@ -46,8 +46,8 @@ export function createDb(
      */
     onClientError?: ((err: Error) => void) | undefined;
     /**
-     * `db.rls`: whether every connection carries the org scope of its caller (RLS spec §5.2;
-     * `scoped-dialect.ts`). Unset = `off`, a plain pool.
+     * `db.rls` controls the scope carried by each PostgreSQL transaction (RLS spec §5.2).
+     * Unset uses a plain pool.
      */
     rls?: RlsMode | undefined;
     onConnect?: (client: pg.ClientBase) => Promise<void>;
