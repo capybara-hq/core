@@ -26,6 +26,7 @@ import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { ReplicaStatusStore } from "../../src/extensions/sources.js";
+import { EXTENSION_EFFECT_HANDOFF } from "../../src/infra/database/extension-handoff.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
@@ -643,11 +644,13 @@ describe("安装记录：迁移目录只认审阅过的 capybara.migrations，�
       })
       .execute();
   }
-  const tablesOf = async (schema: string) =>
+  const extensionTablesOf = async (schema: string) =>
     (
       await sql<{ n: string }>`
         SELECT table_name AS n FROM information_schema.tables
-        WHERE table_schema = ${schema} AND table_name <> '_migrations' ORDER BY 1`.execute(db)
+        WHERE table_schema = ${schema}
+          AND table_name NOT IN ('_migrations', ${EXTENSION_EFFECT_HANDOFF})
+        ORDER BY 1`.execute(db)
     ).rows.map((r) => r.n);
   const statusOf = (plugin: string) =>
     db
@@ -691,7 +694,7 @@ describe("安装记录：迁移目录只认审阅过的 capybara.migrations，�
     const k = await boot({ extensions: [MODEL_FAKE] });
     expect(k.app.get(ExtensionHost).sourceOf("mig-dir")).toBe("install");
     expect(await statusOf("mig-dir")).toEqual({ state: "loaded", reason: null });
-    expect(await tablesOf("plugin_mig_dir")).toEqual(["reviewed"]);
+    expect(await extensionTablesOf("plugin_mig_dir")).toEqual(["reviewed"]);
 
     expect(
       k.app
@@ -703,7 +706,7 @@ describe("安装记录：迁移目录只认审阅过的 capybara.migrations，�
       state: "failed",
       reason: "manifest_mismatch",
     });
-    expect(await tablesOf("plugin_mig_mismatch")).toEqual([]);
+    expect(await extensionTablesOf("plugin_mig_mismatch")).toEqual([]);
     const inst = await db
       .selectFrom("extension_installs")
       .select(["name", "migrated_sha"])
