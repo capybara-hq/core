@@ -70,6 +70,41 @@ const ROLLBACK = CompiledQuery.raw("rollback");
 type StandaloneScope = AsyncLocalStorage<OrgScope>;
 
 /**
+ * Reuse plans for recurring scoped reads. A connection prepares at most 64 statements and
+ * remembers at most 128 first sightings; query shapes seen only once never use a prepared slot.
+ * PostgreSQL still chooses between custom and generic plans for the bound parameters.
+ */
+class ReadPlans {
+  private readonly seen = new Set<string>();
+  private readonly prepared = new Map<string, string>();
+
+  nameFor(sql: string, parameters: ReadonlyArray<unknown>): string | undefined {
+    // Avoid expanding wildcards in persistent prepared result types during rolling migrations.
+    if (
+      !parameters.length ||
+      sql.length > 4096 ||
+      !sql.startsWith("select ") ||
+      sql.includes("*") ||
+      sql === SET_SCOPE
+    )
+      return undefined;
+    const name = this.prepared.get(sql);
+    if (name || this.prepared.size >= 64) return name;
+    if (this.seen.delete(sql)) {
+      const prepared = `capybara_read_${this.prepared.size}`;
+      this.prepared.set(sql, prepared);
+      return prepared;
+    }
+    if (this.seen.size === 128) {
+      const oldest = this.seen.values().next().value;
+      if (oldest !== undefined) this.seen.delete(oldest);
+    }
+    this.seen.add(sql);
+    return undefined;
+  }
+}
+
+/**
  * PostgreSQL executes the scope prelude and the statement in one implicit transaction when
  * both executions precede the same Sync. The server discards the local settings at Sync,
  * and skips the statement entirely if the prelude fails.
@@ -79,9 +114,10 @@ function scopedStatement<R>(
   scope: OrgScope,
   sql: string,
   parameters: ReadonlyArray<unknown>,
+  name: string | undefined,
 ): Promise<PostgresQueryResult<R>> {
   return new Promise((resolve, reject) => {
-    const config = { text: sql, values: [...parameters], queryMode: "extended" };
+    const config = { text: sql, values: [...parameters], queryMode: "extended", name };
     const query = new pg.Query(config, (error, results: pg.ResultBuilder | pg.ResultBuilder[]) => {
       if (error) {
         reject(error);
@@ -138,13 +174,21 @@ function withScopedConnections(
         (client as pg.PoolClient).release(true);
         throw error;
       }
+      const plans = new ReadPlans();
       const connection = scopeStore
         ? new Proxy(client, {
             get(target, prop) {
-              const scope = prop === "query" ? scopeStore.getStore() : undefined;
-              if (scope) {
-                return (query: string, parameters: ReadonlyArray<unknown>) =>
-                  scopedStatement(target, scope, query, parameters);
+              if (prop === "query") {
+                return (query: unknown, parameters: ReadonlyArray<unknown> = []) => {
+                  const pgClient = target as unknown as pg.Client;
+                  // Kysely passes a cursor object to this method when streaming.
+                  if (typeof query !== "string") return pgClient.query(query as pg.Submittable);
+                  const scope = scopeStore.getStore();
+                  const name = plans.nameFor(query, parameters);
+                  if (scope) return scopedStatement(target, scope, query, parameters, name);
+                  if (name) return pgClient.query({ text: query, values: [...parameters], name });
+                  return target.query(query, parameters);
+                };
               }
               const value: unknown = Reflect.get(target, prop);
               return typeof value === "function" ? value.bind(target) : value;

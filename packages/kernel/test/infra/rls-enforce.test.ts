@@ -125,6 +125,21 @@ afterAll(async () => {
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
+it("reuses a prepared read across orgs without retaining the earlier scope", async () => {
+  const enforce = pool("enforce", 1);
+  await sql`set plan_cache_mode = force_generic_plan`.execute(enforce);
+  const query = () =>
+    sql<{ org_id: string }>`select org_id from capybara.memberships where org_id <> ${"unused"}
+  `.execute(enforce);
+  for (const org of [ORG_A, ORG_B, ORG_A, ORG_B, ORG_A, ORG_B, ORG_A, ORG_B]) {
+    const { rows } = await withOrgScope(org, query);
+    expect(orgsOf(rows)).toEqual([org]);
+  }
+  const names = await sql<{ uses: number }>`select generic_plans::int as uses
+      from pg_prepared_statements where name like 'capybara_read_%'`.execute(enforce);
+  expect(names.rows).toEqual([{ uses: 7 }]);
+});
+
 it("evaluates conversation and event policy settings once per statement", async () => {
   const enforce = pool("enforce");
   await withOrgScope(ORG_A, async () => {

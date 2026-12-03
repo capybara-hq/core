@@ -35,7 +35,7 @@ export const FutureIsoDate = z.iso
 type Scope = { accountId: string } | { orgId: string };
 
 const PREFIX = { personal: "cap_pat_", service: "cap_svc_" } as const;
-const tokenTouchDue = sql<boolean>`last_used_at is null or last_used_at < now() - interval '5 minutes'`;
+const tokenTouchDue = sql<boolean>`(last_used_at is null or last_used_at < now() - interval '5 minutes')`;
 
 function toRecord(r: Selectable<ApiTokensTable>): ApiTokenRecord {
   return {

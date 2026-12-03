@@ -133,11 +133,13 @@ org and platform settings. An idle connection therefore denies tenant access.
   PostgreSQL discards the transaction-local settings at `Sync` and skips the application statement
   if the prelude fails. SQL batches and cursors use explicit transactions. Unscoped statements use
   the empty session settings.
+- Scoped connections can reuse prepared plans for recurring, parameterized reads with explicit
+  projections. Each connection caps the number of prepared queries at 64. PostgreSQL chooses a
+  custom or generic plan and reads the scope for the current execution in either case.
 - The workspace agent list and conversation detail and events group their database reads in
   read-only transactions. The transactions cover only those reads.
 
-Cumulative settings and the named scope prelude still require a session-capable PostgreSQL
-connection. A transaction-mode pooler (PgBouncer `pool_mode = transaction`) is unsupported with
+The session defaults and named scope prelude require a session-capable PostgreSQL connection. A transaction-mode pooler (PgBouncer `pool_mode = transaction`) is unsupported with
 RLS on. [PostgreSQL extended-query protocol](https://www.postgresql.org/docs/17/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY)
 
 ### 5.3 Roles
@@ -196,8 +198,12 @@ change. The kernel sends it with `BEGIN` or with the standalone query (§5.2). A
 filters each scanned row. `rls_admits` is `STABLE` and its SQL body is eligible for inlining.
 For the conversation and event policies, the scope-setting reads are uncorrelated subqueries
 that PostgreSQL evaluates through InitPlans. Caller predicates let PostgreSQL use the existing
-indexes, including the org-leading conversation list index and the event primary key
-`(conversation_id, seq)`. Policy barriers can still block pushdown for some function predicates.
+indexes. The list index starts with `(org_id, account_id)`. A page of events looks up one
+globally unique conversation and a sequence range using the primary key `(conversation_id, seq)`.
+In a warm PostgreSQL 17.12 probe, moving the event policy's setting reads to InitPlans reduced
+backend CPU from 73.3 to 53.3 µs per 200-event page using the same index and returning the same
+rows. The existing helper's function attributes stay as shipped. Policy barriers can still block
+pushdown for some function predicates.
 
 Measurement plan, run after phase 2 and again after phase 4, against the same commit with the
 switch `off` and `enforce`:
@@ -236,22 +242,25 @@ Database execution time is the `pg_stat_statements.total_exec_time` CPU proxy. T
 database measurements exceed the phase 5 bars. Concurrent work on the shared benchmark host
 and the 20-turn sample make the observed turn improvement unreliable.
 
-The transaction-local driver and the two cached conversation policies were tested on PostgreSQL
-17.12 with the same fixture and the restricted login. A shared-host diagnostic with 20 virtual
-users for 20 seconds per mode and five tool turns confirmed both modes returned the fixture's 200
-events and completed every tool call. It still exceeded the HTTP and database CPU bars.
+The first transaction-local candidate (`81644ba9a`) used the same scale on PostgreSQL 17.12
+with the restricted login. Two pairs ran in `off, enforce, enforce, off` order. The table reports
+the median of each mode's two runs. Another checkout's typecheck and integration jobs
+overlapped the first enforced run. These results describe a shared-host diagnostic.
 
-| Diagnostic measurement | Off | Enforce | Change |
+| Transaction-local diagnostic | Off | Enforce | Change |
 | --- | ---: | ---: | ---: |
-| Workspace home p95 | 89.18 ms | 112.80 ms | +26.5% |
-| Conversation open p95 | 77.94 ms | 97.42 ms | +25.0% |
-| PostgreSQL execution time per completed HTTP flow | 0.176 ms | 0.198 ms | +12.4% |
-| Database container CPU per completed HTTP flow | 2.148 ms | 2.483 ms | +15.6% |
+| Workspace home p95 | 156.06 ms | 188.90 ms | +21.0% |
+| Conversation open p95 | 110.26 ms | 131.00 ms | +18.8% |
+| Agent turn p95 | 232.68 ms | 246.51 ms | +5.9% |
+| PostgreSQL execution time per completed HTTP flow | 0.152 ms | 0.173 ms | +13.6% |
+| PostgreSQL planning and execution time per completed HTTP flow | 0.916 ms | 1.203 ms | +31.4% |
+| Database container CPU per completed HTTP flow | 1.823 ms | 2.216 ms | +21.6% |
+| Database container CPU per completed turn | 32.093 ms | 37.209 ms | +15.9% |
 
-The database container CPU counter includes planning and background activity. The diagnostic's
-duration, local database path and concurrent test jobs make it unsuitable for phase 5 approval.
-Keep production enforcement off until matched work on a quiet host with production-like database
-latency meets the phase 5 bars. CI enforcement proceeds independently.
+The database container CPU counter includes planning and background activity. Both local pairs
+used the Docker database path. Keep production enforcement off until a matched benchmark on a
+quiet host with production-like database latency meets the phase 5 bars. CI enforcement proceeds
+independently.
 
 ## 9. Open questions for the maintainer
 
