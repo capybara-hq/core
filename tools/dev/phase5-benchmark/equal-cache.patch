@@ -1,0 +1,68 @@
+diff --git a/packages/kernel/src/db/pool.ts b/packages/kernel/src/db/pool.ts
+index 1a9e0df1d..d1affd374 100644
+--- a/packages/kernel/src/db/pool.ts
++++ b/packages/kernel/src/db/pool.ts
+@@ -74,7 +74,7 @@ export function createDb(
+         pool: opts.closeActiveOnDestroy ? disposablePool(pool) : pool,
+       },
+       rls,
+-      rls !== "off",
++      true,
+     ),
+     plugins: rls !== "off" && unscopedQueryCheck() ? [captureUnscopedQueryOrigins] : [],
+   });
+diff --git a/packages/kernel/src/infra/database/scoped-dialect.ts b/packages/kernel/src/infra/database/scoped-dialect.ts
+index 955205cf6..2eb5ab68e 100644
+--- a/packages/kernel/src/infra/database/scoped-dialect.ts
++++ b/packages/kernel/src/infra/database/scoped-dialect.ts
+@@ -161,11 +161,11 @@ function scopedStatement<R>(
+ /** Initialize each physical session once, before Kysely can reserve it. */
+ function withScopedConnections(
+   pool: PostgresPool,
+-  mode: SessionMode,
++  mode: SessionMode | undefined,
+   scopeStore: StandaloneScope | undefined,
+ ): PostgresPool {
+   const wrapped = new WeakMap<PostgresPoolClient, PostgresPoolClient>();
+-  const initialize = initializeScope(mode, !!scopeStore);
++  const initialize = mode === undefined ? undefined : initializeScope(mode, !!scopeStore);
+   return {
+     ...(pool.Client ? { Client: pool.Client } : {}),
+     options: pool.options,
+@@ -175,13 +175,13 @@ function withScopedConnections(
+       const existing = wrapped.get(client);
+       if (existing) return existing;
+       try {
+-        await client.query(initialize, []);
++        if (initialize !== undefined) await client.query(initialize, []);
+       } catch (error) {
+         // Discard this session so a failed bootstrap cannot leave it checked out or usable.
+         (client as pg.PoolClient).release(true);
+         throw error;
+       }
+-      const plans = scopeStore ? new ReadPlans() : undefined;
++      const plans = scopeStore || mode === undefined ? new ReadPlans() : undefined;
+       let discard = false;
+       const connection = new Proxy(client, {
+         get(target, prop) {
+@@ -194,7 +194,7 @@ function withScopedConnections(
+               const binding = scopeStore?.getStore();
+               const name = plans?.nameFor(query, parameters);
+               const result = binding
+-                ? scopedStatement(target, binding.scope, mode, query, parameters, name)
++                ? scopedStatement(target, binding.scope, mode ?? "off", query, parameters, name)
+                 : name
+                   ? pgClient.query({ text: query, values: [...parameters], name })
+                   : target.query(query, parameters);
+@@ -513,9 +513,9 @@ export class ScopedPostgresDialect extends PostgresDialect {
+         ? new AsyncLocalStorage<{ scope: OrgScope | undefined }>()
+         : undefined;
+     const pool = config.pool;
+-    const mode = rls === "enforce" ? "enforce" : "off";
++    const mode = rls === "off" ? undefined : rls === "enforce" ? "enforce" : "off";
+     super(
+-      rls === "off"
++      rls === "off" && !extendedProtocol
+         ? config
+         : {
+             ...config,

@@ -45,7 +45,7 @@ import {
  * - `org-filter-policy` (RLS spec §7, phase 3): an org-scoped table without a row level security
  *   policy in the kernel migrations (`packages/kernel/src/migrations/*.sql`): each needs a `CREATE
  *   POLICY … ON <table>`, in the migration that adds the table or a later one (SQL comments do not
- *   count). Enabling RLS is not required: the policies ship dark and phase 5 enables them (spec
+ *   count). The kernel schema drift test verifies that these tables enable and force RLS (spec
  *   §10, maintainer decision 2026-11-24).
  *
  * Limits (heuristic, text-based like the other checks): an org filter added through a helper
