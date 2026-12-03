@@ -19,6 +19,12 @@ export class PluginInstallLock {
   async lock(name: string): Promise<void> {
     await this.xactLock.lock(`capybara.plugin-install:${name}`);
   }
+
+  /** Holds the source shape steady while an organization writes its own choice. */
+  @Transactional({ propagation: "mandatory" })
+  async shared(name: string): Promise<void> {
+    await this.xactLock.shared(`capybara.plugin-install:${name}`);
+  }
 }
 
 /**

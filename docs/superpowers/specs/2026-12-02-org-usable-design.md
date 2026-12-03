@@ -131,6 +131,12 @@ Extension switch-off keeps its own dependent checks and revokes site grants usin
 transactional path. Permission influence changes invalidate the existing derived caches after
 commit. A switch-on continues to collect no input.
 
+When attaching or retiring a source changes an extension's default, preserve its previous
+effective choice if the new source shape authorizes it. Write an explicit choice only where
+the prior default would otherwise change and the org has no explicit choice. A retired source
+grants no access. Serialize structural changes with the extension install lock and hold its
+shared form while writing an org choice.
+
 Store extension intent with the existing component switches. The bundle-off transaction deletes
 its own extension switch row and writes the plugin's local off switch together. Clear the extension
 row for an explicitly switched-off bundle even when several source items declare the same extension.

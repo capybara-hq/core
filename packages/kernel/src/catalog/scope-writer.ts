@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
+import { PluginInstallLock } from "../extensions/locks.js";
 import { extensionSourcesQuery } from "../extensions/plugin-items.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -141,6 +142,7 @@ export function assertScopePreview<Conflict>(
 export class ScopeWriter {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(PluginInstallLock) private readonly installLock: PluginInstallLock,
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
   ) {}
@@ -187,21 +189,30 @@ export class ScopeWriter {
     const values = { org_id: orgId, enabled, updated_by: actor };
     const update = { enabled, updated_by: actor, updated_at: sql<Date>`now()` };
     if (subject.kind === "plugin") {
+      const sources = enabled
+        ? []
+        : await db
+            .selectFrom(extensionSourcesQuery(db).as("source"))
+            .select("source.plugin")
+            .where("source.item_id", "=", subject.id)
+            .orderBy("source.plugin")
+            .execute();
+      for (const { plugin } of sources) await this.installLock.shared(plugin);
       await db
         .insertInto("catalog_item_org_switches")
         .values({ item_id: subject.id, ...values })
         .onConflict((oc) => oc.columns(["item_id", "org_id"]).doUpdateSet(update))
         .execute();
-      if (!enabled) {
-        const extensions = db
-          .selectFrom(extensionSourcesQuery(db).as("source"))
-          .select("source.plugin")
-          .where("source.item_id", "=", subject.id);
+      if (sources.length > 0) {
         await db
           .deleteFrom("component_org_switches")
           .where("org_id", "=", orgId)
           .where("kind", "=", "extension")
-          .where("component_id", "in", extensions)
+          .where(
+            "component_id",
+            "in",
+            sources.map((source) => source.plugin),
+          )
           .execute();
       }
     } else {

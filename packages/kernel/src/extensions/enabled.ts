@@ -36,7 +36,12 @@ export function extensionSwitch(db: KernelSchemaDb, orgId: Key, plugin: Key) {
 }
 
 /** The same intent predicate for point, org-list and membership-correlated reads. */
-function extensionIntent(db: KernelSchemaDb, orgId: Key, plugin: Key) {
+export function extensionIntent(
+  db: KernelSchemaDb,
+  orgId: Key,
+  plugin: Key,
+  proposedChoice?: boolean,
+) {
   const org = db
     .selectFrom("orgs")
     .select("id")
@@ -101,6 +106,10 @@ function extensionIntent(db: KernelSchemaDb, orgId: Key, plugin: Key) {
         .as("authorized"),
       orgUsable(db, orgId, eb.ref("source.item_id")).as("follows"),
     ]);
+  const choice =
+    proposedChoice === undefined
+      ? extensionSwitch(db, orgId, plugin)
+      : db.selectNoFrom(sql<boolean>`${proposedChoice}::boolean`.as("enabled"));
   return sql<boolean>`
     exists (${org}) AND (
       exists (${required})
@@ -120,7 +129,7 @@ function extensionIntent(db: KernelSchemaDb, orgId: Key, plugin: Key) {
             bool_and(authorized) FILTER (WHERE live) AS authorized
           FROM (${sources}) AS source_intent
         ) AS summary
-        LEFT JOIN (${extensionSwitch(db, orgId, plugin)}) AS choice ON true
+        LEFT JOIN (${choice}) AS choice ON true
       )
     )`;
 }

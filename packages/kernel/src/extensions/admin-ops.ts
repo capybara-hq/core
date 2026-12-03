@@ -35,6 +35,7 @@ import {
   readExtensionPackage,
 } from "./package.js";
 import type { AdminExtensionView } from "./permission-view.js";
+import { extensionSourcesQuery } from "./plugin-items.js";
 import { ExtensionRegistry } from "./registry.js";
 import {
   isSingleProviderCode,
@@ -42,6 +43,7 @@ import {
   type SingleProviderNote,
   singleProviderNote,
 } from "./single-provider.js";
+import { captureSourceIntent, restoreSourceIntent } from "./source-intent.js";
 
 /**
  * Deployment-level extension install / enable / disable / uninstall (C16 / D15): writes only the PG
@@ -243,6 +245,16 @@ export class ExtensionAdminOps {
     const row = await this.lockRow(name);
     // 不经目录重装时保留原来的来源条目（不清空，C22）
     const catalogItemId = opts.catalogItemId ?? row?.catalog_item_id ?? null;
+    const sourceIntent =
+      row &&
+      opts.catalogItemId !== undefined &&
+      !(await db
+        .selectFrom(extensionSourcesQuery(db, name).as("source"))
+        .select("item_id")
+        .where("item_id", "=", opts.catalogItemId)
+        .executeTakeFirst())
+        ? await captureSourceIntent(db, name, "add")
+        : undefined;
     if (opts.catalogItemId !== undefined) {
       await db
         .insertInto("extension_catalog_sources")
@@ -305,6 +317,7 @@ export class ExtensionAdminOps {
           { catalogItemId, previousCatalogItemId: row.catalog_item_id },
         );
       }
+      if (sourceIntent) await restoreSourceIntent(db, name, sourceIntent, actor);
       return { changed: false, state: row.desired_state };
     }
     if (row && isDowngrade(pkg.version, row.version)) {
@@ -366,6 +379,7 @@ export class ExtensionAdminOps {
         }),
       )
       .execute();
+    if (sourceIntent) await restoreSourceIntent(db, name, sourceIntent, actor);
     if (
       leftDisabled !== undefined ||
       target.section.manifest.permissions?.deviceAccess?.siteAccess !== true

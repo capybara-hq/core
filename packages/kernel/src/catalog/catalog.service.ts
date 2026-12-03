@@ -11,6 +11,8 @@ import { ApiError } from "../errors.js";
 import { ExtensionAdmin } from "../extensions/admin-view.js";
 import { ExtensionInstalls } from "../extensions/installs.js";
 import { PluginInstallLock } from "../extensions/locks.js";
+import { extensionSourcesQuery } from "../extensions/plugin-items.js";
+import { captureSourceIntent, restoreSourceIntent } from "../extensions/source-intent.js";
 import { audit } from "../identity/audit.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -870,7 +872,15 @@ export class CatalogService {
       .where("id", "=", itemId)
       .forUpdate()
       .execute();
-    await this.assertExtensionDisabled(this.db, itemId, true);
+    const names = await this.db
+      .selectFrom(extensionSourcesQuery(this.db).as("source"))
+      .select("source.plugin")
+      .where("source.item_id", "=", itemId)
+      .union(this.db.selectFrom("catalog_items").select("name as plugin").where("id", "=", itemId))
+      .orderBy("plugin")
+      .execute();
+    for (const { plugin } of names) await this.installLock.lock(plugin);
+    await this.assertExtensionDisabled(this.db, itemId);
     if ((await this.removeIn(actor, itemId, opts)) === null) throw notFound();
   }
 
@@ -894,14 +904,10 @@ export class CatalogService {
 
   /**
    * A live platform item whose extension (the install of the item's name from its package) is
-   * enabled -> 409 `catalog.extension_enabled`. With `lock`, under the per-name install lock an
-   * enable takes too (the caller's transaction), so no enable slips in between.
+   * enabled -> 409 `catalog.extension_enabled`. The removal holds the extension install locks
+   * while checking and retiring the item.
    */
-  private async assertExtensionDisabled(
-    db: KernelSchemaDb,
-    itemId: string,
-    lock = false,
-  ): Promise<void> {
+  private async assertExtensionDisabled(db: KernelSchemaDb, itemId: string): Promise<void> {
     const item = await db
       .selectFrom("catalog_items")
       .select(["name", "package_name", "owner_org_id", "display_name"])
@@ -909,7 +915,6 @@ export class CatalogService {
       .where("deleted_at", "is", null)
       .executeTakeFirst();
     if (!item || item.owner_org_id !== null) return;
-    if (lock) await this.installLock.lock(item.name);
     const install = await db
       .selectFrom("extension_installs as x")
       .innerJoin("extension_packages as p", "p.sha256", "x.sha256")
@@ -956,6 +961,17 @@ export class CatalogService {
       themes.map((r) => r.id),
       () => "gone",
     );
+    const sources = await t
+      .selectFrom(extensionSourcesQuery(t).as("source"))
+      .select("plugin")
+      .where("item_id", "=", itemId)
+      .orderBy("plugin")
+      .execute();
+    const sourceIntent = new Map<string, Awaited<ReturnType<typeof captureSourceIntent>>>();
+    for (const { plugin } of sources) {
+      await this.installLock.lock(plugin);
+      sourceIntent.set(plugin, await captureSourceIntent(t, plugin, "retire"));
+    }
     const row = await t
       .updateTable("catalog_items")
       .set({
@@ -997,6 +1013,9 @@ export class CatalogService {
         ...opts.auditDetail,
       },
     });
+    for (const [plugin, before] of sourceIntent) {
+      await restoreSourceIntent(t, plugin, before, actor);
+    }
     await retireCatalogDependencyEdges(t, itemId);
     return { name: row.name };
   }

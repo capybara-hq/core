@@ -37,6 +37,7 @@ import {
 } from "./enabled.js";
 import { ExtensionHost } from "./host.js";
 import { ExtensionInstalls } from "./installs.js";
+import { PluginInstallLock } from "./locks.js";
 import { fieldLevels } from "./org-levels.js";
 import type { PermissionSet } from "./permission-set.js";
 import {
@@ -178,6 +179,7 @@ function scopeFields(
 @Injectable()
 export class OrgExtensionConfigs {
   constructor(
+    @Inject(PluginInstallLock) private readonly installLock: PluginInstallLock,
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(ExtensionHost) private readonly host: ExtensionHost,
@@ -422,6 +424,7 @@ export class OrgExtensionConfigs {
   ): Promise<OrgExtensionView> {
     const t = this.db;
     await this.orgLock.lockFor(orgId, actorAccountId, "org.extensions.manage");
+    if (opts.viaItem === undefined) await this.installLock.shared(plugin);
     const row = await extensionSwitch(t, orgId, plugin).executeTakeFirst();
     const required = (await requiredExtensions(t)).has(plugin);
     const locked = required || (await alwaysOnExtensions(t)).has(plugin);

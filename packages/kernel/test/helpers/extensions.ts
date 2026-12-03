@@ -14,11 +14,13 @@ import { ExtensionBlobs } from "../../src/extensions/blobs.js";
 import type { EffectiveConfig, EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import type { ExtensionInstalls } from "../../src/extensions/installs.js";
+import { PluginInstallLock } from "../../src/extensions/locks.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { ReplicaStatusStore } from "../../src/extensions/sources.js";
 import type { ExtensionAvailability } from "../../src/extensions/unavailable.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { XactLock } from "../../src/infra/database/xact-lock.js";
 import { KernelEvents } from "../../src/infra/events/kernel-events.js";
 import type { LockService } from "../../src/infra/lock/lock.service.js";
 import type { KernelLogger } from "../../src/log.js";
@@ -199,6 +201,7 @@ export function orgConfigsFor(
   const h = handlesFor(db);
   const quiet = { warn() {}, addOrgSecrets() {} } as unknown as KernelLogger;
   return new OrgExtensionConfigs(
+    new PluginInstallLock(new XactLock(h.db, h.txHost), h.txHost),
     h.db,
     h.txHost,
     host,
