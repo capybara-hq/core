@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import type { QueryExecutorProvider } from "kysely";
 import { KERNEL_FIXTURE_TRUST, type KernelFixtureTrust } from "./app.js";
 import type { KernelConfig } from "./config/schema.js";
-import { extensionDbIdentity } from "./db/extension-db.js";
+import { extensionDbIdentity, validateExtensionCredentials } from "./db/extension-db.js";
 import { canMigrateKernel, migrate, verifyMigrations } from "./db/migrator.js";
 import { createDb } from "./db/pool.js";
 import type { PendingExtension } from "./extensions/approvals.js";
@@ -19,6 +19,14 @@ export const KERNEL_MIGRATIONS_DIR = fileURLToPath(new URL("../src/migrations/",
 /** The kernel's PG schema. */
 export const KERNEL_SCHEMA = "capybara";
 
+/** Static names of config-declared extensions, for deployment and fixture provisioning. */
+export function declaredExtensionNames(
+  specifiers: string[],
+  resolveFrom?: string,
+): Promise<Set<string>> {
+  return ExtensionHost.declaredNames(specifiers, resolveFrom === undefined ? {} : { resolveFrom });
+}
+
 const coreMigrations = { schema: KERNEL_SCHEMA, dir: KERNEL_MIGRATIONS_DIR };
 
 /** Only a login with migration privileges can initialize the kernel schema at startup. */
@@ -28,6 +36,9 @@ export async function prepareKernelDatabase(
 ): Promise<void> {
   if (db.migrationUrl !== undefined)
     throw new Error("db.migrationUrl may only be set for capybara migrate");
+  if (db.extensionProvisioningUrl !== undefined)
+    throw new Error("db.extensionProvisioningUrl may only be set for capybara migrate");
+  validateExtensionCredentials(db);
   const prepare = async (pool: QueryExecutorProvider) => {
     if (await canMigrateKernel(pool)) {
       await migrate(db.url, coreMigrations, {
@@ -60,6 +71,9 @@ export async function migrateAll(
   } = {},
 ): Promise<{ schema: string; plugin?: string; applied: string[] }[]> {
   const connectTimeoutMs = config.db.connectTimeoutMs;
+  if (config.db.extensionProvisioningUrl !== undefined && config.db.extensionsUrl === undefined)
+    throw new Error("db.extensionProvisioningUrl requires db.extensionsUrl");
+  validateExtensionCredentials(config.db);
   const kernel = await migrate(config.db.migrationUrl ?? config.db.url, coreMigrations, {
     connectTimeoutMs,
   });
@@ -68,7 +82,7 @@ export async function migrateAll(
     dbUrl: config.db.url,
     ...(config.db.extensionsUrl !== undefined && {
       extensionIdentity: extensionDbIdentity(config.db),
-      handoffRuntimeLogin: config.db.extensionEffectRelayLogin ?? "capybara_runtime",
+      extensionProvisioning: config.db,
     }),
     connectTimeoutMs,
     autoApprove: config.extensionPermissions.autoApprove,

@@ -68,6 +68,11 @@ export {
   type RewrapResult,
   rewrapToCurrentMasterKey,
 } from "./ctx/secrets.js";
+export { extensionDbIdentity } from "./db/extension-db.js";
+export {
+  createProvisionedExtensionSchema,
+  provisionExtensionRole,
+} from "./db/extension-role-provision.js";
 export { type KernelDatabase, type KernelSchemaDb, kernelDb } from "./db/kernel-schema.js";
 export { type MigrationOwner, migrate } from "./db/migrator.js";
 export { createDb } from "./db/pool.js";
@@ -274,6 +279,7 @@ export {
   type ShutdownSignalOptions,
 } from "./infra/lifecycle/shutdown-signals.js";
 export {
+  declaredExtensionNames,
   KERNEL_MIGRATIONS_DIR,
   KERNEL_SCHEMA,
   migrateAll,

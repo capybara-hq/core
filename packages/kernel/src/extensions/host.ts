@@ -32,6 +32,7 @@ import {
   secretValues,
   unreachableSecrets,
 } from "../config/fields.js";
+import type { KernelConfig } from "../config/schema.js";
 import type { BusSubscriber } from "../ctx/bus.js";
 import {
   type DeviceAccessBackend,
@@ -414,6 +415,7 @@ async function migratePlugin(
         connectTimeoutMs,
         signal,
         extensionLogin: connection.separate ? connection.login : undefined,
+        extensionDedicated: connection.dedicated,
       },
     );
     return { schema, applied };
@@ -583,8 +585,8 @@ export class ExtensionHost {
     specifiers: string[],
     opts: KernelFixtureTrust & {
       dbUrl: string;
-      handoffRuntimeLogin?: string;
       extensionIdentity?: ExtensionDbIdentity;
+      extensionProvisioning?: KernelConfig["db"];
       resolveFrom?: string;
       connectTimeoutMs?: number;
       autoApprove?: boolean;
@@ -603,13 +605,13 @@ export class ExtensionHost {
     );
     for (const manifest of ordered) assertSecretsReachable(manifest);
     const identity = opts.extensionIdentity ?? extensionDbIdentity({ url: opts.dbUrl });
-    if (opts.extensionIdentity) {
+    if (opts.extensionProvisioning?.extensionProvisioningUrl) {
       await transferKnownExtensionSchemas(
-        opts.dbUrl,
+        opts.extensionProvisioning.extensionProvisioningUrl,
         identity,
         dirs.keys(),
         opts.connectTimeoutMs,
-        opts.handoffRuntimeLogin,
+        opts.extensionProvisioning,
       );
     }
     let toMigrate = ordered;
@@ -634,7 +636,7 @@ export class ExtensionHost {
       const source = isolation.get(name);
       if (source) {
         assertIsolatedSection(source.section);
-        if (!("dedicated" in target) || target.dedicated !== true) {
+        if (!target.dedicated) {
           throw new Error("Isolated extension migrations require the dedicated login");
         }
       }
@@ -1990,7 +1992,7 @@ export class ExtensionHost {
     if (a.isolated) {
       try {
         const identity = this.dbIdentity.resolve(name);
-        if (!("dedicated" in identity) || identity.dedicated !== true) {
+        if (!identity.dedicated) {
           throw new Error("Isolated extension migrations require the dedicated login");
         }
       } catch {

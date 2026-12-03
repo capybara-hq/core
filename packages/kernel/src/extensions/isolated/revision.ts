@@ -20,7 +20,7 @@ import {
 import pg from "pg";
 import { z } from "zod";
 import type { KernelExtensionContext } from "../../ctx/create-ctx.js";
-import { assertExtensionSession, type ExtensionDbConnection } from "../../db/extension-db.js";
+import { assertExtensionSchemaOwner, assertExtensionSession, type ExtensionDbConnection, pluginSchemaName } from "../../db/extension-db.js";
 import { assertSameMigrationDatabase } from "../../db/migrator.js";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import type { RlsMode } from "../../infra/database/scoped-dialect.js";
@@ -142,7 +142,9 @@ async function verifyDatabase(options: RevisionOptions, socket: string): Promise
     await runtime.connect();
     await runtime.query("begin");
     await connection.connect();
-    await assertExtensionSession(connection, options.identity.login);
+    const schema = pluginSchemaName(options.manifest.name);
+    await assertExtensionSession(connection, options.identity.login, schema);
+    await assertExtensionSchemaOwner(connection, schema, options.identity.login, true);
     await assertSameMigrationDatabase(runtime, connection);
   } catch {
     throw new Error("The isolated extension database endpoint could not be verified");
@@ -156,7 +158,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
   assertIsolatedSection(options.section);
   const { identity, sandbox, section, manifest } = options;
   const socket = sandbox.postgresSocket;
-  if (!("dedicated" in identity) || identity.dedicated !== true || !socket) {
+  if (!identity.dedicated || !socket) {
     throw new Error("Isolated extensions require a dedicated identity and PostgreSQL socket");
   }
   await verifyDatabase(options, socket);
@@ -181,6 +183,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         credential: {
           login: identity.login,
           url: socketUrl(identity.url, socket, SANDBOX_POSTGRES_DIR),
+          database: decodeURIComponent(new URL(identity.url).pathname.slice(1)),
         },
         rls: options.rls,
         signal: AbortSignal.any([options.signal, ctx.signal]),

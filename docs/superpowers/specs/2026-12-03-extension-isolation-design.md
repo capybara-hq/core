@@ -106,8 +106,9 @@ kernel credentials outside the child. Set `CONNECTION LIMIT`, `statement_timeout
 extension login. Size the connection limit
 against the aggregate budget across serving roles, replicas, org lanes, migration and relay
 access. Verify the role settings and enforce the connection cap. Treat per-role session
-timeouts as defaults a hostile SQL client can alter. Keep execution and idle watchdogs outside
-the child. A trusted database control plane terminates over-budget sessions for extension
+timeouts as defaults a hostile SQL client can alter. The PostgreSQL role can also change its
+own password, which can disrupt its own reconnects until the operator reconciles the credential.
+Keep execution and idle watchdogs outside the child. A trusted database control plane terminates over-budget sessions for extension
 logins only. Serving kernel connections keep their unprivileged runtime role.
 Verify that one extension cannot exhaust the shared pool or hold open idle transactions
 indefinitely.
@@ -119,7 +120,9 @@ schema ownership and audited pgvector access where required. Revoke shared grant
 after transfer and verify effective privileges, including inherited PUBLIC grants. Use neither
 role switching nor cluster-wide reassignment. Reuse this procedure for credential rotation with
 generation fencing. An extension login has no kernel or other plugin schema access or role/DB
-creation privileges. Core provisioning and upgrade coordination use separate kernel sessions.
+creation privileges. A plugin schema owner can grant access to its own schema. Such grants cannot
+deny another extension a connection, and the operator reports and revokes them during provisioning.
+Core provisioning and upgrade coordination use separate kernel sessions.
 Execute the approved migration SQL with the target extension login, in a bounded session, and
 mark the approved digest migrated only after success. Reserve host-owned contract object names
 before running package migrations and verify them at activation.

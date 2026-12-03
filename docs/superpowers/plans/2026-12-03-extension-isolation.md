@@ -87,6 +87,15 @@ database tests. Use the tenancy plan's deployed prerequisites and operator workf
   config-declared, journal and downgrade paths. Keep coordination, migration and scoped runtime connections
   distinct. Reserve an operator-owned outbox contract table in each plugin schema and only narrow
   insert and relay grants for the identities that need them.
+- Task 5 consumes the existing `ExtensionDbIdentity.resolve(extensionName)` interface after
+  the operator has provisioned that extension. Require `dedicated: true` and hand the child
+  only the resolved `login` and `url`. The host alone reads the credential directory and the
+  one-shot administrator URL remains outside serving replicas. Task 3 provides the separate
+  database session watchdog SQL for the operator's scheduler. The provisioner uses Task 4's
+  `_capybara_effect_handoff` contract, owned by the PostgreSQL provisioner, and keeps the configured
+  relay's schema USAGE when revoking foreign grants. The schema owner can drop the table through
+  the namespace. Task 4's handoff verification remains the authority when the relay accesses
+  the table. See [#1289](https://github.com/capybara-hq/core/pull/1289).
 - Fence and drain installs, sessions and pools across roles before transfer. Transfer schema,
   owned objects and journal after exact ownership verification. Preserve checksum and digest
   rules. Check pgvector and effective PUBLIC privileges and retire the old shared role

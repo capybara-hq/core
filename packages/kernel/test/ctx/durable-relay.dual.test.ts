@@ -18,7 +18,7 @@ import {
   EXTENSION_QUEUE_EFFECT_JOB,
 } from "../../src/ctx/durable-job.js";
 import { ExtensionEffectKeys } from "../../src/ctx/durable-keys.js";
-import { pluginSchemaName } from "../../src/db/extension-db.js";
+import { extensionDbIdentity, pluginSchemaName } from "../../src/db/extension-db.js";
 import { provisionExtensionHandoff } from "../../src/db/extension-handoff-schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -82,7 +82,7 @@ beforeAll(async () => {
       await provisionExtensionHandoff(
         admin,
         pluginSchemaName(plugin),
-        "capybara_extensions",
+        extensionDbIdentity(config.db).resolve(plugin).login,
         "capybara_runtime",
       );
     }

@@ -136,6 +136,8 @@ export async function migrate(
     signal?: AbortSignal | undefined;
     /** Verify the effective PostgreSQL role before running an isolated extension migration. */
     extensionLogin?: string | undefined;
+    /** Dedicated logins own a pre-provisioned schema and cannot create schemas. */
+    extensionDedicated?: boolean | undefined;
     /** 迁移会话的 `statement_timeout`（毫秒）；不给不设。 */
     statementTimeoutMs?: number | undefined;
     /** 迁移会话的 `lock_timeout`（毫秒，含按 schema 的咨询锁）；不给不设。 */
@@ -197,7 +199,11 @@ export async function migrate(
   try {
     await client.connect();
     if (opts.extensionLogin !== undefined)
-      await assertExtensionSession(client, opts.extensionLogin);
+      await assertExtensionSession(
+        client,
+        opts.extensionLogin,
+        opts.extensionDedicated ? schema : undefined,
+      );
     if (opts.statementTimeoutMs !== undefined) {
       await client.query(
         `set statement_timeout = ${Math.max(1, Math.floor(opts.statementTimeoutMs))}`,
@@ -208,7 +214,12 @@ export async function migrate(
     }
     await lockMigrationSchema(client, schema, "session");
     if (opts.extensionLogin !== undefined) {
-      await assertExtensionSchemaOwner(client, schema, opts.extensionLogin);
+      await assertExtensionSchemaOwner(
+        client,
+        schema,
+        opts.extensionLogin,
+        opts.extensionDedicated,
+      );
     }
     if (schema === "capybara") {
       const {
@@ -218,7 +229,8 @@ export async function migrate(
         throw new Error(`The migration login must own the capybara schema. ${migrateHint}`);
       }
     }
-    await client.query(`create schema if not exists ${ident(schema)}`);
+    if (!opts.extensionDedicated)
+      await client.query(`create schema if not exists ${ident(schema)}`);
     await client.query(`create table if not exists ${table} (
       name text primary key,
       checksum text not null,

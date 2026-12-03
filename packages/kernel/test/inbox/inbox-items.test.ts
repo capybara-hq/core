@@ -10,6 +10,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ExtensionEffectKeys } from "../../src/ctx/durable-keys.js";
 import { ExtensionEffectRelay } from "../../src/ctx/durable-relay.js";
+import { extensionDbIdentity } from "../../src/db/extension-db.js";
 import { provisionExtensionHandoff } from "../../src/db/extension-handoff-schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -94,7 +95,7 @@ beforeAll(async () => {
       await provisionExtensionHandoff(
         admin,
         "plugin_fake_trigger_source",
-        "capybara_extensions",
+        extensionDbIdentity(config.db).resolve(PLUGIN).login,
         "capybara_runtime",
       );
       await admin.query("commit");
