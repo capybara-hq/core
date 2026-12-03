@@ -1,10 +1,11 @@
 # Organization plugin and component enablement
 
-Batch 5 proposal. The maintainer selects a layout and approves this design before implementation.
+Batch 5 design for approval. The maintainer selected the controls-first layout (A).
 The [implementation plan](../plans/2026-12-02-org-usable.md) and
-[interactive mockups](2026-12-02-org-usable-mockups.html) accompany it. Compare the
-[organization admin layouts](2026-12-02-org-usable-org.png) and
-[platform admin layouts](2026-12-02-org-usable-admin.png). Open the HTML from a checkout to
+[interactive mockups](2026-12-02-org-usable-mockups.html) accompany it. See the
+[organization admin list and detail](2026-12-02-org-usable-org.png) and
+[platform admin list and detail](2026-12-02-org-usable-admin.png), and
+[member request flow](2026-12-02-org-usable-member.png). Open the HTML from a checkout to
 switch audience, screen, language and theme.
 
 ## Baseline
@@ -33,12 +34,13 @@ The [extension switch decision](2026-12-02-extension-switch-without-plugin-desig
 [#1217](https://github.com/capybara-hq/core/pull/1217) governs what the switches do. Only the
 plugin switch installs or uninstalls the bundle. The extension switch affects that extension,
 including on Models. An upgrade or an idempotent plugin enable keeps an explicit extension stop.
-After a genuine off-to-on plugin transition the extension follows the plugin again. Org config,
-secrets and connector credentials survive an uninstall. Keep org policy denials from
+An org's own plugin-off command clears its bundled extension's switch in the same transaction,
+so a later enable follows the plugin. Platform scope and deployment changes retain the switch.
+Org config, secrets and connector credentials survive an uninstall. Keep org policy denials from
 [#1232](https://github.com/capybara-hq/core/pull/1232) effective, including saved unavailable tool
 keys.
 
-This proposal amends the component design §5 scope table, rules 5 and 7, and §9. A non-builtin
+This proposal amends the component design §5 scope table, rules 5 and 7, §5.1 rule 4, and §9. A non-builtin
 `all` item can be switched off locally, as current code and AGENTS.md already specify. It replaces
 the separate org and platform Extensions management pages and removes plugin management pages from
 the member role. It supersedes the storage, installed-list filtering and page locations in #1217
@@ -91,6 +93,20 @@ cannot grant org intent. Client listings, asset delivery and UI contributions us
 intent and keep their existing client approvals. Check use again wherever a stale cache could
 authorize a call.
 
+### Per-call budget
+
+Project one boolean using the org ID and extension name in one indexed PG statement per call.
+Bind the extension to its registered source by name and probe only the keys for that org and its
+relevant dependencies. Use indexed recursive reachability seeded from those dependency roots
+when needed. The extension projection omits `orgSees`, list DTOs, counts, install results and
+config or provider loading. The caller applies its existing execution checks separately. Keep
+the correlated form for client/UI set queries so a list issues one query. The added evaluator
+latency budget is p95 ≤ 3 ms and p99 ≤ 10 ms on a warmed production-like PG connection, including
+the DB round trip and excluding connection acquisition and other execution gates. Measure a
+catalog with 1,000 orgs, 500 items, declared dependencies, and realistic switches. Record
+`EXPLAIN (ANALYZE, BUFFERS)` and point benchmarks before review. Assert query shape and query
+count in CI. Keep wall-clock benchmarks outside the test gate.
+
 ## Write intent once and reconcile effects
 
 Create one scope service with a typed plugin/component target. Target adapters load and store
@@ -103,101 +119,101 @@ Extension switch-off keeps its own dependent checks and revokes site grants usin
 transactional path. Permission influence changes invalidate the existing derived caches after
 commit. A switch-on continues to collect no input.
 
-Store extension intent in an org-scoped switch relation keyed by `(org_id, extension_name)`.
-It is a component switch with an absent value for follow/default. Reuse the component switch
-read and write path, with that key as the extension adapter. Keep config overrides and secret
-storage in their existing relations. Never feed their presence back into the intent evaluator.
-An extension stop does not alter plugin, skill, template or connector records. Plugin uninstall
-disables install-owned connectors without deleting their credentials. Re-enable reuses them and
-respects a person's independent disable. Shared dependencies and independently scoped components
-remain effective whenever their own intent says so.
+Store extension intent with the existing component switches. The bundle-off transaction deletes
+its own extension switch row and writes the plugin's local off switch together. Clear the extension
+row for an explicitly switched-off bundle even when several source items declare the same extension.
+Dependency cleanup and platform scope, disable and update commands leave extension switches as
+written. The no-source and multiple-source extension defaults remain explicitly opt-in. An
+extension stop leaves the bundle and siblings intact. An uninstall disables install-owned
+connectors and preserves credentials. A later enable reuses them and respects independent disables.
 
-`plugin_installs` and its component ledger represent per-org effects such as migrations, managed
-connector lifecycle and ownership of rollback. Treat `on` as a successfully applied effect set
-with its version, and `install_failed` as a durable unsuccessful attempt carrying operation,
-generation, time and actionable error. In-flight work has a visible pending state owned by the
-work record. Keep the last failed attempt available during retry and the previously applied
-version and ownership while an update or removal fails. Clear an open issue after a verified
-success or cancellation and preserve history in audit. An item with no org effects needs no
-install row. A failure never flips org intent or wipes resources that predate the attempt.
-The UI can show pending setup, failure with retry, configuration required, and ready as distinct
-outcomes. A disabled intent cuts access before cleanup succeeds, even after a failed uninstall.
+### Schema
 
-### Candidate work and delivery
+All relations are in `capybara`. This is the complete schema delta. Existing scope inputs
+`catalog_items`, `catalog_item_scope_orgs`, `catalog_item_org_switches`,
+`component_scope_orgs`, `extension_installs` and `extension_catalog_sources` keep their
+current keys and policies. Every org-owned command is bound to its org. Deployment-wide
+set-based writes run with `asPlatform` and re-enter org scope for workers.
 
-- A mutation records only affected effects in PG with its outbox wake in one transaction. Build
-  candidates from indexed sets: prior and new named lists, local opt-ins or exceptions, affected
-  dependency roots, and existing pending, applied or failed effects that need converging. An
-  optional item with no such pairs owes no org work. Transitioning from `all` to `optional` also
-  visits old effect owners so their cleanup is owed. An effect change that applies to every eligible org for an `all` item may enumerate live orgs. A new org considers applicable `all`, named and dependency work.
-  Content-only items with no per-org effects create no per-org job.
-- Retain the existing item and org job envelope where a large candidate set needs planning.
-  Store planning progress in PG and materialize bounded pages with their cursor, work records
-  and outbox rows in one transaction. Order by stable keys and use a committed generation and
-  fixed bounds. A newer generation revisits changes beyond an earlier page's snapshot, including a
-  concurrently created org (its own org-created wake covers the other side). Advance the cursor
-  only after work is recorded. Job payloads keep their current required fields. Use the current
-  chunk envelope with one org for isolated pair execution. Use deterministic IDs made from the
-  work identity, generation and persisted wake sequence, with no colon.
-- The worker uses the existing per-org `LockService` outside transactions. Under the org/catalog
-  lock, claim the current generation and re-read `orgUsable` and effect progress. Fence commits
-  against the claim and lease. Persist intent before external actions, use the existing
-  idempotent install and connector operations, and recheck before settling. A late or duplicate
-  job cannot overwrite a newer intent or delete another attempt's resources. An unloaded replica
-  defers within the queue retry policy. It never applies a weaker final-attempt path.
-- Keep a durable planning or pair work record until it succeeds, is superseded, or records a
-  failure. On exhaustion record the last failed pair attempt as `install_failed`, or park planning
-  failure with its last cursor and the existing admin failure/retry surface. A single bounded
-  worker-owned recovery tick reads only indexed due/expired work records, renews a wake through
-  the outbox and records exhaustion if a worker disappeared before settling its last claim.
-  It never scans the catalog/org cross product or retries terminal entries automatically.
-  Keep the admin inbox for failures and reuse dead-letter actions for planning. Add a scoped
-  pair retry command for failed setup. Remove the old chunk loop,
-  silent pair-error path, last-attempt override and overlapping scope recovery paths.
-  Existing template connector lifecycle signals still go to the connector reconciler.
+| Relation | Keys, columns and policy |
+| --- | --- |
+| `component_org_switches` | PK `(kind, component_id, org_id)`. Replace the 0081 kind check in a new migration to include `extension`. Store the registered extension name in `component_id text`, with the existing `enabled boolean NOT NULL`, `updated_by text NULL`, `updated_at timestamptz NOT NULL` and org FK. An absent row means follow the source/default. Keep the 0182 `org_scope` policy. |
+| `plugin_effect_work` | New table. PK `(item_id uuid, org_id text)`, with catalog item FK `ON DELETE RESTRICT` and org FK `ON DELETE CASCADE`. `generation bigint NOT NULL CHECK (generation > 0)`, `state text NOT NULL CHECK (state IN ('pending','settled'))`, `updated_at timestamptz NOT NULL`. Partial index `(updated_at, item_id, org_id) WHERE state = 'pending'`. Keep settled rows as generation counters through the lifetime of the pair. Add the 0182-style `org_scope` policy with `USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id))`. Keep the current RLS activation policy. |
+| `plugin_installs` | PK `id uuid`, one row per pair with an unconditional unique key `(org_id, item_id)` replacing the current partial index. Keep org and item FKs and `installed_by`, `installed_at`. `version text NULL` is the last applied version, including while an update or removal fails. `status text NOT NULL CHECK (status IN ('on','install_failed'))`, where `on` requires a version. Existing `error jsonb NULL` must be populated for `install_failed` and null for `on`. Error fields are `generation` (decimal string), `operation` (`install`, `update`, `uninstall` or `dependencies`), `code`, a safe `message`, and `attemptedAt` (ISO timestamp). The pending flag comes from work. Preserve the last failure during pending work, applied ownership during failure, and audit history on settlement. Successful removal deletes the effects row after cleanup and audit. Keep the existing `org_scope` policy. The nullable, unused `upgrade` column stays untouched. |
+| `plugin_install_components` | Keep PK `(install_id, kind, ref)` and its cascading FK to `plugin_installs.id`. Retain effect ownership in existing connector and migration records. Remove retired extension enablement entries during conversion. This table has no `org_id`. Resolve access through the org-scoped parent install. |
+| `outbox` | Keep PK `id bigint` and the pending uniqueness of `(queue, job_id)`. The writer supplies `queue`, `job_name`, `job_id`, `org_id` and `data jsonb` for each pair. Use the existing timestamps and dispatcher fields and the 0182 `org_scope` policy. |
+| `catalog_requests` | Keep PK `id uuid`, `org_id text`, current FK columns and existing 0182 `org_scope` policy. For `kind='enable'` (org stage), extend existing `detail jsonb` with a typed `target` of `{kind,id}` plus the source picker subject where needed. Target kinds are `plugin`, `extension`, `skill`, `agent_template`, `connector_template`, `connector` and `model`. Encode a model ID as the canonical JSON tuple of provider and model so distinct names cannot collide. Convert legacy enable rows to the plugin target from `item_id` and replace pending enable uniqueness with `(org_id, detail->'target'->>'kind', detail->'target'->>'id')`, filtered to pending enable requests. Keep existing pending item uniqueness for the other kinds. |
+| Retired state | Drop `extension_org_configs.enabled` after copying it in SQL. Preserve its existing PK `(plugin, org_id)`, update metadata and `org_scope` policy. Remove `plugin_scope_sync_failures` (PK `(item_id, org_id)`, existing `org_scope`) after moving the latest effect error to `plugin_installs`. Keep config overrides, secrets and credentials in place. |
 
-## SQL cutover and rollout
+Effect rows represent per-org side effects such as migrations and template connectors. A plugin
+with no effects needs no install row. Pending work, failed setup, needs configuration and ready
+are separate diagnostics. Committed off intent cuts access while cleanup proceeds. A definitive
+effect failure surfaces as `install_failed` on the plugin and in the existing admin inbox.
 
-Use the next available kernel migration number at each merge. Applied files are immutable.
-Expansion copies intent once in SQL while old API, gateway, worker and other writers are stopped
-for the cutover. Keep PostgreSQL, Redis and storage. Take a backup of PG and record the running
-images before cutover. Drain old scope work or transactionally map outstanding owed or failed
-work into the new ledger during expansion. Include the remaining outbox and queued-job inventory
-in release verification. Keep the existing required job fields, and never clear a Redis store or
-an unrelated queue. Start only the new writer and reader after expansion. There is no dual
-read/write path. Drop the retired column in a subsequent contract release once no deployed code
-uses it.
+### Set-based work and delivery
 
+1. In the intent mutation transaction, use one `INSERT … SELECT … ON CONFLICT DO UPDATE … RETURNING`
+   for affected `(item_id, org_id)` pairs, incrementing each existing generation and setting
+   `pending` and `updated_at`. Pass the returned rows to a set-based method on `OutboxService`
+   in the same transaction. Use the existing registry and pending uniqueness contract. The
+   outbox relay delivers after commit. Select old and new named members,
+   explicit plugin and component opt-ins and exceptions, dependency roots, and existing pending, applied or failed
+   effects that need convergence. An optional item without any such orgs writes zero work rows.
+   An `all` effect change can select all eligible live orgs. A newly created org selects its
+   applicable effects, including eligible dependency work. Serialize org creation with scope writes
+   that change the candidate set using one transaction-scoped advisory lock through `XactLock`.
+   Take it before the existing catalog and org locks. This prevents concurrent org creation and
+   a scope expansion from missing each other. Workers use the existing org lock.
+2. Use queue `cap-kernel-plugin-effects`, job `plugin-effect` and deterministic job ID
+   `<itemId>-<orgId>-<generation>`. Keep the current required fields `{kind:"chunk",itemId,
+   orgIds:[orgId]}` with one org per job. Derive the generation from the job ID after validating
+   its pair prefix against the payload. The worker takes the existing per-org lock outside DB
+   transactions and checks pending state and generation. It re-evaluates `orgUsable`, applies
+   effects through the existing idempotent migration and connector paths, and conditionally
+   settles only the matching pending generation. The settlement records applied ownership or
+   the effect error and sets `settled` in the same transaction. Recheck generation before any
+   effect transaction and before publishing the outcome. An in-flight external operation keeps
+   its existing intent and ownership record so newer work can reconcile it. A failure to persist
+   the result leaves the pair pending. The generation and org lock prevent stale work from
+   overwriting a newer outcome.
+3. A single bounded worker-only `@LockedInterval` selects stale pending rows by the partial
+   index and re-owes their same job IDs through the outbox. Update `updated_at` with the
+   re-owe in the same transaction. Rely on the existing queue and outbox deduplication for
+   already-owed work. Pending includes a worker disappearing before settlement or a job that
+   cannot start on the serving replica. Settled failures remain visible until an ordinary
+   intent or deployment change owes a new generation. Keep operational failure reporting in
+   the existing inbox. Remove old scope jobs and their recovery path. Template connectors keep
+   their existing effect owner.
+
+## SQL cutover
+
+Take a full `pg_dump` after stopping all kernel roles and other writers. Apply the next free
+kernel migration to the existing database, then start the new roles together. Keep PostgreSQL,
+Redis and storage. The rollout has one authority at a time. Rollback uses the dump and previous
+images. The conversion and column drop run once in SQL while all kernel roles are stopped.
+
+- For a single-source extension whose plugin is installed in the org, an old
+  `enabled=false` becomes an explicit stop. A stored on becomes follow. A missing row is follow.
+  With the plugin uninstalled, write no extension switch. A stored on without authorized intent
+  writes no switch. Builtin and required extensions always follow their locked defaults.
+- For genuinely config-declared or multiple-source extensions, keep a stored on only if the
+  existing source authorization permits it. A false or absent row follows the default off.
+  A retired source never becomes config-declared. Keep update actor and timestamp on copied rows.
+  Keep config, secrets and connector credentials.
+- For each existing effects pair, retain the install ID that owns applied effects and preserve
+  its ownership rows. Map a successful install to `on`, and map a failed record or latest
+  scope error to `install_failed` with the last error and any still-applied version. Use the
+  newest recorded attempt for the error when there are several rows. For an interrupted
+  install or uninstall, carry its recorded ownership into the surviving pair and owe work
+  from current intent. Seed mismatched and unfinished pairs with the same set-based insert
+  and outbox path. Retire undelivered outbox entries for the old scope queue in the migration
+  after creating their replacement work. The new worker consumes only the new queue.
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
-- Compare old authorized extension memberships and the new intent side by side in a disposable
-  fixture and a read-only deployment preview. Required and live builtin extensions ignore old
-  rows. For one eligible plugin source, preserve explicitly stopped extensions, convert on to
-  follow, and distinguish a row left by an old uninstall from an intentional stop on an installed
-  plugin. For config-declared and multiple-source cases, preserve an authorized explicit on or off.
-  Off outside scope cannot become on by conversion. A previously stored on without authorized
-  intent is reported and must be reviewed. Report a currently-installed extension with a missing
-  old enablement row as a discrepancy to review before release. Never infer enablement from
-  secrets. Preserve actor and timestamp where present.
-- Snapshot the old applied effect inventory and failures, then map them to applied ownership and
-  last attempt. Include `installing` and failed/uninstall/upgrade cases. Preserve connector and
-  migration ownership, map retired extension-only ledger entries in SQL, and owe pending effect
-  work with deterministic IDs directly into the migration's outbox. Require exact retained
-  ownership and reviewed intent deltas before enabling regular traffic. Rollback across expansion
-  restores the pre-cutover database backup and previous images.
 
 ## Catalog module boundary
 
-Collapse the duplicated scope machinery first. Move the pure Claude translation and Claude
-marketplace normalization out of the catalog in a separate implementation PR in this batch.
-Keep a toolchain-owned leaf workspace package under `packages/plugin-tools/` with a narrow export
-for pure translation. The kernel and `plugin-tools` may consume it. The main plugin-tools
-package already imports the kernel for pack and check, so a direct reverse dependency would
-cycle. Include the leaf in the normal publish and build order with the kernel dependency.
-Keep fetching, URL network policy, staging, review authorization and persistence in the kernel.
-Port pure policy helpers or supply already validated inputs through adapters. Preserve canonical
-tree bytes, report order, redaction, digest and review hash, and all existing import refusals.
-Record the before/after catalog line count. Keep SDK public reports unchanged unless a separately
-reviewed public contract change is needed.
+The common scope writer reduces the catalog module in this batch. The Claude Code translator
+move is tracked separately as a kernel-internal refactor. [Issue #1269](https://github.com/capybara-hq/core/issues/1269)
 
 ## One Plugins management surface
 
@@ -217,39 +233,44 @@ reviewed public contract change is needed.
   owns the same Extension tab. Source plugins link to it when more than one supplies it.
   These entries have no fabricated package, install or bundle switch. Admin lists explain why
   required or builtin switches are locked.
-- **Members and guests.** No Plugins or Extensions management nav items or pages, including
-  hand-typed links and prefetched payloads. Keep normal capability use and current authorized
-  read projections used by model pickers, client surfaces, icons and setup. The web checks
-  permission before loading management queries and uses existing access-denied behavior.
-  Management operations keep their own server authorization. Review all existing setup,
-  marketplace, inbox, Models, security and Platform links before retiring old page paths.
-  Contribution pages under `/p/…` and `/admin/p/…` keep their own audiences.
+- **Members and guests.** The management pages require org admin or super admin access,
+  including direct URLs and route prefetch. Contribution pages under `/p/…` and
+  `/admin/p/…` keep their own audiences. Members retain a point-of-use request on an offered
+  capability that is off and that their org admin can enable. Connector, agent-template and
+  model pickers show the item in an unavailable state with **Ask to turn on**. The normal
+  selectable set still contains only usable, ready capabilities. A request selects the actual
+  owning switch, such as an off bundle, a stopped extension, a disabled component or an
+  individually disabled model or connector. The kernel resolves the target from the picker
+  subject and role. Show a pending state and reuse the org admins' inbox and member decision
+  notices. Approval applies the same authorized switch and owes effects. Scope-hidden,
+  platform-blocked, unshared and builtin-locked capabilities offer no request. The server
+  checks eligibility at request and decision time. Each picker projection only exposes authorized
+  candidate labels, request availability and pending state through its existing query. If the required switch changes while the request
+  is pending, cancel it so the requester can submit the current target. The management page is unnecessary for the
+  member flow.
 - **Platform nav.** Four groups: Operations (Overview, Inbox, Audit), Access (Accounts,
   Organizations), Capabilities (Plugins, Skills, Agent templates, Connector templates, Models)
   and Settings (Themes, Deployment settings). Contributed platform pages live in Capabilities
   after core entries and use their existing collision handling. Compact management screens
   stay pushed pages with shell back. Management pages do not enter the chat drawer.
-- **Layout decision.** Mockup A puts the Extension controls first in a linear form. Mockup B
-  keeps a summary beside the controls when the design template fits and moves the summary
-  below the controls at smaller widths. Both show the same roles, four groups and control
-  semantics. Each shows the platform and org views in expanded, medium and compact forms.
-  The maintainer selects one before implementation. Both layouts were rendered in Chromium and
-  WebKit at 1,184, 768 and 390 pixels for both admin roles and both screens. Review covered
-  English/light, Chinese/dark, horizontal overflow, compact targets and the extension-off
-  confirmation leaving the bundle on.
+- **Layout A.** Put the Extension controls and config first in one column. Keep summary facts
+  below. Use the design `Switch` (`SwitchField` where state text helps) and its disabled form
+  for locks. On compact the app shell owns the back action for the pushed page.
+  The mockups include the Plugins list with locked builtin and failed-setup rows.
 
-Use `ListPage` with `DataTable` for lists and the existing object detail nameplate with tabs and
-`FormSection` for configuration. Option B adapts with the design package's container-fit
-template. Match query keys and initial shell authorization through route prefetch and invalidate
-all affected Plugins, Models and capability projections from the shared mutation. Use existing
-design primitives through all sizes. Pass translated human labels, never manifest keys, to UI
-messages. Examples follow.
+Use `ListPage` with `DataTable` for lists and the existing detail nameplate, tabs and
+`FormSection` for configuration. Match query keys and shell authorization through route prefetch
+and invalidate Plugins, Models, request state and capability projections from the shared mutation.
+Use existing design primitives through all sizes. Pass translated human labels to UI messages.
+Examples follow.
 
 | Context | English | 中文 |
 | --- | --- | --- |
 | Bundle action | Disable plugin | 停用插件 |
 | Extension action | Turn off extension | 停用扩展 |
 | Extension confirmation | This organization will lose access to the features this extension provides. The plugin stays installed and settings are kept. | 本组织将无法使用此扩展提供的功能。插件仍然安装，配置会保留。 |
+| Request | Ask to turn on | 申请启用 |
+| Request pending | Request sent to organization admins | 已向组织管理员发送申请 |
 | Setup failed | Setup failed in this organization | 未能为此组织完成设置 |
 | Missing provider | Enable a provider for this feature first | 请先启用此功能的提供方 |
 | Unapproved browser code | This plugin contains undeclared browser code. Ask the publisher for a new package. | 此插件包含未声明的浏览器代码。请向发布者索取新的安装包。 |
@@ -260,23 +281,19 @@ Keep current HTTP and Platform operations where the action survives the page mov
 bundle and scope actions remain under catalog/plugin routes and corresponding `plugins.*`
 operations. Component scope and switch routes use the shared domain service. Extension switch
 and config routes and `extensions.*` operations keep their distinct semantics. Add
-`POST /api/v1/orgs/:orgId/catalog/:itemId/setup/retry` and `plugins.retry-setup` over the same
-service and shared schema. Use the bundle switch authorization and offer gate. An org admin can
-retry recorded setup for that org only. If the failed attempt is stale or already retried, return
-the current state without owing another wake. Cleanup and planning failures remain available to
-super admins in the existing operator surface. Any changed
-schema updates the shared DTO, operation input and web mirror together. Remove the paired
-operation or explicit exclusion with a removed HTTP route. Retarget management handoffs to
-Plugins and the Extension tab, including existing inbox failures. Test browser and Platform
-authorization, previews, action meaning, visible results and handoff parity. Keep the image
-transport exclusions for icon endpoints.
+`POST /api/v1/orgs/:orgId/catalog-requests/enable` for a picker subject and a corresponding
+`plugins.request-enable` Platform operation. Both use the same DTO, `catalog.request`
+authorization and request service. The existing decision route and operation use the same
+revalidated target and shared writer. Return the current pending request on a duplicate and
+invalidate request state on a decision. Carry forward currently offered org-to-platform requests.
+Any changed schema updates the shared DTO, operation input and web mirror together. Remove
+the paired operation or explicit exclusion with a removed HTTP route. Retarget management and
+inbox handoffs to Plugins or the capability picker. Keep the image transport exclusions.
 
-Acceptance includes table-driven point/batch/preview parity, share and request boundaries,
-dependency diamonds and disabled dependencies, SQL fixture conversion, fresh and inherited
-scope transitions, replica races and stale claims, durable final-attempt loss recovery, zero
-optional off-target writes, user-stopped extension across update, one real switch across Plugins
-and Models, non-admin deep-link refusal and no management prefetch, bilingual copy and all
-three size classes. The plan names the fixtures and gates.
+Acceptance includes point/batch/preview parity, request and share boundaries, dependency diamonds,
+SQL conversion, generation races, one outbox row per pair, indexed recovery of stale pending work,
+zero unrelated optional work, switch resets only on org plugin-off, managed failure diagnostics,
+Platform parity, and bilingual three-width list and detail coverage.
 
 ## AGENTS.md rules touched
 
@@ -285,14 +302,14 @@ three size classes. The plan names the fixtures and gates.
   the separate per-org side-effect record.
 - **Extensions** updates “An extension call made for an org carries config” with the org intent
   and separate execution gates. The line about org-owned tool policy stays under its current rule.
-- **Dependency direction** updates “`kernel` -> `plugin-sdk`” and “`plugin-tools` -> `plugin-sdk`, `kernel`”
-  to include the toolchain-owned pure translation leaf.
 - **Web UI** adds the Plugins management surface and guarded route to the page template and query
   cache rule. **Mobile and shells** keeps adaptation in the design template and shell.
 - **Multi-replica discipline** applies “Writes run in @Transactional() methods” and the deterministic
   queue ID rule to the single scope writer and persisted effect work.
 - **Migrations** applies “applied files are immutable” and the kernel schema and RLS rule to the
-  expansion and contract sequence. **Platform tool** applies “change a route's input = change the
+  stopped-role cutover. **Platform tool** applies “change a route's input = change the
   shared schema” to the affected routes.
+- **Before 0.1.0** applies the direct format change during the stopped-role SQL cutover and keeps
+  applied migrations immutable.
 - **How work is done** applies “Design before code for larger changes” and its
   `## AGENTS.md rules touched` requirement, enforced by `pnpm check:agent-docs`.

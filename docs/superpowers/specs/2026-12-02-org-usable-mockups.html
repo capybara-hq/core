@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Plugins management layout options</title>
+<title>Plugins and capability requests</title>
 <link rel="stylesheet" href="../../../packages/design/src/styles/tokens.css">
+<link rel="stylesheet" href="../../../packages/design/src/styles/controls.css">
 <style>
 @font-face { font-family: Inter; src: url("../../../packages/design/src/fonts/Inter-Regular.subset.woff2"); font-weight: 400; }
 @font-face { font-family: "Source Han Sans"; src: url("../../../packages/design/src/fonts/SourceHanSansSC-Regular.subset.woff2"); font-weight: 400; }
@@ -53,11 +54,7 @@ iframe { display: block; width: var(--preview-width); height: 692px; border: 1px
 .tabs { display: flex; overflow-x: auto; border-bottom: 1px solid var(--cb-line); gap: 14px; margin: 18px 0 22px; scrollbar-width: thin; }
 .tabs button { white-space: nowrap; border: 0; border-radius: 0; border-bottom: 2px solid transparent; padding: 7px 8px; background: transparent; color: var(--cb-muted); }
 .tabs button[aria-selected="true"] { border-color: var(--cb-accent); color: var(--cb-ink); font-weight: 600; }
-.detail { container-type: inline-size; }
-.layout { display: grid; gap: 18px; align-items: start; }
-@container (min-width: 710px) {
-  .b .layout { grid-template-columns: minmax(0, 1fr) minmax(224px, .58fr); }
-}
+.extension-stack { display: grid; gap: 18px; }
 .panel { background: var(--cb-raised); border: 1px solid var(--cb-line); border-radius: 8px; padding: 16px; }
 .form-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .form-row + .form-row, .field, .action-row { border-top: 1px solid var(--cb-line-soft); margin-top: 14px; padding-top: 14px; }
@@ -66,9 +63,12 @@ iframe { display: block; width: var(--preview-width); height: 692px; border: 1px
 .field input, .search { background: var(--cb-bg); border: 1px solid var(--cb-line); border-radius: 6px; padding: 8px 10px; width: 100%; min-height: 38px; }
 .action-row { display: flex; justify-content: end; }
 .primary { background: var(--cb-ink); border-color: var(--cb-ink); color: var(--cb-bg); }
-.switch { border-radius: 999px; display: inline-flex; align-items: center; gap: 8px; padding: 4px 8px; }
-.switch::before { content: ""; width: 13px; height: 13px; border-radius: 50%; background: var(--cb-muted); }
-.switch[aria-checked="true"]::before { background: var(--cb-ok); }
+.switch-field { display: inline-flex; align-items: center; justify-content: end; gap: 8px; min-height: var(--cb-control-default); }
+button.cb-switch { min-height: 0; }
+.cb-switch::after { content: ""; position: absolute; inset: -12px -6px; }
+.picker { margin-top: 18px; }
+.request { flex-shrink: 0; }
+.state-error { color: var(--cb-fail); }
 .summary dl { margin: 8px 0 0; }
 .summary dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 7px 0; }
 .summary dl div + div { border-top: 1px solid var(--cb-line-soft); }
@@ -82,8 +82,8 @@ dd { margin: 0; }
 .catalog .plugin-link { display: flex; gap: 8px; align-items: center; text-decoration: none; }
 .catalog .plugin-link:hover { text-decoration: underline; }
 .catalog-group { margin: 22px 0 8px; }
-.catalog button { min-height: 32px; border: 0; background: transparent; padding: 4px 0; text-decoration: underline; }
-.floating { display: none; }
+.catalog button:not(.cb-switch) { min-height: 32px; border: 0; background: transparent; padding: 4px 0; text-decoration: underline; }
+.shell-back { display: none; }
 .menu-mark { width: 14px; height: 10px; border-block: 1px solid currentColor; position: relative; }
 .menu-mark::after { content: ""; position: absolute; left: 0; right: 0; top: 3px; border-top: 1px solid currentColor; }
 .back-mark { width: 8px; height: 8px; border: solid currentColor; border-width: 0 0 2px 2px; transform: rotate(45deg); margin-inline: 4px; }
@@ -103,9 +103,9 @@ dialog form { display: flex; justify-content: end; flex-wrap: wrap; gap: 8px; }
   .shell .rail, .shell.drawer .sidebar, .crumb { display: none; }
   .paper { padding: 68px 16px 32px; }
   .tabs { gap: 4px; }
-  .tabs button, .form-row button, .action-row button, .field input, .search { min-height: 44px; }
-  .floating { display: block; position: fixed; top: 8px; left: 16px; }
-  .floating button { display: flex; gap: 4px; align-items: center; min-height: 44px; box-shadow: 0 2px 8px rgba(0,0,0,.12); }
+  .tabs button, .form-row button:not(.cb-switch), .action-row button, .field input, .search { min-height: 44px; }
+  .shell-back { display: block; position: fixed; top: 8px; left: 16px; }
+  .shell-back button { display: flex; gap: 4px; align-items: center; min-height: 44px; box-shadow: 0 2px 8px rgba(0,0,0,.12); }
   .catalog, .catalog tbody, .catalog tr, .catalog td { display: block; min-width: 0; }
   .catalog thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .catalog tr + tr { border-top: 1px solid var(--cb-line); }
@@ -116,7 +116,7 @@ dialog form { display: flex; justify-content: end; flex-wrap: wrap; gap: 8px; }
   .catalog td[data-label]::before { content: attr(data-label); color: var(--cb-muted); }
 }
 @media (pointer: coarse) {
-  button, select { min-height: 44px; }
+  button:not(.cb-switch), select { min-height: 44px; }
 }
 </style>
 </head>
@@ -127,7 +127,7 @@ const widths = [["Expanded", 1184], ["Medium", 768], ["Compact", 390]];
 const dictionary = {
   plugins: ["Plugins", "插件"], extension: ["Extension", "扩展"], overview: ["Overview", "概览"],
   versions: ["Versions", "版本"], organizations: ["Organizations", "组织"],
-  admin: ["Platform admin", "平台管理"], org: ["Organization admin", "组织管理"],
+  admin: ["Platform admin", "平台管理"], org: ["Organization admin", "组织管理"], member: ["Workspace", "工作区"],
   operations: ["Operations", "运营"], inbox: ["Inbox", "收件箱"], audit: ["Audit", "审计"],
   access: ["Access", "账号与组织"], accounts: ["Accounts", "账号"], capabilities: ["Capabilities", "功能"],
   skills: ["Skills", "技能"], agents: ["Agent templates", "智能体模板"], connectors: ["Connector templates", "连接器模板"],
@@ -138,7 +138,7 @@ const dictionary = {
   modelProvider: ["Model provider", "模型提供方"], functionality: ["Capabilities", "功能"],
   available: ["Organization choice", "组织自选"], scopes: ["Manage availability", "管理可用范围"],
   enabled: ["Enabled", "已启用"], off: ["Off", "未启用"], on: ["On", "已启用"],
-  setupFailed: ["Setup failed", "设置失败"], retry: ["Review failure", "查看失败原因"],
+  setupFailed: ["Setup failed", "设置失败"], failureDetails: ["View setup failure", "查看设置失败原因"],
   optional: ["Organization choice", "组织自选"], builtIn: ["Built in", "内置"],
   installed: ["Installed", "已安装"], market: ["Marketplace", "市场"], pending: ["Pending review", "待确认"],
   search: ["Search plugins", "搜索插件"], noMatches: ["No matching plugins.", "没有匹配的插件。"],
@@ -160,9 +160,13 @@ const dictionary = {
   confirmationText: ["Access to its features stops. The plugin stays installed and settings are kept.", "此扩展的功能将不可用。插件仍然安装，配置会保留。"],
   bundleConfirmation: ["Disable plugin?", "停用插件？"],
   bundleText: ["Components that follow this plugin will go offline. Settings are kept.", "跟随此插件的组件将不可用，配置会保留。"],
-  retryTitle: ["Plugin setup failed", "插件设置失败"],
-  retryText: ["The model service is unavailable. Check its deployment status, then retry setup.", "模型服务不可用。检查部署状态后重试设置。"],
-  retrySetup: ["Retry setup", "重试设置"], queued: ["Setup queued", "已安排设置"],
+  failureTitle: ["Plugin setup failed", "插件设置失败"],
+  failureText: ["The storage provider is unavailable. Check its deployment status.", "存储服务不可用，请检查部署状态。"],
+  core: ["Core Skills", "基础技能"], locked: ["Built in · locked on", "内置 · 始终启用"],
+  chooseModel: ["Choose a model", "选择模型"], availableModel: ["Northstar Standard", "北辰标准版"],
+  offModel: ["Northstar Vision", "北辰视觉版"], choose: ["Choose", "选择"],
+  ask: ["Ask to turn on", "申请启用"], sent: ["Request sent to organization admins", "已向组织管理员发送申请"],
+  unavailableInOrg: ["Off in this organization", "此组织尚未启用"], close: ["Close", "关闭"],
   turnOff: ["Turn off", "停用"], cancel: ["Cancel", "取消"]
 };
 const language = params.get("lang") === "zh" ? "zh" : "en";
@@ -172,27 +176,24 @@ if (!params.has("frame")) {
   document.body.innerHTML = `<main class="preview">
     <h1>Plugins management</h1>
     <div class="controls">
-      <label>Audience <select id="audience"><option value="org">Organization admin</option><option value="admin">Platform admin</option></select></label>
+      <label>Audience <select id="audience"><option value="org">Organization admin</option><option value="admin">Platform admin</option><option value="member">Member</option></select></label>
       <label>Screen <select id="screen"><option value="detail">Extension tab</option><option value="list">Plugins list</option></select></label>
       <label>Language <select id="language"><option value="en">English</option><option value="zh">中文</option></select></label>
       <label>Theme <select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select></label>
     </div>
-    <section class="option" data-layout="a"><h2>A · Controls first</h2><p>Configuration and status read top to bottom at every width.</p><div class="viewports"></div></section>
-    <section class="option" data-layout="b"><h2>B · Details beside the controls</h2><p>The summary sits beside the form when it fits and below it at smaller widths.</p><div class="viewports"></div></section>
+    <section class="option"><h2>Controls first</h2><div class="viewports"></div></section>
   </main>`;
   const controls = [...document.querySelectorAll("select")];
   const render = () => {
     const [audience, screen, lang, theme] = controls.map(control => control.value);
+    controls[1].disabled = audience === "member";
     document.documentElement.dataset.theme = theme;
-    for (const option of document.querySelectorAll(".option")) {
-      const layout = option.dataset.layout;
-      option.querySelector(".viewports").innerHTML = widths.map(([name, width]) => {
-        const url = new URL(location.href);
-        url.search = new URLSearchParams({ frame: "1", layout, audience, screen, lang, theme });
-        return `<figure style="--preview-width:${width + 2}px"><figcaption>${name} · ${width} px</figcaption>
-          <iframe title="Layout ${layout.toUpperCase()} ${name}" src="${url.href}"></iframe></figure>`;
-      }).join("");
-    }
+    document.querySelector(".viewports").innerHTML = widths.map(([name, width]) => {
+      const url = new URL(location.href);
+      url.search = new URLSearchParams({ frame: "1", audience, screen, lang, theme });
+      return `<figure style="--preview-width:${width + 2}px"><figcaption>${name} · ${width} px</figcaption>
+        <iframe title="${name} preview" src="${url.href}"></iframe></figure>`;
+    }).join("");
   };
   controls.forEach(control => control.addEventListener("change", render));
   render();
@@ -200,13 +201,16 @@ if (!params.has("frame")) {
   document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
   document.documentElement.dataset.theme = params.get("theme") === "dark" ? "dark" : "light";
   const admin = params.get("audience") === "admin";
+  const member = params.get("audience") === "member";
+  const role = admin ? "admin" : member ? "member" : "org";
   const groups = admin
     ? [["operations", ["overview", "inbox", "audit"]], ["access", ["accounts", "organizations"]],
        ["capabilities", ["plugins", "skills", "agents", "connectors", "models"]], ["settings", ["themes", "deployment"]]]
-    : [["org", ["newChat", "overview", "inbox"]], ["more", ["plugins", "skills", "connectors", "models", "settings"]]];
-  let screen = params.get("screen") === "list" ? "list" : "detail";
+    : [[role, ["newChat", "overview", "inbox"]], ["more", member ? ["skills", "connectors", "settings"] : ["plugins", "skills", "connectors", "models", "settings"]]];
+  let screen = member ? "picker" : params.get("screen") === "list" ? "list" : "detail";
   let tab = "extension";
   const plugins = {
+    core: { bundleOn: true, extensionOn: true, locked: true },
     vendor: { bundleOn: true, extensionOn: true },
     notes: { bundleOn: false, extensionOn: false },
     archive: { bundleOn: true, extensionOn: true, failed: true },
@@ -214,14 +218,21 @@ if (!params.has("frame")) {
   let currentPlugin = "vendor";
   let confirming = "";
   let notice = "";
-  const layout = params.get("layout") === "b" ? "b" : "a";
+  let requested = false;
   const stateOf = key => key === "directory" ? "managed"
     : plugins[key].failed ? "setupFailed" : plugins[key].bundleOn ? "enabled" : "off";
   const plugin = () => plugins[currentPlugin] ?? { bundleOn: true, extensionOn: true };
+  const switchField = (label, checked, disabled, action = "") => `<span class="switch-field">
+    <button type="button" class="cb-switch" role="switch" aria-label="${label}" aria-checked="${checked}"
+      data-part="switch" data-state="${checked ? "checked" : "unchecked"}" ${disabled ? "disabled" : ""} ${action}>
+      <span class="cb-switch-thumb" data-part="switch-knob" aria-hidden="true"></span>
+    </button><small>${t(disabled && checked ? "locked" : checked ? "on" : "off")}</small></span>`;
   const row = (key, scope) => `<tr><td><a href="#${key}" class="plugin-link" data-plugin="${key}">
     <span class="mark" aria-hidden="true">${t(key).slice(0,1)}</span><span>${t(key)}</span></a></td>
     <td data-label="${t("scope")}"><span>${t(scope)}</span></td>
-    <td data-label="${t("state")}">${plugins[key]?.failed ? `<button type="button" data-confirm="retry">${t("setupFailed")}</button>` : `<span>${t(stateOf(key))}</span>`}</td></tr>`;
+    <td data-label="${t("state")}">${key === "core" ? switchField(t("core"), true, true)
+      : plugins[key]?.failed ? `<button type="button" class="state-error" data-confirm="failure" aria-label="${t("failureDetails")}">${t("setupFailed")}</button>`
+      : `<span>${t(stateOf(key))}</span>`}</td></tr>`;
   const table = rows => `<table class="catalog"><thead><tr><th>${t("package")}</th><th>${t("scope")}</th><th>${t("state")}</th></tr></thead>
     <tbody>${rows}</tbody></table>`;
   const tabs = (items, active, interactive = false) => `<div class="tabs" role="tablist" aria-label="${t("plugins")}">
@@ -230,50 +241,57 @@ if (!params.has("frame")) {
   const list = () => `<h1>${t("plugins")}</h1>
     ${admin ? tabs(["installed", "market", "pending"], "installed") : ""}
     <p><input class="search" style="margin-top:18px" type="search" aria-label="${t("search")}" placeholder="${t("search")}"></p>
-    ${table(row("vendor", "available") + row("notes", "optional") + row("archive", "available"))}
+    ${table(row("core", "builtIn") + row("vendor", "available") + row("notes", "optional") + row("archive", "available"))}
     <h2 class="catalog-group">${t("direct")}</h2>${table(row("directory", "builtIn"))}
     <p id="empty" hidden>${t("noMatches")}</p><p role="status">${notice}</p>`;
+  const picker = () => `<h1>${t("chooseModel")}</h1>
+    <section class="panel picker" aria-label="${t("models")}">
+      <div class="form-row"><h2>${t("availableModel")}</h2><button type="button">${t("choose")}</button></div>
+      <div class="form-row"><div><h2>${t("offModel")}</h2><p class="hint">${t("unavailableInOrg")}</p></div>
+      ${requested ? `<small role="status">${t("sent")}</small>` : `<button type="button" class="request" data-request>${t("ask")}</button>`}</div>
+    </section>`;
   const facts = pairs => `<dl>${pairs.map(([key, value]) => `<div><dt>${t(key)}</dt><dd>${value}</dd></div>`).join("")}</dl>`;
   const configuration = () => `<section class="panel" aria-label="${t(admin ? "platformConfig" : "orgConfig")}">
     <div class="form-row"><div><h2>${t(admin ? "platformControl" : "extensionControl")}</h2>
     <p class="hint">${t(admin ? "platformControlHint" : "orgControlHint")}</p></div>
-    ${currentPlugin === "directory" ? `<small>${t("builtIn")}</small>` :
-    `<button type="button" class="switch" role="switch" aria-label="${t("extensionControl")}" aria-checked="${plugin().extensionOn && plugin().bundleOn}" ${plugin().bundleOn ? "" : "disabled"} data-switch>${t(plugin().extensionOn && plugin().bundleOn ? "on" : "off")}</button>`}</div>
+    ${switchField(t("extensionControl"), plugin().extensionOn && plugin().bundleOn,
+      currentPlugin === "directory" || plugin().locked || !plugin().bundleOn, "data-switch")}</div>
     <div class="form-row"><div><h3>${t(admin ? "platformConfig" : "orgConfig")}</h3>
     <p class="hint">${t(admin ? "platformConfigHint" : "orgConfigHint")}</p></div></div>
     <div class="field"><label>${t("endpoint")}<input type="url" value="https://models.example.com"></label></div>
     <div class="action-row"><button type="button" class="primary" data-save>${t("save")}</button></div>
     <p role="status">${notice}</p>
     </section>`;
-  const summary = () => `<section class="summary ${layout === "b" ? "panel" : ""}">
+  const summary = () => `<section class="summary">
     <h2>${t("summary")}</h2>
     ${facts([["functionality", t("software")], ["permission", t("approved")],
       ...(admin ? [["replicas", "2 / 2"]] : [["scope", t("available")]])])}
     </section>`;
   const overview = () => `<section class="summary panel">
     <div class="form-row"><h2>${t("package")}</h2>
-    ${currentPlugin === "directory" ? "" : `<button type="button" data-bundle>${t(admin ? "scopes" : plugin().bundleOn ? "disableBundle" : "installBundle")}</button>`}</div>
+    ${currentPlugin === "directory" || plugin().locked ? "" : `<button type="button" data-bundle>${t(admin ? "scopes" : plugin().bundleOn ? "disableBundle" : "installBundle")}</button>`}</div>
     ${facts([["state", t(plugin().bundleOn ? "installed" : "off")], ["scope", t("available")], ["versions", "v1.4.2"]])}
     </section>`;
   const detail = () => `<div class="crumb"><a href="#plugins" data-list>${t("plugins")}</a> / ${t(currentPlugin)}</div>
     <div class="title-row"><div class="nameplate"><span class="mark" aria-hidden="true">${t(currentPlugin).slice(0,1)}</span>
     <div><h1>${t(currentPlugin)}</h1><p class="meta">${t(currentPlugin === "directory" ? "managed" : "modelProvider")}</p></div></div></div>
     ${tabs(currentPlugin === "directory" ? ["extension"] : admin ? ["overview", "extension", "organizations", "versions"] : ["overview", "extension"], tab, true)}
-    <div class="detail ${layout}" role="tabpanel" aria-label="${t(tab)}">${tab === "extension"
-      ? `<div class="layout">${configuration()}${summary()}</div>` : overview()}</div>`;
+    <div class="detail" role="tabpanel" aria-label="${t(tab)}">${tab === "extension"
+      ? `<div class="extension-stack">${configuration()}${summary()}</div>` : overview()}</div>`;
+  const home = () => `<h1>${t(role)}</h1><p class="picker"><button type="button" data-open>${t(member ? "chooseModel" : "plugins")}</button></p>`;
   function render() {
     document.body.innerHTML = `<div class="shell">
-      <nav class="sidebar" aria-label="${t(admin ? "admin" : "org")}">
-        <div class="brand"><span class="brand-mark" aria-hidden="true">C</span>${t(admin ? "admin" : "org")}</div>
+      <nav class="sidebar" aria-label="${t(role)}">
+        <div class="brand"><span class="brand-mark" aria-hidden="true">C</span>${t(role)}</div>
         ${groups.map(([title, items]) => `<section class="nav-group"><h2>${t(title)}</h2>
           ${items.map(item => `<a href="#${item}" ${item === "plugins" ? 'aria-current="page" data-list' : 'aria-disabled="true"'}>${t(item)}</a>`).join("")}
         </section>`).join("")}
       </nav>
       <div class="rail"><span class="brand-mark" aria-hidden="true">C</span>
         <button type="button" aria-label="${t("sidebar")}" aria-expanded="false" data-drawer><span class="menu-mark" aria-hidden="true"></span></button>
-        <button type="button" data-list aria-label="${t("plugins")}"><span aria-hidden="true">${t("plugins").slice(0,1)}</span></button></div>
-      <main class="paper">${screen === "detail" ? detail() : list()}</main>
-      ${screen === "detail" ? `<div class="floating"><button type="button" data-list><span class="back-mark" aria-hidden="true"></span>${t("back")}</button></div>` : ""}
+        ${member ? "" : `<button type="button" data-list aria-label="${t("plugins")}"><span aria-hidden="true">${t("plugins").slice(0,1)}</span></button>`}</div>
+      ${screen !== "home" ? `<nav class="shell-back" aria-label="${t("back")}"><button type="button" data-shell-back><span class="back-mark" aria-hidden="true"></span>${t("back")}</button></nav>` : ""}
+      <main class="paper">${screen === "home" ? home() : member ? picker() : screen === "detail" ? detail() : list()}</main>
     </div>
     <dialog aria-labelledby="confirm-title"><h2 id="confirm-title"></h2><p id="confirm-copy"></p>
       <form method="dialog"><button value="cancel">${t("cancel")}</button><button class="primary" value="confirm" id="confirm-action"></button></form>
@@ -282,8 +300,10 @@ if (!params.has("frame")) {
     dialog.addEventListener("close", () => {
       if (dialog.returnValue !== "confirm") return;
       if (confirming === "extension") plugin().extensionOn = false;
-      if (confirming === "bundle") plugin().bundleOn = false;
-      if (confirming === "retry") notice = t("queued");
+      if (confirming === "bundle") {
+        plugin().bundleOn = false;
+        plugin().extensionOn = true;
+      }
       render();
     });
   }
@@ -292,12 +312,13 @@ if (!params.has("frame")) {
     const labels = {
       extension: ["confirmation", "confirmationText", "turnOff"],
       bundle: ["bundleConfirmation", "bundleText", "disableBundle"],
-      retry: ["retryTitle", "retryText", "retrySetup"],
+      failure: ["failureTitle", "failureText", "close"],
     };
     const [title, copy, action] = labels[kind];
     document.querySelector("#confirm-title").textContent = t(title);
     document.querySelector("#confirm-copy").textContent = t(copy);
     document.querySelector("#confirm-action").textContent = t(action);
+    document.querySelector('button[value="cancel"]').hidden = kind === "failure";
     document.querySelector("dialog").showModal();
   }
   document.addEventListener("click", event => {
@@ -309,7 +330,9 @@ if (!params.has("frame")) {
       control.setAttribute("aria-expanded", String(open));
       return;
     }
-    if (control.hasAttribute("data-list")) { screen = "list"; notice = ""; }
+    if (control.hasAttribute("data-shell-back")) { screen = screen === "detail" ? "list" : "home"; notice = ""; }
+    else if (control.hasAttribute("data-open")) { screen = member ? "picker" : "list"; }
+    else if (control.hasAttribute("data-list")) { screen = "list"; notice = ""; }
     else if (control.dataset.plugin) { currentPlugin = control.dataset.plugin; screen = "detail"; tab = "extension"; notice = ""; }
     else if (control.dataset.tab) { tab = control.dataset.tab; notice = ""; }
     else if (control.hasAttribute("data-switch")) {
@@ -320,6 +343,7 @@ if (!params.has("frame")) {
       plugin().bundleOn = plugin().extensionOn = true;
     } else if (control.dataset.confirm) { confirm(control.dataset.confirm); return; }
     else if (control.hasAttribute("data-save")) { notice = t("saved"); }
+    else if (control.hasAttribute("data-request")) { requested = true; }
     else return;
     render();
   });

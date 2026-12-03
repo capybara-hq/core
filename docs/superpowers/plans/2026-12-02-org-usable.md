@@ -1,154 +1,112 @@
 # Batch 5 implementation plan
 
 This plan follows the [org enablement design](../specs/2026-12-02-org-usable-design.md).
-Start implementation after the maintainer approves the spec, plan and layout. This PR delivers
-those documents and the mockups. The implementation steps below are for later PRs.
+Start implementation after design approval. The maintainer selected the single-column
+controls-first layout. This design PR delivers the spec, plan and rendered mockups.
 
 ## Sequence and common gates
 
 Use a fresh worktree via `pnpm wt:new <branch> --from origin/main` for each PR. Fetch and
-recheck current code and migration numbering as each slice starts. Land A, B and C in order.
-D contracts the retired column in a subsequent release once old writers are retired.
-Keep A's SQL, runtime readers, writer switch and work cutover in one change. There is no
-release in which old and new authorities both write org intent.
+recheck code and migration numbering. Land A before B. A changes the schema, readers, writers
+and work delivery together. B consolidates management and preserves member requests in pickers.
+Keep route schemas, web mirrors and Platform parity in the same PR as their routes.
 
-Each implementation PR uses a Conventional Commit, changesets for affected published packages
-and the existing issue-linked workflow. Run `pnpm verify --fast` and targeted
-`pnpm exec vitest run <changed files>`. Add new unit or container tests to the checked-in
-portfolio. Run the affected dual-replica suites before Ready. Register any new static check in
-`tools/checks/README.md` and demonstrate a red violating fixture first. Keep finalized DTOs, web
-mirrors and Platform operations or exclusions in the same PR as their routes.
+Use Conventional Commits and changesets for affected published packages. Run
+`pnpm verify --fast` and `pnpm exec vitest run <changed files>`. Add new unit or container
+tests to the checked-in portfolio. Run the affected dual-replica suites. Register a new static
+check in `tools/checks/README.md` and demonstrate a red violating fixture first.
 
-## A. Intent, scope writes and work delivery
+## A. Intent, scope writes and effects
 
-### A1. Freeze the behavior with fixtures
+### A1. Establish the intent cases
 
-- [ ] Extend `packages/kernel/test/catalog/scope.test.ts`, `component-scope.test.ts`,
-  `admin-scope.test.ts` and the current extension switch and client access tests. First capture
-  the current switch contract from #1217: stop keeps siblings, config, connector credentials and
-  install effects, upgrade keeps the stop, a fresh enable resets it, and a repeated on
-  does not. Test required/builtin, zero and multiple sources, and each owner/share case.
-- [ ] Add a failing table of expected `orgUsable` results for point, set and proposed change
-  queries. Cover optional opt-in, all opt-out, named outside scope, request-only, deleted and
-  disabled items, follow/defaultOff, own scope, and dependency diamond, cycle, blocked and shared
-  roots. Add direct icon, guide and client asset requests for a hidden item. Assert membership
-  from the route and runtime query uses the same fixture expectations.
-- [ ] Capture old and new read-only membership from the same SQL migration fixture and define
-  expected deltas explicitly. Seed old false rows from enabled bundles and prior uninstalls,
-  missing rows, disabled or deleted sources, mixed sources and builtin locks, config-only
-  switches, failed installs, and applied connector ownership.
+- [ ] Extend `scope.test.ts`, `component-scope.test.ts`, `admin-scope.test.ts` and current
+  extension and client access tests. Cover optional opt-in, non-builtin all opt-out and named
+  scope, request-only, deletion, disable, owner/share, follow/defaultOff, own scope, required
+  and builtin locking, zero/multiple sources and dependency diamonds, cycles and blocked roots.
+  Use the same fixtures for point, set and projected preview reads.
+- [ ] Assert extension-only stop preserves bundle, sibling components, credentials and config.
+  Check idempotent bundle enable, upgrades and platform scope loss and restore preserve the
+  explicit stop. Assert that only the org's bundle-off transaction clears its extension row
+  and a subsequent enable follows the default. Include concurrent bundle-off and extension
+  toggles and shared-source behavior.
+- [ ] Add visibility tests on direct icon, guide and client routes. Check normal execution,
+  readiness and configuration policy boundaries in models, tools, hooks, channels and client UI.
 
-### A2. Add the single evaluator and writer
+### A2. Unify the evaluator and writer
 
-- [ ] Add the relational evaluator and `orgSees` projection in the catalog's shared query layer.
-  Evaluate current and proposed facts with the same expression. Use indexed candidate joins;
-  compare query plans on realistic catalog/org counts. Remove the logic in `scope.ts`,
-  `component-state.ts`, `extensions/enabled.ts`, and
-  `client/client-access.service.ts` that computes enablement independently. Replace icon and
-  guide visibility from `extensions/plugin-icons.ts`, catalog list and direct route checks,
-  and setup projections. Inventory direct reads of `extension_org_configs`,
-  `plugin_installs`, `visibleTo`, `componentOffered` and `liveInstalledItems` before deletion.
-  Keep effect ownership queries and explicit runtime gates only where they answer those facts.
-- [ ] Replace the writers in `catalog-scope.service.ts` and `component-scope.service.ts` with one
-  typed command pipeline. Wire org/admin catalog, extension switches, upgrades, import,
-  unshare, ownership transfers, org creation and Platform through it. Preserve platform
-  reset of independently scoped components, collision rejection, audit, lock order and
-  preview hash invalidation. Rename or remove types and injection providers in the same change.
-- [ ] Replace the extension switch column with new component switch storage. Keep permissions
-  and readiness checks under the right org lock. Move connector and site-grant work to the
-  transaction that owes it. Check install, update and uninstall in
-  `plugin-install.ts` and `plugin-upgrade.ts` for extension enablement calls that can overwrite
-  admin intent. Verify blocked capability calls through model, tool, hook, channel and client
-  paths. Include the security policy test for disabled provider/tool keys.
+- [ ] Replace independent enablement in `scope.ts`, `component-state.ts`, `extensions/enabled.ts`
+  and `client/client-access.service.ts` with projections of one evaluator. Use `orgSees` for
+  catalog lists and the `extensions/plugin-icons.ts`/guide paths. Retire enabled and live-install
+  membership reads. Keep effect ownership queries and existing execution gates.
+- [ ] Measure the narrow per-call boolean before review. Attest to one indexed query, p95 ≤ 3 ms
+  and p99 ≤ 10 ms on the warmed PG fixture in the spec. Save query plans and report timings.
+  Use query-shape and query-count assertions in CI.
+- [ ] Route `catalog-scope.service.ts` and `component-scope.service.ts` through one typed
+  command pipeline, including extension switches, import, upgrades, ownership, org creation and
+  Platform. Preserve previews, impact hash, collision checks, role recheck, audit, lock order
+  and existing sensitive handoffs. Store extension switches in `component_org_switches`.
+  Keep site-grant revocation and connector effects owed in the appropriate transaction.
+- [ ] Check every path in `plugin-install.ts` and `plugin-upgrade.ts` that formerly toggled
+  the extension or read install status for intent. Effects never overwrite an extension switch.
 
-### A3. Make effect work durable and targeted
+### A3. Deliver one row and one job per affected pair
 
-- [ ] Replace `scope-sync.ts`, `scope-jobs.ts`, `scope-sync-workers.ts` and their registry
-  entries with the plan/page/one-pair processing described in the spec. Keep existing required
-  payload fields and generate IDs from committed work identities and wake sequence. Under the
-  existing worker and org scope conventions, persist claims, progress, terminal attempts and
-  effect ownership. Reuse the open failure/dead-letter admin actions. Add the bounded recovery
-  tick in the worker role. Delete the legacy item/chunk fan-out logic and final-attempt fallback.
-- [ ] In `scope-sync.test.ts` and `scope-sync.dual.test.ts`, assert work count for an optional
-  item across many unrelated orgs, including zero for a new item with no opt-ins or effects.
-  Test `named` list removal, `all` to `optional`, dependency changes and concurrent org
-  creation plus scope edit. Test death between planning pages, exhaustion during a pair,
-  a final-attempt kill before recording failure, lease loss, stale generations and operator
-  retry. Assert the last error survives a retry, and applied version and credentials survive
-  failed upgrades and removals. Check old queued job envelopes using real outbox delivery.
-- [ ] Check that a failed install gives the affected org an actionable result and stays visible
-  to a super admin. Add the scoped setup retry endpoint and `plugins.retry-setup` together.
-  Test stale and duplicate retries and a cross-org denial. Retry only the recorded failed work.
-  Verify a plugin becomes off for
-  request admission immediately on commit even while cleanup is queued or failed.
+- [ ] Add `plugin_effect_work` with the keys, pending index and RLS from the spec. Change
+  `plugin_installs.status` to `on` or `install_failed` with the specified `error` and
+  applied version. Reuse the install components relation for owned resources.
+- [ ] In the writer transaction, use one set-based insert/upsert of affected pairs and one
+  outbox row per returned pair through `OutboxService`. Serialize org creation and scope writes
+  before selecting candidates. Reuse the current job payload fields and use
+  `<itemId>-<orgId>-<generation>` for the ID. Replace the old job registry and consumers.
+  Workers use the existing org lock, compare generation, apply effects and settle atomically.
+- [ ] Add one worker-only stale-pending recovery tick. Use the pending partial index, owe the
+  same job ID and update its timestamp in the same transaction. Surface settled errors in
+  Plugins and the existing admin inbox.
+- [ ] Extend `scope-sync.test.ts` and `scope-sync.dual.test.ts` for zero work on unrelated orgs,
+  named-list removal, all to optional, dependency changes, concurrent org creation and scope
+  edit, transaction rollback, duplicate jobs, stale generations and worker loss before
+  settlement. Assert applied ownership and the prior error survive until the next result
+  commits. Verify off intent cuts access immediately.
 
-### A4. Expand and rehearse the cutover
+### A4. Convert and cut over in SQL
 
-- [ ] Use the next free kernel migration number. Add the org-scoped switch and effect work
-  relations with indexes and RLS where required. Convert old switch intent and effect ownership
-  once in SQL. Owe any required follow-up through the outbox in the same transaction.
-  Check inherited migrate and fresh migrate paths with `scope-migration.test.ts` and the
-  new migration test. Verify no difference outside the reviewed intent deltas and no missing
-  retained ownership. Test a preexisting dependency, failure and stopped extension.
-- [ ] Write the operator steps for stopped writers, full DB backup, old job inventory and drain
-  or conversion, new binaries, and rollback. Rehearse against disposable PG and Redis.
-  Test record preservation across a cutover that has unfinished and failed scope work.
-  Keep the old column physically present until D. The new binary never uses it.
-- [ ] Run `pnpm check:migrations`, `pnpm check:org-filter`, `pnpm check:platform-ops`,
-  the Platform parity tests and fast verification. Require stable protected route authorization
-  and preview/action parity for the modified routes before requesting review.
+- [ ] Use the next free migration number. Extend the existing 0081 CHECK without editing the
+  applied file. Copy the switch rules in the spec once and drop `extension_org_configs.enabled`.
+  Consolidate old applied ownership and last failure per pair. Owe pending work and retire the
+  old scope outbox rows in the same migration. Preserve config, credentials and state outside
+  the scope change. Justify destructive statements with the migration exemption comments.
+- [ ] Exercise inherited and fresh fixtures, including installed false, uninstalled and
+  unauthorized on, standalone extension opt-in, builtin and required, interrupted effects,
+  failure and retained ownership. Run schema drift, migration and org-filter checks.
+- [ ] Document the cutover in the release instructions. Stop all kernel roles and writers,
+  take a full `pg_dump`, migrate the existing database, then start the new roles. Roll back
+  with the dump and previous images.
 
-## B. Put pure Claude translation in the toolchain
+## B. Plugins management and requests where members use capabilities
 
-- [ ] Pin exact translated files, report bytes, content digest, preview/review hash and refusal
-  codes with existing Claude fixtures in `packages/kernel/test/catalog/`. Cover the marketplace
-  overlay, entry-only update, malformed inputs, connector checks and secret-safe report output.
-- [ ] Move pure translation under the approved toolchain leaf package. Update workspace entry,
-  build, release/publish order, Docker dependency closure and dependency checks on purpose.
-  Expose only the inputs and outputs the existing import code needs. Keep network and import
-  staging in the kernel. Update imports in kernel import and marketplace call sites and
-  relocate unit tests. The leaf must not depend on the kernel or the top-level plugin-tools.
-- [ ] Exercise packaged kernel and plugin-tools install and import from built artifacts.
-  Confirm fixture byte parity, the existing review hashes and the catalog line count reduction.
-  Include changesets for the kernel, plugin-tools if affected and the new package. Keep
-  the SDK API snapshot unchanged. Update the Claude section of the writing-plugins skill.
+- [ ] Implement layout A with the existing detail nameplate, tabs, `FormSection` and design
+  `Switch`. Use the shell's compact back affordance. Implement the Plugins lists with locked
+  builtin and failed setup rows, org config and Platform config on the Extension tab.
+  Preserve setup, permissions, directory actions and appearance. Retire standalone Extensions
+  management routes and update Models, inbox, setup and Platform handoffs.
+- [ ] Group the platform nav into four groups. Gate admin routes and prefetch through the
+  existing server role checks. Keep normal capability access and contribution pages. Add
+  coordinated en/zh messages, with capability language and actionable failure details.
+- [ ] Add Ask to turn on to eligible off entries in connector, agent-template and model
+  pickers. Use the point-of-use request DTO, `catalog_requests.detail.target` and pending
+  uniqueness from the spec. Convert existing enable requests in the migration for B with
+  the next free number. Reuse the org-admin inbox and requester notices. Approval keeps
+  the requested target, checks eligibility again and calls the ordinary switch path.
+- [ ] Add the picker request HTTP route and `plugins.request-enable` Platform operation over
+  the same schema and service. Test normal approval, duplicate requests, stale targets,
+  authorization, hidden capability refusal, and exact scope of the switch. Verify request
+  visibility for members without management prefetch and test no cross-org access.
+- [ ] Extend current catalog, Models, nav and extension switch tests. Check expanded, medium
+  and compact for both admin roles and member picker flow, light/dark and en/zh. Verify
+  tab access, stacked rows, compact shell back, keyboard/touch and no horizontal overflow.
+  Use the existing visual workflow for baseline changes. Run `pnpm check:web-ui`,
+  `pnpm check:i18n`, `pnpm check:web-api-parity`, `pnpm check:platform-ops` and Platform
+  parity tests. Update the named AGENTS.md lines and area skills with implementation.
 
-## C. One Plugins surface and grouped navigation
-
-- [ ] Implement the selected mockup. Change the workspace and admin Plugins list/detail routes,
-  remove the two stand-alone Extensions screen families, and add a canonical Plugins detail
-  entry for extensions with no single source. Reuse existing Extension tab config, permission,
-  setup, directory actions and appearance controls. Separate bundle and extension commands
-  by name and owning tab. Preserve the local Models switch by calling the same mutation and
-  confirmation. Wire Platform handoffs, the admin inbox, deep links and setup links.
-- [ ] Place the four nav groups in `apps/web/src/components/admin-nav.ts`, keeping contribution
-  active selection. Update `components/shell/nav.tsx`, `lib/query/routes.ts`, setup routing and
-  server guards. Reject members and guests before prefetch/query execution and for direct URLs.
-  Preserve capability access via pickers, allowed projections and unrelated plugin contribution
-  pages. Update `apps/web/messages/{en,zh}.json` with paired user-facing copy across any moved
-  flow and replace the cited jargon with feature names, permissions or the action to take.
-- [ ] Extend the existing catalog, extension switch, unavailable, Models and nav tests in
-  `apps/web/test/`. Verify extension off leaves the bundle enabled, unavailable config is
-  actionable, failed work can be retried by the right role, and the extension cannot be enabled
-  until the parent intent allows it. Test equivalent handoff and decision from Platform and
-  HTTP. Check the member and guest shells, deep link denial and cache isolation after an org
-  or role change.
-- [ ] Register the affected routes in the web size matrix (expanded, medium, compact). Render
-  with real design primitives, exercise scrolling and keyboard/touch, inspect light/dark
-  and en/zh. Verify no page-wide overflow, stacked data rows, usable tabs, shell-owned compact
-  back, and no width branch in a page. Use existing screenshot workflows for any baseline change.
-  Run `pnpm check:web-ui`, `pnpm check:i18n`, `pnpm check:web-api-parity` and
-  `pnpm check:platform-ops`. Apply the approved spec amendments and update the touched AGENTS.md
-  lines and area skills in the corresponding implementation PRs.
-
-## D. Contract retired storage in a later release
-
-- [ ] Confirm every deployment role reads the new switch and effect work relations. Use the
-  next free migration number and drop `extension_org_configs.enabled` with the required
-  destructive exemption reason. Drop the relation only if it has no remaining consumers and
-  its retained metadata is already migrated. Never edit an applied migration. Remove obsolete
-  prerequisites or job entries only after the cutover inventory proves there is no owed work.
-- [ ] Apply expand and contract in order to a stopped fixture deployment, validate retained
-  owner and config data, then run the fresh installation fixture and schema drift check.
-  Verify before/after intent and effect outcomes, and test the rollback directions in the
-  release notes. Run migration checks, changed tests and fast verification.
+Claude Code translation is a separate kernel-internal refactor. [Issue #1269](https://github.com/capybara-hq/core/issues/1269)

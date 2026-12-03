@@ -1,7 +1,8 @@
 # An extension's org switch acts on the extension only
 
 Batch 5 proposes moving the extension controls into Plugins and replacing the storage and list
-projection for the independent switch. See
+projection for the independent switch. The org bundle-off command clears its extension switch
+in the same transaction. Platform scope changes preserve extension switches. See
 [Organization plugin and component enablement](2026-12-02-org-usable-design.md).
 
 The organization security policy now governs extension tool denials. Its security page shows
