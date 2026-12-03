@@ -242,7 +242,7 @@ describe("capybara plugins list / import", () => {
     expect(list.stdout).toMatch(/notes\t1\.2\.0\t1 skill\toptional/);
   }, 90_000);
 
-  it("import --yes of a new version of an all item owes the item's scope sync in the outbox", async () => {
+  it("import --yes of a new version of an all item owes one effect job per org", async () => {
     const item = await query((db) =>
       db
         .selectFrom("catalog_items")
@@ -250,6 +250,13 @@ describe("capybara plugins list / import", () => {
         .where("name", "=", "notes")
         .where("deleted_at", "is", null)
         .executeTakeFirstOrThrow(),
+    );
+    const orgIds = ["catalog-effects-a", "catalog-effects-b"];
+    await query((db) =>
+      db
+        .insertInto("orgs")
+        .values(orgIds.map((id) => ({ id, slug: id, name: id, created_by: null })))
+        .execute(),
     );
     await query((db) =>
       db.updateTable("catalog_items").set({ scope: "all" }).where("id", "=", item.id).execute(),
@@ -259,36 +266,37 @@ describe("capybara plugins list / import", () => {
     const r = await run(["plugins", "import", file, "--yes"]);
     expect(r.code, r.stderr).toBe(0);
     expect(r.stdout).toContain("Imported notes 1.3.0");
-    // owed by the confirm's commit (no extension to deploy), as the admin console's confirm owes
-    // it: one job under one id per owing transaction. The commit's fast path may already have
-    // delivered the row to BullMQ (it does when the CLI's Redis connection is ready by then) or
-    // leave it in the outbox for a relay (no worker runs in this test): the job is in exactly one
-    // of the two, whichever won. Earlier imports owed their own items' jobs: only this item's are
-    // checked.
-    const idOf = new RegExp(`^scope-item-${item.id}-x\\d+$`);
-    const rows = (
-      await query((db) =>
-        db
-          .selectFrom("outbox")
-          .select(["job_name", "job_id", "data"])
-          .where("queue", "=", "cap-kernel-plugin-scope")
-          .orderBy("job_id")
-          .execute(),
-      )
-    ).filter((r) => (r.data as { itemId?: string }).itemId === item.id);
-    const queued = (
-      await redisKeys(rd.url, `bull:cap-kernel-plugin-scope:scope-item-${item.id}-x*`)
-    )
-      .map((k) => k.slice("bull:cap-kernel-plugin-scope:".length))
-      .filter((id) => idOf.test(id));
-    for (const r of rows) {
-      expect(r).toEqual({
-        job_name: "scope-item",
-        job_id: expect.stringMatching(idOf),
-        data: { kind: "item", itemId: item.id },
-      });
+    const pairs = await query((db) =>
+      db
+        .selectFrom("plugin_effect_work")
+        .select(["org_id", "generation", "state"])
+        .where("item_id", "=", item.id)
+        .orderBy("org_id")
+        .execute(),
+    );
+    expect(pairs).toEqual(orgIds.map((org_id) => ({ org_id, generation: "1", state: "pending" })));
+
+    // The CLI can hand the outbox entries to BullMQ before exiting. There is no worker.
+    const queue = "cap-kernel-plugin-effects";
+    const prefix = `bull:${queue}:`;
+    const expectedIds = orgIds.map((orgId) => `${item.id}-${orgId}-1`);
+    const rows = await query((db) =>
+      db
+        .selectFrom("outbox")
+        .select(["job_name", "job_id", "data", "org_id"])
+        .where("queue", "=", queue)
+        .where("job_id", "like", `${item.id}-%`)
+        .execute(),
+    );
+    const queued = (await redisKeys(rd.url, `${prefix}${item.id}-*`)).map((k) =>
+      k.slice(prefix.length),
+    );
+    for (const { job_name, job_id, data, org_id } of rows) {
+      expect(job_name).toBe("plugin-effect");
+      expect(job_id).toBe(`${item.id}-${org_id}-1`);
+      expect(data).toEqual({ kind: "chunk", itemId: item.id, orgIds: [org_id] });
     }
-    expect([...rows.map((r) => r.job_id), ...queued]).toHaveLength(1);
+    expect([...new Set([...rows.map((r) => r.job_id), ...queued])].sort()).toEqual(expectedIds);
   }, 90_000);
 
   it("a template of another connector extension is imported with static checks only", async () => {
