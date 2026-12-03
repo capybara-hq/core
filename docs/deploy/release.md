@@ -236,35 +236,21 @@ published plugin revisions and the Compose sandbox contexts. It does not upgrade
 items. Import or upgrade those through the official marketplace with publisher proof required.
 Rehearse existing imports and approvals against the new host before fencing serving replicas.
 
-#### Build the extension-runtime image
+#### Use the released runtime and Engine proxy
 
-The Release workflow publishes the four serving images. Build the separate `extension-runtime`
-target from a clean checkout of their exact GitHub release tag. Match the architecture of the
-dedicated Linux Engine. The operator loads the image through their Engine access, then inspects
-it on the target Engine and records the local `sha256:…` image ID.
+The promotion release includes `capybara-extension-runtime` for amd64 and arm64, at the same
+version as the serving images. The first publish of the new GHCR package uses the manual
+Release workflow on main. Verify the release and attestations, make the package public, and
+grant the core repository Actions write access. Later releases publish it automatically.
 
-```sh
-release_commit=$(git rev-parse "${release_tag}^{commit}")
-git worktree add --detach "$release_checkout" "$release_commit"
-docker build --target extension-runtime -f "$release_checkout/docker/kernel.Dockerfile" \
-  --label "org.opencontainers.image.revision=$release_commit" \
-  -t "capybara-extension-runtime:$release_tag" "$release_checkout"
-docker save -o "$runtime_archive" "capybara-extension-runtime:$release_tag"
-docker --host "$operator_engine" load -i "$runtime_archive"
-docker --host "$operator_engine" image inspect \
-  --format '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}' \
-  "capybara-extension-runtime:$release_tag"
-```
-
-Run the build on a host of the same architecture or select the matching build platform.
-Use a dedicated Engine with Linux cgroup v2, the built-in seccomp profile and user namespace
-remapping or rootless Docker with systemd. Provision and rehearse a restricted Unix Engine API
-proxy using the endpoint and request-body policy in the release's deployment guide. A generic
-Docker socket mount or the device sandbox proxy grants a different boundary. Give the serving
-roles only the proxy socket. Keep image management on the operator endpoint. Use per-replica
-package caches that the kernel and daemon see at the same absolute paths, and keep the upstream
-PostgreSQL socket and lane sockets outside those caches. The kernel binds only the verified
-package and the matching private lane socket into each sandbox.
+Use the release's `extension-isolation` Compose profile on a host with a dedicated Linux
+Engine, cgroup v2, the built-in seccomp profile and user namespace remapping or rootless
+Docker with systemd. Pull the reviewed runtime digest on the dedicated Engine through its
+operator endpoint and set the guard and serving roles to the image ID reported there. The
+guard mounts the dedicated Engine socket. Serve the kernel through the shipped private
+HTTP proxy, and keep image management on the operator endpoint. Use per-replica package
+caches that the kernel and daemon see at the same absolute paths. Keep the upstream
+PostgreSQL socket and lane sockets outside those caches.
 
 #### Promotion and rollback gates
 
