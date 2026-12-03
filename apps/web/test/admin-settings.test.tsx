@@ -400,3 +400,39 @@ it("invalidates organization and member budget reads when only the pricing curre
     expect(budgetKeys.map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([true, true]),
   );
 });
+
+it("asks for confirmation before shortening platform retention and resubmits the same settings", async () => {
+  const retention = {
+    conversationDays: null,
+    auditDays: null,
+    usageDays: null,
+    platformAuditDays: 90,
+  };
+  const calls = stubApi({
+    ...routeMap(),
+    "GET /api/v1/admin/settings": () => json(200, { ...SETTINGS, retention }),
+    "PUT /api/v1/admin/settings": (c) => {
+      const body = bodyOf(c) as { confirmRetentionShortening?: true };
+      return body.confirmRetentionShortening
+        ? json(200, { ...SETTINGS, retention: { ...retention, platformAuditDays: 30 } })
+        : json(409, { error: { code: "retention.confirmation_required", message: "Confirm" } });
+    },
+  });
+  await renderRouteWithCache("/admin/settings", lastStubRoutes());
+  const field = await screen.findByRole("textbox", { name: "Platform audit retention (days)" });
+  const user = userEvent.setup();
+  await user.clear(field);
+  await user.type(field, "30");
+  await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
+  const confirm = await screen.findByRole("dialog", { name: "Shorten data retention?" });
+  expect(within(confirm).getByText(/future sweeps/i)).toBeTruthy();
+  expect(calls.filter((c) => c.method === "PUT").map(bodyOf)).toEqual([
+    { retention: { platformAuditDays: 30 } },
+  ]);
+  await user.click(within(confirm).getByRole("button", { name: "Confirm shorter retention" }));
+  expect(await screen.findByText(en.admin.settings.saved)).toBeTruthy();
+  expect(calls.filter((c) => c.method === "PUT").map(bodyOf)).toEqual([
+    { retention: { platformAuditDays: 30 } },
+    { retention: { platformAuditDays: 30 }, confirmRetentionShortening: true },
+  ]);
+});

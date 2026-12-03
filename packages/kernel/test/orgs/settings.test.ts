@@ -114,6 +114,77 @@ beforeEach(async () => {
   orgId = org.id;
 });
 
+describe("organization retention", () => {
+  it("requires a person to repair a blocked sweep even when the parsed policy looks unchanged", async () => {
+    const s = settingsWith();
+    await db
+      .insertInto("deployment_settings")
+      .values({ key: "retention", value: JSON.stringify({ conversationDays: 20 }) })
+      .execute();
+    await db
+      .updateTable("orgs")
+      .set({ settings: JSON.stringify({ retention: { usageDays: "invalid" } }) })
+      .where("id", "=", orgId)
+      .execute();
+    await s.update(orgId, { locale: "zh" }, accountId);
+    await expect(s.effectiveRetention(orgId)).rejects.toThrow();
+    for (const extra of [{}, { locale: "en" as const }]) {
+      await expect(
+        s.update(
+          orgId,
+          { ...extra, retention: { usageDays: null }, confirmRetentionShortening: true },
+          accountId,
+          "pat",
+        ),
+      ).rejects.toMatchObject({ code: "retention.confirmation_required" });
+      expect((await s.get(orgId)).locale).toBe("zh");
+    }
+    await s.update(
+      orgId,
+      { retention: { usageDays: null }, confirmRetentionShortening: true },
+      accountId,
+    );
+    expect((await s.effectiveRetention(orgId)).conversationDays).toBe(20);
+  });
+
+  it("inherits each platform limit and requires a person to shorten the effective period", async () => {
+    const s = settingsWith();
+    expect(await s.effectiveRetention(orgId)).toEqual({
+      conversationDays: null,
+      auditDays: null,
+      usageDays: null,
+    });
+    await db
+      .insertInto("deployment_settings")
+      .values({
+        key: "retention",
+        value: JSON.stringify({ conversationDays: 20, auditDays: 40 }),
+      })
+      .execute();
+    const patch = {
+      retention: { conversationDays: 10 },
+      confirmRetentionShortening: true as const,
+    };
+    await expect(s.update(orgId, { retention: patch.retention }, accountId)).rejects.toMatchObject({
+      code: "retention.confirmation_required",
+    });
+    await expect(
+      s.update(orgId, patch, accountId, undefined, undefined, { onlyNarrows: true }),
+    ).rejects.toMatchObject({ code: "retention.confirmation_required" });
+    await s.update(orgId, patch, accountId);
+    expect(await s.effectiveRetention(orgId)).toEqual({
+      conversationDays: 10,
+      auditDays: 40,
+      usageDays: null,
+    });
+    await expect(
+      s.update(orgId, { retention: { auditDays: 41 } }, accountId),
+    ).rejects.toMatchObject({ code: "validation_failed" });
+    await s.update(orgId, { retention: { conversationDays: null } }, accountId);
+    expect((await s.effectiveRetention(orgId)).conversationDays).toBe(20);
+  });
+});
+
 describe("organization model budgets", () => {
   it.each([{ org: { tokens: 22 } }, null])(
     "isolates malformed org budgets until an authorized repair (%j)",
@@ -609,6 +680,7 @@ describe("org deviceNetwork", () => {
     await storePlatformNetwork({ default: "allowlist" });
     const s = settingsWith();
     expect(await s.deployment()).toEqual({
+      retention: { conversationDays: null, auditDays: null, usageDays: null },
       modelBudgets: {},
       memberRunConcurrency: 3,
       outsideSandbox: { permission: "off", source: "db" },

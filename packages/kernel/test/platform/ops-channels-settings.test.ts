@@ -372,6 +372,19 @@ describe("org settings", () => {
     expect(nonMemberResponse.statusCode, nonMemberResponse.body).toBe(404);
   });
 
+  it("hands retention activation to the person without changing settings", async () => {
+    const operation = op("org-settings.update");
+    const input = { retention: { auditDays: 31 } };
+    expect(operation.input.safeParse({ ...input, confirmRetentionShortening: true }).success).toBe(
+      false,
+    );
+    const result = await run(operation.id, input);
+    expect(result).toMatchObject({ applied: false, code: "retention.confirmation_required" });
+    expect(operation.handoff?.(input, result, ctxOf(ownerId))).toMatchObject({
+      target: { type: "link", url: "/settings/organization" },
+    });
+  });
+
   it("writes with the agent audit detail", async () => {
     const r = (await run("org-settings.update", { toolSearch: "off", locale: "zh" })) as {
       settings: { toolSearch: string };

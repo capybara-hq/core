@@ -12,6 +12,7 @@ import { ThemesService } from "../../themes/themes.service.js";
 import { defineOperation } from "../operation.js";
 import { PlatformOperations } from "../registry.js";
 import { precheckBy, viaAgent } from "./errors.js";
+import { retentionHandoff, retentionResult } from "./retention.js";
 import { roleOf } from "./role.js";
 
 const PLATFORM_TOOL_NOTE: Record<string, string> = {
@@ -130,15 +131,23 @@ export class OrgSettingsOperations implements OnModuleInit {
       defineOperation({
         id: "org-settings.update",
         description:
-          "Change this org's settings (org admins). Give only the settings to change; null clears outsideSandbox, deviceNetwork or wakeOnBackgroundTask so they follow the deployment again (refused when the deployment value is wider than what this tool may set). outsideSandbox (allowed or off; the platform must allow it) and deviceNetwork ({ default?, ceiling?: open | allowlist, base?: platform | none, extraHosts?, excludedHosts? }, replaced whole, so send the stored fields you keep; neither default nor ceiling may be open where the platform's ceiling is allowlist, and the default may not be above the ceiling) may only narrow the org's devices here: allowing outside-sandbox runs where the org has them off, opening the default or the ceiling, adding an extra host, dropping an exclusion or moving base from none to platform is refused and needs a person in the organization settings on the web. theme: { id, personal } sets the org's default theme (a theme id from themes.list, or null to follow the platform) and whether members may pick their own (allowed) or not (locked); null clears it. uiArrangement: { <slot>: { hidden, order } } (a list slot) or { <slot>: { use } } (a single slot: shell.brand, conversation.empty, conversation.composer.frame) replaces that slot's entry, where hidden, order and use name contribution keys <extension>/<contribution> (hidden ones are not listed in the web UI but their pages still open by URL; use null is the built-in); null for a slot makes it follow the platform again; platform.page is refused. navigation: { pluginPages: [{ contribution: <extension>/<contribution>, section: primary or more }] } replaces where the org's plugin pages sit in the navigation (at most 3 primary, so send the whole list you keep); null clears it. externalSharing (on or off; null clears it, off) may only be turned off through this tool: turning it on needs a person in the organization settings on the web, and the platform must allow it. promptSuggestions (on or off; null clears it, absent meaning on: whether the composer suggests the person's next message after a completed run; the deployment's promptSuggestions must be on too) may be set either way through this tool. compaction ({ enabled?, threshold? (0.5 to 0.95), keepRecentTurns? (0 to 20), reserveTokens? (0 to 50000), maxOutputTokens? (1024 to 32000), idleEnabled? (compact idle conversations in the background: after idleDelayMinutes with a compaction model, else before a cache of 30 minutes or more expires), idleMinTokensFloor? (50000 to 2000000), idleMinWindowRatio? (0.1 to 0.9), idleDelayMinutes? (5 to 1440; minutes after a run before an idle compaction when a compaction model is set) }: the org's conversation compaction overrides, merged into the stored fields; null clears the override so the org follows the platform) may be set either way. promptCache ({ longTtl }: true or false; whether requests use the model's prompt cache tier of at least 30 minutes, such as 1 hour, where cache writes cost more; null clears it so the org follows the platform) may be set either way. modelBudgets replaces the org and memberDefault monthly policies within platform ceilings. Each accepts tokens and spend ({ amount: decimal string, currency: ISO code }); null restores inheritance. memberRunConcurrency sets concurrent runs per member (zero disables the member cap; null follows the platform). Setting platformTool to off or read-only takes effect from the next call and cuts this Platform tool off in the org; an org admin switches it back on in the web settings.",
-        input: OrgSettingsPatchSchema.refine((i) => Object.values(i).some((v) => v !== undefined), {
-          message: "give at least one setting",
-        }),
+          "Change this org's settings (org admins). Give only the settings to change; null clears outsideSandbox, deviceNetwork or wakeOnBackgroundTask so they follow the deployment again (refused when the deployment value is wider than what this tool may set). outsideSandbox (allowed or off; the platform must allow it) and deviceNetwork ({ default?, ceiling?: open | allowlist, base?: platform | none, extraHosts?, excludedHosts? }, replaced whole, so send the stored fields you keep; neither default nor ceiling may be open where the platform's ceiling is allowlist, and the default may not be above the ceiling) may only narrow the org's devices here: allowing outside-sandbox runs where the org has them off, opening the default or the ceiling, adding an extra host, dropping an exclusion or moving base from none to platform is refused and needs a person in the organization settings on the web. theme: { id, personal } sets the org's default theme (a theme id from themes.list, or null to follow the platform) and whether members may pick their own (allowed) or not (locked); null clears it. uiArrangement: { <slot>: { hidden, order } } (a list slot) or { <slot>: { use } } (a single slot: shell.brand, conversation.empty, conversation.composer.frame) replaces that slot's entry, where hidden, order and use name contribution keys <extension>/<contribution> (hidden ones are not listed in the web UI but their pages still open by URL; use null is the built-in); null for a slot makes it follow the platform again; platform.page is refused. navigation: { pluginPages: [{ contribution: <extension>/<contribution>, section: primary or more }] } replaces where the org's plugin pages sit in the navigation (at most 3 primary, so send the whole list you keep); null clears it. externalSharing (on or off; null clears it, off) may only be turned off through this tool: turning it on needs a person in the organization settings on the web, and the platform must allow it. promptSuggestions (on or off; null clears it, absent meaning on: whether the composer suggests the person's next message after a completed run; the deployment's promptSuggestions must be on too) may be set either way through this tool. compaction ({ enabled?, threshold? (0.5 to 0.95), keepRecentTurns? (0 to 20), reserveTokens? (0 to 50000), maxOutputTokens? (1024 to 32000), idleEnabled? (compact idle conversations in the background: after idleDelayMinutes with a compaction model, else before a cache of 30 minutes or more expires), idleMinTokensFloor? (50000 to 2000000), idleMinWindowRatio? (0.1 to 0.9), idleDelayMinutes? (5 to 1440; minutes after a run before an idle compaction when a compaction model is set) }: the org's conversation compaction overrides, merged into the stored fields; null clears the override so the org follows the platform) may be set either way. promptCache ({ longTtl }: true or false; whether requests use the model's prompt cache tier of at least 30 minutes, such as 1 hour, where cache writes cost more; null clears it so the org follows the platform) may be set either way. modelBudgets replaces the org and memberDefault monthly policies within platform ceilings. Each accepts tokens and spend ({ amount: decimal string, currency: ISO code }); null restores inheritance. memberRunConcurrency sets concurrent runs per member (zero disables the member cap; null follows the platform). Setting platformTool to off or read-only takes effect from the next call and cuts this Platform tool off in the org; an org admin switches it back on in the web settings. Retention accepts partial nullable day counts for conversations, audit and usage. Shortening requires a person to confirm in web settings before future sweeps remove eligible data.",
+        input: OrgSettingsPatchSchema.omit({ confirmRetentionShortening: true }).refine(
+          (i) => Object.values(i).some((v) => v !== undefined),
+          {
+            message: "give at least one setting",
+          },
+        ),
         example: { toolSearch: "on" },
         authz: { orgAction: "org.update" },
         mirrors: ["PATCH /api/v1/orgs/:orgId/settings"],
+        omits: ["confirmRetentionShortening"],
         confirm: "org",
         errors: [
+          {
+            code: "retention.confirmation_required",
+            next: "Open the settings handoff to review the effect on the next sweep.",
+          },
           {
             code: "org.sandbox_egress_not_allowed",
             next: "Through this tool the org's device network hosts may only be narrowed: it may drop extra hosts, exclude platform hosts or move base to none, but never add an extra host or drop an exclusion. To widen them, ask an org admin to change them in the organization settings on the web. When the platform limits hosts to its allowlist (deployment.deviceNetwork.orgHosts within), a host outside it needs a super admin.",
@@ -213,26 +222,28 @@ export class OrgSettingsOperations implements OnModuleInit {
             }`,
           };
         },
-        run: async (input, ctx) => {
-          const settings = await this.settings.update(
-            ctx.orgId,
-            input,
-            ctx.actorAccountId,
-            undefined,
-            viaAgent("org-settings.update", ctx),
-            // a person widens the device sandbox settings, never an agent
-            { onlyNarrows: true },
-          );
-          const note =
-            input.platformTool === undefined
-              ? undefined
-              : PLATFORM_TOOL_NOTE[settings.platformTool];
-          return {
-            settings,
-            effectiveNetwork: this.settings.effectiveNetwork(settings),
-            ...(note !== undefined && { note }),
-          };
-        },
+        run: (input, ctx) =>
+          retentionResult(async () => {
+            const settings = await this.settings.update(
+              ctx.orgId,
+              input,
+              ctx.actorAccountId,
+              undefined,
+              viaAgent("org-settings.update", ctx),
+              // a person widens the device sandbox settings, never an agent
+              { onlyNarrows: true },
+            );
+            const note =
+              input.platformTool === undefined
+                ? undefined
+                : PLATFORM_TOOL_NOTE[settings.platformTool];
+            return {
+              settings,
+              effectiveNetwork: this.settings.effectiveNetwork(settings),
+              ...(note !== undefined && { note }),
+            };
+          }),
+        handoff: (_input, result) => retentionHandoff(result, "/settings/organization"),
       }),
     ]);
   }

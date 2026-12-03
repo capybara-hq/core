@@ -1,0 +1,412 @@
+import { sql } from "kysely";
+import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { ACTIVE_RUN_STATUSES } from "../runtime/run-jobs.js";
+import { usageReportJobId } from "../runtime/usage-report-jobs.js";
+import { recordRetentionLoss } from "./jobs.js";
+import { hasOwedUsageReports, type RetentionReportObligations } from "./report-obligations.js";
+
+export const PURGE_BATCH_SIZE = 128;
+const MAX_TREE_DEPTH = 16;
+
+type Target = { orgId: string; conversationId: string };
+type Preparation = { leaf: string; checked: readonly string[]; clear: boolean };
+
+async function leafOf(db: KernelSchemaDb, { orgId, conversationId }: Target) {
+  // Follow a single branch, using the parent index at each level. A continuation re-derives
+  // the next branch after its leaf disappears, so a wide tree needs no materialized ID list.
+  const { rows } = await sql<{ id: string; depth: number }>`
+    WITH RECURSIVE branch(id, depth) AS (
+      SELECT id, 0 FROM capybara.conversations
+      WHERE id = ${conversationId} AND org_id = ${orgId} AND deleted_at IS NOT NULL
+      UNION ALL
+      SELECT child.id, branch.depth + 1 FROM branch
+      CROSS JOIN LATERAL (
+        SELECT id FROM capybara.conversations
+        WHERE parent_conversation_id = branch.id AND org_id = ${orgId}
+        ORDER BY id LIMIT 1
+      ) child
+      WHERE branch.depth < ${MAX_TREE_DEPTH}
+    )
+    SELECT id, depth FROM branch ORDER BY depth DESC LIMIT 1
+  `.execute(db);
+  return rows[0];
+}
+
+function eventBatch(db: KernelSchemaDb, orgId: string, leaf: string) {
+  // Use the parent and (conversation_id, seq) throughout the event ownership expansion.
+  return db
+    .selectFrom("conversation_events as e")
+    .innerJoin("conversations as c", "c.id", "e.conversation_id")
+    .select(["e.seq", "e.type", "e.created_at"])
+    .where("e.conversation_id", "=", leaf)
+    .where("c.org_id", "=", orgId)
+    .orderBy("e.seq")
+    .limit(PURGE_BATCH_SIZE)
+    .execute();
+}
+
+type EventBatch = Awaited<ReturnType<typeof eventBatch>>;
+
+function affectedRange(dates: Date[]) {
+  if (!dates.length) return undefined;
+  dates.sort((a, b) => a.getTime() - b.getTime());
+  const first = dates[0];
+  const last = dates.at(-1);
+  return first && last ? { since: first, through: last } : undefined;
+}
+
+function usageReportIds(leaf: string, events: EventBatch): string[] {
+  return events.filter((e) => e.type === "usage").map((e) => usageReportJobId(leaf, Number(e.seq)));
+}
+
+/** Check the bounded Redis obligations before opening the write transaction. */
+export async function prepareConversationBatch(
+  db: KernelSchemaDb,
+  target: Target,
+  reports: Pick<RetentionReportObligations, "clear">,
+): Promise<Preparation | undefined> {
+  const leaf = await leafOf(db, target);
+  if (!leaf || leaf.depth === MAX_TREE_DEPTH) return undefined;
+  const ids = usageReportIds(leaf.id, await eventBatch(db, target.orgId, leaf.id));
+  return { leaf: leaf.id, checked: ids, clear: await reports.clear(target.orgId, ids) };
+}
+
+async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string): Promise<boolean> {
+  const runs = await db
+    .selectFrom("runs")
+    .select("id")
+    .where("conversation_id", "=", id)
+    .where("status", "in", ACTIVE_RUN_STATUSES)
+    .limit(1)
+    .executeTakeFirst();
+  if (runs) return false;
+  const tasks = await db
+    .selectFrom("background_tasks")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where((eb) => eb.or([eb("conversation_id", "=", id), eb("sandbox_conversation_id", "=", id)]))
+    .where((eb) => eb.or([eb("status", "=", "running"), eb("stopping_at", "is not", null)]))
+    .limit(1)
+    .executeTakeFirst();
+  if (tasks) return false;
+  const intents = await db
+    .selectFrom("sandbox_operation_intents")
+    .select("operation_id")
+    .where("org_id", "=", orgId)
+    .where((eb) => eb.or([eb("conversation_id", "=", id), eb("root_conversation_id", "=", id)]))
+    .where((eb) =>
+      eb.or([
+        eb("state", "not in", ["completed", "revoked"]),
+        eb.and([
+          eb("method", "=", "backgroundStart"),
+          eb("state", "=", "revoked"),
+          eb("execution_ref", "is not", null),
+          eb("revoke_acknowledged", "=", false),
+        ]),
+      ]),
+    )
+    .limit(1)
+    .executeTakeFirst();
+  if (intents) return false;
+  // These legacy read copies have object keys. Let the existing attachment sweep delete bytes
+  // before the parent FK can remove their only record. Library files use independent blobs.
+  const attachment = await db
+    .selectFrom("attachments")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", id)
+    .limit(1)
+    .executeTakeFirst();
+  return attachment === undefined;
+}
+
+async function removeEventBatch(
+  db: KernelSchemaDb,
+  orgId: string,
+  leaf: { id: string; kind: string },
+  events: EventBatch,
+) {
+  const removed = await db
+    .deleteFrom("conversation_events as e")
+    .using("conversations as c")
+    .whereRef("c.id", "=", "e.conversation_id")
+    .where("c.org_id", "=", orgId)
+    .where("e.conversation_id", "=", leaf.id)
+    .where(
+      "e.seq",
+      "in",
+      events.map((e) => e.seq),
+    )
+    .returning(["e.created_at", "e.type"])
+    .execute();
+  if (leaf.kind === "eval") return;
+  const range = affectedRange(removed.filter((e) => e.type === "usage").map((e) => e.created_at));
+  if (range)
+    await recordRetentionLoss(db, orgId, { usage: range.since, usageThrough: range.through });
+}
+
+/** Remove only the next stable primary-key slice of an inventoried dependent table. */
+async function deleteKeyBatch(
+  db: KernelSchemaDb,
+  table: string,
+  keys: readonly string[],
+  predicate: ReturnType<typeof sql>,
+): Promise<boolean> {
+  const columns = sql.join(keys.map((key) => sql.id(key)));
+  const name = sql.id("capybara", table);
+  const { rows } = await sql`
+    DELETE FROM ${name} WHERE (${columns}) IN (
+      SELECT ${columns} FROM ${name} WHERE ${predicate}
+      ORDER BY ${columns} LIMIT ${PURGE_BATCH_SIZE}
+    ) RETURNING 1`.execute(db);
+  return rows.length > 0;
+}
+
+const leafDependents = [
+  ["approvals", ["id"], true],
+  ["questions", ["id"], true],
+  ["file_shares", ["id"], true],
+  ["conversation_files", ["conversation_id", "file_id"], true],
+  ["platform_sealed_reveals", ["id"], true],
+  ["device_site_grants", ["id"], true],
+  ["device_loopback_grants", ["id"], true],
+  ["channel_card_messages", ["conversation_id", "connection_id", "card_kind", "card_id"], false],
+  ["conversation_tool_grants", ["conversation_id", "tool_key"], false],
+  ["account_initial_passwords", ["account_id"], false],
+] as const;
+
+async function removeDependentBatch(
+  db: KernelSchemaDb,
+  orgId: string,
+  id: string,
+): Promise<boolean> {
+  const intents = await db
+    .deleteFrom("sandbox_operation_intents")
+    .where("org_id", "=", orgId)
+    .where("operation_id", "in", (eb) =>
+      eb
+        .selectFrom("sandbox_operation_intents as i")
+        .select("i.operation_id")
+        .where("i.org_id", "=", orgId)
+        .where((b) => b.or([b("i.conversation_id", "=", id), b("i.root_conversation_id", "=", id)]))
+        .orderBy("i.operation_id")
+        .limit(PURGE_BATCH_SIZE),
+    )
+    .executeTakeFirst();
+  if (intents.numDeletedRows > 0n) return true;
+
+  const grants = await db
+    .deleteFrom("permission_call_grants")
+    .where("org_id", "=", orgId)
+    .where("id", "in", (eb) =>
+      eb
+        .selectFrom("permission_call_grants as g")
+        .select("g.id")
+        .where("g.org_id", "=", orgId)
+        .where((b) => b.or([b("g.conversation_id", "=", id), b("g.root_conversation_id", "=", id)]))
+        .orderBy("g.id")
+        .limit(PURGE_BATCH_SIZE),
+    )
+    .executeTakeFirst();
+  if (grants.numDeletedRows > 0n) return true;
+
+  const outputs = await db
+    .deleteFrom("tool_outputs")
+    .where("org_id", "=", orgId)
+    .where("id", "in", (eb) =>
+      eb
+        .selectFrom("tool_outputs as output")
+        .select("output.id")
+        .where("output.org_id", "=", orgId)
+        .where("output.conversation_id", "=", id)
+        .orderBy("output.id")
+        .limit(PURGE_BATCH_SIZE),
+    )
+    .executeTakeFirst();
+  if (outputs.numDeletedRows > 0n) return true;
+  if (
+    await deleteKeyBatch(
+      db,
+      "background_tasks",
+      ["id"],
+      sql`org_id = ${orgId} AND (conversation_id = ${id} OR sandbox_conversation_id = ${id})`,
+    )
+  )
+    return true;
+  for (const [table, keys, orgScoped] of leafDependents) {
+    const scope = orgScoped ? sql`AND org_id = ${orgId}` : sql``;
+    if (await deleteKeyBatch(db, table, keys, sql`conversation_id = ${id} ${scope}`)) return true;
+  }
+  const files = await db
+    .updateTable("files")
+    .set({ source_conversation_id: null })
+    .where("org_id", "=", orgId)
+    .where("id", "in", (eb) =>
+      eb
+        .selectFrom("files")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("source_conversation_id", "=", id)
+        .orderBy("id")
+        .limit(PURGE_BATCH_SIZE),
+    )
+    .executeTakeFirst();
+  if (files.numUpdatedRows > 0n) return true;
+
+  return false;
+}
+
+async function removeRuns(db: KernelSchemaDb, orgId: string, leaf: { id: string; kind: string }) {
+  const runs = await db
+    .selectFrom("runs")
+    .select(["id", "created_at"])
+    .where("conversation_id", "=", leaf.id)
+    .orderBy("id")
+    .limit(PURGE_BATCH_SIZE)
+    .execute();
+  if (runs.length === 0) return false;
+
+  const ids = runs.map((run) => run.id);
+  // The run can have an arbitrary number of checkpoints after a worker crash.
+  const thread = sql`thread_id = ANY(${ids}::text[])`;
+  if (
+    await deleteKeyBatch(
+      db,
+      "lg_checkpoint_writes",
+      ["thread_id", "checkpoint_ns", "checkpoint_id", "task_id", "idx"],
+      thread,
+    )
+  )
+    return true;
+  if (
+    await deleteKeyBatch(
+      db,
+      "lg_checkpoints",
+      ["thread_id", "checkpoint_ns", "checkpoint_id"],
+      thread,
+    )
+  )
+    return true;
+  if (
+    await deleteKeyBatch(
+      db,
+      "trigger_cause_handles",
+      ["id"],
+      sql`org_id = ${orgId} AND run_id = ANY(${ids}::text[])`,
+    )
+  )
+    return true;
+  await db
+    .deleteFrom("runs")
+    .where("conversation_id", "=", leaf.id)
+    .where("id", "in", ids)
+    .execute();
+  if (leaf.kind !== "eval") {
+    const range = affectedRange(runs.map((run) => run.created_at));
+    if (range)
+      await recordRetentionLoss(db, orgId, { runs: range.since, runsThrough: range.through });
+  }
+  return true;
+}
+
+/** One slice under the worker's progress and root row locks. */
+export async function purgeConversationBatch(
+  db: KernelSchemaDb,
+  target: Target,
+  prepared: Preparation | undefined,
+): Promise<"more" | "done" | "blocked"> {
+  const { orgId, conversationId } = target;
+  const branch = await leafOf(db, target);
+  if (!branch) return "done";
+  if (branch.depth === MAX_TREE_DEPTH) return "blocked";
+  const leaf = await db
+    .selectFrom("conversations")
+    .select(["id", "kind"])
+    .where("org_id", "=", orgId)
+    .where("id", "=", branch.id)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!leaf) return "more";
+  if (!(await obligationsCleared(db, orgId, leaf.id))) return "blocked";
+
+  const events = await eventBatch(db, orgId, leaf.id);
+  if (events.length) {
+    const ids = usageReportIds(leaf.id, events);
+    if (ids.length) {
+      if (
+        !prepared ||
+        prepared.leaf !== leaf.id ||
+        ids.some((id) => !prepared.checked.includes(id))
+      ) {
+        return "more";
+      }
+      if (!prepared.clear || (await hasOwedUsageReports(db, orgId, ids))) return "blocked";
+    }
+    await removeEventBatch(db, orgId, leaf, events);
+    return "more";
+  }
+
+  if (await removeDependentBatch(db, orgId, leaf.id)) return "more";
+  if (await removeRuns(db, orgId, leaf)) return "more";
+  const child = await db
+    .selectFrom("conversations")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("parent_conversation_id", "=", leaf.id)
+    .limit(1)
+    .executeTakeFirst();
+  if (child) return "more";
+
+  if (
+    await deleteKeyBatch(
+      db,
+      "automation_conversations",
+      ["automation_id", "subject_kind", "subject_id"],
+      sql`org_id = ${orgId} AND conversation_id = ${leaf.id}`,
+    )
+  )
+    return "more";
+
+  const runs = await db
+    .updateTable("automation_runs")
+    .set({ conversation_id: null, run_id: null })
+    .where("org_id", "=", orgId)
+    .where("id", "in", (eb) =>
+      eb
+        .selectFrom("automation_runs")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", leaf.id)
+        .orderBy("id")
+        .limit(PURGE_BATCH_SIZE),
+    )
+    .executeTakeFirst();
+  if (runs.numUpdatedRows > 0n) return "more";
+
+  const automations = await db
+    .updateTable("automations")
+    .set({
+      conversation_id: null,
+      status: sql`CASE WHEN status = 'active' THEN 'paused' ELSE status END`,
+      pause_reason: sql`CASE WHEN status = 'active' THEN 'conversation_gone' ELSE pause_reason END`,
+      next_run_at: null,
+    })
+    .where("org_id", "=", orgId)
+    .where("id", "in", (eb) =>
+      eb
+        .selectFrom("automations")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", leaf.id)
+        .orderBy("id")
+        .limit(PURGE_BATCH_SIZE),
+    )
+    .executeTakeFirst();
+  if (automations.numUpdatedRows > 0n) return "more";
+  await db
+    .deleteFrom("conversations")
+    .where("org_id", "=", orgId)
+    .where("id", "=", leaf.id)
+    .execute();
+  return leaf.id === conversationId ? "done" : "more";
+}

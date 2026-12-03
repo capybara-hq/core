@@ -86,6 +86,8 @@ export interface AdminUsageWeek {
   /** End of today in `tz`, exclusive (ISO 8601, UTC). */
   to: string;
   tz: string;
+  /** Retention has removed some detail for these report ranges. */
+  retentionCoverage: { usageIncompleteSince: string | null; runsIncompleteSince: string | null };
   /** Exactly 7 days, oldest first, today last; days without usage are zeros. */
   days: UsageDay[];
   /** Nominal currency subtotals over the whole week. */
@@ -172,7 +174,7 @@ export class AdminUsageService {
   }
 
   /** The cache key holds the zone and the first day: a new day starts a new entry. */
-  @Cacheable({ key: "admin-usage-price-coverage:#{0}:#{1}", ttl: USAGE_CACHE_TTL })
+  @Cacheable({ key: "admin-usage-retention-coverage:#{0}:#{1}", ttl: USAGE_CACHE_TTL })
   protected async cachedWeek(tz: string, firstDay: string): Promise<AdminUsageWeek> {
     try {
       return await this.aggregate(tz, firstDay);
@@ -194,7 +196,11 @@ export class AdminUsageService {
   }
 
   /** The window's queries, in their own read-only transaction (the timeout must not leak into a caller's). */
-  @Transactional({ propagation: "requires_new", accessMode: "read only" })
+  @Transactional({
+    propagation: "requires_new",
+    accessMode: "read only",
+    isolationLevel: "repeatable read",
+  })
   protected async aggregate(tz: string, firstDay: string): Promise<AdminUsageWeek> {
     const db = this.db.db;
     // a SET takes no bind parameters; the value is an integer from config or the test seam
@@ -212,6 +218,21 @@ export class AdminUsageService {
     const tokens = await q.tokens.execute(db);
     const runs = await q.runs.execute(db);
     const modelUsage = await q.modelUsage.execute(db);
+    // org-filter: deployment-wide retention coverage for the super admin report
+    const {
+      rows: [coverage],
+    } = await asPlatform("read retention coverage across organizations", () =>
+      sql<{ usage: Date | null; runs: Date | null }>`
+      SELECT
+        min(usage_incomplete_since) FILTER (WHERE usage_incomplete_since < ${to}
+          AND usage_incomplete_through >= ${from}) AS usage,
+        min(runs_incomplete_since) FILTER (WHERE runs_incomplete_since < ${to}
+          AND runs_incomplete_through >= ${from}) AS runs
+      FROM capybara.retention_coverage
+      WHERE (usage_incomplete_since < ${to} AND usage_incomplete_through >= ${from})
+        OR (runs_incomplete_since < ${to} AND runs_incomplete_through >= ${from})
+    `.execute(db),
+    );
     const result = summarize({
       firstDay,
       tokens: [...tokens.rows, ...modelUsage.rows],
@@ -231,6 +252,10 @@ export class AdminUsageService {
       from: from.toISOString(),
       to: to.toISOString(),
       tz,
+      retentionCoverage: {
+        usageIncompleteSince: coverage?.usage?.toISOString() ?? null,
+        runsIncompleteSince: coverage?.runs?.toISOString() ?? null,
+      },
       days: result.days,
       cost: result.cost,
       orgs: result.top.map((o) => ({ ...o, name: nameOf.get(o.orgId) ?? o.orgId })),

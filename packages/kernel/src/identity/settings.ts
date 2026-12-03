@@ -37,6 +37,13 @@ import {
 } from "../models/budget-policy.js";
 import { DEFAULT_PRICE_CURRENCY, PriceCurrency } from "../models/price-snapshot.js";
 import {
+  confirmRetentionChange,
+  OFF_RETENTION,
+  PlatformRetentionSchema,
+  platformRetentionRow,
+  StoredPlatformRetentionSchema,
+} from "../retention/policy.js";
+import {
   type AllowedProfilesView,
   applyDevicesNetworkPatch,
   applyDevicesOutsideSandboxPatch,
@@ -306,6 +313,7 @@ export const DEPLOYMENT_SETTINGS = z.object({
   orgCreation: z.enum(["anyone", "super_admin"]).default("anyone"),
   /** 按组织覆盖运行并发上限（orgId → 上限）；未列出的组织用 `runtime.orgConcurrency`。 */
   runConcurrencyOverrides: z.record(z.string().min(1), z.number().int().positive()).default({}),
+  retention: StoredPlatformRetentionSchema.default(OFF_RETENTION),
   modelBudgets: PlatformModelBudgetsSchema.default({}),
   /** The currency of model prices used for cost estimates, without conversion. */
   priceCurrency: PriceCurrency.default(DEFAULT_PRICE_CURRENCY),
@@ -438,6 +446,8 @@ export const DEPLOYMENT_SETTINGS_PATCH = z
     runConcurrencyOverrides: z
       .record(z.string().min(1), z.number().int().positive().nullable())
       .optional(),
+    retention: PlatformRetentionSchema.partial().optional(),
+    confirmRetentionShortening: z.literal(true).optional(),
     modelBudgets: PlatformModelBudgetsSchema.nullable().optional(),
     priceCurrency: PriceCurrency.optional(),
     sandboxLimitOverrides: z
@@ -1124,6 +1134,7 @@ export class SettingsService {
       patch.devicesProjectReach !== undefined
     )
       await this.ceilings.lock({}, "platform");
+    if (patch.retention !== undefined) await platformRetentionRow(this.db.db, "update");
   }
 
   @Transactional()
@@ -1139,6 +1150,22 @@ export class SettingsService {
     // The super admin lock serializes every settings write: the current overrides are read
     // and merged under it, so no concurrent change is lost
     const next: Partial<DeploymentSettings> = {};
+    let retentionAudit = {};
+    if (patch.retention !== undefined) {
+      const raw = await platformRetentionRow(this.db.db);
+      const stored = StoredPlatformRetentionSchema.safeParse(raw?.value);
+      const before = stored.success ? stored.data : OFF_RETENTION;
+      const after = PlatformRetentionSchema.parse({ ...before, ...patch.retention });
+      retentionAudit = confirmRetentionChange(
+        before,
+        after,
+        patch.confirmRetentionShortening === true &&
+          !opts.onlyNarrows &&
+          actorTokenId === undefined,
+        !stored.success,
+      );
+      next.retention = after;
+    }
     if (patch.orgCreation !== undefined) next.orgCreation = patch.orgCreation;
     if (patch.priceCurrency !== undefined) next.priceCurrency = patch.priceCurrency;
     if (patch.customConnectors !== undefined) next.customConnectors = patch.customConnectors;
@@ -1362,6 +1389,7 @@ export class SettingsService {
       action: "deployment.settings.updated",
       detail: {
         ...patch,
+        ...retentionAudit,
         ...(deviceSandboxChange !== undefined && { deviceSandboxEffective: deviceSandboxChange }),
         ...auditDetail,
       },

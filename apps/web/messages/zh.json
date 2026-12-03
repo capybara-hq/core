@@ -119,6 +119,9 @@
     }
   },
   "errors": {
+    "retention": {
+      "confirmation_required": "请确认缩短保留期限后再保存设置。"
+    },
     "unknown": "出错了，请稍后重试。",
     "network": "无法连接服务器，请检查网络。",
     "http_error": "服务器返回了异常响应。",
@@ -4555,6 +4558,19 @@
           "worker": "worker（后台任务）",
           "gateway": "gateway（长连接）"
         },
+        "retention": {
+          "title": "受阻的保留任务",
+          "workId": "任务 ID",
+          "org": "组织 ID",
+          "platform": "平台",
+          "reason": "原因",
+          "reasons": {
+            "live_conversation": "会话仍处于活动状态",
+            "tree_obligation": "会话删除正在等待相关任务",
+            "dependent_cleanup": "仍需清理依赖记录",
+            "processing_failed": "保留任务处理失败"
+          }
+        },
         "noReplicas": {
           "api": "没有在线的 api：接口无法访问",
           "worker": "没有在线的 worker：运行不会开始",
@@ -4630,6 +4646,8 @@
         "totalPartial": "{total}。{coverage}。<link>模型价格</link>",
         "costWithCoverage": "{amount}（{coverage}）",
         "unpricedTokens": "{count, number} 个未定价 token",
+        "usageIncomplete": "受数据保留规则或删除影响，自 {date} 起的用量记录不完整。",
+        "runsIncomplete": "受数据保留规则或删除影响，自 {date} 起的运行记录不完整。",
         "historicalUnknownTokens": "{count, number} 个历史价格未知的 token",
         "images": "生成图片 {count, number} 张",
         "ranking": {
@@ -7773,6 +7791,27 @@
       "confirmHint": "来自{source}的事件在收件箱中等你接受或拒绝。",
       "off": "从不",
       "offHint": "不运行任何内容；{source}会显示未被接受。"
+    }
+  },
+  "retention": {
+    "title": "数据保留",
+    "description": {
+      "platform": "设置组织的默认保留期限和最长保留期限。留空可关闭对应的平台保留规则。",
+      "org": "留空时沿用平台设置。组织和平台均设定期限时，以较短的期限为准。"
+    },
+    "conversationDays": "会话保留期限（天）",
+    "auditDays": "组织审计记录保留期限（天）",
+    "usageDays": "独立用量明细保留期限（天）",
+    "platformAuditDays": "平台审计记录保留期限（天）",
+    "orgHelp": "平台设置：{platform} · 当前生效期限：{effective}",
+    "off": "关闭",
+    "inherit": "沿用平台",
+    "days": "{days, number} 天",
+    "invalid": "请输入 1 到 {max, number} 之间的整数。",
+    "confirmation": {
+      "title": "缩短数据保留期限？",
+      "description": "缩短后的期限将在后续清理中生效。根据所修改的期限，清理可能会更早将不活跃会话标记为过期，或永久删除审计记录或用量明细。过期会话会在恢复保留期结束且所需的设备通知处理完毕后永久删除。",
+      "confirm": "确认缩短保留期限"
     }
   },
   "modelBudgets": {

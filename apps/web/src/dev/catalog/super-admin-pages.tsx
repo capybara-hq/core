@@ -15,6 +15,7 @@ import type { LoginSource } from "../../lib/login-sources";
 import { adminOrgsQuery, deploymentSettingsQuery, loginSourcesQuery } from "../../lib/query/admin";
 import { adminComponentsQuery, componentVersionsQuery } from "../../lib/query/components";
 import { meQuery } from "../../lib/query/shell";
+import { OFF_RETENTION } from "../../lib/retention";
 import type { Me } from "../../lib/session";
 import { COMMANDS } from "./fixtures";
 import { ME, ORG, RECENT, seeded, T } from "./member-pages";
@@ -81,6 +82,7 @@ const ORGS: AdminOrg[] = [
 ];
 
 const SETTINGS: DeploymentSettings = {
+  retention: OFF_RETENTION,
   orgCreation: "super_admin",
   runConcurrencyOverrides: {},
   priceCurrency: "USD",

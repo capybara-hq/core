@@ -269,6 +269,13 @@ request path passes a request body of this shape untouched.
    wrong: none known; a non-root deletion (not possible from the UI today) closes only that
    conversation's own tabs and its descendants rooted there.
 
+## Conversation recovery hold
+
+A soft-deleted conversation has a separate 30-day product recovery hold. The purge worker
+checks both the elapsed hold and settlement of this device notice before removing the
+conversation. The notice uses the restore window and delivery expiry above throughout the hold.
+See [operations baseline §3](2026-12-02-operations-baseline-design.md#3-retention-and-erasure).
+
 ## AGENTS.md rules touched
 
 - **Device access (`ctx.deviceAccess`)**: unchanged for extensions (deleted conversations stay

@@ -3,6 +3,7 @@ import type { AutomationsSettings } from "./automations";
 import type { CompactionSettings, CompactionSettingsPatch } from "./compaction";
 import type { BudgetUsage, EffectiveBudget, OrgBudgets } from "./model-budgets";
 import type { DeviceProjectReach, PermissionProfile } from "./permissions";
+import type { OrgRetention } from "./retention";
 import type { UiArrangementEntry } from "./ui";
 
 /** A device sandbox network: the open public internet (private networks blocked) or an allowlist. */
@@ -75,6 +76,7 @@ export const narrowerNetwork = (a: DeviceNetworkMode, b: DeviceNetworkMode): Dev
  * - `platformTool`: the `Platform` builtin for the whole org (`on` / `read-only` / `off`, default on).
  */
 export interface OrgSettings {
+  retention?: Partial<OrgRetention>;
   modelBudgets?: OrgBudgets;
   memberRunConcurrency?: number;
   toolSearch: "on" | "off";
@@ -138,6 +140,7 @@ export interface OrgThemeSetting {
 
 /** The deployment defaults the settings page shows for "follow the platform". */
 export interface OrgSettingsDeployment {
+  retention: OrgRetention;
   memberRunConcurrency?: number;
   allowedProfiles?: { value: PermissionProfile[]; source: DeviceSandboxSource };
   projectReach?: { ceiling: DeviceProjectReach; source: { ceiling: DeviceSandboxSource } };
@@ -187,6 +190,7 @@ export interface OrgSandboxLimits {
 }
 
 export interface OrgSettingsResponse {
+  effectiveRetention: OrgRetention;
   modelBudgetUsage?: BudgetUsage;
   effectiveModelBudgets?: {
     org: EffectiveBudget;
@@ -220,6 +224,7 @@ export type OrgSettingsPatch = Partial<
     | "navigation"
   >
 > & {
+  confirmRetentionShortening?: true;
   modelBudgets?: OrgBudgets | null;
   memberRunConcurrency?: number | null;
   /** Replaces the stored value whole; null clears it (every page follows its suggestion). */

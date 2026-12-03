@@ -2221,7 +2221,30 @@ export interface PermissionConfigPublicationTable {
   updated_at: Ts;
 }
 
+export interface RetentionWorkTable {
+  id: Generated<string>;
+  org_id: string | null;
+  kind: "purge" | "org-scan" | "platform-audit";
+  target: string;
+  generation: Generated<number>;
+  state: Generated<"ready" | "blocked" | "done">;
+  cursor_id: NullableText;
+  usage_cursor: NullableText;
+  blocked_reason: NullableText;
+  due_at: Ts;
+}
+
+export interface RetentionCoverageTable {
+  org_id: string;
+  usage_incomplete_since: TsNullable;
+  runs_incomplete_since: TsNullable;
+  usage_incomplete_through: TsNullable;
+  runs_incomplete_through: TsNullable;
+}
+
 export interface KernelDatabase {
+  retention_work: RetentionWorkTable;
+  retention_coverage: RetentionCoverageTable;
   permission_authority_epochs: PermissionAuthorityEpochsTable;
   accounts: AccountsTable;
   account_avatar_uploads: AccountAvatarUploadsTable;

@@ -28,6 +28,7 @@ import { defineOperation } from "../operation.js";
 import { PlatformOperations } from "../registry.js";
 import { precheckBy, viaAgent } from "./errors.js";
 import { Cursor, pageOf, startOf } from "./paging.js";
+import { retentionHandoff, retentionResult } from "./retention.js";
 import { localized, named } from "./summary.js";
 
 const PAGE = 50;
@@ -36,6 +37,7 @@ const PAGE = 50;
 const SettingsInput = DEPLOYMENT_SETTINGS_PATCH.pick({
   orgCreation: true,
   modelBudgets: true,
+  retention: true,
   priceCurrency: true,
   customConnectors: true,
   customSkills: true,
@@ -260,7 +262,7 @@ export class AdminOperations implements OnModuleInit {
       defineOperation({
         id: "admin.update-settings",
         description:
-          "Change deployment settings (super admin); give only the keys to change: orgCreation (anyone or super_admin), priceCurrency (ISO 4217 code), customConnectors / customSkills (allow or deny: whether orgs may create their own instead of installing from the catalog), orgMarketplaceBrowse (true or false), uiTheme ({ id }: the platform default theme, a platform theme whose scope is all, or null for the built-in theme; it is what every org falls back to and what the sign-in pages show), uiArrangement ({ <slot>: { hidden, order } } for a list slot, { <slot>: { use } } for a single slot: the platform default arrangement of UI slots, with contribution keys <extension>/<contribution>; hidden ones are not listed but still open by URL; use names the contribution that replaces the built-in, null for the built-in; null for a slot removes its entry), clientExtensions ({ enabled?, disabled? }: the kill switch of plugin client code; enabled false stops every plugin's interface code in every browser, disabled is the whole list of plugins whose interface code alone is stopped while their tools keep working; read the current list from admin.settings first), devicesOutsideSandbox ({ permission }: whether a device may be granted running a call outside its sandbox, allowed or off; null clears it back to the default, allowed; through this tool it may only be turned off, never allowed, and a value set in the startup config is read-only), devicesNetwork ({ default?, ceiling? }: the device sandbox network, open or allowlist; null clears a field back to the default, open; the default may not be above the ceiling; through this tool either may only be narrowed to allowlist, never opened, and a field set in the startup config is read-only), devicesAllowedProfiles ({ value }: choose a subset including request-approval), devicesProjectReach ({ ceiling }: workspace, paths or machine); these two may only narrow through this tool, null follows the default, and startup config is read-only. A super admin decides on wider profile or project reach ceilings in the web admin settings at /admin/settings. The other settings are devicesDefaultProvider ({ provider }: the device provider extension that makes a person's default device; null clears it back to none; read-only when set in the startup config), attribution ({ commit?, pr?, sessionUrl? }: the platform's defaults for agent-created git commits and pull requests; null clears a field back to its default, an empty string turns that line off, and fields set in the startup config are read-only), externalSharing (allow or deny: whether orgs may turn on public links to conversation files; null clears it back to the default, deny; externalSharing may only be turned off through this tool, and a value set in the startup config is read-only), shareMaxExpiryDays (1 to 365: the longest expiry a share may take, in days; null clears it back to 30; through this tool it may only be lowered, never raised, and it is read-only when set in the startup config), htmlRenderCdnAllowlist (the whole list of https origins, scheme and host with an optional port and nothing else, that a rendered HTML file may load from; at most 50; through this tool origins may only be removed, never added, so read the current list from admin.settings first and send it without the ones to drop). promptSuggestions (on or off; null clears it, absent meaning on: whether the composer suggests the person's next message after a completed run; an org's own promptSuggestions must be on too) may be set either way. promptCache ({ longTtl }: true or false; whether requests use the model's prompt cache tier of at least 30 minutes, such as 1 hour, where cache writes cost more; an org may override it) may be set either way. modelBudgets replaces the monthly orgDefault, orgCeiling, memberDefault and memberCeiling policy. Each accepts tokens and spend ({ amount: decimal string, currency: ISO code }); null clears the policy. Configure budgets after all model-serving replicas have upgraded. Per-org limits are orgs.set-limits.",
+          "Change deployment settings (super admin); give only the keys to change: orgCreation (anyone or super_admin), priceCurrency (ISO 4217 code), customConnectors / customSkills (allow or deny: whether orgs may create their own instead of installing from the catalog), orgMarketplaceBrowse (true or false), uiTheme ({ id }: the platform default theme, a platform theme whose scope is all, or null for the built-in theme; it is what every org falls back to and what the sign-in pages show), uiArrangement ({ <slot>: { hidden, order } } for a list slot, { <slot>: { use } } for a single slot: the platform default arrangement of UI slots, with contribution keys <extension>/<contribution>; hidden ones are not listed but still open by URL; use names the contribution that replaces the built-in, null for the built-in; null for a slot removes its entry), clientExtensions ({ enabled?, disabled? }: the kill switch of plugin client code; enabled false stops every plugin's interface code in every browser, disabled is the whole list of plugins whose interface code alone is stopped while their tools keep working; read the current list from admin.settings first), devicesOutsideSandbox ({ permission }: whether a device may be granted running a call outside its sandbox, allowed or off; null clears it back to the default, allowed; through this tool it may only be turned off, never allowed, and a value set in the startup config is read-only), devicesNetwork ({ default?, ceiling? }: the device sandbox network, open or allowlist; null clears a field back to the default, open; the default may not be above the ceiling; through this tool either may only be narrowed to allowlist, never opened, and a field set in the startup config is read-only), devicesAllowedProfiles ({ value }: choose a subset including request-approval), devicesProjectReach ({ ceiling }: workspace, paths or machine); these two may only narrow through this tool, null follows the default, and startup config is read-only. A super admin decides on wider profile or project reach ceilings in the web admin settings at /admin/settings. The other settings are devicesDefaultProvider ({ provider }: the device provider extension that makes a person's default device; null clears it back to none; read-only when set in the startup config), attribution ({ commit?, pr?, sessionUrl? }: the platform's defaults for agent-created git commits and pull requests; null clears a field back to its default, an empty string turns that line off, and fields set in the startup config are read-only), externalSharing (allow or deny: whether orgs may turn on public links to conversation files; null clears it back to the default, deny; externalSharing may only be turned off through this tool, and a value set in the startup config is read-only), shareMaxExpiryDays (1 to 365: the longest expiry a share may take, in days; null clears it back to 30; through this tool it may only be lowered, never raised, and it is read-only when set in the startup config), htmlRenderCdnAllowlist (the whole list of https origins, scheme and host with an optional port and nothing else, that a rendered HTML file may load from; at most 50; through this tool origins may only be removed, never added, so read the current list from admin.settings first and send it without the ones to drop). promptSuggestions (on or off; null clears it, absent meaning on: whether the composer suggests the person's next message after a completed run; an org's own promptSuggestions must be on too) may be set either way. promptCache ({ longTtl }: true or false; whether requests use the model's prompt cache tier of at least 30 minutes, such as 1 hour, where cache writes cost more; an org may override it) may be set either way. modelBudgets replaces the monthly orgDefault, orgCeiling, memberDefault and memberCeiling policy. Each accepts tokens and spend ({ amount: decimal string, currency: ISO code }); null clears the policy. Configure budgets after all model-serving replicas have upgraded. Per-org limits are orgs.set-limits. Retention accepts partial nullable day counts for conversations, audit and usage. Shortening requires a person to confirm in web settings before future sweeps remove eligible data. platformAuditDays applies to deployment-wide audit events.",
         input: SettingsInput.refine((b) => Object.keys(b).length > 0, {
           message: "at least one setting is required",
         }),
@@ -270,15 +272,18 @@ export class AdminOperations implements OnModuleInit {
         // the per-org override records are orgs.set-limits (one org at a time); compaction is
         // changed in the admin console's settings page
         omits: [
+          "confirmRetentionShortening",
           "runConcurrencyOverrides",
           "sandboxLimitOverrides",
           "subagentLimitOverrides",
           "compaction",
         ],
         confirm: "platform",
-        noHandoff:
-          "Widenings are refused before confirmation. A super admin makes a separate edit in web settings, where there is no pending operation to review.",
         errors: [
+          {
+            code: "retention.confirmation_required",
+            next: "Open the settings handoff to review the effect on the next sweep.",
+          },
           {
             code: "validation_failed",
             next: "Fix the values as the message says (admin.settings shows the current ones).",
@@ -349,7 +354,9 @@ export class AdminOperations implements OnModuleInit {
             promptCache,
             ...rest
           } = i;
-          const parts = Object.entries(rest).map(([k, v]) => `${k}=${String(v)}`);
+          const parts = Object.entries(rest).map(
+            ([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : String(v)}`,
+          );
           if (htmlRenderCdnAllowlist !== undefined) {
             parts.push(`htmlRenderCdnAllowlist=[${htmlRenderCdnAllowlist.join(", ")}]`);
           }
@@ -412,14 +419,17 @@ export class AdminOperations implements OnModuleInit {
           };
         },
         run: (input, ctx) =>
-          this.settings.update(
-            input,
-            ctx.actorAccountId,
-            undefined,
-            viaAgent("admin.update-settings", ctx),
-            // a person turns the platform's auto mode on, never an agent (auto mode spec §4.3)
-            { onlyNarrows: true },
+          retentionResult(() =>
+            this.settings.update(
+              input,
+              ctx.actorAccountId,
+              undefined,
+              viaAgent("admin.update-settings", ctx),
+              // a person turns the platform's auto mode on, never an agent (auto mode spec §4.3)
+              { onlyNarrows: true },
+            ),
           ),
+        handoff: (_input, result) => retentionHandoff(result, "/admin/settings"),
       }),
       defineOperation({
         id: "login-sources.list",

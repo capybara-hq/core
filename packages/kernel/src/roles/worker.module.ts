@@ -41,6 +41,7 @@ import { DirectoryScanJob } from "../orgs/directory-sync.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { OrgsModule } from "../orgs/orgs.module.js";
 import { PushWorkersModule } from "../push/push-processor.js";
+import { RetentionSweep } from "../retention/sweep.job.js";
 import { MaintenanceModule } from "../runtime/maintenance.js";
 import { RunJobsModule } from "../runtime/run-jobs.js";
 import { RunOrphanCheck } from "../runtime/run-orphan-check.job.js";
@@ -137,6 +138,7 @@ export class WorkerModule {
         // the periodic kickoff of the batched conversation_events.org_id backfill (issue #1175)
         EventOrgBackfillKickoffJob,
         StoragePurgeJob,
+        RetentionSweep,
         SandboxSweepJobs,
         BackgroundTaskPollJob,
         // owed conversation notices to devices' services (close tabs on delete design §4.3)

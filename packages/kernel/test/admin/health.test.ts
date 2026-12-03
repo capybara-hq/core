@@ -295,3 +295,19 @@ describe("AdminHealthService.read", () => {
     }
   });
 });
+
+it("shows blocked retention work to super admins and omits normal recovery holds", async () => {
+  const { orgId, conversationId } = await seedConversation(db());
+  const {
+    rows: [blocking],
+  } = await sql<{ id: string }>`
+    INSERT INTO capybara.retention_work (org_id,kind,target,state,blocked_reason)
+    VALUES (${orgId},'purge',${conversationId},'blocked','dependent_cleanup')
+    RETURNING id`.execute(db());
+  await sql`INSERT INTO capybara.retention_work (org_id,kind,target,state,blocked_reason)
+    VALUES (${orgId},'purge','within-recovery','blocked','recovery_hold')`.execute(db());
+
+  expect((await k.app.get(AdminHealthService).read()).retentionBlockers).toEqual([
+    { workId: blocking?.id, orgId, reason: "dependent_cleanup" },
+  ]);
+});

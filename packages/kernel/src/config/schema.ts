@@ -1463,6 +1463,19 @@ export const KernelConfigSchema = z.strictObject({
         ),
     })
     .prefault({} as never),
+  retention: z
+    .strictObject({
+      destructiveEnabled: z
+        .boolean()
+        .default(false)
+        .meta(
+          meta({
+            description:
+              "Allow retention and conversation purge workers to remove records after all older API and worker replicas have drained.",
+          }),
+        ),
+    })
+    .default({ destructiveEnabled: false }),
   storage: z
     .strictObject({
       purgeDeletedOrgsAfterDays: z

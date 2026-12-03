@@ -323,6 +323,8 @@ export class OrgsOperations implements OnModuleInit {
           "shareMaxExpiryDays",
           "htmlRenderCdnAllowlist",
           "modelBudgets",
+          "retention",
+          "confirmRetentionShortening",
           "promptSuggestions",
         ],
         extras: ["orgId", "runConcurrency", "sandbox", "subagents"],

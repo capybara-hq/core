@@ -228,7 +228,21 @@ old workers drain, the replacement storage scheduler waits for the purge prerequ
 before claiming the prefix. A prefix already purged by a previous replica is a completed
 storage phase if verification confirms the prefix is empty. Turn on the new destructive paths
 only after all prior workers and API roles drain and the replacement prerequisites are enabled.
-The SQL changes and bounded discovery can ship with the destructive gate off.
+The SQL changes and bounded discovery can ship with the destructive gate off. For conversation
+purge and age-based sweeps, this gate is `retention.destructiveEnabled`, which defaults to false.
+Enable it on workers after older API and worker replicas have drained. A sweep enrolls tombstones
+from earlier replicas independently of age-policy parsing. The super admin health overview shows
+blocked work IDs and reasons, excluding ordinary recovery holds.
+
+Conversation purge removes event detail and owned dependents from leaves toward the root. Each
+transaction preserves the parent needed by the next batch. The worker waits for outstanding
+usage-report delivery in both the transactional outbox and the queue. It keeps attachment rows
+until the existing sweep has removed their objects, preserves reusable library files, and lets
+reference removal release unshared blobs. Independently saved eval case snapshots and audit
+records follow their own lifecycles. Run checkpoints and temporary trigger handles are removed.
+Fixed-conversation automations are paused and unlinked. Historical automation run metadata is
+kept with its purged conversation and run links cleared. Retention coverage records affected
+usage and run time ranges so the overview can flag overlapping report windows.
 
 **Tenancy sequencing.** Resolve the conversation org via the parent, then delete children
 using a parent-scoped predicate and their existing key. Before #1195 phase 4b the event table

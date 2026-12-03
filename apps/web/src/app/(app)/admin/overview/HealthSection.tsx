@@ -21,6 +21,7 @@ import type {
   AdminHealth,
   AdminHealthQueue,
   AdminHealthReplica,
+  AdminRetentionBlocker,
   ReplicaRole,
 } from "../../../../lib/admin";
 import { adminHealthQuery } from "../../../../lib/query/admin";
@@ -152,7 +153,46 @@ export function HealthSection({ poll = true }: { poll?: boolean }) {
         )}
       </Subsection>
       <ConnectionsGroup health={health} t={t} />
+      {health.retentionBlockers && health.retentionBlockers.length > 0 && (
+        <RetentionBlockers rows={health.retentionBlockers} t={t} />
+      )}
     </OverviewSection>
+  );
+}
+
+function RetentionBlockers({ rows, t }: { rows: AdminRetentionBlocker[]; t: T }) {
+  const columns: Column<AdminRetentionBlocker>[] = [
+    { key: "workId", header: t("retention.workId"), cell: (row) => row.workId },
+    {
+      key: "org",
+      header: t("retention.org"),
+      cell: (row) => row.orgId ?? t("retention.platform"),
+    },
+    {
+      key: "reason",
+      header: t("retention.reason"),
+      cell: (row) => {
+        const key = `retention.reasons.${row.reason}`;
+        return (
+          <Text variant="prose">
+            {t.has(key) ? t(key) : t("retention.reasons.processing_failed")}
+          </Text>
+        );
+      },
+    },
+  ];
+  return (
+    <Subsection title={t("retention.title")} variant="divided">
+      <DataTable
+        label={t("retention.title")}
+        rowHeight="dense"
+        framed={false}
+        columns={columns}
+        rows={rows}
+        rowKey={(row) => row.workId}
+        state="ready"
+      />
+    </Subsection>
   );
 }
 
