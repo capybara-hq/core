@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { AgentView } from "../../src/agents/agents.service.js";
 import { PendingConnectorRequests } from "../../src/agents/pending-connector-requests.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   install,
   MCP_TOKEN,
@@ -501,6 +502,16 @@ describe("binding an OAuth connector before its first snapshot", () => {
 });
 
 describe("connector setup requests (P4-7)", () => {
+  const openRequest = (agentId: string, ownerAccountId: string, keys: string[] = []) =>
+    withOrgScope(env.orgId, () =>
+      env.k.app.get(PendingConnectorRequests).openFor({
+        orgId: env.orgId,
+        agentId,
+        ownerAccountId,
+        keys,
+      }),
+    );
+
   it("opens one request per agent, only for a creator without connectors.manage", async () => {
     const { templateId } = await twoPending();
     const byAdmin = await createFrom(env.boss, templateId);
@@ -508,12 +519,7 @@ describe("connector setup requests (P4-7)", () => {
     const byMember = await createFrom(env.mem, templateId);
     expect(await requestsOf(byMember.id)).toHaveLength(1);
     // opening again keeps the one pending request
-    await env.k.app.get(PendingConnectorRequests).openFor({
-      orgId: env.orgId,
-      agentId: byMember.id,
-      ownerAccountId: env.memId,
-      keys: ["connector-1"],
-    });
+    await openRequest(byMember.id, env.memId, ["connector-1"]);
     const rows = await requestsOf(byMember.id);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.pending_keys).toEqual(["connector-1", "connector-2"]);
@@ -682,30 +688,19 @@ describe("connector setup requests (P4-7)", () => {
     expect(await requestsOf(agent.id)).toHaveLength(1);
     // and through the create's seam, raced against the route
     const other = await createFrom(env.boss, templateId);
-    const seam = env.k.app.get(PendingConnectorRequests);
     await Promise.all([
-      seam.openFor({ orgId: env.orgId, agentId: other.id, ownerAccountId: env.bossId, keys: [] }),
-      seam.openFor({ orgId: env.orgId, agentId: other.id, ownerAccountId: env.bossId, keys: [] }),
+      openRequest(other.id, env.bossId),
+      openRequest(other.id, env.bossId),
       env.boss({ method: "POST", url: requestUrl(other.id) }),
     ]);
     expect(await requestsOf(other.id)).toHaveLength(1);
     // the seam opens nothing for an agent without pending connectors or a deleted one
     const plain = await createFrom(env.boss, await platformTemplate(tpl({ name: "plain" })));
-    await seam.openFor({
-      orgId: env.orgId,
-      agentId: plain.id,
-      ownerAccountId: env.bossId,
-      keys: [],
-    });
+    await openRequest(plain.id, env.bossId);
     expect(await requestsOf(plain.id)).toEqual([]);
     const gone = await createFrom(env.boss, templateId);
     await env.boss({ method: "DELETE", url: `/api/v1/orgs/${env.orgId}/agents/${gone.id}` });
-    await seam.openFor({
-      orgId: env.orgId,
-      agentId: gone.id,
-      ownerAccountId: env.bossId,
-      keys: [],
-    });
+    await openRequest(gone.id, env.bossId);
     expect(await requestsOf(gone.id)).toEqual([]);
   });
 

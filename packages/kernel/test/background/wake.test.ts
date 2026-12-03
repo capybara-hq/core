@@ -26,7 +26,7 @@ import { createDb } from "../../src/db/pool.js";
 import { reconstructRequest } from "../../src/evals/reconstruct.js";
 import { takeSnapshot, toEvents } from "../../src/evals/snapshot.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   OUTBOX_DISPATCH_FAILS,
   OutboxDispatcher,
@@ -346,9 +346,11 @@ async function expectZeroDrift(conversationId: string, runId: string, marker: st
   expect(calls).toHaveLength(sent.length);
   for (const [i, c] of calls.entries()) {
     const info = (
-      await k.app
-        .get(ProviderRegistry)
-        .resolve(snap.orgId, { provider: c.payload.provider, model: c.payload.model })
+      await withOrgScope(snap.orgId, () =>
+        k.app
+          .get(ProviderRegistry)
+          .resolve(snap.orgId, { provider: c.payload.provider, model: c.payload.model }),
+      )
     ).info;
     const out = reconstructRequest(snap, c.seq, { model: info });
     expect(out.drift, `model_call seq ${c.seq}`).toEqual([]);
@@ -761,7 +763,11 @@ describe("fix round 1", () => {
     expect(await withOrgScope(orgId, () => runs.ensureRun(conv))).toBeNull();
     expect((await runRows(conv)).find((r) => r.id === orphan)?.status).toBe("queued");
     // the check owes its job again (the canary: the queue lost a job) and the wake run runs
-    expect(await k.app.get(RunOrphanCheck).check()).toEqual({
+    expect(
+      await asPlatform("Test the scheduled orphan check across organizations", () =>
+        k.app.get(RunOrphanCheck).check(),
+      ),
+    ).toEqual({
       runningRepaired: 0,
       queuedReadded: 1,
     });

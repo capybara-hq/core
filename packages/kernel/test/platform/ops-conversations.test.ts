@@ -71,21 +71,23 @@ const classOf = async (id: string, input: unknown, ctx: OperationContext) => {
 };
 
 async function agentOf(owner: string) {
-  const r = await env.k.app.get(AgentsService).create(env.orgId, owner, {
-    definition: {
-      name: "Helper",
-      instructions: "Be helpful.",
-      model: { provider: "model-fake", model: "fake-1" },
-      disabledSkills: [],
-      disabledTools: builtinsOff("Bash"),
-      toolPolicies: {},
-      fallback: null,
-      modelParams: {},
-      fallbackParams: {},
-      avatarUrl: null,
-    },
-    visibility: "private",
-  });
+  const r = await withOrgScope(env.orgId, () =>
+    env.k.app.get(AgentsService).create(env.orgId, owner, {
+      definition: {
+        name: "Helper",
+        instructions: "Be helpful.",
+        model: { provider: "model-fake", model: "fake-1" },
+        disabledSkills: [],
+        disabledTools: builtinsOff("Bash"),
+        toolPolicies: {},
+        fallback: null,
+        modelParams: {},
+        fallbackParams: {},
+        avatarUrl: null,
+      },
+      visibility: "private",
+    }),
+  );
   return r.agent.id;
 }
 

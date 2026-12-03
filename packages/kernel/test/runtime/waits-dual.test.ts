@@ -316,7 +316,9 @@ describe("execution claim ownership across replicas", () => {
     const agentId = await createAgent(req, orgId);
     conversationId = await createConv(req, orgId, agentId);
     runId = randomUUID();
-    const agent = (await k.app.get(AgentLookup).get(orgId, agentId, owner.id)).definition;
+    const { definition: agent } = await withOrgScope(orgId, () =>
+      k.app.get(AgentLookup).get(orgId, agentId, owner.id),
+    );
     toolContext = {
       orgId,
       conversationId,
@@ -349,16 +351,21 @@ describe("execution claim ownership across replicas", () => {
     await Promise.all([pg?.stop(), redis?.stop()]);
   });
 
+  const claimOn = (kernel: TestKernel, live?: () => boolean) =>
+    withOrgScope(toolContext.orgId, () =>
+      kernel.app.get(RunExecution).claim(conversationId, runId, randomUUID(), live),
+    );
+  const orgTransaction = (fn: () => Promise<void>) =>
+    withOrgScope(toolContext.orgId, () => k.app.get(TransactionHost).run(fn));
+
   it("a replacement claim rejects every old transaction before its first write", async () => {
     const execution = k.app.get(RunExecution);
     const log = k.app.get(EventLog);
     const tx = k.app.get(TransactionHost);
     const db = k.app.get(KernelDb);
-    const old = await execution.claim(conversationId, runId, randomUUID());
+    const old = await claimOn(k);
     expect(old).not.toBeNull();
-    const replacement = await replica.app
-      .get(RunExecution)
-      .claim(conversationId, runId, randomUUID());
+    const replacement = await claimOn(replica);
     expect(replacement).not.toBeNull();
     if (old === null || replacement === null) throw new Error("missing execution claim");
     const append = () =>
@@ -385,15 +392,14 @@ describe("execution claim ownership across replicas", () => {
           }),
       ),
     ).rejects.toThrow("execution revoked");
-    expect(
-      (
-        await db
-          .selectFrom("conversations")
-          .select("title")
-          .where("id", "=", conversationId)
-          .executeTakeFirst()
-      )?.title,
-    ).not.toBe("stale tool side effect");
+    const { title } = await withOrgScope(toolContext.orgId, () =>
+      db
+        .selectFrom("conversations")
+        .select("title")
+        .where("id", "=", conversationId)
+        .executeTakeFirstOrThrow(),
+    );
+    expect(title).not.toBe("stale tool side effect");
     const saver = k.app.get(KyselyCheckpointSaver);
     const config = { configurable: { thread_id: runId } };
     const checkpoint = emptyCheckpoint();
@@ -465,7 +471,7 @@ describe("execution claim ownership across replicas", () => {
     let admitted = false;
     let pending = Promise.resolve<Awaited<ReturnType<RunExecution["claim"]>>>(null);
     try {
-      await k.app.get(TransactionHost).run(async () => {
+      await orgTransaction(async () => {
         // A session grant's FK holds KEY SHARE on the root while its approval locks a child.
         await k.app
           .get(KernelDb)
@@ -473,14 +479,11 @@ describe("execution claim ownership across replicas", () => {
           .select("id")
           .where("id", "=", conversationId)
           .forKeyShare()
-          .execute();
-        pending = replica.app
-          .get(RunExecution)
-          .claim(conversationId, runId, randomUUID())
-          .then((claim) => {
-            admitted = claim !== null;
-            return claim;
-          });
+          .executeTakeFirstOrThrow();
+        pending = claimOn(replica).then((claim) => {
+          admitted = claim !== null;
+          return claim;
+        });
         await waitFor(async () => admitted, 2_000, "claim compatible with conversation references");
       });
     } finally {
@@ -489,17 +492,16 @@ describe("execution claim ownership across replicas", () => {
   });
 
   it("a lost acquisition cannot overwrite a replacement claim after waiting for admission", async () => {
-    const execution = k.app.get(RunExecution);
-    const current = await replica.app.get(RunExecution).claim(conversationId, runId, randomUUID());
+    const current = await claimOn(replica);
     if (!current) throw new Error("missing replacement claim");
     const entered = gate();
     let live = true;
     let pending = Promise.resolve<Awaited<ReturnType<RunExecution["claim"]>>>(null);
-    await k.app.get(TransactionHost).run(async () => {
+    await orgTransaction(async () => {
       await k.app
         .get(OrgLock)
         .lockAndAuthorize(toolContext.orgId, toolContext.accountId, "org.update");
-      pending = execution.claim(conversationId, runId, randomUUID(), () => {
+      pending = claimOn(k, () => {
         entered.open();
         return live;
       });
@@ -516,15 +518,13 @@ describe("execution claim ownership across replicas", () => {
   });
 
   it("admits org writes before conversation locks so offboarding cannot invert their order", async () => {
-    const replacement = await replica.app
-      .get(RunExecution)
-      .claim(conversationId, runId, randomUUID());
+    const replacement = await claimOn(replica);
     if (!replacement) throw new Error("missing replacement claim");
     const db = k.app.get(KernelDb);
     let workerEntered = false;
     let worker: Promise<void> = Promise.resolve();
     try {
-      await k.app.get(TransactionHost).run(async () => {
+      await orgTransaction(async () => {
         // The beginning of offboarding: org authorization, then the member's conversation tree.
         await k.app
           .get(OrgLock)
@@ -557,7 +557,7 @@ describe("execution claim ownership across replicas", () => {
           .select("id")
           .where("id", "=", conversationId)
           .forUpdate()
-          .execute();
+          .executeTakeFirstOrThrow();
       });
     } finally {
       await worker;

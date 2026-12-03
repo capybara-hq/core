@@ -28,7 +28,7 @@ import {
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { seedCloudInstance } from "../helpers/installed-evidence.js";
-import { startKernel, type TestKernel } from "../helpers/runs.js";
+import { prepareRlsTestConfig, startKernel, type TestKernel } from "../helpers/runs.js";
 
 let pgc: TestContainer;
 let rd: TestContainer;
@@ -112,7 +112,7 @@ it("programmatic-invalid-activation-intent", async () => {
     if (matching) await publisher().initialize();
     for (const expectedActiveHash of ["", "force", "A".repeat(64), " ", "a".repeat(64) + "\n"]) {
       const before = await snapshot();
-      const result = await createKernelApp(config(), {
+      const result = await createKernelApp(await prepareRlsTestConfig(config()), {
         permissionConfigActivation: { expectedActiveHash },
         logger: log,
       }).then(
@@ -553,7 +553,7 @@ it.each(["exec", "backgroundStart"] as const)(
       ).state,
     ).toBe("revoked");
     expect(
-      await withOrgScope(restricted.orgId, () =>
+      await asPlatform("Read the deployment-wide operation revocation fixture", () =>
         db
           .selectFrom("outbox")
           .select("job_id")

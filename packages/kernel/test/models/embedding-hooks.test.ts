@@ -6,6 +6,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { HookRegistry } from "../../src/extensions/hooks.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { ModelEmbeddings } from "../../src/models/embeddings.js";
@@ -316,7 +317,10 @@ describe("model.request for ctx.models.embed", () => {
       .where("key" as never, "like", "plugin-override:orgcalls:%" as never)
       .execute();
     await k.app.get(EffectiveConfigs).invalidate(orgId, "orgcalls");
-    expect((await k.app.get(EffectiveConfigs).get(orgId, "orgcalls")).ok).toBe(false);
+    const config = await withOrgScope(orgId, () =>
+      k.app.get(EffectiveConfigs).get(orgId, "orgcalls"),
+    );
+    expect(config.ok).toBe(false);
     const err = (await rejection(
       ctx().models.embed({ orgId, purpose: PURPOSE, input: texts(2) }),
     )) as { code?: string; message?: string };

@@ -77,21 +77,23 @@ const classOf = async (id: string, input: unknown, ctx: OperationContext) => {
 };
 
 async function agentOf(owner: string, visibility: "private" | "org", name = "Helper") {
-  const r = await env.k.app.get(AgentsService).create(env.orgId, owner, {
-    definition: {
-      name,
-      instructions: "Be helpful.",
-      model: MODEL,
-      disabledSkills: [],
-      disabledTools: builtinsOff("Bash"),
-      toolPolicies: {},
-      fallback: null,
-      modelParams: {},
-      fallbackParams: {},
-      avatarUrl: null,
-    },
-    visibility,
-  });
+  const r = await withOrgScope(env.orgId, () =>
+    env.k.app.get(AgentsService).create(env.orgId, owner, {
+      definition: {
+        name,
+        instructions: "Be helpful.",
+        model: MODEL,
+        disabledSkills: [],
+        disabledTools: builtinsOff("Bash"),
+        toolPolicies: {},
+        fallback: null,
+        modelParams: {},
+        fallbackParams: {},
+        avatarUrl: null,
+      },
+      visibility,
+    }),
+  );
   return r.agent.id;
 }
 
@@ -710,10 +712,12 @@ describe("agent templates: update, share and delete", () => {
   it("updates with the version read, refuses a stale one, shares and deletes with audits", async () => {
     const agent = await agentOf(env.bossId, "org");
     const c = ctxOf(env.bossId, agent);
-    const saved = await env.k.app.get(OrgAgentTemplates).saveAs(env.orgId, env.bossId, agent, {
-      name: "triage",
-      description: "Triages requests.",
-    });
+    const saved = await withOrgScope(env.orgId, () =>
+      env.k.app.get(OrgAgentTemplates).saveAs(env.orgId, env.bossId, agent, {
+        name: "triage",
+        description: "Triages requests.",
+      }),
+    );
     const id = saved.template.id;
     const def = { ...saved.template.definition, description: "Triages every request." };
     expect(

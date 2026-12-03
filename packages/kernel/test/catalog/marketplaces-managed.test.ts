@@ -18,6 +18,7 @@ import { ConfigError } from "../../src/config/types.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -44,6 +45,11 @@ let pluginsDir: string;
 let k: TestKernel;
 let admin: Req;
 let svc: MarketplacesService;
+
+const syncExtraFromConfig = (...args: Parameters<MarketplacesService["syncExtraFromConfig"]>) =>
+  asPlatform("test marketplace startup sync", () => svc.syncExtraFromConfig(...args));
+const credentials = (id: string) =>
+  asPlatform("read deployment marketplace credentials in the test", () => svc.credentials(id));
 
 /** A git marketplace with one path entry (a skills-only plugin). */
 const marketplaceRepo = (repo: string) =>
@@ -138,7 +144,7 @@ const auditJson = async () =>
 
 describe("syncExtraFromConfig", () => {
   it("creates config:<name> rows with managed=config", async () => {
-    await svc.syncExtraFromConfig([
+    await syncExtraFromConfig([
       { name: "acme", url: srv.url("acme-mkt"), ref: "main", username: "x-token-auth" },
       { name: "plain", url: "https://plugins.example.com/marketplace.json" },
     ]);
@@ -194,9 +200,9 @@ describe("syncExtraFromConfig", () => {
   it("is idempotent and clears the etag and last commit only when the URL or ref changes", async () => {
     const commit = await marketplaceRepo("acme-sync");
     const entry = { name: "acme", url: srv.url("acme-sync") };
-    await svc.syncExtraFromConfig([entry]);
+    await syncExtraFromConfig([entry]);
     expect((await refresh("config:acme")).statusCode).toBe(200);
-    await svc.syncExtraFromConfig([entry]);
+    await syncExtraFromConfig([entry]);
     const same = await db
       .selectFrom("marketplaces")
       .select(["last_commit", "enabled"])
@@ -205,7 +211,7 @@ describe("syncExtraFromConfig", () => {
     expect(same.last_commit).toBe(commit);
     // The admin's enable switch survives a sync
     expect((await patch("config:acme", { enabled: false })).statusCode).toBe(200);
-    await svc.syncExtraFromConfig([{ ...entry, ref: "main" }]);
+    await syncExtraFromConfig([{ ...entry, ref: "main" }]);
     const moved = await db
       .selectFrom("marketplaces")
       .select(["last_commit", "etag", "ref", "enabled"])
@@ -216,19 +222,19 @@ describe("syncExtraFromConfig", () => {
 
   it("refuses an invalid username, name or URL as a config error", async () => {
     await expect(
-      svc.syncExtraFromConfig([{ name: "acme", url: srv.url("x"), username: "a:b" }]),
+      syncExtraFromConfig([{ name: "acme", url: srv.url("x"), username: "a:b" }]),
     ).rejects.toBeInstanceOf(ConfigError);
     await expect(
-      svc.syncExtraFromConfig([{ name: "Bad Name", url: srv.url("x") }]),
+      syncExtraFromConfig([{ name: "Bad Name", url: srv.url("x") }]),
     ).rejects.toBeInstanceOf(ConfigError);
     await expect(
-      svc.syncExtraFromConfig([{ name: "acme", url: "ftp://example.com/x.git" }]),
+      syncExtraFromConfig([{ name: "acme", url: "ftp://example.com/x.git" }]),
     ).rejects.toBeInstanceOf(ConfigError);
     expect(await view("config:acme")).toBeUndefined();
   });
 
   it("a managed row refuses update and delete with marketplace.config_managed, but enabled can change", async () => {
-    await svc.syncExtraFromConfig([{ name: "acme", url: srv.url("acme-guard") }]);
+    await syncExtraFromConfig([{ name: "acme", url: srv.url("acme-guard") }]);
     for (const body of [
       { name: "renamed" },
       { url: srv.url("elsewhere") },
@@ -251,7 +257,7 @@ describe("syncExtraFromConfig", () => {
 
   it("refresh and import of a managed private git marketplace send the config token with its username", async () => {
     await marketplaceRepo("acme-private");
-    await svc.syncExtraFromConfig([
+    await syncExtraFromConfig([
       { name: "acme", url: srv.url("acme-private"), username: "x-token-auth" },
     ]);
     const res = await refresh("config:acme");
@@ -264,7 +270,7 @@ describe("syncExtraFromConfig", () => {
     expect(imp.statusCode, imp.body).toBe(200);
     expect(srv.requests.length).toBeGreaterThan(0);
     expect(srv.requests.every((q) => q.authorization === basic("x-token-auth", TOKEN))).toBe(true);
-    expect(await svc.credentials("config:acme")).toEqual({
+    expect(await credentials("config:acme")).toEqual({
       token: TOKEN,
       username: "x-token-auth",
     });
@@ -272,7 +278,7 @@ describe("syncExtraFromConfig", () => {
 
   it("shows the owner its marketplace.json names once refreshed, the config name before", async () => {
     await marketplaceRepo("acme-label");
-    await svc.syncExtraFromConfig([{ name: "acme", url: srv.url("acme-label") }]);
+    await syncExtraFromConfig([{ name: "acme", url: srv.url("acme-label") }]);
     expect(await view("config:acme")).toMatchObject({ name: "acme" });
     expect((await refresh("config:acme")).statusCode).toBe(200);
     expect(await view("config:acme")).toMatchObject({ name: "Acme Corp" });
@@ -287,7 +293,7 @@ describe("syncExtraFromConfig", () => {
 
   it("the token never appears in the marketplace view, audit detail or error", async () => {
     await marketplaceRepo("acme-secret");
-    await svc.syncExtraFromConfig([{ name: "acme", url: srv.url("acme-secret") }]);
+    await syncExtraFromConfig([{ name: "acme", url: srv.url("acme-secret") }]);
     expect((await refresh("config:acme")).statusCode).toBe(200);
     expect((await patch("config:acme", { enabled: false })).statusCode).toBe(200);
     expect((await patch("config:acme", { enabled: true })).statusCode).toBe(200);
@@ -305,17 +311,17 @@ describe("syncExtraFromConfig", () => {
 
   it("a name removed from the file keeps the row, managed becomes null, token no longer sent", async () => {
     await marketplaceRepo("acme-gone");
-    await svc.syncExtraFromConfig([
+    await syncExtraFromConfig([
       { name: "acme", url: srv.url("acme-gone"), username: "x-token-auth" },
     ]);
     expect((await refresh("config:acme")).statusCode).toBe(200);
-    await svc.syncExtraFromConfig([]);
+    await syncExtraFromConfig([]);
     expect(await view("config:acme")).toMatchObject({
       managed: null,
       hasToken: false,
       enabled: true,
     });
-    expect(await svc.credentials("config:acme")).toEqual({ username: "x-token-auth" });
+    expect(await credentials("config:acme")).toEqual({ username: "x-token-auth" });
     srv.requests.length = 0;
     // a new commit, so the refresh reads the repository again
     await marketplaceRepo("acme-gone");
@@ -332,15 +338,15 @@ describe("syncExtraFromConfig", () => {
   it("a process without an extra manifest (undefined) neither writes nor demotes managed rows", async () => {
     // Another replica with the extra manifest synced; this one read no managed row before that
     // commit and syncs now: demoting would undo the other replica's rows (ruling R16)
-    await svc.syncExtraFromConfig([{ name: "acme", url: srv.url("acme-race") }]);
-    expect(await svc.syncExtraFromConfig(undefined)).toEqual([]);
+    await syncExtraFromConfig([{ name: "acme", url: srv.url("acme-race") }]);
+    expect(await syncExtraFromConfig(undefined)).toEqual([]);
     expect(await view("config:acme")).toMatchObject({ managed: "config" });
   });
 
   it("re-promoting a demoted row drops the admin token from secrets", async () => {
     const entry = { name: "acme", url: srv.url("acme-again") };
-    await svc.syncExtraFromConfig([entry]);
-    await svc.syncExtraFromConfig([]);
+    await syncExtraFromConfig([entry]);
+    await syncExtraFromConfig([]);
     // An admin gives the demoted row a token meant for another host
     const set = await patch("config:acme", { url: srv.url("acme-moved"), token: OTHER_TOKEN });
     expect(set.statusCode, set.body).toBe(200);
@@ -351,9 +357,9 @@ describe("syncExtraFromConfig", () => {
         .where("key", "=", "catalog-token:config:acme")
         .execute();
     expect(await stored()).toHaveLength(1);
-    await svc.syncExtraFromConfig([entry]);
+    await syncExtraFromConfig([entry]);
     expect(await stored()).toEqual([]);
-    await svc.syncExtraFromConfig([]);
+    await syncExtraFromConfig([]);
     expect(await view("config:acme")).toMatchObject({ managed: null, hasToken: false });
     await marketplaceRepo("acme-again");
     srv.requests.length = 0;

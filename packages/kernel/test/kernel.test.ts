@@ -2,7 +2,13 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import {
+  prepareRlsTestDb,
+  startTestPostgres,
+  startTestRedis,
+  type TestContainer,
+  testMigrationUrl,
+} from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -43,6 +49,14 @@ const raw = (over: Record<string, unknown> = {}, redisUrl = rd.url): Record<stri
 });
 const cfg = (over: Record<string, unknown> = {}, redisUrl?: string): KernelConfig =>
   KernelConfigSchema.parse(raw(over, redisUrl));
+
+async function migrateFixture(config: KernelConfig, opts?: Parameters<typeof migrateAll>[1]) {
+  const db = await prepareRlsTestDb(config.db);
+  return migrateAll(
+    { ...config, db: { ...db, migrationUrl: await testMigrationUrl(config.db.url) } },
+    opts,
+  );
+}
 
 /** 捕获日志行的 logger。 */
 function capture(level = "info") {
@@ -284,7 +298,7 @@ describe("角色", () => {
 describe("插件权限待批准（autoApprove 关闭）", () => {
   it("内核照常启动；待批准插件不加载、路由不挂载，host.pending() 列出；migrateAll 跳过并报告", async () => {
     const pending: string[] = [];
-    const r = await migrateAll(
+    const r = await migrateFixture(
       cfg({ extensions: [fx("perm-a")], extensionPermissions: { autoApprove: false } }),
       { onPending: (p) => pending.push(...p.map((x) => x.plugin)) },
     );
@@ -327,7 +341,7 @@ describe("插件权限待批准（autoApprove 关闭）", () => {
 describe("migrateAll", () => {
   it("跑内核与已配置插件的迁移，不调用 setup", async () => {
     // throws 的 setup 会抛错：若 migrateAll 调用了 setup，这里就会失败
-    const r = await migrateAll(cfg({ extensions: [fx("fixture"), fx("throws")] }));
+    const r = await migrateFixture(cfg({ extensions: [fx("fixture"), fx("throws")] }));
     expect(r.map((x) => x.schema)).toEqual(["capybara", "plugin_fixture"]);
     const c = new pg.Client({ connectionString: pgc.url });
     await c.connect();

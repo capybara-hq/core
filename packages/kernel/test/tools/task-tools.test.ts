@@ -469,15 +469,17 @@ describe("TaskOutput", () => {
     ];
     for (const [ctx, id] of asks) {
       // TaskOutput answers (not a failed call); TaskStop refuses (it cannot stop a sub-agent)
-      const r = (await tool("TaskOutput").run({ task_id: id }, ctx)) as {
+      const r = (await withOrgScope(ctx.orgId, () =>
+        tool("TaskOutput").run({ task_id: id }, ctx),
+      )) as {
         isError: boolean;
         content: { text: string }[];
       };
       expect(r.isError).toBe(false);
       expect(r.content[0]?.text).toBe(subagentNotTaskText(id));
-      const e = await tool("TaskStop")
-        .run({ task_id: id }, ctx)
-        .catch((x: unknown) => x);
+      const e = await withOrgScope(ctx.orgId, () =>
+        tool("TaskStop").run({ task_id: id }, ctx),
+      ).catch((x: unknown) => x);
       expect(e).toBeInstanceOf(ToolError);
       expect((e as Error).message).toBe(subagentNotTaskText(id));
     }

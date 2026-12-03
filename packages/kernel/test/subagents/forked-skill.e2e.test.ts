@@ -17,6 +17,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import { RUN_ORPHAN_CHECK_JOB, RunOrphanCheck } from "../../src/runtime/run-orphan-check.job.js";
 import { RUN_QUEUE_NAME, SUBAGENT_RUN_QUEUE_NAME } from "../../src/runtime/run-queue.js";
@@ -500,7 +501,13 @@ describe("forked skills (phase D Task 6)", () => {
     // its replica died while running it: `running`, no job, no lock holder, for minutes
     await db.updateTable("runs").set({ status: "running" }).where("id", "=", runId).execute();
     await backdateRun(db, runId);
-    expect((await k.app.get(RunOrphanCheck).check()).runningRepaired).toBe(1);
+    expect(
+      (
+        await asPlatform("Test the scheduled orphan check across organizations", () =>
+          k.app.get(RunOrphanCheck).check(),
+        )
+      ).runningRepaired,
+    ).toBe(1);
     const report = ofType(await eventsOf(db, conv), "skill_fork_result");
     expect(report.map((r) => r.payload.text)).toEqual([
       `${HEADER}\n\n${AGENT_STOPPED_WITH_RUN_TEXT}`,

@@ -660,14 +660,16 @@ describe("Conversation permission profiles", () => {
         url: `/api/v1/orgs/${orgId}/conversation-permission-preview?deviceId=${deviceId}`,
       })
     ).json();
-    await k.app.get(TransactionHost).run(async () => {
-      await k.app
-        .get(PermissionAuthorityLock)
-        .acquire({ orgId, deviceId }, { kind: "write", level: "device" });
-      await k.app
-        .get(PermissionCeilingWrites)
-        .publishLocked({ orgId, deviceId }, "device", false, true);
-    });
+    await withOrgScope(orgId, () =>
+      k.app.get(TransactionHost).run(async () => {
+        await k.app
+          .get(PermissionAuthorityLock)
+          .acquire({ orgId, deviceId }, { kind: "write", level: "device" });
+        await k.app
+          .get(PermissionCeilingWrites)
+          .publishLocked({ orgId, deviceId }, "device", false, true);
+      }),
+    );
     const first = await req({
       method: "POST",
       url: `/api/v1/orgs/${orgId}/conversations/first-message`,
@@ -718,17 +720,19 @@ describe("Conversation permission profiles", () => {
       availability: { state: "unsupported" },
     });
     await expect(
-      k.app.get(SandboxOperationAuthority).resolve(
-        {
-          orgId,
-          deviceId,
-          holderConversationId: id,
-          actor: { accountId: owner.id, conversationId: id },
-        },
-        "readFile",
-        new AbortController().signal,
+      withOrgScope(orgId, () =>
+        k.app.get(SandboxOperationAuthority).resolve(
+          {
+            orgId,
+            deviceId,
+            holderConversationId: id,
+            actor: { accountId: owner.id, conversationId: id },
+          },
+          "readFile",
+          new AbortController().signal,
+        ),
       ),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: "device.not_found" });
   });
   it("profile migrations are idempotent and never widen existing device ceilings", async () => {
     const req = await session("owner"),

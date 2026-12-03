@@ -11,6 +11,7 @@ import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectFileText } from "../../src/conversations/conversations.service.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
+import { createDb } from "../../src/db/pool.js";
 import { DeviceProjectFilesService } from "../../src/devices/device-project-files.service.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
@@ -58,6 +59,7 @@ const M = "￼";
 let pgc: TestContainer;
 let rd: TestContainer;
 let k: TestKernel;
+let raw: ReturnType<typeof createDb>;
 /** Tools `search` and `write` with resources (4 tools with list / read_resource). */
 let docs: FakeMcpServer;
 /** Tools `search` and `write`, no resources. */
@@ -124,19 +126,20 @@ beforeAll(async () => {
       ],
     },
   );
+  raw = createDb(pgc.url, 1);
 });
 
 afterAll(async () => {
   await k?.close();
+  await raw?.destroy();
   await Promise.all([docs?.stop(), chat?.stop(), big?.stop()]);
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
 beforeEach(async () => {
-  const db = k.app.get(KernelDb);
-  await truncateTables(db.pool, "capybara.accounts, capybara.orgs, capybara.audit_events");
+  await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.audit_events");
   ownerId = (
-    await accountsFor(db.pool).createLocal({ login: "owner", password: PW, displayName: "O" })
+    await accountsFor(db().pool).createLocal({ login: "owner", password: PW, displayName: "O" })
   ).id;
   req = await session(k, "owner");
   orgId = await createOrgWithProviders(k, req);
@@ -177,64 +180,67 @@ async function connector(
   accountId?: string,
 ): Promise<string> {
   const service = k.app.get(ConnectorsService);
-  const id = await service.createDeferredIn(orgId, null, input(server, over));
-  if (accountId !== undefined) {
-    await k.app
-      .get(Credentials)
-      .setOAuthTokens(
-        orgId,
-        id,
-        { kind: "user", accountId },
-        { access_token: TOKEN, expires_at: Date.now() + 3_600_000, token_type: "Bearer" },
-      );
-  }
-  const ready = accountId !== undefined || over.credential !== undefined || !("credential" in over);
-  if (ready) {
-    const r = await withOrgScope(orgId, () =>
-      service.listToolsForJob({
+  return withOrgScope(orgId, async () => {
+    const id = await service.createDeferredIn(orgId, null, input(server, over));
+    if (accountId !== undefined) {
+      await k.app
+        .get(Credentials)
+        .setOAuthTokens(
+          orgId,
+          id,
+          { kind: "user", accountId },
+          { access_token: TOKEN, expires_at: Date.now() + 3_600_000, token_type: "Bearer" },
+        );
+    }
+    const ready =
+      accountId !== undefined || over.credential !== undefined || !("credential" in over);
+    if (ready) {
+      const r = await service.listToolsForJob({
         orgId,
         connectorId: id,
         ...(accountId !== undefined && { accountId }),
-      }),
-    );
-    expect(r).toBe("listed");
-  }
-  return id;
+      });
+      expect(r).toBe("listed");
+    }
+    return id;
+  });
 }
 
 /** A file row of the owner on a blob row of its own (no bytes: attaching reads only rows). */
 async function file(name: string, contentType: string, status: "draft" | "ready" = "ready") {
   const id = randomUUID();
   const blobId = randomUUID();
-  await db()
-    .insertInto("blobs")
-    .values({
-      id: blobId,
-      org_id: orgId,
-      sha256: null,
-      size: 7,
-      etag: null,
-      object_key: `blobs/${blobId}`,
-      status: "ready",
-    })
-    .execute();
-  await db()
-    .insertInto("files")
-    .values({
-      id,
-      org_id: orgId,
-      account_id: ownerId,
-      blob_id: blobId,
-      ref_key: `blobs/${blobId}`,
-      name,
-      content_type: contentType,
-      size: 7,
-      origin: "upload",
-      status,
-      upload_purpose: status === "draft" ? "composer" : "library",
-      expires_at: status === "draft" ? sql<Date>`now() + interval '24 hours'` : null,
-    })
-    .execute();
+  await withOrgScope(orgId, async () => {
+    await db()
+      .insertInto("blobs")
+      .values({
+        id: blobId,
+        org_id: orgId,
+        sha256: null,
+        size: 7,
+        etag: null,
+        object_key: `blobs/${blobId}`,
+        status: "ready",
+      })
+      .execute();
+    await db()
+      .insertInto("files")
+      .values({
+        id,
+        org_id: orgId,
+        account_id: ownerId,
+        blob_id: blobId,
+        ref_key: `blobs/${blobId}`,
+        name,
+        content_type: contentType,
+        size: 7,
+        origin: "upload",
+        status,
+        upload_purpose: status === "draft" ? "composer" : "library",
+        expires_at: status === "draft" ? sql<Date>`now() + interval '24 hours'` : null,
+      })
+      .execute();
+  });
   return id;
 }
 
@@ -279,20 +285,22 @@ async function referenced(title: string | null) {
 /** Binds `conv` to a device project at /home/u/p whose files all exist. */
 async function bindProject(conv: string) {
   const deviceId = randomUUID();
-  await db()
-    .insertInto("devices")
-    .values({
-      id: deviceId,
-      org_id: orgId,
-      owner_kind: "personal",
-      owner_account_id: ownerId,
-      name: "Box",
-      provider: "device-fake",
-    })
-    .execute();
-  // the binding is fixed at creation (no update path in the schema types): written directly
-  await sql`UPDATE capybara.conversations SET device_id = ${deviceId}, project_name = 'app',
-    project_path = '/home/u/p' WHERE id = ${conv}`.execute(db().db);
+  await withOrgScope(orgId, async () => {
+    await db()
+      .insertInto("devices")
+      .values({
+        id: deviceId,
+        org_id: orgId,
+        owner_kind: "personal",
+        owner_account_id: ownerId,
+        name: "Box",
+        provider: "device-fake",
+      })
+      .execute();
+    // The binding is fixed at creation, so the fixture writes it directly.
+    await sql`UPDATE capybara.conversations SET device_id = ${deviceId}, project_name = 'app',
+      project_path = '/home/u/p' WHERE id = ${conv}`.execute(db().db);
+  });
   vi.spyOn(k.app.get(DeviceProjectFilesService), "statAll").mockResolvedValue({ missing: [] });
 }
 
@@ -472,13 +480,17 @@ describe("connector mentions", () => {
     });
     const off = await connector(chat, { name: "Off", slug: "off" });
     const disabled = await connector(chat, { name: "Disabled", slug: "disabled" });
-    await k.app.get(ConnectorsService).update(orgId, disabled, ownerId, { status: "disabled" });
+    await withOrgScope(orgId, () =>
+      k.app.get(ConnectorsService).update(orgId, disabled, ownerId, { status: "disabled" }),
+    );
     const noTools = await connector(chat, { name: "Quiet", slug: "quiet" });
-    await db()
-      .updateTable("connector_tools")
-      .set({ status: "disabled" })
-      .where("connector_id", "=", noTools)
-      .execute();
+    await withOrgScope(orgId, () =>
+      db()
+        .updateTable("connector_tools")
+        .set({ status: "disabled" })
+        .where("connector_id", "=", noTools)
+        .execute(),
+    );
     const a = await (async () => {
       const r = await req({
         method: "POST",
@@ -536,7 +548,7 @@ describe("connector mentions", () => {
     const bob = (
       await accountsFor(db().pool).createLocal({ login, password: PW, displayName: login })
     ).id;
-    await testMembers(db().pool).add(orgId, bob, "member", ownerId);
+    await withOrgScope(orgId, () => testMembers(db().pool).add(orgId, bob, "member", ownerId));
     const bobReq = await session(k, login);
     const conv = await createConv(bobReq, orgId, agentId);
     const res = await send(
@@ -552,7 +564,7 @@ describe("connector mentions", () => {
   it("connector refused after deletion writes nothing", async () => {
     const conv = await createConv(req, orgId, agentId);
     const c = await connector(chat, { name: "Slack", slug: "slack" });
-    await k.app.get(ConnectorsService).remove(orgId, c, ownerId);
+    await withOrgScope(orgId, () => k.app.get(ConnectorsService).remove(orgId, c, ownerId));
     const before = (await withOrgScope(orgId, () => eventsOf(db().db, conv))).length;
     const res = await send(conv, {
       text: `${M} hi`,
@@ -930,11 +942,13 @@ describe("order, offsets, skills, retries", () => {
     const refused = await first("c-3", randomUUID());
     expect(refused.statusCode, refused.body).toBe(422);
     expect(errOf(refused)?.code).toBe("conversation.connector_unavailable");
-    const none = await db()
-      .selectFrom("conversations")
-      .select("id")
-      .where("create_request_id", "=", "c-3")
-      .execute();
+    const none = await withOrgScope(orgId, () =>
+      db()
+        .selectFrom("conversations")
+        .select("id")
+        .where("create_request_id", "=", "c-3")
+        .execute(),
+    );
     expect(none).toEqual([]);
   });
 });

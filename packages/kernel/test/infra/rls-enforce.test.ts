@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import {
+  prepareRlsTestDb,
+  startTestPostgres,
+  startTestRedis,
+  type TestContainer,
+} from "@capybara-hq/testing";
 import { type Kysely, sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
@@ -21,19 +26,13 @@ import { rlsEnforceProblem } from "../../src/infra/database/rls-role.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
 import { accountsFor } from "../helpers/identity.js";
-import { enableRlsForTest } from "../helpers/rls.js";
 import { PW, type Req, session, startKernel, type TestKernel } from "../helpers/runs.js";
 
-// RLS phase 3 (spec §4, §7): the policies of migration 0182, enforced. A kernel with
-// `db.rls: enforce` migrates the database and serves HTTP; the database-level cases use pools of
-// their own in each mode. Rows are seeded through a pool that sets nothing (admitted: the
-// policies are off unless a connection enforces them). Everything connects as a role that is not
-// a superuser and owns the database: Postgres never applies RLS to a superuser (spec §10). The
-// shipped migration leaves RLS disabled (truly dark); the setup records that state, then enables
-// and forces it on every org-scoped table as phase 5 will (`enableRlsForTest`).
+// Probe the shipped policies before and after enabling and forcing them. The application and
+// mode-comparison pools use the restricted runtime login. The fixture pool seeds as an admin.
 
 let pgc: TestContainer;
-/** The database URL as the non-superuser owner role. */
+/** The database URL for the non-owner runtime login. */
 let url: string;
 let rd: TestContainer;
 let k: TestKernel;
@@ -71,47 +70,37 @@ const membersWithoutScope = (db: Parameters<typeof members>[0]) =>
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
-  const admin = createDb(pgc.url, 1);
-  const role = `rls_kernel_${process.pid}`;
-  await sql.raw(`create role ${role} login password 'rls' nosuperuser nobypassrls`).execute(admin);
-  const dbName = new URL(pgc.url).pathname.slice(1);
-  await sql.raw(`alter database "${dbName}" owner to ${role}`).execute(admin);
-  await admin.destroy();
-  const u = new URL(pgc.url);
-  u.username = role;
-  u.password = "rls";
-  url = u.toString();
-  k = await startKernel(
-    KernelConfigSchema.parse({
-      db: { url, poolMax: 5, rls: "enforce" },
-      redis: { url: rd.url },
-      masterKey: Buffer.alloc(32, 7).toString("base64"),
-      marketplaces: { official: { enabled: false } },
-      http: { port: 0, publicUrl: "https://cap.example" },
-    }),
-    { env: {}, logger: createLogger("error", { write: () => {} }) },
-  );
-  raw = createDb(url, 2);
-  const accounts = accountsFor(kernelDb(raw));
-  alice = (await accounts.createLocal({ login: "alice", password: PW, displayName: "Alice" })).id;
-  bob = (await accounts.createLocal({ login: "bob", password: PW, displayName: "Bob" })).id;
-  const rootId = (await accounts.createLocal({ login: "root", password: PW, displayName: "Root" }))
-    .id;
-  await sql`update capybara.accounts set is_super_admin = true where id = ${rootId}`.execute(raw);
-  await sql`insert into capybara.orgs (id, slug, name) values
+  raw = createDb(pgc.url, 2);
+  const config = KernelConfigSchema.parse({
+    db: { url: pgc.url, poolMax: 5 },
+    redis: { url: rd.url },
+    masterKey: Buffer.alloc(32, 7).toString("base64"),
+    marketplaces: { official: { enabled: false } },
+    http: { port: 0, publicUrl: "https://cap.example" },
+  });
+  const db = await prepareRlsTestDb(config.db, async (dark) => {
+    url = dark.url;
+    const accounts = accountsFor(kernelDb(raw));
+    alice = (await accounts.createLocal({ login: "alice", password: PW, displayName: "Alice" })).id;
+    bob = (await accounts.createLocal({ login: "bob", password: PW, displayName: "Bob" })).id;
+    const rootId = (
+      await accounts.createLocal({ login: "root", password: PW, displayName: "Root" })
+    ).id;
+    await sql`update capybara.accounts set is_super_admin = true where id = ${rootId}`.execute(raw);
+    await sql`insert into capybara.orgs (id, slug, name) values
     (${ORG_A}, 'rls-a', 'A'), (${ORG_B}, 'rls-b', 'B')`.execute(raw);
-  await sql`insert into capybara.memberships (org_id, account_id, role) values
+    await sql`insert into capybara.memberships (org_id, account_id, role) values
     (${ORG_A}, ${alice}, 'owner'), (${ORG_B}, ${bob}, 'owner')`.execute(raw);
-  await sql`insert into capybara.audit_events (org_id, action) values
+    await sql`insert into capybara.audit_events (org_id, action) values
     (${ORG_A}, 'rls.a'), (${ORG_B}, 'rls.b'), (null, 'rls.platform')`.execute(raw);
-  await sql`insert into capybara.model_disabled (org_id, provider, model) values
+    await sql`insert into capybara.model_disabled (org_id, provider, model) values
     (${ORG_A}, 'p', 'a-only'), (${ORG_B}, 'p', 'b-only'), (null, 'p', 'platform-default')`.execute(
-    raw,
-  );
-  await sql`insert into capybara.model_purpose_mappings (org_id, purpose, provider, model) values
+      raw,
+    );
+    await sql`insert into capybara.model_purpose_mappings (org_id, purpose, provider, model) values
     (null, 'title', 'p', 'platform-title')`.execute(raw);
-  shipped = (
-    await sql<{ table: string; enabled: boolean; forced: boolean; policies: number }>`
+    shipped = (
+      await sql<{ table: string; enabled: boolean; forced: boolean; policies: number }>`
       select c.relname as table, c.relrowsecurity as enabled, c.relforcerowsecurity as forced,
         (select count(*)::int from pg_policy p where p.polrelid = c.oid) as policies
       from information_schema.columns col
@@ -119,11 +108,12 @@ beforeAll(async () => {
       join pg_namespace n on n.oid = c.relnamespace and n.nspname = col.table_schema
       where col.table_schema = 'capybara' and col.column_name = 'org_id' and c.relkind = 'r'
       order by 1`.execute(raw)
-  ).rows;
-  problemBefore = await rlsEnforceProblem(raw);
-  // truly dark: even an enforcing, unscoped connection sees every row while RLS is disabled
-  darkEnforcedRows = (await membersWithoutScope(pool("enforce"))).length;
-  await enableRlsForTest(raw);
+    ).rows;
+    problemBefore = await rlsEnforceProblem(pool("off"));
+    // While the policies are dark, an enforcing, unscoped runtime connection sees every row.
+    darkEnforcedRows = (await membersWithoutScope(pool("enforce"))).length;
+  });
+  k = await startKernel({ ...config, db }, { logger: createLogger("error", { write: () => {} }) });
   root = await session(k, "root");
   aliceReq = await session(k, "alice");
 });
@@ -148,7 +138,7 @@ describe("RLS policies, dark", () => {
     expect(problemBefore).toMatch(
       /^row level security is not enabled and forced on \d+ org-scoped/,
     );
-    expect(await rlsEnforceProblem(raw)).toBeUndefined();
+    expect(await rlsEnforceProblem(pool("off"))).toBeUndefined();
   });
 
   it("are bypassed by a superuser, which the kernel reports when enforcing", async () => {
@@ -325,6 +315,26 @@ describe("RLS policies, enforced", () => {
     expect(seen).toEqual({ own: [ORG_A], all: [ORG_A, ORG_B], after: [ORG_A] });
     expect(await membersWithoutScope(db)).toEqual([]);
   });
+});
+
+it("applies the caller scope to the owned startup transaction", async () => {
+  const host = k.app.get(TransactionHost);
+  const db = k.app.get(KernelDb);
+  const options = {
+    connectionString: url,
+    rls: "enforce" as const,
+    signal: new AbortController().signal,
+    remainingMs: () => 30_000,
+  };
+  await asPlatform("Test the startup transaction", () =>
+    host.runStartupActivation(async () => {
+      const visible = async () => orgsOf(await members(db.db));
+      expect(await visible()).toEqual([ORG_A, ORG_B]);
+      expect(await withOrgScope(ORG_A, visible)).toEqual([ORG_A]);
+      expect(await withOrgScope(ORG_B, visible)).toEqual([ORG_B]);
+      expect(await visible()).toEqual([ORG_A, ORG_B]);
+    }, options),
+  );
 });
 
 describe("a kernel with db.rls enforce", () => {

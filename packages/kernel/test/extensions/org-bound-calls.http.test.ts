@@ -1,5 +1,10 @@
 import { fileURLToPath } from "node:url";
-import { ToolError, type ToolResult } from "@capybara-hq/plugin-sdk";
+import {
+  type ExtensionContext,
+  ExtensionPointUnavailableError,
+  ToolError,
+  type ToolResult,
+} from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
@@ -8,6 +13,7 @@ import { createDb } from "../../src/db/pool.js";
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { DirectorySync } from "../../src/orgs/directory-sync.js";
 import { fetchPage } from "../../src/tools/builtins/web/fetch.js";
 import { webSearchTool } from "../../src/tools/builtins/web/search.js";
@@ -39,7 +45,8 @@ import {
  * copy sets `baseUrl` "off", which the provider's `configured()` refuses.
  */
 
-const ORGCALLS = fileURLToPath(new URL("../fixtures/plugins/orgcalls/index.ts", import.meta.url));
+const fixture = (name: string) =>
+  fileURLToPath(new URL(`../fixtures/plugins/${name}/index.ts`, import.meta.url));
 const PLATFORM_URL = "https://platform.example";
 const PK = "pk-Zx81platform";
 const NONE_REASON =
@@ -78,7 +85,12 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker"],
-        extensions: [MODEL_FAKE, ORGCALLS],
+        extensions: [
+          MODEL_FAKE,
+          fixture("orgcalls"),
+          fixture("cap-chan-b"),
+          fixture("cap-consumer"),
+        ],
         extensionConfig: { orgcalls: { baseUrl: PLATFORM_URL, apiKey: PK } },
       },
     ),
@@ -111,8 +123,9 @@ beforeAll(async () => {
     .where("key" as never, "like", "plugin-override:orgcalls:%" as never)
     .execute();
   await k.app.get(EffectiveConfigs).invalidate(orgC, "orgcalls");
-  expect((await k.app.get(EffectiveConfigs).get(orgC, "orgcalls")).ok).toBe(false);
-  expect((await k.app.get(EffectiveConfigs).get(orgB, "orgcalls")).ok).toBe(true);
+  const effective = k.app.get(EffectiveConfigs);
+  expect((await withOrgScope(orgC, () => effective.get(orgC, "orgcalls"))).ok).toBe(false);
+  expect((await withOrgScope(orgB, () => effective.get(orgB, "orgcalls"))).ok).toBe(true);
 });
 
 afterAll(async () => {
@@ -147,26 +160,28 @@ describe("web-search@1 and web-fetch@1 (point resolution)", () => {
     callId: "call",
     signal: new AbortController().signal,
   });
+  const search = (orgId: string) =>
+    withOrgScope(orgId, () => tool().run({ query: "q" }, ctx(orgId)));
+  const unavailable = (orgId: string) =>
+    withOrgScope(orgId, () => tool().unavailable?.({ orgId } as never));
 
   it("search gets the effective config: the platform's for A, the copy's for B", async () => {
     const from = orgCalls().length;
-    expect(textOf(await tool().run({ query: "q" }, ctx(orgA)))).toContain(
-      JSON.stringify(platformCfg),
-    );
-    expect(textOf(await tool().run({ query: "q" }, ctx(orgB)))).toContain(JSON.stringify(copyB));
+    expect(textOf(await search(orgA))).toContain(JSON.stringify(platformCfg));
+    expect(textOf(await search(orgB))).toContain(JSON.stringify(copyB));
     expect(since(from, "web-search").map((c) => c.config)).toEqual([platformCfg, copyB]);
   });
 
   it("a provider whose effective config is not valid in the org is not a candidate there", async () => {
     const from = orgCalls().length;
-    expect(await tool().unavailable?.({ orgId: orgC } as never)).toBe(NONE_REASON);
-    await expect(tool().run({ query: "q" }, ctx(orgC))).rejects.toEqual(new ToolError(NONE_REASON));
+    expect(await unavailable(orgC)).toBe(NONE_REASON);
+    await expect(search(orgC)).rejects.toEqual(new ToolError(NONE_REASON));
     expect(since(from)).toEqual([]);
   });
 
   it("configured() receives the effective config too (D's copy switches the provider off)", async () => {
-    expect(await tool().unavailable?.({ orgId: orgD } as never)).toBe(NONE_REASON);
-    expect(await tool().unavailable?.({ orgId: orgB } as never)).toBeNull();
+    expect(await unavailable(orgD)).toBe(NONE_REASON);
+    expect(await unavailable(orgB)).toBeNull();
   });
 
   it("fetch gets the effective config", async () => {
@@ -175,31 +190,51 @@ describe("web-search@1 and web-fetch@1 (point resolution)", () => {
       config: k.app.get(KernelConfigService),
       cache: { get: async () => null, set: async () => {} },
     };
-    const page = await fetchPage(deps, ctx(orgB), "https://example.com/");
+    const fetchInOrg = (orgId: string) =>
+      withOrgScope(orgId, () => fetchPage(deps, ctx(orgId), "https://example.com/"));
+    const page = await fetchInOrg(orgB);
     expect(page).toMatchObject({ kind: "page" });
     expect(page.kind === "page" && page.page.markdown).toBe(`config ${JSON.stringify(copyB)}`);
-    await expect(fetchPage(deps, ctx(orgC), "https://example.com/")).rejects.toBeInstanceOf(
-      ToolError,
-    );
+    await expect(fetchInOrg(orgC)).rejects.toBeInstanceOf(ToolError);
   });
 });
 
 describe("directory@1", () => {
+  it("an extension can resolve points using the named org's enablement and config", async () => {
+    const ctx = (globalThis as { __capCtx?: ExtensionContext }).__capCtx;
+    if (!ctx) throw new Error("cap-consumer was not set up");
+    await k.app.get(EffectiveConfigs).invalidate(orgC, "orgcalls");
+    const points = ctx.extensionPoints;
+    await expect(points.list("directory@1", { orgId: orgB })).resolves.toEqual([
+      { plugin: "orgcalls", impl: expect.any(Object) },
+    ]);
+    await expect(points.get("directory@1", "orgcalls", { orgId: orgB })).resolves.toHaveProperty(
+      "listMembers",
+    );
+    await expect(points.list("directory@1", { orgId: orgC })).resolves.toEqual([]);
+    await expect(points.get("directory@1", "orgcalls", { orgId: orgC })).rejects.toBeInstanceOf(
+      ExtensionPointUnavailableError,
+    );
+  });
+
   it("listMembers gets the effective config; an org needing configuration is skipped", async () => {
-    const sync = k.app.get(DirectorySync);
+    const directory = k.app.get(DirectorySync);
+    const sync = (orgId: string) => withOrgScope(orgId, () => directory.sync(orgId, "orgcalls"));
     const from = orgCalls().length;
-    expect(await sync.sync(orgA, "orgcalls")).toMatchObject({ status: "synced" });
-    expect(await sync.sync(orgB, "orgcalls")).toMatchObject({ status: "synced" });
+    expect(await sync(orgA)).toMatchObject({ status: "synced" });
+    expect(await sync(orgB)).toMatchObject({ status: "synced" });
     expect(since(from, "directory").map((c) => c.config)).toEqual([platformCfg, copyB]);
-    expect(await sync.sync(orgC, "orgcalls")).toEqual({
+    expect(await sync(orgC)).toEqual({
       status: "skipped",
       reason: "needs_config",
     });
-    await expect(sync.request(orgC, "orgcalls", ownerId)).rejects.toMatchObject({
+    await expect(
+      withOrgScope(orgC, () => directory.request(orgC, "orgcalls", ownerId)),
+    ).rejects.toMatchObject({
       code: "extension.needs_config",
     });
-    expect(await sync.enqueue(orgC, "orgcalls")).toBeUndefined();
-    expect((await sync.scan()).map((t) => t.orgId).sort()).toEqual([orgA, orgB, orgD].sort());
+    expect(await withOrgScope(orgC, () => directory.enqueue(orgC, "orgcalls"))).toBeUndefined();
+    expect((await directory.scan()).map((t) => t.orgId).sort()).toEqual([orgA, orgB, orgD].sort());
     // the scan's jobs run on this replica's worker: never one with org C's (invalid) copy
     await waitFor(async () => since(from, "directory").length >= 5, 10_000, "scan jobs");
     expect(since(from, "directory").map((c) => (c.config as { baseUrl: string }).baseUrl)).toEqual(

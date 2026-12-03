@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   OUTBOX_DISPATCH_FAILS,
   OutboxDispatcher,
@@ -186,6 +187,11 @@ const decide = (id: string) =>
     payload: { decision: "approve" },
   });
 
+const suspendApproval = (runId: string, conversationId: string, id: string, expiresAt: string) =>
+  withOrgScope(orgId, () =>
+    k.app.get(Waits).suspend(runId, conversationId, { kind: "approval", id, expiresAt }),
+  );
+
 /**
  * The sessions waiting behind the blocker's session `pid`, directly or behind another waiter (the
  * requests the test's held lock blocks); other sessions' lock waits do not count.
@@ -281,11 +287,7 @@ describe("decisions resume their run in the decision's transaction", () => {
     expect(await runStatus(runId)).toBe("running");
     expect(await owedResumes(convId)).toEqual([]);
     // the suspend's re-check sees the committed decision and resumes instead of waiting
-    await k.app.get(Waits).suspend(runId, convId, {
-      kind: "approval",
-      id: waitId,
-      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-    });
+    await suspendApproval(runId, convId, waitId, new Date(Date.now() + 3_600_000).toISOString());
     expect(await runStatus(runId)).toBe("queued");
     expect(await owedResumes(convId)).toEqual([{ job_id: resumeJobId(convId, waitId) }]);
     await deliver();
@@ -311,11 +313,7 @@ describe("decisions resume their run in the decision's transaction", () => {
       .select("expires_at")
       .where("id", "=", waitId)
       .executeTakeFirstOrThrow();
-    await k.app.get(Waits).suspend(runId, convId, {
-      kind: "approval",
-      id: waitId,
-      expiresAt: new Date(approval.expires_at).toISOString(),
-    });
+    await suspendApproval(runId, convId, waitId, new Date(approval.expires_at).toISOString());
     expect(await runStatus(runId)).toBe("waiting");
     // `run_at` is the approval's deadline, compared on the database's values
     const row = await sql<{ queue: string; data: unknown; skew_ms: number }>`
@@ -406,22 +404,27 @@ describe("decisions resume their run in the decision's transaction", () => {
       sql`SELECT 1 FROM capybara.runs WHERE id = ${runId} FOR UPDATE`.execute(t),
     );
     const decision = decide(waitId);
-    await waitFor(
-      async () => (await lockWaiters(blocker.pid)) >= 1,
-      10_000,
-      "decision blocked on the run",
-    );
-    const suspended = k.app.get(Waits).suspend(runId, convId, {
-      kind: "approval",
-      id: waitId,
-      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-    });
-    await waitFor(
-      async () => (await lockWaiters(blocker.pid)) >= 2,
-      10_000,
-      "suspend blocked on the run",
-    );
-    await blocker.release();
+    let suspended: Promise<void>;
+    try {
+      await waitFor(
+        async () => (await lockWaiters(blocker.pid)) >= 1,
+        10_000,
+        "decision blocked on the run",
+      );
+      suspended = suspendApproval(
+        runId,
+        convId,
+        waitId,
+        new Date(Date.now() + 3_600_000).toISOString(),
+      );
+      await waitFor(
+        async () => (await lockWaiters(blocker.pid)) >= 2,
+        10_000,
+        "suspend blocked on the run",
+      );
+    } finally {
+      await blocker.release();
+    }
     expect((await decision).statusCode).toBe(200);
     await suspended;
     // the decision saw `running` and wrote nothing to the run; the suspend's re-check resumed it
@@ -447,10 +450,14 @@ describe("one lock order for decisions and stops (conversation, decided row, run
       method: "POST",
       url: `/api/v1/orgs/${orgId}/conversations/${convId}/abort`,
     });
-    await waitFor(async () => (await lockWaiters(blocker.pid)) >= 1, 10_000, "stop blocked");
-    const decision = decide(waitId);
-    await waitFor(async () => (await lockWaiters(blocker.pid)) >= 2, 10_000, "decision blocked");
-    await blocker.release();
+    let decision: ReturnType<typeof decide>;
+    try {
+      await waitFor(async () => (await lockWaiters(blocker.pid)) >= 1, 10_000, "stop blocked");
+      decision = decide(waitId);
+      await waitFor(async () => (await lockWaiters(blocker.pid)) >= 2, 10_000, "decision blocked");
+    } finally {
+      await blocker.release();
+    }
     const [s, d] = await Promise.all([stop, decision]);
     // the stop went first: it cancelled the approval and ended the run; the decision finds the
     // approval decided (409), not a deadlock (500)

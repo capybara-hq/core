@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { ToolError } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
 import { availability } from "../../src/platform/availability.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
@@ -244,11 +245,13 @@ describe("the platform catalog (super admin)", () => {
     // offered only to this org first, so org2 can have its own skill of that name
     await setScope(env, item, "named", [env.orgId]);
     const md = new TextEncoder().encode(SKILL_MD("pdf-tools", "Their own"));
-    await env.k.app.get(SkillsService).createVersionFromFiles(org2, env.rootId, {
-      name: "pdf-tools",
-      description: "Their own",
-      files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
-    });
+    await withOrgScope(org2, () =>
+      env.k.app.get(SkillsService).createVersionFromFiles(org2, env.rootId, {
+        name: "pdf-tools",
+        description: "Their own",
+        files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
+      }),
+    );
     const c = ctxOf(env.rootId);
     const p = (await run(
       "plugins.scope-preview",

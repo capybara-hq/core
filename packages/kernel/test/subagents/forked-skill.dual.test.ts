@@ -14,6 +14,7 @@ import type { ConversationEvent, EventPayload } from "../../src/conversations/ev
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import { RUN_ORPHAN_CHECK_JOB, RunOrphanCheck } from "../../src/runtime/run-orphan-check.job.js";
 import { RUN_QUEUE_NAME, SUBAGENT_RUN_QUEUE_NAME } from "../../src/runtime/run-queue.js";
@@ -287,8 +288,12 @@ describe("forked skills across two replicas", () => {
     await backdateRun(db, child.runId);
     await subQueue.resume();
     const [ra, rb] = await Promise.all([
-      a.app.get(RunOrphanCheck).check(),
-      b.app.get(RunOrphanCheck).check(),
+      asPlatform("Test the scheduled orphan check across organizations", () =>
+        a.app.get(RunOrphanCheck).check(),
+      ),
+      asPlatform("Test the scheduled orphan check across organizations", () =>
+        b.app.get(RunOrphanCheck).check(),
+      ),
     ]);
     expect(ra.queuedReadded + rb.queuedReadded).toBeGreaterThanOrEqual(1);
     await waitForTerminal(db, conv, 1, 30_000);

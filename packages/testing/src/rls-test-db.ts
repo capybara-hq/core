@@ -1,0 +1,120 @@
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { KERNEL_MIGRATIONS_DIR, type KernelConfig, migrate } from "@capybara-hq/kernel";
+import pg from "pg";
+import { isDisposableTestDatabase, sharedPgAdminUrl } from "./containers.js";
+
+const PASSWORD = "disposable-db-role-test";
+type RuntimeDb = Pick<KernelConfig["db"], "url" | "extensionsUrl" | "rls">;
+
+const setupByUrl = new Map<string, Promise<RuntimeDb>>();
+
+export function enforceTestRls(): boolean {
+  return process.env.CAPYBARA_TEST_RLS === "enforce";
+}
+
+function asLogin(url: string, login: string): string {
+  const target = new URL(url);
+  target.username = login;
+  target.password = PASSWORD;
+  return target.toString();
+}
+
+type InspectDarkPolicies = (runtime: RuntimeDb) => Promise<void>;
+
+async function prepare(adminUrl: string, inspect?: InspectDarkPolicies): Promise<RuntimeDb> {
+  const packagedBootstrap = new URL("./db-roles.sql", import.meta.url);
+  const bootstrap = await readFile(
+    existsSync(packagedBootstrap)
+      ? packagedBootstrap
+      : new URL("../../../docker/db-roles.sql", import.meta.url),
+    "utf8",
+  );
+  // The canonical roles are cluster-wide. A lock on the shared server's admin database
+  // serializes role creation even when two files initialize different target databases.
+  const lock = new pg.Client({ connectionString: sharedPgAdminUrl() ?? adminUrl });
+  const admin = new pg.Client({ connectionString: adminUrl });
+  const ownerUrl = asLogin(adminUrl, "capybara_owner");
+  const runtimeUrl = asLogin(adminUrl, "capybara_runtime");
+  const extensionsUrl = asLogin(adminUrl, "capybara_extensions");
+  const runtime: RuntimeDb = { url: runtimeUrl, extensionsUrl, rls: "enforce" };
+  await lock.connect();
+  try {
+    try {
+      await lock.query("SELECT pg_advisory_lock(hashtext('capybara-test:db-roles'))");
+      await admin.connect();
+      await admin.query("BEGIN");
+      await admin.query(
+        `SELECT set_config('capybara.bootstrap_owner_password', $1, true),
+          set_config('capybara.bootstrap_runtime_password', $1, true),
+          set_config('capybara.bootstrap_extensions_password', $1, true),
+          set_config('capybara.bootstrap_legacy_role', current_user, true)`,
+        [PASSWORD],
+      );
+      await admin.query(bootstrap);
+      await admin.query("COMMIT");
+    } finally {
+      await lock.end();
+    }
+
+    await migrate(ownerUrl, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+    await inspect?.(runtime);
+    await admin.query(`
+      DO $policies$
+      DECLARE target record;
+      BEGIN
+        FOR target IN
+          SELECT c.oid, c.relname
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          JOIN pg_attribute a ON a.attrelid = c.oid
+          WHERE n.nspname = 'capybara' AND c.relkind IN ('r', 'p')
+            AND a.attname = 'org_id' AND NOT a.attisdropped
+        LOOP
+          IF NOT EXISTS (SELECT FROM pg_policy WHERE polrelid = target.oid AND polname = 'org_scope') THEN
+            RAISE EXCEPTION 'Missing org_scope policy on capybara.%', target.relname;
+          END IF;
+          EXECUTE format('ALTER TABLE capybara.%I ENABLE ROW LEVEL SECURITY', target.relname);
+          EXECUTE format('ALTER TABLE capybara.%I FORCE ROW LEVEL SECURITY', target.relname);
+        END LOOP;
+      END
+      $policies$;
+    `);
+    return runtime;
+  } finally {
+    await admin.end();
+  }
+}
+
+/** Prepare a disposable test database once. Its admin URL remains available to seed and inspect fixtures. */
+export async function prepareRlsTestDb(
+  db: KernelConfig["db"],
+  inspect?: InspectDarkPolicies,
+): Promise<KernelConfig["db"]> {
+  if (!inspect && db.rls !== "enforce" && !enforceTestRls()) return db;
+  let ready = setupByUrl.get(db.url);
+  if (ready === undefined) {
+    if (!isDisposableTestDatabase(db.url)) {
+      throw new Error("RLS fixtures require a disposable database allocated by the test harness");
+    }
+    ready = prepare(db.url, inspect).then((runtime) => {
+      setupByUrl.set(runtime.url, Promise.resolve(runtime));
+      return runtime;
+    });
+    setupByUrl.set(db.url, ready);
+  }
+  const { migrationUrl: _, ...options } = db;
+  return { ...options, ...(await ready) };
+}
+
+/** The schema owner login for an explicitly rerun migration on a disposable test database. */
+export async function testMigrationUrl(adminUrl: string): Promise<string> {
+  if (!isDisposableTestDatabase(adminUrl)) {
+    throw new Error(
+      "Migration fixtures require a disposable database allocated by the test harness",
+    );
+  }
+  const prepared = setupByUrl.get(adminUrl);
+  if (prepared === undefined) return adminUrl;
+  await prepared;
+  return asLogin(adminUrl, "capybara_owner");
+}

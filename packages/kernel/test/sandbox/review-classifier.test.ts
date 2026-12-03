@@ -811,7 +811,7 @@ describe("CommandReviewService", () => {
     // the model read only the beginning: its allow cannot cover the rest (hardening spec R8)
     expect(verdict).toMatchObject({ decision: "ask", reason: REVIEW_TRUNCATED_ASK_REASON });
     const req = sent as ModelRequest;
-    const limits = await purposes.chatLimits(orgId, "review");
+    const limits = await withOrgScope(orgId, () => purposes.chatLimits(orgId, "review"));
     expect(estimateTokens(req.messages, req.system, [])).toBeLessThanOrEqual(
       limits.contextWindow -
         Math.min(REVIEW_MAX_OUTPUT_TOKENS, limits.maxOutputTokens) -

@@ -15,6 +15,7 @@ import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ct
 import { createKeyring } from "../../src/ctx/secrets.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { EmbedTokens } from "../../src/ui/embed-token.js";
@@ -250,7 +251,11 @@ describe("ctx.ui.invalidate", () => {
     // 别的组织的对话、不存在的对话
     await ctx.ui.invalidate({ orgId: c.orgId, conversationId: offConv, contribution: "tasks" });
     await ctx.ui.invalidate({ orgId: c.orgId, conversationId: CONV, contribution: "tasks" });
-    expect(debug).toHaveLength(4);
+    const sibling = await seed();
+    await withOrgScope(sibling.orgId, () =>
+      ctx.ui.invalidate({ orgId: c.orgId, conversationId: conv, contribution: "tasks" }),
+    );
+    expect(debug).toHaveLength(5);
     // 之后一条合法的刷新照常到达，且是唯一一条
     await ctx.ui.invalidate({ orgId: c.orgId, conversationId: conv, contribution: "tasks" });
     await waitFor(async () => got.length >= 1, 5000, "valid ui message");

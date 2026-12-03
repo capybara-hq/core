@@ -20,7 +20,7 @@ import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { migrateAll } from "../../src/kernel.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
-import { runConfig, startKernel } from "../helpers/runs.js";
+import { buildKernelWithConfig, runConfig } from "../helpers/runs.js";
 
 const fixture = fileURLToPath(new URL("../fixtures/plugins/db-identity/index.ts", import.meta.url));
 const bootstrap = await readFile(
@@ -128,7 +128,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
   });
 
   it("uses the shared login and closes pools after failed setup, reload, upgrade, disable and shutdown", async () => {
-    const app = await startKernel(
+    const app = await buildKernelWithConfig(
       runConfig(
         { pg: url, redis: redis.url },
         {
@@ -145,6 +145,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
         .execute(admin)
         .then((r) => r.rows);
     try {
+      await app.start();
       const host = app.app.get(ExtensionHost);
       const original = await sessions();
       expect(original).toHaveLength(1);

@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { truncateTables } from "../helpers/db.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
@@ -194,9 +195,9 @@ describe("GET event-sources", () => {
   });
 
   it("a source whose events() throws is left out of the list and refuses a trigger on it", async () => {
-    const { providers } = await k.app
-      .get(ExtensionPointDefaults)
-      .providersFor<TriggerSource>(orgId, "trigger-source");
+    const { providers } = await withOrgScope(orgId, () =>
+      k.app.get(ExtensionPointDefaults).providersFor<TriggerSource>(orgId, "trigger-source"),
+    );
     const impl = providers.find((p) => p.extension === PLUGIN)?.impl;
     if (!impl) throw new Error("fake-trigger-source does not serve the org");
     vi.spyOn(impl, "events").mockImplementation(() => {
@@ -474,9 +475,11 @@ describe("run now and trial runs", () => {
 
 describe("expiry", () => {
   it("the org's defaultExpiryDays applies to an event automation, on create and on PATCH", async () => {
-    await k.app
-      .get(OrgSettingsService)
-      .update(orgId, { automations: { defaultExpiryDays: 7 } }, ownerId);
+    await withOrgScope(orgId, () =>
+      k.app
+        .get(OrgSettingsService)
+        .update(orgId, { automations: { defaultExpiryDays: 7 } }, ownerId),
+    );
     const before = Date.now();
     const t = await createOk();
     expect(t.expiresAt).not.toBeNull();

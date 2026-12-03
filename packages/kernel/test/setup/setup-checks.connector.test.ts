@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { type KernelCheckArgs, SetupCheckRegistry } from "../../src/setup/setup-check-registry.js";
 import {
@@ -269,14 +270,17 @@ describe("setup guides for connectors", () => {
   const callOp = (id: string, input: unknown, accountId: string) => {
     const o = env.k.app.get(PlatformOperations).get(id);
     if (o === null) throw new Error(`no operation ${id}`);
-    return o.run(o.input.parse(input), {
+    const ctx = {
       orgId: env.orgId,
       actorAccountId: accountId,
       agentId: randomUUID(),
       conversationId: randomUUID(),
       runId: randomUUID(),
       signal: new AbortController().signal,
-    }) as Promise<Record<string, unknown>>;
+    };
+    return withOrgScope(ctx.orgId, () => o.run(o.input.parse(input), ctx)) as Promise<
+      Record<string, unknown>
+    >;
   };
 
   it("an org admin sees the admin guide with the connector, its check counts and page", async () => {

@@ -20,7 +20,7 @@ import { type AutomationInsert, AutomationStore } from "../../src/automations/st
 import type { Automation, TaskRun } from "../../src/automations/types.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { currentScope } from "../../src/infra/database/org-scope.js";
+import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -95,6 +95,10 @@ beforeEach(() => {
 });
 
 const scanner = () => k.app.get(AutomationScanJob);
+const runNow = (taskId: string) =>
+  withOrgScope(orgId, () =>
+    k.app.get(AutomationsService).runNow(orgId, ownerId, taskId, { trial: false }),
+  );
 
 /** A task every 5 minutes in UTC, due at the latest tick. */
 async function dueTask(over: Partial<AutomationInsert> = {}): Promise<Automation> {
@@ -208,9 +212,7 @@ describe("scheduled fires through the outbox", () => {
 
   it("run-now fires with the fast path disabled", async () => {
     const t = await dueTask({ nextRunAt: new Date(Date.now() + 86_400_000) });
-    const run = await k.app.get(AutomationsService).runNow(orgId, ownerId, t.id, {
-      trial: false,
-    });
+    const run = await runNow(t.id);
     await expectOwedOnly(run);
 
     const taskStore = k.app.get(AutomationStore);
@@ -272,9 +274,7 @@ describe("scheduled fires through the outbox", () => {
 
   it("a person's late run-now still runs", async () => {
     const t = await dueTask({ nextRunAt: new Date(Date.now() + 86_400_000) });
-    const run = await k.app.get(AutomationsService).runNow(orgId, ownerId, t.id, {
-      trial: false,
-    });
+    const run = await runNow(t.id);
     await db
       .updateTable("automation_runs")
       .set({ scheduled_for: new Date(Date.now() - 2 * 3_600_000) })
@@ -525,9 +525,7 @@ describe("scheduled fires through the outbox", () => {
     it("a run-now whose fire job fails for good before its claim is removed", async () => {
       const t = await dueTask({ nextRunAt: new Date(Date.now() + 86_400_000) });
       const before = Date.now();
-      const run = await k.app.get(AutomationsService).runNow(orgId, ownerId, t.id, {
-        trial: false,
-      });
+      const run = await runNow(t.id);
       const after = Date.now();
       const [unfired] = await owedSettles(run.id, true);
       expect(unfired?.job_id).toBe(automationSettleUnfiredJobId(run.id));

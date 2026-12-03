@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
@@ -285,18 +286,28 @@ describe("Platform operations", () => {
     if (o === null) throw new Error(`no operation ${id}`);
     return o;
   };
+  const inScope = <T>(id: string, ctx: OperationContext, call: () => T): T =>
+    "superAdmin" in op(id).authz
+      ? asPlatform(`Test super admin operation ${id}`, call)
+      : withOrgScope(ctx.orgId, call);
+
   const run = (id: string, input: unknown, ctx: OperationContext = ctxOf(rootId)) => {
     const o = op(id);
-    return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
+    return inScope(id, ctx, () => o.run(o.input.parse(input), ctx)).catch((e: unknown) => {
       throw toToolError(e, (code) => nextStepFor(o.errors, code, "superAdmin"));
     });
+  };
+
+  const precheck = (id: string, input: unknown, ctx = ctxOf(rootId)) => {
+    const o = op(id);
+    return inScope(id, ctx, () => o.precheck?.(o.input.parse(input), ctx));
   };
 
   /** The `ApiError` code a raw `op.run` rejects with. */
   const codeOf = async (id: string, input: unknown, ctx: OperationContext = ctxOf(rootId)) => {
     const o = op(id);
     try {
-      await o.run(o.input.parse(input), ctx);
+      await inScope(id, ctx, () => o.run(o.input.parse(input), ctx));
     } catch (e) {
       return (e as { code?: string }).code;
     }
@@ -335,11 +346,11 @@ describe("Platform operations", () => {
   });
 
   it("refuse an add (only a person widens), in the precheck and in the run", async () => {
-    const addOp = op("admin.org-network-allowance-add");
     for (const entry of ["widen.example", "169.254.169.254"]) {
-      expect(
-        await addOp.precheck?.(addOp.input.parse({ orgId, entry }), ctxOf(rootId)),
-      ).toMatchObject({ ok: false, code: "org.network_allowance_widen_not_allowed" });
+      expect(await precheck("admin.org-network-allowance-add", { orgId, entry })).toMatchObject({
+        ok: false,
+        code: "org.network_allowance_widen_not_allowed",
+      });
     }
     expect(await codeOf("admin.org-network-allowance-add", { orgId, entry: "widen.example" })).toBe(
       "org.network_allowance_widen_not_allowed",
@@ -350,15 +361,14 @@ describe("Platform operations", () => {
   });
 
   it("remove: precheck and run refuse a missing id and a missing org", async () => {
-    const removeOp = op("admin.org-network-allowance-remove");
     expect(
-      await removeOp.precheck?.(removeOp.input.parse({ orgId, id: randomUUID() }), ctxOf(rootId)),
+      await precheck("admin.org-network-allowance-remove", { orgId, id: randomUUID() }),
     ).toMatchObject({ ok: false, code: "org.network_allowance_not_found" });
     expect(await codeOf("admin.org-network-allowance-remove", { orgId, id: randomUUID() })).toBe(
       "org.network_allowance_not_found",
     );
     const unknown = { orgId: randomUUID(), id: randomUUID() };
-    expect(await removeOp.precheck?.(removeOp.input.parse(unknown), ctxOf(rootId))).toMatchObject({
+    expect(await precheck("admin.org-network-allowance-remove", unknown)).toMatchObject({
       ok: false,
       code: "org.not_found",
     });

@@ -362,7 +362,9 @@ describe("project knowledge at run start", () => {
     });
     expect(projectRoots(await run(convId, 1))[0]?.payload.unavailable).toBeUndefined();
     const projects = k.app.get(DeviceProjectsService);
-    await projects.remove(orgId, ownerId, ownerDevice, name);
+    const removeProject = () =>
+      withOrgScope(orgId, () => projects.remove(orgId, ownerId, ownerDevice, name));
+    await removeProject();
     const removed = projectRoots(await run(convId, 2));
     expect(removed).toHaveLength(2);
     expect(removed[1]?.payload).toEqual({
@@ -393,7 +395,7 @@ describe("project knowledge at run start", () => {
       .execute();
     expect(projectRoots(await run(convId, 3))).toHaveLength(2);
     // re-added with the same path: usable again
-    await projects.remove(orgId, ownerId, ownerDevice, name);
+    await removeProject();
     await db
       .insertInto("device_projects")
       .values({ device_id: ownerDevice, name, path: `/workspace/${dir}`, created_by: ownerId })

@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { ConversationEvent, EventPayload } from "../../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
-import { withOrgScope } from "../../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { LockedIntervalScheduler } from "../../../src/infra/schedule/locked-interval.js";
 import { RunAbort } from "../../../src/runtime/abort.js";
 import { RunDeletion } from "../../../src/runtime/run-deletion.js";
@@ -688,7 +688,13 @@ describe("a parent run that ends by itself leaves its background children runnin
     // the message waits for the run nobody runs, until the check fails it and starts the next
     expect(await runStatus(db, run.id)).toBe("running");
     await backdateRun(db, run.id);
-    expect((await k.app.get(RunOrphanCheck).check()).runningRepaired).toBe(1);
+    expect(
+      (
+        await asPlatform("Test the scheduled orphan check across organizations", () =>
+          k.app.get(RunOrphanCheck).check(),
+        )
+      ).runningRepaired,
+    ).toBe(1);
     expect(await runStatus(db, run.id)).toBe("failed");
     // the orphan's run_failed, then the new run's end
     await waitForTerminal(db, conv, 3, 30_000);

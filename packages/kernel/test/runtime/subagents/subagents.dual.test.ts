@@ -8,6 +8,7 @@ import type { ConversationEvent, EventPayload } from "../../../src/conversations
 import type { KernelSchemaDb } from "../../../src/db/kernel-schema.js";
 import { migrate } from "../../../src/db/migrator.js";
 import { createDb } from "../../../src/db/pool.js";
+import { asPlatform, withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { LockedIntervalScheduler } from "../../../src/infra/schedule/locked-interval.js";
 import { KERNEL_BUS } from "../../../src/infra/tokens.js";
 import { RUN_ORPHAN_CHECK_JOB, RunOrphanCheck } from "../../../src/runtime/run-orphan-check.job.js";
@@ -324,7 +325,11 @@ describe("sub-agents across two replicas", () => {
     // each child's terminal transaction owed its delivery; both replicas run the job body at once
     await Promise.all(
       [a, b].flatMap((k) =>
-        children.map((c) => processDeliverToParent(k.app.get(Waits), { childRunId: c.runId })),
+        children.map((c) =>
+          withOrgScope(orgId, () =>
+            processDeliverToParent(k.app.get(Waits), { childRunId: c.runId }),
+          ),
+        ),
       ),
     );
     await sleep(500);
@@ -364,8 +369,12 @@ describe("sub-agents across two replicas", () => {
     await backdateRun(db, child.runId);
     await subQueue.resume();
     const [ra, rb] = await Promise.all([
-      a.app.get(RunOrphanCheck).check(),
-      b.app.get(RunOrphanCheck).check(),
+      asPlatform("Test the scheduled orphan check across organizations", () =>
+        a.app.get(RunOrphanCheck).check(),
+      ),
+      asPlatform("Test the scheduled orphan check across organizations", () =>
+        b.app.get(RunOrphanCheck).check(),
+      ),
     ]);
     // the check's run lock is the tick's, not the call's: both may see the orphan; the owed row
     // and BullMQ keep one job per id, so the child still runs once

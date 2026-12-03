@@ -11,6 +11,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { planPersonFields } from "../../src/platform/person-fields.js";
@@ -105,9 +106,17 @@ const ctxOf = (over: Partial<OperationContext> = {}): OperationContext => ({
 });
 const run = (id: string, input: unknown, ctx = ctxOf()) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctx).catch((e: unknown) => {
+  return withOrgScope(ctx.orgId, () => o.run(o.input.parse(input), ctx)).catch((e: unknown) => {
     throw toToolError(e, (code) => nextStepFor(o.errors, code, "orgAdmin"));
   });
+};
+const precheck = (id: string, input: unknown, ctx = ctxOf()) => {
+  const o = op(id);
+  return withOrgScope(ctx.orgId, () => o.precheck?.(o.input.parse(input), ctx));
+};
+const personFields = (id: string, input: unknown, ctx = ctxOf()) => {
+  const o = op(id);
+  return withOrgScope(ctx.orgId, () => o.personFields?.(o.input.parse(input), ctx));
 };
 const audits = (action: string) =>
   db.selectFrom("audit_events").selectAll().where("action", "=", action).execute();
@@ -145,8 +154,7 @@ describe("channels.create", () => {
   });
 
   it("asks the app secret as a person field and refuses it in values", async () => {
-    const o = op("channels.create");
-    const target = await o.personFields?.(o.input.parse(input()), ctxOf());
+    const target = await personFields("channels.create", input());
     expect(target?.fields.map((f) => f.path)).toContain("appSecret");
     const plan = planPersonFields(target as NonNullable<typeof target>, {
       values: { appSecret: SECRET },
@@ -191,12 +199,11 @@ describe("channels.create refusals and mode fields", () => {
   });
 
   it("asks a secret the inbound mode requires without it being listed", async () => {
-    const o = op("channels.create");
     const asked = async (inboundMode?: string) => {
-      const t = await o.personFields?.(
-        o.input.parse({ ...base(), ...(inboundMode && { inboundMode }) }),
-        ctxOf(),
-      );
+      const t = await personFields("channels.create", {
+        ...base(),
+        ...(inboundMode && { inboundMode }),
+      });
       const plan = planPersonFields(t as NonNullable<typeof t>, {
         askPerson: [],
         clearSecrets: [],
@@ -209,9 +216,8 @@ describe("channels.create refusals and mode fields", () => {
   });
 
   it("refuses an unknown agent and a plugin that is off before the card", async () => {
-    const o = op("channels.create");
     const pre = (over: Record<string, unknown>) =>
-      o.precheck?.(o.input.parse({ ...base(), ...over }), ctxOf());
+      precheck("channels.create", { ...base(), ...over });
     expect(await pre({})).toEqual({ ok: true });
     expect(await pre({ agentId: "no-such-agent" })).toMatchObject({
       ok: false,
@@ -305,13 +311,15 @@ describe("channels.guide-ack with a setup guide", () => {
     await seedVersion(itemId, "1.1.0", "d");
 
     // a stale hash is refused before the card, the current one passes
-    const o = op("channels.guide-ack");
+    expect(await precheck("channels.guide-ack", { connectionId: id, hash: v1 })).toMatchObject({
+      ok: false,
+      code: "channel.guide_changed",
+    });
     expect(
-      await o.precheck?.(o.input.parse({ connectionId: id, hash: v1 }), ctxOf()),
-    ).toMatchObject({ ok: false, code: "channel.guide_changed" });
-    expect(
-      await o.precheck?.(o.input.parse({ connectionId: id, hash: hashOf("d", "b") }), ctxOf()),
-    ).toEqual({ ok: true });
+      await precheck("channels.guide-ack", { connectionId: id, hash: hashOf("d", "b") }),
+    ).toEqual({
+      ok: true,
+    });
     await expect(run("channels.guide-ack", { connectionId: id, hash: v1 })).rejects.toThrow(
       /review the new guide/,
     );

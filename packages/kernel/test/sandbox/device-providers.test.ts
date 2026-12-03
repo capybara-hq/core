@@ -13,6 +13,7 @@ import { ConversationDevices, NO_DEVICE } from "../../src/devices/conversation-d
 import { DEVICES_DEFAULT_PROVIDER_SETTING } from "../../src/devices/default-provider-setting.js";
 import { DeviceProviderSelection } from "../../src/devices/device-provider-selection.js";
 import { ApiError } from "../../src/errors.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -107,13 +108,17 @@ const setEnabled = (orgId: string, plugin: string, enabled: boolean) =>
   sql`INSERT INTO capybara.extension_org_configs (plugin, org_id, enabled)
     VALUES (${plugin}, ${orgId}, ${enabled})
     ON CONFLICT (plugin, org_id) DO UPDATE SET enabled = ${enabled}`.execute(raw);
-const names = async (orgId: string) => (await selection.onInOrg(orgId)).map((e) => e.plugin);
+const names = async (orgId: string) =>
+  (await withOrgScope(orgId, () => selection.onInOrg(orgId))).map((e) => e.plugin);
+const isOnInOrg = (orgId: string, provider: string) =>
+  withOrgScope(orgId, () => selection.isOnInOrg(orgId, provider));
+const defaultFor = (orgId: string) => withOrgScope(orgId, () => selection.defaultFor(orgId));
 const setPlatformDefault = (provider: string) =>
   sql`INSERT INTO capybara.deployment_settings (key, value)
     VALUES (${DEVICES_DEFAULT_PROVIDER_SETTING}, ${JSON.stringify({ provider })}::jsonb)
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`.execute(raw);
 const setOrgDefault = (orgId: string, provider: string | null) =>
-  settings.update(orgId, { deviceDefaultProvider: provider }, ownerId);
+  withOrgScope(orgId, () => settings.update(orgId, { deviceDefaultProvider: provider }, ownerId));
 
 describe("DeviceProviders and DeviceProviderSelection", () => {
   it("onInOrg lists the providers enabled in the org, in name order, never an in-process one", async () => {
@@ -130,8 +135,8 @@ describe("DeviceProviders and DeviceProviderSelection", () => {
     expect(await names(orgB)).toEqual(["device-fake-b"]);
     await setEnabled(orgA, "device-fake", false);
     expect(await names(orgA)).toEqual([]);
-    expect(await selection.isOnInOrg(orgB, "device-fake-b")).toBe(true);
-    expect(await selection.isOnInOrg(orgA, "device-fake")).toBe(false);
+    expect(await isOnInOrg(orgB, "device-fake-b")).toBe(true);
+    expect(await isOnInOrg(orgA, "device-fake")).toBe(false);
     await setEnabled(orgA, "device-fake", true);
     expect(await names(orgA)).toEqual(["device-fake"]);
   });
@@ -155,28 +160,28 @@ describe("DeviceProviders and DeviceProviderSelection", () => {
 
   it("defaultFor: org override wins; platform otherwise; a default not on in the org → undefined", async () => {
     await enableExtensions(raw, orgA, "device-fake", "device-fake-b");
-    expect(await selection.defaultFor(orgA)).toBeUndefined();
+    expect(await defaultFor(orgA)).toBeUndefined();
     await setPlatformDefault("device-fake");
-    expect((await selection.defaultFor(orgA))?.plugin).toBe("device-fake");
+    expect((await defaultFor(orgA))?.plugin).toBe("device-fake");
     await setOrgDefault(orgA, "device-fake-b");
-    expect((await selection.defaultFor(orgA))?.plugin).toBe("device-fake-b");
+    expect((await defaultFor(orgA))?.plugin).toBe("device-fake-b");
     // another org still follows the platform (it has the platform's provider on, so it resolves)
     await enableExtensions(raw, orgB, "device-fake");
-    expect((await selection.defaultFor(orgB))?.plugin).toBe("device-fake");
+    expect((await defaultFor(orgB))?.plugin).toBe("device-fake");
     // switched off in the org: none, not the platform's provider
     await setEnabled(orgA, "device-fake-b", false);
-    expect(await selection.defaultFor(orgA)).toBeUndefined();
+    expect(await defaultFor(orgA)).toBeUndefined();
     // clearing the override follows the platform again
     await setOrgDefault(orgA, null);
-    expect((await selection.defaultFor(orgA))?.plugin).toBe("device-fake");
+    expect((await defaultFor(orgA))?.plugin).toBe("device-fake");
   });
 
   it("defaultFor: a platform default that is unknown or not on in the org is none", async () => {
     await enableExtensions(raw, orgA, "device-fake-b");
     await setPlatformDefault("device-fake");
-    expect(await selection.defaultFor(orgA)).toBeUndefined();
+    expect(await defaultFor(orgA)).toBeUndefined();
     await setPlatformDefault("not-installed");
-    expect(await selection.defaultFor(orgA)).toBeUndefined();
+    expect(await defaultFor(orgA)).toBeUndefined();
   });
 });
 
@@ -192,33 +197,46 @@ describe("a device's use follows its own provider's org switch", () => {
       () => undefined,
       (e: unknown) => (e as { code?: string }).code,
     );
+  const usable = (orgId: string, device: string) =>
+    withOrgScope(orgId, () => k.app.get(DeviceAccess).usable(orgId, ownerId, device));
+  const available = (orgId: string, device: string) =>
+    withOrgScope(orgId, () => k.app.get(SandboxService).availableFor(device, orgId));
+  const reason = (orgId: string, conv?: string) =>
+    withOrgScope(orgId, () => k.app.get(ConversationDevices).unusableReason(orgId, conv));
+  const forTool = (orgId: string, conv: string) =>
+    withOrgScope(orgId, () => k.app.get(ConversationDevices).forTool(orgId, conv));
+  const listingReason = (orgId: string, conversationId?: string) =>
+    withOrgScope(orgId, () => {
+      const devices = k.app.get(ConversationDevices);
+      const sandbox = k.app.get(SandboxService);
+      return unavailableWhenNoSandbox({ devices, sandbox })({
+        orgId,
+        ...(conversationId === undefined ? {} : { conversationId }),
+      });
+    });
 
   it("provider switched on in one org only: org B's device unavailable, org A's works; a toggle flips it at once", async () => {
-    const access = k.app.get(DeviceAccess);
-    const sandbox = k.app.get(SandboxService);
     await enableExtensions(raw, orgA, "device-fake-b");
     const a = await deviceOn(orgA, "device-fake-b");
     const b = await deviceOn(orgB, "device-fake-b");
-    expect(await access.usable(orgA, ownerId, a)).toEqual({ id: a, provider: "device-fake-b" });
-    expect(await codeOf(access.usable(orgB, ownerId, b))).toBe("device.unavailable");
-    expect(await sandbox.availableFor(a, orgA)).toBe(true);
-    expect(await sandbox.availableFor(b, orgB)).toBe(false);
+    expect(await usable(orgA, a)).toEqual({ id: a, provider: "device-fake-b" });
+    expect(await codeOf(usable(orgB, b))).toBe("device.unavailable");
+    expect(await available(orgA, a)).toBe(true);
+    expect(await available(orgB, b)).toBe(false);
     // the other org's answer never leaks: a device is judged in its own org only
-    expect(await sandbox.availableFor(b, orgA)).toBe(false);
+    expect(await available(orgA, b)).toBe(false);
     await enableExtensions(raw, orgB, "device-fake-b");
-    expect(await access.usable(orgB, ownerId, b)).toEqual({ id: b, provider: "device-fake-b" });
+    expect(await usable(orgB, b)).toEqual({ id: b, provider: "device-fake-b" });
     await setEnabled(orgA, "device-fake-b", false);
-    expect(await codeOf(access.usable(orgA, ownerId, a))).toBe("device.unavailable");
-    expect(await sandbox.availableFor(a, orgA)).toBe(false);
+    expect(await codeOf(usable(orgA, a))).toBe("device.unavailable");
+    expect(await available(orgA, a)).toBe(false);
   });
 
   it("a device of one provider is never served by another provider that is on", async () => {
     await enableExtensions(raw, orgA, "device-fake");
     const b = await deviceOn(orgA, "device-fake-b");
-    expect(await codeOf(k.app.get(DeviceAccess).usable(orgA, ownerId, b))).toBe(
-      "device.unavailable",
-    );
-    expect(await k.app.get(SandboxService).availableFor(b, orgA)).toBe(false);
+    expect(await codeOf(usable(orgA, b))).toBe("device.unavailable");
+    expect(await available(orgA, b)).toBe(false);
   });
 
   it("the tool listing says the bound device's provider is off, not that no provider is on", async () => {
@@ -231,23 +249,17 @@ describe("a device's use follows its own provider's org switch", () => {
     const conv = randomUUID();
     await sql`INSERT INTO capybara.conversations (id, org_id, agent_id, account_id, device_id)
       VALUES (${conv}, ${orgA}, ${agentId}, ${ownerId}, ${dev})`.execute(raw);
-    const devices = k.app.get(ConversationDevices);
-    const listing = unavailableWhenNoSandbox({ devices } as never);
-    expect(await devices.unusableReason(orgA, conv)).toBeNull();
-    expect(await listing({ orgId: orgA, conversationId: conv })).toBeNull();
+    expect(await reason(orgA, conv)).toBeNull();
+    expect(await listingReason(orgA, conv)).toBeNull();
     await setEnabled(orgA, "device-fake-b", false);
-    expect(await devices.unusableReason(orgA, conv)).toBe("provider-off");
-    expect(await listing({ orgId: orgA, conversationId: conv })).toBe(
-      ENV_UNAVAILABLE_TEXT.slice(0, -1),
-    );
+    expect(await reason(orgA, conv)).toBe("provider-off");
+    expect(await listingReason(orgA, conv)).toBe(ENV_UNAVAILABLE_TEXT.slice(0, -1));
     // without a conversation, a provider is still on in the org
-    expect(await devices.unusableReason(orgA)).toBeNull();
+    expect(await reason(orgA)).toBeNull();
     // nothing on at all: no provider is on in the org
     await setEnabled(orgA, "device-fake", false);
-    expect(await devices.unusableReason(orgA)).toBe("none");
-    expect(await listing({ orgId: orgA })).toMatch(
-      /^No device provider is on in this organization/,
-    );
+    expect(await reason(orgA)).toBe("none");
+    expect(await listingReason(orgA)).toMatch(/^No device provider is on in this organization/);
   });
 
   it("providers on but no default device and no default provider: no device, not no provider", async () => {
@@ -258,33 +270,31 @@ describe("a device's use follows its own provider's org switch", () => {
     const conv = randomUUID();
     await sql`INSERT INTO capybara.conversations (id, org_id, agent_id, account_id, device_id)
       VALUES (${conv}, ${orgA}, ${agentId}, ${ownerId}, NULL)`.execute(raw);
-    const devices = k.app.get(ConversationDevices);
-    const listing = unavailableWhenNoSandbox({ devices } as never);
-    expect(await devices.unusableReason(orgA, conv)).toBe("no-device");
-    expect(await listing({ orgId: orgA, conversationId: conv })).toBe(NO_DEVICE_TEXT.slice(0, -1));
+    expect(await reason(orgA, conv)).toBe("no-device");
+    expect(await listingReason(orgA, conv)).toBe(NO_DEVICE_TEXT.slice(0, -1));
     // a tool call finds nothing to bind: the same reason, mapped to the same text
-    const err = await devices.forTool(orgA, conv).catch((e: unknown) => e);
+    const err = await forTool(orgA, conv).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).code).toBe("sandbox.unavailable");
     expect((err as ApiError).details).toEqual([{ reason: NO_DEVICE }]);
     expect((mapSandboxError(err, undefined) as Error).message).toBe(NO_DEVICE_TEXT);
     // with a default provider the default device can be made: usable
     await setOrgDefault(orgA, "device-fake");
-    expect(await devices.unusableReason(orgA, conv)).toBeNull();
+    expect(await reason(orgA, conv)).toBeNull();
     // every provider off: no provider is on, said as such
     await setOrgDefault(orgA, null);
     await setEnabled(orgA, "device-fake", false);
     await setEnabled(orgA, "device-fake-b", false);
-    expect(await devices.unusableReason(orgA, conv)).toBe("none");
-    expect(await devices.forTool(orgA, conv).catch((e: ApiError) => e.details)).toBeUndefined();
+    expect(await reason(orgA, conv)).toBe("none");
+    expect(await forTool(orgA, conv).catch((e: ApiError) => e.details)).toBeUndefined();
   });
 
   it("isOnInOrg: an in-process provider is on in every org while registered (no catalog item, no org switch)", async () => {
     providers.register({ plugin: IN_PROCESS, version: "in-process-test", impl: {} as never });
     expect(await names(orgA)).toEqual([]);
-    expect(await selection.isOnInOrg(orgA, IN_PROCESS)).toBe(true);
-    expect(await selection.isOnInOrg(orgB, IN_PROCESS)).toBe(true);
-    expect(await selection.isOnInOrg(orgA, "@not-registered")).toBe(false);
+    expect(await isOnInOrg(orgA, IN_PROCESS)).toBe(true);
+    expect(await isOnInOrg(orgB, IN_PROCESS)).toBe(true);
+    expect(await isOnInOrg(orgA, "@not-registered")).toBe(false);
     // and still never listed among the org's providers
     expect(await names(orgA)).toEqual([]);
   });

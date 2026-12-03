@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { CatalogScopeService } from "../../src/catalog/catalog-scope.service.js";
 import { createOrg, waitFor } from "../helpers/runs.js";
 import {
   importSkill,
@@ -401,7 +400,15 @@ describe("share gate", () => {
     expect(cOn.statusCode, cOn.body).toBe(200);
     // org C sees it before
     expect((await orgCatalog(orgC, env.root)).map((i) => i.id)).toContain(itemId);
-    await env.k.app.get(CatalogScopeService).setShareable(itemId, false);
+    const unshare = (orgId: string, req: typeof env.root) =>
+      req({
+        method: "PUT",
+        url: `/api/v1/orgs/${orgId}/owned-plugins/${itemId}/shareable`,
+        payload: { shareable: false },
+      });
+    expect(errorOf(await unshare(env.orgId, env.boss))).toEqual([404, "catalog.item_not_found"]);
+    const off = await unshare(orgA, env.root);
+    expect(off.statusCode, off.body).toBe(204);
 
     const item = await env.db
       .selectFrom("catalog_items")

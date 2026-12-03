@@ -12,7 +12,12 @@ import { KERNEL_MIGRATIONS_DIR, KERNEL_SCHEMA } from "../src/kernel.js";
 import { createLogger, type KernelLogger } from "../src/log.js";
 import { SLOW_GATES_KEY, type SlowGates } from "./fixtures/plugins/slow/index.js";
 import { SSE_HOLD_KEY } from "./fixtures/plugins/sse-hold/index.js";
-import { buildKernel, type TestKernel, type TestKernelOptions } from "./helpers/runs.js";
+import {
+  buildKernel,
+  buildKernelWithConfig,
+  type TestKernel,
+  type TestKernelOptions,
+} from "./helpers/runs.js";
 
 let pgc: TestContainer;
 let rd: TestContainer;
@@ -99,8 +104,8 @@ async function enqueueJobber(data: Record<string, unknown>): Promise<void> {
   }
 }
 
-async function pgKernelConnections(): Promise<number> {
-  const c = new pg.Client({ connectionString: pgc.url });
+async function pgKernelConnections(url = pgc.url): Promise<number> {
+  const c = new pg.Client({ connectionString: url });
   await c.connect();
   try {
     const r = await c.query<{ n: number }>(
@@ -117,11 +122,12 @@ async function pgKernelConnections(): Promise<number> {
  * stop() 返回后该库不得残留 capybara-kernel 连接（迁移会话已结束），start() reject。
  */
 async function stopDuringMigration(schema: string, config: KernelConfig): Promise<void> {
-  const holder = new pg.Client({ connectionString: pgc.url });
+  const holder = new pg.Client({ connectionString: config.db.url });
   await holder.connect();
   try {
     await holder.query("select pg_advisory_lock(hashtext($1))", [`capybara-migrate:${schema}`]);
-    const k = await kernel(config);
+    const k = await (schema === "capybara" ? buildKernelWithConfig(config) : buildKernel(config));
+    kernels.push(k);
     const starting = k.start();
     starting.catch(() => {});
     const waiting = await waitFor(async () => {
@@ -132,7 +138,9 @@ async function stopDuringMigration(schema: string, config: KernelConfig): Promis
     });
     expect(waiting).toBe(true);
     await k.close();
-    expect(await waitFor(async () => (await pgKernelConnections()) === 0, 1_000, 20)).toBe(true);
+    expect(
+      await waitFor(async () => (await pgKernelConnections(config.db.url)) === 0, 1_000, 20),
+    ).toBe(true);
     await expect(starting).rejects.toThrow();
   } finally {
     await holder.end();
@@ -233,7 +241,13 @@ describe("插件生命周期", () => {
   });
 
   it("stop during kernel migration ends the migration session", async () => {
-    await stopDuringMigration("capybara", cfg());
+    const legacy = await startTestPostgres();
+    try {
+      await migrate(legacy.url, { schema: KERNEL_SCHEMA, dir: KERNEL_MIGRATIONS_DIR });
+      await stopDuringMigration("capybara", cfg({ db: { url: legacy.url, poolMax: 3 } }));
+    } finally {
+      await legacy.stop();
+    }
   });
 
   it("stop during plugin migration ends the migration session", async () => {
@@ -335,9 +349,10 @@ describe("超时", () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const port = (server.address() as { port: number }).port;
     try {
-      const k = await kernel(
+      const k = await buildKernelWithConfig(
         cfg({ db: { url: `postgres://u:p@127.0.0.1:${port}/db`, connectTimeoutMs: 500 } }),
       );
+      kernels.push(k);
       const t0 = Date.now();
       const outcome = await Promise.race([
         k.start().then(

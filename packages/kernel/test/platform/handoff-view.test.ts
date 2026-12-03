@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type ConversationEvent, ToolViewSchema } from "../../src/conversations/events.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { PLATFORM_EXCLUSIONS } from "../../src/platform/exclusions.js";
 import {
   defineOperation,
@@ -231,9 +232,9 @@ describe("handoff views", () => {
     expect(created.statusCode, created.body).toBe(201);
     const id = (created.json() as { connector: { id: string } }).connector.id;
     const o = op("connectors.connect");
-    await expect(o.run(o.input.parse({ connectorId: id }), ctxOf())).rejects.toMatchObject({
-      code: "validation_failed",
-    });
+    await expect(
+      withOrgScope(env.orgId, () => o.run(o.input.parse({ connectorId: id }), ctxOf())),
+    ).rejects.toMatchObject({ code: "validation_failed" });
   });
 
   it("a link card: the view on the result and its path in the text as reviewUrl", async () => {

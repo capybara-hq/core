@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -351,45 +352,50 @@ describe("双副本测试工具：进程与解析", { timeout: 60_000 }, () => {
     }
   });
 
-  it("父进程被 SIGKILL 后两个副本自行退出，不留孤儿", async () => {
+  it("both replicas exit after their parent is killed with SIGKILL", async () => {
     const rd = await startTestRedis();
     let parent: ReturnType<typeof spawn> | undefined;
     let pids: number[] = [];
     try {
-      parent = spawn(
-        process.execPath,
-        [
-          ...runnerArgv("x.ts").slice(0, 3),
-          fileURLToPath(new URL("./fixtures/orphan-parent.ts", import.meta.url)),
-        ],
-        {
-          stdio: ["ignore", "pipe", "inherit"],
-          env: { ...process.env, TEST_PG_URL: pgc.url, TEST_REDIS_URL: rd.url },
-        },
-      );
-      let out = "";
-      parent.stdout?.on("data", (b) => {
-        out += b;
+      const parentPath = fileURLToPath(new URL("./fixtures/orphan-parent.ts", import.meta.url));
+      parent = spawn(process.execPath, runnerArgv(parentPath), {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: runnerEnv(parentPath, {
+          ...process.env,
+          TEST_PG_URL: pgc.url,
+          TEST_REDIS_URL: rd.url,
+        }),
       });
-      const p = parent;
-      await new Promise((r) => p.once("exit", r));
-      pids = JSON.parse(out.trim().split("\n").pop() as string) as number[];
+      let stdout = "";
+      let stderr = "";
+      parent.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+        stdout += chunk;
+      });
+      parent.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+        stderr += chunk;
+      });
+      const [code, signal] = await once(parent, "close");
+      const diagnostic = `Orphan parent exited with code ${code}, signal ${signal}\n${stderr}`;
+      expect(signal, diagnostic).toBe("SIGKILL");
+      const lastLine = stdout.trim().split("\n").at(-1) ?? "";
+      expect(lastLine, diagnostic).toMatch(/^\[\d+,\d+\]$/);
+      pids = JSON.parse(lastLine) as number[];
       expect(pids).toHaveLength(2);
       const deadline = Date.now() + 20_000;
       while (pids.some(alive) && Date.now() < deadline)
         await new Promise((r) => setTimeout(r, 200));
       expect(pids.filter(alive)).toEqual([]);
     } finally {
-      // 失败时也不在 CI 留下残留进程
+      // Clean up any remaining processes after a failed assertion.
       for (const pid of [...pids, parent?.pid]) {
         if (pid === undefined) continue;
         try {
           process.kill(pid, "SIGKILL");
         } catch {
-          // 已退出
+          // The process already exited.
         }
       }
       await rd.stop();
     }
-  }, 60_000);
+  });
 });

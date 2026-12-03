@@ -67,9 +67,10 @@ async function migrationFiles(dir: string) {
 }
 
 // Use the effective login on the actual connection, including when a URL sets a role.
+// Roles are cluster-wide, so the schema owner in this database identifies a split installation.
 const kernelMigrationPrivileges = `
   select pg_catalog.has_database_privilege(current_user, current_database(), 'CREATE') as can_create,
-         exists (select from pg_catalog.pg_roles where rolname = 'capybara_owner') as has_owner_role,
+         coalesce(n.nspowner = pg_catalog.to_regrole('capybara_owner'), false) as split_identity,
          current_user = pg_catalog.pg_get_userbyid(n.nspowner) as owns_schema
     from (values ('capybara'::name)) as target(schema_name)
     left join pg_catalog.pg_namespace n on n.nspname = target.schema_name
@@ -77,7 +78,7 @@ const kernelMigrationPrivileges = `
 
 type KernelMigrationPrivileges = {
   can_create: boolean;
-  has_owner_role: boolean;
+  split_identity: boolean;
   owns_schema: boolean | null;
 };
 
@@ -86,7 +87,7 @@ export async function canMigrateKernel(db: QueryExecutorProvider): Promise<boole
     rows: [privileges],
   } = await sql.raw<KernelMigrationPrivileges>(kernelMigrationPrivileges).execute(db);
   if (privileges === undefined) throw new Error("Could not read kernel migration privileges");
-  return privileges.can_create && (privileges.owns_schema ?? !privileges.has_owner_role);
+  return privileges.can_create && (privileges.owns_schema ?? true);
 }
 
 const migrateHint =
@@ -222,7 +223,7 @@ export async function migrate(
       const {
         rows: [privileges],
       } = await client.query<KernelMigrationPrivileges>(kernelMigrationPrivileges);
-      if (privileges?.has_owner_role && !privileges.owns_schema) {
+      if (privileges?.split_identity && !privileges.owns_schema) {
         throw new Error(`The migration login must own the capybara schema. ${migrateHint}`);
       }
     }

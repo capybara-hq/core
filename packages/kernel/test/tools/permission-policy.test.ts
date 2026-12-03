@@ -62,6 +62,16 @@ const fixture = (
   staged = false,
 ) => permissionFixture(k, raw, toolKey, input, staged);
 
+const commandForCall = ({
+  orgId,
+  runId,
+  callId,
+}: {
+  orgId: string;
+  runId: string;
+  callId: string;
+}) => withOrgScope(orgId, () => k.app.get(ApprovalsService).commandForCall(runId, callId));
+
 it("actual pipeline started event admits staged native operation", async () => {
   const f = await fixture();
   await withOrgScope(f.orgId, () =>
@@ -122,7 +132,7 @@ it.each(["Write", "Edit"])(
       ),
     );
     expect(result.kind).toBe("suspended");
-    const approval = await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId);
+    const approval = await commandForCall(f);
     expect(approval?.command).toMatchObject({
       permissionScope: {
         writeDirectories: ["/outside/reports"],
@@ -151,7 +161,7 @@ it.each(["request-approval", "approve-for-me"] as const)(
     );
     expect(result.kind).toBe("suspended");
     expect(f.effects()).toBe(0);
-    const ask = await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId);
+    const ask = await commandForCall(f);
     expect(ask?.status).toBe("pending");
     // the consent ask proposes no reach: approved, the call would run under the base scope
     expect(ask?.command?.permissionCandidate).toBeUndefined();
@@ -174,7 +184,7 @@ it.each(["Write", "Edit"])(
         () => k.app.get(ToolPipeline).runStep(f.ctx),
       ),
     );
-    const approval = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
+    const approval = (await commandForCall(f))!;
     await withOrgScope(f.orgId, () =>
       k.app
         .get(ApprovalsService)
@@ -288,16 +298,14 @@ it("root change atomically supersedes pending discretionary cards and owes reche
       () => k.app.get(ToolPipeline).runStep(f.ctx),
     ),
   );
-  const approval = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
+  const approval = (await commandForCall(f))!;
   await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "approve-for-me",
       expectedRevision: 0,
     }),
   );
-  expect((await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))?.status).toBe(
-    "superseded",
-  );
+  expect((await commandForCall(f))?.status).toBe("superseded");
   expect(
     await f.db
       .selectFrom("outbox")
@@ -440,7 +448,7 @@ it.each(["allow", "ask", "deny"] as const)(
     } else {
       expect(f.effects()).toBe(0);
       if (decision === "ask") {
-        const ask = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
+        const ask = (await commandForCall(f))!;
         expect(ask.command?.permissionCandidate).toEqual(candidate);
         await withOrgScope(f.orgId, () =>
           k.app
@@ -481,7 +489,7 @@ it.each(["request-approval", "approve-for-me"] as const)(
     );
     expect(result.kind).not.toBe("suspended");
     expect(review).not.toHaveBeenCalled();
-    expect(await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId)).toBeFalsy();
+    expect(await commandForCall(f)).toBeFalsy();
     expect(f.effects()).toBe(0);
     const payload = (
       await f.db
@@ -547,7 +555,7 @@ it("owner refuses a directory proposal for file-only intent without lending pare
       ),
     );
   await run();
-  const ask = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
+  const ask = (await commandForCall(f))!;
   expect(ask.command?.permissionScope?.writeDirectories).toEqual(["/outside/reports"]);
   await withOrgScope(f.orgId, () =>
     k.app.get(ApprovalsService).decide(f.orgId, ask.id, f.accountId, {
@@ -704,9 +712,7 @@ it("transition rollback preserves revision, pending decision, audit and outbox",
         .executeTakeFirst()
     )?.permission_revision,
   ).toBe(0);
-  expect((await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))?.status).toBe(
-    "pending",
-  );
+  expect((await commandForCall(f))?.status).toBe("pending");
   expect(
     await f.db
       .selectFrom("conversation_events")
@@ -754,7 +760,7 @@ it.each([
     ),
   );
   expect(f.effects()).toBe(command === "rm -rf /" ? 0 : 1);
-  expect(await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId)).toBeNull();
+  expect(await commandForCall(f)).toBeNull();
 });
 it("Full retains mandatory tool ask ahead of the staged discretionary branch", async () => {
   const f = await fixture("Bash", { command: "python generated.py" }, true);
@@ -825,7 +831,7 @@ it.each([
     expect(result.kind).toBe("done");
     expect(f.effects()).toBe(1);
     expect(chat).not.toHaveBeenCalled();
-    expect(await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId)).toBeNull();
+    expect(await commandForCall(f)).toBeNull();
     expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toEqual([]);
     expect(f.scopes[0]?.filesystem).toEqual({
       kind: "scoped",
@@ -1125,7 +1131,7 @@ it("Full access: an outside directory is auto-granted once, recorded, audited an
   expect(result.kind).toBe("done");
   // the fixed denies still ran first; nobody was asked
   expect(review).toHaveBeenCalledTimes(1);
-  expect(await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId)).toBeNull();
+  expect(await commandForCall(f)).toBeNull();
   const grants = await f.db.selectFrom("permission_call_grants").selectAll().execute();
   expect(grants).toHaveLength(1);
   expect(grants[0]).toMatchObject({

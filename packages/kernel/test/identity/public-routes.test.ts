@@ -9,6 +9,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import type { KernelHttpApp } from "../../src/http/app.js";
 import { KernelLifecycle } from "../../src/lifecycle/kernel-lifecycle.js";
 import { createLogger } from "../../src/log.js";
+import { prepareRlsTestConfig } from "../helpers/runs.js";
 
 /**
  * 公开路由清单（`METHOD /path`）：不带凭据也不会得到 401 `auth.required` 的路由。
@@ -109,13 +110,15 @@ beforeAll(async () => {
   // The kernel application itself (every role: the API, and the gateway's webhook route), with the
   // probe as an application interceptor
   app = await createKernelApp(
-    KernelConfigSchema.parse({
-      db: { url: pgc.url },
-      redis: { url: rd.url },
-      masterKey,
-      marketplaces: { official: { enabled: false } },
-      http: { port: 0 },
-    }),
+    await prepareRlsTestConfig(
+      KernelConfigSchema.parse({
+        db: { url: pgc.url },
+        redis: { url: rd.url },
+        masterKey,
+        marketplaces: { official: { enabled: false } },
+        http: { port: 0 },
+      }),
+    ),
     {
       env: {},
       logger: createLogger("error", { write: () => {} }),

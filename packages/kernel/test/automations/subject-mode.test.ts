@@ -387,9 +387,11 @@ describe("subject mode", () => {
 
   it("event run is unattended with the automation's unattended_ask override", async () => {
     scriptRules([]);
-    await k.app
-      .get(OrgSettingsService)
-      .update(orgId, { automations: { unattendedAsk: "fail" } }, ownerId);
+    await withOrgScope(orgId, () =>
+      k.app
+        .get(OrgSettingsService)
+        .update(orgId, { automations: { unattendedAsk: "fail" } }, ownerId),
+    );
     const config = k.app.get(KernelConfigService);
     expect((await readAutomationSettings(db, config, orgId)).unattendedAsk).toBe("fail");
 

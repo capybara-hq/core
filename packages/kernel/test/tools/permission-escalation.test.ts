@@ -8,7 +8,7 @@ import { EventLog } from "../../src/conversations/event-log.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { createDb } from "../../src/db/pool.js";
 import { SettingsService } from "../../src/identity/settings.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   runOutsideTransaction,
   TransactionHost,
@@ -146,12 +146,15 @@ async function escalated(
   return { ...f, step, results, nextCall };
 }
 
+const commandForCall = (orgId: string, call: { runId: string; callId: string }) =>
+  withOrgScope(orgId, () => k.app.get(ApprovalsService).commandForCall(call.runId, call.callId));
+
 it("Request approval asks the person with the command, cwd and justification; the approval runs this call outside the sandbox and the next call inside it", async () => {
   const f = await escalated("request-approval");
   const review = vi.spyOn(k.app.get(CommandReviewService), "review");
   expect((await f.step()).kind).toBe("suspended");
   expect(f.effects()).toBe(0);
-  const ask = await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId);
+  const ask = await commandForCall(f.orgId, f);
   expect(ask?.status).toBe("pending");
   expect(ask?.scopes).toEqual(["once"]);
   expect(ask?.command).toMatchObject({
@@ -208,7 +211,7 @@ it("Request approval asks the person with the command, cwd and justification; th
 it("an approved escalation is bound to its call: a changed input never matches the grant", async () => {
   const f = await escalated("request-approval");
   await f.step();
-  const ask = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
+  const ask = (await commandForCall(f.orgId, f))!;
   await withOrgScope(f.orgId, () =>
     k.app
       .get(ApprovalsService)
@@ -298,7 +301,7 @@ it.each(["deny", "ask"] as const)(
       expect((await f.results())[0]).toMatchObject({ isError: true });
     } else {
       expect(result.kind).toBe("suspended");
-      const ask = await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId);
+      const ask = await commandForCall(f.orgId, f);
       expect(ask?.command?.escalation).toEqual({ justification: JUSTIFICATION });
     }
   },
@@ -308,7 +311,7 @@ it("a fixed deny stays a deny for an escalated command", async () => {
   const f = await escalated("request-approval", { ...ESCALATED, command: "rm -rf /" });
   await f.step();
   expect(f.effects()).toBe(0);
-  expect(await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId)).toBeNull();
+  expect(await commandForCall(f.orgId, f)).toBeNull();
   expect((await f.results())[0]).toMatchObject({ isError: true });
 });
 
@@ -321,7 +324,7 @@ it("Full access auto-grants the escalation: one grant, its event and audit row, 
   await f.step();
   expect(f.effects()).toBe(1);
   expect(f.scopes[0]).toMatchObject({ filesystem: { kind: "device" } });
-  expect(await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId)).toBeNull();
+  expect(await commandForCall(f.orgId, f)).toBeNull();
   // the fixed denies were evaluated first, with the profile
   for (const [input] of review.mock.calls) expect(input.permissionProfile).toBe("full-access");
   const grants = await f.db.selectFrom("permission_call_grants").selectAll().execute();
@@ -426,7 +429,7 @@ it("Full access: a sub-agent's escalation goes to the review model, never auto-g
       .where("action", "=", "permission.crossing_auto_granted")
       .execute(),
   ).toEqual([]);
-  const ask = await k.app.get(ApprovalsService).commandForCall(child.runId, child.callId);
+  const ask = await commandForCall(f.orgId, child);
   expect(ask).toMatchObject({ status: "pending", requestedFor: f.accountId, scopes: ["once"] });
   expect(ask?.command?.escalation).toEqual({ justification: JUSTIFICATION });
 });
@@ -450,12 +453,14 @@ it.each(["request-approval", "approve-for-me"] as const)(
   "%s: an org that turned running outside the sandbox off refuses the escalation, naming the org admin",
   async (profile) => {
     const f = await escalated(profile);
-    await k.app.get(OrgSettingsService).update(f.orgId, { outsideSandbox: "off" }, f.accountId);
+    await withOrgScope(f.orgId, () =>
+      k.app.get(OrgSettingsService).update(f.orgId, { outsideSandbox: "off" }, f.accountId),
+    );
     const review = vi.spyOn(k.app.get(CommandReviewService), "review");
     await f.step();
     expect(f.effects()).toBe(0);
     expect(review).not.toHaveBeenCalled();
-    expect(await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId)).toBeNull();
+    expect(await commandForCall(f.orgId, f)).toBeNull();
     const [result] = await f.results();
     expect(result?.isError).toBe(true);
     expect(JSON.stringify(result?.content)).toMatch(
@@ -478,7 +483,7 @@ it("an unattended run cannot escalate", async () => {
   await f.step();
   expect(f.effects()).toBe(0);
   expect(review).not.toHaveBeenCalled();
-  expect(await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId)).toBeNull();
+  expect(await commandForCall(f.orgId, f)).toBeNull();
   expect(JSON.stringify((await f.results())[0]?.content)).toMatch(/unattended run/);
 });
 
@@ -534,7 +539,9 @@ async function platformFull(permission: "off" | "allowed") {
     displayName: "Admin",
     superAdmin: true,
   });
-  await k.app.get(SettingsService).update({ devicesOutsideSandbox: { permission } }, admin.id);
+  await asPlatform("Set the platform outside-sandbox permission", () =>
+    k.app.get(SettingsService).update({ devicesOutsideSandbox: { permission } }, admin.id),
+  );
 }
 
 it("a background escalation discloses that it keeps running outside the sandbox, at most its deadline", async () => {
@@ -545,7 +552,7 @@ it("a background escalation discloses that it keeps running outside the sandbox,
   });
   await f.step();
   expect(f.effects()).toBe(0);
-  const ask = await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId);
+  const ask = await commandForCall(f.orgId, f);
   expect(ask?.command?.escalation).toEqual({
     justification: JUSTIFICATION,
     background: true,
@@ -568,7 +575,7 @@ it("a background escalation discloses that it keeps running outside the sandbox,
 it("a second escalated call with the same command but another callId asks again", async () => {
   const f = await escalated("request-approval");
   await f.step();
-  const first = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
+  const first = (await commandForCall(f.orgId, f))!;
   await withOrgScope(f.orgId, () =>
     k.app
       .get(ApprovalsService)
@@ -612,7 +619,7 @@ it.each(["approve-for-me", "request-approval"] as const)(
     if (profile === "approve-for-me") reviewAllows();
     else {
       await f.step();
-      const ask = (await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId))!;
+      const ask = (await commandForCall(f.orgId, f))!;
       await withOrgScope(f.orgId, () =>
         k.app
           .get(ApprovalsService)
@@ -660,7 +667,7 @@ describe.each([true, false])(
       if (outsideSandbox) {
         // asked: the person decides this call
         expect(step.kind).toBe("suspended");
-        const ask = await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId);
+        const ask = await commandForCall(f.orgId, f);
         expect(ask?.command).toMatchObject({ escalation: { justification: JUSTIFICATION } });
         return;
       }
@@ -731,7 +738,7 @@ describe.each([true, false])(
           .where("source", "=", "full-access")
           .execute(),
       ).toEqual([]);
-      expect(await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId)).toMatchObject({
+      expect(await commandForCall(f.orgId, f)).toMatchObject({
         status: "pending",
       });
     });
@@ -827,7 +834,7 @@ describe("Full chosen before any support is known", () => {
         .where("source", "=", "full-access")
         .execute(),
     ).toEqual([]);
-    expect(await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId)).toMatchObject({
+    expect(await commandForCall(f.orgId, f)).toMatchObject({
       status: "pending",
     });
   });
@@ -944,7 +951,9 @@ it.each(["org", "platform"] as const)(
     f.setEffectHook(async (scope, method) => {
       if (method !== "exec" || scope.filesystem.kind !== "device") return;
       if (writer === "org")
-        await k.app.get(OrgSettingsService).update(f.orgId, { outsideSandbox: "off" }, f.accountId);
+        await withOrgScope(f.orgId, () =>
+          k.app.get(OrgSettingsService).update(f.orgId, { outsideSandbox: "off" }, f.accountId),
+        );
       else await platformFull("off");
       revokedWhileRunning = (await intentsOf(f)).map((i) => i.state);
     });
@@ -985,7 +994,7 @@ it("another member's run in the owner's conversation never escalates on the owne
     ),
   );
   expect(f.effects()).toBe(0);
-  expect(await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId)).toBeNull();
+  expect(await commandForCall(f.orgId, f)).toBeNull();
   expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toEqual([]);
   expect((await f.results())[0]?.isError).toBe(true);
 });
@@ -1068,7 +1077,7 @@ it("a sub-agent's escalation asks the owner, in the root's permission context", 
   const result = await child.step();
   expect(result.kind).toBe("suspended");
   expect(f.effects()).toBe(0);
-  const ask = await k.app.get(ApprovalsService).commandForCall(child.runId, child.callId);
+  const ask = await commandForCall(f.orgId, child);
   expect(ask).toMatchObject({ status: "pending", requestedFor: f.accountId, scopes: ["once"] });
   expect(ask?.command?.escalation).toEqual({ justification: JUSTIFICATION });
   expect(ask?.command?.permissionCandidate?.binding).toMatchObject({
@@ -1138,7 +1147,7 @@ it("Full access: an escalation carrying a credential consent goes to the review 
       .where("action", "=", "permission.crossing_auto_granted")
       .execute(),
   ).toEqual([]);
-  const ask = await k.app.get(ApprovalsService).commandForCall(f.runId, f.callId);
+  const ask = await commandForCall(f.orgId, f);
   expect(ask?.status).toBe("pending");
   expect(ask?.command?.rule).toBe("ask.ssh");
 });

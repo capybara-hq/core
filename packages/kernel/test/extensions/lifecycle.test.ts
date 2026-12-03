@@ -14,6 +14,7 @@ import { ExtensionHost } from "../../src/extensions/host.js";
 import type { ExtensionInstance } from "../../src/extensions/instance.js";
 import { readExtensionPackage } from "../../src/extensions/package.js";
 import { ReplicaStatusStore } from "../../src/extensions/sources.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_BUS } from "../../src/infra/tokens.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
@@ -688,22 +689,24 @@ describe("插件生命周期（单副本，不重启）", () => {
 
 describe("policy hooks across upgrade and disable (M-1, N-2)", () => {
   const run = (input: Record<string, unknown>) =>
-    k.app.get(ExtensionHost).hooks.run(
-      "tool.preExecute",
-      {
-        orgId,
-        accountId: "acc-1",
-        agentId: "agent-1",
-        agentVersion: 1,
-        conversationId: "conv-1",
-        runId: "run-1",
-        step: 1,
-        callId: "call-1",
-        toolKey: "mcp__x__y",
-        specHash: "h",
-        input,
-      },
-      new AbortController().signal,
+    withOrgScope(orgId, () =>
+      k.app.get(ExtensionHost).hooks.run(
+        "tool.preExecute",
+        {
+          orgId,
+          accountId: "acc-1",
+          agentId: "agent-1",
+          agentVersion: 1,
+          conversationId: "conv-1",
+          runId: "run-1",
+          step: 1,
+          callId: "call-1",
+          toolKey: "mcp__x__y",
+          specHash: "h",
+          input,
+        },
+        new AbortController().signal,
+      ),
     );
   const gate = () => {
     let release: () => void = () => {};

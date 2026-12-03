@@ -12,6 +12,8 @@ import { getQueueToken } from "@nestjs/bullmq";
 import type { Queue } from "bullmq";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
+import { createDb } from "../../src/db/pool.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
@@ -60,6 +62,8 @@ const CLIENT = { clientId: "client-deferred", clientSecret: "client-deferred-sec
 let pgc: TestContainer;
 let rd: TestContainer;
 let k: TestKernel;
+let raw: ReturnType<typeof createDb>;
+let db: KernelSchemaDb;
 let mcp: FakeMcpServer;
 let as: FakeOAuthServer;
 /** While true, the outbox adds to the connector tools queue fail (the fast path delivers nothing). */
@@ -70,6 +74,8 @@ let ownerId: string;
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  raw = createDb(pgc.url, 2);
+  db = kernelDb(raw);
   as = await startFakeOAuthServer({ clients: [CLIENT] });
   mcp = await startFakeMcpServer({
     // the static org token, or a token the fake authorization server issued
@@ -105,23 +111,28 @@ afterAll(async () => {
   await k?.close();
   await mcp?.stop();
   await as?.stop();
+  await raw?.destroy();
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
 beforeEach(async () => {
   failTools = false;
-  const db = k.app.get(KernelDb);
-  await truncateTables(db.pool, "capybara.accounts, capybara.orgs, capybara.audit_events");
-  await sql`DELETE FROM capybara.outbox`.execute(db.pool);
-  ownerId = (
-    await accountsFor(db.pool).createLocal({ login: "owner", password: PW, displayName: "O" })
-  ).id;
+  await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.audit_events");
+  await sql`DELETE FROM capybara.outbox`.execute(raw);
+  ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
+    .id;
   req = await session(k, "owner");
   orgId = await createOrgWithProviders(k, req);
   await enableConnectorExtensions(k, orgId);
 });
 
 const service = () => k.app.get(ConnectorsService);
+const createDeferred = (accountId: string | null, request: CreateConnectorInput) =>
+  withOrgScope(orgId, () => service().createDeferredIn(orgId, accountId, request));
+const listToolsForJob = (data: ConnectorToolsJobData) =>
+  withOrgScope(data.orgId, () => service().listToolsForJob(data));
+const oauthClient = (id: string) =>
+  withOrgScope(orgId, () => k.app.get(Credentials).oauthClient(orgId, id));
 const queue = () => k.app.get<Queue>(getQueueToken(CONNECTOR_TOOLS_QUEUE));
 
 const input = (over: Partial<CreateConnectorInput> = {}): CreateConnectorInput => ({
@@ -156,8 +167,7 @@ async function setupOf(connectorId: string): Promise<string> {
 
 /** The owed connector tools rows of a connector. */
 const owed = (connectorId: string) =>
-  k.app
-    .get(KernelDb)
+  db
     .selectFrom("outbox")
     .select(["queue", "job_name", "job_id", "data", "org_id"])
     .where("job_name", "=", CONNECTOR_TOOLS_JOB)
@@ -167,8 +177,7 @@ const owed = (connectorId: string) =>
 /** Makes the owed rows due and delivers them (the fast path was off or failed). */
 async function deliver(): Promise<void> {
   failTools = false;
-  await k.app
-    .get(KernelDb)
+  await db
     .updateTable("outbox")
     .set({ next_attempt_at: sql`now()` })
     .where("queue", "=", CONNECTOR_TOOLS_QUEUE)
@@ -188,7 +197,7 @@ describe("createDeferredIn", () => {
   it("writes the row with no outbound call inside the transaction; the job lists the tools", async () => {
     failTools = true;
     const before = mcp.requests.length;
-    const id = await service().createDeferredIn(orgId, ownerId, input());
+    const id = await createDeferred(ownerId, input());
     // committed, owed, and nothing was asked of the server
     expect(mcp.requests.length).toBe(before);
     expect(await toolsOf(id)).toEqual([]);
@@ -207,7 +216,7 @@ describe("createDeferredIn", () => {
     const owing = BigInt(rows[0]?.job_id.split("-").at(-1) as string);
     const { rows: later } = await sql<{
       xact: string;
-    }>`SELECT pg_current_xact_id()::text AS xact`.execute(k.app.get(KernelDb).pool);
+    }>`SELECT pg_current_xact_id()::text AS xact`.execute(raw);
     const now = BigInt(later[0]?.xact as string);
     expect(owing < now && now - owing < 100_000n).toBe(true);
     expect(await queue().getJob(rows[0]?.job_id as string)).toBeUndefined();
@@ -220,18 +229,16 @@ describe("createDeferredIn", () => {
   });
 
   it("works without an acting account (the kernel itself) and audits the creation", async () => {
-    const id = await service().createDeferredIn(orgId, null, input());
+    const id = await createDeferred(null, input());
     await waitFor(async () => (await toolsOf(id)).length > 0, 20_000, "the tools listed");
-    const row = await k.app
-      .get(KernelDb)
+    const row = await db
       .selectFrom("connectors")
       .select("created_by")
       .where("id", "=", id)
       .executeTakeFirstOrThrow();
     // created as no person: no creator (ruling R17); its org token still lists the tools
     expect(row.created_by).toBeNull();
-    const audit = await k.app
-      .get(KernelDb)
+    const audit = await db
       .selectFrom("audit_events")
       .select(["actor_account_id", "action"])
       .where("target", "=", id)
@@ -242,18 +249,18 @@ describe("createDeferredIn", () => {
 
   it("listing twice stores the same tools (the job is idempotent)", async () => {
     failTools = true;
-    const id = await service().createDeferredIn(orgId, ownerId, input());
+    const id = await createDeferred(ownerId, input());
     const data: ConnectorToolsJobData = { orgId, connectorId: id };
-    expect(await service().listToolsForJob(data)).toBe("listed");
+    expect(await listToolsForJob(data)).toBe("listed");
     const first = await toolsOf(id);
-    expect(await service().listToolsForJob(data)).toBe("listed");
+    expect(await listToolsForJob(data)).toBe("listed");
     expect(await toolsOf(id)).toEqual(first);
     expect(first).toEqual(["search"]);
   });
 
   it("a needs_config connector owes no job and gets its tools after the admin saves the client", async () => {
     failTools = true;
-    const id = await service().createDeferredIn(orgId, ownerId, clientInput());
+    const id = await createDeferred(ownerId, clientInput());
     expect(await setupOf(id)).toBe("needs_config");
     expect(await owed(id)).toEqual([]);
 
@@ -275,7 +282,7 @@ describe("createDeferredIn", () => {
 
   it("an org credential saved on a needs_config static connector owes the configured job", async () => {
     failTools = true;
-    const id = await service().createDeferredIn(orgId, ownerId, input({ credential: undefined }));
+    const id = await createDeferred(ownerId, input({ credential: undefined }));
     expect(await setupOf(id)).toBe("needs_config");
     expect(await owed(id)).toEqual([]);
     const put = await req({
@@ -298,8 +305,7 @@ describe("createDeferredIn", () => {
   });
 
   it("an endpoint that keeps failing leaves the connector ready with no tools, not needs_config", async () => {
-    const id = await service().createDeferredIn(
-      orgId,
+    const id = await createDeferred(
       ownerId,
       input({ endpoint: { url: "http://127.0.0.1:1/mcp" } }),
     );
@@ -320,19 +326,18 @@ describe("createDeferredIn", () => {
 
   it("a personal connector owes the job on a member's first credential, listed with it", async () => {
     failTools = true;
-    const id = await service().createDeferredIn(
-      orgId,
+    const id = await createDeferred(
       null,
       input({ auth: { type: "bearer", ownership: "personal" }, credential: undefined }),
     );
     expect(await setupOf(id)).toBe("ready");
     expect(await owed(id)).toEqual([]);
-    const bob = await accountsFor(k.app.get(KernelDb).pool).createLocal({
+    const bob = await accountsFor(db).createLocal({
       login: "bob",
       password: PW,
       displayName: "Bob",
     });
-    await testMembers(k.app.get(KernelDb).pool).add(orgId, bob.id, "member", ownerId);
+    await testMembers(db).add(orgId, bob.id, "member", ownerId);
     const bobReq = await session(k, "bob");
     const put = await bobReq({
       method: "PUT",
@@ -352,7 +357,7 @@ describe("createDeferredIn", () => {
 
 describe("agents get no tools from a needs_config connector", () => {
   it("a connector whose client is removed offers no tools; saving the client brings them back", async () => {
-    const id = await service().createDeferredIn(orgId, ownerId, clientInput());
+    const id = await createDeferred(ownerId, clientInput());
     const put = () =>
       req({
         method: "PUT",
@@ -363,7 +368,7 @@ describe("agents get no tools from a needs_config connector", () => {
     await waitFor(async () => (await toolsOf(id)).length > 0, 20_000, "the tools listed");
     expect(await agentKeys()).toEqual(["mcp__docs__search"]);
 
-    await k.app.get(Credentials).clearConnector(orgId, id);
+    await withOrgScope(orgId, () => k.app.get(Credentials).clearConnector(orgId, id));
     expect(await setupOf(id)).toBe("needs_config");
     expect(await agentKeys()).toEqual([]);
     const { hidden } = await withOrgScope(orgId, () =>
@@ -386,8 +391,8 @@ describe("agents get no tools from a needs_config connector", () => {
 describe("the drift scan writing the first snapshot", () => {
   it("applies the template's default policies; the tools job afterwards does not apply them again", async () => {
     failTools = true;
-    const id = await service().createDeferredIn(orgId, ownerId, input());
-    const db = k.app.get(KernelDb);
+    const id = await createDeferred(ownerId, input());
+    const runtimeDb = k.app.get(KernelDb).db;
     await db
       .updateTable("connectors")
       .set({ template_tool_policies: JSON.stringify({ search: "allow" }) })
@@ -401,13 +406,16 @@ describe("the drift scan writing the first snapshot", () => {
         .where("name", "=", "search")
         .executeTakeFirstOrThrow();
     // a scan tick between the commit and the job lists first
-    expect((await k.app.get(ToolDrift).check(orgId, id, "schedule")).status).toBe("checked");
+    const drift = await withOrgScope(orgId, () =>
+      k.app.get(ToolDrift).check(orgId, id, "schedule"),
+    );
+    expect(drift.status).toBe("checked");
     expect(await policy()).toEqual({ default_policy: "allow", policy_source: "template" });
     // The organization denies it independently of the template declaration.
     const key = "mcp__docs__search";
     await withOrgScope(orgId, () =>
       writeOrgToolPolicy(
-        db.db,
+        runtimeDb,
         orgId,
         {
           toolKey: key,
@@ -417,11 +425,13 @@ describe("the drift scan writing the first snapshot", () => {
         ownerId,
       ),
     );
-    expect(await service().listToolsForJob({ orgId, connectorId: id })).toBe("listed");
+    expect(await listToolsForJob({ orgId, connectorId: id })).toBe("listed");
     expect(await policy()).toEqual({ default_policy: "allow", policy_source: "template" });
-    expect(await withOrgScope(orgId, () => readOrgToolPolicy(db.db, orgId, key))).toMatchObject({
-      policy: "deny",
-    });
+    expect(await withOrgScope(orgId, () => readOrgToolPolicy(runtimeDb, orgId, key))).toMatchObject(
+      {
+        policy: "deny",
+      },
+    );
   });
 });
 
@@ -436,10 +446,10 @@ describe("a dcr connector created without a client (ruling R16)", () => {
     r({ method: "POST", url: `/api/v1/orgs/${orgId}/connectors/${id}/connect`, payload: {} });
 
   it("is ready, owes no listing, and registers its client once on concurrent first connects", async () => {
-    const id = await service().createDeferredIn(orgId, null, dcrInput());
+    const id = await createDeferred(null, dcrInput());
     expect(await setupOf(id)).toBe("ready");
     expect(await owed(id)).toEqual([]);
-    expect(await k.app.get(Credentials).oauthClient(orgId, id)).toBeNull();
+    expect(await oauthClient(id)).toBeNull();
     const before = as.registrations.length;
     const [a, b] = await Promise.all([connect(req, id), connect(req, id)]);
     for (const res of [a, b]) {
@@ -447,7 +457,7 @@ describe("a dcr connector created without a client (ruling R16)", () => {
       expect((res.json() as { authorizationUrl: string }).authorizationUrl).toContain(as.issuer);
     }
     expect(as.registrations.length - before).toBe(1);
-    const client = await k.app.get(Credentials).oauthClient(orgId, id);
+    const client = await oauthClient(id);
     expect(client?.clientId).toBeDefined();
     for (const res of [a, b]) {
       const url = new URL((res.json() as { authorizationUrl: string }).authorizationUrl);

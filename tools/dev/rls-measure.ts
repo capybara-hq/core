@@ -4,20 +4,24 @@
  * (`off`, `scoped`, `enforce`) on the same commit and compare the JSON it prints.
  *
  *   KERNEL_URL=http://127.0.0.1:8080 TOKEN=cap_pat_... ORG_ID=... CONVERSATION_ID=... \
- *   DATABASE_URL=postgres://... tsx tools/dev/rls-measure.ts \
+ *   DATABASE_URL=postgres://... pnpm exec tsx tools/dev/rls-measure.ts \
  *     [--vus 50] [--seconds 300] [--turns 20] [--label scoped]
  *
  * - statements per flow: with `pg_stat_statements` installed on the server, the statement count
- *   of one pass of each flow (`pg_stat_statements_reset()` first: use a database of its own);
+ *   of one pass of each HTTP flow and of each measured turn;
  * - latency: `--vus` concurrent loops over the HTTP flows for `--seconds`, p50 / p95 / p99 per flow;
- * - a run turn: `--turns` sequential user messages to `CONVERSATION_ID` (an agent whose model and
- *   tools are deterministic, e.g. model-fake with a script of three tool calls), wall time from the
- *   post to the run's terminal event, read from the database;
- * - database CPU: the 20 statements with the most `total_exec_time` after the run.
+ * - a run turn: `--turns` sequential user messages to `TURN_CONVERSATION_ID` (defaults to
+ *   `CONVERSATION_ID`), wall time from the post to its successful terminal event, polled every
+ *   20 ms. Set `TURN_MESSAGE` to exercise deterministic model/tool behavior;
+ * - database CPU proxy: `pg_stat_statements.total_exec_time` per HTTP flow or turn, plus query IDs
+ *   and timings for the 20 statements with the greatest execution time in each phase.
  *
- * `TOKEN` is a personal access token of a member of `ORG_ID`. Nothing is written except the turns'
- * messages. The bar for enforcing (§10): p95 of each HTTP flow +5 %, a run turn +3 %, database CPU
- * +10 %, each against `off`.
+ * `TOKEN` is a personal access token of a member of `ORG_ID`. Seed the read conversation with 200
+ * events. Use a dedicated database and a separate PostgreSQL monitoring login with permission to
+ * read query text and reset that database's statistics. The observer's statements are excluded.
+ * Background kernel queries in the same database still count. Execution time includes waits and
+ * is a proxy for database CPU. The bar for enforcing (§8): p95 of each HTTP flow +5 %, a run turn
+ * +3 %, database CPU +10 %, each against `off`.
  */
 import { parseArgs } from "node:util";
 import pg from "pg";
@@ -41,9 +45,11 @@ const base = env("KERNEL_URL").replace(/\/$/, "");
 const token = env("TOKEN");
 const org = env("ORG_ID");
 const conversation = env("CONVERSATION_ID");
+const turnConversation = process.env.TURN_CONVERSATION_ID || conversation;
+const turnMessage = process.env.TURN_MESSAGE || "RLS measurement turn";
 const db = new pg.Pool({ connectionString: env("DATABASE_URL"), max: 2 });
 
-/** The HTTP flows of §8 (a sweep is measured through pg_stat_statements on its own). */
+/** The HTTP flows of §8. A worker sweep is measured separately. */
 const FLOWS: Record<string, string[]> = {
   "workspace home": [
     "/api/v1/me",
@@ -56,34 +62,41 @@ const FLOWS: Record<string, string[]> = {
   ],
 };
 
-async function call(path: string, init: RequestInit = {}): Promise<Response> {
+async function call(path: string, init: RequestInit = {}): Promise<ArrayBuffer> {
   const res = await fetch(`${base}${path}`, {
     ...init,
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
   });
-  await res.arrayBuffer();
+  const body = await res.arrayBuffer();
   if (!res.ok) throw new Error(`${init.method ?? "GET"} ${path}: HTTP ${res.status}`);
-  return res;
+  return body;
 }
 
 async function runFlow(paths: string[]): Promise<void> {
   for (const p of paths) await call(p);
 }
 
-async function statementsPerFlow(): Promise<Record<string, number> | string> {
-  try {
-    await db.query("select pg_stat_statements_reset()");
-  } catch {
-    return "pg_stat_statements is not installed";
-  }
+const databaseOid = "(select oid from pg_database where datname = current_database())";
+const workloadStatements = `from pg_stat_statements where dbid = ${databaseOid}
+  and userid <> (select oid from pg_roles where rolname = current_user)`;
+
+async function resetStatements() {
+  await db.query(`select pg_stat_statements_reset(0, ${databaseOid}, 0)`);
+}
+
+async function statementTotals() {
+  const r = await db.query<{ calls: string; exec_ms: number }>(`
+    select coalesce(sum(calls), 0) as calls, coalesce(sum(total_exec_time), 0) as exec_ms
+    ${workloadStatements}`);
+  return { calls: Number(r.rows[0]?.calls ?? 0), execMs: r.rows[0]?.exec_ms ?? 0 };
+}
+
+async function statementsPerFlow(): Promise<Record<string, number>> {
   const out: Record<string, number> = {};
   for (const [name, paths] of Object.entries(FLOWS)) {
-    await db.query("select pg_stat_statements_reset()");
+    await resetStatements();
     await runFlow(paths);
-    const r = await db.query<{ n: string }>(
-      "select coalesce(sum(calls), 0) as n from pg_stat_statements where query not like '%pg_stat_statements%'",
-    );
-    out[name] = Number(r.rows[0]?.n ?? 0);
+    out[name] = (await statementTotals()).calls;
   }
   return out;
 }
@@ -113,62 +126,79 @@ async function latency(vus: number, seconds: number) {
   return Object.fromEntries(Object.entries(samples).map(([k, v]) => [k, percentiles(v)]));
 }
 
-async function terminalCount(): Promise<number> {
-  const r = await db.query<{ n: string }>(
-    `select count(*) as n from capybara.conversation_events where conversation_id = $1
-       and type in ('run_finished', 'run_failed', 'run_aborted')`,
-    [conversation],
+async function terminalType(triggerSeq: number): Promise<string | undefined> {
+  const r = await db.query<{ type: string }>(
+    `select e.type from capybara.conversation_events e
+       join capybara.runs r on r.id = e.run_id
+       where r.conversation_id = $1 and r.trigger_seq = $2 and e.conversation_id = $1
+         and e.type in ('run_finished', 'run_failed', 'run_aborted')
+       order by e.seq limit 1`,
+    [turnConversation, triggerSeq],
   );
-  return Number(r.rows[0]?.n ?? 0);
+  return r.rows[0]?.type;
 }
 
 async function turns(n: number) {
   const ms: number[] = [];
+  const statements: number[] = [];
   for (let i = 0; i < n; i++) {
-    const before = await terminalCount();
+    const before = await statementTotals();
     const t = performance.now();
-    await call(`/api/v1/orgs/${org}/conversations/${conversation}/messages`, {
+    const body = await call(`/api/v1/orgs/${org}/conversations/${turnConversation}/messages`, {
       method: "POST",
-      body: JSON.stringify({ text: `rls measurement turn ${i}` }),
+      body: JSON.stringify({ text: turnMessage }),
     });
+    const { event } = JSON.parse(new TextDecoder().decode(body)) as { event: { seq: number } };
     const deadline = t + 120_000;
-    while ((await terminalCount()) <= before) {
+    let terminal = await terminalType(event.seq);
+    while (terminal === undefined) {
       if (performance.now() > deadline) throw new Error(`turn ${i} did not finish in 120 s`);
       await new Promise((r) => setTimeout(r, 20));
+      terminal = await terminalType(event.seq);
     }
+    if (terminal !== "run_finished") throw new Error(`turn ${i} ended with ${terminal}`);
     ms.push(performance.now() - t);
+    statements.push((await statementTotals()).calls - before.calls);
   }
-  return percentiles(ms);
+  return { ...percentiles(ms), statements };
 }
 
-async function topStatements() {
-  try {
-    const r = await db.query<{ query: string; calls: string; total_ms: string }>(
-      `select left(query, 160) as query, calls, round(total_exec_time::numeric, 1) as total_ms
-         from pg_stat_statements order by total_exec_time desc limit 20`,
-    );
-    return r.rows;
-  } catch {
-    return "pg_stat_statements is not installed";
-  }
+async function executionStats(workItems: number) {
+  const totals = await statementTotals();
+  const top = await db.query<{ query_id: string; query: string; calls: string; total_ms: number }>(
+    `select queryid::text as query_id, left(query, 160) as query, calls, total_exec_time as total_ms
+       ${workloadStatements} order by total_exec_time desc limit 20`,
+  );
+  return { ...totals, workItems, execMsPerItem: totals.execMs / workItems, top: top.rows };
 }
 
 try {
   const vus = Number(args.vus);
   const seconds = Number(args.seconds);
+  const turnCount = Number(args.turns);
+  if (!Number.isSafeInteger(vus) || vus < 1 || !Number.isFinite(seconds) || seconds <= 0) {
+    throw new Error("Use positive --vus and --seconds values. --vus must be an integer.");
+  }
+  if (!Number.isSafeInteger(turnCount) || turnCount < 0) {
+    throw new Error("Use a nonnegative integer --turns value.");
+  }
+  for (const paths of Object.values(FLOWS)) await runFlow(paths);
   const statements = await statementsPerFlow();
-  await db.query("select pg_stat_statements_reset()").catch(() => {});
+  await resetStatements();
   const http = await latency(vus, seconds);
-  const turn = Number(args.turns) > 0 ? await turns(Number(args.turns)) : "skipped";
-  const top = await topStatements();
+  const httpDb = await executionStats(Object.values(http).reduce((n, flow) => n + flow.n, 0));
+  await resetStatements();
+  const turn = turnCount > 0 ? await turns(turnCount) : "skipped";
+  const turnDb = turn === "skipped" ? turn : await executionStats(turn.n);
   console.log(
     JSON.stringify(
       {
         label: args.label,
         statements,
         http,
+        httpDb,
         turn,
-        top,
+        turnDb,
       },
       null,
       2,

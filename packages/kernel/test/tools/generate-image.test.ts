@@ -248,6 +248,9 @@ const tool = (): BuiltinTool => {
   return t;
 };
 
+/** Checks availability directly with the org scope the tool registry normally has. */
+const unavailableReason = () => withOrgScope(orgId, () => tool().unavailable?.({ orgId }));
+
 /** Calls the builtin directly in `conversationId` (no pipeline: no review, no hooks). */
 function direct(
   conversationId: string,
@@ -433,17 +436,17 @@ async function attachment(conv: string, bytes: Uint8Array, contentType = "image/
 describe("GenerateImage availability", () => {
   it("hidden while the image purpose is unmapped", async () => {
     await truncateTables(raw, "capybara.model_purpose_mappings");
-    expect(await tool().unavailable?.({ orgId })).toBe(NO_IMAGE_MODEL_REASON);
+    expect(await unavailableReason()).toBe(NO_IMAGE_MODEL_REASON);
   });
 
   it("hidden when the mapped model is disabled in the org", async () => {
     await setDisabled({ disable: ["fake-image"] });
-    expect(await tool().unavailable?.({ orgId })).toBe(NO_IMAGE_MODEL_REASON);
+    expect(await unavailableReason()).toBe(NO_IMAGE_MODEL_REASON);
   });
 
   it("hidden without object storage", async () => {
     vi.spyOn(k.app.get(StorageService), "available", "get").mockReturnValue(false);
-    expect(await tool().unavailable?.({ orgId })).toBe(NO_STORAGE_REASON);
+    expect(await unavailableReason()).toBe(NO_STORAGE_REASON);
   });
 
   it("hidden while the provider's model list fails; a kernel fault is not hidden but thrown", async () => {
@@ -451,13 +454,13 @@ describe("GenerateImage availability", () => {
     const spy = vi
       .spyOn(registry, "resolve")
       .mockRejectedValue(new ProviderListError("model-fake", new Error("list down")));
-    expect(await tool().unavailable?.({ orgId })).toBe(NO_IMAGE_MODEL_REASON);
+    expect(await unavailableReason()).toBe(NO_IMAGE_MODEL_REASON);
     spy.mockRejectedValue(new Error("kernel fault"));
-    await expect(tool().unavailable?.({ orgId })).rejects.toThrow("kernel fault");
+    await expect(unavailableReason()).rejects.toThrow("kernel fault");
   });
 
   it("listed once mapped", async () => {
-    expect(await tool().unavailable?.({ orgId })).toBeNull();
+    expect(await unavailableReason()).toBeNull();
     expect(tool().defaultPolicy).toBe("allow");
     expect(tool().timeoutMs?.({})).toBe(IMAGE_TIMEOUT_MS + 60_000);
   });
@@ -779,7 +782,7 @@ describe("GenerateImage calls", () => {
   });
 
   it("a model disabled after listing fails the call with the unavailable text", async () => {
-    expect(await tool().unavailable?.({ orgId })).toBeNull();
+    expect(await unavailableReason()).toBeNull();
     await setDisabled({ disable: ["fake-image"] });
     const conv = await createConv(owner, orgId, agentId);
     const err = await rejection(direct(conv, { prompt: "a fox" }));

@@ -44,6 +44,8 @@ import { ToolJobs } from "../../src/tools/jobs.js";
 import { TOOL_WATCH_QUEUE } from "../../src/tools/tool-watch-queue.js";
 import { SLOW_GATES_KEY, type SlowGates } from "../fixtures/plugins/slow/index.js";
 
+import { prepareRlsTestConfig } from "../helpers/runs.js";
+
 const SLOW = fileURLToPath(new URL("../fixtures/plugins/slow/index.ts", import.meta.url));
 
 /**
@@ -94,7 +96,7 @@ const cfg = (roles: string[], over: Record<string, unknown> = {}): KernelConfig 
   });
 
 async function start(roles: string[]): Promise<NestFastifyApplication> {
-  app = await createKernelApp(cfg(roles), {
+  app = await createKernelApp(await prepareRlsTestConfig(cfg(roles)), {
     env: {},
     logger: createLogger("error", { write: () => {} }),
   });
@@ -313,11 +315,13 @@ describe("role modules", () => {
     const lines: { level: string; msg: string }[] = [];
     try {
       const built = await buildKernelApp(
-        cfg(["worker"], {
-          extensions: [SLOW],
-          extensionConfig: { slow: { key } },
-          extensionPermissions: { autoApprove: true },
-        }),
+        await prepareRlsTestConfig(
+          cfg(["worker"], {
+            extensions: [SLOW],
+            extensionConfig: { slow: { key } },
+            extensionPermissions: { autoApprove: true },
+          }),
+        ),
         {
           env: {},
           logger: createLogger("info", { write: (l) => lines.push(JSON.parse(l)) }),
@@ -357,7 +361,7 @@ describe("role modules", () => {
 
 it("activation precedes startup for api, gateway, worker and all roles", async () => {
   const seedConfig = cfg(["api"], { devices: { outsideSandbox: "allowed" } });
-  const seed = await createKernelApp(seedConfig, {
+  const seed = await createKernelApp(await prepareRlsTestConfig(seedConfig), {
     env: {},
     logger: createLogger("error", { write: () => {} }),
   });
@@ -371,7 +375,7 @@ it("activation precedes startup for api, gateway, worker and all roles", async (
         outsideSandbox: previous.devices.outsideSandbox === "allowed" ? "off" : "allowed",
       },
     });
-    app = await buildKernelApp(next, {
+    app = await buildKernelApp(await prepareRlsTestConfig(next), {
       env: {},
       logger: createLogger("error", { write: () => {} }),
       permissionConfigActivation: { expectedActiveHash: permissionConfigFingerprint(previous) },

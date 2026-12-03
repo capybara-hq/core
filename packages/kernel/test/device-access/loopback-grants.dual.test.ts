@@ -12,6 +12,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
@@ -172,19 +173,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await maintenance?.resume().catch(() => {});
-  await a?.app
-    .get(DeviceServices)
-    .stop(
-      {
-        orgId,
-        deviceId,
-        holderConversationId: conversationId,
-        actor: { accountId, conversationId },
-      },
-      SERVICE_ID,
-      AbortSignal.timeout(30_000),
-    )
-    .catch(() => {});
+  if (a && orgId) await stopService(a).catch(() => {});
   vi.restoreAllMocks();
   await Promise.all([a?.close(), b?.close()]);
   await maintenance?.close();
@@ -311,15 +300,32 @@ const key = (port: number): LoopbackGrantKey => ({
 
 /** A grant from the owner's panel on replica `k`. */
 const panelGrant = (k: TestKernel, port: number) =>
-  k.app
-    .get(TransactionHost)
-    .run(() =>
-      k.app
-        .get(LoopbackGrants)
-        .grantIn(key(port), { source: "owner-panel", actorAccountId: accountId }),
-    );
+  withOrgScope(orgId, () =>
+    k.app
+      .get(TransactionHost)
+      .run(() =>
+        k.app
+          .get(LoopbackGrants)
+          .grantIn(key(port), { source: "owner-panel", actorAccountId: accountId }),
+      ),
+  );
 
-const livePorts = () => a.app.get(LoopbackGrants).livePorts(orgId, deviceId, SERVICE_ID);
+const livePorts = () =>
+  withOrgScope(orgId, () => a.app.get(LoopbackGrants).livePorts(orgId, deviceId, SERVICE_ID));
+
+const stopService = (k: TestKernel) =>
+  withOrgScope(orgId, () =>
+    k.app.get(DeviceServices).stop(
+      {
+        orgId,
+        deviceId,
+        holderConversationId: conversationId,
+        actor: { accountId, conversationId },
+      },
+      SERVICE_ID,
+      AbortSignal.timeout(30_000),
+    ),
+  );
 
 const audits = (action: string) =>
   db.selectFrom("audit_events").select(["action", "detail"]).where("action", "=", action).execute();
@@ -330,11 +336,13 @@ const ofType = <T extends ConversationEvent["type"]>(evs: ConversationEvent[], t
 describe("loopback port grants on two replicas", () => {
   it("one grant leads to one refresh across two replicas", async () => {
     const profiles = a.app.get(PermissionProfilesService);
-    const view = await profiles.get(orgId, conversationId, accountId);
-    await profiles.set(orgId, conversationId, accountId, {
-      profile: "full-access",
-      expectedRevision: view.revision,
-      consentScopeRevision: view.scopeRevision ?? undefined,
+    await withOrgScope(orgId, async () => {
+      const view = await profiles.get(orgId, conversationId, accountId);
+      await profiles.set(orgId, conversationId, accountId, {
+        profile: "full-access",
+        expectedRevision: view.revision,
+        consentScopeRevision: view.scopeRevision ?? undefined,
+      });
     });
     // the refresh job waits in the paused queue, so a second owe of its change meets it there
     await maintenance.pause();
@@ -360,9 +368,11 @@ describe("loopback port grants on two replicas", () => {
     expect(await pendingRefreshJobs()).toHaveLength(1);
     // the same change owed again on the other replica (a retried owe) while the job waits
     const outbox = b.app.get(OutboxService);
-    await b.app
-      .get(TransactionHost)
-      .run(() => oweRefresh(outbox, { orgId, deviceId, serviceId: SERVICE_ID }, `g${grant?.id}`));
+    await withOrgScope(orgId, () =>
+      b.app
+        .get(TransactionHost)
+        .run(() => oweRefresh(outbox, { orgId, deviceId, serviceId: SERVICE_ID }, `g${grant?.id}`)),
+    );
     await waitFor(async () => (await owedRefreshes()) === "0", 20_000, "the outbox delivered");
 
     const sentBefore = (await readFakeServiceLoopbackPorts(sandboxRoot)).length;
@@ -438,7 +448,9 @@ describe("loopback port grants on two replicas", () => {
     const before = await livePorts();
     expect(before).toContain(4000);
     const ran = await refreshesOf(async () => {
-      expect(await b.app.get(LoopbackGrants).revoke(key(4000), accountId)).toBe(true);
+      expect(
+        await withOrgScope(orgId, () => b.app.get(LoopbackGrants).revoke(key(4000), accountId)),
+      ).toBe(true);
     });
     expect(ran).toEqual({ ensures: 1, sent: [before.filter((p) => p !== 4000)] });
     expect(await livePorts()).not.toContain(4000);
@@ -448,16 +460,7 @@ describe("loopback port grants on two replicas", () => {
     const live = await livePorts();
     expect(live).toHaveLength(31);
     // the service stops first, so no process outlives the file; an ifRunning ensure still logs
-    await a.app.get(DeviceServices).stop(
-      {
-        orgId,
-        deviceId,
-        holderConversationId: conversationId,
-        actor: { accountId, conversationId },
-      },
-      SERVICE_ID,
-      AbortSignal.timeout(30_000),
-    );
+    await stopService(a);
     const reqB = await session(b, memberLogin);
     const ran = await refreshesOf(async () => {
       const res = await reqB({

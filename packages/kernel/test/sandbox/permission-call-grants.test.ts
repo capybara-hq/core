@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { createLogger } from "../../src/log.js";
 import { describeOperationPayload } from "../../src/sandbox/operation-payloads.js";
@@ -443,7 +444,10 @@ it.each(["exec", "backgroundStart"] as const)(
         state: "dispatching",
       })
       .execute();
-    const dispatch = () => service.forExecution(operationId, f.deviceId, method, scope, input);
+    const dispatch = (payload = input, evidence = scope) =>
+      withOrgScope(f.orgId, () =>
+        service.forExecution(operationId, f.deviceId, method, evidence, payload),
+      );
     expect(await dispatch()).toEqual(original);
     await f.db
       .updateTable("sandbox_operation_intents")
@@ -451,21 +455,12 @@ it.each(["exec", "backgroundStart"] as const)(
       .where("operation_id", "=", operationId)
       .execute();
     expect(await dispatch()).toEqual(original);
-    await expect(
-      service.forExecution(operationId, f.deviceId, method, scope, {
-        ...input,
-        command: "different",
-      }),
-    ).rejects.toThrow("exact admitted execution");
-    await expect(
-      service.forExecution(
-        operationId,
-        f.deviceId,
-        method,
-        { ...scope, profileRevision: 2 },
-        input,
-      ),
-    ).rejects.toThrow("exact admitted method and scope");
+    await expect(dispatch({ ...input, command: "different" })).rejects.toThrow(
+      "exact admitted execution",
+    );
+    await expect(dispatch(input, { ...scope, profileRevision: 2 })).rejects.toThrow(
+      "exact admitted method and scope",
+    );
     await f.db
       .updateTable("sandbox_operation_intents")
       .set({

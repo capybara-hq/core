@@ -545,8 +545,11 @@ describe("ctx.devices.reportChanged and the device authority epoch", () => {
         .executeTakeFirst()
     )?.full_revision ?? 0;
 
+  const currentReport = (deviceId: string) =>
+    withOrgScope(orgId, () => k.app.get(DeviceReports).current(deviceId));
+
   const storedRevision = async (deviceId: string) =>
-    (await k.app.get(DeviceReports).current(deviceId))?.revision ?? null;
+    (await currentReport(deviceId))?.revision ?? null;
 
   const reportAt = async (deviceId: string) =>
     (
@@ -751,13 +754,13 @@ describe("ctx.devices.reportChanged and the device authority epoch", () => {
         })
         .execute();
       await d.report(id, "r2");
-      expect((await k.app.get(DeviceReports).current(id))?.support?.outsideSandbox).toBe(true);
+      expect((await currentReport(id))?.support?.outsideSandbox).toBe(true);
       const full = await fullRevision(id);
       const before = await askedUnder(id);
       await d.report(id, "r3", { outsideSandbox: false });
       expect(await fullRevision(id)).toBe(full + 1);
       expect(await askedUnder(id)).not.toBe(before);
-      expect((await k.app.get(DeviceReports).current(id))?.support?.outsideSandbox).toBe(false);
+      expect((await currentReport(id))?.support?.outsideSandbox).toBe(false);
       // another revision that keeps it off: the epoch moves, the consent stays
       await d.report(id, "r4");
       expect(await fullRevision(id)).toBe(full + 1);

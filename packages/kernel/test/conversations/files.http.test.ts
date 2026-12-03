@@ -405,13 +405,19 @@ describe("a delivered file sent into another conversation", () => {
       [b.artifactId, "delivered", 1, "/workspace/report.md"],
     ]);
     const svc = k.app.get(ConversationFiles);
-    expect(await svc.identify(orgId, second, ownerId, a.artifactId)).toEqual({
+    expect(
+      await withOrgScope(orgId, () => svc.identify(orgId, second, ownerId, a.artifactId)),
+    ).toEqual({
       id: a.artifactId,
       sourcePath: null,
     });
-    expect((await svc.latestAvailable(orgId, second, ownerId, "/workspace/report.md"))?.id).toBe(
-      b.artifactId,
-    );
+    expect(
+      (
+        await withOrgScope(orgId, () =>
+          svc.latestAvailable(orgId, second, ownerId, "/workspace/report.md"),
+        )
+      )?.id,
+    ).toBe(b.artifactId);
     // where it was delivered it is still that conversation's delivery
     expect((await listFiles(first)).files.map((f) => [f.id, f.origin])).toEqual([
       [a.artifactId, "delivered"],

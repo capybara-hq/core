@@ -222,6 +222,31 @@ CPU within +10 %. If the pool round trip alone breaks the bar, the fallback is t
 transactions and make org-scoped reads outside a transaction a check finding (they move into
 read-only transactions over time).
 
+### Phase 5 production gate
+
+The CI enforcement rehearsal compared `off` and `enforce` at `645dbb517` on
+PostgreSQL 17.12 with the restricted runtime login. The synthetic HTTP workload used 50 virtual
+users for five minutes per mode. Each mode also ran 20 serial agent turns with three tool calls.
+[PR #1275](https://github.com/capybara-hq/core/pull/1275)
+
+| Measurement | Off | Enforce | Change |
+| --- | ---: | ---: | ---: |
+| Workspace home p95 | 2,064 ms | 2,809 ms | +36.1% |
+| Conversation open p95 | 1,906 ms | 2,615 ms | +37.2% |
+| Agent turn p95 | 2,580 ms | 1,694 ms | −34.4% |
+| Database execution time per completed HTTP flow | 0.211 ms | 0.317 ms | +50.6% |
+| Database execution time per completed turn | 44.99 ms | 52.12 ms | +15.8% |
+
+Database execution time is the `pg_stat_statements.total_exec_time` CPU proxy. The HTTP and
+database measurements exceed the phase 5 bars. Concurrent work on the shared benchmark host
+and the 20-turn sample make the observed turn improvement unreliable.
+
+Keep production enforcement off until a matched measurement on a quiet host with
+production-like database latency meets the phase 5 bars. The next step is the transaction-only
+fallback above. Set scope with `SET LOCAL` once per transaction, move org-scoped reads into
+read-only transactions, and flag any remaining org-scoped reads outside a transaction. Measure
+that path against `off` before production activation. CI enforcement proceeds independently.
+
 ## 9. Open questions for the maintainer
 
 1. **Build RLS at all, or stop at the check?** Recommendation: build phases 2–3 (cheap, no

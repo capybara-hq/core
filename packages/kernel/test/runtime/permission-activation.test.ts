@@ -2,7 +2,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { SandboxRoots } from "@capybara-hq/plugin-sdk";
 import {
   fakeDm as dm,
   type FakeChannelServer,
@@ -23,6 +22,7 @@ import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DeviceTargets } from "../../src/dial-in/targets.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { RunSteps } from "../../src/runtime/run-steps.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
@@ -257,21 +257,23 @@ describe("every path records a v2 permission context and replies", () => {
 
   it("a dial-in device: the command reaches the machine by its operation scope, the context is supported", async () => {
     const m = await member("local-member");
-    const { deviceId, credential } = await k.app.get(TransactionHost).run(async () => {
-      const { id } = await k.app
-        .get(DevicesService)
-        .createDialIn(orgId, m.id, "fake-dial-in", "Box");
-      const issued = await k.app.get(DialInMachines).issue({
-        orgId,
-        deviceId: id,
-        accountId: m.id,
-        name: "box",
-        os: "linux",
-        arch: "x64",
-        programVersion: "0.1.0",
-      });
-      return { deviceId: id, credential: issued.credential };
-    });
+    const { deviceId, credential } = await withOrgScope(orgId, () =>
+      k.app.get(TransactionHost).run(async () => {
+        const { id } = await k.app
+          .get(DevicesService)
+          .createDialIn(orgId, m.id, "fake-dial-in", "Box");
+        const issued = await k.app.get(DialInMachines).issue({
+          orgId,
+          deviceId: id,
+          accountId: m.id,
+          name: "box",
+          os: "linux",
+          arch: "x64",
+          programVersion: "0.1.0",
+        });
+        return { deviceId: id, credential: issued.credential };
+      }),
+    );
     // the `fake-dial-in` machine: its provider relays every operation as `{ op, args }`
     const answer = (req: KernelReq): Answer => {
       switch (req.op) {

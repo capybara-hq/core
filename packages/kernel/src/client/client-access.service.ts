@@ -20,6 +20,7 @@ import {
 } from "../identity/settings.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import type { OrgRole } from "../orgs/roles.js";
@@ -254,7 +255,7 @@ export class ClientAccess {
     build: string,
   ): Promise<FetchableBuild | null> {
     const db = this.db.db;
-    const row = await this.served(db)
+    const query = this.served(db)
       .where("i.name", "=", plugin)
       .where("b.package_sha256", "=", build)
       .select((eb) => [
@@ -288,8 +289,11 @@ export class ClientAccess {
               ),
           )
           .as("member"),
-      ])
-      .executeTakeFirst();
+      ]);
+    // org-filter: deployment-wide bundle access uses the authenticated account's memberships.
+    const row = await asPlatform("Check bundle access across the account's organizations", () =>
+      query.executeTakeFirst(),
+    );
     if (row === undefined) return null;
     const kill = parseClientExtensions(row.kill ?? undefined, this.log);
     if (stopped(kill, plugin) || !supported(row)) return null;

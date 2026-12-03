@@ -10,7 +10,7 @@ import {
   type PlatformInboxItem,
   PlatformInboxService,
 } from "../../src/inbox/platform-inbox.service.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
 import { availability } from "../../src/platform/availability.js";
 import { type ErrorRole, nextStepFor, toToolError } from "../../src/platform/errors.js";
@@ -568,8 +568,11 @@ describe("the platform inbox and pending permissions (super admin)", () => {
     expect(empty).toMatchObject({ items: [], total: 0, next: null });
     // imported and deployed, then its extension uninstalled: the item waits for a confirmation
     const { itemId } = await importDeployedPlugin(env, "unconfirmed");
-    await env.k.app.get(ExtensionAdminOps).disable("unconfirmed", null);
-    await env.k.app.get(ExtensionAdminOps).uninstall("unconfirmed", null);
+    await asPlatform("disable and uninstall the fixture extension", async () => {
+      const admin = env.k.app.get(ExtensionAdminOps);
+      await admin.disable("unconfirmed", null);
+      await admin.uninstall("unconfirmed", null);
+    });
     const out = (await run("extensions.pending-permissions", {}, rootId, "superAdmin")) as Rows & {
       otherOrgItems: number;
       otherOrgExtensions: number;

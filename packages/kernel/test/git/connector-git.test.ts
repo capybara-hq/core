@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { gitPushPolicyName } from "../../src/tools/connector-account-policies.js";
@@ -272,26 +273,33 @@ describe("git push policy (the org default and the member's standing decisions)"
       signal: new AbortController().signal,
     };
     const input = (policy: string) => op.input.parse({ connectorId: id, policy });
-    expect(await op.precheck?.(input("allow"), ctx)).toMatchObject({
+    const precheck = (args: ReturnType<typeof input>) =>
+      withOrgScope(ctx.orgId, () => op.precheck?.(args, ctx));
+    const run = (args: ReturnType<typeof input>) =>
+      withOrgScope(ctx.orgId, () => op.run(args, ctx));
+    const summary = (args: ReturnType<typeof input>) =>
+      withOrgScope(ctx.orgId, () => op.summary?.(args, ctx));
+    expect(await precheck(input("allow"))).toMatchObject({
       ok: false,
       code: "connector.git_push_widen_not_allowed",
     });
-    await expect(op.run(input("allow"), ctx)).rejects.toMatchObject({
+    await expect(run(input("allow"))).rejects.toMatchObject({
       code: "connector.git_push_widen_not_allowed",
     });
-    expect(await op.precheck?.(input("deny"), ctx)).toEqual({ ok: true });
+    expect(await precheck(input("deny"))).toEqual({ ok: true });
     // a connector without git hosts fails before the card too
     const noGit = (await create(createBody())).json().connector.id as string;
-    expect(
-      await op.precheck?.(op.input.parse({ connectorId: noGit, policy: "deny" }), ctx),
-    ).toMatchObject({ ok: false, code: "validation_failed" });
-    expect(await op.summary?.(input("deny"), ctx)).toMatchObject({
+    expect(await precheck(op.input.parse({ connectorId: noGit, policy: "deny" }))).toMatchObject({
+      ok: false,
+      code: "validation_failed",
+    });
+    expect(await summary(input("deny"))).toMatchObject({
       en: expect.stringContaining("to deny"),
     });
-    expect(await op.summary?.(input("ask"), ctx)).toMatchObject({
+    expect(await summary(input("ask"))).toMatchObject({
       zh: expect.stringContaining("「需审批」"),
     });
-    const out = (await op.run(input("deny"), ctx)) as { connector: { gitPushPolicy: string } };
+    const out = (await run(input("deny"))) as { connector: { gitPushPolicy: string } };
     expect(out.connector.gitPushPolicy).toBe("deny");
     const [row] = await env.db
       .selectFrom("audit_events")

@@ -10,6 +10,7 @@ import {
 } from "../../src/inbox/platform-inbox.service.js";
 import { addPushAuthNotice } from "../../src/inbox/platform-notices.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { SkillsService } from "../../src/skills/skills.service.js";
 import { SKILL_MD } from "../skills/zip.js";
 import {
@@ -137,8 +138,11 @@ describe("platform inbox", () => {
     // imported and deployed, then its extension uninstalled: the item waits for a confirmation
     const { itemId } = await importDeployedPlugin(env, "unconfirmed");
     expect(await ofType("permission_confirmation")).toEqual([]);
-    await env.k.app.get(ExtensionAdminOps).disable("unconfirmed", null);
-    await env.k.app.get(ExtensionAdminOps).uninstall("unconfirmed", null);
+    await asPlatform("disable and uninstall the fixture extension", async () => {
+      const ops = env.k.app.get(ExtensionAdminOps);
+      await ops.disable("unconfirmed", null);
+      await ops.uninstall("unconfirmed", null);
+    });
     expect(await ofType("permission_confirmation")).toEqual([
       expect.objectContaining({
         id: itemId,
@@ -150,11 +154,13 @@ describe("platform inbox", () => {
   it("lists a failed scope sync until the pair syncs without failing", async () => {
     // the org's own skill of the same name makes the scope install fail (plugin.skill_conflict)
     const md = new TextEncoder().encode(SKILL_MD("clash-skill"));
-    const own = await env.k.app.get(SkillsService).createVersionFromFiles(env.orgId, env.bossId, {
-      name: "clash-skill",
-      description: "Mine.",
-      files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
-    });
+    const own = await withOrgScope(env.orgId, () =>
+      env.k.app.get(SkillsService).createVersionFromFiles(env.orgId, env.bossId, {
+        name: "clash-skill",
+        description: "Mine.",
+        files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
+      }),
+    );
     const itemId = await seedPlugin(env, {
       name: "clash",
       skills: ["clash-skill"],
@@ -385,7 +391,7 @@ describe("platform inbox", () => {
       { list: (async () => [pending(), pending()]) as never },
       env.k.app.get(KernelDb),
     );
-    const view = await service.list();
+    const view = await asPlatform("list the fixture inbox as a super admin", () => service.list());
     expect(view.byType).toEqual({
       catalog_request: 2,
       permission_confirmation: 2,
@@ -396,14 +402,16 @@ describe("platform inbox", () => {
     });
     expect(Object.keys(view.byType).sort()).toEqual([...PLATFORM_INBOX_TYPES].sort());
     expect(view.total).toBe(6);
-    expect(await service.count()).toBe(6);
+    expect(
+      await asPlatform("count the fixture inbox as a super admin", () => service.count()),
+    ).toBe(6);
   });
 
   it("a plugin its scope turns on whose extension is disabled waits until the extension is enabled", async () => {
     const { itemId } = await importDeployedPlugin(env, "switched-off");
     const ops = env.k.app.get(ExtensionAdminOps);
     // optional: nobody's install is owed, so a disabled extension is not an inbox item
-    await ops.disable("switched-off", null);
+    await asPlatform("disable the fixture extension", () => ops.disable("switched-off", null));
     expect(await ofType("extension_disabled")).toEqual([]);
     // the scope turns it on: shown, with its extension and version
     await setScope(env, itemId, "all");
@@ -431,7 +439,7 @@ describe("platform inbox", () => {
       .where("id", "=", itemId)
       .execute();
     // enabled again: gone
-    await ops.enable("switched-off", null);
+    await asPlatform("enable the fixture extension", () => ops.enable("switched-off", null));
     expect(await ofType("extension_disabled")).toEqual([]);
     expect(await count()).toBe(0);
   });

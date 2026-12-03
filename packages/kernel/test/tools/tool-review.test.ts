@@ -336,7 +336,7 @@ describe("ToolAskReview", () => {
     });
     expect(verdict).toEqual({ decision: "ask", reason: TOOL_REVIEW_TRUNCATED_ASK_REASON });
     const req = reviewRequest();
-    const limits = await purposes.chatLimits(orgId, "review");
+    const limits = await withOrgScope(orgId, () => purposes.chatLimits(orgId, "review"));
     expect(estimateTokens(req.messages, req.system, [])).toBeLessThanOrEqual(
       limits.contextWindow -
         Math.min(REVIEW_MAX_OUTPUT_TOKENS, limits.maxOutputTokens) -

@@ -422,9 +422,13 @@ describe("通讯录同步", () => {
       const connectorId = await insertConnector(orgId, `docs-${login}`);
       const otherAppId = await insertConnector(otherOrgId, `docs-${login}`);
       const creds = k.app.get(Credentials);
-      await creds.setStatic(orgId, connectorId, AUTH, personal(leaver.id), { token: "mine" });
-      await creds.setStatic(orgId, connectorId, AUTH, personal(owner.id), { token: "owners" });
-      await creds.setStatic(otherOrgId, otherAppId, AUTH, personal(leaver.id), { token: "other" });
+      await withOrgScope(orgId, async () => {
+        await creds.setStatic(orgId, connectorId, AUTH, personal(leaver.id), { token: "mine" });
+        await creds.setStatic(orgId, connectorId, AUTH, personal(owner.id), { token: "owners" });
+      });
+      await withOrgScope(otherOrgId, () =>
+        creds.setStatic(otherOrgId, otherAppId, AUTH, personal(leaver.id), { token: "other" }),
+      );
       const agentId = await insertAgent(orgId, leaver.id);
       const otherAgentId = await insertAgent(otherOrgId, leaver.id);
       return { orgId, otherOrgId, book, leaver, req1, pat, agentId, otherAgentId, login };
@@ -473,6 +477,9 @@ describe("通讯录同步", () => {
         headers: { authorization: `Bearer ${f.pat}` },
       });
       expect(pat.statusCode).toBe(401);
+      expect((await audits(f.orgId, "org.member.offboarded")).at(-1)?.detail).toMatchObject({
+        tokensRevoked: 1,
+      });
       // 本组织：只剩 owner 的个人凭据；另一组织：leaver 的凭据仍在
       const mine = await secretOwners(f.orgId);
       expect(mine.some((key) => key.includes(f.leaver.id))).toBe(false);
@@ -1119,7 +1126,9 @@ describe("Ruling A28：directory.configured", () => {
       status: "skipped",
       reason: "not_configured",
     });
-    expect(await k.app.get(DirectorySync).enqueue(orgId, "dir-opt")).toBeUndefined();
+    expect(
+      await withOrgScope(orgId, () => k.app.get(DirectorySync).enqueue(orgId, "dir-opt")),
+    ).toBeUndefined();
     expect(
       await queue.getJob(directorySyncJobId(orgId, "dir-opt", "changed", new Date())),
     ).toBeUndefined();

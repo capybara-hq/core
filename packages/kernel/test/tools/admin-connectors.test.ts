@@ -8,6 +8,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { AdminConnectors } from "../../src/tools/admin-connectors.js";
 import { ConnectorsService } from "../../src/tools/connectors.service.js";
@@ -186,8 +187,15 @@ describe("AdminConnectors", () => {
     fx = { acme, beta, docs, mine, open, gone };
   });
 
-  const admin = () => k.app.get(AdminConnectors);
-  const svc = () => k.app.get(ConnectorsService);
+  const asSuperAdmin = <T>(call: () => T) =>
+    asPlatform("test the super admin connector actions", call);
+  const list = (query: Parameters<AdminConnectors["list"]>[0]) =>
+    asSuperAdmin(() => k.app.get(AdminConnectors).list(query));
+  const get = (id: string) => asSuperAdmin(() => k.app.get(AdminConnectors).get(id));
+  const setStatus = (...args: Parameters<ConnectorsService["setStatusAsPlatform"]>) =>
+    asSuperAdmin(() => k.app.get(ConnectorsService).setStatusAsPlatform(...args));
+  const remove = (...args: Parameters<ConnectorsService["removeAsPlatform"]>) =>
+    asSuperAdmin(() => k.app.get(ConnectorsService).removeAsPlatform(...args));
 
   async function auditOf(action: string, target: string) {
     return db
@@ -205,7 +213,7 @@ describe("AdminConnectors", () => {
       .set({ created_by: outsider.id })
       .where("id", "=", fx.open)
       .execute();
-    const { connectors } = await admin().list({ limit: 50 });
+    const { connectors } = await list({ limit: 50 });
     const byId = Object.fromEntries(connectors.map((c) => [c.id, c]));
     expect(byId[fx.docs]?.createdByAvatarUrl).toEqual(
       expect.stringContaining(UPLOAD_AVATAR_URL(owner.id)),
@@ -219,17 +227,17 @@ describe("AdminConnectors", () => {
       .set({ created_by: null })
       .where("id", "=", fx.open)
       .execute();
-    const { connectors } = await admin().list({ limit: 50 });
+    const { connectors } = await list({ limit: 50 });
     expect(connectors.find((c) => c.id === fx.open)).toMatchObject({
       createdBy: null,
       createdByName: null,
       createdByAvatarUrl: null,
     });
-    expect((await admin().get(fx.open)).createdBy).toBeNull();
+    expect((await get(fx.open)).createdBy).toBeNull();
   });
 
   it("lists live connectors of every org with tool counts", async () => {
-    const { connectors, next } = await admin().list({ limit: 50 });
+    const { connectors, next } = await list({ limit: 50 });
     expect(next).toBeNull();
     const ids = [fx.docs, fx.mine, fx.open].sort();
     expect(connectors.map((c) => c.id)).toEqual(ids);
@@ -278,58 +286,58 @@ describe("AdminConnectors", () => {
       .execute();
     await sql`UPDATE capybara.connectors SET platform_template_id = ${templateId}
       WHERE id = ${fx.docs}`.execute(raw);
-    const made = await admin().list({ limit: 50 });
+    const made = await list({ limit: 50 });
     expect(made.connectors.find((c) => c.id === fx.docs)).toMatchObject({
       platformTemplateId: templateId,
       templateName: "docs-kit",
     });
-    expect((await admin().get(fx.docs)).templateName).toBe("docs-kit");
+    expect((await get(fx.docs)).templateName).toBe("docs-kit");
 
     // connectors of a soft-deleted org are not listed
     await sql`UPDATE capybara.orgs SET deleted_at = now() WHERE id = ${fx.beta}`.execute(raw);
-    const after = await admin().list({ limit: 50 });
+    const after = await list({ limit: 50 });
     expect(after.connectors.map((c) => c.id)).toEqual([fx.docs, fx.mine].sort());
   });
 
   it("filters by org, status and name; pages with next", async () => {
-    const byOrg = await admin().list({ orgId: fx.acme, limit: 50 });
+    const byOrg = await list({ orgId: fx.acme, limit: 50 });
     expect(byOrg.connectors.map((c) => c.id)).toEqual([fx.docs, fx.mine].sort());
 
-    await svc().setStatusAsPlatform(fx.mine, "disabled", { accountId: outsider.id });
-    const disabled = await admin().list({ status: "disabled", limit: 50 });
+    await setStatus(fx.mine, "disabled", { accountId: outsider.id });
+    const disabled = await list({ status: "disabled", limit: 50 });
     expect(disabled.connectors.map((c) => c.id)).toEqual([fx.mine]);
-    const active = await admin().list({ status: "active", limit: 50 });
+    const active = await list({ status: "active", limit: 50 });
     expect(active.connectors.map((c) => c.id)).toEqual([fx.docs, fx.open].sort());
 
-    const named = await admin().list({ q: "DOC", limit: 50 });
+    const named = await list({ q: "DOC", limit: 50 });
     expect(named.connectors.map((c) => c.id)).toEqual([fx.docs]);
     // LIKE wildcards in the search are matched literally
-    expect((await admin().list({ q: "%", limit: 50 })).connectors).toEqual([]);
+    expect((await list({ q: "%", limit: 50 })).connectors).toEqual([]);
 
     const ids = [fx.docs, fx.mine, fx.open].sort();
-    const p1 = await admin().list({ limit: 2 });
+    const p1 = await list({ limit: 2 });
     expect(p1.connectors.map((c) => c.id)).toEqual(ids.slice(0, 2));
     expect(p1.next).toBe(ids[1]);
-    const p2 = await admin().list({ limit: 2, after: p1.next ?? undefined });
+    const p2 = await list({ limit: 2, after: p1.next ?? undefined });
     expect(p2.connectors.map((c) => c.id)).toEqual(ids.slice(2));
     expect(p2.next).toBeNull();
   });
 
   it("detail never contains a credential", async () => {
     for (const id of [fx.docs, fx.mine, fx.open]) {
-      const detail = await admin().get(id);
+      const detail = await get(id);
       const text = JSON.stringify(detail);
       expect(text).not.toContain(ORG_SECRET);
       expect(text).not.toContain(MEMBER_SECRET);
       expect(detail).not.toHaveProperty("credential");
     }
-    const list = JSON.stringify(await admin().list({ limit: 50 }));
-    expect(list).not.toContain(ORG_SECRET);
-    expect(list).not.toContain(MEMBER_SECRET);
+    const listed = JSON.stringify(await list({ limit: 50 }));
+    expect(listed).not.toContain(ORG_SECRET);
+    expect(listed).not.toContain(MEMBER_SECRET);
   });
 
   it("detail shows auth type and ownership only", async () => {
-    const docs = await admin().get(fx.docs);
+    const docs = await get(fx.docs);
     expect(docs.auth).toEqual({ type: "bearer", ownership: "org" });
     expect(docs).toMatchObject({
       id: fx.docs,
@@ -342,13 +350,13 @@ describe("AdminConnectors", () => {
       { name: "create_doc", title: null, status: "enabled", defaultPolicy: "ask" },
       { name: "search", title: null, status: "enabled", defaultPolicy: "ask" },
     ]);
-    expect((await admin().get(fx.mine)).auth).toEqual({ type: "bearer", ownership: "personal" });
-    expect((await admin().get(fx.open)).auth).toEqual({ type: "none", ownership: null });
+    expect((await get(fx.mine)).auth).toEqual({ type: "bearer", ownership: "personal" });
+    expect((await get(fx.open)).auth).toEqual({ type: "none", ownership: null });
   });
 
   it("setStatusAsPlatform disables for an account outside the org", async () => {
-    await svc().setStatusAsPlatform(fx.docs, "disabled", { accountId: outsider.id });
-    expect((await admin().get(fx.docs)).status).toBe("disabled");
+    await setStatus(fx.docs, "disabled", { accountId: outsider.id });
+    expect((await get(fx.docs)).status).toBe("disabled");
     const rows = await auditOf("connector.updated", fx.docs);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
@@ -357,12 +365,12 @@ describe("AdminConnectors", () => {
       detail: { status: { from: "active", to: "disabled" }, via: "platform" },
     });
 
-    await svc().setStatusAsPlatform(fx.docs, "active", { accountId: outsider.id });
-    expect((await admin().get(fx.docs)).status).toBe("active");
+    await setStatus(fx.docs, "active", { accountId: outsider.id });
+    expect((await get(fx.docs)).status).toBe("active");
 
-    await expect(
-      svc().setStatusAsPlatform(fx.gone, "disabled", { accountId: outsider.id }),
-    ).rejects.toMatchObject({ code: "connector.not_found" });
+    await expect(setStatus(fx.gone, "disabled", { accountId: outsider.id })).rejects.toMatchObject({
+      code: "connector.not_found",
+    });
   });
 
   it("removeAsPlatform soft-deletes and clears credentials", async () => {
@@ -375,8 +383,8 @@ describe("AdminConnectors", () => {
       );
     const before = await secrets();
     expect(before).toBeGreaterThan(0);
-    await svc().removeAsPlatform(fx.docs, { accountId: outsider.id });
-    await svc().removeAsPlatform(fx.mine, { accountId: outsider.id });
+    await remove(fx.docs, { accountId: outsider.id });
+    await remove(fx.mine, { accountId: outsider.id });
     const rows = await db
       .selectFrom("connectors")
       .select(["id", "deleted_at"])
@@ -391,18 +399,18 @@ describe("AdminConnectors", () => {
       org_id: fx.acme,
       detail: { slug: "docs", via: "platform" },
     });
-    await expect(admin().get(fx.docs)).rejects.toMatchObject({ code: "connector.not_found" });
-    await expect(svc().removeAsPlatform(fx.docs, { accountId: outsider.id })).rejects.toMatchObject(
-      { code: "connector.not_found" },
-    );
+    await expect(get(fx.docs)).rejects.toMatchObject({ code: "connector.not_found" });
+    await expect(remove(fx.docs, { accountId: outsider.id })).rejects.toMatchObject({
+      code: "connector.not_found",
+    });
   });
 
   it("get of a deleted connector is connector.not_found", async () => {
-    await expect(admin().get(fx.gone)).rejects.toMatchObject({ code: "connector.not_found" });
-    await expect(admin().get("nope")).rejects.toMatchObject({ code: "connector.not_found" });
+    await expect(get(fx.gone)).rejects.toMatchObject({ code: "connector.not_found" });
+    await expect(get("nope")).rejects.toMatchObject({ code: "connector.not_found" });
     // a connector of a soft-deleted org is not found either
     await sql`UPDATE capybara.orgs SET deleted_at = now() WHERE id = ${fx.beta}`.execute(raw);
-    await expect(admin().get(fx.open)).rejects.toMatchObject({ code: "connector.not_found" });
+    await expect(get(fx.open)).rejects.toMatchObject({ code: "connector.not_found" });
   });
 });
 

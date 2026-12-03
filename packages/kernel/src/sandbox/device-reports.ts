@@ -8,6 +8,7 @@ import {
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform, currentScope, withOrgScope } from "../infra/database/org-scope.js";
 import { runOutsideTransaction, TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
@@ -151,10 +152,10 @@ export class DeviceReports {
   }
 
   /**
-   * `ctx.devices.reportChanged(deviceId)` of the extension `plugin`: `not-served` unless the
-   * device is live and bound to `plugin` (the caller refuses it); otherwise reads the device's
-   * report and permission support from `plugin` (its current instance's handle, if any) outside
-   * any transaction and stores them as {@link refresh} does. Throws when the report cannot be read
+   * `ctx.devices.reportChanged(deviceId)` returns `not-served` unless the device is live, bound to
+   * `plugin`, and in the caller's org if the caller has an org scope. Reads the device's report and
+   * permission support from `plugin` (with its current instance's handle, if any) outside any
+   * transaction and stores them as {@link refresh} does. Throws when the report cannot be read
    * or does not pass, so the provider may tell again; a failed support read stores no support
    * (no crossing enforceable: revocation fails closed).
    */
@@ -164,31 +165,42 @@ export class DeviceReports {
     signal: AbortSignal = new AbortController().signal,
   ): Promise<DeviceReportChange> {
     return runOutsideTransaction(async () => {
-      const device = await this.db
-        .selectFrom("devices as d")
-        .innerJoin("orgs as o", "o.id", "d.org_id")
-        .select(["d.org_id", "d.provider"])
-        .where("d.id", "=", deviceId)
-        .where("d.deleted_at", "is", null)
-        .where("o.deleted_at", "is", null)
-        .executeTakeFirst();
-      if (!device || device.provider !== plugin) return "not-served";
-      const entry = this.providers.forDevice(plugin);
-      if (!entry) throw new Error(`Device provider ${plugin} is not loaded on this replica`);
-      const instance = await this.db
-        .selectFrom("device_instances")
-        .select("handle")
-        .where("device_id", "=", deviceId)
-        .where("org_id", "=", device.org_id)
-        .where("provider", "=", plugin)
-        .executeTakeFirst();
-      const ref: DeviceRef = {
-        deviceId,
-        orgId: device.org_id,
-        handle: (instance?.handle ?? null) as SandboxHandle | null,
+      const scope = currentScope();
+      const lookup = () => {
+        const query = this.db
+          .selectFrom("devices as d")
+          .innerJoin("orgs as o", "o.id", "d.org_id")
+          .select("d.org_id")
+          .where("d.id", "=", deviceId)
+          .where("d.provider", "=", plugin)
+          .where("d.deleted_at", "is", null)
+          .where("o.deleted_at", "is", null);
+        return (
+          scope?.kind === "org" ? query.where("d.org_id", "=", scope.orgId) : query
+        ).executeTakeFirst();
       };
-      const answer = await this.ask(entry, ref, signal, true);
-      return (await this.store(plugin, ref, answer)).published ? "bumped" : "same";
+      const device = scope
+        ? await lookup()
+        : await asPlatform("resolve the org of a device served by the notifying provider", lookup);
+      if (!device) return "not-served";
+      return withOrgScope(device.org_id, async () => {
+        const entry = this.providers.forDevice(plugin);
+        if (!entry) throw new Error(`Device provider ${plugin} is not loaded on this replica`);
+        const instance = await this.db
+          .selectFrom("device_instances")
+          .select("handle")
+          .where("device_id", "=", deviceId)
+          .where("org_id", "=", device.org_id)
+          .where("provider", "=", plugin)
+          .executeTakeFirst();
+        const ref: DeviceRef = {
+          deviceId,
+          orgId: device.org_id,
+          handle: (instance?.handle ?? null) as SandboxHandle | null,
+        };
+        const answer = await this.ask(entry, ref, signal, true);
+        return (await this.store(plugin, ref, answer)).published ? "bumped" : "same";
+      });
     });
   }
 

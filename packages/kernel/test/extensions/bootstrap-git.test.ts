@@ -31,6 +31,7 @@ import {
   readBootstrapGitPlugin,
   resolveBootstrapPackages,
 } from "../../src/extensions/bootstrap-packages.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { packPackageTgz, unpackPackageTgz } from "../../src/packages/tgz.js";
 import { truncateTables } from "../helpers/db.js";
@@ -162,10 +163,15 @@ const manifestOf = (
     },
   );
 
+const syncMarketplaces = (marketplaces: BootstrapExtraManifest["marketplaces"]) =>
+  asPlatform("sync the deployment's managed marketplace fixture", () =>
+    k.app.get(MarketplacesService).syncExtraFromConfig(marketplaces),
+  );
+
 /** As a kernel start does: the managed marketplace rows, then the bootstrap step. */
 async function run(manifest: MergedBootstrapManifest, dir?: string, sync = true) {
   if (sync) {
-    await k.app.get(MarketplacesService).syncExtraFromConfig(manifest.extra?.marketplaces ?? []);
+    await syncMarketplaces(manifest.extra?.marketplaces ?? []);
   }
   return runBootstrap(k.app.get(BootstrapService), {
     manifest,
@@ -492,12 +498,11 @@ describe("git entries of the extra bootstrap manifest", () => {
         ),
       );
     expect(await itemIds()).toEqual({ "theme-x": null, "priv-x": null });
-    const svc = k.app.get(MarketplacesService);
     const dist = manifest.extra?.marketplaces.filter((m) => m.name === "dist") ?? [];
     // the kernel start: only the item whose source_ref names config:dist is backfilled
-    await svc.syncExtraFromConfig(dist);
+    await syncMarketplaces(dist);
     expect(await itemIds()).toEqual({ "theme-x": "config:dist", "priv-x": null });
-    await svc.syncExtraFromConfig(dist);
+    await syncMarketplaces(dist);
     expect(await itemIds()).toEqual({ "theme-x": "config:dist", "priv-x": null });
     // an item that already names another marketplace is left alone
     await db
@@ -505,7 +510,7 @@ describe("git entries of the extra bootstrap manifest", () => {
       .set({ marketplace_id: "official" })
       .where("name", "=", "priv-x")
       .execute();
-    await svc.syncExtraFromConfig(manifest.extra?.marketplaces ?? []);
+    await syncMarketplaces(manifest.extra?.marketplaces ?? []);
     expect(await itemIds()).toEqual({ "theme-x": "config:dist", "priv-x": "official" });
     // the managed marketplace lists a newer version: the catalog says so
     await distCommit("1.1.0");

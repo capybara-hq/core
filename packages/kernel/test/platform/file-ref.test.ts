@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   type FileCardDetail,
   type FileLimits,
@@ -302,10 +303,10 @@ describe("Platform file references", () => {
     const before = seen.length;
     const input = { action: "call", operation: OP, params: { file: { fileId } } };
     // no approval at all, then an approval id that is not this call's approved approval
-    await expect(platform.run(input, ctx)).rejects.toThrow(CHANGED_TEXT);
-    await expect(platform.run(input, { ...ctx, approvalId: randomUUID() })).rejects.toThrow(
-      CHANGED_TEXT,
-    );
+    await expect(withOrgScope(orgId, () => platform.run(input, ctx))).rejects.toThrow(CHANGED_TEXT);
+    await expect(
+      withOrgScope(orgId, () => platform.run(input, { ...ctx, approvalId: randomUUID() })),
+    ).rejects.toThrow(CHANGED_TEXT);
     expect(seen.slice(before)).toEqual([]);
   });
 

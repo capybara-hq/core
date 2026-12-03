@@ -4,6 +4,7 @@ import { CatalogScopeService } from "../../src/catalog/catalog-scope.service.js"
 import { PlatformComponents } from "../../src/catalog/platform-components.js";
 import { PlatformPluginUpdater } from "../../src/catalog/plugin-upgrade.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { SkillsService } from "../../src/skills/skills.service.js";
 import { usableSkills } from "../../src/skills/usable.js";
@@ -494,11 +495,13 @@ describe("owner updates without an extension", () => {
     let clashId = "";
     vi.spyOn(updater, "updateAsOwner").mockImplementationOnce(async (...args) => {
       const md = new TextEncoder().encode(SKILL_MD("clash"));
-      const own = await env.k.app.get(SkillsService).createVersionFromFiles(orgB, env.rootId, {
-        name: "clash",
-        description: "Mine.",
-        files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
-      });
+      const own = await withOrgScope(orgB, () =>
+        env.k.app.get(SkillsService).createVersionFromFiles(orgB, env.rootId, {
+          name: "clash",
+          description: "Mine.",
+          files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
+        }),
+      );
       clashId = own.skill.id;
       return real(...args);
     });
@@ -550,12 +553,14 @@ describe("owner updates without an extension", () => {
       await bundlePlugin({ name: "crm", version: "2.0.0", skills: ["crm-notes"] }),
     );
     const updater = env.k.app.get(PlatformPluginUpdater);
-    await expect(updater.previewForOwner(orgB, itemId, "1.0.0")).rejects.toMatchObject({
+    await expect(
+      withOrgScope(orgB, () => updater.previewForOwner(orgB, itemId, "1.0.0")),
+    ).rejects.toMatchObject({
       code: "catalog.item_not_found",
     });
     // a member of the owner org is not its admin
     await expect(
-      updater.updateAsOwner(orgA, env.memId, itemId, "1.0.0", "x"),
+      withOrgScope(orgA, () => updater.updateAsOwner(orgA, env.memId, itemId, "1.0.0", "x")),
     ).rejects.toMatchObject({ status: 403 });
   });
 });

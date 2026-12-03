@@ -869,7 +869,7 @@ describe("a dial-in device's sandbox network", () => {
       deviceId: g.deviceId,
       network: { mode: "allowlist", hosts: ["registry.npmjs.org"] },
     });
-    expect(await o.precheck?.(input, ctx)).toEqual({ ok: true });
+    expect(await withOrgScope(ctx.orgId, () => o.precheck?.(input, ctx))).toEqual({ ok: true });
     const r = (await withOrgScope(ctx.orgId, () => o.run(input, ctx))) as {
       device: { dialIn: boolean; sandbox: { network: string; hosts: string[] } };
     };

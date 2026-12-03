@@ -16,6 +16,7 @@ import {
 } from "../../src/git/identity.js";
 import { GitSources } from "../../src/git/sources.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { REDIS } from "../../src/infra/tokens.js";
 import { createLogger } from "../../src/log.js";
 import { type ConnectorAuth, Credentials } from "../../src/tools/credentials.js";
@@ -158,7 +159,12 @@ beforeEach(async () => {
   if (keys.length > 0) await redis.del(...keys);
 });
 
-const sources = () => k.app.get(GitSources);
+const sourcesFor = (org: string, accountId: string) =>
+  withOrgScope(org, () => k.app.get(GitSources).sourcesFor(org, accountId));
+
+const gitIdentity = (org: string, connectorId: string, accountId: string, host: string) =>
+  withOrgScope(org, () => k.app.get(GitIdentities).gitIdentity(org, connectorId, accountId, host));
+
 const creds = () => k.app.get(Credentials);
 
 /** A connector row (fake kind) declaring `hosts`. */
@@ -196,9 +202,13 @@ async function connector(
 }
 
 const personalToken = (connectorId: string, accountId: string, token: string, org = orgId) =>
-  creds().setStatic(org, connectorId, PERSONAL, { kind: "user", accountId }, { token });
+  withOrgScope(org, () =>
+    creds().setStatic(org, connectorId, PERSONAL, { kind: "user", accountId }, { token }),
+  );
 const orgToken = (connectorId: string, token: string) =>
-  creds().setStatic(orgId, connectorId, ORG_PAT, { kind: "org" }, { token });
+  withOrgScope(orgId, () =>
+    creds().setStatic(orgId, connectorId, ORG_PAT, { kind: "org" }, { token }),
+  );
 
 const setGateway = (value: unknown) =>
   db
@@ -211,24 +221,24 @@ describe("sourcesFor", () => {
   it("personal connectors serve only the account that has its own credential", async () => {
     const c = await connector(PERSONAL);
     await personalToken(c, aliceId, "ghp_alice_000000001");
-    expect(await sources().sourcesFor(orgId, aliceId)).toEqual([
+    expect(await sourcesFor(orgId, aliceId)).toEqual([
       { host: "github.com", connectorId: c, username: "x-access-token", bot: false },
     ]);
     // Bob has no credential of his own: Alice's is never used for him
-    expect(await sources().sourcesFor(orgId, bobId)).toEqual([]);
+    expect(await sourcesFor(orgId, bobId)).toEqual([]);
   });
 
   it("an org connector serves only with use_for_git (as the bot) and its org credential", async () => {
     const c = await connector(ORG_PAT);
     await orgToken(c, "ghp_bot_000000000001");
-    expect(await sources().sourcesFor(orgId, aliceId)).toEqual([]);
+    expect(await sourcesFor(orgId, aliceId)).toEqual([]);
     await db.updateTable("connectors").set({ use_for_git: true }).where("id", "=", c).execute();
     const bot = [{ host: "github.com", connectorId: c, username: "x-access-token", bot: true }];
-    expect(await sources().sourcesFor(orgId, aliceId)).toEqual(bot);
-    expect(await sources().sourcesFor(orgId, bobId)).toEqual(bot);
+    expect(await sourcesFor(orgId, aliceId)).toEqual(bot);
+    expect(await sourcesFor(orgId, bobId)).toEqual(bot);
     // without the org credential it is no source
-    await creds().clear(orgId, c, { kind: "org" });
-    expect(await sources().sourcesFor(orgId, aliceId)).toEqual([]);
+    await withOrgScope(orgId, () => creds().clear(orgId, c, { kind: "org" }));
+    expect(await sourcesFor(orgId, aliceId)).toEqual([]);
   });
 
   it("an anonymous channel guest gets nothing, even with a credential row", async () => {
@@ -236,48 +246,50 @@ describe("sourcesFor", () => {
     await personalToken(c, guestId, "ghp_guest_00000001");
     const bot = await connector(ORG_PAT, { useForGit: true });
     await orgToken(bot, "ghp_bot_000000000002");
-    expect(await sources().sourcesFor(orgId, guestId)).toEqual([]);
+    expect(await sourcesFor(orgId, guestId)).toEqual([]);
   });
 
   it("non-members, another org, and disabled, deleted or host-less connectors give nothing", async () => {
     const c = await connector(PERSONAL);
     await personalToken(c, aliceId, "ghp_alice_000000002");
-    expect(await sources().sourcesFor(otherOrgId, aliceId)).toEqual([]);
+    expect(await sourcesFor(otherOrgId, aliceId)).toEqual([]);
     const other = await connector(PERSONAL, { org: otherOrgId });
     await personalToken(other, aliceId, "ghp_alice_000000003", otherOrgId);
-    expect((await sources().sourcesFor(orgId, aliceId)).map((s) => s.connectorId)).toEqual([c]);
+    expect((await sourcesFor(orgId, aliceId)).map((s) => s.connectorId)).toEqual([c]);
 
     await db.updateTable("connectors").set({ status: "disabled" }).where("id", "=", c).execute();
-    expect(await sources().sourcesFor(orgId, aliceId)).toEqual([]);
+    expect(await sourcesFor(orgId, aliceId)).toEqual([]);
     const gone = await connector(PERSONAL, { deleted: true });
     await personalToken(gone, aliceId, "ghp_alice_000000004");
     const none = await connector(PERSONAL, { hosts: null });
     await personalToken(none, aliceId, "ghp_alice_000000005");
     const headers = await connector({ type: "headers", ownership: "personal", names: ["X-T"] });
-    await creds().setStatic(
-      orgId,
-      headers,
-      { type: "headers", ownership: "personal", names: ["X-T"] },
-      { kind: "user", accountId: aliceId },
-      { headers: { "X-T": "v-alice-0000000001" } },
+    await withOrgScope(orgId, () =>
+      creds().setStatic(
+        orgId,
+        headers,
+        { type: "headers", ownership: "personal", names: ["X-T"] },
+        { kind: "user", accountId: aliceId },
+        { headers: { "X-T": "v-alice-0000000001" } },
+      ),
     );
-    expect(await sources().sourcesFor(orgId, aliceId)).toEqual([]);
+    expect(await sourcesFor(orgId, aliceId)).toEqual([]);
   });
 
   it("nothing while the gateway is off: the org switch, an invalid setting, tools.git.enabled", async () => {
     const c = await connector(PERSONAL);
     await personalToken(c, aliceId, "ghp_alice_000000006");
     await setGateway({ enabled: false });
-    expect(await sources().sourcesFor(orgId, aliceId)).toEqual([]);
+    expect(await sourcesFor(orgId, aliceId)).toEqual([]);
     await setGateway({ enabled: "no" });
-    expect(await sources().sourcesFor(orgId, aliceId)).toEqual([]);
+    expect(await sourcesFor(orgId, aliceId)).toEqual([]);
     await setGateway({ enabled: true });
-    expect(await sources().sourcesFor(orgId, aliceId)).toHaveLength(1);
+    expect(await sourcesFor(orgId, aliceId)).toHaveLength(1);
     const config = k.app.get(KernelConfigService);
     const on = config.get();
     config.apply({ ...on, tools: { ...on.tools, git: { ...on.tools.git, enabled: false } } });
     try {
-      expect(await sources().sourcesFor(orgId, aliceId)).toEqual([]);
+      expect(await sourcesFor(orgId, aliceId)).toEqual([]);
     } finally {
       config.apply(on);
     }
@@ -291,32 +303,34 @@ describe("sourcesFor", () => {
     const newPat = await connector(PERSONAL, { createdAt: t1 });
     await personalToken(oldPat, aliceId, "ghp_alice_000000007");
     await personalToken(newPat, aliceId, "ghp_alice_000000008");
-    const pick = async () => (await sources().sourcesFor(orgId, aliceId)).map((s) => s.connectorId);
+    const pick = async () => (await sourcesFor(orgId, aliceId)).map((s) => s.connectorId);
     // two static ones: the oldest
     expect(await pick()).toEqual([oldPat]);
 
     // an authorization-code one wins over older static ones
     const oauth = await connector(OAUTH, { createdAt: t2 });
-    await creds().setOAuthTokens(
-      orgId,
-      oauth,
-      { kind: "user", accountId: aliceId },
-      { access_token: "gho_alice_00000001", expires_at: null, token_type: "Bearer" },
+    await withOrgScope(orgId, () =>
+      creds().setOAuthTokens(
+        orgId,
+        oauth,
+        { kind: "user", accountId: aliceId },
+        { access_token: "gho_alice_00000001", expires_at: null, token_type: "Bearer" },
+      ),
     );
     expect(await pick()).toEqual([oauth]);
     // the choice is org-wide: Bob has only a credential on the newer PAT, so he gets no source
     // (the OAuth connector serves the host; never his PAT in its place)
     await personalToken(newPat, bobId, "ghp_bob_0000000001");
-    expect(await sources().sourcesFor(orgId, bobId)).toEqual([]);
+    expect(await sourcesFor(orgId, bobId)).toEqual([]);
 
     // the org's pick is org-wide: it wins over the oauth_code one
     await setGateway({ hostSources: { "github.com": newPat } });
     expect(await pick()).toEqual([newPat]);
-    expect((await sources().sourcesFor(orgId, bobId)).map((s) => s.connectorId)).toEqual([newPat]);
+    expect((await sourcesFor(orgId, bobId)).map((s) => s.connectorId)).toEqual([newPat]);
     // oauth picked: Bob cannot use it and gets no source for the host (no fallback to his PAT)
     await setGateway({ hostSources: { "github.com": oauth } });
     expect(await pick()).toEqual([oauth]);
-    expect(await sources().sourcesFor(orgId, bobId)).toEqual([]);
+    expect(await sourcesFor(orgId, bobId)).toEqual([]);
     // a pick naming an unknown connector: nobody gets a source for the host
     await setGateway({ hostSources: { "github.com": randomUUID() } });
     expect(await pick()).toEqual([]);
@@ -330,18 +344,18 @@ describe("sourcesFor", () => {
     await orgToken(bot, "ghp_bot_000000000004");
     // only the bot declares the host: the bot for everyone
     for (const a of [aliceId, bobId]) {
-      expect((await sources().sourcesFor(orgId, a)).map((s) => [s.connectorId, s.bot])).toEqual([
+      expect((await sourcesFor(orgId, a)).map((s) => [s.connectorId, s.bot])).toEqual([
         [bot, true],
       ]);
     }
     // a personal connector declares it too: it is the org's source, the bot is not used
     const pat = await connector(PERSONAL);
     await personalToken(pat, aliceId, "ghp_alice_000000012");
-    expect(await sources().sourcesFor(orgId, aliceId)).toEqual([
+    expect(await sourcesFor(orgId, aliceId)).toEqual([
       { host: "github.com", connectorId: pat, username: "x-access-token", bot: false },
     ]);
     // Bob has not connected it: no source (never the bot), so the org never mixes the two
-    expect(await sources().sourcesFor(orgId, bobId)).toEqual([]);
+    expect(await sourcesFor(orgId, bobId)).toEqual([]);
   });
 
   it("a pick of a personal connector never falls back to a use_for_git bot", async () => {
@@ -350,15 +364,15 @@ describe("sourcesFor", () => {
     const bot = await connector(ORG_PAT, { useForGit: true });
     await orgToken(bot, "ghp_bot_000000000003");
     await setGateway({ hostSources: { "github.com": mine } });
-    expect(await sources().sourcesFor(orgId, aliceId)).toEqual([
+    expect(await sourcesFor(orgId, aliceId)).toEqual([
       { host: "github.com", connectorId: mine, username: "x-access-token", bot: false },
     ]);
     // Bob has no credential on the picked connector: nothing, not the bot
-    expect(await sources().sourcesFor(orgId, bobId)).toEqual([]);
+    expect(await sourcesFor(orgId, bobId)).toEqual([]);
     // the bot picked: everyone gets the bot, Alice's own connection is not used
     await setGateway({ hostSources: { "github.com": bot } });
     for (const a of [aliceId, bobId]) {
-      expect((await sources().sourcesFor(orgId, a)).map((s) => [s.connectorId, s.bot])).toEqual([
+      expect((await sourcesFor(orgId, a)).map((s) => [s.connectorId, s.bot])).toEqual([
         [bot, true],
       ]);
     }
@@ -371,7 +385,7 @@ describe("sourcesFor", () => {
     await personalToken(both, aliceId, "ghp_alice_000000009");
     await personalToken(gheOnly, aliceId, "ghp_alice_000000010");
     await setGateway({ hostSources: { "acme.ghe.com": gheOnly } });
-    expect(await sources().sourcesFor(orgId, aliceId)).toEqual([
+    expect(await sourcesFor(orgId, aliceId)).toEqual([
       { host: "acme.ghe.com", connectorId: gheOnly, username: "x-access-token", bot: false },
       { host: "github.com", connectorId: both, username: "x-access-token", bot: false },
     ]);
@@ -405,8 +419,7 @@ describe("gitIdentity", () => {
     const c = await connector(PERSONAL);
     await personalToken(c, aliceId, token);
     api.users.set(token, { login: "alice-gh", id: 1001, name: "Alice Liddell" });
-    const ids = k.app.get(GitIdentities);
-    expect(await ids.gitIdentity(orgId, c, aliceId, "github.com")).toEqual({
+    expect(await gitIdentity(orgId, c, aliceId, "github.com")).toEqual({
       name: "Alice Liddell",
       email: "1001+alice-gh@users.noreply.github.com",
     });
@@ -416,7 +429,7 @@ describe("gitIdentity", () => {
       `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
     );
     // cached: no second request
-    expect(await ids.gitIdentity(orgId, c, aliceId, "github.com")).not.toBeNull();
+    expect(await gitIdentity(orgId, c, aliceId, "github.com")).not.toBeNull();
     expect(api.requests).toHaveLength(1);
     const [key] = await redis.keys(`cache:git-identity:${orgId}:${c}:${aliceId}:github.com:*`);
     if (key === undefined) throw new Error("no identity cache entry");
@@ -438,17 +451,16 @@ describe("gitIdentity", () => {
     await personalToken(c, aliceId, "ghp_alice_identity_0010");
     api.users.set("ghp_alice_identity_0010", { login: "alice-old", id: 5 });
     api.users.set("ghp_alice_identity_0011", { login: "alice-new", id: 6 });
-    const ids = k.app.get(GitIdentities);
-    expect((await ids.gitIdentity(orgId, c, aliceId, "github.com"))?.name).toBe("alice-old");
+    expect((await gitIdentity(orgId, c, aliceId, "github.com"))?.name).toBe("alice-old");
     expect(api.requests).toHaveLength(1);
     // reconnecting as another GitHub user: the revision changed, the user is read again
     await new Promise((r) => setTimeout(r, 5));
     await personalToken(c, aliceId, "ghp_alice_identity_0011");
-    expect((await ids.gitIdentity(orgId, c, aliceId, "github.com"))?.name).toBe("alice-new");
+    expect((await gitIdentity(orgId, c, aliceId, "github.com"))?.name).toBe("alice-new");
     expect(api.requests).toHaveLength(2);
     // cleared: no identity (and nothing stale served)
-    await creds().clear(orgId, c, { kind: "user", accountId: aliceId });
-    expect(await ids.gitIdentity(orgId, c, aliceId, "github.com")).toBeNull();
+    await withOrgScope(orgId, () => creds().clear(orgId, c, { kind: "user", accountId: aliceId }));
+    expect(await gitIdentity(orgId, c, aliceId, "github.com")).toBeNull();
     expect(api.requests).toHaveLength(2);
 
     const bot = await connector(ORG_PAT, { useForGit: true });
@@ -456,7 +468,7 @@ describe("gitIdentity", () => {
     api.users.set("ghp_bot_identity_00001", { login: "acme-bot", id: 99, name: "Acme Bot" });
     const before = api.requests.length;
     for (const a of [aliceId, bobId]) {
-      expect(await ids.gitIdentity(orgId, bot, a, "github.com")).toEqual({
+      expect(await gitIdentity(orgId, bot, a, "github.com")).toEqual({
         name: "Acme Bot",
         email: "99+acme-bot@users.noreply.github.com",
       });
@@ -471,16 +483,15 @@ describe("gitIdentity", () => {
     const c = await connector(PERSONAL, { hosts: [ghe, gl] });
     await personalToken(c, aliceId, "ghp_alice_identity_0002");
     api.users.set("ghp_alice_identity_0002", { login: "alice_acme", id: 7, name: null });
-    const ids = k.app.get(GitIdentities);
-    expect(await ids.gitIdentity(orgId, c, aliceId, "acme.ghe.com")).toEqual({
+    expect(await gitIdentity(orgId, c, aliceId, "acme.ghe.com")).toEqual({
       name: "alice_acme",
       email: "7+alice_acme@users.noreply.acme.ghe.com",
     });
-    expect(await ids.gitIdentity(orgId, c, aliceId, "gitlab.com")).toBeNull();
+    expect(await gitIdentity(orgId, c, aliceId, "gitlab.com")).toBeNull();
     // a host the connector does not declare, another org, another account without a credential
-    expect(await ids.gitIdentity(orgId, c, aliceId, "github.com")).toBeNull();
-    expect(await ids.gitIdentity(otherOrgId, c, aliceId, "acme.ghe.com")).toBeNull();
-    expect(await ids.gitIdentity(orgId, c, bobId, "acme.ghe.com")).toBeNull();
+    expect(await gitIdentity(orgId, c, aliceId, "github.com")).toBeNull();
+    expect(await gitIdentity(otherOrgId, c, aliceId, "acme.ghe.com")).toBeNull();
+    expect(await gitIdentity(orgId, c, bobId, "acme.ghe.com")).toBeNull();
     expect(api.requests).toHaveLength(1);
   });
 
@@ -489,15 +500,14 @@ describe("gitIdentity", () => {
     const c = await connector(PERSONAL);
     await personalToken(c, aliceId, token);
     const before = lines.length;
-    const ids = k.app.get(GitIdentities);
     // unknown token: 401 (static credential, nothing to refresh, retried once)
-    expect(await ids.gitIdentity(orgId, c, aliceId, "github.com")).toBeNull();
+    expect(await gitIdentity(orgId, c, aliceId, "github.com")).toBeNull();
     api.status = 500;
-    expect(await ids.gitIdentity(orgId, c, aliceId, "github.com")).toBeNull();
+    expect(await gitIdentity(orgId, c, aliceId, "github.com")).toBeNull();
     expect(await redis.keys("cache:git-identity:*")).toEqual([]);
     api.status = null;
     api.users.set(token, { login: "alice-gh", id: 1001 });
-    expect(await ids.gitIdentity(orgId, c, aliceId, "github.com")).toEqual({
+    expect(await gitIdentity(orgId, c, aliceId, "github.com")).toEqual({
       name: "alice-gh",
       email: "1001+alice-gh@users.noreply.github.com",
     });

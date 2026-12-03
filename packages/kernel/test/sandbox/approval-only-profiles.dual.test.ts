@@ -11,6 +11,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import {
   PERMISSION_AUTO_GRANT_HOOKS,
@@ -223,21 +224,23 @@ async function localDevice(
   s: Scene,
   owner: { network: "open" | "allowlist"; allowedDomains?: string[] },
 ): Promise<LocalDevice> {
-  const { deviceId, credential } = await kA.app.get(TransactionHost).run(async () => {
-    const { id } = await kA.app
-      .get(DevicesService)
-      .createDialIn(s.orgId, ownerId, "fake-dial-in", `Laptop ${randomUUID().slice(0, 6)}`);
-    const issued = await kA.app.get(DialInMachines).issue({
-      orgId: s.orgId,
-      deviceId: id,
-      accountId: ownerId,
-      name: "laptop",
-      os: "linux",
-      arch: "x64",
-      programVersion: "0.1.0",
-    });
-    return { deviceId: id, credential: issued.credential };
-  });
+  const { deviceId, credential } = await withOrgScope(s.orgId, () =>
+    kA.app.get(TransactionHost).run(async () => {
+      const { id } = await kA.app
+        .get(DevicesService)
+        .createDialIn(s.orgId, ownerId, "fake-dial-in", `Laptop ${randomUUID().slice(0, 6)}`);
+      const issued = await kA.app.get(DialInMachines).issue({
+        orgId: s.orgId,
+        deviceId: id,
+        accountId: ownerId,
+        name: "laptop",
+        os: "linux",
+        arch: "x64",
+        programVersion: "0.1.0",
+      });
+      return { deviceId: id, credential: issued.credential };
+    }),
+  );
   const allowedDomains = owner.allowedDomains ?? [];
   // the device's own network choice, the same setting for every provider
   await kernelDb(raw)

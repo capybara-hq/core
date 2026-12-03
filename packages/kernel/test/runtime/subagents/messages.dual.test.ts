@@ -9,6 +9,7 @@ import { normalizeStoredDefinition } from "../../../src/agents/definition.js";
 import type { ConversationEvent, EventPayload } from "../../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { SubagentMessages } from "../../../src/runtime/subagents/messages.js";
 import { SubagentsService } from "../../../src/runtime/subagents/subagents.service.js";
 import { sentToRunningText } from "../../../src/tools/builtins/send-message.js";
@@ -168,11 +169,13 @@ describe("SendMessage across replicas", () => {
       signal: new AbortController().signal,
     };
     // dispatched through A; only B has workers, so the child runs on B
-    const out = await a.app.get(SubagentsService).dispatch({
-      ctx,
-      callId: "c1",
-      input: { description: "Remote", prompt: "dual-step: go" },
-    });
+    const out = await withOrgScope(orgId, () =>
+      a.app.get(SubagentsService).dispatch({
+        ctx,
+        callId: "c1",
+        input: { description: "Remote", prompt: "dual-step: go" },
+      }),
+    );
     if (out.kind !== "dispatched") throw new Error(out.content);
     const childId = out.childConversationId;
     await waitFor(
@@ -180,12 +183,17 @@ describe("SendMessage across replicas", () => {
       30_000,
       "the child held on B",
     );
-    const sent = await a.app.get(SubagentMessages).toChild(ctx, "s1", childId, "CROSS-PING: hi");
-    expect(sent).toEqual({
-      content: sentToRunningText({ id: childId, description: "Remote" }),
-      isError: false,
-    });
-    release("dual-step");
+    try {
+      const sent = await withOrgScope(orgId, () =>
+        a.app.get(SubagentMessages).toChild(ctx, "s1", childId, "CROSS-PING: hi"),
+      );
+      expect(sent).toEqual({
+        content: sentToRunningText({ id: childId, description: "Remote" }),
+        isError: false,
+      });
+    } finally {
+      release("dual-step");
+    }
     const events = await waitFor(
       async () => {
         const e = await eventsOf(db, childId);

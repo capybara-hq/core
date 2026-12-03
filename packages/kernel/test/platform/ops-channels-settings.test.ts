@@ -130,6 +130,10 @@ const audits = (action: string) =>
 
 describe("channels", () => {
   let id: string;
+  const updatePrecheck = (input: unknown) => {
+    const update = op("channels.update");
+    return withOrgScope(orgId, () => update.precheck?.(update.input.parse(input), ctxOf(ownerId)));
+  };
 
   it("lists and reads a connection without any credential", async () => {
     const res = await owner({
@@ -177,19 +181,12 @@ describe("channels", () => {
     }
     expect(availability(op("channels.update"), await facts("admin")).ok).toBe(true);
     await expect(run("channels.get", { connectionId: "nope" })).rejects.toThrow(/channels\.list/);
-    const pre = await op("channels.update").precheck?.(
-      { connectionId: "nope", status: "disabled" },
-      ctxOf(ownerId),
-    );
+    const pre = await updatePrecheck({ connectionId: "nope", status: "disabled" });
     expect(pre).toMatchObject({ ok: false, code: "channel.not_found" });
   });
 
   it("denies the known failures before the card", async () => {
-    const pre = (input: Record<string, unknown>) =>
-      op("channels.update").precheck?.(
-        op("channels.update").input.parse({ connectionId: id, ...input }),
-        ctxOf(ownerId),
-      );
+    const pre = (input: Record<string, unknown>) => updatePrecheck({ connectionId: id, ...input });
     expect(await pre({ agentId: "no-such-agent" })).toMatchObject({
       ok: false,
       code: "agent.not_found",
@@ -208,19 +205,15 @@ describe("channels", () => {
     expect(() => o.input.parse({ connectionId: id, config: { appSecret: "x" } })).toThrow();
     expect(() => o.input.parse({ connectionId: id })).toThrow();
     const input = { connectionId: id, agentId: otherAgentId, unboundPolicy: "anonymous" };
-    const summary = await o.summary?.(o.input.parse(input), ctxOf(ownerId));
+    const summarize = (value: unknown) =>
+      withOrgScope(orgId, () => o.summary?.(o.input.parse(value), ctxOf(ownerId)));
+    const summary = await summarize(input);
     expect(summary?.en).toContain("Lark bot");
     // the process display is named for people, never the raw enum
-    const brief = await o.summary?.(
-      o.input.parse({ connectionId: id, processDisplay: "brief" }),
-      ctxOf(ownerId),
-    );
+    const brief = await summarize({ connectionId: id, processDisplay: "brief" });
     expect(brief?.zh).toContain("过程显示 → 简洁");
     expect(brief?.en).toContain("process display → Brief");
-    const reset = await o.summary?.(
-      o.input.parse({ connectionId: id, processDisplay: null }),
-      ctxOf(ownerId),
-    );
+    const reset = await summarize({ connectionId: id, processDisplay: null });
     expect(reset?.zh).toContain("过程显示 → 默认");
     expect(reset?.en).toContain("process display → Default");
     const r = await run("channels.update", input);

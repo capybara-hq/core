@@ -3,6 +3,7 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { InitialPasswords } from "../../src/identity/initial-passwords.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { type OrgEnv, startOrgEnv } from "../catalog/org-env.js";
@@ -115,7 +116,9 @@ async function sealLink(call: CallRef, actorAccountId: string): Promise<string> 
     signal: new AbortController().signal,
     errorRole: "orgAdmin",
   };
-  const out = (await op.run(op.input.parse({ role: "member" }), ctx)) as {
+  const out = (await withOrgScope(ctx.orgId, () =>
+    op.run(op.input.parse({ role: "member" }), ctx),
+  )) as {
     invitation: { id: string };
   };
   return out.invitation.id;

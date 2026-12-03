@@ -13,6 +13,7 @@ import { TEMPLATE_CONNECTORS_QUEUE } from "../../src/catalog/template-connector-
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { currentStore } from "../../src/infra/database/transaction-host.js";
 import { SkillsService } from "../../src/skills/skills.service.js";
 import { skillVersionsById, usableSkills } from "../../src/skills/usable.js";
@@ -801,11 +802,13 @@ describe("platform plugin update (spec §7)", () => {
     });
     await installIn(env.orgId, item);
     const md = new TextEncoder().encode(SKILL_MD("journal"));
-    const own = await env.k.app.get(SkillsService).createVersionFromFiles(env.orgId, env.bossId, {
-      name: "journal",
-      description: "Mine.",
-      files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
-    });
+    const own = await withOrgScope(env.orgId, () =>
+      env.k.app.get(SkillsService).createVersionFromFiles(env.orgId, env.bossId, {
+        name: "journal",
+        description: "Mine.",
+        files: [{ path: "SKILL.md", size: md.byteLength, sha256: "x".repeat(64), data: md }],
+      }),
+    );
     const r = await previewReq(item, "1.1.0");
     expect(r.statusCode, r.body).toBe(409);
     expect(r.json().error.code).toBe("plugin.skill_conflict");
@@ -898,7 +901,9 @@ describe("uninstall and dependencies (Task 7 carry-over)", () => {
     const installId = await installIn(env.orgId, app);
     const dep = await platformSkill("dep-skill");
     const agent = await agentUsing([dep.id]);
-    const p = await env.k.app.get(PluginInstaller).previewUninstall(env.orgId, installId);
+    const p = await withOrgScope(env.orgId, () =>
+      env.k.app.get(PluginInstaller).previewUninstall(env.orgId, installId),
+    );
     expect(p.agents).toEqual([
       { id: agent, name: "Skilled", uses: [{ kind: "skill", ref: dep.id }] },
     ]);
@@ -1589,12 +1594,22 @@ describe("platform plugin update: template connectors (plugin pages spec §5.2.3
       })
       .execute();
     const updater = env.k.app.get(PlatformPluginUpdater);
-    const p = await updater.previewForOwner(env.orgId, item, "1.1.0");
+    await expect(
+      withOrgScope(org2, () => updater.previewForOwner(org2, item, "1.1.0")),
+    ).rejects.toMatchObject({ code: "catalog.item_not_found" });
+    const p = await withOrgScope(env.orgId, () =>
+      updater.previewForOwner(env.orgId, item, "1.1.0"),
+    );
     expect(p.scopeInstalls).toEqual([{ orgId: org2, orgName: "Beta" }]);
     expect(p.orgNames?.[org2]).toBe("Beta");
     expect(JSON.stringify(p)).not.toContain("secret detail");
+    await expect(
+      withOrgScope(org2, () => updater.updateAsOwner(org2, env.rootId, item, "1.1.0", p.diffHash)),
+    ).rejects.toMatchObject({ code: "catalog.item_not_found" });
     // display only: the owner's confirm checks the full diff's hash, which this one is
-    const r = await updater.updateAsOwner(env.orgId, env.bossId, item, "1.1.0", p.diffHash);
+    const r = await withOrgScope(env.orgId, () =>
+      updater.updateAsOwner(env.orgId, env.bossId, item, "1.1.0", p.diffHash),
+    );
     expect(r.version).toBe("1.1.0");
   });
 

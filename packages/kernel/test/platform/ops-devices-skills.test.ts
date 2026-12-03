@@ -154,21 +154,23 @@ const audits = (action: string) =>
   db.selectFrom("audit_events").selectAll().where("action", "=", action).execute();
 
 async function agentOf(owner: string, visibility: "private" | "org") {
-  const r = await k.app.get(AgentsService).create(orgId, owner, {
-    definition: {
-      name: "Writer",
-      instructions: "Write skills.",
-      model: MODEL,
-      disabledSkills: [],
-      disabledTools: builtinsOff("Bash"),
-      toolPolicies: {},
-      fallback: null,
-      modelParams: {},
-      fallbackParams: {},
-      avatarUrl: null,
-    },
-    visibility,
-  });
+  const r = await withOrgScope(orgId, () =>
+    k.app.get(AgentsService).create(orgId, owner, {
+      definition: {
+        name: "Writer",
+        instructions: "Write skills.",
+        model: MODEL,
+        disabledSkills: [],
+        disabledTools: builtinsOff("Bash"),
+        toolPolicies: {},
+        fallback: null,
+        modelParams: {},
+        fallbackParams: {},
+        avatarUrl: null,
+      },
+      visibility,
+    }),
+  );
   return r.agent.id;
 }
 

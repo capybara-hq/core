@@ -6,6 +6,7 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import {
   type ComponentKind,
   componentOn,
@@ -311,62 +312,63 @@ export type OwnedRef = { kind: "plugin" | "skill" | "agent_template"; id: string
  * `except` (usually the owner), by name. One definition for the update notices and the
  * "used by another org" check of deletes. An item that is gone or disabled is on nowhere.
  */
-// org-filter: answers which orgs an item is on in, so it reads the item's named list and switches
-// of every org on purpose (keyed by the item id)
-export async function orgsUsing(
+export function orgsUsing(
   db: KernelSchemaDb,
   ref: OwnedRef,
   opts: { except?: string | null } = {},
 ): Promise<{ id: string; name: string }[]> {
-  const orgs = await db
-    .selectFrom("orgs")
-    .select(["id", "name"])
-    .where("deleted_at", "is", null)
-    .orderBy("name")
-    .orderBy("id")
-    .execute();
-  const others = orgs.filter((o) => o.id !== opts.except);
-  if (others.length === 0) return [];
-  if (ref.kind === "plugin") {
-    const item = await db
-      .selectFrom("catalog_items")
-      .select(["scope", "builtin", "disabled"])
-      .where("id", "=", ref.id)
+  // org-filter: deployment-wide subscriber lookup, keyed by the shared item id.
+  return asPlatform("find the live organizations using this shared item", async () => {
+    const orgs = await db
+      .selectFrom("orgs")
+      .select(["id", "name"])
       .where("deleted_at", "is", null)
-      .executeTakeFirst();
-    if (!item) return [];
-    const listed = new Set(
-      (
-        await db
-          .selectFrom("catalog_item_scope_orgs")
-          .select("org_id")
-          .where("item_id", "=", ref.id)
-          .execute()
-      ).map((r) => r.org_id),
+      .orderBy("name")
+      .orderBy("id")
+      .execute();
+    const others = orgs.filter((o) => o.id !== opts.except);
+    if (others.length === 0) return [];
+    if (ref.kind === "plugin") {
+      const item = await db
+        .selectFrom("catalog_items")
+        .select(["scope", "builtin", "disabled"])
+        .where("id", "=", ref.id)
+        .where("deleted_at", "is", null)
+        .executeTakeFirst();
+      if (!item) return [];
+      const listed = new Set(
+        (
+          await db
+            .selectFrom("catalog_item_scope_orgs")
+            .select("org_id")
+            .where("item_id", "=", ref.id)
+            .execute()
+        ).map((r) => r.org_id),
+      );
+      const switches = new Map(
+        (
+          await db
+            .selectFrom("catalog_item_org_switches")
+            .select(["org_id", "enabled"])
+            .where("item_id", "=", ref.id)
+            .execute()
+        ).map((r) => [r.org_id, r.enabled] as const),
+      );
+      return others.filter((o) => wantedOn(item, listed.has(o.id), switches.get(o.id) ?? null));
+    }
+    const kind: ComponentKind = ref.kind;
+    const [c] = await loadComponents(db, kind, { ids: [ref.id] });
+    if (!c) return [];
+    const st = await loadScopeState(db, kind, [c]);
+    return others.filter((o) =>
+      componentOn(
+        c,
+        pluginFactsOf(st, c.itemId, o.id),
+        listedIn(st, c.id, o.id),
+        switchOf(st, c.id, o.id),
+      ),
     );
-    const switches = new Map(
-      (
-        await db
-          .selectFrom("catalog_item_org_switches")
-          .select(["org_id", "enabled"])
-          .where("item_id", "=", ref.id)
-          .execute()
-      ).map((r) => [r.org_id, r.enabled] as const),
-    );
-    return others.filter((o) => wantedOn(item, listed.has(o.id), switches.get(o.id) ?? null));
-  }
-  const kind: ComponentKind = ref.kind;
-  const [c] = await loadComponents(db, kind, { ids: [ref.id] });
-  if (!c) return [];
-  const st = await loadScopeState(db, kind, [c]);
-  return others.filter((o) =>
-    componentOn(
-      c,
-      pluginFactsOf(st, c.itemId, o.id),
-      listedIn(st, c.id, o.id),
-      switchOf(st, c.id, o.id),
-    ),
-  );
+  });
 }
 
 /**
