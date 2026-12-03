@@ -68,6 +68,7 @@ describe("GET /api/v1/admin/overview/health", () => {
       "kernel",
       "queues",
       "replicas",
+      "retentionBlockers",
       "roles",
       "sandboxes",
       "unavailable",
@@ -78,6 +79,7 @@ describe("GET /api/v1/admin/overview/health", () => {
       channels: { online: 0, offline: 0, webhook: 0, disabled: 0, error: 0 },
       devices: { online: 0, dialIn: 0, byProvider: [] },
       sandboxes: { running: 0, suspended: 0, byProvider: [] },
+      retentionBlockers: [],
       unavailable: [],
     });
     expect(h.replicas).toEqual([
