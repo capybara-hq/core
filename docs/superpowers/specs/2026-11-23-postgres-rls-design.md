@@ -120,32 +120,25 @@ of `check:org-filter` can ask for that (open question 7).
 
 ### 5.2 Getting the setting onto the connection
 
-`SET LOCAL` (or `set_config(name, value, true)`) applies only inside a transaction. Today `KernelDb`
-resolves each query to the transaction in AsyncLocalStorage or, outside `@Transactional`, to the
-pool: most reads run outside a transaction (there are 506 `@Transactional(` methods, but the read
-paths of list and detail pages, the run loop's reads and the jobs' reads mostly are not in one).
+`SET LOCAL` (or `set_config(name, value, true)`) applies for the current transaction. The
+enforcing pool initializes each physical session with fixed `capybara.rls = enforce` and empty
+org and platform settings. An idle connection therefore denies tenant access.
 
-Two mechanisms, both in `infra/database`, no change to services:
+- An explicit transaction gets the current scope with its `BEGIN`. `requires_new` starts another
+  transaction with the same rule. If work inside a transaction enters a different scope, statements
+  on that connection run in order with the scope change. After a savepoint rollback, the next
+  statement reapplies its scope because PostgreSQL can roll back a setting with the savepoint.
+- A scoped statement outside an explicit transaction shares one extended-protocol transaction and
+  one network round trip with its scope prelude. The prelude is prepared once per connection.
+  PostgreSQL discards the transaction-local settings at `Sync` and skips the application statement
+  if the prelude fails. SQL batches and cursors use explicit transactions. Unscoped statements use
+  the empty session settings.
+- The workspace agent list and conversation detail and events group their database reads in
+  read-only transactions. The transactions cover only those reads.
 
-1. **Inside a transaction**: `TransactionHost` runs `SELECT set_config('capybara.org_id', $1,
-   true), set_config('capybara.scope', $2, true), set_config('capybara.rls', $3, true)` as the
-   first statement after `BEGIN` of every root transaction (one extra round trip per transaction).
-   A nested `requires_new` transaction does the same. A transaction joined under a different scope
-   than the one it was opened in is refused (a programming error).
-2. **Outside a transaction**: a Kysely driver wrapper on the pool sets the three values
-   session-level (`is_local = false`) on **every** connection checkout, before the query, from
-   the current scope (empty values when there is none). Because every checkout sets all three, a
-   connection returned to the pool carries no scope into the next user. One extra round trip per
-   pool query.
-
-Rejected: wrapping every pool read in its own transaction (`BEGIN`, `set_config`, query, `COMMIT`:
-three extra round trips per read, and it changes snapshot behaviour of multi-query reads that are
-not transactional today); a CTE that calls `set_config` in the query itself (Postgres does not
-guarantee the CTE is evaluated before the policy predicate).
-
-Constraint: mechanism 2 needs a session-capable connection, so a transaction-mode pooler
-(PgBouncer `pool_mode = transaction`) in front of the kernel is not supported with RLS on.
-Deployments today connect directly (`database.url`, `poolMax`); open question 2.
+Cumulative settings and the named scope prelude still require a session-capable PostgreSQL
+connection. A transaction-mode pooler (PgBouncer `pool_mode = transaction`) is unsupported with
+RLS on. [PostgreSQL extended-query protocol](https://www.postgresql.org/docs/17/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY)
 
 ### 5.3 Roles
 
@@ -198,18 +191,20 @@ Rollback at any step: `database.rls: off` (phase 5) or not deploying the phase.
 
 ## 8. Cost, and how to measure it
 
-Expected costs: one extra round trip per pool query and per transaction (§5.2); the policy
-predicate on every row an org-scoped scan touches (cheap: most queries already filter by `org_id`,
-and `rls_admits` is `STABLE`); the planner can no longer use some plans across joined org-scoped
-tables when a policy blocks predicate push-down (`leakproof` matters only for user functions in
-quals; Kysely queries use operators, which are leakproof).
+Setting scope takes a statement at the start of each scoped transaction, or after a nested scope
+change. The kernel sends it with `BEGIN` or with the standalone query (§5.2). A policy still
+filters each scanned row. `rls_admits` is `STABLE` and its SQL body is eligible for inlining.
+For the conversation and event policies, the scope-setting reads are uncorrelated subqueries
+that PostgreSQL evaluates through InitPlans. Caller predicates let PostgreSQL use the existing
+indexes, including the org-leading conversation list index and the event primary key
+`(conversation_id, seq)`. Policy barriers can still block pushdown for some function predicates.
 
 Measurement plan, run after phase 2 and again after phase 4, against the same commit with the
 switch `off` and `enforce`:
 
 - **Round trips**: count statements per request with `pg_stat_statements` for four flows: open
   the workspace home, open a conversation with 200 events, one agent turn with three tool calls, a
-  sweep (`run-orphan-check`). Expect +1 per transaction and per pool query.
+  sweep (`run-orphan-check`). Count scope statements and identify which ones share a round trip.
 - **Latency**: a k6 (or autocannon) script over those flows, 50 virtual users, 5 minutes, on the
   dev stack with the database one network hop away (the prod layout); compare p50 / p95 / p99 of
   the HTTP flows and of a run turn's wall time.
@@ -241,11 +236,22 @@ Database execution time is the `pg_stat_statements.total_exec_time` CPU proxy. T
 database measurements exceed the phase 5 bars. Concurrent work on the shared benchmark host
 and the 20-turn sample make the observed turn improvement unreliable.
 
-Keep production enforcement off until a matched measurement on a quiet host with
-production-like database latency meets the phase 5 bars. The next step is the transaction-only
-fallback above. Set scope with `SET LOCAL` once per transaction, move org-scoped reads into
-read-only transactions, and flag any remaining org-scoped reads outside a transaction. Measure
-that path against `off` before production activation. CI enforcement proceeds independently.
+The transaction-local driver and the two cached conversation policies were tested on PostgreSQL
+17.12 with the same fixture and the restricted login. A shared-host diagnostic with 20 virtual
+users for 20 seconds per mode and five tool turns confirmed both modes returned the fixture's 200
+events and completed every tool call. It still exceeded the HTTP and database CPU bars.
+
+| Diagnostic measurement | Off | Enforce | Change |
+| --- | ---: | ---: | ---: |
+| Workspace home p95 | 89.18 ms | 112.80 ms | +26.5% |
+| Conversation open p95 | 77.94 ms | 97.42 ms | +25.0% |
+| PostgreSQL execution time per completed HTTP flow | 0.176 ms | 0.198 ms | +12.4% |
+| Database container CPU per completed HTTP flow | 2.148 ms | 2.483 ms | +15.6% |
+
+The database container CPU counter includes planning and background activity. The diagnostic's
+duration, local database path and concurrent test jobs make it unsuitable for phase 5 approval.
+Keep production enforcement off until matched work on a quiet host with production-like database
+latency meets the phase 5 bars. CI enforcement proceeds independently.
 
 ## 9. Open questions for the maintainer
 
@@ -312,11 +318,8 @@ Made while building phases 2–3 (within the decisions above):
   enforce`), which filters only once phase 5 has enabled RLS on the tables: until then the kernel
   logs an error at start (`rlsEnforceProblem`) and nothing is filtered. `enforce` stays in the enum
   so the enforce tests drive the real config. Not hot. Phase 5 changes the default, not the field.
-- **One mechanism on the driver** carries both cases of §5.2: a Kysely driver wrapper on the kernel
-  pool (`infra/database/scoped-dialect.ts`) sets the scope transaction-local as the first statement
-  after `BEGIN`, and session-level before the first query of a checkout outside a transaction. Every
-  checkout starts with an unknown scope, so its first statement always writes all three settings;
-  `TransactionHost` and the services do not change.
+- **The driver carries the scope** for both explicit and standalone transactions (§5.2).
+  TransactionHost keeps the same interface.
 - **A scope entered inside a transaction applies to the queries run in it** instead of being refused
   (§5.2 said "refused"): the connection is re-scoped (`set_config(…, true)`) before the first query
   in the new scope and again when the old one resumes. The deployment-wide markers inside org

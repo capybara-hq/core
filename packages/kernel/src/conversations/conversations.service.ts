@@ -1400,6 +1400,16 @@ export class ConversationsService {
     return toView(row);
   }
 
+  @Transactional({ accessMode: "read only" })
+  async getWithOwner(
+    orgId: string,
+    conversationId: string,
+    viewerAccountId: string,
+  ): Promise<ConversationView & { owner: PersonRef | null }> {
+    const conversation = await this.get(orgId, conversationId, viewerAccountId);
+    return { ...conversation, owner: await this.person(conversation.accountId) };
+  }
+
   /**
    * {@link get} for a change made by a person (a message, rename, queue, model switch): a
    * sub-agent's conversation is read-only (sub-agents spec §6.1) → `conversation.read_only`.
@@ -1888,6 +1898,38 @@ export class ConversationsService {
   ): Promise<{ events: ConversationEvent[]; turnsBefore: number }> {
     await this.get(orgId, conversationId, viewerAccountId);
     return this.eventLog.readTurnPageBefore(conversationId, beforeSeq, limit, EVENTS_TURN_EXTEND);
+  }
+
+  @Transactional({ accessMode: "read only" })
+  async listEventsWithPeople(
+    orgId: string,
+    conversationId: string,
+    viewerAccountId: string,
+    page: { before: number | null; limit: number } | { after: number; limit: number },
+  ): Promise<{
+    events: ConversationEvent[];
+    turnsBefore?: number;
+    people: Record<string, PersonRef>;
+  }> {
+    const result =
+      "before" in page
+        ? await this.listEventsBefore(
+            orgId,
+            conversationId,
+            viewerAccountId,
+            page.before,
+            page.limit,
+          )
+        : {
+            events: await this.listEvents(
+              orgId,
+              conversationId,
+              viewerAccountId,
+              page.after,
+              page.limit,
+            ),
+          };
+    return { ...result, people: await this.eventPeople(result.events) };
   }
 
   /**

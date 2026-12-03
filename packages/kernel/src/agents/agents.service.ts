@@ -1241,6 +1241,15 @@ export class AgentsService {
     return this.lookup.listVisible(orgId, viewerAccountId);
   }
 
+  /** One read transaction for the HTTP list and its template availability. */
+  @Transactional({ accessMode: "read only" })
+  async listVisibleWithTemplateLinks(
+    orgId: string,
+    viewerAccountId: string | null,
+  ): Promise<AgentView[]> {
+    return this.withTemplateLinks(orgId, await this.listVisible(orgId, viewerAccountId));
+  }
+
   /** 读某个版本（不做可见性判定，调用方负责）；不存在 → `agent.not_found`。 */
   async getVersion(agentId: string, version: number): Promise<AgentVersion> {
     const r = await this.db

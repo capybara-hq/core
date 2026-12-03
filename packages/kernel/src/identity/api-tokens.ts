@@ -35,6 +35,7 @@ export const FutureIsoDate = z.iso
 type Scope = { accountId: string } | { orgId: string };
 
 const PREFIX = { personal: "cap_pat_", service: "cap_svc_" } as const;
+const tokenTouchDue = sql<boolean>`last_used_at is null or last_used_at < now() - interval '5 minutes'`;
 
 function toRecord(r: Selectable<ApiTokensTable>): ApiTokenRecord {
   return {
@@ -178,6 +179,7 @@ export class ApiTokenService {
       const row = await this.db
         .selectFrom("api_tokens")
         .selectAll()
+        .select(tokenTouchDue.as("touch_due"))
         .where("token_hash", "=", sha256Hex(token))
         .where("kind", "=", kind)
         .where("revoked_at", "is", null)
@@ -186,21 +188,17 @@ export class ApiTokenService {
         )
         .executeTakeFirst();
       if (!row) return null;
-      // Touch the token at most once every five minutes.
+      const record = toRecord(row);
+      // Skip the usual no-op write. The write also checks the deadline for concurrent callers.
+      if (!row.touch_due) return record;
       // org-filter: deployment-wide update by primary key of the token authenticated above.
       const touched = await this.db
         .updateTable("api_tokens")
         .set({ last_used_at: sql<Date>`now()` })
         .where("id", "=", row.id)
-        .where((eb) =>
-          eb.or([
-            eb("last_used_at", "is", null),
-            eb("last_used_at", "<", sql<Date>`now() - interval '5 minutes'`),
-          ]),
-        )
+        .where(tokenTouchDue)
         .returning("last_used_at")
         .executeTakeFirst();
-      const record = toRecord(row);
       if (touched) record.lastUsedAt = touched.last_used_at;
       return record;
     });

@@ -125,6 +125,21 @@ afterAll(async () => {
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
+it("evaluates conversation and event policy settings once per statement", async () => {
+  const enforce = pool("enforce");
+  await withOrgScope(ORG_A, async () => {
+    for (const query of [
+      sql<{ "QUERY PLAN": string }>`explain (costs off) select id from capybara.conversations`,
+      sql<{
+        "QUERY PLAN": string;
+      }>`explain (costs off) select seq from capybara.conversation_events`,
+    ]) {
+      const plan = (await query.execute(enforce)).rows.map((row) => row["QUERY PLAN"]).join("\n");
+      expect(plan).toContain("InitPlan");
+    }
+  });
+});
+
 describe("RLS policies, dark", () => {
   it("ship a policy for every kernel table with an org_id column, with RLS left disabled", async () => {
     expect(shipped.length).toBeGreaterThanOrEqual(59);
