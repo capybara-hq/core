@@ -6,6 +6,9 @@
 export type SqlStatement = {
   text: string;
   line: number;
+  /** Source range from the first token through the terminator, if present. */
+  startOffset: number;
+  endOffset: number;
   /** 语句里美元引用字符串的原文（不含定界符），按出现顺序；`DO $$ … $$` 的块体在这里。 */
   bodies: string[];
   /**
@@ -25,16 +28,27 @@ export function splitSqlStatements(src: string): SqlStatement[] {
   let text = "";
   let line = 1;
   let startLine = 0;
+  let startOffset = 0;
   let bodies: string[] = [];
   let quoted: string[] = [];
   let i = 0;
   const push = (chunk: string) => {
-    if (startLine === 0 && chunk.trim() !== "") startLine = line;
+    if (startLine === 0 && chunk.trim() !== "") {
+      startLine = line;
+      startOffset = i;
+    }
     text += chunk;
   };
-  const flush = () => {
+  const flush = (endOffset: number) => {
     if (text.trim() !== "") {
-      out.push({ text: text.replace(/\s+/g, " ").trim(), line: startLine, bodies, quoted });
+      out.push({
+        text: text.replace(/\s+/g, " ").trim(),
+        line: startLine,
+        startOffset,
+        endOffset,
+        bodies,
+        quoted,
+      });
     }
     text = "";
     startLine = 0;
@@ -112,7 +126,7 @@ export function splitSqlStatements(src: string): SqlStatement[] {
       }
     }
     if (c === ";") {
-      flush();
+      flush(i + 1);
       i++;
       continue;
     }
@@ -120,7 +134,7 @@ export function splitSqlStatements(src: string): SqlStatement[] {
     if (c === "\n") line++;
     i++;
   }
-  flush();
+  flush(src.length);
   return out;
 }
 

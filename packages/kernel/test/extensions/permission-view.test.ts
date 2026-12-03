@@ -424,6 +424,38 @@ describe("migrationWarnings：越出插件 schema 的语句（foreign_schema）"
     ]);
   });
 
+  it("exempts only the exact extension RLS helper and still reviews adjoining statements", () => {
+    const helper = `CREATE OR REPLACE FUNCTION rls_admits(row_org text) RETURNS boolean
+LANGUAGE sql STABLE PARALLEL SAFE AS $$
+  SELECT coalesce(pg_catalog.current_setting('capybara.rls', true), '') <> 'enforce'
+      OR pg_catalog.current_setting('capybara.scope', true) = 'platform'
+      OR row_org = pg_catalog.current_setting('capybara.org_id', true)
+$$;`;
+    const warnings = (sql: string) =>
+      migrationWarnings([{ file: "0001_x.sql", sql }], "notes-plugin");
+
+    expect(
+      warnings(`-- Install the local policy predicate.
+${helper}`),
+    ).toEqual([]);
+    const adjacent = warnings(`${helper}
+GRANT ALL ON notes TO public;`);
+    expect(adjacent).toMatchObject([
+      { kind: "foreign_schema", statement: "GRANT ALL ON notes TO public" },
+    ]);
+
+    for (const variant of [
+      helper.replace("row_org =", "row_org <>"),
+      helper.replace("LANGUAGE sql", "LANGUAGE  sql"),
+      helper.replace("STABLE", "/* review */ STABLE"),
+      helper.replace("rls_admits", "public.rls_admits"),
+      helper.replaceAll("$$", () => "$policy$"),
+      helper.slice(0, -1),
+    ]) {
+      expect(warnings(variant).map((warning) => warning.kind)).toEqual(["foreign_schema"]);
+    }
+  });
+
   it("reviewHash 并入警告：权限相同、警告不同 → 摘要不同；没有警告时与只看权限的摘要相同", () => {
     const w = migrationWarnings(
       [{ file: "0001_x.sql", sql: "GRANT ALL ON notes TO public;" }],

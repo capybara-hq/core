@@ -108,9 +108,10 @@ The rule applies to reads as well as writes and recognizes quoted identifiers an
 forms. Permit unqualified names and the plugin's own schema. Preserve the narrow use of built-in
 PostgreSQL objects and resolve pgvector via the controlled `public` search path.
 Use fixtures that fail before the rule lands and record the rule and CI scope in
-`tools/checks/README.md`. Keep package review for other sensitive SQL. The static check complements
-the PostgreSQL privilege boundary and cannot establish isolation between schemas owned by the
-shared login.
+`tools/checks/README.md`. Package review exempts only a byte-for-byte copy of the local
+`rls_admits` statement that the host installs. Every other function definition keeps its
+review warning. The static check complements the PostgreSQL privilege boundary and cannot
+establish isolation between schemas owned by the shared login.
 
 ## Row ownership
 

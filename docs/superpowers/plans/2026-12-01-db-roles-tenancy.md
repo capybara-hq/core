@@ -165,6 +165,17 @@ before finalizing the list.
       with real non-owner kernel and shared extension logins and enabled/forced policies in
       disposable databases. Test multiple schema-specific pools, two orgs and mixed-replica
       payloads. Record p95 and CPU comparisons and verify backup/restore against actual data.
+- [ ] Before enabling any official plugin's policies in production, run two-organization tests
+      with enforcement on and the real scoped extension pools, following device-local's bind
+      test. Exercise collab's per-org drain, outbox pruning and notice sweeps, memory's embedding
+      worker, context and lifecycle cleanup hooks, and todo's conversation tool and UI hooks
+      for current lists and snapshots. Prove expected work completes in each org and an
+      operation scoped to one org cannot read, update or clean up the sibling's rows.
+- [ ] Resolve indirect ownership before activating RLS: memory's `memory_links` and
+      `memory_neighbors`, device-local's `bindings`, and todo's `todos`. For each, either
+      add and backfill `org_id` with an RLS policy or document and test how every read and
+      write requires the applicable protected parent row. Exercise direct lookup, stale
+      parents and sibling-org access in the enforced tests.
 - [ ] Stage the credential and scope-ready expansion with dark policies and the nullable event
       column. Drain old event writers, complete the final backfill and apply `NOT NULL` in the
       next release. Check the official plugin migrations and PUBLIC/schema privilege inventory.
