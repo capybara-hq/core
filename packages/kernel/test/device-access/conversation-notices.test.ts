@@ -24,6 +24,7 @@ import {
   type DeviceAccessCaller,
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
@@ -177,7 +178,7 @@ const use = (): SandboxUseContext => ({
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  await k.app.get(DeviceServices).stop(use(), ID, AbortSignal.timeout(30_000));
+  await stopEcho();
 });
 
 /** A tool call of the member's live conversation on the device. */
@@ -211,10 +212,13 @@ const startEcho = async (): Promise<void> => {
     reason: "test",
     rule: null,
   });
-  await k.app.get(DeviceAccessService).ensureService(CALLER, callOf(), echoServiceSpec());
+  await withOrgScope(orgId, () =>
+    k.app.get(DeviceAccessService).ensureService(CALLER, callOf(), echoServiceSpec()),
+  );
 };
 
-const stopEcho = () => k.app.get(DeviceServices).stop(use(), ID, AbortSignal.timeout(30_000));
+const stopEcho = () =>
+  withOrgScope(orgId, () => k.app.get(DeviceServices).stop(use(), ID, AbortSignal.timeout(30_000)));
 
 /** The notices the echo service logged (one body per line). */
 const logged = async (): Promise<string[]> => {
@@ -274,7 +278,7 @@ const attemptNow = async (): Promise<string> => {
     .set({ next_attempt_at: sql<Date>`now()`, claimed_until: null })
     .where("id", "=", row.id)
     .execute();
-  return realAttempt.call(delivery, orgId, row.id);
+  return withOrgScope(orgId, () => realAttempt.call(delivery, orgId, row.id));
 };
 
 /** Ages the owed notice past the restore window. */
@@ -482,13 +486,16 @@ describe("conversation-deleted notice", () => {
     await deleteConv({ holdJob: true });
     const [row] = await notices();
     if (!row) throw new Error("no notice owed");
-    expect(await delivery.attempt(randomUUID(), row.id)).toBe("skipped");
+    const otherOrgId = randomUUID();
+    expect(await withOrgScope(otherOrgId, () => delivery.attempt(otherOrgId, row.id))).toBe(
+      "skipped",
+    );
     await db
       .updateTable("device_conversation_notices")
       .set({ claimed_until: sql<Date>`now() + interval '1 minute'` })
       .where("id", "=", row.id)
       .execute();
-    expect(await delivery.attempt(orgId, row.id)).toBe("skipped");
+    expect(await withOrgScope(orgId, () => delivery.attempt(orgId, row.id))).toBe("skipped");
     expect((await notices())[0]?.attempts).toBe(row.attempts);
   });
 
@@ -559,8 +566,8 @@ describe("conversation notice lease (two replicas)", () => {
     for (let i = 0; i < 5; i++) {
       const n = await owedNotice();
       const outcomes: NoticeOutcome[] = await Promise.all([
-        delivery.attempt(orgId, n.id),
-        other.attempt(orgId, n.id),
+        withOrgScope(orgId, () => delivery.attempt(orgId, n.id)),
+        withOrgScope(orgId, () => other.attempt(orgId, n.id)),
       ]);
       expect(outcomes.sort()).toEqual(["delivered", "skipped"]);
       expect(await linesFor(n.conversationId)).toHaveLength(1);
@@ -588,9 +595,9 @@ describe("conversation notice lease (two replicas)", () => {
       await stalled;
       return realIfRunning(...args);
     });
-    const first = delivery.attempt(orgId, n.id);
+    const first = withOrgScope(orgId, () => delivery.attempt(orgId, n.id));
     await inside;
-    expect(await other.attempt(orgId, n.id)).toBe("skipped");
+    expect(await withOrgScope(orgId, () => other.attempt(orgId, n.id))).toBe("skipped");
     expect(await linesFor(n.conversationId)).toEqual([]);
     // the first replica is taken for dead: its lease runs out, the other takes the notice
     await db
@@ -598,7 +605,7 @@ describe("conversation notice lease (two replicas)", () => {
       .set({ claimed_until: sql<Date>`now() - interval '1 second'` })
       .where("id", "=", n.id)
       .execute();
-    expect(await other.attempt(orgId, n.id)).toBe("delivered");
+    expect(await withOrgScope(orgId, () => other.attempt(orgId, n.id))).toBe("delivered");
     expect(await linesFor(n.conversationId)).toHaveLength(1);
     // the stalled attempt wakes: at least once, the service may hear it again (idempotent)
     release();

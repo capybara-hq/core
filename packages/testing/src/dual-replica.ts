@@ -384,11 +384,24 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
     await opts.beforeStart?.(db.url);
     const overrides = opts.config ?? {};
     const fixtureDb = typeof overrides.db === "object" ? overrides.db : undefined;
-    const replicaDb = enforceTestRls()
-      ? await prepareRlsTestDb(KernelConfigSchema.shape.db.parse({ url: db.url, ...fixtureDb }))
-      : undefined;
+    const explicitEnforce =
+      fixtureDb !== null &&
+      fixtureDb !== undefined &&
+      "rls" in fixtureDb &&
+      fixtureDb.rls === "enforce";
+    const replicaDb =
+      enforceTestRls() || explicitEnforce
+        ? await prepareRlsTestDb(
+            KernelConfigSchema.shape.db.parse({
+              url: db.url,
+              poolMax: 3,
+              connectTimeoutMs: 30_000,
+              ...fixtureDb,
+            }),
+          )
+        : undefined;
     const config = {
-      dbUrl: db.url,
+      dbUrl: replicaDb?.url ?? db.url,
       redisUrl,
       masterKey: randomBytes(32).toString("base64"),
       extensions: opts.extensions,

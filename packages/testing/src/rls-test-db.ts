@@ -1,10 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { KERNEL_MIGRATIONS_DIR, type KernelConfig, migrate } from "@capybara-hq/kernel";
 import pg from "pg";
-import { sharedPgAdminUrl } from "./containers.js";
+import { isDisposableTestDatabase, sharedPgAdminUrl } from "./containers.js";
 
 const PASSWORD = "disposable-db-role-test";
-const setupByUrl = new Map<string, Promise<KernelConfig["db"]>>();
+type RuntimeDb = Pick<KernelConfig["db"], "url" | "extensionsUrl" | "rls">;
+
+const setupByUrl = new Map<string, Promise<RuntimeDb>>();
 
 export function enforceTestRls(): boolean {
   return process.env.CAPYBARA_TEST_RLS === "enforce";
@@ -17,7 +19,9 @@ function asLogin(url: string, login: string): string {
   return target.toString();
 }
 
-async function prepare(adminUrl: string): Promise<KernelConfig["db"]> {
+type InspectDarkPolicies = (runtime: RuntimeDb) => Promise<void>;
+
+async function prepare(adminUrl: string, inspect?: InspectDarkPolicies): Promise<RuntimeDb> {
   const bootstrap = await readFile(
     new URL("../../../docker/db-roles.sql", import.meta.url),
     "utf8",
@@ -29,6 +33,7 @@ async function prepare(adminUrl: string): Promise<KernelConfig["db"]> {
   const ownerUrl = asLogin(adminUrl, "capybara_owner");
   const runtimeUrl = asLogin(adminUrl, "capybara_runtime");
   const extensionsUrl = asLogin(adminUrl, "capybara_extensions");
+  const runtime: RuntimeDb = { url: runtimeUrl, extensionsUrl, rls: "enforce" };
   await lock.connect();
   try {
     await lock.query("SELECT pg_advisory_lock(hashtext('capybara-test:db-roles'))");
@@ -49,6 +54,7 @@ async function prepare(adminUrl: string): Promise<KernelConfig["db"]> {
     }
 
     await migrate(ownerUrl, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+    await inspect?.(runtime);
     await admin.query(`
       DO $policies$
       DECLARE target record;
@@ -69,18 +75,25 @@ async function prepare(adminUrl: string): Promise<KernelConfig["db"]> {
       END
       $policies$;
     `);
-    return { url: runtimeUrl, extensionsUrl, rls: "enforce" } as KernelConfig["db"];
+    return runtime;
   } finally {
     await admin.end();
   }
 }
 
 /** Prepare a disposable test database once. Its admin URL remains available to seed and inspect fixtures. */
-export async function prepareRlsTestDb(db: KernelConfig["db"]): Promise<KernelConfig["db"]> {
-  if (!enforceTestRls() || db.rls === "enforce") return db;
+export async function prepareRlsTestDb(
+  db: KernelConfig["db"],
+  inspect?: InspectDarkPolicies,
+): Promise<KernelConfig["db"]> {
+  if (!inspect && db.rls !== "enforce" && !enforceTestRls()) return db;
+  if (db.rls === "enforce" && new URL(db.url).username === "capybara_runtime") return db;
+  if (!isDisposableTestDatabase(db.url)) {
+    throw new Error("RLS fixtures require a disposable database allocated by the test harness");
+  }
   let ready = setupByUrl.get(db.url);
   if (ready === undefined) {
-    ready = prepare(db.url);
+    ready = prepare(db.url, inspect);
     setupByUrl.set(db.url, ready);
   }
   const { migrationUrl: _, ...options } = db;

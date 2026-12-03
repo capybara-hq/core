@@ -1065,6 +1065,16 @@ only once row level security is enabled on the tables: until then the kernel log
 - With `db.rls` other than `off`, no PgBouncer in transaction pooling mode in front of the kernel:
   the scope of a read outside a transaction is a session setting.
 
+The kernel integration and container projects rehearse enforcement in disposable databases.
+The test harness applies the kernel migrations as `capybara_owner`, enables and forces the
+kernel org policies on that database, and starts the kernel with `db.rls: enforce` as
+`capybara_runtime`. Extension sessions use `capybara_extensions`. The fixture administrator is
+available to test code for seeding and inspection. For a local off-versus-enforce comparison,
+set `CAPYBARA_TEST_RLS=off` for the control run of the same Vitest projects.
+
+Production activation is a separate release step. Wait for the plugin policy migrations and
+their multi-org checks before enabling or forcing policies in a deployment.
+
 ## Rotating the master key
 
 `masterKey` (`CAPYBARA_MASTER_KEY`) wraps one data key per org, which in turn encrypts that org's

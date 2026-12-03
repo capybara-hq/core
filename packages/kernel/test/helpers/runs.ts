@@ -108,6 +108,11 @@ export function runConfig(
   });
 }
 
+/** Give serving test applications the prepared runtime login for their disposable database. */
+export async function prepareRlsTestConfig(config: KernelConfig): Promise<KernelConfig> {
+  return { ...config, db: await prepareRlsTestDb(config.db) };
+}
+
 const silent = () => createLogger("error", { write: () => {} });
 
 /** The kernel's Nest application. */
@@ -185,6 +190,14 @@ export async function buildKernel(
   config: KernelConfig,
   opts: TestKernelOptions = {},
 ): Promise<BuiltKernel> {
+  return buildKernelWithConfig(await prepareRlsTestConfig(config), opts);
+}
+
+/** Tests of migration login and connection startup supply the precise config being exercised. */
+export async function buildKernelWithConfig(
+  config: KernelConfig,
+  opts: TestKernelOptions = {},
+): Promise<BuiltKernel> {
   const { allowOfficialMarketplace, ...appOpts } = opts;
   assertOffline(config, allowOfficialMarketplace);
   const app = await buildKernelApp(config, { env: {}, logger: silent(), ...strictOutbox(appOpts) });
@@ -212,9 +225,8 @@ export async function startKernel(
 ): Promise<TestKernel> {
   const { allowOfficialMarketplace, ...appOpts } = opts;
   assertOffline(config, allowOfficialMarketplace);
-  const db = await prepareRlsTestDb(config.db);
   const app = await startKernelApp(
-    { ...config, db },
+    await prepareRlsTestConfig(config),
     { env: {}, logger: silent(), ...strictOutbox(appOpts) },
     { signals: new EventEmitter() },
   );

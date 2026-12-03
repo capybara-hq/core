@@ -1,5 +1,9 @@
-import { randomBytes } from "node:crypto";
-import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import {
+  createFreshDatabase,
+  startTestPostgres,
+  startTestRedis,
+  type TestContainer,
+} from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -816,16 +820,10 @@ describe("M2 收尾：登录限流按登录名 + IP、改密码吊销 PAT、守�
   });
 
   it("PG 断开时访问 @Public 路由并携带 Cookie → 500（不是被当作匿名放行）", async () => {
-    const adminDb = createDb(pgc.url, 1);
-    // Random name: the PostgreSQL server is shared by every test file of the run.
-    const brkName = `brk_${randomBytes(6).toString("hex")}`;
-    const brkDb = sql.id(brkName);
-    const url = new URL(pgc.url);
-    url.pathname = `/${brkName}`;
-    await sql`CREATE DATABASE ${brkDb}`.execute(adminDb);
+    const fixture = await createFreshDatabase(pgc.url);
     const kk = await buildKernel(
       KernelConfigSchema.parse({
-        db: { url: url.toString(), poolMax: 2 },
+        db: { url: fixture.url, poolMax: 2 },
         redis: { url: rd.url },
         masterKey,
         marketplaces: { official: { enabled: false } },
@@ -833,7 +831,7 @@ describe("M2 收尾：登录限流按登录名 + IP、改密码吊销 PAT、守�
       }),
       { env: {}, logger: createLogger("error", { write: () => {} }) },
     );
-    const brk = createDb(url.toString(), 1);
+    const brk = createDb(fixture.url, 1);
     try {
       await kk.start();
       await accountsFor(kernelDb(brk)).createLocal({
@@ -851,7 +849,7 @@ describe("M2 收尾：登录限流按登录名 + IP、改密码吊销 PAT、守�
       const cookie = jar.header() as string;
       const up = await kk.http.inject({ method: "GET", url: "/healthz", headers: { cookie } });
       expect(up.statusCode).toBe(200);
-      await sql`DROP DATABASE ${brkDb} WITH (FORCE)`.execute(adminDb);
+      await fixture.drop();
       const down = await kk.http.inject({ method: "GET", url: "/healthz", headers: { cookie } });
       expect(down.statusCode).toBe(500);
       // 不带 Cookie 的公开路由不受影响
@@ -859,8 +857,7 @@ describe("M2 收尾：登录限流按登录名 + IP、改密码吊销 PAT、守�
     } finally {
       await kk.close();
       await brk.destroy().catch(() => {});
-      await sql`DROP DATABASE IF EXISTS ${brkDb} WITH (FORCE)`.execute(adminDb);
-      await adminDb.destroy();
+      await fixture.drop();
     }
   });
 });
