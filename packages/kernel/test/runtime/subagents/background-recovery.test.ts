@@ -14,7 +14,7 @@ import type { ConversationEvent, EventPayload } from "../../../src/conversations
 import type { KernelSchemaDb } from "../../../src/db/kernel-schema.js";
 import { createDb } from "../../../src/db/pool.js";
 import { KernelConfigService } from "../../../src/infra/config/kernel-config.service.js";
-import { withOrgScope } from "../../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { LockedIntervalScheduler } from "../../../src/infra/schedule/locked-interval.js";
 import { KERNEL_BUS } from "../../../src/infra/tokens.js";
 import { ModelPurposesService } from "../../../src/models/purposes.js";
@@ -521,7 +521,11 @@ describe("a child stopped outside its worker delivers its finish at once", () =>
     const res = await abortChild(child.conversationId);
     expect(res.statusCode, res.body).toBe(202);
     expect(await runStatus(db, child.runId)).toBe("queued");
-    expect(await k.app.get(RunOrphanCheck).check()).toEqual({
+    expect(
+      await asPlatform("Test the scheduled orphan check across organizations", () =>
+        k.app.get(RunOrphanCheck).check(),
+      ),
+    ).toEqual({
       runningRepaired: 0,
       queuedReadded: 1,
     });
@@ -539,7 +543,10 @@ describe("recovery by the run-orphan-check", () => {
     await subQueue.resume();
     await sleep(300);
     expect(await runStatus(db, child.runId)).toBe("queued");
-    const check = () => k.app.get(RunOrphanCheck).check();
+    const check = () =>
+      asPlatform("Test the scheduled orphan check across organizations", () =>
+        k.app.get(RunOrphanCheck).check(),
+      );
     // queued for under a minute: nothing happens
     expect((await check()).queuedReadded).toBe(0);
     await backdateRun(db, child.runId);
@@ -585,7 +592,10 @@ describe("recovery by the run-orphan-check", () => {
       })
       .where("id", "=", runId)
       .execute();
-    const check = () => k.app.get(RunOrphanCheck).check();
+    const check = () =>
+      asPlatform("Test the scheduled orphan check across organizations", () =>
+        k.app.get(RunOrphanCheck).check(),
+      );
     expect((await check()).queuedReadded).toBe(0);
     await backdateRun(db, runId);
     expect((await check()).queuedReadded).toBe(1);
