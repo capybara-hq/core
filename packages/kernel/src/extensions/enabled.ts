@@ -1,5 +1,5 @@
 import { type Expression, sql } from "kysely";
-import { orgPluginDirectIntent } from "../catalog/org-intent.js";
+import { orgUsable } from "../catalog/org-intent.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { extensionSourcesQuery } from "./plugin-items.js";
 
@@ -47,13 +47,21 @@ function extensionIntent(db: KernelSchemaDb, orgId: Key, plugin: Key) {
     .select("name")
     .where("name", "=", plugin)
     .where("required", "=", true);
-  const direct = orgPluginDirectIntent(db, orgId, false).select("item.id");
   const sources = db
     .selectFrom(extensionSourcesQuery(db, plugin).as("source"))
     .crossJoinLateral((eb) =>
       db
         .selectFrom("catalog_items")
-        .select(["id", "deleted_at", "disabled", "owner_org_id", "shareable", "scope", "builtin"])
+        .select([
+          "id",
+          "deleted_at",
+          "disabled",
+          "owner_org_id",
+          "shareable",
+          "scope",
+          "builtin",
+          "latest_version",
+        ])
         .where("id", "=", eb.ref("source.item_id"))
         .limit(1)
         .as("source_item"),
@@ -76,20 +84,22 @@ function extensionIntent(db: KernelSchemaDb, orgId: Key, plugin: Key) {
           eb.or([
             eb("source_item.owner_org_id", "is", null),
             eb("source_item.owner_org_id", "=", orgId),
-            eb("source_item.shareable", "=", true),
+            eb.and([
+              eb("source_item.shareable", "=", true),
+              eb.exists(
+                eb
+                  .selectFrom("catalog_item_versions as published")
+                  .select("published.item_id")
+                  .whereRef("published.item_id", "=", "source_item.id")
+                  .whereRef("published.version", "=", "source_item.latest_version")
+                  .where("published.applied_at", "is not", null),
+              ),
+            ]),
           ]),
           eb.or([eb("source_item.scope", "!=", "named"), eb("source_org.item_id", "is not", null)]),
         ])
         .as("authorized"),
-      eb
-        .exists(
-          db
-            .selectFrom(direct.as("direct_scope"))
-            .select("direct_scope.id")
-            .where("direct_scope.id", "=", eb.ref("source.item_id"))
-            .where("direct_scope.directIntent", "=", true),
-        )
-        .as("follows"),
+      orgUsable(db, orgId, eb.ref("source.item_id")).as("follows"),
     ]);
   return sql<boolean>`
     exists (${org}) AND (

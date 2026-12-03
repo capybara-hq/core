@@ -83,6 +83,16 @@ admins and hide disabled rows from member projections. Org-owned content follows
 owner policy. Use the same projection at discovery and the direct icon and guide routes. Member
 use of a capability and its icon is independent of access to management pages.
 
+Catalog publication resolves dependency ranges with the existing SemVer rules and writes a
+deployment-wide edge projection in its transaction. An edge names the selected source and
+target versions and, for an implied connector provider, the template that declares it.
+An unresolved range has no target. The point query starts at the requested version and
+walks the reverse edge index to authorized roots. It checks each candidate root’s required
+graph against the same live item and share predicates, and denies unresolved, blocked or
+over-deep paths. A direct on still owes setup so a blocked dependency can report its error.
+The projection never stores org enablement. The existing extension list reports the bundle’s
+intent in `pluginUsable`; its own `enabled` field still reports the extension switch outcome.
+
 Deployment desired state and permission approval, availability on the serving replica, valid
 effective config, provider dependency and cardinality checks, and model, tool and connector
 policies gate execution separately. They are checked at the existing call boundaries. Content
@@ -138,6 +148,7 @@ set-based writes run with `asPlatform` and re-enter org scope for workers.
 | Relation | Keys, columns and policy |
 | --- | --- |
 | `component_org_switches` | PK `(kind, component_id, org_id)`. Replace the 0081 kind check in a new migration to include `extension`. Store the registered extension name in `component_id text`, with the existing `enabled boolean NOT NULL`, `updated_by text NULL`, `updated_at timestamptz NOT NULL` and org FK. An absent row means follow the source/default. Index `(org_id, component_id) WHERE kind = 'extension'` for org reads. Keep the 0182 `org_scope` policy. |
+| `catalog_dependency_edges` | Deployment-wide. PK `(item_id uuid, dependency_name text, template_id text)`. `item_version text` pins the source, `template_id` is empty for a manifest dependency, and `dependency_item_id uuid NULL` and `dependency_version text NULL` are either both set or both absent. The reverse index is `(dependency_item_id, dependency_version, item_id)` for resolved rows. Every traversal checks both selected versions and live catalog rows. The projection holds no FK row locks on items while publishing and has no `org_id` or RLS policy. |
 | `plugin_effect_work` | New table. PK `(item_id uuid, org_id text)`, with catalog item FK `ON DELETE RESTRICT` and org FK `ON DELETE CASCADE`. `generation bigint NOT NULL CHECK (generation > 0)`, `state text NOT NULL CHECK (state IN ('pending','settled'))`, `updated_at timestamptz NOT NULL`. Partial index `(updated_at, item_id, org_id) WHERE state = 'pending'`. Keep settled rows as generation counters through the lifetime of the pair. Add the 0182-style `org_scope` policy with `USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id))`. Keep the current RLS activation policy. |
 | `plugin_installs` | PK `id uuid`, one row per pair with an unconditional unique key `(org_id, item_id)` replacing the current partial index. Keep org and item FKs and `installed_by`, `installed_at`. `version text NULL` is the last applied version, including while an update or removal fails. `status text NOT NULL CHECK (status IN ('on','install_failed'))`, where `on` requires a version. Existing `error jsonb NULL` must be populated for `install_failed` and null for `on`. Error fields are `generation` (decimal string), `operation` (`install`, `update`, `uninstall` or `dependencies`), `code`, a safe `message`, and `attemptedAt` (ISO timestamp). The pending flag comes from work. Preserve the last failure during pending work, applied ownership during failure, and audit history on settlement. Successful removal deletes the effects row after cleanup and audit. Keep the existing `org_scope` policy. The nullable, unused `upgrade` column stays untouched. |
 | `plugin_install_components` | Keep PK `(install_id, kind, ref)` and its cascading FK to `plugin_installs.id`. Retain effect ownership in existing connector and migration records. Remove retired extension enablement entries during conversion. This table has no `org_id`. Resolve access through the org-scoped parent install. |
@@ -195,6 +206,11 @@ kernel roles are stopped. Its new readers and writers start together and use onl
 switch rows. A4 drops the unused column and converts the effects records, with the same
 stop, dump, migrate, and start sequence. Install A2 and A4 in order; skipping directly to
 A4 runs both migrations in the same stopped-role upgrade.
+
+- The A2 migration creates the deployment dependency projection. The kernel resolves and
+  backfills existing versions before any new role serves reads. It writes the completion
+  marker in the same transaction so an interrupted backfill can run again. New catalog
+  version publications refresh the projection in their own transaction.
 
 - For a single-source extension whose plugin is installed in the org, an old
   `enabled=false` becomes an explicit stop. A stored on becomes follow. A missing row is follow.

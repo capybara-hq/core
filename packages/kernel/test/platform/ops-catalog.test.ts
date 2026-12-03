@@ -792,7 +792,7 @@ describe("an extension waiting for its deployment config", () => {
       available: false,
       status: "pending_config",
       reason: "needs_deployment_config",
-      pluginInstall: "not_installed",
+      pluginUsable: false,
     });
     expect(JSON.stringify(view)).not.toContain("apiKey");
   });

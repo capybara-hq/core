@@ -37,7 +37,7 @@ import {
 import { itemView, ownerOnlyFacts, versionUsable } from "./catalog-items.js";
 import { connectorTemplatesOn } from "./component-state.js";
 import { LIVE_INSTALL_STATUSES } from "./install-status.js";
-import { orgPluginDirectIntent, orgSees } from "./org-intent.js";
+import { orgSees, orgUsable } from "./org-intent.js";
 import { ownerOf, ownersOf } from "./ownership.js";
 import {
   PluginInstaller,
@@ -120,9 +120,10 @@ export class OrgCatalogService {
    */
   async list(orgId: string, accountId: string, itemId?: string): Promise<OrgCatalogItem[]> {
     const isAdmin = await this.isOrgAdmin(orgId, accountId);
-    const q = orgPluginDirectIntent(this.db, orgId, isAdmin)
+    const q = orgSees(this.db, orgId, isAdmin)
       .selectAll("item")
       .select("named.item_id as namedItemId")
+      .select((eb) => orgUsable(this.db, orgId, eb.ref("item.id")).as("usable"))
       .orderBy("item.name")
       .orderBy("item.id");
     const items = await (itemId === undefined ? q : q.where("item.id", "=", itemId)).execute();
@@ -227,22 +228,13 @@ export class OrgCatalogService {
       if (i.disabled) {
         state = "unavailable";
         reason = "plugin_disabled";
-      } else if (requestable(i, i.namedItemId !== null)) state = "not_offered";
-      // not installed here and its extension cannot run: switching it on would fail (spec §14.2
-      // problem 1); an installed one keeps its state (an org admin can still switch it off)
-      else if (!a && why !== undefined) {
+      } else if (!i.usable && requestable(i, i.namedItemId !== null)) state = "not_offered";
+      else if (why !== undefined) {
         state = "unavailable";
         reason = why.reason;
-      } else if (a) {
+      } else if (i.usable) {
         state = (await configInvalid()) ? "needs_config" : "on";
-      } else if (i.builtin) state = "on";
-      else if (!i.directIntent) state = "off";
-      else {
-        // Wanted but not installed: the sync has not installed it (yet, or its install failed);
-        // `off`, so an org admin can switch it on (the worker start retries it), unless its
-        // extension's effective config is not valid here
-        state = (await configInvalid()) ? "needs_config" : "off";
-      }
+      } else state = "off";
       out.push({
         ...view,
         scope,

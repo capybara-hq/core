@@ -4,6 +4,7 @@ import {
   parseExtensionPoint,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import { orgUsable } from "../catalog/org-intent.js";
 import {
   assertItemInstallable,
   assertPluginSourcesInstallable,
@@ -11,7 +12,7 @@ import {
   pluginItemDisabled,
 } from "../catalog/request-rules.js";
 import type { PluginScope } from "../catalog/scope.js";
-import { wantedByScope } from "../catalog/scope-state.js";
+import { itemsSeenBy, pluginUsable } from "../catalog/scope-state.js";
 import { writeComponentSwitch } from "../catalog/scope-writer.js";
 import { oweTemplateConnectors } from "../catalog/template-connector-jobs.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
@@ -46,13 +47,8 @@ import {
 import {
   type ExtensionPluginItem,
   itemLocked,
-  itemsVisible,
-  liveInstalledItems,
-  offeredToOrg,
-  pluginInstallOf,
   pluginItemsOf,
   pluginPathItem,
-  scopeListedFor,
 } from "./plugin-items.js";
 import { ExtensionAvailability, type ExtensionUnavailableReason } from "./unavailable.js";
 
@@ -97,15 +93,8 @@ export interface OrgExtensionView {
   catalogItem: { itemId: string; scope: PluginScope } | null;
   /** The org admin can switch it: never for a required one or a builtin plugin's. */
   switchable: boolean;
-  /**
-   * Whether the plugin that brings the extension is installed in the org: `installed` /
-   * `not_installed` for an extension with a plugin path (one catalog plugin, not builtin, not
-   * required), null without one (required, config-declared, several sources, builtin). The org's
-   * Extensions and Models pages list an extension unless it is `not_installed` and off
-   * ({@link listedInOrg}); its switch starts or stops the extension only, and switching on needs
-   * the plugin installed (`extension.plugin_not_installed`; extension switch spec 2026-12-02).
-   */
-  pluginInstall: "installed" | "not_installed" | null;
+  /** Effective intent of the plugin whose switch this extension follows, or null without one. */
+  pluginUsable: boolean | null;
   /**
    * The two-level deployment config (spec A §5.3, §5.4): `following` the platform, a `copy` of the
    * overridable fields, or `none` (the extension has no overridable field, or is unavailable).
@@ -118,14 +107,9 @@ export interface OrgExtensionView {
   needsConfig: boolean;
 }
 
-/**
- * Whether the org's lists of its extensions (the Extensions page, the Models page's model services,
- * `extensions.list`) show the extension: everything except one whose plugin is not installed in
- * the org and that is off (the Plugins page installs it; one left on shows, so it can be stopped).
- * The web applies the same rule (`apps/web/src/lib/extensions.ts`).
- */
-export function listedInOrg(view: Pick<OrgExtensionView, "pluginInstall" | "enabled">): boolean {
-  return view.pluginInstall !== "not_installed" || view.enabled;
+/** The management list shows extensions whose bundle is usable or that are independently enabled. */
+export function listedInOrg(view: Pick<OrgExtensionView, "pluginUsable" | "enabled">): boolean {
+  return view.pluginUsable !== false || view.enabled;
 }
 
 /** The extension points an extension provides, from its permission list's `provides` group. */
@@ -174,10 +158,11 @@ export interface OrgExtensionPutOptions {
 function scopeFields(
   items: readonly ExtensionPluginItem[] | undefined,
   required: boolean,
+  seen?: ReadonlySet<string>,
 ): Pick<OrgExtensionView, "catalogItem" | "switchable"> {
-  const primary = items?.[0];
-  if (!primary) return { catalogItem: null, switchable: !required };
-  const locked = required || items.some(itemLocked);
+  const primary = items?.find((item) => seen === undefined || seen.has(item.id));
+  const locked = required || items?.some(itemLocked) === true;
+  if (!primary) return { catalogItem: null, switchable: !locked };
   return {
     catalogItem: { itemId: primary.id, scope: locked ? "all" : primary.scope },
     switchable: !locked,
@@ -299,20 +284,47 @@ export class OrgExtensionConfigs {
       ...loaded.map((m) => m.name),
       ...installed.map((i) => i.name),
     ]);
-    // An extension the org is not offered (a `named` plugin without it, or one off here whose
-    // item the super admin disabled) is absent: the rule readiness shares
-    const listed = await scopeListedFor(t, orgId);
-    const live = await liveInstalledItems(t, orgId);
-    const seen = (name: string) =>
-      offeredToOrg({
-        required: required.has(name),
-        enabled: enabled.has(name),
-        items: items.get(name),
-        listed,
-      });
+    const itemIds = [
+      ...new Set([...items.values()].flatMap((sources) => sources.map((source) => source.id))),
+    ];
+    const shown = await itemsSeenBy(t, orgId, itemIds);
+    const usable = new Set(
+      itemIds.length === 0
+        ? []
+        : (
+            await t
+              .selectFrom("catalog_items")
+              .select("id")
+              .where("id", "in", itemIds)
+              .where(({ ref }) => orgUsable(t, orgId, ref("id")))
+              .execute()
+          ).map((item) => item.id),
+    );
+    const followsBundle = (name: string) => {
+      const path = pluginPathItem(items.get(name), required.has(name));
+      return path === null ? null : usable.has(path);
+    };
+    const seen = (name: string) => {
+      if (required.has(name)) return true;
+      const sources = items.get(name);
+      return (
+        sources === undefined ||
+        (sources.some((source) => shown.has(source.id)) &&
+          (enabled.has(name) || sources.every((source) => !source.disabled)))
+      );
+    };
     const views = loaded
       .filter((m) => seen(m.name))
-      .map((m) => this.view(m, enabled.has(m.name), required.has(m.name), items.get(m.name), live));
+      .map((m) =>
+        this.view(
+          m,
+          enabled.has(m.name),
+          required.has(m.name),
+          items.get(m.name),
+          followsBundle(m.name),
+          shown,
+        ),
+      );
     const names = new Set(loaded.map((m) => m.name));
     const unavailable = installed
       .filter((i) => !names.has(i.name) && seen(i.name))
@@ -329,8 +341,8 @@ export class OrgExtensionConfigs {
           status: "converging",
           reason: "loading",
           required: required.has(i.name),
-          ...scopeFields(items.get(i.name), required.has(i.name)),
-          pluginInstall: pluginInstallOf(items.get(i.name), required.has(i.name), live),
+          ...scopeFields(items.get(i.name), required.has(i.name), shown),
+          pluginUsable: followsBundle(i.name),
           overrideState: "none",
           needsConfig: false,
         }),
@@ -342,9 +354,9 @@ export class OrgExtensionConfigs {
    * How an `enabled` write of this extension in the org is handled, read before the write (the
    * Platform tool's precheck; {@link put} repeats every rule under the org row lock): `direct`, a
    * write of the extension's own switch (a required bootstrap plugin keeps `extension.required`;
-   * the plugin stays installed either way, extension switch spec 2026-12-02 §3.1), `locked` (a live
+   * the bundle keeps its intent either way, extension switch spec 2026-12-02 §3.1), `locked` (a live
    * item is builtin and the write switches off: `plugin.scope_locked`), or `not_installed` (switching
-   * on an extension whose plugin is not installed in the org: `extension.plugin_not_installed`).
+   * on an extension whose plugin is off in the org: `extension.plugin_not_installed`).
    */
   async switchPlan(
     orgId: string,
@@ -359,7 +371,7 @@ export class OrgExtensionConfigs {
     if (!enabled && items.some(itemLocked)) return { kind: "locked" };
     const itemId = pluginPathItem(items, required);
     if (!enabled || itemId === null) return { kind: "direct" };
-    return (await wantedByScope(t, orgId, itemId))
+    return (await pluginUsable(t, orgId, itemId))
       ? { kind: "direct" }
       : { kind: "not_installed", itemId };
   }
@@ -370,7 +382,7 @@ export class OrgExtensionConfigs {
    * - Extension not loaded -> `extension.not_found`; `enabled: false` for a required bootstrap
    *   plugin -> `extension.required` (it stays enabled in every org).
    * - Switches the extension only, never its plugin (extension switch spec 2026-12-02 §3.1): with a
-   *   plugin path ({@link pluginPathItem}) switching on needs the plugin installed in the org
+   *   plugin path ({@link pluginPathItem}) switching on needs the plugin usable in the org
    *   (`extension.plugin_not_installed`; the install itself passes `viaItem`), and switching off an
    *   extension that is off already while its plugin is not installed writes nothing.
    * - Enabling never checks a config: an extension whose effective config is not valid for the org
@@ -418,8 +430,8 @@ export class OrgExtensionConfigs {
     if (required && input.enabled === false) throw requiredError(plugin);
     if (locked && input.enabled === false) throw scopeLockedError();
     const pathItem = pluginPathItem(item, required);
-    const live = pathItem === null ? new Set<string>() : await liveInstalledItems(t, orgId);
-    const snapshot = () => this.view(manifest, before, required, item, live);
+    const bundleUsable = pathItem === null ? null : await pluginUsable(t, orgId, pathItem);
+    const snapshot = () => this.view(manifest, before, required, item, bundleUsable);
     if (opts.viaItem !== undefined) {
       // A bundle applies effects. The org's extension choice belongs to its own switch.
       if (locked || pathItem !== opts.viaItem || row?.enabled === false) {
@@ -433,7 +445,7 @@ export class OrgExtensionConfigs {
     if (input.enabled === true && !before && (item ?? []).some((source) => source.disabled)) {
       throw pluginItemDisabled([plugin]);
     }
-    if (!locked && pathItem !== null && !before && !(await wantedByScope(t, orgId, pathItem))) {
+    if (!locked && pathItem !== null && !before && bundleUsable === false) {
       if (input.enabled === true) throw await pluginNotInstalledError(t, plugin, pathItem);
       return snapshot();
     }
@@ -470,7 +482,7 @@ export class OrgExtensionConfigs {
         ...opts.auditDetail,
       },
     });
-    const view = this.view(manifest, enabled, required, item, live);
+    const view = this.view(manifest, enabled, required, item, bundleUsable);
     // Only once the root transaction committed (an outer caller's too): a rolled-back write
     // disconnects nothing
     afterCommit(async () => {
@@ -495,10 +507,10 @@ export class OrgExtensionConfigs {
   ): Promise<void> {
     const plugin = manifest.name;
     if (input.enabled === true && !enabledBefore && !alwaysOn) {
-      // 插件自己的条目 disabled 是总开关，任何途径都不能新启用（裁决 M-5）
+      // Deployment disable prevents every new enable (ruling M-5).
       const killed = await disabledPluginItems(t, [plugin]);
       if (killed.length > 0) throw pluginItemDisabled(killed);
-      // 经某个条目安装：只看该条目（应用里的插件按应用条目，C22）；直接启用：全部来源里最严格的生效
+      // Bundle installs use that source's policy. Direct enables enforce every source's policy.
       if (opts.viaItem !== undefined) {
         await assertItemInstallable(t, orgId, opts.viaItem, opts.approvedBy ?? opts.viaItem);
       } else await assertPluginSourcesInstallable(t, orgId, plugin);
@@ -548,8 +560,9 @@ export class OrgExtensionConfigs {
   }
 
   /**
-   * 在调用方事务里停用（应用安装的回滚与卸载用；调用方已锁组织行并复核角色）：不检查依赖方，配置保留，
-   * 审计 `org.plugin_config.updated`（带 reason）。提交后调用方须再调 {@link afterDisable}。
+   * Stops the extension during bundle rollback or uninstall under the caller's org lock and
+   * authorization. It keeps configuration, skips dependent checks and audits the reason.
+   * The caller invokes {@link afterDisable} after commit.
    */
   @Transactional({ propagation: "mandatory" })
   async disableIn(
@@ -668,8 +681,8 @@ export class OrgExtensionConfigs {
     enabled: boolean,
     required: boolean,
     items: readonly ExtensionPluginItem[] | undefined,
-    /** The items with a live install in the org ({@link liveInstalledItems}). */
-    liveItems: ReadonlySet<string>,
+    bundleUsable: boolean | null,
+    seen?: ReadonlySet<string>,
   ): OrgExtensionView {
     const configurable = [...fieldLevels(m.config?.deployment).values()].includes("override");
     return {
@@ -681,8 +694,8 @@ export class OrgExtensionConfigs {
       available: true,
       status: "enabled",
       required,
-      ...scopeFields(items, required),
-      pluginInstall: pluginInstallOf(items, required, liveItems),
+      ...scopeFields(items, required, seen),
+      pluginUsable: bundleUsable,
       // filled in by `withLayers` (the copy rows and the effective config)
       overrideState: configurable ? "following" : "none",
       needsConfig: false,
@@ -692,7 +705,7 @@ export class OrgExtensionConfigs {
 
 /**
  * Whether the org may see `plugin` (a required bootstrap plugin always; else under its catalog
- * items' scope; the list also hides one off here whose item is disabled, {@link offeredToOrg}).
+ * items' visibility).
  * `db` may be a transaction.
  */
 export async function extensionVisibleTo(
@@ -703,21 +716,12 @@ export async function extensionVisibleTo(
   if ((await requiredExtensions(db)).has(plugin)) return true;
   const items = (await pluginItemsOf(db, [plugin])).get(plugin);
   if (!items) return true;
-  const listed = new Set(
-    (
-      await db
-        .selectFrom("catalog_item_scope_orgs")
-        .select("item_id")
-        .where("org_id", "=", orgId)
-        .where(
-          "item_id",
-          "in",
-          items.map((i) => i.id),
-        )
-        .execute()
-    ).map((r) => r.item_id),
+  const visible = await itemsSeenBy(
+    db,
+    orgId,
+    items.map((item) => item.id),
   );
-  return itemsVisible(items, listed);
+  return visible.size > 0;
 }
 
 const scopeLockedError = () =>
@@ -727,7 +731,7 @@ const scopeLockedError = () =>
   );
 
 /**
- * `extension.plugin_not_installed`: switching on an extension whose plugin is not installed in the
+ * `extension.plugin_not_installed`: switching on an extension whose plugin is off in the
  * org. Names the plugin (details `[{ itemId, plugin }]`). `db` may be a transaction.
  */
 export async function pluginNotInstalledError(
@@ -743,7 +747,7 @@ export async function pluginNotInstalledError(
   const name = item?.name ?? extension;
   return new ApiError(
     "extension.plugin_not_installed",
-    `Extension ${extension} comes with the plugin ${name}, which is not installed in this organization: enable the plugin ${name} on the Plugins page first`,
+    `Extension ${extension} comes with the plugin ${name}, which is off in this organization. Turn on ${name} on the Plugins page first`,
     [{ itemId, plugin: name }],
   );
 }

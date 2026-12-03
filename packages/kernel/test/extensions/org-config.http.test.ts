@@ -410,7 +410,7 @@ describe("org extension HTTP", () => {
       });
       expect(off.statusCode, off.body).toBe(200);
       expect(off.json()).toMatchObject({
-        extension: { plugin: "orgcfg", enabled: false, pluginInstall: "not_installed" },
+        extension: { plugin: "orgcfg", enabled: false, pluginUsable: false },
       });
       expect(
         await db

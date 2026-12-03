@@ -21,11 +21,19 @@ JOIN orgs AS org ON org.id = old.org_id AND org.deleted_at IS NULL
 CROSS JOIN LATERAL (
   SELECT count(*) AS all_sources,
     count(*) FILTER (WHERE item.deleted_at IS NULL) AS live_sources,
-    bool_or(item.builtin) FILTER (WHERE item.deleted_at IS NULL) AS builtin,
+    bool_or(item.builtin AND item.owner_org_id IS NULL) FILTER (WHERE item.deleted_at IS NULL) AS builtin,
     bool_or(install.id IS NOT NULL) FILTER (WHERE item.deleted_at IS NULL) AS installed,
     bool_and(
       NOT item.disabled
-      AND (item.owner_org_id IS NULL OR item.owner_org_id = old.org_id OR item.shareable)
+      AND (
+        item.owner_org_id IS NULL OR item.owner_org_id = old.org_id OR (
+          item.shareable AND EXISTS (
+            SELECT 1 FROM catalog_item_versions AS published
+            WHERE published.item_id = item.id AND published.version = item.latest_version
+              AND published.applied_at IS NOT NULL
+          )
+        )
+      )
       AND (item.scope <> 'named' OR listed.item_id IS NOT NULL)
     ) FILTER (WHERE item.deleted_at IS NULL) AS authorized
   FROM sources AS source

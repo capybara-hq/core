@@ -651,7 +651,7 @@ describe("/settings/models: model services", () => {
     const on = anthropic({
       enabled: true,
       catalogItem: { itemId: "i1", scope: "all" },
-      pluginInstall: "installed",
+      pluginUsable: true,
     });
     const calls = stubApi({
       "GET /api/v1/orgs/o1/readiness": () => json(200, MODEL_READY),
@@ -691,7 +691,7 @@ describe("/settings/models: model services", () => {
   });
 
   it("switching a service on needs no confirmation", async () => {
-    const { calls } = orgKernel([anthropic({ pluginInstall: "installed" })], MODEL_READY);
+    const { calls } = orgKernel([anthropic({ pluginUsable: true })], MODEL_READY);
     await renderRouteWithCache("/settings/models", lastStubRoutes(), {
       me: orgAdmin,
       readiness: MODEL_READY,
@@ -712,9 +712,9 @@ describe("/settings/models: model services", () => {
   it("lists only services whose plugin is installed here, and links to the Plugins page for the others", async () => {
     orgKernel(
       [
-        anthropic({ pluginInstall: "installed" }),
-        anthropic({ plugin: "openai", displayName: null, pluginInstall: "not_installed" }),
-        anthropic({ plugin: "local", displayName: null, catalogItem: null, pluginInstall: null }),
+        anthropic({ pluginUsable: true }),
+        anthropic({ plugin: "openai", displayName: null, pluginUsable: false }),
+        anthropic({ plugin: "local", displayName: null, catalogItem: null, pluginUsable: null }),
       ],
       MODEL_READY,
     );
@@ -731,7 +731,7 @@ describe("/settings/models: model services", () => {
   });
 
   it("no link to the Plugins page when every offered service is installed", async () => {
-    orgKernel([anthropic({ pluginInstall: "installed" })], MODEL_READY);
+    orgKernel([anthropic({ pluginUsable: true })], MODEL_READY);
     await renderRouteWithCache("/settings/models", lastStubRoutes(), {
       me: orgAdmin,
       readiness: MODEL_READY,
@@ -741,7 +741,7 @@ describe("/settings/models: model services", () => {
   });
 
   it("only uninstalled services offered: the empty state links to the Plugins page", async () => {
-    orgKernel([anthropic({ pluginInstall: "not_installed" })], NOT_ENABLED);
+    orgKernel([anthropic({ pluginUsable: false })], NOT_ENABLED);
     await renderRouteWithCache("/settings/models", lastStubRoutes(), { me: orgAdmin });
     expect(await screen.findByText(en.models.org.noInstalledProviders)).toBeTruthy();
     expect(screen.getByRole("link", { name: en.models.org.toPlugins }).getAttribute("href")).toBe(

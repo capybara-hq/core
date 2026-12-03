@@ -13,7 +13,7 @@ const view = (over: Partial<OrgExtensionView>): OrgExtensionView => ({
   required: false,
   catalogItem: null,
   switchable: true,
-  pluginInstall: null,
+  pluginUsable: null,
   overrideState: "following",
   needsConfig: false,
   ...over,

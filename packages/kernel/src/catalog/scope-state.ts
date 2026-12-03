@@ -1,5 +1,5 @@
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import { orgPluginDirectIntent, orgSees } from "./org-intent.js";
+import { orgPluginDirectIntent, orgSees, orgUsable } from "./org-intent.js";
 
 /** Whether the item's own scope wants it on in the org, independent of dependencies. */
 export async function wantedByScope(
@@ -7,10 +7,31 @@ export async function wantedByScope(
   orgId: string,
   itemId: string,
 ): Promise<boolean> {
-  const item = await orgPluginDirectIntent(db, orgId, false)
+  const item = await orgPluginDirectIntent(db, orgId)
     .where("item.id", "=", itemId)
     .executeTakeFirst();
   return item?.directIntent === true;
+}
+
+/** The committed plugin intent, including any authorized dependency root. */
+export async function pluginUsable(
+  db: KernelSchemaDb,
+  orgId: string,
+  itemId: string,
+): Promise<boolean> {
+  const row = await db
+    .selectNoFrom(orgUsable(db, orgId, itemId).as("usable"))
+    .executeTakeFirstOrThrow();
+  return row.usable;
+}
+
+/** Direct intent still owes an effect attempt when a blocked dependency denies execution. */
+export async function pluginEffectsWanted(
+  db: KernelSchemaDb,
+  orgId: string,
+  itemId: string,
+): Promise<boolean> {
+  return (await wantedByScope(db, orgId, itemId)) || (await pluginUsable(db, orgId, itemId));
 }
 
 /**

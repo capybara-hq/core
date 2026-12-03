@@ -976,10 +976,10 @@ describe("platform plugin update: the extension (fix round 1)", () => {
     const ext = async () =>
       (
         (await env.boss({ method: "GET", url: `/api/v1/orgs/${env.orgId}/extensions` })).json() as {
-          extensions: { plugin: string; enabled: boolean; pluginInstall: string | null }[];
+          extensions: { plugin: string; enabled: boolean; pluginUsable: boolean | null }[];
         }
       ).extensions.find((e) => e.plugin === "upd-off");
-    expect(await ext()).toMatchObject({ enabled: true, pluginInstall: "installed" });
+    expect(await ext()).toMatchObject({ enabled: true, pluginUsable: true });
     const off = await env.boss({
       method: "PUT",
       url: `/api/v1/orgs/${env.orgId}/extensions/upd-off`,
@@ -992,7 +992,7 @@ describe("platform plugin update: the extension (fix round 1)", () => {
     expect(await syncedVersion(item)).toBe("2.0.0");
     // the scope sync the update owes finds the plugin installed and changes nothing
     expect(await env.k.app.get(PluginScopeSync).syncPair(item, env.orgId)).toBe("unchanged");
-    expect(await ext()).toMatchObject({ enabled: false, pluginInstall: "installed" });
+    expect(await ext()).toMatchObject({ enabled: false, pluginUsable: true });
     expect(
       await env.db
         .selectFrom("plugin_installs")

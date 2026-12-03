@@ -39,6 +39,10 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   and `client/client-access.service.ts` with projections of one evaluator. Use `orgSees` for
   catalog lists and the `extensions/plugin-icons.ts`/guide paths. Retire enabled and live-install
   membership reads. Keep effect ownership queries and existing execution gates.
+- [ ] Create and backfill the deployment dependency projection (`0226_catalog_dependency_edges.sql`).
+  Keep range resolution in the catalog SemVer resolver. Publish the edges with selected
+  catalog versions and index the target version for reverse traversal. Verify declared and
+  implied providers, version changes, and denial of blocked paths without install rows.
 - [ ] Measure the narrow per-call boolean before review. Attest to one indexed query, p95 ≤ 3 ms
   and p99 ≤ 10 ms on the warmed PG fixture in the spec. Save query plans and report timings.
   Use query-shape and query-count assertions in CI.

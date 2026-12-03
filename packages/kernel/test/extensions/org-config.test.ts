@@ -125,6 +125,13 @@ describe("OrgExtensionConfigs", () => {
     expect(queries[0]).toMatch(/"org_id" = \$\d+/);
     expect(queries[0]).toMatch(/"source_catalog"\."plugin" = \$\d+/);
     expect(queries[0]).toMatch(/"source_install"\."name" = \$\d+/);
+    expect(queries[0]).toMatch(/target\.id = "source"\."item_id"/);
+    expect(queries[0]).toMatch(
+      /dependency_item_id = reach\.id AND dependency_version = reach\.version/,
+    );
+    expect(queries[0]).toMatch(
+      /item_id = requirements\.id AND item_version = requirements\.version/,
+    );
     expect(queries[0]).not.toContain('"plugin_installs"');
     expect(queries[0]).not.toContain('"extension_org_overrides"');
   });

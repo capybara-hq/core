@@ -278,7 +278,7 @@ const onIn = (st: ScopeState, c: ComponentRow, orgId: string): boolean =>
 export async function themesOnIn(db: KernelSchemaDb, orgId: string): Promise<ComponentRow[]> {
   const comps = await loadComponents(db, "theme");
   if (comps.length === 0) return [];
-  const st = await loadScopeState(db, "theme", comps);
+  const st = await loadScopeState(db, "theme", comps, orgId);
   return comps.filter((c) => onIn(st, c, orgId));
 }
 
@@ -395,7 +395,7 @@ export async function assertThemeOnIn(
 ): Promise<void> {
   await lockThemeShared(db, id);
   const [c] = await loadComponents(db, "theme", { ids: [id] });
-  const st = c && (await loadScopeState(db, "theme", [c]));
+  const st = c && (await loadScopeState(db, "theme", [c], orgId));
   if (!c || !st || !onIn(st, c, orgId)) throw themeNotAvailable(id, "in this organization");
 }
 
@@ -403,7 +403,7 @@ export async function assertThemeOnIn(
 export async function themeOnIn(db: KernelSchemaDb, orgId: string, id: string): Promise<boolean> {
   const [c] = await loadComponents(db, "theme", { ids: [id] });
   if (!c) return false;
-  return onIn(await loadScopeState(db, "theme", [c]), c, orgId);
+  return onIn(await loadScopeState(db, "theme", [c], orgId), c, orgId);
 }
 
 /** Whether theme `id` is on in at least one of the person's live orgs. */

@@ -87,6 +87,7 @@ import {
   themeIdClashes,
 } from "./component-state.js";
 import { LIVE_INSTALL_STATUSES } from "./install-status.js";
+import { DEPENDENCY_DEPTH_LIMIT } from "./org-intent.js";
 import {
   assertItemInstallable,
   disabledPluginItems,
@@ -94,7 +95,12 @@ import {
   resolveRequestsByInstall,
 } from "./request-rules.js";
 import { visibleTo } from "./scope.js";
-import { ScopeNoLongerWanted, ScopeStillWanted, wantedByScope } from "./scope-state.js";
+import {
+  pluginEffectsWanted,
+  ScopeNoLongerWanted,
+  ScopeStillWanted,
+  wantedByScope,
+} from "./scope-state.js";
 import { ScopeWriter } from "./scope-writer.js";
 import { oweTemplateConnectors } from "./template-connector-jobs.js";
 import { maxSatisfying, satisfiesRange } from "./versions.js";
@@ -241,7 +247,6 @@ export interface ResolvedDependency {
 }
 
 /** How deep plugin dependencies may nest (the root plugin's dependencies are level 1). */
-export const DEPENDENCY_DEPTH_LIMIT = 10;
 
 /** A component as an install records it (see `plugin_install_components`). */
 export interface Component {
@@ -690,7 +695,7 @@ export class PluginInstaller {
       const sw = switchOf(st, c.id, orgId);
       if (
         componentOn(c, p, listed, sw) ||
-        !componentOn(c, p && { ...p, installed: true }, listed, sw)
+        !componentOn(c, p && { ...p, usable: true }, listed, sw)
       ) {
         continue;
       }
@@ -1270,7 +1275,7 @@ export class PluginInstaller {
     if (
       ctx.via === "scope" &&
       ctx.approvedBy === undefined &&
-      !(await wantedByScope(t, orgId, itemId))
+      !(await pluginEffectsWanted(t, orgId, itemId))
     ) {
       throw new ScopeNoLongerWanted(orgId, itemId);
     }
@@ -1653,11 +1658,7 @@ export class PluginInstaller {
         .where("id", "=", installId)
         .where("org_id", "=", orgId)
         .executeTakeFirst();
-      if (
-        row !== undefined &&
-        ((await wantedByScope(this.db, orgId, row.item_id)) ||
-          (await this.heir(orgId, new Set([installId]), "plugin", installId)) !== undefined)
-      ) {
+      if (row !== undefined && (await pluginEffectsWanted(this.db, orgId, row.item_id))) {
         throw new ScopeStillWanted(orgId, row.item_id);
       }
     }
@@ -1695,6 +1696,10 @@ export class PluginInstaller {
     // An org's own uninstall never takes the platform default theme away from it (themes spec §7;
     // a scope sync uninstall follows a scope change or disable that was guarded already)
     if (via !== "scope") await this.assertKeepsPlatformDefault(orgId, installId);
+    // Reconciliation below must see the new intent when it considers the remaining roots.
+    if (itemId !== undefined) {
+      await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, false, actor);
+    }
     const outcome = await this.uninstallIn(orgId, actor, installId, {
       report,
       removing: new Set(),
@@ -1705,9 +1710,6 @@ export class PluginInstaller {
     if (outcome === "missing") throw installNotFound();
     if (outcome === "kept") {
       report.kept.push({ kind: "plugin", ref: installId, reason: "used_by_other_install" });
-    }
-    if (itemId !== undefined && (outcome === "removed" || outcome === "kept")) {
-      await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, false, actor);
     }
     afterCommit(async () => {
       for (const r of report.removed) {
@@ -2519,7 +2521,7 @@ export class PluginInstaller {
       }
       for (const kind of ["skill", "agent_template"] as const) {
         const platform = await loadComponents(t, kind, { itemId });
-        const st = await loadScopeState(t, kind, platform);
+        const st = await loadScopeState(t, kind, platform, orgId);
         const off = platform.filter(
           (c) =>
             c.scopeMode === "follow" &&
@@ -2543,7 +2545,7 @@ export class PluginInstaller {
         }
       }
       const themes = await loadComponents(t, "theme", { itemId });
-      const tst = await loadScopeState(t, "theme", themes);
+      const tst = await loadScopeState(t, "theme", themes, orgId);
       for (const c of themes) {
         if (
           c.scopeMode === "follow" &&

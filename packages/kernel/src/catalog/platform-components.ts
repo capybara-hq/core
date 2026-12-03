@@ -36,6 +36,10 @@ import {
   themeAssetsDigest,
 } from "./catalog-content.js";
 import { putCatalogFiles } from "./catalog-items.js";
+import {
+  initializeCatalogDependencyEdges,
+  refreshCatalogDependencyEdges,
+} from "./dependency-edges.js";
 import { CatalogItemLock } from "./locks.js";
 import { relinkDeletedItemConnectors } from "./plugin-connectors.js";
 
@@ -247,6 +251,11 @@ export class PlatformComponents {
     return this.kdb.db;
   }
 
+  @Transactional()
+  async initializeDependencyEdges(): Promise<void> {
+    await initializeCatalogDependencyEdges(this.db);
+  }
+
   /** CLI only (see `PluginImport.useCliStorage`): files go to the object store the CLI set up. */
   useCliStorage(storage: PrefixedStorage): void {
     this.files = storage;
@@ -289,6 +298,7 @@ export class PlatformComponents {
   async applySyncIn(p: PreparedSync): Promise<PlatformSyncResult> {
     const r = await this.apply(p.plan);
     await this.markSynced(p.plan.itemId, p.plan.version);
+    await refreshCatalogDependencyEdges(this.db);
     return r;
   }
 

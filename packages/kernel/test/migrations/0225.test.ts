@@ -4,6 +4,11 @@ import { join } from "node:path";
 import { startTestPostgres } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import {
+  initializeCatalogDependencyEdges,
+  refreshCatalogDependencyEdges,
+} from "../../src/catalog/dependency-edges.js";
+import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
@@ -119,4 +124,55 @@ it("converts explicit stops and authorized standalone or shared opt-ins, retaini
     SELECT config FROM capybara.extension_org_overrides WHERE plugin = 'single' AND org_id = 'one'
   `.execute(db);
   expect(override.rows).toEqual([{ config: { setting: "unchanged" } }]);
+});
+
+it("backfills the selected dependency versions and refreshes the projection atomically", async () => {
+  await sql`
+    INSERT INTO capybara.catalog_items
+      (id, name, publisher, description, latest_version, platform_synced_version)
+    VALUES ('00000000-0000-4000-8000-000000000001', 'dep-root', 'Fixture', '', '1.0.0', '1.0.0'),
+           ('00000000-0000-4000-8000-000000000002', 'dep-target', 'Fixture', '', '2.0.0', '1.0.0');
+    INSERT INTO capybara.catalog_item_versions
+      (item_id, version, manifest, source, source_ref, files, size)
+    VALUES
+      ('00000000-0000-4000-8000-000000000001', '1.0.0',
+       '{"dependencies":[{"name":"dep-target","version":"^1.0.0"},{"name":"dep-missing","version":"^2.0.0"}]}',
+       'file', 'fixture', '[]', 1),
+      ('00000000-0000-4000-8000-000000000002', '1.0.0', '{}', 'file', 'fixture', '[]', 1),
+      ('00000000-0000-4000-8000-000000000002', '2.0.0', '{}', 'file', 'fixture', '[]', 1);
+  `.execute(db);
+
+  for (const name of [cutover, "0226_catalog_dependency_edges.sql"]) {
+    copyFileSync(join(KERNEL_MIGRATIONS_DIR, name), join(dir, name));
+  }
+  await migrate(pg.url, { schema: "capybara", dir });
+  const initialize = () =>
+    db.transaction().execute((trx) => initializeCatalogDependencyEdges(kernelDb(trx)));
+  await Promise.all([initialize(), initialize()]);
+  const edges = () =>
+    kernelDb(db)
+      .selectFrom("catalog_dependency_edges")
+      .select(["dependency_name", "dependency_version", "template_id"])
+      .where("item_id", "=", "00000000-0000-4000-8000-000000000001")
+      .orderBy("dependency_name")
+      .execute();
+  const missing = { dependency_name: "dep-missing", dependency_version: null, template_id: "" };
+  const target = { dependency_name: "dep-target", dependency_version: "1.0.0", template_id: "" };
+  expect(await edges()).toEqual([missing, target]);
+
+  const publish = (commit: boolean) =>
+    db.transaction().execute(async (trx) => {
+      const kernel = kernelDb(trx);
+      await kernel
+        .updateTable("catalog_items")
+        .set({ platform_synced_version: "2.0.0" })
+        .where("name", "=", "dep-target")
+        .execute();
+      await refreshCatalogDependencyEdges(kernel);
+      if (!commit) throw new Error("abort publication");
+    });
+  await expect(publish(false)).rejects.toThrow("abort publication");
+  expect(await edges()).toEqual([missing, target]);
+  await publish(true);
+  expect(await edges()).toEqual([missing, { ...target, dependency_version: null }]);
 });

@@ -24,18 +24,16 @@ const plugin = (o: Partial<PluginFacts> = {}): PluginFacts => ({
   builtin: false,
   scope: "optional",
   listed: false,
-  installed: true,
+  usable: true,
   ...o,
 });
 
 describe("component scope predicates", () => {
-  it("follow: on while the plugin is on in the org (installed or builtin) and the switch is not off", () => {
+  it("follow: on while the plugin is usable in the org and the switch allows it", () => {
     expect(componentOn(comp(), plugin(), false, null)).toBe(true);
     expect(componentOn(comp(), plugin(), false, false)).toBe(false);
-    expect(componentOn(comp(), plugin({ installed: false }), false, true)).toBe(false);
-    expect(componentOn(comp(), plugin({ installed: false, builtin: true }), false, null)).toBe(
-      true,
-    );
+    expect(componentOn(comp(), plugin({ usable: false }), false, true)).toBe(false);
+    expect(componentOn(comp(), plugin({ builtin: true }), false, null)).toBe(true);
   });
 
   it("follow + defaultOff (a template shipped defaultEnabled false): on only once the org switches it on", () => {
@@ -43,8 +41,8 @@ describe("component scope predicates", () => {
     expect(componentOn(off, plugin(), false, null)).toBe(false);
     expect(componentOn(off, plugin(), false, false)).toBe(false);
     expect(componentOn(off, plugin(), false, true)).toBe(true);
-    expect(componentOn(off, plugin({ installed: false }), false, true)).toBe(false);
-    expect(componentOffered(off, plugin({ installed: false }), false)).toBe(true);
+    expect(componentOn(off, plugin({ usable: false }), false, true)).toBe(false);
+    expect(componentOffered(off, plugin({ usable: false }), false)).toBe(true);
     // a builtin plugin's components are fixed on: defaultOff does not apply
     expect(componentOn(off, plugin({ builtin: true }), false, null)).toBe(true);
     // an own scope set by the super admin decides by itself
@@ -55,7 +53,7 @@ describe("component scope predicates", () => {
 
   it("own: its own scope decides, whatever the plugin's install; never with the plugin disabled or deleted", () => {
     const own = (scope: "all" | "optional" | "named") => comp({ scopeMode: "own", scope });
-    const off = plugin({ installed: false });
+    const off = plugin({ usable: false });
     expect(componentOn(own("all"), off, false, null)).toBe(true);
     expect(componentOn(own("all"), off, false, false)).toBe(false);
     expect(componentOn(own("optional"), off, false, null)).toBe(false);
@@ -72,8 +70,13 @@ describe("component scope predicates", () => {
   });
 
   it("offered: what an org admin could switch on there", () => {
-    expect(componentOffered(comp(), plugin({ installed: false }), false)).toBe(true);
-    expect(componentOffered(comp(), plugin({ scope: "named", listed: false }), false)).toBe(false);
+    expect(componentOffered(comp(), plugin({ usable: false }), false)).toBe(true);
+    expect(
+      componentOffered(comp(), plugin({ scope: "named", listed: false, usable: false }), false),
+    ).toBe(false);
+    expect(
+      componentOffered(comp(), plugin({ scope: "named", listed: false, usable: true }), false),
+    ).toBe(true);
     expect(componentOffered(comp(), plugin({ scope: "named", listed: true }), false)).toBe(true);
     expect(componentOffered(comp({ scopeMode: "own", scope: "named" }), plugin(), false)).toBe(
       false,

@@ -300,7 +300,7 @@
     "extension": {
       "not_found": "扩展未安装。",
       "not_enabled": "该扩展未在本组织启用，请到「设置 → 扩展」中启用。",
-      "plugin_not_installed": "它所属的插件还没有在本组织安装：请先在插件页启用这个插件。",
+      "plugin_not_installed": "它所属的插件尚未在本组织启用。请先在插件页启用该插件。",
       "config_invalid": "配置不正确：",
       "dependency_missing": "请先启用它依赖的扩展。",
       "has_dependents": "还有其他已启用的扩展依赖它。",

@@ -4,7 +4,7 @@
 // (skills/usable.ts, agents/templates.ts), the component scope service and the plugin scope preview
 // all decide with the same predicates.
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import { LIVE_INSTALL_STATUSES } from "./install-status.js";
+import { orgUsable } from "./org-intent.js";
 import { type PluginScope, visibleTo, wantedOn } from "./scope.js";
 import { templateDescription } from "./template-description.js";
 
@@ -35,7 +35,7 @@ export interface ComponentScopeFacts {
 
 /**
  * The component's plugin as one org sees it: `live` false for a deleted plugin; `listed` the org on
- * the plugin's `named` list; `installed` a live install of the plugin in the org.
+ * the plugin's `named` list; `usable` the effective plugin intent in the org.
  */
 export interface PluginFacts {
   live: boolean;
@@ -43,7 +43,7 @@ export interface PluginFacts {
   builtin: boolean;
   scope: PluginScope;
   listed: boolean;
-  installed: boolean;
+  usable: boolean;
 }
 
 /** The component or its plugin stops it everywhere: disabled, or the plugin disabled or deleted. */
@@ -57,7 +57,7 @@ function stopped(c: ComponentScopeFacts, p: PluginFacts | null): boolean {
  * Whether the component is on in the org (`listed`: the org on the component's own `named` list;
  * `sw`: the org's component switch):
  * - never when the component or its plugin is disabled, or its plugin is deleted;
- * - `follow`: its plugin is on in the org (a live install, or builtin) and the switch is not off
+ * - `follow`: its plugin is usable in the org and the switch is not off
  *   (a `defaultOff` template of a plugin that is not builtin: the switch is on);
  * - `own`: `wantedOn` over the component's own scope, the list and the switch.
  */
@@ -76,13 +76,13 @@ export function componentOn(
 }
 
 /**
- * Whether the plugin a component follows is on in the org (a live install there, or builtin); a
+ * Whether the plugin a component follows is usable in the org; a
  * component with its own scope does not depend on it (true). A `follow` component comes on and off
  * with its plugin (spec §5 rule 5), so its own switch only matters while this holds.
  */
 export function componentPluginOn(c: ComponentScopeFacts, p: PluginFacts | null): boolean {
   if (c.scopeMode === "own") return true;
-  return p !== null && p.live && (p.installed || p.builtin);
+  return p?.live === true && p.usable;
 }
 
 /**
@@ -98,7 +98,7 @@ export function componentOffered(
 ): boolean {
   if (stopped(c, p)) return false;
   if (c.scopeMode === "follow") {
-    return p !== null && (p.builtin || visibleTo({ scope: p.scope }, p.listed));
+    return p !== null && (p.usable || p.builtin || visibleTo({ scope: p.scope }, p.listed));
   }
   return visibleTo({ scope: c.scope }, listed);
 }
@@ -261,7 +261,7 @@ export async function loadComponents(
 export interface ScopeState {
   plugins: Map<string, { scope: PluginScope; builtin: boolean; disabled: boolean }>;
   pluginListed: Map<string, Set<string>>;
-  installed: Map<string, Set<string>>;
+  usable: Map<string, Set<string>>;
   listed: Map<string, Set<string>>;
   switches: Map<string, Map<string, boolean>>;
 }
@@ -278,19 +278,20 @@ const groupBy = <T>(rows: T[], key: (r: T) => string, value: (r: T) => string) =
 };
 
 /** Reads the {@link ScopeState} of `comps` (all of one kind), one query after the other. */
-// org-filter: the scope state of platform components and their plugins for every org (named lists,
-// installs, switches keyed by platform ids); callers pick their own org out of it
+// org-filter: the scope state of platform components and their plugins for every org (named lists and
+// switches keyed by platform IDs); org readers supply their org
 export async function loadScopeState(
   db: KernelSchemaDb,
   kind: ComponentKind,
   comps: readonly { id: string; itemId: string | null }[],
+  orgId?: string,
 ): Promise<ScopeState> {
   const itemIds = [...new Set(comps.map((c) => c.itemId).filter((x): x is string => x !== null))];
   const ids = comps.map((c) => c.id);
   const state: ScopeState = {
     plugins: new Map(),
     pluginListed: new Map(),
-    installed: new Map(),
+    usable: new Map(),
     listed: new Map(),
     switches: new Map(),
   };
@@ -318,14 +319,18 @@ export async function loadScopeState(
       (r) => r.item_id,
       (r) => r.org_id,
     );
-    const installs = await db
-      .selectFrom("plugin_installs")
-      .select(["item_id", "org_id"])
-      .where("item_id", "in", itemIds)
-      .where("status", "in", [...LIVE_INSTALL_STATUSES])
-      .execute();
-    state.installed = groupBy(
-      installs,
+    const usableQuery = db
+      .selectFrom("catalog_items as candidate")
+      .crossJoin("orgs as org")
+      .select(["candidate.id as item_id", "org.id as org_id"])
+      .where("candidate.id", "in", itemIds)
+      .where(({ ref }) => orgUsable(db, ref("org.id"), ref("candidate.id")));
+    const usable = await (orgId === undefined
+      ? usableQuery
+      : usableQuery.where("org.id", "=", orgId)
+    ).execute();
+    state.usable = groupBy(
+      usable,
       (r) => r.item_id,
       (r) => r.org_id,
     );
@@ -359,7 +364,7 @@ export async function loadScopeState(
 
 /**
  * Whether a catalog item is builtin: marked so and owned by the platform. An org-owned item marked
- * builtin (never so in practice) is an ordinary item: never on without an install, never locked,
+ * builtin (never so in practice) is an ordinary item with regular scope and switches,
  * and its skills can be turned off (skills default-on spec §3).
  */
 export const platformBuiltin = (item: {
@@ -382,7 +387,7 @@ export function pluginFactsOf(
       builtin: false,
       scope: "optional",
       listed: false,
-      installed: false,
+      usable: false,
     };
   return {
     live: true,
@@ -390,7 +395,7 @@ export function pluginFactsOf(
     builtin: p.builtin,
     scope: p.scope,
     listed: st.pluginListed.get(itemId)?.has(orgId) ?? false,
-    installed: st.installed.get(itemId)?.has(orgId) ?? false,
+    usable: st.usable.get(itemId)?.has(orgId) ?? false,
   };
 }
 
@@ -579,7 +584,7 @@ export async function offeredNamed(
 ): Promise<ComponentRow[]> {
   const comps = await loadComponents(db, kind, { name });
   if (comps.length === 0) return [];
-  const st = await loadScopeState(db, kind, comps);
+  const st = await loadScopeState(db, kind, comps, orgId);
   return comps.filter((c) =>
     componentOffered(c, pluginFactsOf(st, c.itemId, orgId), listedIn(st, c.id, orgId)),
   );
@@ -594,7 +599,7 @@ export async function clashingPlatformSkills(
 ): Promise<ComponentRow[]> {
   const others = (await loadComponents(db, "skill", { name })).filter((c) => c.id !== component.id);
   if (others.length === 0) return [];
-  const st = await loadScopeState(db, "skill", others);
+  const st = await loadScopeState(db, "skill", others, orgId);
   return others.filter((c) =>
     componentOn(
       c,
@@ -637,7 +642,7 @@ export async function themeIdClashes(
 ): Promise<ComponentRow[]> {
   const others = (await loadComponents(db, "theme", { name })).filter((c) => c.id !== self?.id);
   if (others.length === 0) return [];
-  const st = await loadScopeState(db, "theme", others);
+  const st = await loadScopeState(db, "theme", others, orgId);
   return others.filter((c) =>
     componentOn(
       c,
@@ -668,7 +673,7 @@ export async function connectorTemplatesOn(
 ): Promise<Set<string>> {
   if (ids.length === 0) return new Set();
   const comps = await loadComponents(db, "connector_template", { itemId });
-  const st = await loadScopeState(db, "connector_template", comps);
+  const st = await loadScopeState(db, "connector_template", comps, orgId);
   const off = new Set(
     comps
       .filter((c) => {
@@ -676,7 +681,7 @@ export async function connectorTemplatesOn(
         const shipped = defaultOff?.get(c.name);
         return !componentOn(
           shipped === undefined ? c : { ...c, defaultOff: shipped },
-          p && { ...p, installed: true },
+          p && { ...p, usable: true },
           listedIn(st, c.id, orgId),
           switchOf(st, c.id, orgId),
         );
@@ -709,19 +714,19 @@ export async function connectorTemplateChoice(
   chosen: ReadonlySet<string>,
 ): Promise<{ on: Set<string>; switches: TemplateSwitch[]; refused: string[] }> {
   const comps = await loadComponents(db, "connector_template", { itemId });
-  const st = await loadScopeState(db, "connector_template", comps);
+  const st = await loadScopeState(db, "connector_template", comps, orgId);
   const on = new Set<string>();
   const switches: TemplateSwitch[] = [];
   const refused: string[] = [];
   for (const c of comps) {
     const p = pluginFactsOf(st, c.itemId, orgId);
-    const installed = p && { ...p, installed: true };
+    const proposed = p && { ...p, usable: true };
     const listed = listedIn(st, c.id, orgId);
     const sw = switchOf(st, c.id, orgId);
-    const now = componentOn(c, installed, listed, sw);
+    const now = componentOn(c, proposed, listed, sw);
     const want = chosen.has(c.name);
     if (want) {
-      if (!componentOn(c, installed, listed, true)) {
+      if (!componentOn(c, proposed, listed, true)) {
         refused.push(c.name);
         continue;
       }
@@ -755,7 +760,7 @@ export async function connectorsMadeFrom(
 
 /**
  * Whether platform connector template `id` is on in the org (`on`), offered to it but off
- * (`off`: its plugin not installed for a `follow` template, or switched off there), or neither
+ * (`off`: its plugin off for a `follow` template, or the template switched off there), or neither
  * (`absent`: missing, deleted, without a plugin, stopped or not offered). One more connector from a
  * template needs `on` (ruling P4-T6-8), read before and again under the org lock.
  */
@@ -766,7 +771,7 @@ export async function connectorTemplateState(
 ): Promise<"on" | "off" | "absent"> {
   const [c] = await loadComponents(db, "connector_template", { ids: [id] });
   if (!c || c.itemId === null) return "absent";
-  const st = await loadScopeState(db, "connector_template", [c]);
+  const st = await loadScopeState(db, "connector_template", [c], orgId);
   const p = pluginFactsOf(st, c.itemId, orgId);
   const listed = listedIn(st, c.id, orgId);
   if (componentOn(c, p, listed, switchOf(st, c.id, orgId))) return "on";

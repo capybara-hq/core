@@ -801,9 +801,8 @@ describe("org plugin install: the template's connector extension is an implied d
       url: `/api/v1/orgs/${env.orgId}/plugin-installs/${r.json().installed.pluginInstallId}`,
     });
     expect(del.statusCode, del.body).toBe(200);
-    // The connector is kept but switched off with its plugin; the provider extension stays
-    // enabled because that kept connector still uses its kind (it is needed to switch it back on)
-    expect(await enabledPlugins(true)).toEqual(["fake-connector"]);
+    // The connector is retained, and the provider loses intent with its last root.
+    expect(await enabledPlugins(true)).toEqual([]);
     expect(await liveConnectors()).toHaveLength(1);
     expect(await liveInstalls()).toEqual([]);
   });

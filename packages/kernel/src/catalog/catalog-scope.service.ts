@@ -35,6 +35,7 @@ import {
   themeIdClashes,
 } from "./component-state.js";
 import { LIVE_INSTALL_STATUSES } from "./install-status.js";
+import { orgUsable } from "./org-intent.js";
 import {
   assertOwnerListed,
   assertShareable,
@@ -43,7 +44,7 @@ import {
 } from "./ownership.js";
 import { type PluginConfirmResult, PluginImport } from "./plugin-import.js";
 import { PluginInstaller } from "./plugin-install.js";
-import { type PluginScope, wantedOn } from "./scope.js";
+import type { PluginScope } from "./scope.js";
 import { addScopeOrg } from "./scope-orgs.js";
 import { PluginScopeSync } from "./scope-sync.js";
 import { ScopeWriter } from "./scope-writer.js";
@@ -641,14 +642,18 @@ export class CatalogScopeService {
     const orgs = await db
       .selectFrom("orgs")
       .select(["id", "name"])
+      .select(({ ref }) => [
+        orgUsable(db, ref("orgs.id"), item.id).as("onNow"),
+        orgUsable(db, ref("orgs.id"), item.id, {
+          itemId: item.id,
+          scope: target.scope,
+          orgs: target.orgs,
+          disabled: target.disabled,
+          resetComponents: target.scopeChange,
+        }).as("onAfter"),
+      ])
       .where("deleted_at", "is", null)
       .orderBy("id")
-      .execute();
-    const listedNow = new Set(await this.listed(item.id));
-    const switches = await db
-      .selectFrom("catalog_item_org_switches")
-      .select(["org_id", "enabled"])
-      .where("item_id", "=", item.id)
       .execute();
     const installs = await db
       .selectFrom("plugin_installs")
@@ -656,24 +661,13 @@ export class CatalogScopeService {
       .where("item_id", "=", item.id)
       .where("status", "in", [...LIVE_INSTALL_STATUSES])
       .execute();
-    const sw = new Map(switches.map((s) => [s.org_id, s.enabled]));
-    const live = new Map(installs.map((a) => [a.org_id, a.id]));
-    const listedAfter = new Set(target.orgs);
-    const after = { scope: target.scope, disabled: target.disabled, builtin: false };
+    const live = new Map(installs.map((install) => [install.org_id, install.id]));
     const affected: ScopePreview["affected"] = [];
     const needsConfig: string[] = [];
-    /** The orgs the plugin will be on in after the change (a live install kept or made). */
-    const onAfter = new Set<string>();
+    const onAfter = new Set(orgs.filter((org) => org.onAfter).map((org) => org.id));
     for (const org of orgs) {
-      const s = sw.get(org.id) ?? null;
-      const wanted = wantedOn(after, listedAfter.has(org.id), s);
       const installId = live.get(org.id);
-      if (installId !== undefined) {
-        // A live install another one depends on stays (spec §5 rule 9, as the sync does)
-        if (wanted || (await this.sync.dependedOn(org.id, installId))) {
-          onAfter.add(org.id);
-          continue;
-        }
+      if (installId !== undefined && !org.onAfter) {
         const p = await this.installer.previewUninstall(org.id, installId);
         affected.push({
           orgId: org.id,
@@ -685,7 +679,7 @@ export class CatalogScopeService {
         });
         continue;
       }
-      if (!wanted || wantedOn(item, listedNow.has(org.id), s)) continue;
+      if (!org.onAfter || org.onNow || installId !== undefined) continue;
       let needs = false;
       try {
         needs = await this.sync.needsConfig(org.id, item.id, item.latest_version);
@@ -697,7 +691,6 @@ export class CatalogScopeService {
       // the sync installs it either way (no install asks for input, plugin pages spec §5.2.2);
       // `needsConfig` names the orgs where its extension waits for the org's config
       if (needs) needsConfig.push(org.id);
-      onAfter.add(org.id);
     }
     const { replaced, conflicts, themesLost } = await this.componentChanges(
       item,
@@ -759,7 +752,7 @@ export class CatalogScopeService {
             scope: target.scope,
             disabled: target.disabled,
             listed: target.orgs.includes(org.id),
-            installed: onAfter.has(org.id),
+            usable: onAfter.has(org.id),
           };
           const listed = listedIn(st, c.id, org.id);
           const s = switchOf(st, c.id, org.id);

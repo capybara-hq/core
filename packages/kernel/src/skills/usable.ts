@@ -9,7 +9,7 @@
 import type { Logger, ObjectStore } from "@capybara-hq/plugin-sdk";
 import { type DisabledSkillRef, skillDisabled } from "../agents/definition.js";
 import { componentOn, platformBuiltin } from "../catalog/component-state.js";
-import { LIVE_INSTALL_STATUSES } from "../catalog/install-status.js";
+import { orgUsable } from "../catalog/org-intent.js";
 import type { KernelSchemaDb, SkillManifest, SourceFormat } from "../db/kernel-schema.js";
 
 /** The `source` prefix of a platform skill version in a snapshot or an invocation record. */
@@ -100,16 +100,7 @@ async function platformRowsOn(
       "c.owner_org_id as item_owner",
       "p.owner_org_id",
       "p.shareable",
-      eb
-        .exists(
-          eb
-            .selectFrom("plugin_installs as a")
-            .select("a.id")
-            .whereRef("a.item_id", "=", "p.catalog_item_id")
-            .where("a.org_id", "=", orgId)
-            .where("a.status", "in", [...LIVE_INSTALL_STATUSES]),
-        )
-        .as("installed"),
+      orgUsable(db, orgId, eb.ref("p.catalog_item_id")).as("plugin_usable"),
       eb
         .exists(
           eb
@@ -138,14 +129,14 @@ async function platformRowsOn(
     owner_org_id: string | null;
     shareable: boolean;
     listed: unknown;
-    installed: unknown;
+    plugin_usable: boolean;
     switch: boolean | null;
   }) =>
     r.owner_org_id === null ||
     r.owner_org_id === orgId ||
     r.shareable ||
     Boolean(r.listed) ||
-    Boolean(r.installed) ||
+    r.plugin_usable ||
     r.switch === true;
   // the predicate of component scope (catalog/component-state.ts); `disabled` is filtered above
   return (await q.execute()).filter(
@@ -162,7 +153,7 @@ async function platformRowsOn(
               // the plugin's own scope and list do not decide whether a component is on
               scope: "optional",
               listed: false,
-              installed: Boolean(r.installed),
+              usable: r.plugin_usable,
             },
         Boolean(r.listed),
         r.switch ?? null,

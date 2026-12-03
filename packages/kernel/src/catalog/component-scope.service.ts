@@ -539,7 +539,7 @@ export class ComponentScopeService {
         kind,
         filter.itemId !== undefined ? { itemId: filter.itemId } : {},
       );
-      const st = await loadScopeState(this.db, kind, comps);
+      const st = await loadScopeState(this.db, kind, comps, orgId);
       const linked = await this.linkedCopies(orgId, kind);
       const owners = await ownersOf(
         this.db,
@@ -837,7 +837,7 @@ export class ComponentScopeService {
     if (found.itemId !== null) await lockItemShared(this.db, found.itemId);
     const [c] = await loadComponents(this.db, kind, { ids: [id], forUpdate: true });
     if (!c) throw notFound();
-    const st = await loadScopeState(this.db, kind, [c]);
+    const st = await loadScopeState(this.db, kind, [c], orgId);
     const p = pluginFactsOf(st, c.itemId, orgId);
     const listed = listedIn(st, c.id, orgId);
     const sw = switchOf(st, c.id, orgId);
@@ -984,7 +984,7 @@ export class ComponentScopeService {
   }> {
     const [c] = await loadComponents(this.db, kind, { ids: [id] });
     if (!c) throw notFound();
-    const st = await loadScopeState(this.db, kind, [c]);
+    const st = await loadScopeState(this.db, kind, [c], orgId);
     const p = pluginFactsOf(st, c.itemId, orgId);
     const listed = listedIn(st, c.id, orgId);
     const sw = switchOf(st, c.id, orgId);
