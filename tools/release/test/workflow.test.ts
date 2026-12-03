@@ -142,6 +142,21 @@ describe("release.yml", () => {
       }
     });
 
+    it("uses OIDC without a token fallback and always requests npm provenance", () => {
+      expect(JSON.stringify(wf).match(/NPM_TOKEN|NODE_AUTH_TOKEN/g)).toBeNull();
+      const step = job.steps.find((s) => s.name === "Publish to npm");
+      expect(step?.run).toMatch(/^args=\(--provenance(?: |\))/m);
+    });
+
+    it("refuses a real manual publish from any ref but main before checkout", () => {
+      const [guard] = job.steps;
+      expect(guard?.name).toBe("Check the ref of a manual publish");
+      expect(guard?.if).toBe(
+        "github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref != 'refs/heads/main'",
+      );
+      expect(guard?.run).toContain("exit 1");
+    });
+
     it("checks out exactly github.sha without persisted credentials", () => {
       const co = job.steps.filter((s) => s.uses?.startsWith("actions/checkout@"));
       expect(co).toHaveLength(1);

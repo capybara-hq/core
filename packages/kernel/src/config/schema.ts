@@ -495,13 +495,23 @@ export const KernelConfigSchema = z.strictObject({
               "How long an idle PostgreSQL connection stays in the pool, in milliseconds",
           }),
         ),
+      rlsOwnerRole: z
+        .string()
+        .min(1)
+        .default("capybara_owner")
+        .meta(
+          meta({
+            description:
+              "PostgreSQL role expected to own the kernel schema and org tables in enforce mode",
+          }),
+        ),
       rls: z
         .enum(["off", "scoped", "enforce"])
         .default("off")
         .meta(
           meta({
             description:
-              "PostgreSQL row-level security mode where off leaves scope unset, scoped sets transaction-local scope while policies admit all rows, and enforce filters by transaction-local scope on tables with RLS enabled when the runtime login is subject to the policies. Both scoped modes require session-capable connections, with ordinary standalone queries sharing a round trip with their scope setup.",
+              "PostgreSQL row-level security mode where off leaves scope unset, scoped sets transaction-local scope while policies admit all rows, and enforce filters by transaction-local scope. Enforce requires the split database roles, the owner migration, and enabled and forced org policies at startup. Both scoped modes require session-capable connections, with ordinary standalone queries sharing a round trip with their scope setup.",
           }),
         ),
     })

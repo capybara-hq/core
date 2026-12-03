@@ -994,19 +994,20 @@ describe("obtaining the packages: offline directory, else npm (startup bootstrap
     );
   });
 
-  it("a download that differs from the pin: bootstrap.integrity_mismatch, nothing written", async () => {
+  it("refuses startup when a mirror serves the wrong bytes for a required pin", async () => {
     const fx = await npmFixture();
-    const other = await lifePkg({ name: "beta", version: "1.0.0", policy: true });
+    const other = await lifePkg({ name: "alpha", version: "1.0.0", policy: true });
     // The packument even claims the other bytes' integrity: only the pin counts
     await serve([
-      fx.packages[0] as FakeNpmPackage,
-      { ...(fx.packages[1] as FakeNpmPackage), tgz: other },
+      { ...(fx.packages[0] as FakeNpmPackage), tgz: other },
+      fx.packages[1] as FakeNpmPackage,
     ]);
     await expect(boot(fx, { packages: { npmRegistry: reg?.url } })).rejects.toMatchObject({
       code: "bootstrap.integrity_mismatch",
-      message: expect.stringContaining("Bootstrap plugin beta 1.0.0"),
+      message: expect.stringContaining("Bootstrap plugin alpha 1.0.0"),
     });
     kernels.pop();
+    expect(reg?.requests.some((path) => path.includes("/attestations/"))).toBe(false);
     expect(await installs()).toEqual([]);
     expect(await db.selectFrom("catalog_items").select("name").execute()).toEqual([]);
     expect(await db.selectFrom("bootstrap_runs").select("manifest_sha256").execute()).toEqual([]);

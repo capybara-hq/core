@@ -8,6 +8,8 @@ import { sql } from "kysely";
 import postgres from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
+import { EXTENSION_QUEUE_EFFECT_JOB } from "../../src/ctx/durable-job.js";
+import { ExtensionEffectRelay } from "../../src/ctx/durable-relay.js";
 import { extensionDbIdentity, extensionDbPool } from "../../src/db/extension-db.js";
 import { transferKnownExtensionSchemas } from "../../src/db/extension-schema-transfer.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
@@ -27,6 +29,7 @@ import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js"
 import { migrateAll, prepareKernelDatabase } from "../../src/kernel.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
+import { drainOutbox } from "../helpers/outbox.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import {
   buildKernelWithConfig,
@@ -279,6 +282,14 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
           WHERE id = ${conv}`.execute(admin);
         await postMessage(req, org, conv, "tool:plugin__db-identity__scope_probe:{}");
         expect((await waitForTerminal(testDb, conv, 1))[0]?.type).toBe("run_finished");
+        await app.app.get(ExtensionEffectRelay).relayOnce();
+        await expect
+          .poll(async () => {
+            const handoff = sql.table(handoffTable("db-identity"));
+            return (await sql`select id from ${handoff}`.execute(runtime)).rows;
+          })
+          .toEqual([]);
+        await drainOutbox(app.app, { jobName: EXTENSION_QUEUE_EFFECT_JOB });
         await expect
           .poll(
             async () =>
@@ -288,7 +299,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
               ).rows,
           )
           .toEqual(
-            ["context", "event", "queue", "route", "tool"].map((boundary) => ({
+            ["context", "durable-queue", "event", "queue", "route", "tool"].map((boundary) => ({
               boundary,
               label,
             })),

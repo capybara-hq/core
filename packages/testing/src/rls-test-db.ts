@@ -56,9 +56,9 @@ function asLogin(url: string, login: string): string {
   return target.toString();
 }
 
-type InspectDarkPolicies = (runtime: RuntimeDb) => Promise<void>;
+type AfterMigrate = (runtime: RuntimeDb) => Promise<void>;
 
-async function prepare(adminUrl: string, inspect?: InspectDarkPolicies): Promise<RuntimeDb> {
+async function prepare(adminUrl: string, inspect?: AfterMigrate): Promise<RuntimeDb> {
   const packagedBootstrap = new URL("./db-roles.sql", import.meta.url);
   const bootstrap = await readFile(
     existsSync(packagedBootstrap)
@@ -102,26 +102,6 @@ async function prepare(adminUrl: string, inspect?: InspectDarkPolicies): Promise
 
     await migrate(ownerUrl, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
     await inspect?.(runtime);
-    await admin.query(`
-      DO $policies$
-      DECLARE target record;
-      BEGIN
-        FOR target IN
-          SELECT c.oid, c.relname
-          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-          JOIN pg_attribute a ON a.attrelid = c.oid
-          WHERE n.nspname = 'capybara' AND c.relkind IN ('r', 'p')
-            AND a.attname = 'org_id' AND NOT a.attisdropped
-        LOOP
-          IF NOT EXISTS (SELECT FROM pg_policy WHERE polrelid = target.oid AND polname = 'org_scope') THEN
-            RAISE EXCEPTION 'Missing org_scope policy on capybara.%', target.relname;
-          END IF;
-          EXECUTE format('ALTER TABLE capybara.%I ENABLE ROW LEVEL SECURITY', target.relname);
-          EXECUTE format('ALTER TABLE capybara.%I FORCE ROW LEVEL SECURITY', target.relname);
-        END LOOP;
-      END
-      $policies$;
-    `);
     const config = KernelConfigSchema.shape.db.parse(runtime);
     const identity = extensionDbIdentity(config);
     const pending = new Map<string, Promise<void>>();
@@ -169,7 +149,7 @@ async function prepare(adminUrl: string, inspect?: InspectDarkPolicies): Promise
 /** Prepare a disposable test database once. Its admin URL remains available to seed and inspect fixtures. */
 export async function prepareRlsTestDb(
   db: KernelConfig["db"],
-  inspect?: InspectDarkPolicies,
+  inspect?: AfterMigrate,
 ): Promise<KernelConfig["db"]> {
   if (!inspect && db.rls !== "enforce" && !enforceTestRls()) return db;
   let ready = setupByUrl.get(db.url);

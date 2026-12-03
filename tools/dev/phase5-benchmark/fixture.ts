@@ -1,0 +1,261 @@
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import pg from "pg";
+import { closeKernelApp, kernelAppPort, startKernelApp } from "../../../packages/kernel/src/app.ts";
+import { KernelConfigSchema } from "../../../packages/kernel/src/config/schema.ts";
+import { extensionDbIdentity } from "../../../packages/kernel/src/db/extension-db.ts";
+import { AccountsService } from "../../../packages/kernel/src/identity/accounts.ts";
+import { ApiTokenService } from "../../../packages/kernel/src/identity/api-tokens.ts";
+import { LockedIntervalScheduler } from "../../../packages/kernel/src/infra/schedule/locked-interval.ts";
+import { migrateAll } from "../../../packages/kernel/src/kernel.ts";
+import { createLogger } from "../../../packages/kernel/src/log.ts";
+import { toolsCountState } from "../../../packages/kernel/test/fixtures/plugins/tools-count/index.ts";
+import { builtinsOff } from "../../../packages/kernel/test/helpers/disabled-tools.ts";
+
+const mode = process.argv[2];
+const seconds = process.argv[3] ?? "10";
+const vus = process.argv[4] ?? "4";
+const turns = process.argv[5] ?? "2";
+if (mode !== "off" && mode !== "force-off" && mode !== "enforce")
+  throw new Error("usage: off|force-off|enforce [seconds vus turns]");
+const { BENCH_PG_PORT, BENCH_REDIS_PORT, BENCH_REDIS_DB } = process.env;
+if (!BENCH_PG_PORT || !BENCH_REDIS_PORT || !BENCH_REDIS_DB) {
+  throw new Error("Run the benchmark fixture through run.sh");
+}
+const name = `bench_${mode.replace("-", "_")}_${process.pid}`;
+console.error("benchmark database", name);
+const conn = (role: string, db = name) =>
+  `postgres://${role}:bench@127.0.0.1:${BENCH_PG_PORT}/${db}`;
+const admin = new pg.Client({ connectionString: conn("postgres", "postgres") });
+await admin.connect();
+await admin.query(`CREATE DATABASE "${name}"`);
+await admin.end();
+const probe = new pg.Client({ connectionString: conn("postgres") });
+await probe.connect();
+await probe.query(
+  "CREATE SCHEMA benchmark_stats; CREATE EXTENSION pg_stat_statements WITH SCHEMA benchmark_stats; SET search_path TO benchmark_stats, public",
+);
+await probe.query(
+  "BEGIN; SET LOCAL capybara.bootstrap_owner_password='bench'; SET LOCAL capybara.bootstrap_runtime_password='bench'; SET LOCAL capybara.bootstrap_extensions_password='bench'; " +
+    readFileSync("docker/db-roles.sql", "utf8") +
+    " COMMIT;",
+);
+const runtimeUrl = conn("capybara_runtime");
+const extensionsUrl = conn("capybara_extensions");
+const extensionCredentialsDir = mkdtempSync(join(tmpdir(), "capybara-rls-benchmark-"));
+process.on("exit", () => rmSync(extensionCredentialsDir, { recursive: true, force: true }));
+for (const name of ["model-fake", "tools-count"]) {
+  writeFileSync(
+    join(extensionCredentialsDir, `${name}.password`),
+    randomBytes(24).toString("base64url"),
+    {
+      mode: 0o600,
+    },
+  );
+}
+const config = KernelConfigSchema.parse({
+  db: {
+    url: runtimeUrl,
+    extensionsUrl,
+    extensionCredentialsDir,
+    rls: mode === "enforce" ? "enforce" : "off",
+    poolMax: 10,
+  },
+  redis: { url: `redis://127.0.0.1:${BENCH_REDIS_PORT}/${BENCH_REDIS_DB}` },
+  roles: ["api", "worker"],
+  log: { level: "error" },
+  masterKey: Buffer.alloc(32, 7).toString("base64"),
+  http: { port: 0, principalRequestsPerMinute: 1000000 },
+  extensions: [
+    "plugins/model-fake/src/index.ts",
+    "packages/kernel/test/fixtures/plugins/tools-count/index.ts",
+  ].map((path) => new URL(`../../../${path}`, import.meta.url).pathname),
+  extensionPermissions: { autoApprove: true },
+  marketplaces: { official: { enabled: false } },
+});
+await migrateAll({
+  ...config,
+  db: {
+    ...config.db,
+    migrationUrl: conn("capybara_owner"),
+    extensionProvisioningUrl: conn("postgres"),
+  },
+});
+if (mode === "off") {
+  // The #1279 control had dark policies. Reproduce that state in this disposable database.
+  await probe.query(`
+    DO $$
+    DECLARE target record;
+    BEGIN
+      FOR target IN
+        SELECT c.relname
+        FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'capybara' AND c.relkind IN ('r', 'p') AND c.relrowsecurity
+      LOOP
+        EXECUTE format(
+          'ALTER TABLE ONLY capybara.%I DISABLE ROW LEVEL SECURITY, NO FORCE ROW LEVEL SECURITY',
+          target.relname
+        );
+      END LOOP;
+    END
+    $$;
+  `);
+}
+const runtimeProbe = new pg.Client({ connectionString: runtimeUrl });
+const extensionProbe = new pg.Client({
+  connectionString: extensionDbIdentity(config.db).resolve("model-fake").url,
+});
+for (const client of [runtimeProbe, extensionProbe]) {
+  await client.connect();
+  console.error(
+    "role",
+    (
+      await client.query(`select current_user, rolsuper, rolbypassrls,
+    has_schema_privilege(current_user,'capybara','USAGE') as kernel_schema_usage
+    from pg_roles where rolname = current_user`)
+    ).rows,
+  );
+  if (client === runtimeProbe) {
+    const rtt: number[] = [];
+    for (let i = 0; i < 100; i++) {
+      const start = performance.now();
+      await client.query("SELECT 1");
+      rtt.push(performance.now() - start);
+    }
+    rtt.sort((a, b) => a - b);
+    console.error("app-to-Postgres SELECT 1 RTT ms", { p50: rtt[50], p95: rtt[95], p99: rtt[99] });
+  }
+  await client.end();
+}
+
+const app = await startKernelApp(
+  config,
+  { env: {}, logger: createLogger("error") },
+  { signals: new EventEmitter() },
+);
+
+try {
+  app.get(LockedIntervalScheduler).stop("run-orphan-check");
+  const base = `http://127.0.0.1:${kernelAppPort(app)}`;
+  const { id: account } = await app.get(AccountsService).createLocal({
+    login: "rls-bench",
+    password: "correct horse battery",
+    displayName: "RLS benchmark",
+  });
+  const { token } = await app
+    .get(ApiTokenService)
+    .createPersonal(account, { name: "RLS benchmark" });
+  const req = async <Result>(path: string, payload?: unknown): Promise<Result> => {
+    const response = await fetch(`${base}/api/v1${path}`, {
+      method: payload === undefined ? "GET" : "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+    });
+    if (!response.ok) throw new Error(`${path} ${response.status}: ${await response.text()}`);
+    return (await response.json()) as Result;
+  };
+  const createFixtureOrg = async (name: string) => {
+    const { org } = await req<{ org: { id: string } }>("/orgs", { name });
+    await probe.query(
+      "INSERT INTO capybara.extension_org_configs (org_id, plugin, enabled) VALUES ($1, 'model-fake', true), ($1, 'tools-count', true)",
+      [org.id],
+    );
+    const { agent } = await req<{ agent: { id: string } }>(`/orgs/${org.id}/agents`, {
+      definition: {
+        name: "Bench agent",
+        instructions: "Run the requested tools.",
+        model: { provider: "model-fake", model: "fake-1" },
+        disabledTools: builtinsOff(),
+      },
+      visibility: "org",
+    });
+    return { org: org.id, agent: agent.id };
+  };
+  const { org, agent } = await createFixtureOrg("Benchmark A");
+  const other = await createFixtureOrg("Benchmark B");
+  const conv = async (org: string, agent: string) => {
+    const { conversation } = await req<{ conversation: { id: string } }>(
+      `/orgs/${org}/conversations`,
+      { agentId: agent },
+    );
+    return conversation.id;
+  };
+  const main = await conv(org, agent);
+  const turnConv = await conv(org, agent);
+  const sibling = await conv(other.org, other.agent);
+  const fixture = [
+    { conversation: main, org },
+    { conversation: sibling, org: other.org },
+  ];
+  for (const seed of fixture) {
+    await probe.query(
+      `INSERT INTO capybara.conversation_events (conversation_id, org_id, seq, type, payload)
+        SELECT $1, $2, seq, 'user_message', '{"content":[{"type":"text","text":"RLS benchmark fixture message"}]}'::jsonb
+        FROM generate_series(1, 200) AS seq`,
+      [seed.conversation, seed.org],
+    );
+    await probe.query(
+      "UPDATE capybara.conversations SET last_seq=200, consumed_seq=200 WHERE id=$1",
+      [seed.conversation],
+    );
+  }
+  for (let i = 0; i < 48; i++) await conv(org, agent);
+  await probe.query("ANALYZE");
+  const { events } = await req<{ events: unknown[] }>(
+    `/orgs/${org}/conversations/${main}/events?limit=200`,
+  );
+  if (events.length !== 200) throw new Error(`Expected 200 fixture events, got ${events.length}`);
+  const turnMessage =
+    "tools:" +
+    JSON.stringify([1, 2, 3].map((n) => ({ name: "plugin__tools-count__count", input: { n } })));
+  const before = toolsCountState().count;
+  const child = spawn(
+    "pnpm",
+    [
+      "exec",
+      "tsx",
+      "tools/dev/rls-measure.ts",
+      "--seconds",
+      seconds,
+      "--vus",
+      vus,
+      "--turns",
+      turns,
+      "--label",
+      mode,
+    ],
+    {
+      env: {
+        ...process.env,
+        DATABASE_URL:
+          conn("postgres") +
+          "?options=" +
+          encodeURIComponent("-c search_path=benchmark_stats,public"),
+        KERNEL_URL: base,
+        TOKEN: token,
+        ORG_ID: org,
+        CONVERSATION_ID: main,
+        TURN_CONVERSATION_ID: turnConv,
+        TURN_MESSAGE: turnMessage,
+      },
+      stdio: ["ignore", "inherit", "inherit"],
+    },
+  );
+  const code = await new Promise<number | null>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", resolve);
+  });
+  if (code !== 0) throw new Error(`benchmark exited ${code}`);
+  const successfulTools = toolsCountState().count - before;
+  if (successfulTools !== Number(turns) * 3)
+    throw new Error(`expected 3 tool calls per turn, got ${successfulTools}`);
+  console.error("successful tool executions", successfulTools);
+} finally {
+  await closeKernelApp(app);
+  await probe.end();
+}

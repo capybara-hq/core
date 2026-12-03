@@ -20,10 +20,11 @@
  * events. Use a dedicated database and a separate PostgreSQL monitoring login with permission to
  * read query text and reset that database's statistics. The observer's statements are excluded.
  * Background kernel queries in the same database still count. Execution time includes waits and
- * is a proxy for database CPU. The bar for enforcing (§8): p95 of each HTTP flow +5 %, a run turn
- * +3 %, database CPU +10 %, each against `off`.
+ * is a proxy for database CPU. Set BENCH_PG_CONTAINER to sample CPU time from a dedicated
+ * PostgreSQL container through the cgroup v2 CPU counter. See §8 for the phase 5 baseline.
  */
-import { parseArgs } from "node:util";
+import { execFile } from "node:child_process";
+import { parseArgs, promisify } from "node:util";
 import pg from "pg";
 
 const { values: args } = parseArgs({
@@ -82,6 +83,29 @@ const workloadStatements = `from pg_stat_statements where dbid = ${databaseOid}
 
 async function resetStatements() {
   await db.query(`select pg_stat_statements_reset(0, ${databaseOid}, 0)`);
+}
+
+const execFileAsync = promisify(execFile);
+const pgContainer = process.env.BENCH_PG_CONTAINER;
+
+async function databaseCpuMs(): Promise<number | undefined> {
+  if (!pgContainer) return undefined;
+  const { stdout } = await execFileAsync("docker", [
+    "exec",
+    pgContainer,
+    "cat",
+    "/sys/fs/cgroup/cpu.stat",
+  ]);
+  const usage = stdout.match(/^usage_usec (\d+)$/m)?.[1];
+  if (usage === undefined)
+    throw new Error("The database container must expose cgroup v2 CPU usage");
+  return Number(usage) / 1000;
+}
+
+function cpuPerItem(before: number | undefined, after: number | undefined, items: number) {
+  return before === undefined || after === undefined
+    ? {}
+    : { containerCpuMsPerItem: (after - before) / items };
 }
 
 async function statementTotals() {
@@ -185,11 +209,25 @@ try {
   for (const paths of Object.values(FLOWS)) await runFlow(paths);
   const statements = await statementsPerFlow();
   await resetStatements();
+  const httpCpuStart = await databaseCpuMs();
   const http = await latency(vus, seconds);
-  const httpDb = await executionStats(Object.values(http).reduce((n, flow) => n + flow.n, 0));
+  const httpCpuEnd = await databaseCpuMs();
+  const httpItems = Object.values(http).reduce((n, flow) => n + flow.n, 0);
+  const httpDb = {
+    ...(await executionStats(httpItems)),
+    ...cpuPerItem(httpCpuStart, httpCpuEnd, httpItems),
+  };
   await resetStatements();
+  const turnCpuStart = await databaseCpuMs();
   const turn = turnCount > 0 ? await turns(turnCount) : "skipped";
-  const turnDb = turn === "skipped" ? turn : await executionStats(turn.n);
+  const turnCpuEnd = await databaseCpuMs();
+  const turnDb =
+    turn === "skipped"
+      ? turn
+      : {
+          ...(await executionStats(turn.n)),
+          ...cpuPerItem(turnCpuStart, turnCpuEnd, turn.n),
+        };
   console.log(
     JSON.stringify(
       {
