@@ -278,7 +278,7 @@ async function bind(
   ): Promise<T> => {
     const ambient = currentScope();
     const orgId = meta.orgId ?? (ambient?.kind === "org" ? ambient.orgId : undefined);
-    if ((ambient?.kind === "org" && orgId !== ambient.orgId) || !(await authorize(orgId))) {
+    if (ambient?.kind === "org" && orgId !== ambient.orgId) {
       throw new IsolatedRpcError("refused");
     }
     let config = meta.config;

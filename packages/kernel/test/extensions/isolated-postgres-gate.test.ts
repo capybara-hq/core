@@ -37,6 +37,7 @@ beforeEach(async () => {
     activeUpstream.add(socket);
     socket.once("close", () => activeUpstream.delete(socket));
     socket.once("data", (bytes) => {
+      if (typeof bytes === "string") throw new Error("Expected a binary PostgreSQL packet");
       if (bytes.length === 16 && bytes.readUInt32BE(4) === 80877102) {
         cancelled.push(bytes.subarray(8));
         socket.end();

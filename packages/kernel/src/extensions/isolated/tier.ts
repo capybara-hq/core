@@ -12,6 +12,7 @@ export async function installedExtensionTier(
   extension: DesiredExtension,
   builtin: () => Promise<LoadedBootstrapManifest>,
   blobs: Pick<ExtensionBlobs, "get">,
+  verifyBytes: boolean,
 ): Promise<ExtensionTier> {
   if (extension.source === "bootstrap") {
     const manifest = await builtin();
@@ -21,6 +22,7 @@ export async function installedExtensionTier(
     );
     if (pin) {
       if (pin.version !== extension.version || pin.source === "git") return "refused";
+      if (!verifyBytes) return "trusted";
       const bytes = await blobs.get(extension.sha256);
       return `sha512-${createHash("sha512").update(bytes).digest("base64")}` === pin.integrity
         ? "trusted"
@@ -45,6 +47,7 @@ export async function installedExtensionTier(
   ) {
     return "refused";
   }
+  if (!verifyBytes) return "trusted";
   const bytes = await blobs.get(extension.sha256);
   return `sha512-${createHash("sha512").update(bytes).digest("base64")}` === evidence.integrity
     ? "trusted"

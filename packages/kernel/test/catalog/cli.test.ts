@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +12,7 @@ import type { ExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import type { DesiredExtension } from "../../src/extensions/installs.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
-import { pluginTgz } from "../helpers/plugin-packages.js";
+import { fixturePublisherProof, pluginTgz } from "../helpers/plugin-packages.js";
 
 const fixture = (n: string) =>
   fileURLToPath(new URL(`../fixtures/plugins/${n}/index.ts`, import.meta.url));
@@ -36,7 +37,9 @@ async function installedStore(
   name: string,
   extra: Record<string, unknown> = {},
 ): Promise<Installed> {
+  const npmName = `@capybara-hq/plugin-${name}`;
   const bytes = await pluginTgz({
+    packageName: npmName,
     manifest: { name, version: "1.0.0" },
     extension: {
       manifest: { provides: ["object-store@1"], ...extra },
@@ -50,13 +53,22 @@ async function installedStore(
     maxBytes: 16 * 1024 * 1024,
     hostSdkVersion: SDK_VERSION,
   });
+  const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
   return {
     bytes,
     desired: {
       name,
       sha256: pkg.sha256,
       version: "1.0.0",
-      source: "bootstrap",
+      source: "catalog",
+      catalogEvidence: {
+        marketplaceId: "official",
+        npmName,
+        version: "1.0.0",
+        source: "marketplace",
+        integrity,
+        proof: fixturePublisherProof({ name: npmName, version: "1.0.0", integrity }),
+      },
       required: false,
       migratedSha: null,
       blobStore: "pg",
@@ -147,7 +159,7 @@ describe("loadCliObjectStore", () => {
     expect(r).toMatchObject({ reason: "no object-store extension is declared or installed" });
   });
 
-  it("uses an enabled install record (a bootstrap plugin) once its permissions are approved", async () => {
+  it("uses a verified official install record once its permissions are approved", async () => {
     const s3 = await installedStore("store-inst");
     const pending = await loadCliObjectStore(await cliOf([], [], false, [s3]), log, syncDir);
     expect(pending).toMatchObject({ reason: "store-inst awaits permission approval" });
@@ -160,6 +172,14 @@ describe("loadCliObjectStore", () => {
     expect((await loadCliObjectStore(await cliOf([], [], true, [s3]), log, syncDir)).store).toEqual(
       { kind: "fake" },
     );
+  });
+
+  it("refuses an unverified package even with automatic approval", async () => {
+    const store = await installedStore("unsigned-store");
+    store.desired.source = "file";
+    expect(
+      await loadCliObjectStore(await cliOf([], [], true, [store]), log, syncDir),
+    ).toMatchObject({ reason: "unsigned-store did not pass trusted admission" });
   });
 
   it("refuses an install record whose deployment config is invalid", async () => {

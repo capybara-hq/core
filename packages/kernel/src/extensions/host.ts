@@ -457,7 +457,7 @@ const migrationsDirOf = (m: ExtensionManifest, dir: string): string | undefined 
  * extension must be ready).
  */
 export interface InstalledExtensionLoader {
-  tier?(d: DesiredExtension): Promise<ExtensionTier>;
+  tier?(d: DesiredExtension, verifyBytes: boolean): Promise<ExtensionTier>;
   desired(): Promise<DesiredExtension[]>;
   sync(d: DesiredExtension): Promise<string>;
   /**
@@ -594,6 +594,7 @@ export class ExtensionHost {
       extensionProvisioning?: KernelConfig["db"];
       resolveFrom?: string;
       connectTimeoutMs?: number;
+      migrationTimeoutMs?: number;
       autoApprove?: boolean;
       onPending?: (pending: PendingExtension[]) => void;
     },
@@ -652,6 +653,7 @@ export class ExtensionHost {
           ? join(source.root, packagePath(source.section.migrations))
           : migrationsDirOf(manifest, dirs.get(name) as string),
         opts.connectTimeoutMs,
+        source ? AbortSignal.timeout(opts.migrationTimeoutMs ?? 300_000) : undefined,
       );
       if (r) out.push({ plugin: manifest.name, ...r });
     }
@@ -1288,13 +1290,33 @@ export class ExtensionHost {
     const declared = this.declared();
     const installProviders = new Map<ExtensionPointRef, string[]>();
     const wanted = new Map<string, DesiredExtension>();
+    const tiers = new Map<string, ExtensionTier>();
+    const rejected = new Map<string, string>();
+    for (const d of electAmong) {
+      if (declared.has(d.name)) continue;
+      try {
+        const fixtures = this.options[KERNEL_FIXTURE_TRUST];
+        const tier =
+          fixtures === true || fixtures?.installDigests.includes(d.sha256)
+            ? "trusted"
+            : ((await loader.tier?.(d, false)) ?? "isolated");
+        if (tier === "refused") {
+          rejected.set(d.name, "The extension revision did not pass trust admission");
+          continue;
+        }
+        if (tier === "isolated") assertIsolatedSection(d.section);
+        tiers.set(d.name, tier);
+      } catch (error) {
+        rejected.set(d.name, errMsg(error));
+      }
+    }
     // Single-provider election: of the enabled install records providing one single-provider
     // extension point, only the earliest enabled is loaded (desired() order: enabled_at, install
     // time, name). Decided from PG alone, never from what loaded here, so every replica and every
     // restart picks the same one. Two enabled providers only remain from before a second enable
     // was refused; the others are pending / conflict until the super admin disables one. A loser
     // provides nothing (left out of `installProviders`, so `blockedBy` never names it).
-    const { losers } = electSingleProviders(electAmong.filter((d) => !declared.has(d.name)));
+    const { losers } = electSingleProviders(electAmong.filter((d) => tiers.has(d.name)));
     for (const d of desired) {
       const taken = declared.get(d.name);
       if (taken) {
@@ -1312,7 +1334,7 @@ export class ExtensionHost {
         }
         continue;
       }
-      if (losers.has(d.name)) continue;
+      if (losers.has(d.name) || !tiers.has(d.name)) continue;
       wanted.set(d.name, d);
       // 按审阅过的静态清单（不论随后加载成败）
       for (const cap of d.section.manifest.provides as ExtensionPointRef[]) {
@@ -1345,30 +1367,9 @@ export class ExtensionHost {
       });
     }
 
-    // 2 / 3. 需要换包或尚未加载的：准备候选
-    const candidates: InstallCandidate[] = [];
-    const tiers = new Map<string, ExtensionTier>();
-    for (const d of wanted.values()) {
-      if (this.closed) throw new Error(CLOSED_DURING_LOAD);
-      let tier: ExtensionTier = "refused";
-      try {
-        const fixtures = this.options[KERNEL_FIXTURE_TRUST];
-        tier =
-          fixtures === true || fixtures?.installDigests.includes(d.sha256)
-            ? "trusted"
-            : ((await loader.tier?.(d)) ?? "isolated");
-      } catch {
-        this.log.warn("Extension revision integrity could not be verified", { plugin: d.name });
-      }
-      tiers.set(d.name, tier);
-      const current = this.registry.current(d.name);
-      if (current && this.executionTier.get(d.name) !== tier) {
-        const removed = await this.doUnload(d.name, drainMs, null);
-        if (removed) changed.push(...removed.manifest.provides);
-      } else if (current?.sha256 === d.sha256) {
-        continue;
-      }
-      if (tier === "refused") {
+    for (const d of desired) {
+      const detail = rejected.get(d.name);
+      if (detail)
         await this.writeStatus({
           plugin: d.name,
           version: d.version,
@@ -1376,9 +1377,46 @@ export class ExtensionHost {
           source: "install",
           state: "failed",
           reason: "import_failed",
-          detail: "The extension revision did not pass trust admission",
+          detail,
         });
+    }
+
+    const candidates: InstallCandidate[] = [];
+    for (const d of wanted.values()) {
+      if (this.closed) throw new Error(CLOSED_DURING_LOAD);
+      const tier = tiers.get(d.name);
+      const current = this.registry.current(d.name);
+      if (current && this.executionTier.get(d.name) !== tier) {
+        const removed = await this.doUnload(d.name, drainMs, null);
+        if (removed) changed.push(...removed.manifest.provides);
+      } else if (current?.sha256 === d.sha256) {
         continue;
+      }
+      const fixtures = this.options[KERNEL_FIXTURE_TRUST];
+      if (
+        tier === "trusted" &&
+        loader.tier &&
+        fixtures !== true &&
+        !fixtures?.installDigests.includes(d.sha256)
+      ) {
+        let verified: ExtensionTier = "refused";
+        try {
+          verified = await loader.tier(d, true);
+        } catch {
+          this.log.warn("Extension revision integrity could not be verified", { plugin: d.name });
+        }
+        if (verified !== "trusted") {
+          await this.writeStatus({
+            plugin: d.name,
+            version: d.version,
+            sha256: d.sha256,
+            source: "install",
+            state: "failed",
+            reason: "sha_mismatch",
+            detail: "The trusted extension package did not match its verified integrity",
+          });
+          continue;
+        }
       }
       const c = await this.prepare(loader, d);
       if (c) candidates.push(c);
@@ -2026,7 +2064,12 @@ export class ExtensionHost {
           manifest,
           a.migrationsDir,
           this.deps.connectTimeoutMs,
-          this.abort.signal,
+          a.isolated
+            ? AbortSignal.any([
+                this.abort.signal,
+                AbortSignal.timeout(this.config.get().extensionHost.migrationTimeoutSeconds * 1000),
+              ])
+            : this.abort.signal,
         );
     this.migrating = migrating;
     try {

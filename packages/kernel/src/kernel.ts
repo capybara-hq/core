@@ -85,6 +85,7 @@ export async function migrateAll(
       extensionProvisioning: config.db,
     }),
     connectTimeoutMs,
+    migrationTimeoutMs: config.extensionHost.migrationTimeoutSeconds * 1000,
     autoApprove: config.extensionPermissions.autoApprove,
     ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
     ...(opts.onPending !== undefined && { onPending: opts.onPending }),

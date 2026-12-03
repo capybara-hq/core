@@ -31,6 +31,8 @@ import {
   type ChildRegistration,
   childInitSchema,
   childInvokeSchema,
+  ISOLATED_MODEL_RESULT_BYTES,
+  ISOLATED_STREAM_CHUNK,
 } from "./child-protocol.js";
 import { ChildRegistrationLedger } from "./child-registration.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
@@ -132,6 +134,48 @@ export function createChildSession(root: string, send: ChildBrokerCall) {
     throw new Error("The extension effect signing key changed while staging");
   }
 
+  async function modelResult<T>(
+    method: string,
+    request: unknown,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const { stream, bytes } = await broker<{ stream: string; bytes: number }>(
+      "models",
+      method,
+      [request],
+      signal,
+    );
+    if (
+      typeof stream !== "string" ||
+      !Number.isSafeInteger(bytes) ||
+      bytes < 1 ||
+      bytes > ISOLATED_MODEL_RESULT_BYTES
+    )
+      throw new Error("Invalid isolated model result size");
+    const result = new Uint8Array(bytes);
+    let offset = 0;
+    try {
+      while (offset < bytes) {
+        const chunk = await broker<unknown>("models", "read", [stream], signal);
+        if (
+          !(chunk instanceof RpcByteChunk) ||
+          chunk.bytes.length === 0 ||
+          chunk.bytes.length > ISOLATED_STREAM_CHUNK ||
+          offset + chunk.bytes.length > bytes
+        ) {
+          throw new Error("Invalid isolated model result frame");
+        }
+        result.set(chunk.bytes, offset);
+        offset += chunk.bytes.length;
+      }
+      const terminal = await broker<{ done: boolean }>("models", "read", [stream], signal);
+      if (terminal?.done !== true) throw new Error("Missing isolated model result completion");
+      return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(result)) as T;
+    } finally {
+      await broker("models", "close", [stream]).catch(() => {});
+    }
+  }
+
   function buildContext(): ExtensionContext {
     const capability = ledger.runners();
     const noGroup = () => unsupported();
@@ -191,10 +235,7 @@ export function createChildSession(root: string, send: ChildBrokerCall) {
         publish: (topic, data) => broker("bus", "publish", [topic, data]),
         async subscribe(topic, handler) {
           const id = ledger.bus(topic, handler);
-          return async () => {
-            if (scope.getStore()?.active) await broker("bus", "unsubscribe", [id]);
-            ledger.unsubscribe(id);
-          };
+          return async () => ledger.unsubscribe(id);
         },
       },
       queue: {
@@ -207,8 +248,8 @@ export function createChildSession(root: string, send: ChildBrokerCall) {
         add: (name, data, opts) => broker("queue", "add", [name, data, opts]),
       },
       models: {
-        embed: ({ signal, ...req }) => broker("models", "embed", [req], signal),
-        generateImage: ({ signal, ...req }) => broker("models", "generateImage", [req], signal),
+        embed: ({ signal, ...req }) => modelResult("embed", req, signal),
+        generateImage: ({ signal, ...req }) => modelResult("generateImage", req, signal),
         describe: (req) => broker("models", "describe", [req]),
       },
       net: childNet(

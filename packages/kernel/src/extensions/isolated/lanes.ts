@@ -56,12 +56,16 @@ export interface IsolatedLaneOptions {
 
 export class IsolatedExtensionQuota {
   readonly budget: RpcBudget = createRpcBudget();
+  private readonly admission = createRpcBudget({ framesPerSecond: 1, bytesPerSecond: 1 });
+  private startupAllowance = 4;
   private processes = 0;
   private calls = 0;
   private services = 0;
 
   process(): () => void {
     if (this.processes >= MAX_ISOLATED_LANES) throw new IsolatedRpcError("overloaded");
+    if (this.startupAllowance > 0) this.startupAllowance--;
+    else if (!this.admission.take(1)) throw new IsolatedRpcError("overloaded");
     this.processes++;
     return () => {
       this.processes--;

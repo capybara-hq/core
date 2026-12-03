@@ -6,7 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
+import {
+  ExtensionSandboxUnconfirmedCleanupError,
+  startExtensionSandbox,
+} from "../../src/extensions/isolated/sandbox.js";
 
 const IMAGE = `sha256:${"a".repeat(64)}`;
 const ID = "b".repeat(64);
@@ -25,6 +28,7 @@ let securityOptions: string[];
 let imageVolumes: Record<string, object> | null;
 let createWarning: string[];
 let unsuccessfulRemovals: number;
+let loseStart: boolean;
 
 function dockerFrame(type: number, value: string): Buffer {
   const bytes = Buffer.from(value);
@@ -48,6 +52,7 @@ beforeEach(async () => {
   imageVolumes = null;
   createWarning = [];
   unsuccessfulRemovals = 0;
+  loseStart = false;
   postgres = createSocket();
   postgres.listen(postgresSocket);
   daemon = createServer(async (req, res) => {
@@ -75,6 +80,10 @@ beforeEach(async () => {
       options = JSON.parse(Buffer.concat(chunks).toString());
       res.writeHead(201).end(JSON.stringify({ Id: ID, Warnings: createWarning }));
     } else if (path.endsWith("/start")) {
+      if (loseStart) {
+        res.destroy();
+        return;
+      }
       const stdout = dockerFrame(1, "hello");
       attached?.write(stdout.subarray(0, 4));
       attached?.write(Buffer.concat([stdout.subarray(4), dockerFrame(2, "diagnostic")]));
@@ -124,6 +133,13 @@ describe("isolated extension OCI runner", () => {
     securityOptions = ["name=seccomp,profile=builtin", "name=cgroupns"];
     await expect(start()).rejects.toThrow(/isolation/);
     expect(requests).toEqual(["GET /info"]);
+  });
+
+  it("reports unconfirmed removal after a lost start response", async () => {
+    loseStart = true;
+    unsuccessfulRemovals = 1;
+    await expect(start()).rejects.toBeInstanceOf(ExtensionSandboxUnconfirmedCleanupError);
+    expect(requests.some((request) => request.startsWith("DELETE "))).toBe(true);
   });
 
   it("refuses a runtime image that declares an unbounded writable volume", async () => {

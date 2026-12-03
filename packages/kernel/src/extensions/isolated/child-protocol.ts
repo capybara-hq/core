@@ -13,6 +13,7 @@ import type { RpcByteChunk } from "./rpc.js";
 
 export const ISOLATED_PACKAGE_ROOT = "/app/extension";
 export const ISOLATED_STREAM_CHUNK = 64 * 1024;
+export const ISOLATED_MODEL_RESULT_BYTES = 16 * 1024 * 1024;
 export const ISOLATED_MAX_CALLBACKS = 256;
 
 const boundedId = z.string().min(1).max(256);

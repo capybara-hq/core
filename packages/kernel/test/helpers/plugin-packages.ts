@@ -27,6 +27,23 @@ import { readPluginPackage } from "../../src/catalog/plugin-package.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 
+/** A stand-in for the proof already persisted by the import verifier in a disposable test DB. */
+export function fixturePublisherProof(revision: {
+  name: string;
+  version: string;
+  integrity: string;
+}) {
+  return {
+    checked: true,
+    policyVersion: 1,
+    repository: "https://github.com/capybara-hq/plugins",
+    workflow: ".github/workflows/release.yml",
+    commit: "1".repeat(40),
+    evidenceDigest: "2".repeat(64),
+    revision,
+  };
+}
+
 /** CLI review must use the package metadata without evaluating the server entry. */
 export async function writeStaticReviewFixture(entry: string, root: string): Promise<string> {
   const { default: manifest } = (await import(pathToFileURL(entry).href)) as {

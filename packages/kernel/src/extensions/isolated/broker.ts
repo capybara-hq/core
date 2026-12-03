@@ -9,6 +9,7 @@ import {
 } from "../../ctx/durable-effects.service.js";
 import type { ExtensionEffectKeys } from "../../ctx/durable-keys.js";
 import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
+import { ISOLATED_MODEL_RESULT_BYTES } from "./child-protocol.js";
 import type { BrokerCall, Invocation } from "./lanes.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 
@@ -90,8 +91,11 @@ function wireCause(event: TriggerEvent, scope: Invocation): TriggerEvent {
 type Dispatch = (args: unknown[], org: string, scope: Invocation, signal: AbortSignal) => unknown;
 type Send = (args: unknown[]) => unknown;
 
-function call<Action extends (...args: never[]) => unknown>(method: Action, args: unknown[]) {
-  return method(...(args as Parameters<Action>));
+function call<Action extends (...args: never[]) => unknown>(
+  method: Action,
+  args: unknown[],
+): ReturnType<Action> {
+  return method(...(args as Parameters<Action>)) as ReturnType<Action>;
 }
 
 const requestInit = z.strictObject({
@@ -128,6 +132,7 @@ export interface BrokerOptions {
 export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
   const { ctx } = options;
   let loggedAt = 0;
+  let modelRequests = 0;
   const readers = new Handles();
   const leases = new Handles();
   const uploads = new Handles();
@@ -152,6 +157,46 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
   const openReader = (scope: Invocation, body: ReadableStream<Uint8Array>) => {
     const reader = body.getReader();
     return readers.add<Reader>(scope, { reader, reading: false }, () => reader.cancel());
+  };
+  const modelResult = async (run: () => Promise<unknown>, scope: Invocation) => {
+    if (modelRequests >= 2) throw new IsolatedRpcError("overloaded");
+    modelRequests++;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      modelRequests--;
+    };
+    try {
+      const text = JSON.stringify(await run());
+      const size = Buffer.byteLength(text);
+      if (size > ISOLATED_MODEL_RESULT_BYTES) throw new IsolatedRpcError("overloaded");
+      const data = Buffer.from(text);
+      let offset = 0;
+      const reader = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (offset === data.length) controller.close();
+          else {
+            const next = Math.min(data.length, offset + CHUNK_BYTES);
+            controller.enqueue(data.subarray(offset, next));
+            offset = next;
+          }
+        },
+      }).getReader();
+      return {
+        bytes: size,
+        stream: readers.add<Reader>(scope, { reader, reading: false }, async () => {
+          try {
+            await reader.cancel();
+          } finally {
+            release();
+          }
+        }),
+      };
+    } catch (error) {
+      release();
+      throw error;
+    }
   };
   const fetch = async (
     urlValue: unknown,
@@ -272,13 +317,20 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     },
     "outbox.confirmKey": async ([id]) =>
       (await options.keys().forVerification()).active === string(id),
-    "models.embed": ([input], org, _scope, signal) => {
+    "models.describe": unary("models", "describe", "object"),
+    "models.embed": ([input], org, scope, signal) => {
       own(org, record(input).orgId);
-      return call(ctx.models.embed.bind(ctx.models), [{ ...record(input), signal }]);
+      return modelResult(
+        () => call(ctx.models.embed.bind(ctx.models), [{ ...record(input), signal }]),
+        scope,
+      );
     },
-    "models.generateImage": ([input], org, _scope, signal) => {
+    "models.generateImage": ([input], org, scope, signal) => {
       own(org, record(input).orgId);
-      return call(ctx.models.generateImage.bind(ctx.models), [{ ...record(input), signal }]);
+      return modelResult(
+        () => call(ctx.models.generateImage.bind(ctx.models), [{ ...record(input), signal }]),
+        scope,
+      );
     },
     "net.fetch": async ([url, init, requested], org, scope) => {
       if (requested !== undefined && requested !== null) own(org, record(requested).orgId ?? org);
@@ -370,6 +422,8 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
   };
   dispatch["net.read"] = read;
   dispatch["storage.read"] = read;
+  dispatch["models.read"] = read;
+  dispatch["models.close"] = ([id], _org, scope) => readers.close(scope, id);
   dispatch["net.close"] = ([id], _org, scope) => readers.close(scope, id);
   dispatch["storage.close"] = ([id], _org, scope) => readers.close(scope, id);
 

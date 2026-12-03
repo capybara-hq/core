@@ -172,6 +172,10 @@ export class ChildRegistrationLedger {
   }
 
   unsubscribe(id: string): void {
+    if (this.sealed) {
+      this.handlers.set(id, async () => undefined);
+      return;
+    }
     this.handlers.delete(id);
     const at = this.callbacks.findIndex((callback) => callback.id === id);
     if (at >= 0) this.callbacks.splice(at, 1);

@@ -141,9 +141,12 @@ export async function loadCliObjectStore(
   }
   for (const d of installed) {
     try {
-      const tier = await installedExtensionTier(d, () => loadBootstrapManifest({}), {
-        get: (sha) => cli.readPackage(sha),
-      });
+      const tier = await installedExtensionTier(
+        d,
+        () => loadBootstrapManifest({}),
+        { get: (sha) => cli.readPackage(sha) },
+        true,
+      );
       if (tier !== "trusted") {
         reasons.push(`${d.name} did not pass trusted admission`);
         continue;

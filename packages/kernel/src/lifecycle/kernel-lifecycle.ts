@@ -306,7 +306,8 @@ export class KernelLifecycle
       config: config.extensions,
       installs: {
         desired: () => this.installs.desired(),
-        tier: (d) => installedExtensionTier(d, () => this.manifest(), this.blobs),
+        tier: (d, verifyBytes) =>
+          installedExtensionTier(d, () => this.manifest(), this.blobs, verifyBytes),
         sync: (d) =>
           syncPackage(cfg().extensionHost.dir, d.name, d.sha256, this.blobs, {
             maxBytes: cfg().packages.maxBytes,
