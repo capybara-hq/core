@@ -572,7 +572,7 @@ function isolatedManifestOf(section: PluginExtensionSection): ExtensionManifest 
   return checked;
 }
 
-/** 插件宿主：解析、校验配置、迁移、setup，并登记插件提供的能力与路由。 */
+/** Resolves extensions and their configuration, runs migrations and registers capabilities. */
 @Injectable()
 export class ExtensionHost {
   /**
@@ -1285,17 +1285,11 @@ export class ExtensionHost {
   }
 
   /**
-   * 安装记录收敛到 PG 期望状态（启动第 3 步与运行中的 {@link converge} 共用，C16）；`desired` 为期望启用的记录。
-   * 1. 不再期望启用的（停用 / 卸载）：卸下（排空在途调用），未加载但写过状态行的标为 unloaded；
-   * 2. 期望启用、本副本已在目标包上的：不动；
-   * 3. 其余：准备候选（同步 → 按静态清单与迁移 SQL 算权限集合；失败记 failed：`sync_failed` / `sha_mismatch`），
-   *    与生效的插件一起按依赖拓扑序逐个处理：权限闸门（新增权限待批准 → pending / approval，旧实例照常）、
-   *    必需能力（此刻没有生效的提供方 → pending / dependency）、导入模块并核对静态清单（`import_failed` /
-   *    `manifest_mismatch`；闸门放行之前不导入）、部署配置、
-   *    持锁迁移（busy → pending / migration）、setup，成功后登记新实例（先加载新、再撤销旧：旧实例在后台排空后撤销）；
-   *    任何一步失败旧实例保留，记 failed（`migration_failed` / `setup_failed`）。
-   * 4. 运行中（非启动）：对变了的能力做依赖方连锁（本轮刚加载的除外），此前因依赖卸下的插件随之补回。
-   * 返回启用的安装记录在静态清单里声明提供的能力（启动第 4 步据此判断待定还是缺提供方）。
+   * Reconciles enabled installs from PostgreSQL at startup and during convergence. It removes
+   * withdrawn revisions, verifies the tier, and prepares replacements in dependency order.
+   * Permission or dependency waits keep the same-tier serving revision. Import, migration and
+   * setup failures report the stage that failed. Successful replacements drain the old instance
+   * and changed providers trigger dependency reconciliation.
    */
   private async applyInstalls(
     loader: InstalledExtensionLoader,
@@ -1368,7 +1362,7 @@ export class ExtensionHost {
     const drainMs = this.drainMs();
     const changed: ExtensionPointRef[] = [];
 
-    // 1. 不再期望启用：卸下；未加载但写过状态行的标为 unloaded
+    // Unload withdrawn instances and clear stale serving status.
     for (const inst of this.registry.all()) {
       if (inst.source !== "install" || wanted.has(inst.name)) continue;
       const gone = await this.doUnload(inst.name, drainMs, null);
@@ -1713,7 +1707,7 @@ export class ExtensionHost {
     else this.pendingPlugins.push(p);
   }
 
-  /** 从待定清单里去掉。 */
+  /** Removes an extension from the pending list. */
   private dropPending(plugin: string): void {
     const at = this.pendingPlugins.findIndex((x) => x.plugin === plugin);
     if (at >= 0) this.pendingPlugins.splice(at, 1);
@@ -1927,7 +1921,7 @@ export class ExtensionHost {
       await this.writeStatus({ ...base, state: "failed", reason, detail: errMsg(e) });
       return undefined;
     };
-    // 安装记录：闸门放行之后才导入真实模块（I1：批准之前不执行插件代码）；待批准时只有静态清单，不读部署配置
+    // Approved trusted installs may import here. Pending installs use only their static manifest.
     if (a.importModule && decision.action !== "pending") {
       try {
         manifest = await a.importModule();
@@ -2053,7 +2047,7 @@ export class ExtensionHost {
       this.reportSecrets(schema, config);
     }
     if (this.closed) throw new Error(CLOSED_DURING_LOAD);
-    // 安装记录：一个副本持锁迁移（C16），别的副本正在迁移时待定、旧实例照常；配置声明：按 schema 锁直接迁移
+    // The isolated runner must be available before an isolated revision can migrate or activate.
     if (a.isolated && !this.config.get().extensionHost.isolation) {
       return failSoft(
         "setup_failed",
