@@ -1,0 +1,158 @@
+import { Inject, Injectable } from "@nestjs/common";
+import { sql } from "kysely";
+import { ApiError } from "../errors.js";
+import { SuperAdminLock } from "../identity/super-admin.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
+import type { ComponentKind } from "./component-state.js";
+import type { PluginScope } from "./scope.js";
+
+export const COMPONENT_SCOPE_TABLE = {
+  skill: "platform_skills",
+  agent_template: "platform_agent_templates",
+  connector_template: "platform_connector_templates",
+  theme: "platform_themes",
+} as const satisfies Record<ComponentKind, string>;
+
+type ScopeSubject = { kind: "plugin" | ComponentKind; id: string };
+type ScopeListChange =
+  | { kind: "plugin"; id: string; scope: PluginScope; orgs: string[] }
+  | {
+      kind: ComponentKind;
+      id: string;
+      scope: PluginScope;
+      scopeMode: "own" | "follow";
+      orgs: string[];
+    };
+
+type ScopeConfirmation =
+  | { kind: "scope"; hash: string }
+  | { kind: "disable"; hash: string | undefined }
+  | { kind: "enable" };
+
+interface ScopePreview<Conflict> {
+  scopeHash: string;
+  conflicts: Conflict[];
+}
+
+interface PreparedScopeWrite<Result, Conflict> {
+  preview: ScopePreview<Conflict>;
+  conflict: (conflicts: Conflict[]) => ApiError;
+  apply: () => Promise<Result>;
+}
+
+export function assertScopePreview<Conflict>(
+  confirmation: ScopeConfirmation,
+  preview: ScopePreview<Conflict>,
+  conflict: (conflicts: Conflict[]) => ApiError,
+): void {
+  if (confirmation.kind !== "enable" && confirmation.hash !== preview.scopeHash) {
+    throw new ApiError(
+      "plugin.scope_stale",
+      "What this change affects has changed since the preview; preview it again and confirm the new hash",
+    );
+  }
+  if (preview.conflicts.length > 0) throw conflict(preview.conflicts);
+}
+
+/** Authorize and confirm a platform scope change in the transaction that applies it. */
+@Injectable()
+export class ScopeWriter {
+  constructor(
+    @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+  ) {}
+
+  @Transactional()
+  async platformChange<Result, Conflict>(
+    actor: string,
+    confirmation: ScopeConfirmation,
+    prepare: () => Promise<PreparedScopeWrite<Result, Conflict> | undefined>,
+  ): Promise<Result | undefined> {
+    await this.adminLock.lockAndAuthorize(actor);
+    const change = await prepare();
+    if (change === undefined) return undefined;
+    assertScopePreview(confirmation, change.preview, change.conflict);
+    return change.apply();
+  }
+
+  /** Persist the scope and its named list together after platform confirmation. */
+  @Transactional({ propagation: "mandatory" })
+  async replaceScope(change: ScopeListChange): Promise<void> {
+    const db = this.kdb.db;
+    const { kind, id, scope, orgs } = change;
+    const updated_at = sql<Date>`now()`;
+    if (kind === "plugin") {
+      await db
+        .updateTable("catalog_items")
+        .set({ scope, updated_at })
+        .where("id", "=", id)
+        .execute();
+      // org-filter: a platform scope confirmation replaces the named list across organizations.
+      await db.deleteFrom("catalog_item_scope_orgs").where("item_id", "=", id).execute();
+      if (orgs.length > 0) {
+        await db
+          .insertInto("catalog_item_scope_orgs")
+          .values(orgs.map((org_id) => ({ item_id: id, org_id })))
+          .execute();
+      }
+      return;
+    }
+    await db
+      .updateTable(COMPONENT_SCOPE_TABLE[kind])
+      .set({ scope, scope_mode: change.scopeMode, updated_at })
+      .where("id", "=", id)
+      .execute();
+    // org-filter: a platform scope confirmation replaces the named list across organizations.
+    await db
+      .deleteFrom("component_scope_orgs")
+      .where("kind", "=", kind)
+      .where("component_id", "=", id)
+      .execute();
+    if (change.scopeMode === "own" && orgs.length > 0) {
+      await db
+        .insertInto("component_scope_orgs")
+        .values(orgs.map((org_id) => ({ kind, component_id: id, org_id })))
+        .execute();
+    }
+  }
+
+  /** Persist deployment enablement after platform confirmation. */
+  @Transactional({ propagation: "mandatory" })
+  async setDisabled(subject: ScopeSubject, disabled: boolean): Promise<void> {
+    const table = subject.kind === "plugin" ? "catalog_items" : COMPONENT_SCOPE_TABLE[subject.kind];
+    await this.kdb.db
+      .updateTable(table)
+      .set({ disabled, updated_at: sql<Date>`now()` })
+      .where("id", "=", subject.id)
+      .execute();
+  }
+
+  /** Store local intent under the caller's transaction and org lock. */
+  @Transactional({ propagation: "mandatory" })
+  async setOrgSwitch(
+    subject: ScopeSubject,
+    orgId: string,
+    enabled: boolean,
+    actor: string | null,
+  ): Promise<void> {
+    const db = this.kdb.db;
+    const values = { org_id: orgId, enabled, updated_by: actor };
+    const update = { enabled, updated_by: actor, updated_at: sql<Date>`now()` };
+    if (subject.kind === "plugin") {
+      await db
+        .insertInto("catalog_item_org_switches")
+        .values({ item_id: subject.id, ...values })
+        .onConflict((oc) => oc.columns(["item_id", "org_id"]).doUpdateSet(update))
+        .execute();
+    } else {
+      await db
+        .insertInto("component_org_switches")
+        .values({ kind: subject.kind, component_id: subject.id, ...values })
+        .onConflict((oc) => oc.columns(["kind", "component_id", "org_id"]).doUpdateSet(update))
+        .execute();
+    }
+  }
+}

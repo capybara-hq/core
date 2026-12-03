@@ -44,10 +44,10 @@ import {
   type UninstallPreview,
   type UninstallReport,
   uninstallPreviewHash,
-  upsertOrgSwitch,
 } from "./plugin-install.js";
 import { schemaPathTitle } from "./schema-path.js";
 import { type OrgPluginState, requestable, switchable, visibleTo } from "./scope.js";
+import { ScopeWriter } from "./scope-writer.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const itemNotFound = () => new ApiError("catalog.item_not_found", "Catalog item not found");
@@ -98,6 +98,7 @@ export class OrgCatalogService {
     @Inject(StorageService) private readonly storage: StorageService,
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
     @Inject(PluginInstaller) private readonly pluginInstaller: PluginInstaller,
+    @Inject(ScopeWriter) private readonly scopeWriter: ScopeWriter,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** Why a plugin's extension cannot run (the `unavailable` state's reason). */
@@ -632,7 +633,7 @@ export class OrgCatalogService {
         throw itemNotFound();
       }
     }
-    await upsertOrgSwitch(this.db, orgId, itemId, enabled, actor);
+    await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, enabled, actor);
   }
 
   /** The actor can install something in the org (forbidden otherwise), checked before item errors. */

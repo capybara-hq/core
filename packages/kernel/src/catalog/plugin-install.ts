@@ -95,6 +95,7 @@ import {
 } from "./request-rules.js";
 import { visibleTo } from "./scope.js";
 import { ScopeNoLongerWanted, ScopeStillWanted, wantedByScope } from "./scope-state.js";
+import { ScopeWriter } from "./scope-writer.js";
 import { oweTemplateConnectors } from "./template-connector-jobs.js";
 import { maxSatisfying, satisfiesRange } from "./versions.js";
 
@@ -198,27 +199,6 @@ export function uninstallPreviewHash(p: UninstallPreview): string {
       }),
     )
     .digest("hex");
-}
-
-/** Upserts the org's switch row of an item in the caller's transaction (the org lock is held). */
-export async function upsertOrgSwitch(
-  db: KernelSchemaDb,
-  orgId: string,
-  itemId: string,
-  enabled: boolean,
-  actor: string | null,
-): Promise<void> {
-  await db
-    .insertInto("catalog_item_org_switches")
-    .values({ item_id: itemId, org_id: orgId, enabled, updated_by: actor })
-    .onConflict((oc) =>
-      oc.columns(["item_id", "org_id"]).doUpdateSet({
-        enabled,
-        updated_by: actor,
-        updated_at: sql<Date>`now()` as unknown as Date,
-      }),
-    )
-    .execute();
 }
 
 /** A plugin install in an org (`GET /orgs/:orgId/plugin-installs`). */
@@ -589,6 +569,7 @@ export class PluginInstaller {
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
     @Inject(SkillsService) private readonly skills: SkillsService,
     @Inject(OrgExtensionConfigs) private readonly orgConfigs: OrgExtensionConfigs,
+    @Inject(ScopeWriter) private readonly scopeWriter: ScopeWriter,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     /** Org connectors: installs create, upgrade and remove them. */
     @Inject(ConnectorsService) private readonly connectors: ConnectorsService,
@@ -1370,28 +1351,17 @@ export class PluginInstaller {
     await resolveRequestsByInstall(t, orgId, itemId, actor, opts);
     // The org switch is written with the install, in one transaction under the org lock
     if (ctx.switchOn === true && ctx.parent === undefined) {
-      await upsertOrgSwitch(t, orgId, itemId, true, actor);
+      await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, true, actor);
     }
     // The org's choice of connector templates is written with the install too: the chosen ones on,
     // the ones left out off (they stay available on the connectors page)
     for (const sw of plan.templateSwitches) {
-      await t
-        .insertInto("component_org_switches")
-        .values({
-          kind: "connector_template",
-          component_id: sw.componentId,
-          org_id: orgId,
-          enabled: sw.to,
-          updated_by: actor,
-        })
-        .onConflict((oc) =>
-          oc.columns(["kind", "component_id", "org_id"]).doUpdateSet({
-            enabled: sw.to,
-            updated_by: actor,
-            updated_at: sql<Date>`now()` as unknown as Date,
-          }),
-        )
-        .execute();
+      await this.scopeWriter.setOrgSwitch(
+        { kind: "connector_template", id: sw.componentId },
+        orgId,
+        sw.to,
+        actor,
+      );
       await audit(t, {
         actorAccountId: actor,
         ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
@@ -1731,7 +1701,7 @@ export class PluginInstaller {
       report.kept.push({ kind: "plugin", ref: installId, reason: "used_by_other_install" });
     }
     if (itemId !== undefined && outcome === "removed") {
-      await upsertOrgSwitch(this.db, orgId, itemId, false, actor);
+      await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, false, actor);
     }
     afterCommit(async () => {
       for (const r of report.removed) {

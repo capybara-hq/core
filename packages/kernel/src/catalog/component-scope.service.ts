@@ -65,6 +65,7 @@ import {
 } from "./ownership.js";
 import { PluginInstaller } from "./plugin-install.js";
 import type { PluginScope } from "./scope.js";
+import { assertScopePreview, COMPONENT_SCOPE_TABLE, ScopeWriter } from "./scope-writer.js";
 
 /**
  * What a component scope change, a component disable or a switch back to its plugin's scope would
@@ -255,11 +256,6 @@ interface Target {
 type AuditOpts = ActorOpts & { auditDetail?: Record<string, unknown> };
 
 const notFound = () => new ApiError("component.not_found", "Component not found");
-const staleError = () =>
-  new ApiError(
-    "plugin.scope_stale",
-    "What this change affects has changed since the preview; preview it again and confirm the new hash",
-  );
 const builtinError = () =>
   new ApiError(
     "plugin.builtin",
@@ -403,6 +399,7 @@ export class ComponentScopeService {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
+    @Inject(ScopeWriter) private readonly scopeWriter: ScopeWriter,
     /** The org row lock (orgs/org-lock.ts): joins the caller's transaction. */
     @Inject(OrgLock) private readonly orgLock: OrgLock,
     /** Promote on share (ruling P3-3): an org row shown or associated becomes a platform row. */
@@ -754,8 +751,9 @@ export class ComponentScopeService {
     assertOwnerListed(gateRow(v), t);
     assertShareable(gateRow(v));
     const p = await this.compute(v, t, { hashId: id, listed });
-    if (p.scopeHash !== scopeHash) throw staleError();
-    if (p.conflicts.length > 0) throw nameConflictError(p.conflicts, kind);
+    assertScopePreview({ kind: "scope", hash: scopeHash }, p, (conflicts) =>
+      nameConflictError(conflicts, kind),
+    );
     const promotable = kind as "skill" | "agent_template";
     const written = await this.withPromotion(promotable, id, (prepared) =>
       this.writeScope(actor, kind, prepared.platformId, target, scopeHash, opts, {
@@ -925,23 +923,7 @@ export class ComponentScopeService {
       }
     }
     if (sw !== body.enabled) {
-      await this.db
-        .insertInto("component_org_switches")
-        .values({
-          kind,
-          component_id: c.id,
-          org_id: orgId,
-          enabled: body.enabled,
-          updated_by: actor,
-        })
-        .onConflict((oc) =>
-          oc.columns(["kind", "component_id", "org_id"]).doUpdateSet({
-            enabled: body.enabled,
-            updated_by: actor,
-            updated_at: sql<Date>`now()` as unknown as Date,
-          }),
-        )
-        .execute();
+      await this.scopeWriter.setOrgSwitch({ kind, id: c.id }, orgId, body.enabled, actor);
       await audit(this.db, {
         actorAccountId: actor,
         ...(actorTokenId !== undefined && { actorTokenId }),
@@ -1037,7 +1019,6 @@ export class ComponentScopeService {
    * `x.hashId`: the id the preview was asked for (an org row's id before its promotion);
    * `x.promote`: the org row to promote first, in this transaction. Returns the id written.
    */
-  @Transactional()
   private async writeScope(
     actor: string,
     kind: ComponentKind,
@@ -1047,73 +1028,72 @@ export class ComponentScopeService {
     opts: AuditOpts,
     x: { hashId: string; promote?: PreparedPromotion },
   ): Promise<string> {
-    await this.adminLock.lockAndAuthorize(actor);
-    if (x.promote) id = await this.promotion.promote(x.promote, actor);
-    const c = await this.component(kind, id, true);
-    const t = await this.targetOf(c, target);
-    if (kind === "theme") await this.assertKeepsPlatformDefault(c, t);
-    const from = await this.listed(kind, id);
-    // Its own scope: the owner stays listed (P3-17), widening goes through the share gate (P3-16);
-    // following the plugin again takes the plugin's scope, which its own writer gates
-    if (t.scopeMode === "own") {
-      assertOwnerListed(gateRow(c), t);
-      assertShareableTarget(gateRow(c), await this.effectiveScope(c, from), t);
-    }
-    const p = await this.compute(c, t, { hashId: x.hashId });
-    if (p.scopeHash !== hash) throw staleError();
-    if (p.conflicts.length > 0) throw nameConflictError(p.conflicts, kind);
-    if (c.scopeMode === t.scopeMode && c.scope === t.scope && from.join() === t.orgs.join()) {
-      return id;
-    }
-    const before = await this.effectiveScope(c, from);
-    await this.db
-      .updateTable(TABLE[kind] as "platform_skills")
-      .set({
-        scope_mode: t.scopeMode,
-        scope: t.scope,
-        updated_at: sql<Date>`now()` as unknown as Date,
-      })
-      .where("id", "=", id)
-      .execute();
-    // org-filter: super admin's scope change (adminLock above) replaces the platform component's
-    // whole named list, which spans orgs by design
-    await this.db
-      .deleteFrom("component_scope_orgs")
-      .where("kind", "=", kind)
-      .where("component_id", "=", id)
-      .execute();
-    if (t.scopeMode === "own" && t.orgs.length > 0) {
-      await this.db
-        .insertInto("component_scope_orgs")
-        .values(t.orgs.map((org_id) => ({ kind, component_id: id, org_id })))
-        .execute();
-    }
-    // An own scope that newly shows an org-owned component tells its owner (P3-22); not a theme:
-    // the `item_shared` notice names plugins, skills and agent templates only
-    if (t.scopeMode === "own" && kind !== "connector_template" && kind !== "theme") {
-      const shared = newlySharedWith(before, t);
-      if (shared === "all_orgs" || shared.length > 0) {
-        await notifyItemShared(this.db, c.ownerOrgId, { kind, id }, c.name, shared);
-      }
-    }
-    await audit(this.db, {
-      actorAccountId: actor,
-      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
-      action: "component.scope_changed",
-      target: id,
-      detail: {
-        kind,
-        name: c.name,
-        plugin: c.plugin,
-        from: { scopeMode: c.scopeMode, scope: c.scope, orgs: from },
-        to: { scopeMode: t.scopeMode, scope: t.scope, orgs: t.orgs },
-        ...opts.auditDetail,
+    const written = await this.scopeWriter.platformChange(
+      actor,
+      { kind: "scope", hash },
+      async () => {
+        if (x.promote) id = await this.promotion.promote(x.promote, actor);
+        const c = await this.component(kind, id, true);
+        const t = await this.targetOf(c, target);
+        if (kind === "theme") await this.assertKeepsPlatformDefault(c, t);
+        const from = await this.listed(kind, id);
+        // Its own scope: the owner stays listed (P3-17), widening goes through the share gate (P3-16);
+        // following the plugin again takes the plugin's scope, which its own writer gates
+        if (t.scopeMode === "own") {
+          assertOwnerListed(gateRow(c), t);
+          assertShareableTarget(gateRow(c), await this.effectiveScope(c, from), t);
+        }
+        const p = await this.compute(c, t, { hashId: x.hashId });
+        return {
+          preview: p,
+          conflict: (conflicts: ComponentScopePreview["conflicts"]) =>
+            nameConflictError(conflicts, kind),
+          apply: async () => {
+            if (
+              c.scopeMode === t.scopeMode &&
+              c.scope === t.scope &&
+              from.join() === t.orgs.join()
+            ) {
+              return id;
+            }
+            const before = await this.effectiveScope(c, from);
+            await this.scopeWriter.replaceScope({
+              kind,
+              id,
+              scopeMode: t.scopeMode,
+              scope: t.scope,
+              orgs: t.orgs,
+            });
+            // An own scope that newly shows an org-owned component tells its owner (P3-22); not a theme:
+            // the `item_shared` notice names plugins, skills and agent templates only
+            if (t.scopeMode === "own" && kind !== "connector_template" && kind !== "theme") {
+              const shared = newlySharedWith(before, t);
+              if (shared === "all_orgs" || shared.length > 0) {
+                await notifyItemShared(this.db, c.ownerOrgId, { kind, id }, c.name, shared);
+              }
+            }
+            await audit(this.db, {
+              actorAccountId: actor,
+              ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
+              action: "component.scope_changed",
+              target: id,
+              detail: {
+                kind,
+                name: c.name,
+                plugin: c.plugin,
+                from: { scopeMode: c.scopeMode, scope: c.scope, orgs: from },
+                to: { scopeMode: t.scopeMode, scope: t.scope, orgs: t.orgs },
+                ...opts.auditDetail,
+              },
+            });
+            return id;
+          },
+        };
       },
-    });
-    return id;
+    );
+    return written ?? id;
   }
 
-  @Transactional()
   private async writeDisabled(
     actor: string,
     kind: ComponentKind,
@@ -1122,35 +1102,38 @@ export class ComponentScopeService {
     hash: string | undefined,
     opts: AuditOpts,
   ): Promise<void> {
-    await this.adminLock.lockAndAuthorize(actor);
-    const c = await this.component(kind, id, true);
-    if (c.disabled === disabled) return;
-    const t = await this.targetOf(c, { disabled });
-    if (kind === "theme") await this.assertKeepsPlatformDefault(c, t);
-    const p = await this.compute(c, t);
-    if (disabled && p.scopeHash !== hash) throw staleError();
-    if (p.conflicts.length > 0) throw nameConflictError(p.conflicts, kind);
-    await this.db
-      .updateTable(TABLE[kind] as "platform_skills")
-      .set({
-        disabled,
-        updated_at: sql<Date>`now()` as unknown as Date,
-      })
-      .where("id", "=", id)
-      .execute();
-    await audit(this.db, {
-      actorAccountId: actor,
-      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
-      action: "component.scope_changed",
-      target: id,
-      detail: {
-        kind,
-        name: c.name,
-        plugin: c.plugin,
-        disabled: { from: c.disabled, to: disabled },
-        ...opts.auditDetail,
+    await this.scopeWriter.platformChange(
+      actor,
+      disabled ? { kind: "disable", hash } : { kind: "enable" },
+      async () => {
+        const c = await this.component(kind, id, true);
+        if (c.disabled === disabled) return;
+        const t = await this.targetOf(c, { disabled });
+        if (kind === "theme") await this.assertKeepsPlatformDefault(c, t);
+        const p = await this.compute(c, t);
+        return {
+          preview: p,
+          conflict: (conflicts: ComponentScopePreview["conflicts"]) =>
+            nameConflictError(conflicts, kind),
+          apply: async () => {
+            await this.scopeWriter.setDisabled({ kind, id }, disabled);
+            await audit(this.db, {
+              actorAccountId: actor,
+              ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
+              action: "component.scope_changed",
+              target: id,
+              detail: {
+                kind,
+                name: c.name,
+                plugin: c.plugin,
+                disabled: { from: c.disabled, to: disabled },
+                ...opts.auditDetail,
+              },
+            });
+          },
+        };
       },
-    });
+    );
   }
 
   /** `promote`: the org row to promote first, in this transaction. Returns the id written. */
@@ -1171,7 +1154,7 @@ export class ComponentScopeService {
     if (shown) assertShareable(gateRow(c));
     if (c.shownToOthers === shown) return id;
     await this.db
-      .updateTable(TABLE[kind] as "platform_skills")
+      .updateTable(COMPONENT_SCOPE_TABLE[kind])
       .set({ shown_to_others: shown, updated_at: sql<Date>`now()` as unknown as Date })
       .where("id", "=", id)
       .execute();
@@ -1544,10 +1527,3 @@ const gateRow = (c: ComponentRow) => ({
   shareable: c.shareable,
   name: c.name,
 });
-
-const TABLE: Record<ComponentKind, string> = {
-  skill: "platform_skills",
-  agent_template: "platform_agent_templates",
-  connector_template: "platform_connector_templates",
-  theme: "platform_themes",
-};
