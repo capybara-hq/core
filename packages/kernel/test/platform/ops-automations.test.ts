@@ -76,21 +76,23 @@ beforeEach(async () => {
   await testMembers(db).add(orgId, aliceId, "member", ownerId);
   await testMembers(db).add(orgId, bobId, "member", ownerId);
   await enableExtensions(db, orgId, "fake-trigger-source");
-  const r = await k.app.get(AgentsService).create(orgId, aliceId, {
-    definition: {
-      name: "Helper",
-      instructions: "Be helpful.",
-      model: MODEL,
-      disabledSkills: [],
-      disabledTools: builtinsOff("AskUserQuestion"),
-      toolPolicies: {},
-      fallback: null,
-      modelParams: {},
-      fallbackParams: {},
-      avatarUrl: null,
-    },
-    visibility: "org",
-  });
+  const r = await withOrgScope(orgId, () =>
+    k.app.get(AgentsService).create(orgId, aliceId, {
+      definition: {
+        name: "Helper",
+        instructions: "Be helpful.",
+        model: MODEL,
+        disabledSkills: [],
+        disabledTools: builtinsOff("AskUserQuestion"),
+        toolPolicies: {},
+        fallback: null,
+        modelParams: {},
+        fallbackParams: {},
+        avatarUrl: null,
+      },
+      visibility: "org",
+    }),
+  );
   agentId = r.agent.id;
 });
 

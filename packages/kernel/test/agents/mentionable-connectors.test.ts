@@ -7,6 +7,8 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
+import { createDb } from "../../src/db/pool.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
@@ -45,6 +47,8 @@ const MODEL = { provider: "model-fake", model: "fake-1" };
 let pgc: TestContainer;
 let rd: TestContainer;
 let k: TestKernel;
+let raw: ReturnType<typeof createDb>;
+let fixtureDb: KernelSchemaDb;
 let mcp: FakeMcpServer;
 let req: Req;
 let orgId: string;
@@ -52,6 +56,8 @@ let ownerId: string;
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  raw = createDb(pgc.url, 3);
+  fixtureDb = kernelDb(raw);
   mcp = await startFakeMcpServer({
     verifyBearer: (t) => t === TOKEN,
     tools: [
@@ -82,15 +88,15 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await k?.close();
+  await raw?.destroy();
   await mcp?.stop();
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
 beforeEach(async () => {
-  const db = k.app.get(KernelDb);
-  await truncateTables(db.pool, "capybara.accounts, capybara.orgs, capybara.audit_events");
+  await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.audit_events");
   ownerId = (
-    await accountsFor(db.pool).createLocal({ login: "owner", password: PW, displayName: "O" })
+    await accountsFor(fixtureDb).createLocal({ login: "owner", password: PW, displayName: "O" })
   ).id;
   req = await session(k, "owner");
   orgId = await createOrgWithProviders(k, req);
@@ -115,29 +121,30 @@ async function connector(
   accountId?: string,
   inOrg = orgId,
 ): Promise<string> {
-  const id = await service().createDeferredIn(inOrg, null, input(over));
-  if (accountId !== undefined) {
-    await k.app
-      .get(Credentials)
-      .setOAuthTokens(
-        inOrg,
-        id,
-        { kind: "user", accountId },
-        { access_token: TOKEN, expires_at: Date.now() + 3_600_000, token_type: "Bearer" },
-      );
-  }
-  const ready = accountId !== undefined || over.credential !== undefined || !("credential" in over);
-  if (ready) {
-    const r = await withOrgScope(inOrg, () =>
-      service().listToolsForJob({
+  return withOrgScope(inOrg, async () => {
+    const id = await service().createDeferredIn(inOrg, null, input(over));
+    if (accountId !== undefined) {
+      await k.app
+        .get(Credentials)
+        .setOAuthTokens(
+          inOrg,
+          id,
+          { kind: "user", accountId },
+          { access_token: TOKEN, expires_at: Date.now() + 3_600_000, token_type: "Bearer" },
+        );
+    }
+    const ready =
+      accountId !== undefined || over.credential !== undefined || !("credential" in over);
+    if (ready) {
+      const r = await service().listToolsForJob({
         orgId: inOrg,
         connectorId: id,
         ...(accountId !== undefined && { accountId }),
-      }),
-    );
-    expect(r).toBe("listed");
-  }
-  return id;
+      });
+      expect(r).toBe("listed");
+    }
+    return id;
+  });
 }
 
 async function agent(definition: Record<string, unknown> = {}, r = req, inOrg = orgId) {
@@ -163,9 +170,8 @@ async function list(agentId: string, r = req): Promise<MentionableConnector[]> {
 }
 
 async function member(login: string, role: "member" | "guest"): Promise<Req> {
-  const db = k.app.get(KernelDb);
-  const a = await accountsFor(db.pool).createLocal({ login, password: PW, displayName: login });
-  await testMembers(db.pool).add(orgId, a.id, role, ownerId);
+  const a = await accountsFor(fixtureDb).createLocal({ login, password: PW, displayName: login });
+  await testMembers(fixtureDb).add(orgId, a.id, role, ownerId);
   return session(k, login);
 }
 
@@ -207,7 +213,7 @@ describe("mentionable connectors", () => {
   it("shows needs_config disabled", async () => {
     const id = await connector({ credential: undefined });
     const off = await connector({ name: "Off", slug: "off" });
-    await service().update(orgId, off, ownerId, { status: "disabled" });
+    await withOrgScope(orgId, () => service().update(orgId, off, ownerId, { status: "disabled" }));
     expect(await list(await agent())).toEqual([
       {
         id,
@@ -226,8 +232,7 @@ describe("mentionable connectors", () => {
     const off = await connector({ credential: undefined });
     const gone = await connector({ name: "Gone", slug: "gone", credential: undefined });
     const shown = await connector({ name: "Wiki", slug: "wiki", credential: undefined });
-    await k.app
-      .get(KernelDb)
+    await fixtureDb
       .updateTable("connectors")
       .set({ connector: "not-loaded" })
       .where("id", "=", gone)
