@@ -20,7 +20,9 @@ import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useRouter } from "../../i18n/navigation";
 import { avatarValue, setupReady } from "../../lib/agents";
+import { targetRowId } from "../../lib/conversation-targets";
 import { type FirstMessageRequest, submitFirstMessage } from "../../lib/conversations";
+import { extensionLabel } from "../../lib/extension-label";
 import { type GreetingLines, greetingBucket, pickGreeting } from "../../lib/greeting";
 import { orderAgents } from "../../lib/new-conversation-agent";
 import { canEditAgent } from "../../lib/org-settings";
@@ -36,6 +38,7 @@ import { keys } from "../../lib/query/keys";
 import { libraryFileQuery } from "../../lib/query/library";
 import { useAppMutation } from "../../lib/query/mutation";
 import { conversationGroupsQuery, readinessQuery } from "../../lib/query/shell";
+import { conversationTargetsQuery } from "../../lib/query/targets";
 import { useWorkspace } from "../../lib/query/workspace";
 import { useErrorMessage } from "../../lib/use-error-message";
 import { DeviceCreateDialog } from "../DeviceCreateDialog";
@@ -66,7 +69,7 @@ import { PendingBubbles, usePendingSends } from "./PendingBubbles";
 import { PROFILE_KEY, usePermissionChoice } from "./PermissionPicker";
 import { PlanningBlock } from "./Thread";
 import type { SendResult } from "./useConversation";
-import { useDeviceChoice, useSelection } from "./useSelection";
+import { useDeviceChoice, useSelection, useTargetChoice } from "./useSelection";
 
 /** The new composer belongs to the current workspace and only mounts once the org can run. */
 export function NewConversationWorkspace({ children }: { children: (orgId: string) => ReactNode }) {
@@ -152,10 +155,17 @@ export function useNewConversationPage(
     locale,
   );
   // Until the recent agent is known, nothing is picked (the default would flip under the person).
+  const targetsQ = conversationTargetsQuery(orgId);
+  const targets =
+    useQuery({ ...targetsQ, retryOnMount: retryOnMountOf(targetsQ.queryKey) }).data?.targets ?? [];
+  // A local agent picked in the row (its id never equals an agent's): no agent then.
+  const pickedTarget = targets.find((x) => targetRowId(x) === picked);
   const agent =
-    usable.find((a) => a.id === picked) ??
-    usable.find((a) => a.id === preferredAgent) ??
-    (recentKnown ? usable[0] : undefined);
+    pickedTarget !== undefined
+      ? undefined
+      : (usable.find((a) => a.id === picked) ??
+        usable.find((a) => a.id === preferredAgent) ??
+        (recentKnown ? usable[0] : undefined));
   const composer = useRef<ComposerControl>(null);
   const pending = usePendingSends(undefined);
   // Sent: the conversation layout, the pending bubble then the working line (spec §2.1).
@@ -218,10 +228,15 @@ export function useNewConversationPage(
     ...devicesQ,
     retryOnMount: retryOnMountOf(devicesQ.queryKey),
   }).data;
-  const device = useDeviceChoice(orgId, devices);
+  const device = useDeviceChoice(orgId, devices, pickedTarget?.target.devices);
   const nameOf = useDeviceName();
   const chosenDevice = devices?.items.find((e) => e.id === device.deviceId);
   const selection = useSelection(providers, agent, undefined, { newConversation: true });
+  // the local agent's pickers on the chosen device (a pick belongs to its target and device)
+  const targetChoice = useTargetChoice(
+    pickedTarget === undefined ? "" : `${targetRowId(pickedTarget)}|${device.deviceId ?? ""}`,
+    pickedTarget?.target.devices.find((d) => d.deviceId === device.deviceId),
+  );
   // The profile the first message carries; Auto only through its confirmation, for the
   // device and scope on display (none without a device: no preview is read).
   const permission = usePermissionChoice({
@@ -318,24 +333,40 @@ export function useNewConversationPage(
   };
 
   const send = async (m: ComposerMessage): Promise<SendResult> => {
-    if (!agent) return { ok: false, error: new Error("no agent") };
+    if (!agent && !pickedTarget) return { ok: false, error: new Error("no agent") };
     if (inFlight.current) return { ok: false, error: new Error("a first message is on its way") };
-    // never reached here (no recorded profile is passed): an Auto choice without consent never sends
-    if (permission.selection === null)
-      return { ok: false, error: new Error("Auto needs its confirmation") };
-    const request: FirstMessageRequest = {
-      agentId: agent.id,
-      message: {
-        text: m.text,
-        ...(m.tokens !== undefined ? { tokens: m.tokens } : {}),
-        ...(m.files !== undefined ? { files: m.files } : {}),
-        ...(m.skill !== undefined ? { skill: m.skill } : {}),
-        ...selection.pending,
-      },
-      permission: permission.selection,
-      ...(device.deviceId !== undefined ? { deviceId: device.deviceId } : {}),
-      ...(device.project !== undefined ? { project: device.project } : {}),
-    };
+    let request: FirstMessageRequest;
+    if (pickedTarget !== undefined) {
+      if (device.deviceId === undefined) return { ok: false, error: new Error("no device") };
+      if ((m.files?.length ?? 0) > 0) {
+        setError(t("targetNoFiles"));
+        return { ok: false, error: new Error("a local agent takes text only") };
+      }
+      request = {
+        target: { extension: pickedTarget.extension, targetKey: pickedTarget.target.key },
+        message: { text: m.text },
+        deviceId: device.deviceId,
+        ...(device.project !== undefined ? { project: device.project } : {}),
+        ...targetChoice.picks,
+      };
+    } else {
+      // never reached here (no recorded profile is passed): an Auto choice without consent never sends
+      if (!agent || permission.selection === null)
+        return { ok: false, error: new Error("Auto needs its confirmation") };
+      request = {
+        agentId: agent.id,
+        message: {
+          text: m.text,
+          ...(m.tokens !== undefined ? { tokens: m.tokens } : {}),
+          ...(m.files !== undefined ? { files: m.files } : {}),
+          ...(m.skill !== undefined ? { skill: m.skill } : {}),
+          ...selection.pending,
+        },
+        permission: permission.selection,
+        ...(device.deviceId !== undefined ? { deviceId: device.deviceId } : {}),
+        ...(device.project !== undefined ? { project: device.project } : {}),
+      };
+    }
     // The same request again is the original's retry (same id, same bytes); anything changed is
     // a new logical request with an id of its own, even when the composer kept its draft's id.
     const original = recoverableFor(attempts, firstMessageIntent(orgId, request));
@@ -349,20 +380,33 @@ export function useNewConversationPage(
 
   /** The composer's current choices, to tell an attempt whose choices have since changed. */
   const currentControls =
-    agent && permission.selection !== null
+    pickedTarget !== undefined
       ? firstMessageControls(orgId, {
-          agentId: agent.id,
-          message: { text: "", ...selection.pending },
-          permission: permission.selection,
+          target: { extension: pickedTarget.extension, targetKey: pickedTarget.target.key },
+          message: { text: "" },
           ...(device.deviceId !== undefined ? { deviceId: device.deviceId } : {}),
           ...(device.project !== undefined ? { project: device.project } : {}),
+          ...targetChoice.picks,
         })
-      : undefined;
+      : agent && permission.selection !== null
+        ? firstMessageControls(orgId, {
+            agentId: agent.id,
+            message: { text: "", ...selection.pending },
+            permission: permission.selection,
+            ...(device.deviceId !== undefined ? { deviceId: device.deviceId } : {}),
+            ...(device.project !== undefined ? { project: device.project } : {}),
+          })
+        : undefined;
   /** A recovery line names its attempt: the start of its text, its profile and its device. */
   const summaryOf = (a: FirstMessageAttempt) => {
     const text = a.message.text.trim();
     const excerpt = text.length > SUMMARY_CHARS ? `${text.slice(0, SUMMARY_CHARS)}…` : text;
     const on = a.deviceId === null ? undefined : devices?.items.find((e) => e.id === a.deviceId);
+    if (a.profile === null)
+      return t("firstSend.summaryTarget", {
+        text: excerpt,
+        device: on ? nameOf(on) : "—",
+      });
     const profile = t(`permission.profile.${PROFILE_KEY[a.profile]}`);
     return a.deviceId === null
       ? t("firstSend.summaryNoDevice", { text: excerpt, profile })
@@ -375,13 +419,27 @@ export function useNewConversationPage(
     void run(retryFirstMessage(a));
   };
 
-  const name = agent?.definition.name ?? "—";
-  const rowItems: AgentRowItem[] = usable.map((a) => ({
-    id: a.id,
-    name: a.definition.name,
-    description: a.profile.description,
-    avatar: avatarValue(a, orgId),
-  }));
+  const name =
+    pickedTarget !== undefined
+      ? pickedTarget.target.label[locale]
+      : (agent?.definition.name ?? "—");
+  // the person's agents, then the local agents (conversation targets)
+  const rowItems: AgentRowItem[] = [
+    ...usable.map((a) => ({
+      id: a.id,
+      name: a.definition.name,
+      description: a.profile.description,
+      avatar: avatarValue(a, orgId),
+    })),
+    ...targets.map((x) => ({
+      id: targetRowId(x),
+      name: x.target.label[locale],
+      description:
+        x.target.description?.[locale] ??
+        extensionLabel({ name: x.extension, displayName: x.displayName }, locale),
+      avatar: x.target.icon !== undefined ? { kind: "image" as const, src: x.target.icon } : null,
+    })),
+  ];
   const quickActions = agent?.profile.quickActions ?? [];
   const quickItems = quickActions.map((q, i) => ({ id: String(i), title: q.title }));
   // the zap menu and, on a phone, the list on the page: a pick fills the composer
@@ -427,7 +485,7 @@ export function useNewConversationPage(
                       text={greeting}
                       // one usable agent draws no row: nothing to choose, so the line names it
                       sub={
-                        usable.length === 1 && agent
+                        usable.length === 1 && targets.length === 0 && agent
                           ? t("greeting.subOne", { agent: name })
                           : t("greeting.sub")
                       }
@@ -441,7 +499,11 @@ export function useNewConversationPage(
             agents: (
               <AgentRow
                 agents={rowItems}
-                {...(agent ? { selected: agent.id } : {})}
+                {...(pickedTarget !== undefined
+                  ? { selected: targetRowId(pickedTarget) }
+                  : agent
+                    ? { selected: agent.id }
+                    : {})}
                 recent={recentIds}
                 onSelect={selectAgent}
               />
@@ -523,7 +585,12 @@ export function useNewConversationPage(
           running={false}
           // one message at a time until the conversation exists (it has no queue yet); with
           // every local device offline the first send goes without one (Auto needs a device)
-          sendDisabled={!agent || sent || sending || waitingForFiles}
+          sendDisabled={
+            (!agent && (pickedTarget === undefined || device.deviceId === undefined)) ||
+            sent ||
+            sending ||
+            waitingForFiles
+          }
           onBlocked={() => {
             if (sent) setBlocked(true);
           }}
@@ -540,11 +607,20 @@ export function useNewConversationPage(
                 },
               }
             : {})}
-          pickers={{
-            permission: permission.picker,
-            model: selection.modelPicker,
-            ...(selection.effortPicker ? { effort: selection.effortPicker } : {}),
-          }}
+          pickers={
+            pickedTarget !== undefined
+              ? {
+                  // the mode picker stands where the permission picker does
+                  ...(targetChoice.modePicker ? { permission: targetChoice.modePicker } : {}),
+                  model: targetChoice.modelPicker,
+                  ...(targetChoice.effortPicker ? { effort: targetChoice.effortPicker } : {}),
+                }
+              : {
+                  permission: permission.picker,
+                  model: selection.modelPicker,
+                  ...(selection.effortPicker ? { effort: selection.effortPicker } : {}),
+                }
+          }
           // the agent's quick actions: a zap menu after the effort picker, none without any
           {...(!sent && quickActions.length > 0
             ? {

@@ -72,6 +72,7 @@ const newRoutes = (projects: unknown = projectsOf()) => ({
   [`GET ${ORG}/agents`]: () => json(200, AGENTS),
   [`GET ${ORG}/models`]: () => json(200, MODELS),
   [`GET ${ORG}/devices`]: () => json(200, DEVICES),
+  [`GET ${ORG}/conversation-targets`]: () => json(200, { targets: [] }),
   [`GET ${ORG}/devices/e1/projects`]: () => json(200, projects),
   [`GET ${ORG}/conversation-permission-preview?deviceId=e1`]: () =>
     json(200, permissionPreview({ deviceId: "e1" })),

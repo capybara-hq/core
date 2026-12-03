@@ -1122,11 +1122,11 @@ const messageBody = (m: MessageInput) => ({
 });
 
 /**
- * What a new conversation's first message asks for (`POST …/conversations/first-message`): the
- * message, the permission profile chosen in the composer (with the consented scope revision for
+ * What a new conversation's first message to an agent asks for (`POST …/conversations/first-message`):
+ * the message, the permission profile chosen in the composer (with the consented scope revision for
  * Auto) and the device and project; no device for a device-less restricted choice.
  */
-export interface FirstMessageRequest {
+export interface AgentFirstMessageRequest {
   agentId: string;
   message: Omit<MessageInput, "retryOf" | "clientMessageId">;
   permission: PermissionSelection;
@@ -1134,6 +1134,28 @@ export interface FirstMessageRequest {
   /** One of the device's projects to bind (project root §4.3); undefined: free mode. */
   project?: string;
 }
+
+/**
+ * A first message to a local agent (a conversation target, local agents spec Part 2): its own
+ * `model`, `effort` and `mode` at the top level, a plain text message (no tokens, files, skill or
+ * message-level model), and no permission profile.
+ */
+export interface TargetFirstMessageRequest {
+  target: { extension: string; targetKey: string };
+  message: { text: string };
+  deviceId?: string;
+  project?: string;
+  model?: string;
+  effort?: string;
+  mode?: string;
+}
+
+/** What a new conversation's first message asks for: an agent or a target. */
+export type FirstMessageRequest = AgentFirstMessageRequest | TargetFirstMessageRequest;
+
+/** A request to a target (it has no `agentId`). */
+export const isTargetRequest = (r: FirstMessageRequest): r is TargetFirstMessageRequest =>
+  "target" in r;
 
 /** The first message's answer: 201 created, or 200 for a retry of the same request. */
 export interface FirstMessageAnswer {
@@ -1149,6 +1171,16 @@ export interface FirstMessageAnswer {
  * (same `clientMessageId`, same body) and never a second conversation.
  */
 export function serializeFirstMessage(r: FirstMessageRequest, clientMessageId: string): string {
+  if (isTargetRequest(r))
+    return JSON.stringify({
+      target: r.target,
+      message: { text: r.message.text, clientMessageId, ...browserContext() },
+      ...(r.deviceId !== undefined ? { deviceId: r.deviceId } : {}),
+      ...(r.project !== undefined ? { project: r.project } : {}),
+      ...(r.model !== undefined ? { model: r.model } : {}),
+      ...(r.effort !== undefined ? { effort: r.effort } : {}),
+      ...(r.mode !== undefined ? { mode: r.mode } : {}),
+    });
   return JSON.stringify({
     agentId: r.agentId,
     message: messageBody({ ...r.message, clientMessageId }),
@@ -1225,9 +1257,16 @@ export interface ConversationListPage {
   total?: number;
 }
 
-/** One agent's group of my conversations (`GET .../conversations/groups`, the sidebar). */
+/**
+ * One group of my conversations (`GET .../conversations/groups`, the sidebar): one agent's, or one
+ * local agent's (`target`, external conversations); exactly one of `agent` and `target` is set.
+ */
 export interface ConversationGroup {
-  agent: ConversationAgent;
+  /** The group's identity and cursor: the agent id, or `target/<extension>/<targetKey>`. */
+  key: string;
+  agent: ConversationAgent | null;
+  /** A local agent's group: its target; the label is its newest conversation's. */
+  target: { extension: string; targetKey: string; label: string } | null;
   /** The group's latest activity (ISO). */
   latestAt: string;
   /** At most `perGroup`, newest first. */

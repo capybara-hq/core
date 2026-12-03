@@ -1713,6 +1713,10 @@
     },
     "deviceDeleted": "设备已删除",
     "pickEffort": "思考档位",
+    "pickMode": "模式",
+    "targetNotReady": "此设备上未就绪",
+    "targetDeviceOnly": "这个本地智能体只在这台设备上",
+    "targetNoFiles": "本地智能体只接收文字。请移除附件后再发送。",
     "nextMessage": "从下一条消息起生效",
     "agentDefault": "智能体默认",
     "effort": {
@@ -1867,6 +1871,7 @@
       "open": "打开它的对话",
       "summary": "“{text}”，{profile}，设备 {device}。",
       "summaryNoDevice": "“{text}”，{profile}，无设备。",
+      "summaryTarget": "“{text}”，发给设备 {device} 上的本地智能体。",
       "changed": "之后你改了选择：现在发送会是一个新的请求，“重试原消息”则按原样再次发送。"
     },
     "composerMenu": {

@@ -1,0 +1,54 @@
+import { apiFetch } from "./api";
+import type { LocalizedName } from "./catalog";
+
+/**
+ * The kernel's conversation targets API (`GET …/conversation-targets`, local agents spec Part 2):
+ * the local agents a person can start a conversation with, from every `conversation-target@1`
+ * provider serving the org. Only the fields the UI uses.
+ */
+
+/** One choice a target offers: a model or a mode. */
+export interface TargetOption {
+  id: string;
+  label: LocalizedName;
+}
+
+/** What a target offers on one of the person's devices. */
+export interface TargetDeviceOptions {
+  deviceId: string;
+  /** Whether the target is ready on this device; null when the provider cannot tell. */
+  ready: boolean | null;
+  models: TargetOption[];
+  efforts: string[];
+  modes: TargetOption[];
+  defaults: { model?: string; effort?: string; mode?: string };
+}
+
+export interface ConversationTargetInfo {
+  key: string;
+  label: LocalizedName;
+  description?: LocalizedName;
+  /** An icon URL. */
+  icon?: string;
+  devices: TargetDeviceOptions[];
+}
+
+/** One target the new conversation page lists. */
+export interface ConversationTargetItem {
+  /** The extension that provides it. */
+  extension: string;
+  /** The extension's name for people (its English display name, else its id). */
+  label: string;
+  /** The extension's display name, for `extensionLabel`; null when it has none. */
+  displayName: LocalizedName | null;
+  target: ConversationTargetInfo;
+}
+
+/** The id a target has in the agent row (never an agent's id). */
+export const targetRowId = (t: Pick<ConversationTargetItem, "extension" | "target">): string =>
+  `target:${t.extension}:${t.target.key}`;
+
+export const listConversationTargets = (orgId: string) =>
+  apiFetch<{ targets: ConversationTargetItem[] }>(
+    `/api/v1/orgs/${encodeURIComponent(orgId)}/conversation-targets`,
+  );

@@ -242,3 +242,35 @@ describe("the first message: one serialized envelope, sent as stored (atomic fir
     expect(body.permission).toEqual({ profile: "request-approval" });
   });
 });
+
+describe("a first message to a local agent", () => {
+  it("serializes the target, its options and a text-only message, with no permission", () => {
+    document.documentElement.lang = "en";
+    const body = JSON.parse(
+      serializeFirstMessage(
+        {
+          target: { extension: "agent-codex", targetKey: "codex" },
+          message: { text: "go" },
+          deviceId: "e2",
+          project: "core",
+          model: "m1",
+          effort: "high",
+          mode: "plan",
+        },
+        "m9",
+      ),
+    ) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      target: { extension: "agent-codex", targetKey: "codex" },
+      message: { text: "go", clientMessageId: "m9", locale: "en" },
+      deviceId: "e2",
+      project: "core",
+      model: "m1",
+      effort: "high",
+      mode: "plan",
+    });
+    expect(body).not.toHaveProperty("permission");
+    expect(body).not.toHaveProperty("agentId");
+    expect(body.message).not.toHaveProperty("model");
+  });
+});

@@ -1713,6 +1713,10 @@
     },
     "deviceDeleted": "Device deleted",
     "pickEffort": "Effort",
+    "pickMode": "Mode",
+    "targetNotReady": "Not set up on this device",
+    "targetDeviceOnly": "The only device this local agent is on",
+    "targetNoFiles": "A local agent takes text only. Remove the attached files and send again.",
     "nextMessage": "Applies from the next message",
     "agentDefault": "agent default",
     "effort": {
@@ -1879,6 +1883,7 @@
       "open": "Open its conversation",
       "summary": "“{text}” with {profile} on {device}.",
       "summaryNoDevice": "“{text}” with {profile}, without a device.",
+      "summaryTarget": "“{text}” to a local agent on {device}.",
       "changed": "Your choices changed since: sending now starts a new request, and Retry original sends it as it was."
     },
     "composerMenu": {
