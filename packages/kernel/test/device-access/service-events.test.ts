@@ -193,11 +193,18 @@ it("delivers events in seq order to the handler", async () => {
   expect(seen(deviceId)).toEqual([]);
 
   await release();
-  await waitFor(async () => seen(deviceId).length === 3, 30_000, "three events delivered");
+  // delivered_at is written after the handler returns: wait for the rows, not the handler
+  const rows = await waitFor(
+    async () => {
+      const r = await rowsOf(deviceId);
+      return r.length === 3 && r.every((x) => x.delivered_at !== null) ? r : null;
+    },
+    30_000,
+    "three events marked delivered",
+  );
   expect(seen(deviceId)).toEqual(
     [1, 2, 3].map((seq) => ({ orgId, deviceId, accountId: ownerId, seq, body: `e${seq}` })),
   );
-  const rows = await rowsOf(deviceId);
   expect(rows.map((r) => [Number(r.seq), r.org_id, r.delivered_at !== null])).toEqual([
     [1, orgId, true],
     [2, orgId, true],
