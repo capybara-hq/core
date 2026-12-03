@@ -179,6 +179,7 @@ export class AdminHealthService {
     @Inject(getQueueToken(PUSH_QUEUE)) push: Queue,
     @Inject(getQueueToken(CONNECTOR_TOOLS_QUEUE)) connectorTools: Queue,
     @Inject(getQueueToken(TEMPLATE_CONNECTORS_QUEUE)) templateConnectors: Queue,
+    @Inject(getQueueToken(SERVICE_EVENTS_QUEUE)) serviceEvents: Queue,
   ) {
     // the order of KERNEL_QUEUE_NAMES
     this.queues = [
@@ -196,6 +197,7 @@ export class AdminHealthService {
       push,
       connectorTools,
       templateConnectors,
+      serviceEvents,
     ];
   }
 
