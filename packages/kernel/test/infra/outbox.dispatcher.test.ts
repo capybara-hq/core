@@ -11,6 +11,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import type { LockService } from "../../src/infra/lock/lock.service.js";
 import {
@@ -366,22 +367,26 @@ describe("outbox relay (two kernels, shared PG and Redis)", () => {
     await fastPath.mock.results[0]?.value;
     const kdb = a.app.get(KernelDb);
     const row = () =>
-      kdb
-        .selectFrom("outbox")
-        .select(["attempts", "last_error"])
-        .where("job_id", "=", "relay-1")
-        .executeTakeFirst();
+      asPlatform("inspect the deployment-wide relay fixture", () =>
+        kdb
+          .selectFrom("outbox")
+          .select(["attempts", "last_error"])
+          .where("job_id", "=", "relay-1")
+          .executeTakeFirst(),
+      );
     expect(await row()).toMatchObject({
       attempts: 1,
       last_error: expect.stringContaining("test seam"),
     });
     expect(await maintenance().getJob("relay-1")).toBeUndefined();
     // the failure deferred the row by the backoff (about 1 s): due now, so B's first tick takes it
-    await kdb
-      .updateTable("outbox")
-      .set({ next_attempt_at: sql<Date>`now()` })
-      .where("job_id", "=", "relay-1")
-      .execute();
+    await asPlatform("make the deployment-wide relay fixture due", () =>
+      kdb
+        .updateTable("outbox")
+        .set({ next_attempt_at: sql<Date>`now()` })
+        .where("job_id", "=", "relay-1")
+        .execute(),
+    );
 
     b = await startKernel(runConfig(urls, { roles: ["worker"], extensions: [] }));
     expect(b.app.get(LockedIntervalScheduler).periodOf("outbox-relay")).toBe(
