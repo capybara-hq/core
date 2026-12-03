@@ -1,6 +1,6 @@
 # Development: run from source
 
-You need Node 24, pnpm, Docker and openssl. The database must be PostgreSQL 15 or newer (migrations use `UNIQUE NULLS NOT DISTINCT`; development and CI use 17).
+You need Node 24.15 or later in the Node 24 series, pnpm, Docker and openssl. The database must be PostgreSQL 15 or newer (migrations use `UNIQUE NULLS NOT DISTINCT`; development and CI use 17).
 
 ```bash
 pnpm install
