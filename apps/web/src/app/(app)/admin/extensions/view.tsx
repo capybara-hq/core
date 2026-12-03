@@ -277,7 +277,7 @@ function AdminExtensions({
   const rows = inTab(sorted, tab, (p) => p.permissions).filter((p) =>
     matchesSearch(search, extensionLabel(p, lang), p.name),
   );
-  const pageSize = 50;
+  const pageSize = 20;
   const activePage = Math.min(page, Math.max(1, Math.ceil(rows.length / pageSize)));
   const pageRows = rows.slice((activePage - 1) * pageSize, activePage * pageSize);
   const names = pageRows.map((p) => p.name).sort();

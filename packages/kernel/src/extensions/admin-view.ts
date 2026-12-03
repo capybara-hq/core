@@ -23,7 +23,7 @@ import { ExtensionBlobs } from "./blobs.js";
 import { ExtensionDeploymentConfigService } from "./deployment-config.js";
 import { ExtensionDisplayNames } from "./display-name.js";
 import { EffectiveConfigs } from "./effective-config.js";
-import { enabledExtensionsByOrg } from "./enabled.js";
+import { extensionOrgCountsQuery } from "./enabled.js";
 import { ExtensionHost } from "./host.js";
 import { type ExtensionInstallRow, ExtensionInstalls } from "./installs.js";
 import { ExtensionLifecycle, PLUGINS_CHANGED_TOPIC, STALE_RECONCILE_PERIODS } from "./lifecycle.js";
@@ -393,13 +393,9 @@ export class ExtensionAdmin {
     const names = subjects.map((subject) => subject.name);
     const needing = await this.orgsNeedingConfig(subjects);
     const counts = new Map(
-      (
-        await this.db
-          .selectFrom(enabledExtensionsByOrg(this.db, names).as("en"))
-          .select(["en.plugin", (eb) => eb.fn.countAll<string>().as("n")])
-          .groupBy("en.plugin")
-          .execute()
-      ).map((r) => [r.plugin, Number(r.n)] as const),
+      (await extensionOrgCountsQuery(this.db, names).execute()).map(
+        (r) => [r.plugin, Number(r.n)] as const,
+      ),
     );
     return names.map((name) => {
       const orgsNeedingConfig = needing.get(name);

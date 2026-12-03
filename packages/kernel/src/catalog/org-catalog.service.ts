@@ -36,7 +36,6 @@ import {
 } from "./catalog-content.js";
 import { itemView, ownerOnlyFacts, versionUsable } from "./catalog-items.js";
 import { connectorTemplatesOn } from "./component-state.js";
-import { LIVE_INSTALL_STATUSES } from "./install-status.js";
 import { orgSees, orgUsable } from "./org-intent.js";
 import { ownerOf, ownersOf } from "./ownership.js";
 import {
@@ -148,7 +147,7 @@ export class OrgCatalogService {
         .selectFrom("plugin_installs")
         .select(["id", "item_id", "version"])
         .where("org_id", "=", orgId)
-        .where("status", "in", [...LIVE_INSTALL_STATUSES])
+        .where("version", "is not", null)
         .execute(),
       this.db
         .selectFrom("catalog_requests")
@@ -243,14 +242,15 @@ export class OrgCatalogService {
         ...(reason !== undefined && { reason }),
         switchable: state !== "not_offered" && switchable(i),
         notDeployed: latest !== undefined && undeployed.has(i.id),
-        installed: a
-          ? {
-              pluginInstallId: a.id,
-              version: a.version,
-              // no per-org upgrade: the platform update moves every org (ruling F2)
-              upgradeAvailable: null,
-            }
-          : null,
+        installed:
+          a?.version != null
+            ? {
+                pluginInstallId: a.id,
+                version: a.version,
+                // no per-org upgrade: the platform update moves every org (ruling F2)
+                upgradeAvailable: null,
+              }
+            : null,
         request: pending.get(i.id) ?? null,
       });
     }
@@ -458,7 +458,7 @@ export class OrgCatalogService {
     const view = await this.pluginInstaller.install(orgId, actor, itemId, version, body, opts);
     return {
       status: 201,
-      installed: { itemId, version, pluginInstallId: view.id },
+      installed: { itemId, version, pluginInstallId: view?.id ?? null },
       install: view,
     };
   }
@@ -482,7 +482,7 @@ export class OrgCatalogService {
       .select("id")
       .where("org_id", "=", orgId)
       .where("item_id", "=", itemId)
-      .where("status", "in", [...LIVE_INSTALL_STATUSES])
+      .where("version", "is not", null)
       .executeTakeFirst();
   }
 
@@ -559,12 +559,12 @@ export class OrgCatalogService {
     const row = await this.db
       .selectFrom("plugin_installs as a")
       .innerJoin("catalog_items as i", "i.id", "a.item_id")
-      .select(["i.scope", "i.builtin", "a.status"])
+      .select(["i.scope", "i.builtin", "a.version"])
       .where("a.id", "=", installId)
       .where("a.org_id", "=", orgId)
       .executeTakeFirst();
     // A failed or stuck install is cleaned up whatever the scope (it is not on anyway)
-    const live = row?.status === "installed";
+    const live = row?.version != null;
     if (row !== undefined && live && !switchable(row)) {
       throw new ApiError(
         "plugin.scope_locked",

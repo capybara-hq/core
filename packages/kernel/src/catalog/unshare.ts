@@ -14,7 +14,6 @@ import {
   pluginFactsOf,
   switchOf,
 } from "./component-state.js";
-import { LIVE_INSTALL_STATUSES } from "./install-status.js";
 import type { PluginScope } from "./scope.js";
 import { writeScope } from "./scope-writer.js";
 
@@ -45,7 +44,7 @@ export async function narrowItemOnUnshare(
         .selectFrom("plugin_installs")
         .select("org_id")
         .where("item_id", "=", item.id)
-        .where("status", "in", [...LIVE_INSTALL_STATUSES])
+        .where("version", "is not", null)
         .execute();
       const switches = await db
         .selectFrom("catalog_item_org_switches")

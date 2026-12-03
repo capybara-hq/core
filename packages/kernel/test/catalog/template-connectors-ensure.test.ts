@@ -88,7 +88,7 @@ async function seedInstalled(itemId: string, orgId = env.orgId): Promise<void> {
       org_id: orgId,
       item_id: itemId,
       version: "1.0.0",
-      status: "installed",
+      status: "on",
       installed_by: null,
     })
     .execute();

@@ -36,15 +36,15 @@ export const AdminExtensionConfigBody = z.object({
   secretEntries: z.array(AdminExtensionSecretEntry).max(200).optional(),
 });
 
-export const EXTENSION_ORG_COUNT_PAGE_SIZE = 50;
+export const EXTENSION_ORG_COUNT_PAGE_SIZE = 20;
 
 export const AdminExtensionOrgCountsQuery = z
   .object({
     names: z
       .string()
       .regex(
-        /^[a-z0-9][a-z0-9_-]{0,63}(,[a-z0-9][a-z0-9_-]{0,63}){0,49}$/,
-        "Pass one to 50 comma-separated extension names",
+        /^[a-z0-9][a-z0-9_-]{0,63}(,[a-z0-9][a-z0-9_-]{0,63}){0,19}$/,
+        "Pass one to 20 comma-separated extension names",
       ),
   })
   .strict();

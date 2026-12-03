@@ -169,7 +169,23 @@ export class ScopeWriter {
   /** Persist the scope and its named list together after platform confirmation. */
   @Transactional({ propagation: "mandatory" })
   async replaceScope(change: ScopeListChange): Promise<void> {
-    await writeScope(this.kdb.db, change);
+    const db = this.kdb.db;
+    // org-filter: the platform scope change captures every previously listed organization.
+    const previousOrgs =
+      change.kind === "connector_template"
+        ? (
+            await db
+              .selectFrom("component_scope_orgs")
+              .select("org_id")
+              .where("kind", "=", change.kind)
+              .where("component_id", "=", change.id)
+              .execute()
+          ).map((row) => row.org_id)
+        : [];
+    await writeScope(db, change);
+    if (change.kind === "connector_template") {
+      await this.oweConnectorTemplate(change.id, { previousOrgs });
+    }
   }
 
   /** Persist deployment enablement after platform confirmation. */
@@ -181,6 +197,7 @@ export class ScopeWriter {
       .set({ disabled, updated_at: sql<Date>`now()` })
       .where("id", "=", subject.id)
       .execute();
+    if (subject.kind === "connector_template") await this.oweConnectorTemplate(subject.id, {});
   }
 
   /** Store local intent under the caller's transaction and org lock. */
@@ -224,6 +241,24 @@ export class ScopeWriter {
       await oweEffectWork(this.outbox, db, { itemIds: [subject.id], orgId, previousOrgs: [orgId] });
     } else {
       await writeComponentSwitch(db, { kind: subject.kind, id: subject.id }, orgId, enabled, actor);
+      if (subject.kind === "connector_template") {
+        await this.oweConnectorTemplate(subject.id, { orgId, previousOrgs: [orgId] });
+      }
+    }
+  }
+
+  private async oweConnectorTemplate(
+    id: string,
+    scope: { orgId?: string; previousOrgs?: readonly string[] },
+  ): Promise<void> {
+    const db = this.kdb.db;
+    const template = await db
+      .selectFrom("platform_connector_templates")
+      .select("catalog_item_id")
+      .where("id", "=", id)
+      .executeTakeFirst();
+    if (template) {
+      await oweEffectWork(this.outbox, db, { itemIds: [template.catalog_item_id], ...scope });
     }
   }
 }

@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { getQueueToken } from "@nestjs/bullmq";
 import type { Queue } from "bullmq";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { LIVE_INSTALL_STATUSES } from "../../src/catalog/install-status.js";
 import { orgUsable } from "../../src/catalog/org-intent.js";
 import { PluginInstaller } from "../../src/catalog/plugin-install.js";
 import { ScopeNoLongerWanted, ScopeStillWanted } from "../../src/catalog/scope-state.js";
@@ -16,6 +15,7 @@ import { usableSkills } from "../../src/skills/usable.js";
 import { createOrg, enableConnectorExtensions, waitFor } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
 import {
+  effectFailure,
   importDeployedPlugin,
   type OrgEnv,
   resetOrgCatalog,
@@ -65,7 +65,7 @@ async function liveOrgs(itemId: string): Promise<string[]> {
     .selectFrom("plugin_installs")
     .select("org_id")
     .where("item_id", "=", itemId)
-    .where("status", "in", [...LIVE_INSTALL_STATUSES])
+    .where("version", "is not", null)
     .execute();
   return rows.map((r) => r.org_id).sort();
 }
@@ -106,8 +106,9 @@ async function waitForLiveInEveryOrg(itemId: string): Promise<string[]> {
         .where("queue", "=", PLUGIN_EFFECT_QUEUE)
         .execute(),
       failures: await env.db
-        .selectFrom("plugin_scope_sync_failures")
-        .selectAll()
+        .selectFrom("plugin_installs")
+        .select(["org_id", "error"])
+        .where("status", "=", "install_failed")
         .where("item_id", "=", itemId)
         .execute(),
       installs: await env.db
@@ -384,12 +385,13 @@ describe("plugin scope sync", () => {
     expect(failed).toHaveLength(1);
     expect(failed[0]?.detail).toMatchObject({ code: "connector.kind_unavailable" });
     const open = await env.db
-      .selectFrom("plugin_scope_sync_failures")
-      .select("code")
+      .selectFrom("plugin_installs")
+      .select("error")
+      .where("status", "=", "install_failed")
       .where("item_id", "=", itemId)
       .where("org_id", "=", lacking)
       .execute();
-    expect(open).toEqual([{ code: "connector.kind_unavailable" }]);
+    expect(open).toMatchObject([{ error: { code: "connector.kind_unavailable" } }]);
     expect(await liveOrgs(itemId)).not.toContain(lacking);
   });
 
@@ -480,7 +482,7 @@ describe("plugin scope sync", () => {
       .where("item_id", "=", depId)
       .where("org_id", "=", env.orgId)
       .execute();
-    expect(after).toEqual([{ id: depInstall.id, status: "installed" }]);
+    expect(after).toEqual([{ id: depInstall.id, status: "on" }]);
     expect((await usableSkills(env.db, env.orgId)).map((x) => x.name)).toContain("dep-kept-skill");
     // the sync leaves it as it is (no reinstall)
     expect(await sync().syncPair(depId, env.orgId)).toBe("unchanged");
@@ -661,8 +663,9 @@ describe("plugin scope sync", () => {
         id: failedId,
         org_id: env.orgId,
         item_id: itemId,
-        version: "1.0.0",
-        status: "failed",
+        version: null,
+        status: "install_failed",
+        error: effectFailure("install"),
         installed_by: env.bossId,
       })
       .execute();

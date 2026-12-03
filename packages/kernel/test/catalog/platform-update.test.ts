@@ -28,6 +28,7 @@ import { SKILL_MD } from "../skills/zip.js";
 import {
   auditActions,
   configureConnector,
+  effectFailure,
   importPlugin,
   legacyCopies,
   MCP_TOKEN,
@@ -652,68 +653,45 @@ describe("platform plugin update (spec §7)", () => {
     expect(await read()).toMatchObject({ platformVersion: "1.1.0" });
   });
 
-  it("installs still installing move with the update; an install finishing after an update records the platform version", async () => {
+  it("moves the applied version without giving a failed setup an applied version", async () => {
     const item = await seedPlugin(env, { name: "memo", skills: ["memo"], templates: false });
-    for (const v of ["1.1.0", "1.2.0"]) {
-      await seedPlugin(env, {
-        name: "memo",
-        addTo: item,
-        version: v,
-        skills: ["memo"],
-        templates: false,
-      });
-    }
-    const versions = async () =>
-      (
-        await env.db
-          .selectFrom("plugin_installs")
-          .select(["org_id", "version", "status"])
-          .where("item_id", "=", item)
-          .orderBy("status")
-          .execute()
-      ).map((r) => `${r.org_id === env.orgId ? "org1" : "org2"}:${r.version}:${r.status}`);
+    await seedPlugin(env, {
+      name: "memo",
+      addTo: item,
+      version: "1.1.0",
+      skills: ["memo"],
+      templates: false,
+    });
     await env.db
       .insertInto("plugin_installs")
       .values([
-        {
-          id: randomUUID(),
-          org_id: env.orgId,
-          item_id: item,
-          version: "1.0.0",
-          status: "installing",
-        },
+        { id: randomUUID(), org_id: env.orgId, item_id: item, version: "1.0.0", status: "on" },
         {
           id: randomUUID(),
           org_id: org2,
           item_id: item,
-          version: "1.0.0",
-          status: "installed",
+          version: null,
+          status: "install_failed",
+          error: effectFailure("install", "internal", "prior failure"),
         },
       ])
       .execute();
     await updateTo(item, "1.1.0");
-    expect(await versions()).toEqual(["org2:1.1.0:installed", "org1:1.1.0:installing"]);
-
-    // an install planned at 1.1.0 while the platform moves to 1.2.0 before it is marked installed
-    await env.db.deleteFrom("plugin_installs").where("item_id", "=", item).execute();
-    const installer = env.k.app.get(PluginInstaller) as unknown as {
-      markInstalled: (...a: unknown[]) => Promise<void>;
-    };
-    const mark = installer.markInstalled;
-    const spy = vi.spyOn(installer, "markInstalled").mockImplementation(async (...a) => {
-      await env.db
-        .updateTable("catalog_items")
-        .set({ platform_synced_version: "1.2.0" })
-        .where("id", "=", item)
-        .execute();
-      return mark.apply(installer, a);
-    });
-    try {
-      await installIn(env.orgId, item);
-    } finally {
-      spy.mockRestore();
-    }
-    expect(await versions()).toEqual(["org1:1.2.0:installed"]);
+    const rows = await env.db
+      .selectFrom("plugin_installs")
+      .select(["org_id", "version", "status", "error"])
+      .where("item_id", "=", item)
+      .orderBy("version")
+      .execute();
+    expect(rows).toMatchObject([
+      { org_id: env.orgId, version: "1.1.0" },
+      {
+        org_id: org2,
+        version: null,
+        status: "install_failed",
+        error: { message: "prior failure" },
+      },
+    ]);
   });
 
   it("a stale diffHash is 409 plugin.upgrade_stale and nothing changes", async () => {
@@ -999,7 +977,7 @@ describe("platform plugin update: the extension (fix round 1)", () => {
         .select(["id", "version", "status"])
         .where("item_id", "=", item)
         .execute(),
-    ).toEqual([{ id: installId, version: "2.0.0", status: "installed" }]);
+    ).toEqual([{ id: installId, version: "2.0.0", status: "on" }]);
   });
 
   it("adds an extension the deployment does not run (installed and enabled; approval flagged); a failure afterwards disables and uninstalls it again", async () => {
@@ -1138,7 +1116,7 @@ describe("platform plugin update: storage, dependencies, missing connectors (fix
           .where("c.kind", "=", "plugin")
           .where("d.item_id", "=", dep)
           .where("d.org_id", "=", env.orgId)
-          .where("d.status", "=", "installed")
+          .where("d.version", "is not", null)
           .executeTakeFirst(),
       20_000,
       "dep-a installed by the scope sync and recorded on app's install",
@@ -1432,14 +1410,14 @@ describe("platform plugin update: template connectors (plugin pages spec §5.2.3
     expect(first.scopeInstalls).toEqual([{ orgId: org2, orgName: "Beta" }]);
     // the scope sync's last attempt there failed: listed as failing, with its message
     await env.db
-      .insertInto("plugin_scope_sync_failures")
+      .insertInto("plugin_installs")
       .values({
         item_id: item,
         org_id: org2,
-        op: "install",
-        code: "internal",
-        message: "boom",
-        failed_at: new Date(),
+        id: randomUUID(),
+        version: null,
+        status: "install_failed",
+        error: effectFailure("install", "internal", "boom"),
       })
       .execute();
     const p = await previewOk(item, "1.1.0");
@@ -1449,8 +1427,9 @@ describe("platform plugin update: template connectors (plugin pages spec §5.2.3
     expect(p.diffHash).not.toBe(first.diffHash);
     // the message is shown only: another one leaves the hash as it was
     await env.db
-      .updateTable("plugin_scope_sync_failures")
-      .set({ message: "bang" })
+      .updateTable("plugin_installs")
+      .set({ error: effectFailure("install", "internal", "bang") })
+      .where("org_id", "=", org2)
       .where("item_id", "=", item)
       .execute();
     expect((await previewOk(item, "1.1.0")).diffHash).toBe(p.diffHash);
@@ -1594,14 +1573,14 @@ describe("platform plugin update: template connectors (plugin pages spec §5.2.3
       .execute();
     await setScope(env, item, "named", [env.orgId, org2]);
     await env.db
-      .insertInto("plugin_scope_sync_failures")
+      .insertInto("plugin_installs")
       .values({
         item_id: item,
         org_id: org2,
-        op: "install",
-        code: "internal",
-        message: "secret detail of Beta",
-        failed_at: new Date(),
+        id: randomUUID(),
+        version: null,
+        status: "install_failed",
+        error: effectFailure("install", "internal", "secret detail of Beta"),
       })
       .execute();
     const updater = env.k.app.get(PlatformPluginUpdater);

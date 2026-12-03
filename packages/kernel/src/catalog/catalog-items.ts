@@ -672,7 +672,7 @@ export async function countInstalls(
     .innerJoin("orgs as org", "org.id", "install.org_id")
     .select(["install.item_id", (eb) => eb.fn.count<string>("install.org_id").distinct().as("n")])
     .where("install.item_id", "in", itemIds)
-    .where("install.status", "=", "installed")
+    .where("install.version", "is not", null)
     .where("org.deleted_at", "is", null)
     .groupBy("install.item_id")
     .execute();

@@ -954,7 +954,7 @@ export interface OrgCatalogDetail {
 export interface UninstallPreview {
   installId: string;
   name: string;
-  version: string;
+  version: string | null;
   components: { kind: ComponentKind; ref: string; created: boolean }[];
   kept: { kind: ComponentKind; ref: string; reason: KeptReason }[];
   agents: { id: string; name: string; uses: { kind: ComponentKind; ref: string }[] }[];
@@ -1026,16 +1026,23 @@ export type ComponentKind =
   | "theme";
 
 /** An installed plugin (kernel `PluginInstallView`). */
+export type PluginEffectOperation = "install" | "update" | "uninstall" | "dependencies";
+
 export interface PluginInstall {
   id: string;
   itemId: string;
   name: string;
-  version: string;
-  status: "installing" | "installed" | "failed" | "uninstalling";
+  version: string | null;
+  status: "on" | "install_failed";
   installedBy: string | null;
   installedAt: string;
-  /** The failed install's step and code, or the last failed upgrade's (the install stays installed). */
-  error: { step: string; code: string } | null;
+  error: {
+    generation: string;
+    operation: PluginEffectOperation;
+    code: string;
+    message: string;
+    attemptedAt: string;
+  } | null;
   /** `dropped`: an upgrade removed it from the plugin but kept it because something still uses it. */
   components: {
     kind: ComponentKind;

@@ -595,10 +595,12 @@ describe("org extension HTTP", () => {
         url: "/api/v1/admin/extensions/counts/orgs?names=orgcfg",
       });
       expect(counts.statusCode, counts.body).toBe(200);
-      expect(counts.json()).toEqual({ counts: [{ name: "orgcfg", enabledOrgs: 1 }] });
+      expect(counts.json()).toEqual({
+        counts: [{ name: "orgcfg", enabledOrgs: 1, orgsNeedingConfig: 1 }],
+      });
       const tooMany = await root({
         method: "GET",
-        url: `/api/v1/admin/extensions/counts/orgs?names=${Array(51).fill("orgcfg").join(",")}`,
+        url: `/api/v1/admin/extensions/counts/orgs?names=${Array(21).fill("orgcfg").join(",")}`,
       });
       expect(tooMany.statusCode).toBe(400);
     });

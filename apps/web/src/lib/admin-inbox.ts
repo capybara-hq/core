@@ -9,7 +9,7 @@ import type { CatalogItem, CatalogRequest, LocalizedName } from "./catalog";
 export interface ScopeSyncFailure {
   item: { id: string; name: string; displayName: LocalizedName | null };
   org: { id: string; name: string };
-  op: "install" | "uninstall" | "dependencies";
+  op: "install" | "update" | "uninstall" | "dependencies";
   code: string;
   message: string;
   failedAt: string;

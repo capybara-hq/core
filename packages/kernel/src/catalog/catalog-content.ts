@@ -323,9 +323,9 @@ export type OrgInstallInput = PluginInstallInput;
 /** Install result: 201 installed. */
 export interface OrgInstallResult {
   status: 201;
-  installed: { itemId: string; version: string; pluginInstallId: string };
+  installed: { itemId: string; version: string; pluginInstallId: string | null };
   /** The install view (its components, dependency installs included). */
-  install: PluginInstallView;
+  install: PluginInstallView | null;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

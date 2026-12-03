@@ -143,7 +143,7 @@ const liveIn = async (itemId: string) =>
       .selectFrom("plugin_installs")
       .select("org_id")
       .where("item_id", "=", itemId)
-      .where("status", "in", ["installing", "installed"])
+      .where("version", "is not", null)
       .orderBy("org_id")
       .execute()
   ).map((r) => r.org_id);
@@ -326,7 +326,7 @@ describe("owner updates without an extension", () => {
             .select("version")
             .where("item_id", "=", itemId)
             .where("org_id", "=", orgA)
-            .where("status", "=", "installed")
+            .where("version", "is not", null)
             .executeTakeFirst()
         )?.version === "2.0.0",
       30_000,
@@ -362,7 +362,7 @@ describe("owner updates without an extension", () => {
             .selectFrom("plugin_installs")
             .select("org_id")
             .where("item_id", "=", itemId)
-            .where("status", "=", "installed")
+            .where("version", "is not", null)
             .execute()
         ).length === 2,
       30_000,

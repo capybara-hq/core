@@ -50,6 +50,21 @@ For rollback, stop the new roles and other writers, restore the pre-upgrade dump
 start the previous images. The retained column contains the pre-upgrade snapshot and
 does not track changes after the upgrade.
 
+### Plugin effect delivery
+
+`0231_plugin_effect_work.sql` requires the same maintenance window and split-role
+connections as the organization extension switch migration. Stop all kernel roles
+and any other writers, take a full PostgreSQL dump, then run `capybara migrate` with
+`CAPYBARA_DB__MIGRATION_URL` as `capybara_owner`. Start the new images with
+`capybara_runtime`, the existing `cap_ext_*` extension logins, and `db.rls=enforce`.
+
+The migration consolidates install ownership and records the latest setup failure.
+It re-owes affected pairs from PostgreSQL intent and ownership, including work
+previously sent to the old Redis queue, and removes the old pending outbox entries.
+Keep the existing Redis service and object storage. The new worker consumes the
+plugin effect queue. For rollback, stop the new roles, restore the pre-upgrade
+database dump, and start the previous images.
+
 ### PostgreSQL runtime connections
 
 The kernel overrides PostgreSQL's server setting with `jit=off` for its runtime pool connections.

@@ -3,7 +3,6 @@ import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CatalogScopeService } from "../../src/catalog/catalog-scope.service.js";
 import { PLUGIN_EFFECT_JOB, PLUGIN_EFFECT_QUEUE } from "../../src/catalog/effect-work.js";
-import { LIVE_INSTALL_STATUSES } from "../../src/catalog/install-status.js";
 import { PlatformComponents } from "../../src/catalog/platform-components.js";
 import type { PlatformUpdatePreview } from "../../src/catalog/plugin-upgrade.js";
 import { PluginScopeSync } from "../../src/catalog/scope-sync.js";
@@ -218,7 +217,7 @@ async function liveOrgs(itemId: string): Promise<string[]> {
     .selectFrom("plugin_installs")
     .select("org_id")
     .where("item_id", "=", itemId)
-    .where("status", "in", [...LIVE_INSTALL_STATUSES])
+    .where("version", "is not", null)
     .execute();
   return rows.map((r) => r.org_id).sort();
 }
@@ -689,6 +688,53 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
       "installed in every org once loaded",
     );
     expect(await owed()).toEqual([]);
+  });
+
+  it("owes no work for an unrelated optional item and rolls effect work back with the intent", async () => {
+    const itemId = await seedPlugin(env, { name: "owed-optional", skills: [] });
+    const sync = env.k.app.get(PluginScopeSync);
+    const tx = env.k.app.get(TransactionHost);
+    failing = true;
+    await tx.run(() => sync.enqueueItem(itemId));
+    expect(await owed()).toEqual([]);
+    await expect(
+      tx.run(async () => {
+        await sync.enqueueItem(itemId, [env.orgId]);
+        throw new Error("roll back effect generation");
+      }),
+    ).rejects.toThrow("roll back effect generation");
+    expect(await owed()).toEqual([]);
+    expect(
+      await env.db
+        .selectFrom("plugin_effect_work")
+        .select("generation")
+        .where("item_id", "=", itemId)
+        .execute(),
+    ).toEqual([]);
+  });
+
+  it("fences a stale generation and owes both previous and current named members", async () => {
+    const itemId = await seedPlugin(env, { name: "owed-generation", skills: [] });
+    const sync = env.k.app.get(PluginScopeSync);
+    const tx = env.k.app.get(TransactionHost);
+    failing = true;
+    await setScope(env, itemId, "named", [env.orgId]);
+    await tx.run(() => sync.enqueueItem(itemId));
+    const [first] = await owed();
+    if (!first) throw new Error("fixture owed no effect");
+    await setScope(env, itemId, "named", [orgB]);
+    await tx.run(() => sync.enqueueItem(itemId, [env.orgId]));
+    const jobs = (await owed()).filter((row) => row.job_id !== first.job_id);
+    expect(jobs).toEqual(pairJobs(itemId, [env.orgId, orgB]));
+    await sync.process({ kind: "chunk", itemId, orgIds: [env.orgId] }, first.job_id);
+    expect(await liveOrgs(itemId)).toEqual([]);
+    const pending = await env.db
+      .selectFrom("plugin_effect_work")
+      .select(["state", "generation"])
+      .where("item_id", "=", itemId)
+      .where("org_id", "=", env.orgId)
+      .executeTakeFirstOrThrow();
+    expect(pending).toEqual({ state: "pending", generation: "2" });
   });
 
   it("re-owes a stale pending generation without writing a second outbox row", async () => {

@@ -216,7 +216,7 @@ async function installPlugin(name: string): Promise<void> {
       org_id: orgId,
       item_id: itemId,
       version: "1.0.0",
-      status: "installed",
+      status: "on",
     })
     .execute();
 }

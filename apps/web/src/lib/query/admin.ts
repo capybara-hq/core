@@ -234,7 +234,7 @@ export const adminExtensionsQuery = () =>
 
 export const adminExtensionOrgCountsQuery = (names: string[]) =>
   defineQuery({
-    key: [...d().extensions(), "org-counts", names],
+    key: d().extensionOrgCounts(names),
     fn: ({ signal }) => extensionOrgCounts(names, signal),
     freshness: "deployment",
   });

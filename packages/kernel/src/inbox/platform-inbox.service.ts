@@ -2,7 +2,6 @@ import type { LocalizedName } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { type CatalogItemView, CatalogService } from "../catalog/catalog.service.js";
-import { LIVE_INSTALL_STATUSES } from "../catalog/install-status.js";
 import { CatalogRequestsService, type CatalogRequestView } from "../catalog/requests.service.js";
 import type { ScopeSyncOp } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
@@ -330,25 +329,12 @@ export class PlatformInboxService {
    */
   private failureRows() {
     return this.kdb.db
-      .selectFrom("plugin_scope_sync_failures as f")
+      .selectFrom("plugin_installs as f")
       .innerJoin("catalog_items as i", "i.id", "f.item_id")
       .innerJoin("orgs as o", "o.id", "f.org_id")
       .where("i.deleted_at", "is", null)
       .where("o.deleted_at", "is", null)
-      .where((eb) => {
-        const live = eb.exists(
-          eb
-            .selectFrom("plugin_installs as p")
-            .select("p.id")
-            .whereRef("p.org_id", "=", "f.org_id")
-            .whereRef("p.item_id", "=", "f.item_id")
-            .where("p.status", "in", [...LIVE_INSTALL_STATUSES]),
-        );
-        return eb.or([
-          eb.and([eb("f.op", "=", "install"), eb.not(live)]),
-          eb.and([eb("f.op", "in", ["uninstall", "dependencies"]), live]),
-        ]);
-      });
+      .where("f.status", "=", "install_failed");
   }
 
   private async countScopeSyncFailures(): Promise<number> {
@@ -367,24 +353,27 @@ export class PlatformInboxService {
         "i.display_name",
         "f.org_id",
         "o.name as org_name",
-        "f.op",
-        "f.code",
-        "f.message",
-        "f.failed_at",
+        "f.error",
       ])
-      .orderBy("f.failed_at", "desc")
+      .orderBy(sql`(f.error->>'attemptedAt')::timestamptz`, "desc")
       .orderBy("f.item_id")
       .orderBy("f.org_id")
       .limit(SCOPE_SYNC_FAILURES_LIST_MAX)
       .execute();
-    return rows.map((r) => ({
-      item: { id: r.item_id, name: r.item_name, displayName: r.display_name },
-      org: { id: r.org_id, name: r.org_name },
-      op: r.op,
-      code: r.code,
-      message: r.message,
-      failedAt: r.failed_at.toISOString(),
-    }));
+    return rows.flatMap((r) =>
+      r.error === null
+        ? []
+        : [
+            {
+              item: { id: r.item_id, name: r.item_name, displayName: r.display_name },
+              org: { id: r.org_id, name: r.org_name },
+              op: r.error.operation,
+              code: r.error.code,
+              message: r.error.message,
+              failedAt: r.error.attemptedAt,
+            },
+          ],
+    );
   }
 }
 

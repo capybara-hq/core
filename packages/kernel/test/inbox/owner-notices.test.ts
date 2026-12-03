@@ -94,7 +94,7 @@ async function syncedIn(itemId: string, orgs: string[]): Promise<void> {
         .select("org_id")
         .where("item_id", "=", itemId)
         .where("org_id", "in", orgs)
-        .where("status", "=", "installed")
+        .where("version", "is not", null)
         .execute();
       return rows.length === orgs.length;
     },

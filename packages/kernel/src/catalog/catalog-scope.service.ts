@@ -34,7 +34,6 @@ import {
   switchOf,
   themeIdClashes,
 } from "./component-state.js";
-import { LIVE_INSTALL_STATUSES } from "./install-status.js";
 import { orgUsable } from "./org-intent.js";
 import {
   assertOwnerListed,
@@ -659,7 +658,7 @@ export class CatalogScopeService {
       .selectFrom("plugin_installs")
       .select(["id", "org_id"])
       .where("item_id", "=", item.id)
-      .where("status", "in", [...LIVE_INSTALL_STATUSES])
+      .where("version", "is not", null)
       .execute();
     const live = new Map(installs.map((install) => [install.org_id, install.id]));
     const affected: ScopePreview["affected"] = [];

@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import type { PluginManifest } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
-import type { KernelSchemaDb, ScopeSyncOp } from "../db/kernel-schema.js";
+import type { KernelSchemaDb, PluginEffectError, ScopeSyncOp } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
@@ -13,13 +14,13 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { OrgLock } from "../orgs/org-lock.js";
 import {
   type EffectJob,
   effectGeneration,
   oweEffectWork,
   recoverEffectWork,
 } from "./effect-work.js";
-import { LIVE_INSTALL_STATUSES } from "./install-status.js";
 import { isUsable } from "./ownership.js";
 import { type InstallPlan, PluginInstaller } from "./plugin-install.js";
 import {
@@ -28,14 +29,14 @@ import {
   ScopeStillWanted,
   wantedByScope,
 } from "./scope-state.js";
-import { TemplateConnectorEnsurer } from "./template-connector-ensure.js";
+import { oweTemplateConnectors } from "./template-connector-jobs.js";
 
 /** What a convergence attempt for one affected pair did. */
 export type ScopeSyncResult = "installed" | "removed" | "unchanged" | "deferred";
 
-type ScopeAttempt = {
-  failure?: { op: ScopeSyncOp; code: string; message: string };
-};
+type ScopeAttempt = { failure?: { op: ScopeSyncOp; code: string }; intentOnly?: boolean };
+class SupersededEffect extends Error {}
+class FailedEffect extends Error {}
 
 /** How long one org's pairs wait for each other (an install can take a while). */
 const ORG_LOCK_TTL_MS = 60_000;
@@ -48,15 +49,11 @@ export { PLUGIN_EFFECT_QUEUE } from "./effect-work.js";
 export class PluginScopeSync {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
-    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "addMany">,
+    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
     @Inject(PluginInstaller) private readonly installer: PluginInstaller,
-    @Inject(TemplateConnectorEnsurer)
-    private readonly templateConnectors: Pick<
-      TemplateConnectorEnsurer,
-      "ensureTemplateConnectorsIn"
-    >,
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
     @Inject(EffectiveConfigs) private readonly effective: Pick<EffectiveConfigs, "get">,
+    @Inject(OrgLock) private readonly orgLock: OrgLock,
     @Inject(LockService) private readonly locks: LockService,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
@@ -119,17 +116,90 @@ export class PluginScopeSync {
         waitMs: ORG_LOCK_WAIT_MS,
         ...(signal !== undefined && { signal }),
       },
-      () =>
+      ({ lost }) =>
         withOrgScope(orgId, async () => {
           if (generation !== undefined && !(await this.current(itemId, orgId, generation))) {
             return "unchanged";
           }
           const attempt: ScopeAttempt = {};
-          const result = await this.syncLocked(itemId, orgId, attempt);
-          if (result !== "deferred") await this.settle(itemId, orgId, attempt, generation);
-          return result;
+          try {
+            return await this.apply(itemId, orgId, attempt, lost, generation);
+          } catch (error) {
+            if (error instanceof SupersededEffect) return "unchanged";
+            if (!(error instanceof FailedEffect) || !attempt.failure) throw error;
+            lost.throwIfAborted();
+            await this.settleFailure(itemId, orgId, attempt.failure, generation);
+            return "unchanged";
+          }
         }),
     );
+  }
+
+  @Transactional()
+  private async apply(
+    itemId: string,
+    orgId: string,
+    attempt: ScopeAttempt,
+    lost: AbortSignal,
+    generation?: string,
+  ): Promise<ScopeSyncResult> {
+    if (generation !== undefined && !(await this.current(itemId, orgId, generation))) {
+      return "unchanged";
+    }
+    const org = await this.orgLock.tryLock(orgId);
+    if (generation !== undefined && !(await this.current(itemId, orgId, generation))) {
+      return "unchanged";
+    }
+    lost.throwIfAborted();
+    const result = org ? await this.syncLocked(itemId, orgId, attempt) : "unchanged";
+    lost.throwIfAborted();
+    if (attempt.failure) throw new FailedEffect();
+    if (result === "deferred") return result;
+    if (!(await this.settleGeneration(itemId, orgId, generation))) {
+      throw new SupersededEffect();
+    }
+    await this.db
+      .updateTable("plugin_installs")
+      .set({ status: "on", error: null })
+      .where("item_id", "=", itemId)
+      .where("org_id", "=", orgId)
+      .where("version", "is not", null)
+      .where("status", "=", "install_failed")
+      .execute();
+    if (attempt.intentOnly) {
+      await this.db
+        .deleteFrom("plugin_installs")
+        .where("item_id", "=", itemId)
+        .where("org_id", "=", orgId)
+        .where("version", "is", null)
+        .where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("plugin_install_components")
+                .select("install_id")
+                .whereRef("install_id", "=", "plugin_installs.id"),
+            ),
+          ),
+        )
+        .execute();
+    }
+    await this.db
+      .deleteFrom("plugin_effect_work")
+      .where("item_id", "=", itemId)
+      .where("org_id", "=", orgId)
+      .where("state", "=", "settled")
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("catalog_items")
+            .select("id")
+            .where("id", "=", itemId)
+            .where("deleted_at", "is not", null),
+        ),
+      )
+      .execute();
+    return result;
   }
 
   private async current(itemId: string, orgId: string, generation: string): Promise<boolean> {
@@ -145,35 +215,22 @@ export class PluginScopeSync {
     );
   }
 
-  @Transactional()
-  private async settle(
+  private async settleGeneration(
     itemId: string,
     orgId: string,
-    attempt: ScopeAttempt,
     generation?: string,
-  ): Promise<void> {
-    if (generation !== undefined) {
-      const row = await this.db
-        .updateTable("plugin_effect_work")
-        .set({ state: "settled", updated_at: new Date() })
-        .where("item_id", "=", itemId)
-        .where("org_id", "=", orgId)
-        .where("generation", "=", generation)
-        .where("state", "=", "pending")
-        .returning("generation")
-        .executeTakeFirst();
-      if (!row) return;
-    }
-    if (attempt.failure) {
-      const { op, code, message } = attempt.failure;
-      await this.recordFailure(orgId, itemId, op, code, message);
-      return;
-    }
-    await this.db
-      .deleteFrom("plugin_scope_sync_failures")
+  ): Promise<boolean> {
+    if (generation === undefined) return true;
+    const row = await this.db
+      .updateTable("plugin_effect_work")
+      .set({ state: "settled", updated_at: new Date() })
       .where("item_id", "=", itemId)
       .where("org_id", "=", orgId)
-      .execute();
+      .where("generation", "=", generation)
+      .where("state", "=", "pending")
+      .returning("generation")
+      .executeTakeFirst();
+    return row !== undefined;
   }
 
   private async syncLocked(
@@ -194,7 +251,6 @@ export class PluginScopeSync {
         "platform_synced_version",
       ])
       .where("id", "=", itemId)
-      .where("deleted_at", "is", null)
       .executeTakeFirst();
     const org = await this.db
       .selectFrom("orgs")
@@ -205,27 +261,22 @@ export class PluginScopeSync {
     if (!item || !org || item.builtin) return "unchanged";
     const live = await this.db
       .selectFrom("plugin_installs")
-      .select(["id", "status"])
+      .select(["id", "version"])
       .where("org_id", "=", orgId)
       .where("item_id", "=", itemId)
-      .where("status", "in", [...LIVE_INSTALL_STATUSES])
       .executeTakeFirst();
     const wanted = await pluginEffectsWanted(this.db, orgId, itemId);
     if (wanted) {
-      if (live) {
+      if (live?.version != null) {
         // A platform update may have added dependencies: installed here (rule 9, Task 7)
-        if (live.status === "installed") {
-          try {
-            // a dependency just installed may provide the connector kind of a template the org
-            // never got a connector from (ruling R27); nothing installed, nothing new to provide
-            if ((await this.installer.addMissingDependencies(orgId, live.id)) > 0) {
-              await this.templateConnectors.ensureTemplateConnectorsIn(orgId, undefined, {
-                via: "scope",
-              });
-            }
-          } catch (e) {
-            await this.failed(orgId, itemId, "dependencies", e, attempt);
+        try {
+          // a dependency just installed may provide the connector kind of a template the org
+          // never got a connector from (ruling R27); nothing installed, nothing new to provide
+          if ((await this.installer.addMissingDependencies(orgId, live.id)) > 0) {
+            await oweTemplateConnectors(this.outbox, this.db, orgId);
           }
+        } catch (e) {
+          this.failed(orgId, itemId, "dependencies", e, attempt);
         }
         return "unchanged";
       }
@@ -235,8 +286,16 @@ export class PluginScopeSync {
       const version = item.platform_synced_version ?? item.latest_version;
       try {
         if (!(await this.extensionReady(itemId, version))) return "deferred";
-        await this.installer.install(orgId, null, itemId, version, {}, { via: "scope" });
-        return "installed";
+        const install = await this.installer.install(
+          orgId,
+          null,
+          itemId,
+          version,
+          {},
+          { via: "scope" },
+        );
+        attempt.intentOnly = install === null;
+        return install === null ? "unchanged" : "installed";
       } catch (e) {
         // A person switched it off (or the scope changed) after this decision: the installer's
         // re-check under the org row lock refused it, nothing written
@@ -248,13 +307,12 @@ export class PluginScopeSync {
         ) {
           return "unchanged";
         }
-        await this.failed(orgId, itemId, "install", e, attempt);
+        this.failed(orgId, itemId, "install", e, attempt);
         return "unchanged";
       }
     }
-    // Wanted off: only a settled install is removed (one still installing waits for the next
-    // enqueue)
-    if (live?.status !== "installed") return "unchanged";
+    // Off intent removes applied ownership or the journal of an interrupted legacy attempt.
+    if (!live) return "unchanged";
     const deps = await this.createdDependencies(orgId, live.id);
     try {
       await this.installer.uninstall(orgId, null, live.id, { via: "scope" });
@@ -262,7 +320,7 @@ export class PluginScopeSync {
       // A person switched it on (or the scope changed, or another install came to depend on it)
       // after this decision: the installer's re-check under the org row lock refused it
       if (e instanceof ScopeStillWanted) return "unchanged";
-      await this.failed(orgId, itemId, "uninstall", e, attempt);
+      this.failed(orgId, itemId, "uninstall", e, attempt);
       return "unchanged";
     }
     // Dependency installs it took along may be wanted on by their own scope: synced again
@@ -275,7 +333,12 @@ export class PluginScopeSync {
 
   @Transactional()
   private async enqueueDependencyEffects(itemIds: string[], orgId: string): Promise<void> {
-    await oweEffectWork(this.outbox, this.db, { itemIds, orgId, previousOrgs: [orgId] });
+    await oweEffectWork(this.outbox, this.db, {
+      itemIds,
+      orgId,
+      previousOrgs: [orgId],
+      includeDependents: false,
+    });
   }
 
   /** The items of the dependency installs this install (of `orgId`) created. */
@@ -337,54 +400,66 @@ export class PluginScopeSync {
     return !(await this.effective.get(orgId, m.name)).ok;
   }
 
-  /**
-   * Logs and audits a failed install or uninstall (`plugin.scope_sync_failed`, actor null) and
-   * records it as the pair's open failure (the super admin's inbox).
-   */
-  private async failed(
+  private failed(
     orgId: string,
     itemId: string,
     op: ScopeSyncOp,
-    e: unknown,
+    error: unknown,
     attempt: ScopeAttempt,
-  ): Promise<void> {
-    const code = e instanceof ApiError ? e.code : "internal";
-    const message = e instanceof Error ? e.message : String(e);
-    this.log.warn("plugin scope sync failed", { orgId, itemId, op, code, err: e });
-    attempt.failure = { op, code, message };
+  ): void {
+    const code = error instanceof ApiError ? error.code : "internal";
+    this.log.warn("plugin effect failed", { orgId, itemId, op, code, err: error });
+    attempt.failure = { op, code };
   }
 
-  @Transactional({ propagation: "mandatory" })
-  private async recordFailure(
-    orgId: string,
+  @Transactional()
+  private async settleFailure(
     itemId: string,
-    op: ScopeSyncOp,
-    code: string,
-    message: string,
+    orgId: string,
+    failure: NonNullable<ScopeAttempt["failure"]>,
+    generation?: string,
   ): Promise<void> {
-    // The same failure again (the pair's open one: an org whose connector kind stays unavailable,
-    // synced by every later owing of the item) refreshes its time without another audit row
-    const open = await this.db
-      .selectFrom("plugin_scope_sync_failures")
-      .select(["op", "code", "message"])
+    if (!(await this.orgLock.tryLock(orgId))) return;
+    if (!(await this.settleGeneration(itemId, orgId, generation))) return;
+    const { op, code } = failure;
+    const error: PluginEffectError = {
+      generation: generation ?? "0",
+      operation: op,
+      code,
+      message: `Plugin setup could not complete the ${op} operation (${code}). Check the plugin's configuration and dependencies.`,
+      attemptedAt: new Date().toISOString(),
+    };
+    const prior = await this.db
+      .selectFrom("plugin_installs")
+      .select("error")
       .where("item_id", "=", itemId)
       .where("org_id", "=", orgId)
-      .forUpdate()
       .executeTakeFirst();
-    if (open?.op !== op || open.code !== code || open.message !== message) {
+    if (prior?.error?.operation !== op || prior.error.code !== code) {
       await audit(this.db, {
         actorAccountId: null,
         orgId,
         action: "plugin.scope_sync_failed",
         target: itemId,
-        detail: { via: "scope", op, code, message },
+        detail: { via: "scope", op, code, message: error.message },
       });
     }
-    const failure = { op, code, message, failed_at: new Date() };
     await this.db
-      .insertInto("plugin_scope_sync_failures")
-      .values({ item_id: itemId, org_id: orgId, ...failure })
-      .onConflict((oc) => oc.columns(["item_id", "org_id"]).doUpdateSet(failure))
+      .insertInto("plugin_installs")
+      .values({
+        id: randomUUID(),
+        item_id: itemId,
+        org_id: orgId,
+        version: null,
+        installed_by: null,
+        status: "install_failed",
+        error: JSON.stringify(error),
+      })
+      .onConflict((oc) =>
+        oc
+          .columns(["org_id", "item_id"])
+          .doUpdateSet({ status: "install_failed", error: JSON.stringify(error) }),
+      )
       .execute();
   }
 }

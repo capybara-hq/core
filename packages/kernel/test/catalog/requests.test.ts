@@ -360,7 +360,7 @@ describe("access: org admin -> super admin", () => {
           .select("id")
           .where("org_id", "=", env.orgId)
           .where("item_id", "=", itemId)
-          .where("status", "=", "installed")
+          .where("version", "is not", null)
           .executeTakeFirst()) !== undefined,
       20_000,
       "the scope sync installs the item",

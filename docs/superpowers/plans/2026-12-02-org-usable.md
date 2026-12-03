@@ -66,6 +66,10 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
 - [ ] Add `plugin_effect_work` with the keys, pending index and RLS from the spec. Change
   `plugin_installs.status` to `on` or `install_failed` with the specified `error` and
   applied version. Reuse the install components relation for owned resources.
+- [ ] Convert the existing install ledger and re-owe legacy queue work in A3, so the
+  new uniqueness constraint, worker and stored data take effect together. Use the
+  split-role maintenance window below with the migration owner URL. A4 contracts
+  the unused column and failure table.
 - [ ] In the writer transaction, use one set-based insert/upsert of affected pairs and one
   outbox row per returned pair through `OutboxService`. Serialize org creation and scope writes
   before selecting candidates. Reuse the current job payload fields and use
@@ -88,9 +92,8 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
 ### A4. Convert and cut over in SQL
 
 - [ ] Use the next free migration number. Drop `extension_org_configs.enabled` after the A2
-  conversion. Consolidate old applied ownership and last failure per pair. Owe pending work and retire the
-  old scope outbox rows in the same migration. Preserve config, credentials and state outside
-  the scope change. Justify destructive statements with the migration exemption comments.
+  conversion and drop `plugin_scope_sync_failures` after the A3 conversion. Preserve
+  config, credentials and state outside the scope change. Justify destructive statements with the migration exemption comments.
 - [ ] Confirm the A3 admin count bound and benchmark results before cutover.
 - [ ] Exercise inherited and fresh fixtures for interrupted effects, failure, and retained
   ownership. Run schema drift, migration and org-filter checks.

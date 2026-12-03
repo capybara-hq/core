@@ -232,14 +232,15 @@ A4 runs both migrations in the same stopped-role upgrade.
   existing source authorization permits it. A false or absent row follows the default off.
   A retired source never becomes config-declared. Keep update actor and timestamp on copied rows.
   Keep config, secrets and connector credentials.
-- For each existing effects pair, retain the install ID that owns applied effects and preserve
+- In the A3 maintenance window, for each existing effects pair, retain the install ID that owns applied effects and preserve
   its ownership rows. Map a successful install to `on`, and map a failed record or latest
   scope error to `install_failed` with the last error and any still-applied version. Use the
   newest recorded attempt for the error when there are several rows. For an interrupted
   install or uninstall, carry its recorded ownership into the surviving pair and owe work
   from current intent. Seed mismatched and unfinished pairs with the same set-based insert
   and outbox path. Retire undelivered outbox entries for the old scope queue in the migration
-  after creating their replacement work. The new worker consumes only the new queue.
+  after creating their replacement work. The new worker consumes the new queue. A4 then
+  drops the unused legacy switch column and setup failure table.
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
 
 ## Catalog module boundary

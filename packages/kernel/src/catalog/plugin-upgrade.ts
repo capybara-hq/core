@@ -25,6 +25,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { XactLock } from "../infra/database/xact-lock.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
@@ -75,7 +76,7 @@ import {
 } from "./component-state.js";
 import { credentialKey } from "./credential-key.js";
 import { refreshCatalogDependencyEdges } from "./dependency-edges.js";
-import { LIVE_INSTALL_STATUSES } from "./install-status.js";
+import { EFFECT_CANDIDATES_LOCK } from "./effect-work.js";
 import { CatalogItemLock } from "./locks.js";
 import { requireMarketplacePublisher } from "./marketplace-fetch.js";
 import { orgPluginEffectIntent } from "./org-intent.js";
@@ -411,6 +412,7 @@ export class PlatformPluginUpdater {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(XactLock) private readonly xactLock: XactLock,
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
     @Inject(CatalogItemLock) private readonly itemLock: CatalogItemLock,
     @Inject(OrgLock) private readonly orgLock: OrgLock,
@@ -898,6 +900,7 @@ export class PlatformPluginUpdater {
     if (owner !== undefined && actor === null) {
       throw new Error("an owner update needs the acting account");
     }
+    await this.xactLock.lock(EFFECT_CANDIDATES_LOCK);
     // null: the kernel itself (the bootstrap step), no super admin to re-check
     if (owner === undefined && actor !== null) await this.adminLock.lockAndAuthorize(actor);
     // The global lock order (ruling P3-50): the orgs (sorted; the acting owner org's admin
@@ -1032,9 +1035,9 @@ export class PlatformPluginUpdater {
     // current at its commit, PluginInstaller.markInstalled)
     await t
       .updateTable("plugin_installs")
-      .set({ version: diff.to.version, error: null })
+      .set({ version: diff.to.version })
       .where("item_id", "=", itemId)
-      .where("status", "in", [...LIVE_INSTALL_STATUSES])
+      .where("version", "is not", null)
       .execute();
     if (owner !== undefined) {
       // An org's version becomes its latest once applied
@@ -1151,13 +1154,7 @@ export class PlatformPluginUpdater {
     const connectorId = await this.connectors.createDeferredIn(c.orgId, null, ci, {
       auditDetail: { via: "platform_update" },
     });
-    await this.installer.recordTemplateConnectorIn(
-      c.orgId,
-      itemId,
-      connectorId,
-      c.templateId,
-      LIVE_INSTALL_STATUSES,
-    );
+    await this.installer.recordTemplateConnectorIn(c.orgId, itemId, connectorId, c.templateId);
   }
 
   /**
@@ -2084,12 +2081,13 @@ export class PlatformPluginUpdater {
         .orderBy("id")
         .execute(),
       this.db
-        .selectFrom("plugin_scope_sync_failures")
-        .select(["org_id", "message"])
+        .selectFrom("plugin_installs")
+        .select(["org_id", "error"])
+        .where("status", "=", "install_failed")
         .where("item_id", "=", item.id)
         .execute(),
     ]);
-    const failed = new Map(failures.map((r) => [r.org_id, r.message]));
+    const failed = new Map(failures.map((r) => [r.org_id, r.error?.message]));
     const on = new Set(onOrgs);
     return orgs
       .filter((o) => !on.has(o.id))
@@ -2112,7 +2110,7 @@ export class PlatformPluginUpdater {
       .select("a.org_id")
       .distinct()
       .where("a.item_id", "=", itemId)
-      .where("a.status", "in", [...LIVE_INSTALL_STATUSES])
+      .where("a.version", "is not", null)
       .where("o.deleted_at", "is", null)
       .orderBy("a.org_id")
       .execute();

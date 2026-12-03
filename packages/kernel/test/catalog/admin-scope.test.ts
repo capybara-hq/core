@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { LIVE_INSTALL_STATUSES } from "../../src/catalog/install-status.js";
 import { createOrg, enableConnectorExtensions, waitFor } from "../helpers/runs.js";
 import {
   configureConnector,
@@ -87,7 +86,7 @@ async function liveOrgs(itemId: string): Promise<string[]> {
     .selectFrom("plugin_installs")
     .select("org_id")
     .where("item_id", "=", itemId)
-    .where("status", "in", [...LIVE_INSTALL_STATUSES])
+    .where("version", "is not", null)
     .execute();
   return rows.map((r) => r.org_id).sort();
 }
@@ -453,7 +452,7 @@ describe("disable", () => {
           .select("id")
           .where("org_id", "=", env.orgId)
           .where("item_id", "=", itemId)
-          .where("status", "=", "installed")
+          .where("version", "is not", null)
           .executeTakeFirst(),
       30_000,
       "connector's plugin reinstall committed",

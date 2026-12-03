@@ -24,6 +24,7 @@ import {
   skillOf,
 } from "../../src/catalog/catalog-content.js";
 import { PLUGIN_EFFECT_QUEUE, PluginScopeSync } from "../../src/catalog/scope-sync.js";
+import type { ScopeSyncOp } from "../../src/db/kernel-schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
@@ -273,6 +274,16 @@ export async function settleScope(
 }
 
 /** Clears the catalog, installs, requests, org skills / connectors / extension enabling and audits (accounts and orgs stay). */
+export function effectFailure(operation: ScopeSyncOp, code = "internal", message = code): string {
+  return JSON.stringify({
+    operation,
+    code,
+    message,
+    generation: "1",
+    attemptedAt: new Date().toISOString(),
+  });
+}
+
 export async function resetOrgCatalog(env: OrgEnv): Promise<void> {
   // A scope change of the previous test (a share switch, an update) owed a scope sync with its
   // commit. Left running, it holds catalog_items FOR SHARE and then reads the switches while
@@ -593,13 +604,15 @@ export async function legacyCopies(
     .select(["a.id", "a.version", "i.name"])
     .where("a.org_id", "=", orgId)
     .where("a.item_id", "=", itemId)
-    .where("a.status", "=", "installed")
+    .where("a.version", "is not", null)
     .executeTakeFirstOrThrow();
+  if (a.version === null) throw new Error("Fixture install has no applied version");
+  const version = a.version;
   const v = await env.db
     .selectFrom("catalog_item_versions")
     .select(["manifest", "object_prefix", "files", "version", "source_format"])
     .where("item_id", "=", itemId)
-    .where("version", "=", a.version)
+    .where("version", "=", version)
     .executeTakeFirstOrThrow();
   const storage = env.k.app.get(StorageService);
   const record = (c: {
@@ -626,7 +639,7 @@ export async function legacyCopies(
         orgId,
         plugin: a.name,
         catalogItemId: itemId,
-        catalogVersion: a.version,
+        catalogVersion: version,
         sourceFormat: v.source_format,
       },
       t.template,
@@ -648,7 +661,7 @@ export async function legacyCopies(
           orgId,
           actor,
           { ...skillOf(files), files },
-          { catalog: { itemId, version: a.version, format: v.source_format } },
+          { catalog: { itemId, version: version, format: v.source_format } },
         ),
     );
     await record({ kind: "skill", ref: r.skill.id, created: r.created, version: r.version });

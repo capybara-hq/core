@@ -43,7 +43,12 @@ async function owePairs(outbox: Outbox, pairs: readonly Pair[]): Promise<void> {
 }
 
 type EffectMutation =
-  | { itemIds: readonly string[]; previousOrgs?: readonly string[]; orgId?: string }
+  | {
+      itemIds: readonly string[];
+      previousOrgs?: readonly string[];
+      orgId?: string;
+      includeDependents?: boolean;
+    }
   | { orgId: string };
 
 /** Selects sparse intent or ownership first. Only an all-scope root needs the org census. */
@@ -56,6 +61,7 @@ export async function oweEffectWork(
   if (itemIds?.length === 0) return;
   const previousOrgs = "itemIds" in mutation ? [...(mutation.previousOrgs ?? [])] : [];
   const orgId = mutation.orgId ?? null;
+  const includeDependents = !("itemIds" in mutation) || mutation.includeDependents !== false;
   // org-filter: deployment-wide effect candidates derived from a single committed intent graph.
   await asPlatform("Select affected plugin effect pairs", async () => {
     const { rows } = await sql<Pair>`
@@ -66,6 +72,7 @@ export async function oweEffectWork(
         SELECT edge.item_id
         FROM capybara.catalog_dependency_edges AS edge
         JOIN affected ON affected.id = edge.dependency_item_id
+        WHERE ${includeDependents}::boolean
       ), subjects AS (
         SELECT item.id, item.scope, item.owner_org_id, item.shareable, item.deleted_at
         FROM affected
@@ -86,6 +93,21 @@ export async function oweEffectWork(
         FROM capybara.catalog_item_org_switches AS choice
         JOIN subjects ON subjects.id = choice.item_id
         UNION
+        SELECT template.catalog_item_id, org.id
+        FROM capybara.platform_connector_templates AS template
+        JOIN subjects ON subjects.id = template.catalog_item_id
+        CROSS JOIN capybara.orgs AS org
+        WHERE template.scope_mode = 'own' AND template.scope = 'all'
+          AND template.deleted_at IS NULL AND NOT template.disabled
+          AND (template.owner_org_id IS NULL OR template.owner_org_id = org.id OR template.shareable)
+          AND (${orgId}::text IS NULL OR org.id = ${orgId})
+        UNION
+        SELECT template.catalog_item_id, named.org_id
+        FROM capybara.platform_connector_templates AS template
+        JOIN subjects ON subjects.id = template.catalog_item_id
+        JOIN capybara.component_scope_orgs AS named
+          ON named.kind = 'connector_template' AND named.component_id = template.id
+        UNION
         SELECT template.catalog_item_id, choice.org_id
         FROM capybara.platform_connector_templates AS template
         JOIN subjects ON subjects.id = template.catalog_item_id
@@ -95,10 +117,6 @@ export async function oweEffectWork(
         SELECT inst.item_id, inst.org_id
         FROM capybara.plugin_installs AS inst
         JOIN subjects ON subjects.id = inst.item_id
-        UNION
-        SELECT failure.item_id, failure.org_id
-        FROM capybara.plugin_scope_sync_failures AS failure
-        JOIN subjects ON subjects.id = failure.item_id
         UNION
         SELECT work.item_id, work.org_id
         FROM capybara.plugin_effect_work AS work

@@ -169,6 +169,14 @@ export function enabledExtensionsByOrg(db: KernelSchemaDb, plugins: readonly str
     );
 }
 
+/** The enabled organization totals for a bounded page of extension names. */
+export function extensionOrgCountsQuery(db: KernelSchemaDb, names: readonly string[]) {
+  return db
+    .selectFrom(enabledExtensionsByOrg(db, names).as("en"))
+    .select(["en.plugin", (eb) => eb.fn.countAll<string>().as("n")])
+    .groupBy("en.plugin");
+}
+
 /** Whether the extension has committed intent in the org. Execution checks remain at the caller. */
 export async function isExtensionEnabled(
   db: KernelSchemaDb,

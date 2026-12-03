@@ -1,13 +1,14 @@
 import { startTestPostgres } from "@capybara-hq/testing";
 import { CompiledQuery, sql } from "kysely";
 import { it } from "vitest";
+import { EXTENSION_ORG_COUNT_PAGE_SIZE } from "../../src/admin/extensions.schemas.js";
 import { initializeCatalogDependencyEdges } from "../../src/catalog/dependency-edges.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import {
-  enabledExtensionsByOrg,
   enabledExtensionsQuery,
+  extensionOrgCountsQuery,
   isExtensionEnabled,
 } from "../../src/extensions/enabled.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
@@ -73,12 +74,17 @@ it.runIf(process.env.CAPYBARA_BENCH_ORG_USABLE === "1")("measures extension inte
       console.log({ pointP95Ms: pointTimings[949], pointP99Ms: pointTimings[989] });
       await explain(enabledExtensionsQuery(typed, "bench-org-4", "bench-plugin-10").compile());
 
-      for (const n of [1, 8, 50]) {
-        const names = Array.from({ length: n }, (_, index) => `bench-plugin-${index + 1}`);
-        const counts = typed
-          .selectFrom(enabledExtensionsByOrg(typed, names).as("enabled"))
-          .select(["enabled.plugin", (eb) => eb.fn.countAll().as("count")])
-          .groupBy("enabled.plugin");
+      const names = Array.from(
+        { length: EXTENSION_ORG_COUNT_PAGE_SIZE },
+        (_, index) => `bench-plugin-${index + 1}`,
+      );
+      const counts = extensionOrgCountsQuery(typed, names);
+      for (const catalog of [500, EXTENSION_ORG_COUNT_PAGE_SIZE]) {
+        if (catalog !== 500) {
+          await sql`DELETE FROM capybara.catalog_items
+            WHERE name LIKE 'bench-plugin-%' AND NOT (name = ANY(${names}::text[]))`.execute(conn);
+          await sql`ANALYZE`.execute(conn);
+        }
         await counts.execute();
         const times: number[] = [];
         for (let run = 0; run < 7; run++) {
@@ -87,7 +93,7 @@ it.runIf(process.env.CAPYBARA_BENCH_ORG_USABLE === "1")("measures extension inte
           times.push(performance.now() - start);
         }
         times.sort((a, b) => a - b);
-        console.log({ orgs: 1000, catalog: 500, requestedNames: n, medianMs: times[3] });
+        console.log({ orgs: 1000, catalog, requestedNames: names.length, medianMs: times[3] });
         await explain(counts.compile());
       }
     });

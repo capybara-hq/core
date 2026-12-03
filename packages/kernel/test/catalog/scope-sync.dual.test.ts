@@ -181,9 +181,9 @@ describe("plugin scope sync (dual replica)", () => {
       .select(["org_id", "status"])
       .where("item_id", "=", itemId)
       .execute();
-    const live = installs.filter((r) => r.status !== "failed").map((r) => r.org_id);
+    const live = installs.filter((r) => r.status === "on").map((r) => r.org_id);
     expect(live.sort()).toEqual([...orgIds].sort());
-    expect(installs.filter((r) => r.status === "failed")).toEqual([]);
+    expect(installs.filter((r) => r.status === "install_failed")).toEqual([]);
     const failed = await db
       .selectFrom("audit_events")
       .select("action")
