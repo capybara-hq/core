@@ -39,6 +39,7 @@ import {
 import { type OwnedRef, orgsUsing } from "./ownership.js";
 import { PluginInstaller } from "./plugin-install.js";
 import { ScopeStillWanted } from "./scope-state.js";
+import { writeScope } from "./scope-writer.js";
 import { narrowComponentOnUnshare } from "./unshare.js";
 
 /**
@@ -481,7 +482,7 @@ export class OwnedItems {
    * `named` = the orgs using it, ruling P3-39; an `optional` item stays `optional`, ruling P3-40:
    * it passed the share gate already, so every org could see it, and the former owner is then an
    * ordinary org that may switch it on again), written
-   * directly rather than through the guarded scope writer (ruling P3-27); platform notice
+   * using the scope writer under the ownership transaction (ruling P3-27); platform notice
    * `ownership_transferred`, audit `catalog.ownership_transferred`, the scope sync owed with it
    * (it uninstalls the former owner's install). Otherwise -> `removed`: the soft delete of
    * `catalog.remove` ({@link CatalogService.removeIn}); an owner delete
@@ -537,7 +538,6 @@ export class OwnedItems {
         owner_org_id: null,
 
         ...(!item.shareable && { shown_to_others: false }),
-        ...(item.scope === "all" && { scope: "named" as const }),
         updated_at: now,
       })
       .where("id", "=", item.id)
@@ -545,11 +545,12 @@ export class OwnedItems {
     if (item.scope === "all") {
       // org-filter: deployment-wide rewrite of the transferred item's named list.
       await asPlatform("replace the transferred plugin's named scope", async () => {
-        await t.deleteFrom("catalog_item_scope_orgs").where("item_id", "=", item.id).execute();
-        await t
-          .insertInto("catalog_item_scope_orgs")
-          .values(others.map((o) => ({ item_id: item.id, org_id: o.id })))
-          .execute();
+        await writeScope(t, {
+          kind: "plugin",
+          id: item.id,
+          scope: "named",
+          orgs: others.map((o) => o.id),
+        });
       });
     } else {
       await t
@@ -583,11 +584,6 @@ export class OwnedItems {
       }
     }
     for (const { c, orgs } of narrow) {
-      await t
-        .updateTable(TABLE_OF[c.kind] as "platform_skills")
-        .set({ scope: "named", updated_at: now })
-        .where("id", "=", c.id)
-        .execute();
       await this.replaceComponentScope(c.kind, c.id, orgs);
       await audit(t, {
         actorAccountId: actor,
@@ -735,9 +731,6 @@ export class OwnedItems {
       .set({
         owner_org_id: null,
         ...(!c.shareable && { shown_to_others: false }),
-        ...(narrowTo !== null && {
-          scope: "named" as const,
-        }),
         updated_at: now,
       })
       .where("id", "=", id)
@@ -814,20 +807,9 @@ export class OwnedItems {
     orgs: readonly string[],
   ): Promise<void> {
     // org-filter: deployment-wide rewrite of the transferred component's named list.
-    await asPlatform("replace the transferred component's named scope", async () => {
-      const t = this.db;
-      await t
-        .deleteFrom("component_scope_orgs")
-        .where("kind", "=", kind)
-        .where("component_id", "=", id)
-        .execute();
-      if (orgs.length > 0) {
-        await t
-          .insertInto("component_scope_orgs")
-          .values(orgs.map((org_id) => ({ kind, component_id: id, org_id })))
-          .execute();
-      }
-    });
+    await asPlatform("replace the transferred component's named scope", () =>
+      writeScope(this.db, { kind, id, scopeMode: "own", scope: "named", orgs }),
+    );
   }
 
   /**

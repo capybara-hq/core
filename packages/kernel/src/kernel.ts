@@ -3,13 +3,11 @@ import type { QueryExecutorProvider } from "kysely";
 import { initializeCatalogDependencyEdges } from "./catalog/dependency-edges.js";
 import type { KernelConfig } from "./config/schema.js";
 import { extensionDbIdentity, validateExtensionCredentials } from "./db/extension-db.js";
-import { kernelDb } from "./db/kernel-schema.js";
 import { canMigrateKernel, migrate, verifyMigrations } from "./db/migrator.js";
 import { createDb } from "./db/pool.js";
 import type { PendingExtension } from "./extensions/approvals.js";
 import { ExtensionHost } from "./extensions/host.js";
-import { TransactionHost } from "./infra/database/transaction-host.js";
-import { createLogger } from "./log.js";
+import { runMigrationBackfill } from "./infra/database/kernel-db.js";
 
 /**
  * The kernel migrations directory. `src/` and `dist/` are both one level below the package root,
@@ -83,13 +81,8 @@ export async function migrateAll(
   const pool = createDb(config.db.migrationUrl ?? config.db.url, 1, undefined, {
     connectTimeoutMs,
   });
-  const txHost = new TransactionHost(pool, createLogger("error"));
   try {
-    await txHost.run(async () => {
-      const trx = txHost.current();
-      if (!trx) throw new Error("Catalog dependency backfill requires a transaction");
-      await initializeCatalogDependencyEdges(kernelDb(trx));
-    });
+    await runMigrationBackfill(pool, initializeCatalogDependencyEdges);
   } finally {
     await pool.destroy();
   }

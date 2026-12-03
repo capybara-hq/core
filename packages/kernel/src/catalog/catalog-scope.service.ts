@@ -828,28 +828,12 @@ export class CatalogScopeService {
     opts: ActorOpts,
   ): Promise<void> {
     for (const r of replaced) {
-      const table =
-        r.kind === "skill"
-          ? "platform_skills"
-          : r.kind === "agent_template"
-            ? "platform_agent_templates"
-            : r.kind === "theme"
-              ? "platform_themes"
-              : "platform_connector_templates";
-      await this.db
-        .updateTable(table as "platform_skills")
-        .set({
-          scope_mode: "follow",
-          updated_at: sql<Date>`now()` as unknown as Date,
-        })
-        .where("id", "=", r.id)
-        .where("scope_mode", "=", "own")
-        .execute();
-      await this.db
-        .deleteFrom("component_scope_orgs")
-        .where("kind", "=", r.kind)
-        .where("component_id", "=", r.id)
-        .execute();
+      await this.scopeWriter.replaceScope({
+        kind: r.kind,
+        id: r.id,
+        scopeMode: "follow",
+        orgs: [],
+      });
       await audit(this.db, {
         actorAccountId: actor,
         ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),

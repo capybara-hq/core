@@ -46,14 +46,65 @@ export async function writeComponentSwitch(
 }
 
 type ScopeListChange =
-  | { kind: "plugin"; id: string; scope: PluginScope; orgs: string[] }
-  | {
+  | { kind: "plugin"; id: string; scope: PluginScope; orgs: readonly string[] }
+  | ({
       kind: ComponentKind;
       id: string;
-      scope: PluginScope;
-      scopeMode: "own" | "follow";
-      orgs: string[];
-    };
+      orgs: readonly string[];
+    } & (
+      | { scopeMode: "own" | "follow"; scope: PluginScope }
+      | { scopeMode: "follow"; scope?: never }
+    ));
+
+/** Apply a typed scope change in the caller's transaction and under its target lock. */
+export async function writeScope(db: KernelSchemaDb, change: ScopeListChange): Promise<void> {
+  const { kind, id, scope, orgs } = change;
+  const updated_at = sql<Date>`now()`;
+  if (kind === "plugin") {
+    await db.updateTable("catalog_items").set({ scope, updated_at }).where("id", "=", id).execute();
+    // org-filter: a platform scope confirmation replaces the named list across organizations.
+    await db.deleteFrom("catalog_item_scope_orgs").where("item_id", "=", id).execute();
+    if (scope === "named" && orgs.length > 0) {
+      await db
+        .insertInto("catalog_item_scope_orgs")
+        .values(orgs.map((org_id) => ({ item_id: id, org_id })))
+        .execute();
+    }
+    return;
+  }
+  await db
+    .updateTable(COMPONENT_SCOPE_TABLE[kind])
+    .set({ ...(scope !== undefined && { scope }), scope_mode: change.scopeMode, updated_at })
+    .where("id", "=", id)
+    .execute();
+  // org-filter: a platform scope confirmation replaces the named list across organizations.
+  await db
+    .deleteFrom("component_scope_orgs")
+    .where("kind", "=", kind)
+    .where("component_id", "=", id)
+    .execute();
+  if (change.scopeMode === "own" && orgs.length > 0) {
+    await db
+      .insertInto("component_scope_orgs")
+      .values(orgs.map((org_id) => ({ kind, component_id: id, org_id })))
+      .execute();
+  }
+}
+
+/** Extend a named plugin scope under its item lock. */
+export async function addNamedPluginOrg(
+  db: KernelSchemaDb,
+  itemId: string,
+  orgId: string,
+): Promise<boolean> {
+  const inserted = await db
+    .insertInto("catalog_item_scope_orgs")
+    .values({ item_id: itemId, org_id: orgId })
+    .onConflict((oc) => oc.doNothing())
+    .returning("org_id")
+    .executeTakeFirst();
+  return inserted !== undefined;
+}
 
 type ScopeConfirmation =
   | { kind: "scope"; hash: string }
@@ -110,42 +161,7 @@ export class ScopeWriter {
   /** Persist the scope and its named list together after platform confirmation. */
   @Transactional({ propagation: "mandatory" })
   async replaceScope(change: ScopeListChange): Promise<void> {
-    const db = this.kdb.db;
-    const { kind, id, scope, orgs } = change;
-    const updated_at = sql<Date>`now()`;
-    if (kind === "plugin") {
-      await db
-        .updateTable("catalog_items")
-        .set({ scope, updated_at })
-        .where("id", "=", id)
-        .execute();
-      // org-filter: a platform scope confirmation replaces the named list across organizations.
-      await db.deleteFrom("catalog_item_scope_orgs").where("item_id", "=", id).execute();
-      if (orgs.length > 0) {
-        await db
-          .insertInto("catalog_item_scope_orgs")
-          .values(orgs.map((org_id) => ({ item_id: id, org_id })))
-          .execute();
-      }
-      return;
-    }
-    await db
-      .updateTable(COMPONENT_SCOPE_TABLE[kind])
-      .set({ scope, scope_mode: change.scopeMode, updated_at })
-      .where("id", "=", id)
-      .execute();
-    // org-filter: a platform scope confirmation replaces the named list across organizations.
-    await db
-      .deleteFrom("component_scope_orgs")
-      .where("kind", "=", kind)
-      .where("component_id", "=", id)
-      .execute();
-    if (change.scopeMode === "own" && orgs.length > 0) {
-      await db
-        .insertInto("component_scope_orgs")
-        .values(orgs.map((org_id) => ({ kind, component_id: id, org_id })))
-        .execute();
-    }
+    await writeScope(this.kdb.db, change);
   }
 
   /** Persist deployment enablement after platform confirmation. */

@@ -130,6 +130,7 @@ import { assertNameNotReserved } from "./reserved-names.js";
 import type { PluginScope } from "./scope.js";
 import { oweScopeItem } from "./scope-jobs.js";
 import { addScopeOrg } from "./scope-orgs.js";
+import { writeScope } from "./scope-writer.js";
 import { templateDescriptionText } from "./template-description.js";
 import { maxSatisfying, satisfiesRange } from "./versions.js";
 
@@ -1671,26 +1672,18 @@ export class PluginImport {
     // A new item gets the scope chosen in the review; a new version keeps the item's scope, its
     // org list and its scope version (prepare reuses the live item's id, so the id cannot tell)
     if (created) {
-      await t
-        .updateTable("catalog_items")
-        .set({
-          scope: scope.scope,
-          // an org upload: the org owns it, nobody else sees it until shared and shown (P3-16)
-          ...(owner !== undefined && {
+      if (owner !== undefined) {
+        await t
+          .updateTable("catalog_items")
+          .set({
             owner_org_id: owner.orgId,
             shareable: scope.shareable === true,
             shown_to_others: false,
-          }),
-        })
-        .where("id", "=", itemId)
-        .execute();
-      if (scope.scope === "named" && scope.orgs.length > 0) {
-        await t
-          .insertInto("catalog_item_scope_orgs")
-          .values(scope.orgs.map((org_id) => ({ item_id: itemId, org_id })))
-          .onConflict((oc) => oc.doNothing())
+          })
+          .where("id", "=", itemId)
           .execute();
       }
+      await writeScope(t, { kind: "plugin", id: itemId, scope: scope.scope, orgs: scope.orgs });
     }
     // The org requests this staging answers resolve with the confirm; on an item that existed
     // already (imported meanwhile) a `named` scope gains their orgs. An org-owned item held back by

@@ -245,6 +245,14 @@ export function orgUsable(
   )`;
 }
 
+/** Setup attempts also surface failures for an authorized direct choice with a blocked dependency. */
+export function orgPluginEffectIntent(db: KernelSchemaDb, orgId: Key, itemId: string) {
+  const direct = orgPluginDirectIntent(db, orgId).where("item.id", "=", itemId);
+  return sql<boolean>`(
+    coalesce((${direct}), false) OR ${orgUsable(db, orgId, itemId)}
+  )`;
+}
+
 /** Filter existing display rows with the same visibility projection as the catalog query. */
 export async function visibleCatalogRows<T extends { id: string }>(
   db: KernelSchemaDb,

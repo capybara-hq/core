@@ -19,6 +19,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { StorageService } from "../storage/storage.service.js";
 import { putCatalogFiles } from "./catalog-items.js";
 import { platformSkillPrefix, uniqueVersionPrefix } from "./platform-components.js";
+import { writeScope } from "./scope-writer.js";
 
 /** The kinds an org owns as rows of its own (connector templates have none). */
 export type PromotableKind = "skill" | "agent_template";
@@ -296,10 +297,13 @@ export class ComponentPromotion {
         .where("org_id", "=", row.orgId)
         .execute();
     }
-    await this.db
-      .insertInto("component_scope_orgs")
-      .values({ kind: p.kind, component_id: p.platformId, org_id: row.orgId })
-      .execute();
+    await writeScope(this.db, {
+      kind: p.kind,
+      id: p.platformId,
+      scopeMode: "own",
+      scope: "named",
+      orgs: [row.orgId],
+    });
     await audit(this.db, {
       actorAccountId: actor,
       orgId: row.orgId,

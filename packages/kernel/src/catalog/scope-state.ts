@@ -1,5 +1,5 @@
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import { orgPluginDirectIntent, orgSees, orgUsable } from "./org-intent.js";
+import { orgPluginDirectIntent, orgPluginEffectIntent, orgSees, orgUsable } from "./org-intent.js";
 
 /** Whether the item's own scope wants it on in the org, independent of dependencies. */
 export async function wantedByScope(
@@ -31,7 +31,10 @@ export async function pluginEffectsWanted(
   orgId: string,
   itemId: string,
 ): Promise<boolean> {
-  return (await wantedByScope(db, orgId, itemId)) || (await pluginUsable(db, orgId, itemId));
+  const row = await db
+    .selectNoFrom(orgPluginEffectIntent(db, orgId, itemId).as("wanted"))
+    .executeTakeFirstOrThrow();
+  return row.wanted;
 }
 
 /**

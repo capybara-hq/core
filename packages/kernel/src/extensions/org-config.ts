@@ -572,8 +572,7 @@ export class OrgExtensionConfigs {
     reason: string,
   ): Promise<boolean> {
     const t = this.db;
-    // An always-on extension (required, or its plugin is builtin) stays enabled in every org
-    if ((await alwaysOnExtensions(t)).has(plugin)) return false;
+    if (await isExtensionEnabled(t, orgId, plugin)) return false;
     const row = await extensionSwitch(t, orgId, plugin).executeTakeFirst();
     if (row?.enabled === false) return false;
     await revokeSiteGrantsOfExtension(t, { orgId, extensionName: plugin });
