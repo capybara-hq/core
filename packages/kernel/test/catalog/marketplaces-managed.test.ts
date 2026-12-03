@@ -48,6 +48,8 @@ let svc: MarketplacesService;
 
 const syncExtraFromConfig = (...args: Parameters<MarketplacesService["syncExtraFromConfig"]>) =>
   asPlatform("test marketplace startup sync", () => svc.syncExtraFromConfig(...args));
+const credentials = (id: string) =>
+  asPlatform("read deployment marketplace credentials in the test", () => svc.credentials(id));
 
 /** A git marketplace with one path entry (a skills-only plugin). */
 const marketplaceRepo = (repo: string) =>
@@ -268,7 +270,7 @@ describe("syncExtraFromConfig", () => {
     expect(imp.statusCode, imp.body).toBe(200);
     expect(srv.requests.length).toBeGreaterThan(0);
     expect(srv.requests.every((q) => q.authorization === basic("x-token-auth", TOKEN))).toBe(true);
-    expect(await svc.credentials("config:acme")).toEqual({
+    expect(await credentials("config:acme")).toEqual({
       token: TOKEN,
       username: "x-token-auth",
     });
@@ -319,7 +321,7 @@ describe("syncExtraFromConfig", () => {
       hasToken: false,
       enabled: true,
     });
-    expect(await svc.credentials("config:acme")).toEqual({ username: "x-token-auth" });
+    expect(await credentials("config:acme")).toEqual({ username: "x-token-auth" });
     srv.requests.length = 0;
     // a new commit, so the refresh reads the repository again
     await marketplaceRepo("acme-gone");
