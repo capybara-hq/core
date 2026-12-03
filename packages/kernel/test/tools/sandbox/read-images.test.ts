@@ -340,13 +340,23 @@ const tool = (): BuiltinTool => {
 type ModelCallEvent = Ev<"model_call">;
 
 async function modelInfo(provider: string, model: string): Promise<ModelInfo> {
-  return (await k.app.get(ProviderRegistry).resolve(orgId, { provider, model })).info;
+  return (
+    await withOrgScope(orgId, () => k.app.get(ProviderRegistry).resolve(orgId, { provider, model }))
+  ).info;
 }
 
 async function snapshotOf(conv: string, runId?: string): Promise<CaseSnapshot> {
   const id = runId ?? ((await runsOf(db, conv)).at(-1) as { id: string }).id;
   return takeSnapshot(db, orgId, conv, id, 4_194_304);
 }
+
+const replayMedia = (conv: string, ids: readonly string[]) =>
+  withOrgScope(orgId, async () => {
+    const attachments = k.app.get(ConversationMedia);
+    const mediaInfo = await attachments.mediaInfo(orgId, conv, ids);
+    const media = await attachments.fetchMedia(orgId, conv, [...mediaInfo.keys()]);
+    return { mediaInfo, media };
+  });
 
 /**
  * Every `model_call` of the snapshot reconstructs to exactly the request the provider received
@@ -355,20 +365,10 @@ async function snapshotOf(conv: string, runId?: string): Promise<CaseSnapshot> {
 async function expectZeroDrift(conv: string, snap: CaseSnapshot, sent: ModelRequest[]) {
   const calls = ofType(toEvents(snap) as ConversationEvent[], "model_call") as ModelCallEvent[];
   expect(calls).toHaveLength(sent.length);
-  const attachments = k.app.get(ConversationMedia);
   for (const [i, c] of calls.entries()) {
     const info = await modelInfo(c.payload.provider, c.payload.model);
     const ids = snapshotMediaRefs(snap, c.seq, info);
-    const media =
-      ids.length === 0
-        ? {}
-        : await (async () => {
-            const mediaInfo = await attachments.mediaInfo(orgId, conv, ids);
-            return {
-              mediaInfo,
-              media: await attachments.fetchMedia(orgId, conv, [...mediaInfo.keys()]),
-            };
-          })();
+    const media = ids.length === 0 ? {} : await replayMedia(conv, ids);
     const out = reconstructRequest(snap, c.seq, {
       model: info,
       mediaBudgetBytes: k.app.get(KernelConfigService).get().attachments.requestMediaBytes,
@@ -745,13 +745,11 @@ describe("Read in a sub-agent", () => {
     const info = await modelInfo("model-fake", "fake-v");
     for (const c of ofType(toEvents(snap) as ConversationEvent[], "model_call")) {
       const ids = snapshotMediaRefs(snap, c.seq, info);
-      const attachments = k.app.get(ConversationMedia);
-      const mediaInfo = await attachments.mediaInfo(orgId, child, ids);
-      const media = await attachments.fetchMedia(orgId, child, [...mediaInfo.keys()]);
+      const media = ids.length === 0 ? {} : await replayMedia(child, ids);
       const out = reconstructRequest(snap, c.seq, {
         model: info,
         mediaBudgetBytes: k.app.get(KernelConfigService).get().attachments.requestMediaBytes,
-        ...(ids.length > 0 && { mediaInfo, media }),
+        ...media,
       });
       expect(out.drift, `child model_call seq ${c.seq}`).toEqual([]);
       if (c.seq === call.seq) expect(out.request).toEqual(withImage[0]);
@@ -957,8 +955,11 @@ describe("Read copies are model-visible handles", () => {
     expect(gen.payload.isError, gen.payload.content).toBe(false);
     // the device's list holds only the files sent into the conversation
     const files = k.app.get(ReferencedFiles);
-    expect((await files.listForConversation(orgId, conv)).map((a) => a.id)).toEqual([att]);
-    expect(await files.openForConversation(orgId, conv, copy)).toBeNull();
+    const listed = await withOrgScope(orgId, () => files.listForConversation(orgId, conv));
+    expect(listed.map((a) => a.id)).toEqual([att]);
+    expect(
+      await withOrgScope(orgId, () => files.openForConversation(orgId, conv, copy)),
+    ).toBeNull();
   });
 });
 

@@ -8,6 +8,7 @@ import { createDb } from "../../src/db/pool.js";
 import { reconstructRequest } from "../../src/evals/reconstruct.js";
 import type { EvalResultView, EvalRunView } from "../../src/evals/runs.service.js";
 import { takeSnapshot, toEvents } from "../../src/evals/snapshot.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { checkOrgAgent, currentAgentDefinition } from "../../src/runtime/subagents/org-agents.js";
 import { AGENT_REFUSALS } from "../../src/tools/builtins/agent.js";
@@ -908,7 +909,9 @@ describe("replay (spec §15.3)", () => {
     const call = toEvents(snap)
       .filter((e) => e.type === "model_call")
       .at(-1) as ConversationEvent;
-    const info = (await k.app.get(ProviderRegistry).resolve(snap.orgId, SCRIPT)).info;
+    const info = (
+      await withOrgScope(snap.orgId, () => k.app.get(ProviderRegistry).resolve(snap.orgId, SCRIPT))
+    ).info;
     const base = reconstructRequest(snap, call.seq, { model: info });
     expect(base.drift).toEqual([]);
     const v2 = await db

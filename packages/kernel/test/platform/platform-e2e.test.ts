@@ -15,6 +15,7 @@ import { createDb } from "../../src/db/pool.js";
 import { reconstructRequest } from "../../src/evals/reconstruct.js";
 import { takeSnapshot, toEvents } from "../../src/evals/snapshot.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -245,10 +246,12 @@ describe("Platform tool end to end", () => {
     expect(calls.length).toBeGreaterThanOrEqual(2);
     for (const [i, c] of calls.entries()) {
       const info: ModelInfo = (
-        await k.app.get(ProviderRegistry).resolve(orgId, {
-          provider: c.payload.provider,
-          model: c.payload.model,
-        })
+        await withOrgScope(orgId, () =>
+          k.app.get(ProviderRegistry).resolve(orgId, {
+            provider: c.payload.provider,
+            model: c.payload.model,
+          }),
+        )
       ).info;
       const out = reconstructRequest(snap, c.seq, {
         model: info,
