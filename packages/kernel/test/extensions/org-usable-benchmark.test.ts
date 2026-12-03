@@ -56,11 +56,8 @@ it.runIf(process.env.CAPYBARA_BENCH_ORG_USABLE === "1")("measures extension inte
       const typed = kernelDb(conn);
       await sql`SET jit = off`.execute(conn);
       const explain = async (query: CompiledQuery) => {
-        const plan = await conn.executeQuery(
-          CompiledQuery.raw<{ "QUERY PLAN": string }>(
-            `EXPLAIN (ANALYZE, BUFFERS) ${query.sql}`,
-            query.parameters,
-          ),
+        const plan = await conn.executeQuery<{ "QUERY PLAN": string }>(
+          CompiledQuery.raw(`EXPLAIN (ANALYZE, BUFFERS) ${query.sql}`, [...query.parameters]),
         );
         console.log(plan.rows.map((row) => row["QUERY PLAN"]).join("\n"));
       };
