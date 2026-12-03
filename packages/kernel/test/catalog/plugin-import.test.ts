@@ -25,7 +25,7 @@ import { ApiError } from "../../src/errors.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
-import { withUnscopedQueryCheck } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withUnscopedQueryCheck } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { truncateTables } from "../helpers/db.js";
@@ -181,16 +181,25 @@ afterAll(async () => {
 async function reset(): Promise<void> {
   // Disable and uninstall what earlier cases put on the deployment (every replica unloads), then
   // clear the tables
-  for (const r of await db.selectFrom("extension_installs").select("name").execute()) {
-    await k.app.get(ExtensionAdminOps).disable(r.name, null);
-    await k.app.get(ExtensionAdminOps).uninstall(r.name, null);
-  }
+  const ops = k.app.get(ExtensionAdminOps);
+  const installed = await db.selectFrom("extension_installs").select("name").execute();
+  await asPlatform("Remove deployment extensions installed by earlier test cases", async () => {
+    for (const { name } of installed) {
+      await ops.disable(name, null);
+      await ops.uninstall(name, null);
+    }
+  });
   await truncateTables(
     db,
     "capybara.plugin_import_staging, capybara.catalog_item_versions, capybara.catalog_items, capybara.extension_installs, capybara.extension_permission_snapshots, capybara.extension_name_owners, capybara.extension_blobs, capybara.extension_packages, capybara.audit_events",
   );
   await k.app.get(StorageService).deployment().deletePrefix("directory/");
 }
+
+const installDeploymentExtension = (name: string, sha256: string) =>
+  asPlatform("Install a deployment extension as the test super admin", () =>
+    k.app.get(ExtensionAdminOps).install(name, sha256, adminId),
+  );
 
 const prepareFile = (req: Req, bytes: Uint8Array) =>
   req({
@@ -677,7 +686,7 @@ describe("deploying the extension at confirm", () => {
     const rv = await k.app
       .get(ExtensionInstalls)
       .ingestFile(adminId, pkgs["eps@1.0.0"] as Uint8Array);
-    await k.app.get(ExtensionAdminOps).install("eps", rv.sha256, adminId);
+    await installDeploymentExtension("eps", rv.sha256);
     const keep = await prepared(pkgs["eps@1.0.0"] as Uint8Array);
     expect(keep.review.extension).toMatchObject({
       action: "keep",
@@ -711,7 +720,7 @@ describe("deploying the extension at confirm", () => {
     const rv = await k.app
       .get(ExtensionInstalls)
       .ingestFile(adminId, pkgs["eps@1.0.0"] as Uint8Array);
-    await k.app.get(ExtensionAdminOps).install("eps", rv.sha256, adminId);
+    await installDeploymentExtension("eps", rv.sha256);
     const view = await admin({ method: "GET", url: "/api/v1/admin/extensions/eps" });
     const approved = await admin({
       method: "POST",
@@ -825,7 +834,7 @@ describe("deploying the extension at confirm", () => {
     const rv = await k.app
       .get(ExtensionInstalls)
       .ingestFile(adminId, pkgs["beta@1.0.0"] as Uint8Array);
-    await k.app.get(ExtensionAdminOps).install("beta", rv.sha256, adminId);
+    await installDeploymentExtension("beta", rv.sha256);
     const res = await confirm(admin, s.stagingId, {
       reviewHash: s.review.reviewHash,
     });

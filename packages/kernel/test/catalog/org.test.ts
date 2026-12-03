@@ -973,7 +973,9 @@ describe("条目详情与图标（安装向导、网页只以 <img> 显示）", 
     await importSkill(env);
     const icons = env.k.app.get(PluginIcons);
     const member = { kind: "org", orgId: env.orgId, isAdmin: false } as const;
-    const org = await icons.many([TEMPLATE_ID, "pdf-tools", "no-such-plugin"], member);
+    const org = await withOrgScope(member.orgId, () =>
+      icons.many([TEMPLATE_ID, "pdf-tools", "no-such-plugin"], member),
+    );
     // the skill plugin has no icon, the unknown name no item: both absent
     expect([...org.keys()]).toEqual([TEMPLATE_ID]);
     const url = org.get(TEMPLATE_ID) as string;
@@ -1006,7 +1008,11 @@ describe("条目详情与图标（安装向导、网页只以 <img> 显示）", 
     const icons = env.k.app.get(PluginIcons);
     const member = { kind: "org", orgId: env.orgId, isAdmin: false } as const;
     const orgAdmin = { kind: "org", orgId: env.orgId, isAdmin: true } as const;
-    const has = async (scope: PluginIconScope) => (await icons.many([TEMPLATE_ID], scope)).size > 0;
+    const has = async (scope: PluginIconScope) => {
+      const read = () => icons.many([TEMPLATE_ID], scope);
+      const visible = scope.kind === "org" ? await withOrgScope(scope.orgId, read) : await read();
+      return visible.size > 0;
+    };
     // disabled: org admins still see the item (unavailable), members do not
     await setPolicy(env, itemId, "disabled");
     expect(await has(member)).toBe(false);
@@ -1228,7 +1234,10 @@ describe("条目详情与图标（安装向导、网页只以 <img> 显示）", 
     expect(unknownConn.json().error.code).toBe("connector.not_found");
     const icons = env.k.app.get(PluginIcons);
     const member = { kind: "org", orgId: env.orgId, isAdmin: false } as const;
-    expect((await icons.ofTemplates([tpl.mail as string], member)).size).toBe(0);
+    const visible = await withOrgScope(member.orgId, () =>
+      icons.ofTemplates([tpl.mail as string], member),
+    );
+    expect(visible.size).toBe(0);
     expect((await env.root({ method: "GET", url: adminTplUrl("mail") })).statusCode).toBe(200);
   });
 
