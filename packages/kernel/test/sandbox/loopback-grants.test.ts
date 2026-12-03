@@ -172,10 +172,12 @@ const use = (): SandboxUseContext => ({
   actor: { accountId: s.accountId, conversationId: s.conversationId },
 });
 
+const inOrg = <T>(call: () => Promise<T>) => withOrgScope(orgId, call);
+
 afterEach(async () => {
   vi.restoreAllMocks();
   failing = false;
-  await k.app.get(DeviceServices).stop(use(), SERVICE, AbortSignal.timeout(30_000));
+  await inOrg(() => k.app.get(DeviceServices).stop(use(), SERVICE, AbortSignal.timeout(30_000)));
 });
 
 const key = (port: number): LoopbackGrantKey => ({
@@ -187,9 +189,14 @@ const key = (port: number): LoopbackGrantKey => ({
 });
 
 const grant = (port: number) =>
-  kernelTransaction(k, () =>
-    grants.grantIn(key(port), { source: "owner-panel", actorAccountId: s.accountId }),
+  inOrg(() =>
+    kernelTransaction(k, () =>
+      grants.grantIn(key(port), { source: "owner-panel", actorAccountId: s.accountId }),
+    ),
   );
+
+const refresh = (data: Parameters<LoopbackGrants["refresh"]>[0]) =>
+  withOrgScope(data.orgId, () => grants.refresh(data, AbortSignal.timeout(30_000)));
 
 const rows = () =>
   db
@@ -247,9 +254,11 @@ describe("loopback port grants", () => {
     expect(expiresIn).toBeGreaterThan(23 * 3_600_000);
     expect(expiresIn).toBeLessThanOrEqual(24 * 3_600_000);
     expect(await audits("device.loopback_granted")).toHaveLength(1);
-    expect(await grants.livePorts(orgId, s.deviceId, SERVICE)).toEqual([3999]);
+    expect(await inOrg(() => grants.livePorts(orgId, s.deviceId, SERVICE))).toEqual([3999]);
     expect(
-      (await grants.liveForRoot(orgId, s.deviceId, SERVICE, s.conversationId)).map((r) => r.id),
+      (await inOrg(() => grants.liveForRoot(orgId, s.deviceId, SERVICE, s.conversationId))).map(
+        (r) => r.id,
+      ),
     ).toEqual([first.id]);
     expect(await grant(5432)).toMatchObject({ port: 5432 });
     const db5432 = (await audits("device.loopback_granted")).find(
@@ -258,13 +267,15 @@ describe("loopback port grants", () => {
     expect(db5432?.detail).toMatchObject({ port: 5432, database: true });
     // a grant of a call names it; the rerun finds it
     const call = { runId: randomUUID(), callId: "c1", attempt: 1 };
-    const byCall = await kernelTransaction(k, () =>
-      grants.grantIn(key(4000), { source: "full-access", actorAccountId: null, call }),
+    const byCall = await inOrg(() =>
+      kernelTransaction(k, () =>
+        grants.grantIn(key(4000), { source: "full-access", actorAccountId: null, call }),
+      ),
     );
-    expect(await grants.forCall(call.runId, call.callId)).toEqual(byCall);
-    expect(await grants.revoke(key(4000), s.accountId)).toBe(true);
-    expect(await grants.revoke(key(4000), s.accountId)).toBe(false);
-    expect(await grants.forCall(call.runId, call.callId)).toBeNull();
+    expect(await inOrg(() => grants.forCall(call.runId, call.callId))).toEqual(byCall);
+    expect(await inOrg(() => grants.revoke(key(4000), s.accountId))).toBe(true);
+    expect(await inOrg(() => grants.revoke(key(4000), s.accountId))).toBe(false);
+    expect(await inOrg(() => grants.forCall(call.runId, call.callId))).toBeNull();
   });
 
   it("expires after 24 hours: the expiry pass revokes and owes a refresh", async () => {
@@ -272,7 +283,7 @@ describe("loopback port grants", () => {
     failing = true;
     await sql`UPDATE capybara.device_loopback_grants SET expires_at = now() - interval '1 second'
       WHERE id = ${g.id}`.execute(raw);
-    expect(await grants.livePorts(orgId, s.deviceId, SERVICE)).toEqual([]);
+    expect(await inOrg(() => grants.livePorts(orgId, s.deviceId, SERVICE))).toEqual([]);
     // the worker's own expiry tick may sweep it first: assert the outcome, not who swept it
     expect(await grants.expireDue()).toBeLessThanOrEqual(1);
     const [row] = await rows();
@@ -319,7 +330,7 @@ describe("loopback port grants", () => {
     expect((err as Error).message).toMatch(/revoke one/);
     // a repeat of a live grant adds nothing to the set
     expect(await grant(10_001)).toMatchObject({ port: 10_001 });
-    expect(await grants.livePorts(orgId, s.deviceId, SERVICE)).toHaveLength(32);
+    expect(await inOrg(() => grants.livePorts(orgId, s.deviceId, SERVICE))).toHaveLength(32);
   });
 
   it("revokes a deleted conversation's grants in the deleting transaction", async () => {
@@ -399,7 +410,9 @@ describe("loopback port grants", () => {
     await drainRefreshes();
     await waitForLastPorts([3999]);
     failing = true;
-    await k.app.get(OrgSettingsService).update(orgId, { outsideSandbox: "off" }, ownerId);
+    await inOrg(() =>
+      k.app.get(OrgSettingsService).update(orgId, { outsideSandbox: "off" }, ownerId),
+    );
     const jobs = await db
       .selectFrom("outbox")
       .select(["job_id", "data"])
@@ -451,17 +464,22 @@ describe("loopback port grants", () => {
     });
     await holding;
     const granting = grant(3999).catch((e: unknown) => e);
-    await waitFor(
-      async () => {
-        const r = await sql<{ n: number }>`SELECT count(*)::int AS n FROM pg_stat_activity
-          WHERE wait_event_type = 'Lock' AND query ILIKE '%conversations%for share%'`.execute(raw);
-        return (r.rows[0]?.n ?? 0) > 0;
-      },
-      20_000,
-      "the grant waiting for the conversation row",
-    );
-    release();
-    await deletion;
+    try {
+      await waitFor(
+        async () => {
+          const r = await sql<{ n: number }>`SELECT count(*)::int AS n FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock' AND query ILIKE '%conversations%for share%'`.execute(
+            raw,
+          );
+          return (r.rows[0]?.n ?? 0) > 0;
+        },
+        20_000,
+        "the grant waiting for the conversation row",
+      );
+    } finally {
+      release();
+      await deletion;
+    }
     expect(await granting).toMatchObject({ code: "conversation.not_found" });
     expect(await rows()).toEqual([]);
   });
@@ -490,10 +508,7 @@ describe("loopback port grants", () => {
       };
     });
     const sends = (await readFakeServiceLoopbackPorts(sandboxRoot)).length;
-    await grants.refresh(
-      { orgId, deviceId: s.deviceId, serviceId: SERVICE },
-      AbortSignal.timeout(30_000),
-    );
+    await refresh({ orgId, deviceId: s.deviceId, serviceId: SERVICE });
     expect((await rows())[0]?.revoke_reason).toBeNull();
     expect((await readFakeServiceLoopbackPorts(sandboxRoot)).slice(sends)).toEqual([[3999]]);
     // a closed support naming why (a device re-binding a new generation) is not known either
@@ -515,10 +530,7 @@ describe("loopback port grants", () => {
         },
       };
     });
-    await grants.refresh(
-      { orgId, deviceId: s.deviceId, serviceId: SERVICE },
-      AbortSignal.timeout(30_000),
-    );
+    await refresh({ orgId, deviceId: s.deviceId, serviceId: SERVICE });
     expect((await rows())[0]?.revoke_reason).toBeNull();
     expect(await lastPorts()).toEqual([3999]);
     // a known support without loopback ports revokes (a provider that lost it)
@@ -533,10 +545,7 @@ describe("loopback port grants", () => {
         box: { ...r.box, loopbackPorts: false },
       };
     });
-    await grants.refresh(
-      { orgId, deviceId: s.deviceId, serviceId: SERVICE },
-      AbortSignal.timeout(30_000),
-    );
+    await refresh({ orgId, deviceId: s.deviceId, serviceId: SERVICE });
     expect((await rows())[0]?.revoke_reason).toBe("outside-sandbox-off");
     expect(await audits("device.loopback_revoked")).toEqual([
       expect.objectContaining({ detail: expect.objectContaining({ cause: "provider-support" }) }),
@@ -550,10 +559,7 @@ describe("loopback port grants", () => {
     const services = k.app.get(DeviceServices);
     vi.spyOn(services, "refreshLoopback").mockRejectedValueOnce(new Error("machine unreachable"));
     const change = `r${g.id}`;
-    await grants.refresh(
-      { orgId, deviceId: s.deviceId, serviceId: SERVICE, change },
-      AbortSignal.timeout(30_000),
-    );
+    await refresh({ orgId, deviceId: s.deviceId, serviceId: SERVICE, change });
     const [first] = await owed(loopbackRefreshJobId(s.deviceId, SERVICE, `${change}-t1`));
     expect(first).toMatchObject({
       data: { orgId, deviceId: s.deviceId, serviceId: SERVICE, change, followUp: 1 },
@@ -561,7 +567,7 @@ describe("loopback port grants", () => {
     expect(new Date(first?.run_at as Date).getTime()).toBeGreaterThan(Date.now());
     // a follow-up that fails again owes the next one
     vi.spyOn(services, "refreshLoopback").mockRejectedValueOnce(new Error("machine unreachable"));
-    await grants.refresh(first?.data as never, AbortSignal.timeout(30_000));
+    await refresh(first?.data as never);
     expect(await owed(loopbackRefreshJobId(s.deviceId, SERVICE, `${change}-t2`))).toHaveLength(1);
   });
 
