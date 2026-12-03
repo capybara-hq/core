@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "marketplace": {
     "url": "https://github.com/capybara-hq/plugins.git",
-    "commit": "28d1cfdacc69af3ed2020622d973c681e9f7fc10"
+    "commit": "51e2cc85e7d660867500f23259d883459bd2609f"
   },
   "plugins": [
     {
@@ -98,8 +98,8 @@
       "name": "device-local",
       "source": "npm",
       "npm": "@capybara-hq/plugin-device-local",
-      "version": "0.1.0-rc.19",
-      "integrity": "sha512-2v2iT3YWZJs42PYXSDZQ9lrU7vALnb7aYRHlYLvWw+kFmrDb51ZlyXKWPjgi1WhzUTk3Zcp5f2WNcnbjiTm97Q==",
+      "version": "0.1.0-rc.20",
+      "integrity": "sha512-oMR3xqkG2x+eX2XCSHmdO6yMHRQxD4oqFVZzGc56vvaUcESPl0Sz9JleMRl+RSa3EQQWcqSgtaP2z6TUcJfKzw==",
       "required": false,
       "scope": "all"
     },
@@ -107,8 +107,8 @@
       "name": "todo",
       "source": "npm",
       "npm": "@capybara-hq/plugin-todo",
-      "version": "0.1.0-rc.16",
-      "integrity": "sha512-4jJ8uJ96d9Z1s30j9gDi+EKxgLyOctRw0rZXd20eSRW80/a+obmuSYPoZStuBxB7O+4SqF+dzGZxmBDlYRjWmA==",
+      "version": "0.1.0-rc.17",
+      "integrity": "sha512-LsvKWz3LD+XJNqiXj0RgG6JGT3mPI5ZF2VYuWE93ns0usKzkbiJZ9JlYF4sHsNzHfVhwqCi8uhfY/EOe6vA8gQ==",
       "required": false
     },
     {
