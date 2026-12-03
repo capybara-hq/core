@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
+import { prepareRlsTestDb } from "@capybara-hq/testing";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import { type Kysely, sql } from "kysely";
 import { expect } from "vitest";
@@ -211,8 +212,9 @@ export async function startKernel(
 ): Promise<TestKernel> {
   const { allowOfficialMarketplace, ...appOpts } = opts;
   assertOffline(config, allowOfficialMarketplace);
+  const db = await prepareRlsTestDb(config.db);
   const app = await startKernelApp(
-    config,
+    { ...config, db },
     { env: {}, logger: silent(), ...strictOutbox(appOpts) },
     { signals: new EventEmitter() },
   );

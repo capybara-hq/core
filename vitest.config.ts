@@ -122,6 +122,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "kernel-integration",
+          env: { CAPYBARA_TEST_RLS: process.env.CAPYBARA_TEST_RLS ?? "enforce" },
           setupFiles: ["packages/testing/test/integration-setup.ts"],
           include: ["packages/kernel/test/**/*.test.ts"],
           exclude: [...unitTests, ...containerTests].map(kernelTest),
@@ -136,6 +137,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "kernel-container",
+          env: { CAPYBARA_TEST_RLS: process.env.CAPYBARA_TEST_RLS ?? "enforce" },
           include: containerTests.map(kernelTest),
           globalSetup: ["packages/testing/src/global-setup.ts"],
           testTimeout: 240_000,

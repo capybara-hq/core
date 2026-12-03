@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { extname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { KernelConfigSchema } from "@capybara-hq/kernel";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
 import { Redis } from "ioredis";
 import {
@@ -12,6 +13,7 @@ import {
   startTestRedis,
   type TestContainer,
 } from "./containers.js";
+import { enforceTestRls, prepareRlsTestDb } from "./rls-test-db.js";
 
 /** 双副本测试工具的选项。 */
 export interface DualReplicaOptions {
@@ -380,6 +382,11 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
     const db = await createFreshDatabase(pgUrl);
     dropDb = db.drop;
     await opts.beforeStart?.(db.url);
+    const overrides = opts.config ?? {};
+    const fixtureDb = typeof overrides.db === "object" ? overrides.db : undefined;
+    const replicaDb = enforceTestRls()
+      ? await prepareRlsTestDb(KernelConfigSchema.shape.db.parse({ url: db.url, ...fixtureDb }))
+      : undefined;
     const config = {
       dbUrl: db.url,
       redisUrl,
@@ -397,7 +404,7 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
       // 副本进程的 cwd 不是调用方的 cwd，相对路径必须先按调用方 cwd 绝对化再经 IPC 传过去
       resolveFrom: resolve(opts.resolveFrom ?? process.cwd()),
       extensionConfig: opts.extensionConfig ?? {},
-      overrides: opts.config ?? {},
+      overrides: replicaDb ? { ...overrides, db: replicaDb } : overrides,
     };
     const roles: [string[], string[]] = opts.roles ?? [ALL_ROLES, ALL_ROLES];
     const typescript = needsTypeScript(opts.extensions);
