@@ -92,7 +92,7 @@ Wave 1: T2 on the most capable model alone; T1 batched with T3.
   event id of the scope (ignoring filters), `"0"` for an empty log; `from <= at < to`; `actor` is an
   account id, `system` or `token:<id>`; `q` matches the target id or a display name through
   semi-joins per target kind (`audit-targets.ts`), one statement, no cap; every query of a read runs
-  in sequence (one connection). Migration `0227_audit_filter_idx.sql`: `(org_id, actor_account_id,
+  in sequence (one connection). Migration `0228_audit_filter_idx.sql`: `(org_id, actor_account_id,
   id DESC)`, `(org_id, actor_token_id, id DESC)` partial, `(org_id, target, id DESC)`; the time
   filter uses `audit_events_org_at_idx`. Actors routes `…/audit/actors` with Platform operations
   `admin.audit-actors` / `orgs.audit-actors`. Plugin install events carry `detail.itemId` for their
